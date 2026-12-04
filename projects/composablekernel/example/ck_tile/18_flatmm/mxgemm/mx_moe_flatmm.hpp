@@ -228,6 +228,42 @@ struct MxMoeKernelTypes
         ck_tile::MoeFlatmmKernel<TilePartitioner, Pipeline, Epilogue, kind, ck_tile::moe::MoeSilu>;
 };
 
+// The launches of one MX MoE GEMM (with the combine kernel for gemm2_per_slot), as a tuple of
+// make_kernel callables, built once so a timing loop pays no host-side setup per iteration.
+template <ck_tile::MoeFlatmmKind kind,
+          typename ADataType,
+          typename BDataType,
+          typename CDataType,
+          typename HostArgs>
+auto make_mx_moe_gemm_launches(const HostArgs& args,
+                               const float* topk_weights = nullptr,
+                               void* combined            = nullptr)
+{
+    using Kernel      = typename MxMoeKernelTypes<kind, ADataType, BDataType, CDataType>::Kernel;
+    using Config      = MXMoeFlatmmConfig;
+    const auto kargs  = Kernel::MakeKernelArgs(args);
+    const dim3 grids  = Kernel::GridSize(kargs);
+    const dim3 blocks = Kernel::BlockSize();
+    if(!Kernel::IsSupportedArgument(kargs))
+        throw std::runtime_error("Arguments not supported by the MX MoE kernel");
+    const auto moe_kernel =
+        ck_tile::make_kernel<Config::kBlockPerCu>(Kernel{}, grids, blocks, 0, kargs);
+    if constexpr(kind == ck_tile::MoeFlatmmKind::kFFN_gemm2_per_slot)
+    {
+        using Combine     = ck_tile::MoeTopkCombineKernel<CDataType, ck_tile::bf16_t>;
+        const auto ckargs = Combine::MakeKargs(
+            args.e_ptr, topk_weights, combined, args.NumTokens, args.TopK, args.N, args.N, args.N);
+        if(!Combine::IsSupportedArgument(ckargs))
+            throw std::runtime_error("Arguments not supported by the top-k combine kernel");
+        return std::make_tuple(
+            moe_kernel,
+            ck_tile::make_kernel<1>(
+                Combine{}, Combine::GridSize(ckargs), Combine::BlockSize(), 0, ckargs));
+    }
+    else
+        return std::make_tuple(moe_kernel);
+}
+
 template <ck_tile::MoeFlatmmKind kind,
           typename ADataType,
           typename BDataType,
@@ -645,12 +681,18 @@ struct MxMoeLayerCase
     // Persistent with the atomic combine: the most K slices the down tasks may take (the kernel
     // picks how many it uses). 0: one per 256 intermediate columns.
     int max_slices = 0;
-    int init       = 0;
-    unsigned seed  = 11939;
-    bool validate  = true;
-    int warmup     = 0;
-    int repeat     = 0;
-    bool verbose   = true;
+    // Timing (with repeat > 0): 0 split: each kernel in its own loop (gate_up x repeat, then
+    // down x repeat; the layer is the sum); 1 layer: the whole layer per iteration, every plan
+    // through the same loop; 2 cold: as 1, with the caches evicted before each layer (a write
+    // of flush_mb MiB, not timed), as when the weights were last read a layer ago.
+    int timing    = 0;
+    int flush_mb  = 1024;
+    int init      = 0;
+    unsigned seed = 11939;
+    bool validate = true;
+    int warmup    = 0;
+    int repeat    = 0;
+    bool verbose  = true;
 };
 
 // How to run a layer: combine (per-slot + MoeTopkCombineKernel, or fp32 atomics into Y) and
@@ -871,15 +913,14 @@ inline MxMoeLayerResult run_mx_moe_layer(const MxMoeLayerCase& c)
             M / MTile, persistent_slices, 2 * I / PersistentAtomic::GateUpNPerBlock) *
         sizeof(int32_t));
     ws_dev.SetZero();
+    auto launch = [&](auto kernel_type) {
+        using P       = decltype(kernel_type);
+        const auto pk = P::MakeKargs(gate_up, down, ws_dev.GetDeviceBuffer(), persistent_slices);
+        if(!P::IsSupportedArgument(pk))
+            throw std::runtime_error("Arguments not supported by the persistent MX MoE kernel");
+        return ck_tile::make_kernel<P::kBlockPerCu>(P{}, P::GridSize(pk), P::BlockSize(), 0, pk);
+    };
     auto run_persistent = [&](const ck_tile::stream_config& s, bool clear) {
-        auto launch = [&](auto kernel_type) {
-            using P = decltype(kernel_type);
-            const auto pk =
-                P::MakeKargs(gate_up, down, ws_dev.GetDeviceBuffer(), persistent_slices);
-            if(!P::IsSupportedArgument(pk))
-                throw std::runtime_error("Arguments not supported by the persistent MX MoE kernel");
-            return ck_tile::make_kernel<1>(P{}, P::GridSize(pk), P::BlockSize(), 0, pk);
-        };
         auto clear_out = [&]() {
             if(clear && !per_slot_out)
                 HIP_CHECK_ERROR(hipMemsetAsync(
@@ -931,7 +972,73 @@ inline MxMoeLayerResult run_mx_moe_layer(const MxMoeLayerCase& c)
         out_dev.FromDevice(out.data());
 
     MxMoeLayerResult res{true, 0.0, 0.f, 0.f, M};
-    if(c.repeat > 0)
+    if(c.repeat > 0 && c.timing > 0)
+    {
+        // The whole layer per iteration, the same loop for every plan; kernel objects built once.
+        const bool cold = c.timing == 2;
+        std::unique_ptr<ck_tile::DeviceMem> flush;
+        if(cold)
+            flush = std::make_unique<ck_tile::DeviceMem>(std::size_t(c.flush_mb) << 20);
+        auto timed = [&](auto&&... ks) -> float {
+            const ck_tile::stream_config sc{nullptr, false};
+            auto once = [&]() { ck_tile::launch_and_check(sc, ks...); };
+            hipEvent_t e0, e1;
+            HIP_CHECK_ERROR(hipEventCreate(&e0));
+            HIP_CHECK_ERROR(hipEventCreate(&e1));
+            for(int i = 0; i < c.warmup; ++i)
+                once();
+            float total = 0.f;
+            if(!cold)
+            {
+                HIP_CHECK_ERROR(hipEventRecord(e0, nullptr));
+                for(int i = 0; i < c.repeat; ++i)
+                    once();
+                HIP_CHECK_ERROR(hipEventRecord(e1, nullptr));
+                HIP_CHECK_ERROR(hipEventSynchronize(e1));
+                HIP_CHECK_ERROR(hipEventElapsedTime(&total, e0, e1));
+            }
+            else
+                for(int i = 0; i < c.repeat; ++i)
+                {
+                    HIP_CHECK_ERROR(hipMemsetAsync(
+                        flush->GetDeviceBuffer(), i & 0xff, flush->GetBufferSize(), nullptr));
+                    HIP_CHECK_ERROR(hipEventRecord(e0, nullptr));
+                    once();
+                    HIP_CHECK_ERROR(hipEventRecord(e1, nullptr));
+                    HIP_CHECK_ERROR(hipEventSynchronize(e1));
+                    float ms = 0.f;
+                    HIP_CHECK_ERROR(hipEventElapsedTime(&ms, e0, e1));
+                    total += ms;
+                }
+            HIP_CHECK_ERROR(hipEventDestroy(e0));
+            HIP_CHECK_ERROR(hipEventDestroy(e1));
+            return total / c.repeat;
+        };
+        auto with = [&](auto&& tup) { return std::apply(timed, tup); };
+        const auto gk =
+            make_mx_moe_gemm_launches<K::kFFN_gemm1_gate_up_mx_quant, F4, F4, float>(gate_up);
+        if(c.persistent && per_slot_out)
+        {
+            using Combine     = ck_tile::MoeTopkCombineKernel<float, ck_tile::bf16_t>;
+            const auto ckargs = Combine::MakeKargs(
+                p_dev.GetDeviceBuffer(), tw, out16_dev.GetDeviceBuffer(), T, topk, H, H, H);
+            res.ms_gate_up =
+                timed(launch(PersistentPerSlot{}),
+                      ck_tile::make_kernel<1>(
+                          Combine{}, Combine::GridSize(ckargs), Combine::BlockSize(), 0, ckargs));
+        }
+        else if(c.persistent)
+            res.ms_gate_up = timed(launch(PersistentAtomic{}));
+        else if(per_slot_out)
+            res.ms_gate_up = with(
+                std::tuple_cat(gk,
+                               make_mx_moe_gemm_launches<K::kFFN_gemm2_per_slot, F4, F4, float>(
+                                   down, tw, out16_dev.GetDeviceBuffer())));
+        else
+            res.ms_gate_up = with(
+                std::tuple_cat(gk, make_mx_moe_gemm_launches<K::kFFN_gemm2, F4, F4, float>(down)));
+    }
+    else if(c.repeat > 0)
     {
         const ck_tile::stream_config s{nullptr, true, 0, c.warmup, c.repeat, true};
         if(c.persistent)

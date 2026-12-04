@@ -32,6 +32,11 @@ auto create_args(int argc, char* argv[])
                 "0",
                 "layer, persistent, atomic combine: the most K slices a down task may take "
                 "(0: one per 256 intermediate columns)")
+        .insert("timing",
+                "split",
+                "layer only: split (each kernel in its own loop, summed) | layer (the whole "
+                "layer per iteration) | cold (as layer, caches evicted before each layer)")
+        .insert("flush_mb", "1024", "timing=cold: MiB written to evict the caches")
         .insert("hidden", "1024", "layer only: hidden size")
         .insert("inter", "512", "layer only: intermediate size")
         .insert("mx_prec", "fp4xfp4", "A x B data types: fp4xfp4 (a4w4) or fp8xfp4 (a8w4)")
@@ -69,6 +74,13 @@ int main(int argc, char* argv[])
             l.per_slot   = arg_parser.get_str("combine") != "atomic";
             l.max_slices = arg_parser.get_int("max_slices");
             l.persistent = arg_parser.get_int("persistent") != 0;
+            {
+                const std::string tm = arg_parser.get_str("timing");
+                if(tm != "split" && tm != "layer" && tm != "cold")
+                    throw std::runtime_error("timing must be split, layer or cold");
+                l.timing = tm == "split" ? 0 : (tm == "layer" ? 1 : 2);
+            }
+            l.flush_mb = arg_parser.get_int("flush_mb");
             if(arg_parser.get_str("combine") == "auto")
             {
                 const auto plan =

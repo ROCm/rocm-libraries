@@ -58,7 +58,8 @@ namespace ck_tile {
 // Workspace (int32, zero when first allocated; consecutive launches on a stream need no clearing):
 // ready[max row tiles][slices] and waiters[max row tiles][slices], kCounterStride words apart (the
 // last down task of a (row tile, slice) to pass its wait resets its two counters); then the launch
-// number and the count of workgroups that left, kCounterStride words apart; then
+// number, the count of groups whose workgroups all left and kLeftGroups counts of workgroups
+// that left, kCounterStride words apart; then
 // claims[max row tiles][gate_up column tiles], one word each.
 template <typename GateUpKernel_, typename DownKernel_>
 struct MoeMxPersistentKernel
@@ -92,6 +93,21 @@ struct MoeMxPersistentKernel
     // running; a help round tries every tile of the reach, one returning atomic each, and can miss
     // a ready count meanwhile: with 64 polls it slowed wide shapes at decode by up to 1.25x.
     static constexpr index_t kPollsBeforeHelp = 1024;
+    // Launch bound (make_kernel's MinBlockPerCu): workgroups per CU the compiler must fit. The
+    // standalone GEMMs fit 4 per CU on gfx1250 (<= 256 VGPRs); unbounded, this kernel takes 267
+    // VGPRs and fits 3. Measured: 4 makes the code 2-5% slower at the same grid and the 4th
+    // workgroup gains only on mid-size B points (up to 12%), so 1 (unbounded) stays.
+    // TUNE: CK_TILE_MOE_PERSISTENT_BLOCK_PER_CU.
+#ifndef CK_TILE_MOE_PERSISTENT_BLOCK_PER_CU
+#define CK_TILE_MOE_PERSISTENT_BLOCK_PER_CU 1
+#endif
+    static constexpr int kBlockPerCu = CK_TILE_MOE_PERSISTENT_BLOCK_PER_CU;
+    // Groups of the two-level count of workgroups that left (see the end of operator()).
+    // TUNE: CK_TILE_MOE_PERSISTENT_LEFT_GROUPS.
+#ifndef CK_TILE_MOE_PERSISTENT_LEFT_GROUPS
+#define CK_TILE_MOE_PERSISTENT_LEFT_GROUPS 64
+#endif
+    static constexpr index_t kLeftGroups = CK_TILE_MOE_PERSISTENT_LEFT_GROUPS;
 
     template <typename GateUpKargs, typename DownKargs>
     struct Kargs
@@ -101,6 +117,11 @@ struct MoeMxPersistentKernel
         int32_t* workspace;
         index_t max_row_tiles; // row tiles the workspace has counters for
         index_t max_slices;    // most K slices of the down projection (1: no split)
+        // TUNE (experimental, timing only; 1 to 3 give wrong results): 0 normal, 1 gate_up
+        // tasks only, 2 down tasks only without waiting, 3 both without waiting, 4 no tasks, 5 no
+        // tasks and no exit count, 6 gate_up only without claims, 7 as 6 without publishing. Host:
+        // env MOE_PERSISTENT_DEBUG.
+        index_t debug = 0;
     };
 
     // int32 words of workspace for up to max_row_tiles row tiles of up to max_slices K slices, with
@@ -108,7 +129,7 @@ struct MoeMxPersistentKernel
     CK_TILE_HOST static constexpr std::size_t
     WorkspaceWords(index_t max_row_tiles, index_t max_slices, index_t gate_up_tiles)
     {
-        return (2 * std::size_t(max_row_tiles) * max_slices + 2) * kCounterStride +
+        return (2 * std::size_t(max_row_tiles) * max_slices + 2 + kLeftGroups) * kCounterStride +
                std::size_t(max_row_tiles) * gate_up_tiles;
     }
 
@@ -127,7 +148,12 @@ struct MoeMxPersistentKernel
                                                d,
                                                static_cast<int32_t*>(workspace),
                                                integer_divide_ceil(gate_up.M, MPerBlock),
-                                               max_slices};
+                                               max_slices,
+                                               [] {
+                                                   const char* env =
+                                                       std::getenv("MOE_PERSISTENT_DEBUG");
+                                                   return env ? std::atoi(env) : 0;
+                                               }()};
     }
 
     template <typename K>
@@ -180,9 +206,12 @@ struct MoeMxPersistentKernel
         int per_cu = 0;
         HIP_CHECK_ERROR(hipOccupancyMaxActiveBlocksPerMultiprocessor(
             &per_cu,
-            reinterpret_cast<const void*>(kentry<1, MoeMxPersistentKernel, K>),
+            reinterpret_cast<const void*>(kentry<kBlockPerCu, MoeMxPersistentKernel, K>),
             BlockSize().x,
             0));
+        // TUNE (experimental): MOE_PERSISTENT_BLOCKS_PER_CU caps the workgroups per CU.
+        if(const char* cap = std::getenv("MOE_PERSISTENT_BLOCKS_PER_CU"))
+            per_cu = min(per_cu, std::atoi(cap));
         return prop.multiProcessorCount * max(per_cu, 1);
     }
 
@@ -229,7 +258,7 @@ struct MoeMxPersistentKernel
         int32_t* waiters = ready + kargs.max_row_tiles * kargs.max_slices * kCounterStride;
         int32_t* launch  = waiters + kargs.max_row_tiles * kargs.max_slices * kCounterStride;
         int32_t* left    = launch + kCounterStride;
-        int32_t* claims  = left + kCounterStride;
+        int32_t* claims  = left + (1 + kLeftGroups) * kCounterStride;
         // This launch's number: claims below it are from earlier launches. The previous launch
         // advanced it after all its workgroups left, so every workgroup reads the same value.
         // A plain load: the launch writes it only after every workgroup has read it (the last one
@@ -256,6 +285,8 @@ struct MoeMxPersistentKernel
             GateUpKernel{}(kargs.gate_up, m, g);
             // All its device-scope stores complete, then one count for each slice whose reach
             // contains this tile's columns: those overlapping the tile's 256-byte block.
+            if(kargs.debug == 7)
+                return;
             asm volatile("s_wait_storecnt 0x0" ::: "memory");
             __builtin_amdgcn_s_barrier();
             if(threadIdx.x == 0)
@@ -271,18 +302,31 @@ struct MoeMxPersistentKernel
         };
 
         __shared__ index_t s_flag; // thread 0's decision, for the whole workgroup
-        for(index_t task = blockIdx.x; task < tasks; task += gridDim.x)
+        const index_t first = kargs.debug == 2 ? gate_up_tasks : 0;
+        const index_t last =
+            (kargs.debug == 1 || kargs.debug >= 6) ? gate_up_tasks : (kargs.debug >= 4 ? 0 : tasks);
+        // One call site per GEMM (a gate_up task, the gate_up task a waiting down task helps
+        // with, and a down task with or without K slices all go through the same call): each
+        // call site is a whole inlined GEMM: two instead of four halve the code (7k instructions
+        // instead of 12k) and cut SGPR spills (about 80 instead of 105). Layer time unchanged on
+        // gfx1250 (the code size was not why tasks run slower here than in the standalone GEMMs).
+        for(index_t task = first + blockIdx.x; task < last;)
         {
-            block_sync_lds(); // the previous task's LDS reads before this task's LDS writes
+            block_sync_lds(); // the previous GEMM's LDS reads before this one's LDS writes
+            index_t gu_m = -1, gu_g = 0; // the gate_up task to run in this round, if any
+            bool done = true;            // this task is finished after this round
             if(task < gate_up_tasks)
             {
                 const index_t m = task / gate_up_n;
                 const index_t g = task % gate_up_n;
                 if(threadIdx.x == 0)
-                    s_flag = claim(m, g) ? 1 : 0;
+                    s_flag = (kargs.debug >= 6 || claim(m, g)) ? 1 : 0;
                 block_sync_lds();
                 if(s_flag) // else a waiting down task ran it already
-                    run_gate_up(m, g);
+                {
+                    gu_m = m;
+                    gu_g = g;
+                }
             }
             else
             {
@@ -291,7 +335,8 @@ struct MoeMxPersistentKernel
                 const index_t m      = ms / slices;
                 const index_t s      = ms % slices;
                 const int32_t needed = (reach_end(s) - reach_begin(s)) / InterPerGateUpTile;
-                for(;;)
+                index_t flag         = -1;
+                if(kargs.debug < 2)
                 {
                     if(threadIdx.x == 0)
                     {
@@ -344,35 +389,59 @@ struct MoeMxPersistentKernel
                         }
                     }
                     block_sync_lds();
-                    const index_t flag = s_flag;
+                    flag = s_flag;
                     block_sync_lds(); // everyone read s_flag before thread 0 writes it again
-                    if(flag == -1)
-                        break;
-                    if(flag >= 0)
-                        run_gate_up(m, flag);
                 }
-                // Workgroup acquire: keeps the compiler from moving the intermediate's loads above
-                // the wait. No device-scope acquire is needed (an agent-scope cache invalidate
-                // costs more than the down task at decode sizes): no workgroup reads any 256-byte
-                // block of row tile m's intermediate before that block is complete (see
-                // the layout checks in IsSupportedArgument; padded sorted rows are masked without
-                // a memory access), so no cache holds a stale copy, and the launch drops lines
-                // left by earlier launches.
-                __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
-                if(slices == 1)
-                    DownKernel{}(kargs.down, m, t % down_n);
+                if(flag == -1)
+                {
+                    // Workgroup acquire: keeps the compiler from moving the intermediate's loads
+                    // above the wait. No device-scope acquire is needed (an agent-scope cache
+                    // invalidate costs more than the down task at decode sizes): no workgroup
+                    // reads any 256-byte block of row tile m's intermediate before that block is
+                    // complete (see the layout checks in IsSupportedArgument; padded sorted rows
+                    // are masked without a memory access), so no cache holds a stale copy, and
+                    // the launch drops lines left by earlier launches.
+                    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+                    DownKernel{}(kargs.down, m, t % down_n, s * slice, slices == 1 ? -1 : slice);
+                }
                 else
-                    DownKernel{}(kargs.down, m, t % down_n, s * slice, slice);
+                {
+                    done = false; // wait again (after helping, if flag names a gate_up task)
+                    if(flag >= 0)
+                    {
+                        gu_m = m;
+                        gu_g = flag;
+                    }
+                }
             }
+            if(gu_m >= 0)
+                run_gate_up(gu_m, gu_g);
+            if(done)
+                task += gridDim.x;
         }
         // The last workgroup to leave advances the launch number: every claim of this launch is
         // made by then, and the next launch's workgroups read it after this one ends.
-        if(threadIdx.x == 0 &&
-           __scoped_atomic_fetch_add(left, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) ==
-               static_cast<int32_t>(gridDim.x) - 1)
+        // Counted in two levels: one counter per group of workgroups (blockIdx.x % groups), then
+        // one count per group. On one counter the grid's atomics queue on one address: with 768
+        // workgroups on gfx1250 an empty launch takes 2.6x as long (when all leave at once).
+        if(kargs.debug != 5 && threadIdx.x == 0)
         {
-            __scoped_atomic_store_n(left, 0, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-            __scoped_atomic_store_n(launch, mine, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+            const index_t grid    = gridDim.x;
+            const index_t groups  = min(grid, kLeftGroups);
+            const index_t g       = blockIdx.x % groups;
+            const index_t members = grid / groups + (g < grid % groups ? 1 : 0);
+            int32_t* mine_group   = left + (1 + g) * kCounterStride;
+            if(__scoped_atomic_fetch_add(mine_group, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) ==
+               members - 1)
+            {
+                __scoped_atomic_store_n(mine_group, 0, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+                if(__scoped_atomic_fetch_add(left, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) ==
+                   groups - 1)
+                {
+                    __scoped_atomic_store_n(left, 0, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+                    __scoped_atomic_store_n(launch, mine, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+                }
+            }
         }
     }
 };
