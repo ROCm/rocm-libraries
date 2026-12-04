@@ -20,6 +20,10 @@ void CustomOpOperationDescriptor::finalize()
     THROW_IF_TRUE(_computeDataType == hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
                   HIPDNN_STATUS_BAD_PARAM,
                   "CustomOpOperationDescriptor::finalize() failed: compute data type not set");
+    THROW_IF_TRUE(_data.declared_flops.has_value() && *_data.declared_flops <= 0,
+                  HIPDNN_STATUS_BAD_PARAM,
+                  "CustomOpOperationDescriptor::finalize() failed: declared_flops must be "
+                  "positive when set");
 
     HipdnnBackendDescriptorImpl<CustomOpOperationDescriptor>::finalize();
 }
@@ -75,6 +79,13 @@ void CustomOpOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attr
                     elementCount,
                     arrayOfElements,
                     "CustomOpOperationDescriptor::setAttribute()");
+        break;
+    case HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT:
+        setOptionalScalar<HIPDNN_TYPE_INT64>(_data.declared_flops,
+                                             attributeType,
+                                             elementCount,
+                                             arrayOfElements,
+                                             "CustomOpOperationDescriptor::setAttribute()");
         break;
     case HIPDNN_ATTR_OPERATION_NAME_EXT:
         setString(_name,
@@ -146,6 +157,14 @@ void CustomOpOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attr
                     arrayOfElements,
                     "CustomOpOperationDescriptor::getAttribute()");
         break;
+    case HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT:
+        getOptionalScalar<HIPDNN_TYPE_INT64>(_data.declared_flops,
+                                             attributeType,
+                                             requestedElementCount,
+                                             elementCount,
+                                             arrayOfElements,
+                                             "CustomOpOperationDescriptor::getAttribute()");
+        break;
     case HIPDNN_ATTR_OPERATION_NAME_EXT:
         getString(_name,
                   attributeType,
@@ -209,7 +228,7 @@ std::shared_ptr<CustomOpOperationDescriptor> CustomOpOperationDescriptor::fromNo
 
     // Look up input tensors from the tensor map
     desc->_inputDescs.reserve(attrs->input_tensor_uids.size());
-    for(auto uid : attrs->input_tensor_uids)
+    for(const auto uid : attrs->input_tensor_uids)
     {
         desc->_inputDescs.push_back(
             findTensorInMap(tensorMap, uid, "CustomOpOperationDescriptor::fromNode: input tensor"));
@@ -217,7 +236,7 @@ std::shared_ptr<CustomOpOperationDescriptor> CustomOpOperationDescriptor::fromNo
 
     // Look up output tensors from the tensor map
     desc->_outputDescs.reserve(attrs->output_tensor_uids.size());
-    for(auto uid : attrs->output_tensor_uids)
+    for(const auto uid : attrs->output_tensor_uids)
     {
         desc->_outputDescs.push_back(findTensorInMap(
             tensorMap, uid, "CustomOpOperationDescriptor::fromNode: output tensor"));
@@ -241,6 +260,7 @@ std::string CustomOpOperationDescriptor::toString() const
     str += ", inputs=" + vecToString(_data.input_tensor_uids);
     str += ", outputs=" + vecToString(_data.output_tensor_uids);
     str += ", data_size=" + std::to_string(_data.data.size());
+    str += ", declared_flops=" + optionalToString(_data.declared_flops);
     str += ", compute_data_type=";
     str += hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(_computeDataType);
     str += '}';

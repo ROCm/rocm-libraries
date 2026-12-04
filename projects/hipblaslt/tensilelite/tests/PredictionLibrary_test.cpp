@@ -41,6 +41,7 @@
 #include <Tensile/AMDGPUPredicates.hpp>
 #include <Tensile/ContractionLibrary.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/MLPClassification.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 
 #if defined(TENSILE_MSGPACK)
@@ -123,6 +124,13 @@ namespace
         EXPECT_FALSE(yin.error()) << yin.error().message();
 #endif
     }
+}
+
+TEST(PredictionLibraryTest, DenseLayerWeightsAreReadableByConsumers)
+{
+    const std::vector<float>            weights{1.0f, -2.0f, 3.0f, 4.0f, 5.0f, -6.0f};
+    const MLPClassification::DenseLayer layer(weights, {0.5f, -0.5f});
+    EXPECT_EQ(layer.weights(), weights);
 }
 
 TEST(PredictionLibraryTest, CopiesClusterDimIntoOrigamiConfig)
@@ -428,4 +436,10 @@ TEST(PredictionLibraryTest, Gfx950ConfigsKeepTheirDeclaredValues)
     EXPECT_EQ(config.tensile().workgroup_mapping_xcc_group, 64);
     EXPECT_EQ(config.cache_hints_a, 4);
     EXPECT_EQ(config.cache_hints_b, 0);
+}
+
+// W4A16 Prediction libraries rank problems whose A is Int4.
+TEST(PredictionLibraryTest, Int4MapsToOrigamiInt4)
+{
+    EXPECT_EQ(datatypeToAnalyticalDatatype(rocisa::DataType::Int4), origami::data_type_t::Int4);
 }
