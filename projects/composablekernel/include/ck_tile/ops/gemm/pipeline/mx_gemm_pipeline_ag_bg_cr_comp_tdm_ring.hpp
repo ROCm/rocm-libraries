@@ -475,16 +475,6 @@ struct MxGemmPipelineAgBgCrCompTDMRing
 
         // ---------------------------------------------------------------- Gl2Prefetcher
 
-        /// s_wait_alu depctr_vm_vsrc(0): every memory instruction issued so far has read its VGPR
-        /// operands. Under expert scheduling a WMMA may otherwise overwrite a pending GL2
-        /// prefetch's address registers.
-        CK_TILE_DEVICE static void gl2_address_wait()
-        {
-#if defined(__gfx12__)
-            asm volatile("s_wait_alu 0xff83"); // depctr_vm_vsrc(0)
-#endif
-        }
-
         /// The GL2 prefetch of the cluster's line `line` (counted from the period at k0) of every
         /// A and B row, and with Scales of the cluster's scale tile `tile`: one 256-byte line per
         /// thread of the cluster, in rounds. Past the end the last line or tile is prefetched
@@ -579,8 +569,8 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                     }
                 });
                 amd_global_prefetch<mx_tdm::kGl2PrefetchCoherence>(pointer);
+                mx_tdm::gl2_address_wait(pointer);
             });
-            gl2_address_wait();
         }
 
         // ---------------------------------------------------------------- RingReader
