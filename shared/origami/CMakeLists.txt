@@ -7,60 +7,27 @@ project(Origami VERSION 1.0.0 LANGUAGES CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-include(dependencies)
-
-rocm_setup_version(VERSION ${PROJECT_VERSION})
-
-option(ORIGAMI_BUILD_SHARED_LIBS "Build Origami libraries as shared vs static." ON)
-option(ORIGAMI_ENABLE_PYTHON "Enable Python bindings." OFF)
+option(ORIGAMI_BUILD_SHARED_LIBS "Build shared libraries." ON)
 option(ORIGAMI_BUILD_TESTING "Build tests." OFF)
 option(ORIGAMI_ENABLE_FETCH "Auto-fetch dependencies with FetchContent" ON)
 option(ORIGAMI_ENABLE_NN "Build NN inference stack (API, features, and weight layout)." OFF)
 
+if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
+    enable_testing()
+endif()
+
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE.md")
+include(dependencies)
+rocm_setup_version(VERSION ${PROJECT_VERSION})
+
 find_package(hip REQUIRED)
 
-# Configure the Windows version resource (PE VERSIONINFO) embedded into
-# origami.dll. This mirrors the sibling rocBLAS/hipBLAS/hipBLASLt libraries so
-# the DLL reports file/product version metadata in its Windows file
-# properties. A resource compiler is required to compile version.rc; the
-# ROCm toolchain detects one (llvm-rc/rc) or sets CMAKE_RC_COMPILER to a
-# NOTREQUIRED/NOTFOUND sentinel when none is available. When no real
-# compiler is present, warn and skip the resource rather than fail
-# configuration, so the DLL still builds (without version metadata) on
-# machines lacking a resource compiler.
-if(WIN32 AND CMAKE_RC_COMPILER AND NOT CMAKE_RC_COMPILER MATCHES "NOTREQUIRED|NOTFOUND")
-    set(ORIGAMI_VERSION_COMMIT_ID "unknown")
-    if(GIT_EXECUTABLE)
-        execute_process(
-            COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _origami_git_commit_id
-            RESULT_VARIABLE _origami_git_result
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET)
-        if(_origami_git_result EQUAL 0 AND _origami_git_commit_id)
-            set(ORIGAMI_VERSION_COMMIT_ID "${_origami_git_commit_id}")
-        endif()
-    endif()
-    string(TIMESTAMP ORIGAMI_COPYRIGHT_YEAR "%Y")
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/version.rc"
-        @ONLY)
-    set(_origami_have_version_rc TRUE)
-elseif(WIN32)
-    message(WARNING
-        "Origami: no Windows resource compiler (llvm-rc/rc) detected; "
-        "origami.dll will be built WITHOUT VERSIONINFO metadata. Install "
-        "the Windows SDK or make llvm-rc available (e.g. on PATH or in "
-        "the ROCm llvm/bin directory) to embed version info.")
+if(ORIGAMI_BUILD_SHARED_LIBS)
+    set(ORIGAMI_LIBRARY_TYPE SHARED)
+else()
+    set(ORIGAMI_LIBRARY_TYPE STATIC)
 endif()
-
-set(BUILD_SHARED_LIBS "${ORIGAMI_BUILD_SHARED_LIBS}")
-add_library(origami)
-if(WIN32 AND BUILD_SHARED_LIBS AND _origami_have_version_rc)
-    target_sources(origami PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
-endif()
+add_library(origami ${ORIGAMI_LIBRARY_TYPE})
 
 rocm_set_soversion(origami "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
 
@@ -77,10 +44,10 @@ include(GenerateExportHeader)
 generate_export_header(origami
     BASE_NAME ORIGAMI
     EXPORT_MACRO_NAME ORIGAMI_EXPORT
-    EXPORT_FILE_NAME "${PROJECT_BINARY_DIR}/include/origami/origami_export.h"
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/include/origami/origami_export.h"
     STATIC_DEFINE ORIGAMI_STATIC
 )
-if(NOT BUILD_SHARED_LIBS)
+if(NOT ORIGAMI_BUILD_SHARED_LIBS)
     target_compile_definitions(origami PUBLIC ORIGAMI_STATIC)
 endif()
 
@@ -94,7 +61,7 @@ target_sources(origami-headers
     FILE_SET HEADERS
     BASE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        "${PROJECT_BINARY_DIR}/include"
+        "${CMAKE_CURRENT_BINARY_DIR}/include"
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/attention.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/gemm.hpp"
@@ -108,7 +75,7 @@ target_sources(origami-headers
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/types.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/simulator/tensilelite/formocast.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/simulator/tensilelite/formocast_simulator.hpp"
-        "${PROJECT_BINARY_DIR}/include/origami/origami_export.h"
+        "${CMAKE_CURRENT_BINARY_DIR}/include/origami/origami_export.h"
 )
 target_include_directories(
     origami-headers INTERFACE $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -217,7 +184,7 @@ if(ORIGAMI_ENABLE_NN)
     # yaml-cpp::yaml-cpp because install(EXPORT) rejects that one when it is the fetched
     # target. A shared liborigami built with the fetched copy has yaml-cpp inside it. One built
     # against an installed shared yaml-cpp has it as a run-time dependency (see the README).
-    if(NOT BUILD_SHARED_LIBS)
+    if(NOT ORIGAMI_BUILD_SHARED_LIBS)
         target_link_libraries(origami INTERFACE $<INSTALL_INTERFACE:origami_yaml_cpp>)
         set(_origami_yaml_deps "${CMAKE_CURRENT_SOURCE_DIR}/cmake/origami-yaml-deps.cmake")
     endif()
@@ -225,7 +192,7 @@ if(ORIGAMI_ENABLE_NN)
     # hidden-visibility preset covers only origami's own objects), so its YAML:: symbols
     # would be exported and could clash with rocRoller's or a distro yaml-cpp.
     get_target_property(_origami_yaml_type yaml-cpp::yaml-cpp TYPE)
-    if(BUILD_SHARED_LIBS AND _origami_yaml_type STREQUAL "STATIC_LIBRARY"
+    if(ORIGAMI_BUILD_SHARED_LIBS AND _origami_yaml_type STREQUAL "STATIC_LIBRARY"
             AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(origami PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
@@ -234,12 +201,48 @@ endif()
 
 target_link_libraries(origami PRIVATE hip::host)
 
-if(ORIGAMI_ENABLE_PYTHON)
-    add_subdirectory(python)
+# Windows VERSIONINFO for the shipped origami DLL and test binary. Each binary is stamped where it
+# is created, and the check at the end of this file fails configure, on every platform, if a DLL/EXE
+# target here has no version resource. The sparse checkout for the Python install in README.md
+# includes the shared module; checkouts without it, such as an sdist, skip version resources.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/modules/rocm_libraries_version_resource.cmake"
+        OPTIONAL RESULT_VARIABLE _origami_version_resource_module)
+if(NOT _origami_version_resource_module AND WIN32)
+    message(WARNING "Origami: cmake/modules/rocm_libraries_version_resource.cmake is not in this checkout; "
+                    "origami.dll will be built without a version resource. Add cmake/modules to a sparse "
+                    "checkout to embed it.")
+endif()
+set(ORIGAMI_VERSION_COMMIT_ID "unknown")
+if(WIN32 AND GIT)
+    execute_process(
+        COMMAND "${GIT}" rev-parse HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _origami_git_commit_id
+        RESULT_VARIABLE _origami_git_result
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(_origami_git_result EQUAL 0 AND _origami_git_commit_id)
+        set(ORIGAMI_VERSION_COMMIT_ID "${_origami_git_commit_id}")
+    endif()
 endif()
 
+# Stamp TARGET with origami's version resource. Does nothing without the shared module, or for a
+# static library, which has no PE image of its own.
+function(origami_add_version_resource TARGET DESCRIPTION)
+    get_target_property(type ${TARGET} TYPE)
+    if(NOT _origami_version_resource_module OR type STREQUAL "STATIC_LIBRARY")
+        return()
+    endif()
+    rocm_libraries_add_version_resource(${TARGET} "${TARGET}" "${DESCRIPTION}"
+        VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}"
+        PRODUCT_NAME "AMD ROCm Origami ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR} (${PROJECT_VERSION_TWEAK})"
+        COMMENTS "Git commit: ${ORIGAMI_VERSION_COMMIT_ID}")
+endfunction()
+
+origami_add_version_resource(origami
+    "AMD Origami - Analytical GEMM Kernel Configuration Selection Library for GPU Computing")
+
 if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
-    enable_testing()
     add_subdirectory(tests)
 endif()
 
@@ -320,4 +323,12 @@ unset(_origami_yaml_deps)
 
 if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
     rocm_install(TARGETS origami-tests COMPONENT tests)
+endif()
+
+# Every DLL/EXE target defined here needs origami_add_version_resource where it is created. The
+# Python extension is excluded because it installs as a Python package, not to bin/.
+if(_origami_version_resource_module)
+    rocm_libraries_check_version_resources(
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        EXCLUDE _pyorigami)
 endif()

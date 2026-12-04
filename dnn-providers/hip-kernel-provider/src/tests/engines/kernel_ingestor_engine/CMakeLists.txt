@@ -12,6 +12,8 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/TestRankingTraceSupport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/TestUnpulledModelsRecord.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/TestRestoredIngestorPlan.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestEnginePredictorCensus.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestModelBindingSupport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddDispatchHandler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwise.cpp
@@ -178,7 +180,141 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvDgradAotPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradAotPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradAotModelBinding.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestShippedEnginePredictors.cpp
 )
+
+# Every (engine, architecture key) the product root binds an L1 model under, read from the
+# UED role maps of the root the product pack packs (HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT),
+# so TestShippedEnginePredictors holds every trained one to being checked and names the
+# bindings a build left out (an engine family that is off) instead of passing silently over
+# them. Each records whether a bound model is trained (any adapter but native): a native
+# estimate is compiled code with no selector revision to hold it to.
+# CONFIGURE_DEPENDS re-globs only for files added or removed, so every file read below is a
+# configure dependency too: a UED that starts binding a trained L1, or a UHD whose adapter
+# changes, regenerates the table rather than leaving the census skipping a stale "native".
+# The root is the packaging probe's own spelling of it, since the probe lists the same files
+# as configure dependencies and Ninja rejects one file listed twice under two spellings.
+set(_hkp_source_ueds "")
+if(HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT)
+    file(GLOB_RECURSE _hkp_source_ueds CONFIGURE_DEPENDS
+        "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}/*.ued.json")
+endif()
+set(_hkp_l1_bindings "")
+set(_hkp_l1_binding_count 0)
+foreach(_hkp_ued IN LISTS _hkp_source_ueds)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_hkp_ued}")
+    file(READ "${_hkp_ued}" _hkp_ued_text)
+    string(JSON _hkp_l1_keys ERROR_VARIABLE _hkp_no_l1 LENGTH "${_hkp_ued_text}" predict_engine)
+    if(_hkp_no_l1 OR _hkp_l1_keys EQUAL 0)
+        continue()
+    endif()
+    string(JSON _hkp_engine GET "${_hkp_ued_text}" name)
+
+    # The adapter of every UHD in the bundle, by lowercase id.
+    cmake_path(GET _hkp_ued PARENT_PATH _hkp_bundle)
+    file(GLOB_RECURSE _hkp_uhds CONFIGURE_DEPENDS "${_hkp_bundle}/*.uhd.json")
+    set(_hkp_native_ids "")
+    foreach(_hkp_uhd IN LISTS _hkp_uhds)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_hkp_uhd}")
+        file(READ "${_hkp_uhd}" _hkp_uhd_text)
+        string(JSON _hkp_uhd_id ERROR_VARIABLE _hkp_no_id GET "${_hkp_uhd_text}" id)
+        string(JSON _hkp_adapter ERROR_VARIABLE _hkp_no_adapter GET "${_hkp_uhd_text}" adapter)
+        if(NOT _hkp_no_id AND NOT _hkp_no_adapter AND _hkp_adapter STREQUAL "native")
+            string(TOLOWER "${_hkp_uhd_id}" _hkp_uhd_id)
+            list(APPEND _hkp_native_ids "${_hkp_uhd_id}")
+        endif()
+    endforeach()
+
+    math(EXPR _hkp_last "${_hkp_l1_keys} - 1")
+    # cmake-lint: disable=E1120
+    foreach(_hkp_index RANGE ${_hkp_last})
+        string(JSON _hkp_key MEMBER "${_hkp_ued_text}" predict_engine ${_hkp_index})
+        string(JSON _hkp_kind TYPE "${_hkp_ued_text}" predict_engine "${_hkp_key}")
+        set(_hkp_ids "")
+        if(_hkp_kind STREQUAL "STRING")
+            string(JSON _hkp_ids GET "${_hkp_ued_text}" predict_engine "${_hkp_key}")
+        else()
+            string(JSON _hkp_id_count LENGTH "${_hkp_ued_text}" predict_engine "${_hkp_key}")
+            # An empty list binds nothing, and RANGE -1 is a configure error.
+            if(_hkp_id_count GREATER 0)
+                math(EXPR _hkp_id_last "${_hkp_id_count} - 1")
+                # cmake-lint: disable=E1120
+                foreach(_hkp_id_index RANGE ${_hkp_id_last})
+                    string(JSON _hkp_id GET "${_hkp_ued_text}" predict_engine "${_hkp_key}"
+                           ${_hkp_id_index})
+                    list(APPEND _hkp_ids "${_hkp_id}")
+                endforeach()
+            endif()
+        endif()
+        # Trained unless every bound id names a native UHD of the bundle.
+        set(_hkp_trained false)
+        foreach(_hkp_id IN LISTS _hkp_ids)
+            string(TOLOWER "${_hkp_id}" _hkp_id)
+            if(NOT _hkp_id IN_LIST _hkp_native_ids)
+                set(_hkp_trained true)
+            endif()
+        endforeach()
+        string(APPEND _hkp_l1_bindings
+            "    Binding{\"${_hkp_engine}\", \"${_hkp_key}\", ${_hkp_trained}},\n")
+        math(EXPR _hkp_l1_binding_count "${_hkp_l1_binding_count} + 1")
+    endforeach()
+endforeach()
+
+# What a product shard of each architecture ships, as the packer answered at configure, for
+# every architecture the product root or the generic-targets table names, never this build's
+# GPU_TARGETS: TheRock packages this binary as target-neutral, so one family's tests may run
+# another family's build of it. The census fails when an engine the shard ships for the census
+# architecture binds a trained L1 there but has no descriptor set in the shard.
+hkp_product_engines_by_arch(_hkp_shipped_known _hkp_shipped_pairs)
+if(_hkp_shipped_known)
+    set(_hkp_shipped_known true)
+else()
+    set(_hkp_shipped_known false)
+endif()
+set(_hkp_shipped_rows "")
+set(_hkp_shipped_count 0)
+foreach(_hkp_pair IN LISTS _hkp_shipped_pairs)
+    string(FIND "${_hkp_pair}" "=" _hkp_split)
+    string(SUBSTRING "${_hkp_pair}" 0 ${_hkp_split} _hkp_shipped_arch)
+    math(EXPR _hkp_split "${_hkp_split} + 1")
+    string(SUBSTRING "${_hkp_pair}" ${_hkp_split} -1 _hkp_shipped_engine)
+    string(APPEND _hkp_shipped_rows
+        "    ShippedEngine{\"${_hkp_shipped_arch}\", \"${_hkp_shipped_engine}\"},\n")
+    math(EXPR _hkp_shipped_count "${_hkp_shipped_count} + 1")
+endforeach()
+# An empty std::array takes `{}`; a nested brace list with no element is not portable.
+foreach(_hkp_table IN ITEMS l1_bindings shipped_rows)
+    if(_hkp_${_hkp_table})
+        set(_hkp_${_hkp_table}_init "{{\n${_hkp_${_hkp_table}}}}")
+    else()
+        set(_hkp_${_hkp_table}_init "{}")
+    endif()
+endforeach()
+string(CONCAT _hkp_l1_header
+    "// Generated by ${CMAKE_CURRENT_LIST_FILE}. Do not edit.\n"
+    "#pragma once\n\n"
+    "#include <array>\n"
+    "#include <string_view>\n\n"
+    "namespace shipped_engine_predictor_sources\n{\n\n"
+    "struct Binding\n{\n    std::string_view engine;\n    std::string_view archKey;\n"
+    "    bool trained;\n};\n\n"
+    "inline constexpr std::array<Binding, ${_hkp_l1_binding_count}> BINDINGS"
+    "${_hkp_l1_bindings_init};\n\n"
+    "struct ShippedEngine\n{\n    std::string_view arch;\n    std::string_view engine;\n};\n\n"
+    "inline constexpr bool SHIPPED_KNOWN = ${_hkp_shipped_known};\n"
+    "inline constexpr std::array<ShippedEngine, ${_hkp_shipped_count}> SHIPPED"
+    "${_hkp_shipped_rows_init};\n\n"
+    "} // namespace shipped_engine_predictor_sources\n")
+# Rewritten only when the tables change, so a reconfigure recompiles nothing.
+set(_hkp_l1_header_path "${CMAKE_CURRENT_BINARY_DIR}/ShippedEnginePredictorSources.hpp")
+set(_hkp_l1_previous "")
+if(EXISTS "${_hkp_l1_header_path}")
+    file(READ "${_hkp_l1_header_path}" _hkp_l1_previous)
+endif()
+if(NOT _hkp_l1_previous STREQUAL _hkp_l1_header)
+    file(WRITE "${_hkp_l1_header_path}" "${_hkp_l1_header}")
+endif()
+target_include_directories(hip_kernel_provider_census_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 # FlyDSL's suites ride FlyDSL's gate, not the ingestor's: they read a shard only FlyDSL
 # stages, and the cases that do it call loadedSet(), which throws rather than skipping when
@@ -202,6 +338,7 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdObjectsPerObject.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdPhiloxOracle.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdPhiloxDevice.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdSink.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaObjects.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaDropout.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaHeadPad.cpp
