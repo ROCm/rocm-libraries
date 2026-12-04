@@ -114,11 +114,13 @@ The following table lists all operations currently supported in hipDNN:
 > **Standalone Unary Elementwise:** A single-node pointwise graph supports ABS and IDENTITY. `x` and `y` are both FP16 or both FP32 with FP32 compute, have rank 1-5 and identical dims, share one dense dimension order with positive strides, and hold at most `INT32_MAX` elements.
 
 > [!NOTE]
-> **Standalone Activation Backward:** `RELU_BWD`, `SIGMOID_BWD` and `TANH_BWD` take `dy` (`in_0`)
-> and `x` (`in_1`) and write `dx`. The three tensors share one type, shape and dense layout; shape
-> overrides, broadcasting and ragged tensors are not supported. Sigmoid and tanh need a non-null
-> scratch of one IO tensor. Buffers must not overlap (not checked), except that `dx` may use
-> exactly the buffer of `dy` or `x`.
+> **Standalone Activation Backward:** `RELU_BWD` (ReLU, Clipped ReLU, CLAMP and Leaky ReLU with
+> finite parameters; see the ReLU parameters note below), `SIGMOID_BWD` and `TANH_BWD` take `dy`
+> (`in_0`) and `x` (`in_1`) and write `dx`, with FP32 compute. The three tensors share one type
+> (FP16 or FP32), shape (rank 1–4, at most `INT32_MAX` elements) and dense layout; shape overrides,
+> broadcasting and ragged tensors are not supported. Sigmoid and tanh need a non-null scratch of
+> one IO tensor. Buffers must not overlap (not checked), except that `dx` may use exactly the
+> buffer of `dy` or `x`.
 >
 > FP16 uses MIOpen's native arithmetic: small sigmoid and tanh derivatives, leaky slopes and clip
 > bounds below FP16 resolution can round to zero. Sigmoid and tanh recompute the forward result on
@@ -131,8 +133,8 @@ The following table lists all operations currently supported in hipDNN:
 > upper bound, and an unset `relu_lower_clip_slope` or a slope of exactly 0 as no leaky slope, so
 > equivalent encodings select the same MIOpen activation. A non-zero `relu_lower_clip` without an
 > upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does,
-> in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion
-> (training, inference and backward) declines it because of [MIOpen issue
+> in a standalone activation (forward and backward) and in a convolution + (bias) + activation
+> fusion. A batchnorm fusion (training, inference and backward) declines it because of [MIOpen issue
 > 16803](https://github.com/ROCm/rocm-libraries/issues/16803): MIOpen reuses a cached fused
 > batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier
 > graph's clips. Leaky ReLU with a non-zero `relu_lower_clip` is not supported.
