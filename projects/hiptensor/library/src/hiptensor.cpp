@@ -281,14 +281,32 @@ hiptensorStatus_t hiptensorDestroy(hiptensorHandle_t handle)
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
+// Logs that the argument `name` of `apiFuncName` is null and returns `errorCode`.
+static hiptensorStatus_t
+    nullArgumentError(char const* apiFuncName, char const* name, hiptensorStatus_t errorCode)
+{
+    char msg[256];
+    snprintf(msg,
+             sizeof(msg),
+             "Initialization Error : %s = nullptr (%s)",
+             name,
+             hiptensorGetErrorString(errorCode));
+    hiptensor::Logger::instance()->logError(apiFuncName, msg);
+    return errorCode;
+}
+
 hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandle_t handle,
                                                  const uint32_t    numEntries)
 {
-    if(handle->getPlanCache() == nullptr)
-        return HIPTENSOR_STATUS_SUCCESS;
+    if(handle == nullptr)
+        return nullArgumentError(
+            "hiptensorHandleResizePlanCache", "handle", HIPTENSOR_STATUS_NOT_INITIALIZED);
 
     if(numEntries < 1u)
         return HIPTENSOR_STATUS_INVALID_VALUE;
+
+    if(handle->getPlanCache() == nullptr)
+        return HIPTENSOR_STATUS_SUCCESS;
 
     handle->getPlanCache()->resize(numEntries);
 
@@ -298,6 +316,12 @@ hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandle_t handle,
 hiptensorStatus_t hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t handle,
                                                       const char              fileName[])
 {
+    constexpr auto apiFuncName = "hiptensorHandleWritePlanCacheToFile";
+    if(handle == nullptr)
+        return nullArgumentError(apiFuncName, "handle", HIPTENSOR_STATUS_NOT_INITIALIZED);
+    if(fileName == nullptr)
+        return nullArgumentError(apiFuncName, "fileName", HIPTENSOR_STATUS_INVALID_VALUE);
+
     if(handle->getPlanCache() == nullptr)
         return HIPTENSOR_STATUS_SUCCESS;
 
@@ -308,8 +332,20 @@ hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(hiptensorHandle_t handle,
                                                        const char        fileName[],
                                                        uint32_t*         numCachelinesRead)
 {
+    constexpr auto apiFuncName = "hiptensorHandleReadPlanCacheFromFile";
+    if(handle == nullptr)
+        return nullArgumentError(apiFuncName, "handle", HIPTENSOR_STATUS_NOT_INITIALIZED);
+    if(fileName == nullptr)
+        return nullArgumentError(apiFuncName, "fileName", HIPTENSOR_STATUS_INVALID_VALUE);
+    if(numCachelinesRead == nullptr)
+        return nullArgumentError(apiFuncName, "numCachelinesRead", HIPTENSOR_STATUS_INVALID_VALUE);
+
+    // With the plan cache disabled there is nothing to read into.
     if(handle->getPlanCache() == nullptr)
+    {
+        *numCachelinesRead = 0;
         return HIPTENSOR_STATUS_SUCCESS;
+    }
 
     hiptensorStatus_t retVal = handle->getPlanCache()->readFile(fileName);
     if(retVal == HIPTENSOR_STATUS_SUCCESS)
@@ -699,6 +735,12 @@ hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            
         return status;
     }
 
+    if(auto status = hiptensor::checkUnaryOperator("hiptensorCreatePermutation", opA, "opA");
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     *desc = new hiptensorOperationDescriptor();
 
     (*desc)->mTag        = 0u;
@@ -790,6 +832,23 @@ hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t      
 
     if(auto status
        = hiptensor::checkComputeDescriptor("hiptensorCreateElementwiseBinary", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    for(auto const& [op, opName] : {std::pair{opA, "opA"}, std::pair{opC, "opC"}})
+    {
+        if(auto status
+           = hiptensor::checkUnaryOperator("hiptensorCreateElementwiseBinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    if(auto status
+       = hiptensor::checkBinaryOperator("hiptensorCreateElementwiseBinary", opAC, "opAC");
        status != HIPTENSOR_STATUS_SUCCESS)
     {
         return status;
@@ -898,6 +957,27 @@ hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t     
         return status;
     }
 
+    for(auto const& [op, opName] :
+        {std::pair{opA, "opA"}, std::pair{opB, "opB"}, std::pair{opC, "opC"}})
+    {
+        if(auto status
+           = hiptensor::checkUnaryOperator("hiptensorCreateElementwiseTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    for(auto const& [op, opName] : {std::pair{opAB, "opAB"}, std::pair{opABC, "opABC"}})
+    {
+        if(auto status
+           = hiptensor::checkBinaryOperator("hiptensorCreateElementwiseTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
     *desc                = new hiptensorOperationDescriptor();
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
@@ -972,6 +1052,22 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
         return status;
     }
 
+    for(auto const& [op, opName] : {std::pair{opA, "opA"}, std::pair{opC, "opC"}})
+    {
+        if(auto status = hiptensor::checkUnaryOperator("hiptensorCreateReduction", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    if(auto status
+       = hiptensor::checkBinaryOperator("hiptensorCreateReduction", opReduce, "opReduce");
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     *desc                = new hiptensorOperationDescriptor();
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
@@ -1015,6 +1111,17 @@ hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handl
                                                 hiptensorAlgo_t            algo,
                                                 hiptensorJitMode_t         jitMode)
 {
+    using hiptensor::Logger;
+    auto& logger = Logger::instance();
+
+    hiptensorStatus_t checkResult = HIPTENSOR_STATUS_SUCCESS;
+    CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, handle);
+    CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, pref);
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return checkResult;
+    }
+
     *pref = new hiptensorPlanPreference();
 
     (*pref)->mAutotuneMode     = HIPTENSOR_AUTOTUNE_MODE_NONE;
@@ -1173,8 +1280,9 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
         return checkResult;
     }
 
-    (*plan)                     = new hiptensorPlan();
-    hiptensorPlan_t newPlan     = *plan;
+    // Owned here until it is returned, so a failed plan creation frees it and leaves *plan as is.
+    auto            ownedPlan   = std::make_unique<hiptensorPlan>();
+    hiptensorPlan_t newPlan     = ownedPlan.get();
     newPlan->mRequiredWorkspace = workspaceSizeLimit;
 
     // Deep-copy the tensor descriptors referenced by the operation descriptor
@@ -1223,10 +1331,9 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
     // The backend is selected and prepared now, for every operation. The plan keeps its own copy
     // of the descriptors, so the problem the backend checks is the one every execution runs.
     auto status = hiptensor::backend::createPlanBackend(handle, newPlan, workspaceSizeLimit);
-    if(status != HIPTENSOR_STATUS_SUCCESS)
+    if(status == HIPTENSOR_STATUS_SUCCESS)
     {
-        delete newPlan;
-        *plan = nullptr;
+        *plan = ownedPlan.release();
     }
     return status;
 }
