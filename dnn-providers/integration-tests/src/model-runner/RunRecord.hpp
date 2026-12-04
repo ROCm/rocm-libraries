@@ -46,6 +46,12 @@ struct CaseRecord
 // One JSON object on one line, without the trailing newline.
 std::string toJsonLine(const CaseRecord& record);
 
+// {"started":true,"i":<position>,"key":<key>,"values":<values>}, written before a case runs. A
+// crash during the case still leaves this line in records.jsonl, naming it. No verdict or cause
+// field distinguishes it from a finished CaseRecord line.
+std::string
+    startedJsonLine(std::uint64_t position, const std::string& key, const std::string& values);
+
 // One JSON object of string fields on one line, without the trailing newline.
 std::string jsonObjectLine(const std::vector<std::pair<std::string, std::string>>& fields);
 

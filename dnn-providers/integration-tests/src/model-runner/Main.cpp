@@ -683,6 +683,14 @@ public:
         record.pin = pin;
         record.values = mr::caseValues(_model, c);
         record.probe = _options.probeName;
+        if(_records.is_open())
+        {
+            _records << mr::startedJsonLine(j, record.key, record.values) << "\n" << std::flush;
+            if(!_records)
+            {
+                throw std::runtime_error("cannot write records.jsonl");
+            }
+        }
         mr::VerdictContext context;
         if(!_envelopeFile.empty())
         {

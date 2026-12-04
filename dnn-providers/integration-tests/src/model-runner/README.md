@@ -156,7 +156,8 @@ every other line is one case. Each case line carries (fields are omitted when em
 position), `pin` (the pin id, if the case came from a pin), `wall_ms`, `validate_refused` (true when
 `validate()` rejected the graph; never set with `--no-validate`), `decline_stage`, `probe`,
 `envelope` (`inside`/`outside`/absent), `detail` (why the verdict landed where it did) and `values`
-(the case's `axis=value` pairs).
+(the case's `axis=value` pairs). Before each case runs, the runner also writes a started line
+carrying `started:true`, `i`, `key` and `values`, so a crash still names the case.
 
 ### Exit codes
 

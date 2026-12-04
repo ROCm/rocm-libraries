@@ -104,6 +104,20 @@ std::string toJsonLine(const CaseRecord& record)
     return out;
 }
 
+std::string
+    startedJsonLine(std::uint64_t position, const std::string& key, const std::string& values)
+{
+    std::string out = "{\"started\":true";
+    out += ",\"i\":" + std::to_string(position);
+    appendField(out, "key", key);
+    if(!values.empty())
+    {
+        appendField(out, "values", values);
+    }
+    out += '}';
+    return out;
+}
+
 std::string jsonObjectLine(const std::vector<std::pair<std::string, std::string>>& fields)
 {
     std::string out = "{";

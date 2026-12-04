@@ -3,9 +3,16 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
+
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include "model-runner/RunRecord.hpp"
 #include "model-runner/Verdict.hpp"
@@ -418,5 +425,57 @@ TEST(TestModelRunnerVerdict, OtherPlanBuildFailuresAreEngineErrors)
         {
             expectVerdict(mr::verdictOf(outcome, context), "FAIL", "engine_error", true);
         }
+    }
+}
+
+TEST(TestModelRunnerVerdict, StartedThenFinishedWritesExactlyTwoLinesPerCaseInOrder)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(),
+        "model_runner_started_records");
+    const std::filesystem::path file = scratch.path() / "records.jsonl";
+
+    const auto writeCase = [](std::ofstream& out,
+                              std::uint64_t position,
+                              const std::string& key,
+                              const std::string& values) {
+        mr::CaseRecord record;
+        record.key = key;
+        record.values = values;
+        record.position = position;
+        record.verdict = "PASS";
+        record.cause = "accepted";
+        out << mr::startedJsonLine(position, record.key, record.values) << "\n";
+        out << mr::toJsonLine(record) << "\n";
+    };
+
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        writeCase(out, 0, "aaaaaaaaaaaaaaaa", "x=1");
+        writeCase(out, 1, "bbbbbbbbbbbbbbbb", "x=2");
+        writeCase(out, 2, "cccccccccccccccc", "x=3");
+    }
+
+    std::ifstream in(file);
+    std::vector<std::string> lines;
+    std::string line;
+    while(std::getline(in, line))
+    {
+        if(!line.empty())
+        {
+            lines.push_back(line);
+        }
+    }
+    ASSERT_EQ(lines.size(), 6U);
+    for(std::uint64_t k = 0; k < 3; ++k)
+    {
+        const std::string& started = lines[2 * k];
+        const std::string& finished = lines[(2 * k) + 1];
+        EXPECT_NE(started.find(R"("started":true)"), std::string::npos) << started;
+        EXPECT_EQ(started.find("\"verdict\""), std::string::npos) << started;
+        EXPECT_NE(finished.find("\"verdict\""), std::string::npos) << finished;
+        const std::string positionTag = ",\"i\":" + std::to_string(k);
+        EXPECT_NE(started.find(positionTag), std::string::npos) << started;
+        EXPECT_NE(finished.find(positionTag), std::string::npos) << finished;
     }
 }

@@ -24,6 +24,7 @@
 #include "model-runner/Generator.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
+#include "model-runner/RunRecord.hpp"
 #include "model-runner/detail/NonFinite.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
@@ -249,6 +250,50 @@ TEST(TestModelRunnerFuzz, TrimDropsRecordsPastTheStateAndAPartialLine)
     EXPECT_EQ(mr::trimFuzzRecords(file, std::nullopt), 2U);
     EXPECT_EQ(read(), header);
     EXPECT_EQ(mr::trimFuzzRecords(scratch.path() / "absent.jsonl", 3), 0U);
+}
+
+TEST(TestModelRunnerFuzz, TrimHandlesInterleavedStartedAndFinishedLinesCorrectly)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(),
+        "model_runner_fuzz_trim_started");
+    const std::filesystem::path file = scratch.path() / "records.jsonl";
+    const auto write = [&](const std::string& text) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto read = [&]() {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+
+    const auto finishedLine = [](std::uint64_t position, const std::string& key) {
+        mr::CaseRecord record;
+        record.op = "x";
+        record.key = key;
+        record.position = position;
+        record.verdict = "PASS";
+        return mr::toJsonLine(record) + "\n";
+    };
+    const auto startedLine = [](std::uint64_t position, const std::string& key) {
+        return mr::startedJsonLine(position, key, "") + "\n";
+    };
+
+    const std::string header = R"({"fuzz_header":"1","start":"0"})"
+                               "\n";
+    const std::string started0 = startedLine(0, "a");
+    const std::string case0 = finishedLine(0, "a");
+    const std::string started1 = startedLine(11, "b");
+    const std::string case1 = finishedLine(11, "b");
+    const std::string started2 = startedLine(12, "c");
+    const std::string case2 = finishedLine(12, "c");
+
+    write(header + started0 + case0 + started1 + case1 + started2 + case2);
+    EXPECT_EQ(mr::trimFuzzRecords(file, 11), 2U);
+    EXPECT_EQ(read(), header + started0 + case0 + started1 + case1);
+    EXPECT_EQ(mr::trimFuzzRecords(file, 11), 0U);
+    EXPECT_EQ(mr::trimFuzzRecords(file, std::nullopt), 4U);
+    EXPECT_EQ(read(), header);
 }
 
 TEST(TestModelRunnerFuzz, InjectWritesOneToThreeNonFiniteValuesDeterministically)
