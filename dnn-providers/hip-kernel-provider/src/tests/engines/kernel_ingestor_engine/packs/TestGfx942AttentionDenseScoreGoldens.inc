@@ -21,7 +21,7 @@ inline constexpr std::array<PolicyGolden, 8> POLICY_GOLDENS{{
 // nonpersist_decode, lds_num_buffers, v_reg_prefetch, causal_diag_split,
 // o_store_width, pv_loop_order, use_cfvst, use_exp2_fast, lds_k_group_pad,
 // use_additive_bias, grid policy arm, persistent policy arm
-inline constexpr std::array<ScoreGolden, 1588> SCORE_GOLDENS{{
+inline constexpr std::array<ScoreGolden, 1598> SCORE_GOLDENS{{
     {0, "BF16", 64, 1, 0, 0, 256, 64, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 0, 1, 8, 0, true, false},
     {0, "BF16", 64, 1, 0, 0, 64, 64, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 0, 1, 8, 0, false, false},
     {0, "BF16", 64, 1, 0, 0, 128, 64, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 0, 1, 8, 0, false, false},
@@ -1610,6 +1610,16 @@ inline constexpr std::array<ScoreGolden, 1588> SCORE_GOLDENS{{
     {63, "FP16", 128, 0, 0, 1, 128, 64, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
     {63, "FP16", 128, 0, 0, 1, 256, 32, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
     {63, "FP16", 128, 0, 0, 1, 512, 64, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
+    {12, "BF16", 64, 1, 0, 0, 128, 64, 8, 0, 0, 304, "auto", "bt_hkv_minor", 1, 0, 0, 4, "d_major", 0, 1, 8, 1, false, false},
+    {13, "BF16", 64, 1, 0, 1, 128, 64, 8, 0, 0, 304, "auto", "bt_hkv_minor", 1, 0, 0, 4, "d_major", 0, 1, 8, 1, false, false},
+    {44, "BF16", 128, 1, 0, 0, 128, 32, 8, 0, 0, 304, "auto", "bt_hkv_minor", 1, 0, 0, 4, "d_major", 1, 0, 8, 1, false, false},
+    {45, "BF16", 128, 1, 0, 1, 128, 32, 8, 0, 0, 304, "auto", "bt_hkv_minor", 1, 0, 0, 4, "d_major", 1, 0, 8, 1, false, false},
+    {46, "BF16", 128, 0, 0, 0, 128, 32, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 0, 8, 1, false, false},
+    {47, "BF16", 128, 0, 0, 1, 128, 32, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 0, 8, 1, false, false},
+    {60, "FP16", 128, 1, 0, 0, 128, 32, 8, 0, 0, 304, "auto", "bt_hkv_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
+    {61, "FP16", 128, 1, 0, 1, 128, 32, 8, 0, 0, 304, "auto", "bt_hkv_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
+    {62, "FP16", 128, 0, 0, 0, 128, 32, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
+    {63, "FP16", 128, 0, 0, 1, 128, 32, 8, 0, 0, 304, "auto", "qb_minor", 1, 0, 0, 4, "d_major", 1, 1, 8, 1, false, false},
 }};
 
 // clang-format on
