@@ -1419,6 +1419,40 @@ TEST_F(GreedyAllocatorTest, APlanThatPlacementRefusesGivesWay) {
     EXPECT_EQ(outcome.planned, 1u);
     EXPECT_FALSE(outcome.dropped.empty());
     EXPECT_EQ(coloured->assignmentOf(singleId).idx / kVgprBankSize, 0u) << coloured->toString();
+
+    // Under planOnly, as quadrant=auto asks once it has coloured without a
+    // plan, the plan's refusal is the answer, and the advice is that colouring's.
+    PlanOutcome only;
+    SplitAdvice advice;
+    planning.planOnly = true;
+    planning.planOutcome = &only;
+    planning.splitAdvice = &advice;
+    const Expected<AllocationResult> refused = allocator.allocate(planning);
+    ASSERT_TRUE(refused.hasError());
+    EXPECT_FALSE(contains(refused.getError(), "with the bank plan")) << refused.getError();
+    EXPECT_EQ(only.planned, 1u);
+    EXPECT_TRUE(only.dropped.empty());
+    EXPECT_TRUE(advice.empty());
+}
+
+TEST_F(GreedyAllocatorTest, UnderPlanOnlyAPlanThatGivesNoBlockABankRefusesBeforePlacing) {
+    // Without planOnly such a run places as it would with no plan. Under it,
+    // that colouring was made already, so the run stops before placing.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationSetup setup(*func);
+    const WantsBankOne model(/*value=*/1000);
+    AllocationContext planning = setup.context();
+    planning.bankCost = &model;
+    CompactingGreedyAllocator allocator;
+    ASSERT_TRUE(allocator.allocate(planning).hasValue());
+
+    planning.planOnly = true;
+    const Expected<AllocationResult> refused = allocator.allocate(planning);
+    ASSERT_TRUE(refused.hasError());
+    EXPECT_TRUE(contains(refused.getError(), "the bank plan gives no block a bank"))
+        << refused.getError();
 }
 
 TEST_F(GreedyAllocatorTest, UnderAPlanEveryOrderPlacesCappedBlocksBeforePlannedOnes) {

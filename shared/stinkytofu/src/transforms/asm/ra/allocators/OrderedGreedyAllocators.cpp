@@ -69,7 +69,7 @@ const char* ProgramOrderedGreedyAllocator::name() const {
 }
 
 AllocatorCapabilities ProgramOrderedGreedyAllocator::capabilities() const {
-    return {};
+    return {.plansBanks = true};
 }
 
 Expected<AllocationResult> ProgramOrderedGreedyAllocator::allocate(
@@ -82,7 +82,7 @@ const char* LargestFirstGreedyAllocator::name() const {
 }
 
 AllocatorCapabilities LargestFirstGreedyAllocator::capabilities() const {
-    return {};
+    return {.plansBanks = true};
 }
 
 Expected<AllocationResult> LargestFirstGreedyAllocator::allocate(const AllocationContext& context) {

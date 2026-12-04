@@ -129,6 +129,12 @@ struct AllocationContext {
     /// block before placing it; like the quadrant, a preference.
     const BankCostModel* bankCost = nullptr;
 
+    /// With bankCost, when the colouring without a plan was tried already, as
+    /// quadrant=auto tries it first. A policy that plans then answers for the
+    /// plan alone: it refuses when the plan gives no block a bank, or when
+    /// placing by it is refused, rather than colour as it would without one.
+    bool planOnly = false;
+
     /// Where a policy that plans says what its plan came to. May be null.
     PlanOutcome* planOutcome = nullptr;
 
@@ -145,6 +151,7 @@ struct AllocationContext {
 struct AllocatorCapabilities {
     bool mayRecolourMerges = false;  // needs copy insertion on merge edges
     bool maySpill = false;           // needs scratch and waitcnt integration
+    bool plansBanks = false;         // places by AllocationContext::bankCost when given one
 };
 
 class STINKYTOFU_EXPORT RegisterAllocator {
