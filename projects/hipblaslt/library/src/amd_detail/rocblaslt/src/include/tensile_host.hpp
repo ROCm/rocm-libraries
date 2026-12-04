@@ -72,6 +72,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
 
+/* Descriptor gemm data with recycling: hipblasLtMatmulDescCreate builds a full default TensileLite problem, which
+ * dominates the host cost of a small GEMM when a caller creates one descriptor per call. acquire() hands back the data
+ * of a destroyed descriptor of the same type (per thread) with its per-call state reset, or builds a new one;
+ * release() returns it. HIPBLASLT_DESC_DATA_POOL=0 disables recycling. Returns the pool key (to pass to release). */
+int  acquireTensileGemmData(hipDataType dataType, rocblaslt_compute_type typeCompute, std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
+
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
  *******************************************************************************/

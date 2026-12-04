@@ -4325,6 +4325,90 @@ void initTensileGemmData(rocblaslt_handle       handle,
     throw std::runtime_error("Gemm problem type initialization not implemented.");
 }
 
+namespace
+{
+    constexpr size_t kDescDataPoolMax = 8; // per key, per thread
+
+    bool descDataPoolEnabled()
+    {
+        static const bool on = [] {
+            const char* e = getenv("HIPBLASLT_DESC_DATA_POOL");
+            return !(e && e[0] == '0');
+        }();
+        return on;
+    }
+
+    std::unordered_map<int, std::vector<std::shared_ptr<TensileDataGemm>>>& descDataPool()
+    {
+        thread_local std::unordered_map<int, std::vector<std::shared_ptr<TensileDataGemm>>> pool;
+        return pool;
+    }
+}
+
+int acquireTensileGemmData(hipDataType            dataType,
+                           rocblaslt_compute_type typeCompute,
+                           std::shared_ptr<void>& gemmData)
+{
+    const int key = (static_cast<int>(dataType) << 16) | static_cast<int>(typeCompute);
+    if(descDataPoolEnabled())
+    {
+        auto& pool = descDataPool();
+        auto  it   = pool.find(key);
+        if(it != pool.end() && !it->second.empty())
+        {
+            auto data = std::move(it->second.back());
+            it->second.pop_back();
+            // Put every member back to what a newly created descriptor has. The problem and the inputs are
+            // assigned from pristine copies rather than reset field by field, so nothing a previous owner
+            // set (bias, activation, scaling, fallback status, ...) can survive; assignment keeps the
+            // heap blocks the object already owns, which is where the saving comes from.
+            static thread_local std::unordered_map<int, TensileDataGemm> pristine;
+            auto                                                          pr = pristine.find(key);
+            if(pr == pristine.end())
+            {
+                TensileDataGemm fresh;
+                fresh.problem = CreateTensileProblem(HIPBLAS_OP_N,
+                                                     HIPBLAS_OP_N,
+                                                     dataType,
+                                                     dataType,
+                                                     dataType,
+                                                     dataType,
+                                                     typeCompute,
+                                                     1.0f,
+                                                     1.0f,
+                                                     false,
+                                                     0);
+                pr = pristine.emplace(key, std::move(fresh)).first;
+            }
+            *data    = pr->second;
+            gemmData = std::static_pointer_cast<void>(data);
+            return key;
+        }
+    }
+    initTensileGemmData(nullptr,
+                        rocblaslt::RocGemmType::ROCBLASLT_GEMM,
+                        HIPBLAS_OP_N,
+                        HIPBLAS_OP_N,
+                        dataType,
+                        dataType,
+                        dataType,
+                        dataType,
+                        typeCompute,
+                        0,
+                        gemmData);
+    return key;
+}
+
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData)
+{
+    if(poolKey < 0 || !gemmData || gemmData.use_count() != 1 || !descDataPoolEnabled())
+        return;
+    auto& slot = descDataPool()[poolKey];
+    if(slot.size() < kDescDataPoolMax)
+        slot.push_back(std::static_pointer_cast<TensileDataGemm>(gemmData));
+    gemmData.reset();
+}
+
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob)
 {
     // Do not use rocRoller for a fused all-to-all
