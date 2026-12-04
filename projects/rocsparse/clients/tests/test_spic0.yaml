@@ -176,12 +176,6 @@ Tests:
   indextype: *i32
   batch_count: [70000]
 
-- name: spic0_bad_arg
-  category: pre_checkin
-  function: spic0_bad_arg
-  precision: *single_double_precisions_complex_real
-  formatA: [rocsparse_format_csr, rocsparse_format_bsr]
-
 - name: spic0
   category: pre_checkin
   function: spic0

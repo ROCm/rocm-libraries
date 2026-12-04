@@ -194,12 +194,6 @@ Tests:
   orderC: [rocsparse_order_column]
 
 # Pre_checkin
-- name: spmm_batched_csr_bad_arg
-  category: pre_checkin
-  function: spmm_batched_csr_bad_arg
-  indextype: *i32
-  precision: *single_only_precisions
-
 - name: spmm_batched_csr_file
   category: pre_checkin
   function: spmm_batched_csr

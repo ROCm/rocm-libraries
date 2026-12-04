@@ -29,7 +29,6 @@
 #include "rocsparse_test.hpp"
 #include "rocsparse_test_template_traits.hpp"
 
-#include "test_check.hpp"
 void rocsparse_seedrand();
 
 template <rocsparse_test_enum::value_type ROUTINE, typename F>
@@ -176,29 +175,6 @@ inline void testing_reproducibility(const Arguments& arg, F test_execute)
     template <>                                                                                   \
     struct rocsparse_test_call<rocsparse_test_enum::ROUTINE>                                      \
     {                                                                                             \
-        template <typename... P>                                                                  \
-        static void testing_bad_arg(const Arguments& arg)                                         \
-        {                                                                                         \
-            const bool was_enabled = rocsparse_clients_test::hip_debug_t::instance().enabled();   \
-            if(was_enabled)                                                                       \
-            {                                                                                     \
-                rocsparse_clients_test::hip_debug_t::instance().disable();                        \
-            }                                                                                     \
-            test_check::reset_auto_testing_bad_arg();                                             \
-            testing_##ROUTINE##_bad_arg<P...>(arg);                                               \
-            if(false && false == test_check::did_auto_testing_bad_arg())                          \
-            {                                                                                     \
-                std::cerr << "rocsparse_test warning testing bad arguments of "                   \
-                          << rocsparse_test_enum::to_string(rocsparse_test_enum::ROUTINE)         \
-                          << " must use auto_testing_bad_arg, or bad_arg_analysis." << std::endl; \
-                CHECK_ROCSPARSE_ERROR(rocsparse_status_internal_error);                           \
-            }                                                                                     \
-            if(was_enabled)                                                                       \
-            {                                                                                     \
-                rocsparse_clients_test::hip_debug_t::instance().enable();                         \
-            }                                                                                     \
-        }                                                                                         \
-                                                                                                  \
         static void testing_extra(const Arguments& arg)                                           \
         {                                                                                         \
             try                                                                                   \
@@ -256,20 +232,6 @@ inline void testing_reproducibility(const Arguments& arg, F test_execute)
     template <>                                                                                   \
     struct rocsparse_test_call<rocsparse_test_enum::ROUTINE>                                      \
     {                                                                                             \
-        template <typename... P>                                                                  \
-        static void testing_bad_arg(const Arguments& arg)                                         \
-        {                                                                                         \
-            test_check::reset_auto_testing_bad_arg();                                             \
-            testing_##ROUTINE##_bad_arg<P...>(arg);                                               \
-            if(false && false == test_check::did_auto_testing_bad_arg())                          \
-            {                                                                                     \
-                std::cerr << "rocsparse_test warning testing bad arguments of "                   \
-                          << rocsparse_test_enum::to_string(rocsparse_test_enum::ROUTINE)         \
-                          << " must use auto_testing_bad_arg, or bad_arg_analysis." << std::endl; \
-                CHECK_ROCSPARSE_ERROR(rocsparse_status_internal_error);                           \
-            }                                                                                     \
-        }                                                                                         \
-                                                                                                  \
         static void testing_extra(const Arguments& arg)                                           \
         {                                                                                         \
             try                                                                                   \

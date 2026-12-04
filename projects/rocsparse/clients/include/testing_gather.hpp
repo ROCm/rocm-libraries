@@ -25,8 +25,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename T>
-void testing_gather_bad_arg(const Arguments& arg);
 void testing_gather_extra(const Arguments& arg);
 template <typename I, typename T>
 void testing_gather(const Arguments& arg);

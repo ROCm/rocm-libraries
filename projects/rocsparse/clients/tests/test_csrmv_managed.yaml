@@ -85,11 +85,6 @@ Tests:
   spmv_alg: [rocsparse_spmv_alg_csr_adaptive]
 
 # Pre_checkin
-- name: csrmv_managed_bad_arg
-  category: pre_checkin
-  function: csrmv_managed_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrmv_managed
   category: pre_checkin
   function: csrmv_managed

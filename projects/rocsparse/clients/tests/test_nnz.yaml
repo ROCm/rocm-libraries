@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: nnz_bad_arg
-  category: pre_checkin
-  function: nnz_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: nnz_empty
   category: quick
   function: nnz

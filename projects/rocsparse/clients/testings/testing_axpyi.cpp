@@ -25,29 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_axpyi_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    T h_alpha = 0.6;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle   = local_handle;
-    rocsparse_int        nnz      = safe_size;
-    const T*             alpha    = &h_alpha;
-    const T*             x_val    = static_cast<const T*>((void*)0x4);
-    const rocsparse_int* x_ind    = (const rocsparse_int*)0x4;
-    T*                   y        = static_cast<T*>((void*)0x4);
-    rocsparse_index_base idx_base = rocsparse_index_base_zero;
-
-#define PARAMS handle, nnz, alpha, x_val, x_ind, y, idx_base
-    bad_arg_analysis(rocsparse_axpyi<T>, PARAMS);
-#undef PARAMS
-}
-
-template <typename T>
 void testing_axpyi(const Arguments& arg)
 {
     rocsparse_int        M    = arg.M;
@@ -149,7 +126,6 @@ void testing_axpyi(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_axpyi_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_axpyi<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

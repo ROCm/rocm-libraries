@@ -25,86 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csrmv_managed_bad_arg(const Arguments& arg)
-{
-    // check managed memory enablement
-    if(!is_hmm_enabled())
-    {
-        std::puts("Managed memory not enabled on device. Skipping test...");
-        std::fflush(stdout);
-        return;
-    }
-
-    static const size_t safe_size = 100;
-
-    const T h_alpha = static_cast<T>(1);
-    const T h_beta  = static_cast<T>(1);
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    // Create matrix info
-    rocsparse_local_mat_info local_info;
-
-    rocsparse_handle          handle            = local_handle;
-    rocsparse_operation       trans             = rocsparse_operation_none;
-    rocsparse_int             m                 = safe_size;
-    rocsparse_int             n                 = safe_size;
-    rocsparse_int             nnz               = safe_size;
-    const T*                  alpha_device_host = &h_alpha;
-    const rocsparse_mat_descr descr             = local_descr;
-    const T*                  csr_val           = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr       = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind       = (const rocsparse_int*)0x4;
-    rocsparse_mat_info        info              = local_info;
-    const T*                  x                 = (const T*)0x4;
-    const T*                  beta_device_host  = &h_beta;
-    T*                        y                 = (T*)0x4;
-
-#define PARAMS_ANALYSIS handle, trans, m, n, nnz, descr, csr_val, csr_row_ptr, csr_col_ind, info
-    bad_arg_analysis(rocsparse_csrmv_analysis<T>, PARAMS_ANALYSIS);
-
-#define PARAMS                                                                                   \
-    handle, trans, m, n, nnz, alpha_device_host, descr, csr_val, csr_row_ptr, csr_col_ind, info, \
-        x, beta_device_host, y
-
-    {
-        static constexpr int num_exclusions  = 1;
-        static constexpr int exclude_args[1] = {10};
-        select_bad_arg_analysis(rocsparse_csrmv<T>, num_exclusions, exclude_args, PARAMS);
-    }
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrmv_clear(nullptr, info), rocsparse_status_invalid_handle);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrmv_clear(handle, nullptr),
-                            rocsparse_status_invalid_pointer);
-
-    for(auto matrix_type : rocsparse_matrix_type_t::values)
-    {
-        if(matrix_type != rocsparse_matrix_type_general
-           && matrix_type != rocsparse_matrix_type_symmetric
-           && matrix_type != rocsparse_matrix_type_triangular)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, matrix_type));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrmv_analysis<T>(PARAMS_ANALYSIS),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrmv<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrmv_analysis<T>(PARAMS_ANALYSIS),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrmv<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-
-#undef PARAMS_ANALYSIS
-#undef PARAMS
-}
-
-template <typename T>
 void testing_csrmv_managed(const Arguments& arg)
 {
     // check managed memory enablement
@@ -341,7 +261,6 @@ void testing_csrmv_managed(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                    \
-    template void testing_csrmv_managed_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csrmv_managed<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

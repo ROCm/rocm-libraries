@@ -47,11 +47,6 @@ Definitions:
     - { alpha:   8.9,    alphai:  0.1}
 
 Tests:
-- name: csr2csr_compress_bad_arg
-  category: pre_checkin
-  function: csr2csr_compress_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csr2csr_compress
   category: quick
   function: csr2csr_compress

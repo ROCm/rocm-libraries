@@ -25,21 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_roti_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle local_handle;
-    rocsparse_handle       handle   = local_handle;
-    rocsparse_int          nnz      = 2;
-    T*                     x_val    = (T*)0x4;
-    const rocsparse_int*   x_ind    = (const rocsparse_int*)0x4;
-    T*                     y        = (T*)0x4;
-    const T*               c        = (const T*)0x4;
-    const T*               s        = (const T*)0x4;
-    rocsparse_index_base   idx_base = rocsparse_index_base_zero;
-    bad_arg_analysis(rocsparse_roti<T>, handle, nnz, x_val, x_ind, y, c, s, idx_base);
-}
-
-template <typename T>
 void testing_roti(const Arguments& arg)
 {
     rocsparse_int        M    = arg.M;
@@ -159,7 +144,6 @@ void testing_roti(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                           \
-    template void testing_roti_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_roti<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

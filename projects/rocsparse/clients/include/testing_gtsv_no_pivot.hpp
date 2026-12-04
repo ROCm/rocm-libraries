@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_gtsv_no_pivot_bad_arg(const Arguments& arg);
 void testing_gtsv_no_pivot_extra(const Arguments& arg);
 template <typename T>
 void testing_gtsv_no_pivot(const Arguments& arg);

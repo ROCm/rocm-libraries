@@ -26,49 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_hyb2csr_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    // Create HYB structure
-    rocsparse_local_hyb_mat local_hyb;
-    rocsparse_hyb_mat       ptr  = local_hyb;
-    test_hyb*               dhyb = reinterpret_cast<test_hyb*>(ptr);
-
-    dhyb->m       = safe_size;
-    dhyb->n       = safe_size;
-    dhyb->ell_nnz = safe_size;
-    dhyb->coo_nnz = safe_size;
-
-    rocsparse_handle          handle      = local_handle;
-    const rocsparse_mat_descr descr       = local_descr;
-    const rocsparse_hyb_mat   hyb         = local_hyb;
-    T*                        csr_val     = (T*)0x4;
-    rocsparse_int*            csr_row_ptr = (rocsparse_int*)0x4;
-    rocsparse_int*            csr_col_ind = (rocsparse_int*)0x4;
-    size_t*                   buffer_size = (size_t*)0x4;
-    void*                     temp_buffer = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE handle, descr, hyb, csr_row_ptr, buffer_size
-#define PARAMS handle, descr, hyb, csr_val, csr_row_ptr, csr_col_ind, temp_buffer
-    bad_arg_analysis(rocsparse_hyb2csr_buffer_size, PARAMS_BUFFER_SIZE);
-    bad_arg_analysis(rocsparse_hyb2csr<T>, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_hyb2csr_buffer_size(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_hyb2csr<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-#undef PARAMS
-#undef PARAMS_BUFFER_SIZE
-}
-
-template <typename T>
 void testing_hyb2csr(const Arguments& arg)
 {
     rocsparse_matrix_factory<T> matrix_factory(arg);
@@ -193,7 +150,6 @@ void testing_hyb2csr(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_hyb2csr_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_hyb2csr<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

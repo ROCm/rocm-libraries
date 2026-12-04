@@ -25,75 +25,6 @@
 #include "testing_v2_spmv.hpp"
 
 template <typename I, typename J, typename A, typename X, typename Y, typename T>
-void testing_v2_spmv_sell_bad_arg(const Arguments& arg)
-{
-    const J m                = 20;
-    const J n                = 20;
-    const J nnz              = 100;
-    const J sell_slice_size  = 2;
-    const J sell_colval_size = 120;
-    const T local_alpha      = static_cast<T>(6);
-    const T local_beta       = static_cast<T>(2);
-
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle        handle      = local_handle;
-    const void*             alpha       = (const void*)&local_alpha;
-    const void*             beta        = (const void*)&local_beta;
-    rocsparse_v2_spmv_stage stage       = rocsparse_v2_spmv_stage_compute;
-    rocsparse_index_base    base        = rocsparse_index_base_zero;
-    size_t                  buffer_size = 0;
-    void*                   temp_buffer = (void*)0x4;
-    rocsparse_error*        p_error     = nullptr;
-    rocsparse_indextype     i_type      = get_indextype<I>();
-    rocsparse_indextype     j_type      = get_indextype<J>();
-    rocsparse_datatype      a_type      = get_datatype<A>();
-    rocsparse_datatype      x_type      = get_datatype<X>();
-    rocsparse_datatype      y_type      = get_datatype<Y>();
-
-    // AUTOMATIC BAD ARGS.
-    rocsparse_local_spmat local_mat(m,
-                                    n,
-                                    nnz,
-                                    sell_slice_size,
-                                    sell_colval_size,
-                                    (void*)0x4,
-                                    (void*)0x4,
-                                    (void*)0x4,
-                                    i_type,
-                                    j_type,
-                                    base,
-                                    a_type);
-    rocsparse_local_dnvec local_x(n, (void*)0x4, x_type);
-    rocsparse_local_dnvec local_y(m, (void*)0x4, y_type);
-
-    rocsparse_spmat_descr mat = local_mat;
-    rocsparse_dnvec_descr x   = local_x;
-    rocsparse_dnvec_descr y   = local_y;
-
-    rocsparse_spmv_descr descr = (rocsparse_spmv_descr)0x4;
-
-    // WITH 2 ARGUMENTS BEING SKIPPED DURING THE CHECK.
-    static const int nex   = 3;
-    static const int ex[3] = {8, 9, 10};
-
-    select_bad_arg_analysis(rocsparse_v2_spmv,
-                            nex,
-                            ex,
-                            handle,
-                            descr,
-                            alpha,
-                            mat,
-                            x,
-                            beta,
-                            y,
-                            stage,
-                            buffer_size,
-                            temp_buffer,
-                            p_error);
-}
-
-template <typename I, typename J, typename A, typename X, typename Y, typename T>
 void testing_v2_spmv_sell(const Arguments& arg)
 {
     J                    M               = arg.M;
@@ -340,14 +271,10 @@ void testing_v2_spmv_sell(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                  \
-    template void testing_v2_spmv_sell_bad_arg<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
-        const Arguments& arg);                                                            \
     template void testing_v2_spmv_sell<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(         \
         const Arguments& arg)
 
 #define INSTANTIATE_MIXED(ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE)                       \
-    template void testing_v2_spmv_sell_bad_arg<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>( \
-        const Arguments& arg);                                                            \
     template void testing_v2_spmv_sell<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>(         \
         const Arguments& arg)
 

@@ -26,55 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_ellmv_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    const T h_alpha = static_cast<T>(1);
-    const T h_beta  = static_cast<T>(1);
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle            = local_handle;
-    rocsparse_operation       trans             = rocsparse_operation_none;
-    rocsparse_int             m                 = safe_size;
-    rocsparse_int             n                 = safe_size;
-    const T*                  alpha_device_host = &h_alpha;
-    const rocsparse_mat_descr descr             = local_descr;
-    const T*                  ell_val           = (const T*)0x4;
-    const rocsparse_int*      ell_col_ind       = (const rocsparse_int*)0x4;
-    rocsparse_int             ell_width         = safe_size;
-    const T*                  x                 = (const T*)0x4;
-    const T*                  beta_device_host  = &h_beta;
-    T*                        y                 = (T*)0x4;
-
-#define PARAMS                                                                         \
-    handle, trans, m, n, alpha_device_host, descr, ell_val, ell_col_ind, ell_width, x, \
-        beta_device_host, y
-
-    bad_arg_analysis(rocsparse_ellmv<T>, PARAMS);
-
-    for(auto matrix_type : rocsparse_matrix_type_t::values)
-    {
-        if(matrix_type != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, matrix_type));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_ellmv<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_ellmv<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-
-#undef PARAMS
-}
-
-template <typename T>
 void testing_ellmv(const Arguments& arg)
 {
     rocsparse_int        M     = arg.M;
@@ -180,7 +131,6 @@ void testing_ellmv(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_ellmv_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_ellmv<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

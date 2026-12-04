@@ -24,143 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename A, typename B, typename C, typename T>
-void testing_sddmm_batched_coo_aos_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle      = local_handle;
-    I                    m           = safe_size;
-    I                    n           = safe_size;
-    I                    k           = safe_size;
-    I                    nnz         = safe_size;
-    void*                coo_val     = (void*)0x4;
-    void*                coo_ind     = (void*)0x4;
-    void*                dense_A     = (void*)0x4;
-    void*                dense_B     = (void*)0x4;
-    size_t*              buffer_size = (size_t*)0x4;
-    void*                temp_buffer = (void*)0x4;
-    rocsparse_operation  trans_A     = rocsparse_operation_none;
-    rocsparse_operation  trans_B     = rocsparse_operation_none;
-    rocsparse_index_base base        = rocsparse_index_base_zero;
-    rocsparse_order      order_A     = rocsparse_order_column;
-    rocsparse_order      order_B     = rocsparse_order_column;
-    rocsparse_sddmm_alg  alg         = rocsparse_sddmm_alg_default;
-
-    rocsparse_indextype itype = get_indextype<I>();
-    rocsparse_datatype  atype = get_datatype<A>();
-    rocsparse_datatype  btype = get_datatype<B>();
-    rocsparse_datatype  ctype = get_datatype<C>();
-    rocsparse_datatype  ttype = get_datatype<T>();
-
-    T alpha = static_cast<T>(1.0);
-    T beta  = static_cast<T>(0.0);
-
-    // SDDMM structures: A and B are dense, C is sparse (COO AoS).
-    rocsparse_local_dnmat local_mat_A(m, k, m, dense_A, atype, order_A);
-    rocsparse_local_dnmat local_mat_B(k, n, k, dense_B, btype, order_B);
-    rocsparse_local_spmat local_mat_C(m, n, nnz, coo_ind, coo_val, itype, base, ctype);
-
-    rocsparse_dnmat_descr mat_A = local_mat_A;
-    rocsparse_dnmat_descr mat_B = local_mat_B;
-    rocsparse_spmat_descr mat_C = local_mat_C;
-
-#define PARAMS_BUFFER_SIZE \
-    handle, trans_A, trans_B, &alpha, mat_A, mat_B, &beta, mat_C, ttype, alg, buffer_size
-
-#define PARAMS handle, trans_A, trans_B, &alpha, mat_A, mat_B, &beta, mat_C, ttype, alg, temp_buffer
-
-    rocsparse_int batch_count_A;
-    rocsparse_int batch_count_B;
-    rocsparse_int batch_count_C;
-    int64_t       batch_stride_A;
-    int64_t       batch_stride_B;
-    int64_t       batch_stride_C;
-
-    // C_i = (A * B_i) o C_i
-    batch_count_A  = 1;
-    batch_count_B  = 10;
-    batch_count_C  = 5;
-    batch_stride_A = 0;
-    batch_stride_B = k * n;
-    batch_stride_C = nnz;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_A, batch_count_A, batch_stride_A),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_coo_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_buffer_size(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_preprocess(PARAMS), rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_invalid_value);
-
-    // C_i = (A_i * B) o C_i
-    batch_count_A  = 10;
-    batch_count_B  = 1;
-    batch_count_C  = 5;
-    batch_stride_A = m * k;
-    batch_stride_B = 0;
-    batch_stride_C = nnz;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_A, batch_count_A, batch_stride_A),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_coo_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_buffer_size(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_preprocess(PARAMS), rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_invalid_value);
-
-    // C_i = (A_i * B_i) o C_i
-    batch_count_A  = 10;
-    batch_count_B  = 10;
-    batch_count_C  = 5;
-    batch_stride_A = m * k;
-    batch_stride_B = k * n;
-    batch_stride_C = nnz;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_A, batch_count_A, batch_stride_A),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_coo_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_buffer_size(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_preprocess(PARAMS), rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_invalid_value);
-
-    // Batched computation with rocsparse_sddmm_alg_dense is not yet supported.
-    batch_count_A  = 5;
-    batch_count_B  = 5;
-    batch_count_C  = 5;
-    batch_stride_A = m * k;
-    batch_stride_B = k * n;
-    batch_stride_C = nnz;
-    alg            = rocsparse_sddmm_alg_dense;
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_A, batch_count_A, batch_stride_A),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_coo_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_buffer_size(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_not_implemented);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_preprocess(PARAMS), rocsparse_status_not_implemented);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_not_implemented);
-
-    alg = rocsparse_sddmm_alg_default;
-
-#undef PARAMS
-#undef PARAMS_BUFFER_SIZE
-}
-
-template <typename I, typename A, typename B, typename C, typename T>
 void testing_sddmm_batched_coo_aos(const Arguments& arg)
 {
     I                    M       = arg.M;
@@ -438,14 +301,10 @@ void testing_sddmm_batched_coo_aos(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                                           \
-    template void testing_sddmm_batched_coo_aos_bad_arg<ITYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
-        const Arguments& arg);                                                              \
     template void testing_sddmm_batched_coo_aos<ITYPE, TTYPE, TTYPE, TTYPE, TTYPE>(         \
         const Arguments& arg)
 
 #define INSTANTIATE_MIXED(ITYPE, ATYPE, BTYPE, CTYPE, TTYPE)                                \
-    template void testing_sddmm_batched_coo_aos_bad_arg<ITYPE, ATYPE, BTYPE, CTYPE, TTYPE>( \
-        const Arguments& arg);                                                              \
     template void testing_sddmm_batched_coo_aos<ITYPE, ATYPE, BTYPE, CTYPE, TTYPE>(         \
         const Arguments& arg)
 

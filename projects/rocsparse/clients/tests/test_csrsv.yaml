@@ -96,11 +96,6 @@ Tests:
   filename: [Chevron2]
 
 # Pre-checkin
-- name: csrsv_bad_arg
-  category: pre_checkin
-  function: csrsv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrsv_file
   category: pre_checkin
   function: csrsv

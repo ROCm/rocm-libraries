@@ -143,10 +143,6 @@ set(ROCSPARSE_TEST_SOURCES
   test_csr2dense.cpp
   test_csc2dense.cpp
   test_coo2dense.cpp
-  test_spvec_descr.cpp
-  test_spmat_descr.cpp
-  test_dnvec_descr.cpp
-  test_dnmat_descr.cpp
   test_const_spvec_descr.cpp
   test_const_spmat_descr.cpp
   test_const_dnvec_descr.cpp
@@ -185,7 +181,6 @@ set(ROCSPARSE_TEST_SOURCES
   test_spmm_batched_csr.cpp
   test_spmm_batched_csc.cpp
   test_spmm_batched_coo.cpp
-  test_spmm_batched_bell.cpp
   test_spvv.cpp
   test_sparse_to_dense_coo.cpp
   test_sparse_to_dense_csr.cpp
@@ -331,10 +326,6 @@ set(ROCSPARSE_CLIENTS_TESTINGS
 ../testings/testing_csr2dense.cpp
 ../testings/testing_csc2dense.cpp
 ../testings/testing_coo2dense.cpp
-../testings/testing_spvec_descr.cpp
-../testings/testing_spmat_descr.cpp
-../testings/testing_dnvec_descr.cpp
-../testings/testing_dnmat_descr.cpp
 ../testings/testing_const_spvec_descr.cpp
 ../testings/testing_const_spmat_descr.cpp
 ../testings/testing_const_dnvec_descr.cpp
@@ -496,10 +487,175 @@ if(BUILD_ROCSPARSE_DEBUGGING)
     )
 endif()
 
+# Plain gtest sources (not yaml-driven) that run inside rocsparse-test.
+set(ROCSPARSE_TEST_GTEST_SOURCES
+  ../unittests/bad_args/unit_test_device_level2_csrmv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_bsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_batched_bell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_axpby_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_axpyi_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_doti_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_dotci_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_gather_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_gthr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_gthrz_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_rot_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_roti_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_scatter_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_sctr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level1_spvv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_copy_info_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_spvec_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_spmat_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_dnvec_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_dnmat_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_const_spvec_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_const_spmat_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_const_dnvec_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_const_dnmat_descr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_dnmat_transpose_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_auxiliary_dnmat_copy_data_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_spsort_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_spsort_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_spsort_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_spgemm_reuse_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_spgemm_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_spgemm_bsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sptrsm_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_spgeam_reuse_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_spgeam_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_spilu0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_spildlt0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_spic0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_spmat_scale_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_spmat_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_extract_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_sparse_to_sparse_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_sparse_to_dense_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_sparse_to_dense_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_sparse_to_dense_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense_to_sparse_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense_to_sparse_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense_to_sparse_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense_to_sparse_bell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_csrgemm_reuse_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_csrgemm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_bsrgemm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_csritilu0_ex_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_csritilu0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_identity_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense2csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2dense_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csc2dense_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_hyb_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_gebsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_gebsc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_util_check_matrix_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_reordering_csrcolor_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_gtsv_no_pivot_strided_batch_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_gtsv_no_pivot_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_gtsv_interleaved_batch_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_gtsv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_gpsv_interleaved_batch_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_csrilu0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_csric0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_bsrilu0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_precond_bsric0_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_csrmv_managed_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_csrgeam_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_extra_bsrgeam_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_prune_dense2csr_by_percentage_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_prune_dense2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_prune_csr2csr_by_percentage_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_prune_csr2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_nnz_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_inverse_permutation_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_hyb2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_gebsr2gebsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_gebsr2gebsc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_gebsr2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_ell2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_dense2coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csrsort_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2hyb_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2gebsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2csr_compress_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_csr2bsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_cscsort_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_coosort_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_coo2dense_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_coo2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_bsrpad_value_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_conversion_bsr2csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sptrsm_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spsm_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spsm_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spsm_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_bell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_batched_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_batched_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_spmm_batched_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_coo_aos_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_batched_ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_batched_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_batched_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_batched_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_sddmm_batched_coo_aos_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_gemmi_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_gebsrmm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_csrsm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_csrmm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_bsrsm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level3_bsrmm_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_sell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_coo_aos_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_v2_spmv_bsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_sptrsv_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spsv_ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spsv_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spsv_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spsv_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spmv_ell_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spmv_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spmv_csc_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spmv_coo_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spmv_coo_aos_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spmv_bsr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_spitsv_csr_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_csrsv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_csritsv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_bsrsv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_hybmv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_gemvi_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_gebsrmv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_ellmv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_coomv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_bsrxmv_bad_arg.cpp
+  ../unittests/bad_args/unit_test_device_level2_bsrmv_bad_arg.cpp
+)
+
 if (BUILD_CLIENTS_ONLY)
-  add_executable(rocsparse-test rocsparse_test_main.cpp ${ROCSPARSE_TEST_SOURCES} ${ROCSPARSE_CLIENTS_COMMON} ${ROCSPARSE_CLIENTS_TESTINGS})
+  add_executable(rocsparse-test rocsparse_test_main.cpp ${ROCSPARSE_TEST_GTEST_SOURCES} ${ROCSPARSE_TEST_SOURCES} ${ROCSPARSE_CLIENTS_COMMON} ${ROCSPARSE_CLIENTS_TESTINGS})
 else()
-  add_executable(rocsparse-test rocsparse_test_main.cpp test_atomic_add.cpp test_bfloat16.cpp test_complex_types.cpp test_auxiliary.cpp ${ROCSPARSE_TEST_SOURCES} ${ROCSPARSE_CLIENTS_COMMON} ${ROCSPARSE_CLIENTS_TESTINGS})
+  add_executable(rocsparse-test rocsparse_test_main.cpp test_atomic_add.cpp test_bfloat16.cpp test_complex_types.cpp test_auxiliary.cpp ${ROCSPARSE_TEST_GTEST_SOURCES} ${ROCSPARSE_TEST_SOURCES} ${ROCSPARSE_CLIENTS_COMMON} ${ROCSPARSE_CLIENTS_TESTINGS})
 endif()
 
 # Set GOOGLE_TEST definition

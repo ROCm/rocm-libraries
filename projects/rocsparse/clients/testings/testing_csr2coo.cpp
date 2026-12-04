@@ -25,30 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csr2coo_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptors
-    rocsparse_local_mat_descr local_csr_descr;
-    rocsparse_local_mat_descr local_bsr_descr;
-
-    rocsparse_handle           handle      = local_handle;
-    const rocsparse_int*       csr_row_ptr = (const rocsparse_int*)0x4;
-    const rocsparse_int        nnz         = safe_size;
-    const rocsparse_int        m           = safe_size;
-    rocsparse_int*             coo_row_ind = (rocsparse_int*)0x4;
-    const rocsparse_index_base idx_base    = rocsparse_index_base_zero;
-
-#define PARAMS handle, csr_row_ptr, nnz, m, coo_row_ind, idx_base
-    bad_arg_analysis(rocsparse_csr2coo, PARAMS);
-#undef PARAMS
-}
-
-template <typename T>
 void testing_csr2coo(const Arguments& arg)
 {
     rocsparse_matrix_factory<T> matrix_factory(arg);
@@ -123,7 +99,6 @@ void testing_csr2coo(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_csr2coo_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csr2coo<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

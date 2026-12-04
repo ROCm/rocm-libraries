@@ -731,11 +731,6 @@ namespace rocsparse_clients
 }
 
 template <typename I, typename J, typename T>
-void testing_sptrsv_bad_arg(const Arguments& arg)
-{
-}
-
-template <typename I, typename J, typename T>
 void testing_sptrsv(const Arguments& arg)
 {
 
@@ -989,7 +984,6 @@ void testing_sptrsv(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                             \
-    template void testing_sptrsv_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_sptrsv<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

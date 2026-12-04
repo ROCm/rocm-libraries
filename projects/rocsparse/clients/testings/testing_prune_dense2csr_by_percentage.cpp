@@ -26,101 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_prune_dense2csr_by_percentage_bad_arg(const Arguments& arg)
-{
-    static const size_t  safe_size                = 100;
-    static rocsparse_int h_nnz_total_dev_host_ptr = 100;
-    static size_t        h_buffer_size            = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    // Create info
-    rocsparse_local_mat_info local_info;
-
-    rocsparse_handle          handle                 = local_handle;
-    rocsparse_int             m                      = safe_size;
-    rocsparse_int             n                      = safe_size;
-    const T*                  A                      = (const T*)0x4;
-    rocsparse_int             lda                    = safe_size;
-    const rocsparse_mat_descr descr                  = local_descr;
-    T*                        csr_val                = (T*)0x4;
-    rocsparse_int*            csr_row_ptr            = (rocsparse_int*)0x4;
-    rocsparse_int*            csr_col_ind            = (rocsparse_int*)0x4;
-    rocsparse_int*            nnz_total_dev_host_ptr = &h_nnz_total_dev_host_ptr;
-    rocsparse_mat_info        info                   = local_info;
-    size_t*                   buffer_size            = &h_buffer_size;
-    void*                     temp_buffer            = (void*)0x4;
-
-    T percentage = static_cast<T>(1);
-
-#define PARAMS_BUFFER_SIZE \
-    handle, m, n, A, lda, percentage, descr, csr_val, csr_row_ptr, csr_col_ind, info, buffer_size
-#define PARAMS_NNZ \
-    handle, m, n, A, lda, percentage, descr, csr_row_ptr, nnz_total_dev_host_ptr, info, temp_buffer
-#define PARAMS \
-    handle, m, n, A, lda, percentage, descr, csr_val, csr_row_ptr, csr_col_ind, info, temp_buffer
-
-    {
-        int       nargs_to_exclude   = 3;
-        const int args_to_exclude[3] = {5, 7, 9};
-
-        select_bad_arg_analysis(rocsparse_prune_dense2csr_by_percentage_buffer_size<T>,
-                                nargs_to_exclude,
-                                args_to_exclude,
-                                PARAMS_BUFFER_SIZE);
-        select_bad_arg_analysis(rocsparse_prune_dense2csr_nnz_by_percentage<T>,
-                                nargs_to_exclude,
-                                args_to_exclude,
-                                PARAMS_NNZ);
-    }
-
-    {
-        int       nargs_to_exclude   = 3;
-        const int args_to_exclude[3] = {5, 7, 9};
-        select_bad_arg_analysis(
-            rocsparse_prune_dense2csr_by_percentage<T>, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_prune_dense2csr_by_percentage_buffer_size<T>(PARAMS_BUFFER_SIZE),
-        rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_dense2csr_nnz_by_percentage<T>(PARAMS_NNZ),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_dense2csr_by_percentage<T>(PARAMS),
-                            rocsparse_status_requires_sorted_storage);
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-    // Check percentage being less than 0
-    percentage = -10;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_prune_dense2csr_by_percentage_buffer_size<T>(PARAMS_BUFFER_SIZE),
-        rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_dense2csr_nnz_by_percentage<T>(PARAMS_NNZ),
-                            rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_dense2csr_by_percentage<T>(PARAMS),
-                            rocsparse_status_invalid_value);
-
-    // Check percentage being greater than 100
-    percentage = 110;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_prune_dense2csr_by_percentage_buffer_size<T>(PARAMS_BUFFER_SIZE),
-        rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_dense2csr_nnz_by_percentage<T>(PARAMS_NNZ),
-                            rocsparse_status_invalid_value);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_dense2csr_by_percentage<T>(PARAMS),
-                            rocsparse_status_invalid_value);
-#undef PARAMS
-#undef PARAMS_NNZ
-#undef PARAMS_BUFFER_SIZE
-}
-
-template <typename T>
 void testing_prune_dense2csr_by_percentage(const Arguments& arg)
 {
     int64_t              M    = arg.M;
@@ -325,7 +230,6 @@ void testing_prune_dense2csr_by_percentage(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                                    \
-    template void testing_prune_dense2csr_by_percentage_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_prune_dense2csr_by_percentage<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

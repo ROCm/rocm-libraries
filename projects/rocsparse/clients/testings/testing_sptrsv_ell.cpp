@@ -114,11 +114,6 @@ static void expect_sptrsv_ell_singularity(rocsparse_handle       handle,
 }
 
 template <typename I, typename T>
-void testing_sptrsv_ell_bad_arg(const Arguments& arg)
-{
-}
-
-template <typename I, typename T>
 void testing_sptrsv_ell(const Arguments& arg)
 {
     if(arg.M != arg.N)
@@ -405,7 +400,6 @@ void testing_sptrsv_ell(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                                 \
-    template void testing_sptrsv_ell_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_sptrsv_ell<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

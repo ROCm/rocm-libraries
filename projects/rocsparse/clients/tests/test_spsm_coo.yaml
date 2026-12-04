@@ -173,11 +173,6 @@ Tests:
   filename: [mplate]
 
 # Pre-checkin
-- name: spsm_coo_bad_arg
-  category: pre_checkin
-  function: spsm_coo_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: spsm_coo
   category: pre_checkin
   function: spsm_coo

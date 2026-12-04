@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: prune_csr2csr_bad_arg
-  category: pre_checkin
-  function: prune_csr2csr_bad_arg
-  precision: *single_only_precisions
-
 - name: pune_csr2csr
   category: quick
   function: prune_csr2csr

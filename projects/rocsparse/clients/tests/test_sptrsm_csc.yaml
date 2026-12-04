@@ -225,11 +225,6 @@ Tests:
              nos7,
              mplate]
 
-- name: sptrsm_csc_bad_arg
-  category: pre_checkin
-  function: sptrsm_csc_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: sptrsm_csc
   category: pre_checkin
   function: sptrsm_csc

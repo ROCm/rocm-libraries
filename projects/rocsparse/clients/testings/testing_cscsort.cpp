@@ -25,39 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_cscsort_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             n           = safe_size;
-    rocsparse_int             nnz         = safe_size;
-    const rocsparse_mat_descr descr       = local_descr;
-    rocsparse_int*            csc_col_ptr = (rocsparse_int*)0x4;
-    rocsparse_int*            csc_row_ind = (rocsparse_int*)0x4;
-    size_t*                   buffer_size = (size_t*)0x4;
-    void*                     temp_buffer = (void*)0x4;
-
-    int            nargs_to_exclude   = 1;
-    const int      args_to_exclude[1] = {7};
-    rocsparse_int* perm               = nullptr;
-
-#define PARAMS_BUFFER_SIZE handle, m, n, nnz, csc_col_ptr, csc_row_ind, buffer_size
-#define PARAMS handle, m, n, nnz, descr, csc_col_ptr, csc_row_ind, perm, temp_buffer
-    bad_arg_analysis(rocsparse_cscsort_buffer_size, PARAMS_BUFFER_SIZE);
-    select_bad_arg_analysis(rocsparse_cscsort, nargs_to_exclude, args_to_exclude, PARAMS);
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS
-}
-
-template <typename T>
 void testing_cscsort(const Arguments& arg)
 {
     rocsparse_matrix_factory<T> matrix_factory(arg);
@@ -201,7 +168,6 @@ void testing_cscsort(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_cscsort_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_cscsort<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

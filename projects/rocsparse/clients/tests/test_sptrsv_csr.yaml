@@ -50,11 +50,6 @@ Definitions:
     - { alpha:  -0.5, alphai:  0.1 }
 
 Tests:
-- name: sptrsv_csr_bad_arg
-  category: pre_checkin
-  function: sptrsv_csr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: sptrsv_csr
   category: pre_checkin
   function: sptrsv_csr

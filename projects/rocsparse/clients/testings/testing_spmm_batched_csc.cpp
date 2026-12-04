@@ -26,126 +26,6 @@
 #include <tuple>
 
 template <typename I, typename J, typename A, typename B, typename C, typename T>
-void testing_spmm_batched_csc_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle      = local_handle;
-    J                    m           = safe_size;
-    J                    n           = safe_size;
-    J                    k           = safe_size;
-    I                    nnz         = safe_size;
-    void*                csc_val     = (void*)0x4;
-    void*                csc_col_ptr = (void*)0x4;
-    void*                csc_row_ind = (void*)0x4;
-    void*                dense_B     = (void*)0x4;
-    void*                dense_C     = (void*)0x4;
-    size_t*              buffer_size = (size_t*)0x4;
-    void*                temp_buffer = (void*)0x4;
-    rocsparse_operation  trans_A     = rocsparse_operation_none;
-    rocsparse_operation  trans_B     = rocsparse_operation_none;
-    rocsparse_index_base base        = rocsparse_index_base_zero;
-    rocsparse_order      order_B     = rocsparse_order_column;
-    rocsparse_order      order_C     = rocsparse_order_column;
-    rocsparse_spmm_alg   alg         = rocsparse_spmm_alg_default;
-    rocsparse_spmm_stage stage       = rocsparse_spmm_stage_compute;
-
-    rocsparse_indextype itype = get_indextype<I>();
-    rocsparse_indextype jtype = get_indextype<J>();
-    rocsparse_datatype  atype = get_datatype<A>();
-    rocsparse_datatype  btype = get_datatype<B>();
-    rocsparse_datatype  ctype = get_datatype<C>();
-    rocsparse_datatype  ttype = get_datatype<T>();
-
-    T alpha = static_cast<T>(1.0);
-    T beta  = static_cast<T>(0.0);
-
-    // SpMM structures
-    static const bool     use_csc_format = true;
-    rocsparse_local_spmat local_mat_A(
-        m, k, nnz, csc_col_ptr, csc_row_ind, csc_val, itype, jtype, base, atype, use_csc_format);
-    rocsparse_local_dnmat local_mat_B(k, n, k, dense_B, btype, order_B);
-    rocsparse_local_dnmat local_mat_C(m, n, m, dense_C, ctype, order_C);
-
-    rocsparse_spmat_descr mat_A = local_mat_A;
-    rocsparse_dnmat_descr mat_B = local_mat_B;
-    rocsparse_dnmat_descr mat_C = local_mat_C;
-
-#define PARAMS                                                                                    \
-    handle, trans_A, trans_B, &alpha, mat_A, mat_B, &beta, mat_C, ttype, alg, stage, buffer_size, \
-        temp_buffer
-
-    rocsparse_int batch_count_A;
-    rocsparse_int batch_count_B;
-    rocsparse_int batch_count_C;
-    int64_t       offsets_batch_stride_A;
-    int64_t       rows_values_batch_stride_A;
-    int64_t       batch_stride_B;
-    int64_t       batch_stride_C;
-
-    // C_i = A * B_i
-    batch_count_A              = 1;
-    batch_count_B              = 10;
-    batch_count_C              = 5;
-    offsets_batch_stride_A     = 0;
-    rows_values_batch_stride_A = 0;
-    batch_stride_B             = k * n;
-    batch_stride_C             = m * n;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_csc_set_strided_batch(
-            mat_A, batch_count_A, offsets_batch_stride_A, rows_values_batch_stride_A),
-        rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_spmm(PARAMS), rocsparse_status_invalid_value);
-
-    // C_i = A_i * B
-    batch_count_A              = 10;
-    batch_count_B              = 1;
-    batch_count_C              = 5;
-    offsets_batch_stride_A     = (k + 1);
-    rows_values_batch_stride_A = nnz;
-    batch_stride_B             = 0;
-    batch_stride_C             = m * n;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_csc_set_strided_batch(
-            mat_A, batch_count_A, offsets_batch_stride_A, rows_values_batch_stride_A),
-        rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_spmm(PARAMS), rocsparse_status_invalid_value);
-
-    // C_i = A_i * B_i
-    batch_count_A              = 10;
-    batch_count_B              = 10;
-    batch_count_C              = 5;
-    offsets_batch_stride_A     = (k + 1);
-    rows_values_batch_stride_A = nnz;
-    batch_stride_B             = k * n;
-    batch_stride_C             = m * n;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_csc_set_strided_batch(
-            mat_A, batch_count_A, offsets_batch_stride_A, rows_values_batch_stride_A),
-        rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_B, batch_count_B, batch_stride_B),
-                            rocsparse_status_success);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dnmat_set_strided_batch(mat_C, batch_count_C, batch_stride_C),
-                            rocsparse_status_success);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_spmm(PARAMS), rocsparse_status_invalid_value);
-#undef PARAMS
-}
-
-template <typename I, typename J, typename A, typename B, typename C, typename T>
 void testing_spmm_batched_csc(const Arguments& arg)
 {
     J                    M               = arg.M;
@@ -481,13 +361,9 @@ void testing_spmm_batched_csc(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                      \
-    template void testing_spmm_batched_csc_bad_arg<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
-        const Arguments& arg);                                                                \
     template void testing_spmm_batched_csc<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(         \
         const Arguments& arg)
 #define INSTANTIATE_MIXED(ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE)                           \
-    template void testing_spmm_batched_csc_bad_arg<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>( \
-        const Arguments& arg);                                                                \
     template void testing_spmm_batched_csc<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>(         \
         const Arguments& arg)
 

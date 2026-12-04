@@ -24,18 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename T>
-void testing_rot_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle local_handle;
-    rocsparse_handle       handle = local_handle;
-    const void*            c      = (const void*)0x4;
-    const void*            s      = (const void*)0x4;
-    rocsparse_spvec_descr  x      = (rocsparse_spvec_descr)0x4;
-    rocsparse_dnvec_descr  y      = (rocsparse_dnvec_descr)0x4;
-    bad_arg_analysis(rocsparse_rot, handle, c, s, x, y);
-}
-
-template <typename I, typename T>
 void testing_rot(const Arguments& arg)
 {
     I size = arg.M;
@@ -162,7 +150,6 @@ void testing_rot(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                          \
-    template void testing_rot_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_rot<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: csrcolor_bad_arg
-  category: pre_checkin
-  function: csrcolor_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrcolor
   category: pre_checkin
   function: csrcolor

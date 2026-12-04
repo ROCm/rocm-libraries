@@ -78,7 +78,7 @@ The functional suites that read `.csr` inputs need the SuiteSparse test matrices
 | Host-pure util / enum / type helper | `ctest -R '^rocsparse-unit-test$'` (or `./clients/staging/rocsparse-unit-test`) | No |
 | Internal primitive / kernel / info struct | `ctest -R '^rocsparse-unit-test-device$'`, or `HIP_VISIBLE_DEVICES=0 gpu-run ./clients/staging/rocsparse-unit-test-device` | Yes |
 | The PR tier, including both unit binaries | `ctest -L standard` | Yes (the device unit binary needs a GPU; the CPU binary does not) |
-| Argument/format validation only | `./clients/staging/rocsparse-test --gtest_filter='*bad_arg*'` | No (bad-arg cases are host-side) |
+| Argument/format validation only | `./clients/staging/rocsparse-test --gtest_filter='*pre_checkin*BadArg*'` | No (bad-arg cases are host-side) |
 
 On the single-GPU container, run through the serializer pinned to device 0:
 
@@ -136,10 +136,12 @@ split into two binaries:
 In addition, the integration binary `rocsparse-test` carries the hardware-independent cases that are
 naturally expressed through its YAML pipeline rather than as standalone units:
 
-* **Bad-argument tests:** routines in the YAML suite have a `testing_<routine>_bad_arg`
-  implementation (`clients/testings/testing_<routine>.cpp`) exercised through YAML
-  `function: <routine>_bad_arg` entries. These validate null-pointer handling, invalid sizes,
-  unsupported types, and status-code propagation, and do not require a kernel launch.
+* **Bad-argument tests:** plain GoogleTest typed tests in `clients/unittests/bad_args/`
+  (`unit_test_device_<category>_<routine>_bad_arg.cpp`, compiled into `rocsparse-test` and registered as
+  `pre_checkin` `<Routine>BadArg` suites). They are not driven by YAML. Each test records the argument
+  name and index the library blames (`bad_arg_ut::bad_arg_recorder`) and checks the returned status. They
+  validate null-pointer handling, invalid sizes, unsupported types, and status-code propagation, and do
+  not require a kernel launch.
 * **Auxiliary API tests:** `clients/tests/test_auxiliary.cpp` (`TEST(auxiliary_pre_checkin, ...)`)
   covers handle create/destroy and descriptor management directly.
 
@@ -152,7 +154,7 @@ is downloaded with `-DALLOW_FETCH_DEPS=ON`).
 into the two binaries. This is distinct from the integration suite's three-layer per-routine pattern
 (`clients/tests/test_<routine>.yaml` → `test_<routine>.cpp` → `clients/testings/testing_<routine>.cpp`,
 expanded by `clients/common/rocsparse_gentest.py` into `rocsparse_test.data`), which drives the
-`_bad_arg` and numerical cases.
+numerical cases.
 
 **How to run:** `ctest -L standard` runs both unit binaries together with the `standard`
 integration category (the device binary still needs a GPU). To run one binary,
@@ -160,7 +162,7 @@ integration category (the device binary still needs a GPU). To run one binary,
 unit binary, and `ctest -R '^rocsparse-unit-test-device$'` (or
 `HIP_VISIBLE_DEVICES=0 gpu-run ./clients/staging/rocsparse-unit-test-device`) is the device unit
 binary. The same labels exist for `quick`, `comprehensive`, and `full`. The integration binary's
-host-side subset runs via `./clients/staging/rocsparse-test --gtest_filter='*bad_arg*'` (a
+host-side subset runs via `./clients/staging/rocsparse-test --gtest_filter='*pre_checkin*BadArg*'` (a
 device/driver may be initialized, but no compute kernel is launched).
 
 **What is NOT covered by the CPU-only unit binary:** numerical correctness of routines, kernel
@@ -234,7 +236,7 @@ directory is set with `--matrices-dir` or `ROCSPARSE_CLIENTS_MATRICES_DIR`.
 **What requires GPU hardware:** all numerical-correctness and conversion cases.
 
 **What runs without
-a compute kernel:** `*bad_arg*` and auxiliary API cases.
+a compute kernel:** `*BadArg*` and auxiliary API cases.
 
 **Managed-memory (HMM) coverage:** on gfx90a/gfx942 the legacy Jenkins lane executes the entire
 pre-checkin filter twice — once with `HSA_XNACK=0` and once with `HSA_XNACK=1` — to cover managed
@@ -295,7 +297,7 @@ visible or reproducible from this repository.
 rocSPARSE owns its kernels, but nearly all numerical behavior is only observable on real AMD
 hardware, so the strategy is still integration-dominant: a large YAML-driven GoogleTest suite runs
 each routine on-device and validates against a host reference. The hardware-independent surface
-(argument validation, handle/descriptor lifecycle, auxiliary API) is exercised by the `*bad_arg*`
+(argument validation, handle/descriptor lifecycle, auxiliary API) is exercised by the `*BadArg*`
 and auxiliary cases inside that integration binary. Alongside this, a dedicated unit-test layer
 (`clients/unittests/`) tests individual components in isolation: a fast CPU-only
 `rocsparse-unit-test` for host-pure logic and a `rocsparse-unit-test-device` that launches
@@ -539,7 +541,7 @@ device configurations are not ASAN-covered.
 | New host-pure utility or internal building block (no GPU) | A unit test in `clients/unittests/` built into `rocsparse-unit-test`; compile the internal `.cpp` under test directly into the binary |
 | New internal kernel/primitive / info struct to test in isolation | A unit test built into `rocsparse-unit-test-device` (runs on GPU via the serializer) |
 | New public C-API host-path coverage that needs a device but not a YAML matrix | A unit test in `rocsparse-unit-test-device` that links `roc::rocsparse` (no compile-in TU) |
-| New argument/format validation or status-code path | A `testing_<routine>_bad_arg` case (host-side, no kernel) |
+| New argument/format validation or status-code path | A bad-arg unit test in `clients/unittests/bad_args/` (host-side, no kernel) |
 | New or changed on-device routine behavior | A YAML case in `test_<routine>.yaml` at the appropriate tier, validated against the host reference |
 | New data type or index type | Extend the typed config (`rocsparse_test_config*`); the parameterized suite picks up the combinations |
 | Bug fix | A regression case that fails before the fix; if it exposes a still-open defect, tag `category: known_bug` with a tracking issue |

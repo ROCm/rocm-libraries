@@ -46,11 +46,6 @@ Definitions:
     - { M: 505193, N: 505193 }
 
 Tests:
-- name: csritilu0_ex_bad_arg
-  category: pre_checkin
-  function: csritilu0_ex_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csritilu0_ex
   category: quick
   function: csritilu0_ex

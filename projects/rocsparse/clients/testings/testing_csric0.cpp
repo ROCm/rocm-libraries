@@ -405,131 +405,6 @@ static void test_csric0_matrix(rocsparse_local_handle&    handle,
 }
 
 template <typename T>
-void testing_csric0_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    // Create matrix info
-    rocsparse_local_mat_info local_info;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             nnz         = safe_size;
-    const rocsparse_mat_descr descr       = local_descr;
-    T*                        csr_val     = (T*)0x4;
-    const rocsparse_int*      csr_row_ptr = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind = (const rocsparse_int*)0x4;
-    rocsparse_mat_info        info        = local_info;
-    rocsparse_analysis_policy analysis    = rocsparse_analysis_policy_force;
-    rocsparse_solve_policy    solve       = rocsparse_solve_policy_auto;
-    size_t*                   buffer_size = (size_t*)0x4;
-    void*                     temp_buffer = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE \
-    handle, m, nnz, descr, csr_val, csr_row_ptr, csr_col_ind, info, buffer_size
-#define PARAMS_ANALYSIS \
-    handle, m, nnz, descr, csr_val, csr_row_ptr, csr_col_ind, info, analysis, solve, temp_buffer
-#define PARAMS handle, m, nnz, descr, csr_val, csr_row_ptr, csr_col_ind, info, solve, temp_buffer
-
-    auto_testing_bad_arg(rocsparse_csric0_buffer_size<T>, PARAMS_BUFFER_SIZE);
-    auto_testing_bad_arg(rocsparse_csric0_analysis<T>, PARAMS_ANALYSIS);
-    auto_testing_bad_arg(rocsparse_csric0<T>, PARAMS);
-
-    for(auto val : rocsparse_matrix_type_t::values)
-    {
-        if(val != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, val));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_analysis<T>(PARAMS_ANALYSIS),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csric0<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_analysis<T>(PARAMS_ANALYSIS),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS
-
-    // Test rocsparse_csric0_zero_pivot()
-    rocsparse_int position = -1;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_zero_pivot(nullptr, info, &position),
-                            rocsparse_status_invalid_handle);
-
-    // Test rocsparse_csric0_singular_pivot()
-    rocsparse_int singular_position = -1;
-
-    {
-
-        auto st = rocsparse_csric0_singular_pivot(nullptr, info, &singular_position);
-        EXPECT_ROCSPARSE_STATUS(st, rocsparse_status_invalid_handle);
-    }
-
-    // Test rocsparse_csric0_clear()
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_clear(nullptr, info), rocsparse_status_invalid_handle);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_clear(handle, nullptr),
-                            rocsparse_status_invalid_pointer);
-
-    // Test rocsparse_csric0_set_tolerance()
-    {
-        static constexpr int nargs_to_exclude                  = 1;
-        const int            args_to_exclude[nargs_to_exclude] = {2};
-        const double         tol                               = 0.0;
-        select_bad_arg_analysis(
-            rocsparse_csric0_set_tolerance, nargs_to_exclude, args_to_exclude, handle, info, tol);
-        EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_set_tolerance(handle, info, -1.0),
-                                rocsparse_status_invalid_value);
-    }
-
-    // Additional tests for invalid zero matrices
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_csric0_buffer_size<T>(
-            handle, safe_size, safe_size, descr, nullptr, csr_row_ptr, nullptr, info, buffer_size),
-        rocsparse_status_invalid_pointer);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0_analysis<T>(handle,
-                                                         safe_size,
-                                                         safe_size,
-                                                         descr,
-                                                         nullptr,
-                                                         csr_row_ptr,
-                                                         nullptr,
-                                                         info,
-                                                         rocsparse_analysis_policy_reuse,
-                                                         rocsparse_solve_policy_auto,
-                                                         temp_buffer),
-                            rocsparse_status_invalid_pointer);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csric0<T>(handle,
-                                                safe_size,
-                                                safe_size,
-                                                descr,
-                                                nullptr,
-                                                csr_row_ptr,
-                                                nullptr,
-                                                info,
-                                                rocsparse_solve_policy_auto,
-                                                temp_buffer),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename T>
 void testing_csric0(const Arguments& arg)
 {
     rocsparse_int             M      = arg.M;
@@ -945,7 +820,6 @@ void testing_csric0(const Arguments& arg)
     }
 }
 #define INSTANTIATE(TYPE)                                             \
-    template void testing_csric0_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csric0<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

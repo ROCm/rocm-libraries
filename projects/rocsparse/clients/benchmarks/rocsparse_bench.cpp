@@ -27,8 +27,6 @@
 
 #include "rocsparse_bench.hpp"
 #include "rocsparse_bench_cmdlines.hpp"
-#include "test_check.hpp"
-bool test_check::s_auto_testing_bad_arg;
 
 // Return version.
 std::string rocsparse_get_version()

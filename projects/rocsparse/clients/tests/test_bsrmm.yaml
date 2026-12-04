@@ -103,11 +103,6 @@ Tests:
   filename: [qc2534]
 
 # Pre_checkin
-- name: bsrmm_bad_arg
-  category: pre_checkin
-  function: bsrmm_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrmm
   category: pre_checkin
   function: bsrmm

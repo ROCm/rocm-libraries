@@ -82,14 +82,6 @@ namespace
 }
 
 template <typename I, typename J, typename T>
-void testing_sptrsv_csc_bad_arg(const Arguments& arg)
-{
-    //
-    // Bad args of sptrsv is already tested in testing_sptrsv_csr_bad_arg
-    //
-}
-
-template <typename I, typename J, typename T>
 void testing_sptrsv_csc(const Arguments& arg)
 {
     rocsparse_error* p_error = nullptr;
@@ -327,7 +319,6 @@ void testing_sptrsv_csc(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                 \
-    template void testing_sptrsv_csc_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_sptrsv_csc<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

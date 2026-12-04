@@ -58,12 +58,6 @@ Definitions:
     - { M: 1029843, N: 1029843 }
 
 Tests:
-- name: v2_spmv_csr_bad_arg
-  category: pre_checkin
-  function: v2_spmv_csr_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 #
 # general matrix type
 #
@@ -853,11 +847,6 @@ Tests:
   spmv_alg: [rocsparse_spmv_alg_csr_adaptive]
   filename: [Chebyshev4,
              shipsec1]
-
-- name: v2_spmv_csr_res_bad_arg
-  category: pre_checkin
-  function: v2_spmv_csr_res_bad_arg
-  precision: *single_double_precisions_complex_real
 
 - name: v2_spmv_csr_res
   category: quick

@@ -43,11 +43,6 @@ Definitions:
     - { alpha:  -0.5, beta:  0.5,  alphai:  1.0, betai: -0.5 }
 
 Tests:
-- name: bsrxmv_bad_arg
-  category: pre_checkin
-  function: bsrxmv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrxmv
   category: pre_checkin
   function: bsrxmv

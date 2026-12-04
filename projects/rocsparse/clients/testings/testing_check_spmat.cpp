@@ -26,52 +26,6 @@
 #include <testing_check_spmat_dispatch.hpp>
 
 template <typename I, typename J, typename T>
-void testing_check_spmat_bad_arg(const Arguments& arg)
-{
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle            handle = local_handle;
-    rocsparse_check_spmat_stage stage  = rocsparse_check_spmat_stage_compute;
-    rocsparse_spmat_descr       mat    = (rocsparse_spmat_descr)0x4;
-
-    rocsparse_data_status* data_status = (rocsparse_data_status*)0x4;
-
-    int       nargs_to_exclude   = 2;
-    const int args_to_exclude[2] = {4, 5};
-
-#define PARAMS handle, mat, data_status, stage, buffer_size, temp_buffer
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(rocsparse_check_spmat, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(rocsparse_check_spmat, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(rocsparse_check_spmat, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(rocsparse_check_spmat, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-#undef PARAMS
-
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_check_spmat(handle, mat, data_status, stage, nullptr, nullptr),
-        rocsparse_status_invalid_pointer);
-}
-
-template <typename I, typename J, typename T>
 void testing_check_spmat(const Arguments& arg)
 {
     switch(arg.formatA)
@@ -117,7 +71,6 @@ void testing_check_spmat(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                  \
-    template void testing_check_spmat_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_check_spmat<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

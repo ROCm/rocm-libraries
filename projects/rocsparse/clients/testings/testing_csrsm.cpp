@@ -25,101 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csrsm_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    T h_alpha = static_cast<T>(1);
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    // Create matrix info
-    rocsparse_local_mat_info local_info;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_operation       trans_A     = rocsparse_operation_none;
-    rocsparse_operation       trans_B     = rocsparse_operation_none;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             nrhs        = safe_size;
-    rocsparse_int             nnz         = safe_size;
-    const T*                  alpha       = &h_alpha;
-    const rocsparse_mat_descr descr       = local_descr;
-    const T*                  csr_val     = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind = (const rocsparse_int*)0x4;
-    T*                        B           = (T*)0x4;
-    rocsparse_int             ldb         = safe_size;
-    rocsparse_mat_info        info        = local_info;
-    rocsparse_analysis_policy analysis    = rocsparse_analysis_policy_force;
-    rocsparse_solve_policy    solve       = rocsparse_solve_policy_auto;
-    rocsparse_solve_policy    policy      = rocsparse_solve_policy_auto;
-    size_t                    local_buffer_size;
-    size_t*                   buffer_size = &local_buffer_size;
-    void*                     temp_buffer = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE                                                                      \
-    handle, trans_A, trans_B, m, nrhs, nnz, alpha, descr, csr_val, csr_row_ptr, csr_col_ind, B, \
-        ldb, info, policy, buffer_size
-    bad_arg_analysis(rocsparse_csrsm_buffer_size<T>, PARAMS_BUFFER_SIZE);
-
-#define PARAMS_ANALYSIS                                                                         \
-    handle, trans_A, trans_B, m, nrhs, nnz, alpha, descr, csr_val, csr_row_ptr, csr_col_ind, B, \
-        ldb, info, analysis, solve, temp_buffer
-    bad_arg_analysis(rocsparse_csrsm_analysis<T>, PARAMS_ANALYSIS);
-
-#define PARAMS_SOLVE                                                                            \
-    handle, trans_A, trans_B, m, nrhs, nnz, alpha, descr, csr_val, csr_row_ptr, csr_col_ind, B, \
-        ldb, info, policy, temp_buffer
-    bad_arg_analysis(rocsparse_csrsm_solve<T>, PARAMS_SOLVE);
-
-    for(auto matrix_type : rocsparse_matrix_type_t::values)
-    {
-        if(matrix_type != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, matrix_type));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_analysis<T>(PARAMS_ANALYSIS),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_solve<T>(PARAMS_SOLVE),
-                                    rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_analysis<T>(PARAMS_ANALYSIS),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_solve<T>(PARAMS_SOLVE),
-                            rocsparse_status_requires_sorted_storage);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-    // Test rocsparse_csrsm_zero_pivot()
-    rocsparse_int position;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_zero_pivot(nullptr, info, &position),
-                            rocsparse_status_invalid_handle);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_zero_pivot(handle, nullptr, &position),
-                            rocsparse_status_invalid_pointer);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_zero_pivot(handle, info, nullptr),
-                            rocsparse_status_invalid_pointer);
-
-    // Test rocsparse_csrsm_clear()
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_clear(nullptr, info), rocsparse_status_invalid_handle);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsm_clear(handle, nullptr),
-                            rocsparse_status_invalid_pointer);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS_SOLVE
-}
-
-template <typename T>
 void testing_csrsm(const Arguments& arg)
 {
     rocsparse_operation       transA    = arg.transA;
@@ -480,7 +385,6 @@ void testing_csrsm(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_csrsm_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csrsm<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);
