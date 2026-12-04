@@ -594,6 +594,66 @@ TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfR
     EXPECT_EQ(mlaAnchored, mlaWidths) << "an MLA pair no archetype anchors";
 }
 
+TEST_P(TestShippedSdpaRealism, EveryArchetypeHasADrawTheDeclarationAdmits)
+{
+    // An archetype is a recorded workload, so the declaration must admit it somewhere. The test
+    // above draws under one default combination, which an archetype pinning a form, a window
+    // or a mask (alibi, paged, dbias, dsink, local windows) never fits, so it would not notice
+    // such an archetype refused by every constraint-consistent combination. Here each archetype
+    // is drawn under the live combinations its own categorical values allow, until one draw
+    // satisfies the constraints.
+    const auto metadata = test::shippedOperation(GetParam());
+    ASSERT_FALSE(metadata.archetypes.empty());
+    size_t total = 0;
+    const auto live = detail::categoricalCombinations(
+        metadata.parameters, 0, 0, total, [&metadata](const ProblemPoint& combination) {
+            return !detail::excludedByCategoricals(metadata, combination);
+        });
+    for(const auto& archetype : metadata.archetypes)
+    {
+        // The combination takes, on each axis the archetype pins, one of its literal values.
+        const auto fits = [&archetype](const ProblemPoint& combination) {
+            for(const auto& [name, declared] : archetype.values)
+            {
+                const auto fixed = combination.find(name);
+                if(fixed == combination.end())
+                {
+                    continue;
+                }
+                const bool listed
+                    = std::any_of(declared.begin(), declared.end(), [&](const nlohmann::json& v) {
+                          const auto literal = detail::archetypeValue(v, ProblemPoint{});
+                          return !literal.has_value() || *literal == fixed->second;
+                      });
+                if(!listed)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        std::mt19937_64 rng(13);
+        size_t fitting = 0;
+        bool admitted = false;
+        for(size_t index = 0; index < live.size() && !admitted; ++index)
+        {
+            if(!fits(live[index]))
+            {
+                continue;
+            }
+            ++fitting;
+            for(int draw = 0; draw < 16 && !admitted; ++draw)
+            {
+                const auto point = detail::drawFromArchetype(metadata, archetype, live[index], rng);
+                admitted = point.has_value() && detail::satisfiesConstraints(metadata, *point);
+            }
+        }
+        EXPECT_TRUE(admitted) << GetParam() << " " << archetype.name << ": none of the " << fitting
+                              << " live combinations it fits admits a draw of it";
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
                          TestShippedSdpaRealism,
                          ::testing::Values("sdpa_fwd", "sdpa_bwd"));
