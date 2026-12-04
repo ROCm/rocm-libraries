@@ -109,14 +109,14 @@ Tests:
   unit_check: 0
   norm_check: 1
   gpu_arch: '950'
-# rocRoller-off build only. rocRoller's first ranked tile for this problem is a
+# Both builds. rocRoller's first ranked tile for this problem is a
 # 32x32x128 Stream-K tile, so both APIs must serve the checked-in Stream-K
 # kernel for it, at the default uniform-summation-order setting, and get the
 # right answer.
 - name: rocroller_streamk_kernel
   category: pre_checkin
   function:
-    rocroller_off_matmul:
+    rocroller_checked_in_matmul:
     - { a_type: f8_r, b_type: f8_r, c_type: f16_r, d_type: f16_r, compute_type: c_f32_r, scaleA: 3, scaleB: 3, scale_type: f32_r }
   M: [128]
   N: [1024]
@@ -139,7 +139,7 @@ Tests:
 - name: rocroller_streamk_after_unbuildable_tile
   category: pre_checkin
   function:
-    rocroller_off_matmul:
+    rocroller_checked_in_matmul:
     - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 3, scaleB: 3, scale_type: f32_r }
   M: [96]
   N: [32]
