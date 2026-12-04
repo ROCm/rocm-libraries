@@ -162,10 +162,12 @@ static SplitBarrierPairs splitBarrierPairs(const RegionDAG& dag) {
 /// Both halves are pinned. `owner.anchor` names the fence by its signal, and the token edges all
 /// land on the wait, so pinning the anchor alone gives the halves different windows to drift in.
 static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
-                               const GirPlanFenceCoverage& fenceCoverage) {
+                               const GirPlanFenceCoverage& fenceCoverage,
+                               const GirFenceWindowConstraints& windowConstraints) {
     const size_t covered = std::min(hazards.hazards.size(), fenceCoverage.byHazard.size());
     if (covered == 0) return;
     const SplitBarrierPairs pairs = splitBarrierPairs(dag);
+
     for (size_t h = 0; h < covered; ++h) {
         const GirFrameHazard& hazard = hazards.hazards[h];
         if (!hazard.crossAgent) continue;
@@ -189,13 +191,66 @@ static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Res
             }
         }
     }
+
+    for (const auto& [anchor, paths] : windowConstraints.byAnchor) {
+        auto pair = pairs.find(anchor);
+        if (pair == pairs.end()) continue;
+        StinkyInstruction* signal = pair->second.first;
+        StinkyInstruction* wait = pair->second.second;
+        auto signalIt = dag.instToId.find(signal);
+        auto waitIt = dag.instToId.find(wait);
+        if (signalIt == dag.instToId.end() || waitIt == dag.instToId.end()) continue;
+
+        const unsigned signalId = signalIt->second;
+        const unsigned waitId = waitIt->second;
+        for (const GirFenceWindowPath& path : paths) {
+            const bool hasPrecedingExact =
+                std::any_of(path.precedingExactReads.begin(), path.precedingExactReads.end(),
+                            [&](StinkyInstruction* read) {
+                                auto readIt = dag.instToId.find(read);
+                                return readIt != dag.instToId.end() && readIt->second < signalId;
+                            });
+            if (hasPrecedingExact) continue;
+
+            std::vector<StinkyInstruction*> beforeSignal;
+            for (StinkyInstruction* read : path.readsBeforeSignal) {
+                auto readIt = dag.instToId.find(read);
+                if (readIt == dag.instToId.end() || readIt->second >= signalId) continue;
+                if (hasPath(dag.graph, readIt->second, signalId) &&
+                    hasPath(dag.graph, readIt->second, waitId))
+                    continue;
+                beforeSignal.push_back(read);
+            }
+            std::vector<StinkyInstruction*> afterWait;
+            for (StinkyInstruction* read : path.readsAfterWait) {
+                auto readIt = dag.instToId.find(read);
+                if (readIt == dag.instToId.end() || readIt->second <= waitId) continue;
+                if (hasPath(dag.graph, signalId, readIt->second) &&
+                    hasPath(dag.graph, waitId, readIt->second))
+                    continue;
+                afterWait.push_back(read);
+            }
+            if (!beforeSignal.empty() && !afterWait.empty()) continue;
+
+            for (StinkyInstruction* read : beforeSignal) {
+                orderForwardInRegion(dag, read, signal,
+                                     "GIR WAR path cannot cross split fence signal");
+                orderForwardInRegion(dag, read, wait, "GIR WAR path cannot cross split fence wait");
+            }
+            for (StinkyInstruction* read : afterWait) {
+                orderForwardInRegion(dag, signal, read,
+                                     "GIR split fence signal cannot cross WAR path");
+                orderForwardInRegion(dag, wait, read, "GIR split fence wait cannot cross WAR path");
+            }
+        }
+    }
 }
 
 /// Keep the pieces of one fence in their emitted order.  The two halves of the barrier share no
 /// register, so nothing else stops the wait from being issued first.
 static void chainGirFencePieces(RegionDAG& dag) {
-    // Pre-schedule GIR placement materializes a physical split barrier without a GirActionData
-    // action. Keep its signal before its wait explicitly, including the case where block-local
+    // Pre-schedule placement materializes a physical split barrier without a shared action
+    // identity. Keep its signal before its wait explicitly, including the case where block-local
     // scheduling needs no memory token on either half.
     DAGNode* pendingSignal = nullptr;
     for (DAGNode& node : dag.nodes) {
@@ -215,13 +270,14 @@ static void chainGirFencePieces(RegionDAG& dag) {
 }
 
 void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
-                            const GirPlanFenceCoverage& fenceCoverage) {
+                            const GirPlanFenceCoverage& fenceCoverage,
+                            const GirFenceWindowConstraints& windowConstraints) {
     for (const GirFrameHazard& hazard : hazards.hazards) {
         if (hazard.gap != 0 || hazard.producer == hazard.consumer) continue;
         orderInRegion(dag, hazard.producer, hazard.consumer,
                       "GIR frame hazard introduces a scheduling DAG cycle");
     }
-    pinGirFenceWindows(dag, hazards, fenceCoverage);
+    pinGirFenceWindows(dag, hazards, fenceCoverage, windowConstraints);
     chainGirFencePieces(dag);
 }
 
@@ -244,6 +300,91 @@ void dumpDAGGraph(const RegionDAG& dag, std::ostream& os,
         }
     }
     os << '\n';
+}
+
+std::vector<std::pair<unsigned, unsigned>> mergeRequestedConstraints(
+    std::vector<std::unordered_set<unsigned>>& graph,
+    const std::unordered_map<StinkyInstruction*, unsigned>& instToId,
+    const std::vector<HardSchedulingConstraint>& requests,
+    std::vector<std::pair<unsigned, unsigned>>* cycleFormingDrops) {
+    std::vector<std::pair<unsigned, unsigned>> added;
+    for (const auto& [predecessor, successor] : requests) {
+        auto predecessorIt = instToId.find(predecessor);
+        auto successorIt = instToId.find(successor);
+        if (predecessorIt == instToId.end() || successorIt == instToId.end()) continue;
+        const unsigned predecessorId = predecessorIt->second;
+        const unsigned successorId = successorIt->second;
+        if (graph[predecessorId].contains(successorId)) continue;
+        if (hasPath(graph, successorId, predecessorId)) {
+            if (cycleFormingDrops != nullptr)
+                cycleFormingDrops->emplace_back(predecessorId, successorId);
+            continue;
+        }
+        graph[predecessorId].insert(successorId);
+        added.emplace_back(predecessorId, successorId);
+    }
+    return added;
+}
+
+std::unordered_set<StinkyInstruction*> findNextTripPrefetches(const std::vector<Loop>& loops) {
+    std::set<std::pair<const BasicBlock*, const BasicBlock*>> backEdges;
+    std::vector<BasicBlock*> bodyBlocks;
+    std::unordered_set<const BasicBlock*> seenBlocks;
+    for (const Loop& loop : loops) {
+        if (loop.latchBB != nullptr && loop.headerBB != nullptr)
+            backEdges.emplace(loop.latchBB, loop.headerBB);
+        for (BasicBlock* bb : loop.bodyBBs)
+            if (seenBlocks.insert(bb).second) bodyBlocks.push_back(bb);
+    }
+    // A PHI operand j arrives from predecessor j. The value moves to the next trip only when
+    // every edge it arrives on is a back edge; on any other edge it is also used in this trip.
+    auto entersAcrossBackEdge = [&](const StinkyInstruction* def, const StinkyInstruction& phi) {
+        const BasicBlock* block = phi.getParent();
+        const std::vector<BasicBlock*>& preds = block->getPredecessors();
+        const std::vector<StinkyInstruction*>& sources = phi.getSources();
+        bool arrives = false;
+        for (size_t j = 0; j < sources.size() && j < preds.size(); ++j) {
+            if (sources[j] != def) continue;
+            if (!backEdges.contains({preds[j], block})) return false;
+            arrives = true;
+        }
+        return arrives;
+    };
+
+    std::unordered_set<StinkyInstruction*> prefetches;
+    for (BasicBlock* bb : bodyBlocks) {
+        for (IRBase& ir : *bb) {
+            auto* ds = dyn_cast<StinkyInstruction>(&ir);
+            if (ds == nullptr || !isDSRead(*ds)) continue;
+            // (instruction, reached across a back edge) pairs still to visit.
+            std::vector<std::pair<StinkyInstruction*, bool>> pending;
+            std::set<std::pair<StinkyInstruction*, bool>> visited;
+            auto followUsers = [&](StinkyInstruction* def, bool acrossBackEdge) {
+                for (StinkyInstruction* user : def->getUsers()) {
+                    const bool across = acrossBackEdge || (user->getUnifiedOpcode() == GFX::PHI &&
+                                                           entersAcrossBackEdge(def, *user));
+                    if (visited.emplace(user, across).second) pending.emplace_back(user, across);
+                }
+            };
+            bool laterTripConsumer = false;
+            bool thisTripConsumer = false;
+            followUsers(ds, false);
+            while (!pending.empty() && !thisTripConsumer) {
+                const auto [inst, across] = pending.back();
+                pending.pop_back();
+                if (isMatrixInstruction(*inst)) {
+                    if (across)
+                        laterTripConsumer = true;
+                    else
+                        thisTripConsumer = true;
+                    continue;
+                }
+                followUsers(inst, across);
+            }
+            if (laterTripConsumer && !thisTripConsumer) prefetches.insert(ds);
+        }
+    }
+    return prefetches;
 }
 
 }  // namespace dag

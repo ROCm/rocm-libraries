@@ -177,12 +177,10 @@ same directory, for GEMMs without a bias, and through
 `gfx950_Cijk_Alik_Bljk_F8BS_BH_Bias_B_SAB_UserArgs.yaml` and
 `gfx950_Cijk_Alik_Bljk_F8HS_BH_Bias_H_SAB_UserArgs.yaml` for GEMMs with a bias
 of D's type. Their problem type is plain GEMM with scalar A and B scales, and
-the bias files add that bias. The BF16 file reuses the header of the shipped
-plain FP8 GEMM logic
-(`gfx950/gfx950/Equality/gfx950_Cijk_Alik_Bljk_F8BS_BH_SAB_UserArgs.yaml`), so
-its tuned sizes keep their kernels. gfx950 ships no plain FP8 GEMM logic with
-FP16 D, so the FP16 file forms a placeholder of its own, with the same header
-and D's data types set to FP16. Each bias file forms a placeholder of its own,
+the bias files add that bias. gfx950 ships no other plain FP8 GEMM logic for
+these problem types, so each file forms a placeholder of its own; the FP16 file
+has the BF16 file's header with D's data types set to FP16. Each bias file forms
+a placeholder of its own,
 searched after the plain-GEMM one and before the FP8 Bias/activation/scale-vector
 libraries, and its rows lie inside the plain file's rows, so a GEMM without a
 bias never takes a bias row. FP8 GEMMs without A and B scales match these files

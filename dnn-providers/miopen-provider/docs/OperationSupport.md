@@ -23,8 +23,10 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
+| Pointwise Unary Elementwise (standalone) | FP16, FP32 | Rank 1-5, any dense dimension order | Single-node graph |
 | Pointwise Binary Elementwise (standalone) | FP16, FP32 | NCHW, NCDHW | Single-node graph<sup>8</sup> |
 | Reduction (standalone) | FP16, FP32 | Any, rank 1-5 | Single-node graph<sup>9</sup> |
+| Resample Forward (pooling, standalone) | FP16, BFP16, FP32 | NCHW, NHWC, NCDHW, NDHWC | Single-node graph<sup>11</sup>, Deterministic<sup>5</sup> |
 
 ¹ See Batchnorm Operations note below
 ² See Convolution Operations note below
@@ -36,6 +38,7 @@ The following table lists all operations currently supported in hipDNN:
 ⁸ See Standalone Binary Elementwise note below
 ⁹ See Standalone Reduction note below
 ¹⁰ See Convolution Applicability note below
+¹¹ See Standalone Resample Forward note below
 
 ## Detailed Requirements
 
@@ -103,6 +106,10 @@ The following table lists all operations currently supported in hipDNN:
 
 > [!NOTE]
 > **Standalone Activation:** A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh. Tensors have rank 1-4. `x` and `y` have identical dims and are both packed with the same layout, in any dimension order; strides of unit dimensions are ignored. A padded, sliced, broadcast or otherwise non-packed tensor is declined because of [MIOpen issue 16024](https://github.com/ROCm/rocm-libraries/issues/16024).
+> Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
+
+> [!NOTE]
+> **Standalone Unary Elementwise:** A single-node pointwise graph supports ABS and IDENTITY. `x` and `y` are both FP16 or both FP32 with FP32 compute, have rank 1-5 and identical dims, share one dense dimension order with positive strides, and hold at most `INT32_MAX` elements.
 
 > [!NOTE]
 > **ReLU parameters:** An unset `relu_lower_clip` is treated as 0, an unset `relu_upper_clip` as no
@@ -139,6 +146,24 @@ The following table lists all operations currently supported in hipDNN:
 > 2^30) input elements.
 
 > [!NOTE]
+> **Standalone Resample Forward:** A single-node graph supports MAXPOOL, AVGPOOL_EXCLUDE_PADDING
+> and AVGPOOL_INCLUDE_PADDING across ranks 4-5, with packed X and Y sharing one datatype and
+> layout, and an FP32 compute type. Padding must be symmetric and smaller than the window, and
+> each spatial input size plus its padding may not exceed INT_MAX (a known MIOpen limitation);
+> unless the padding is all zero, MAXPOOL needs NEG_INF_PAD and the average modes need ZERO_PAD.
+> An AVGPOOL_INCLUDE_PADDING window may hold at most UINT32_MAX positions (a known MIOpen
+> limitation). Y must have the floor-mode output size, and its spatial sizes may not exceed
+> INT_MAX - 127 (a known MIOpen limitation). The index output (`generate_index`) is supported for
+> MAXPOOL in NCHW/NCDHW only, as INT8 or INT32; with INT8 the input spatial size may not exceed 128,
+> and on BFLOAT16 tensors the padding must be zero (a known MIOpen limitation). The index tensor
+> needs `generate_index`, Y's dimensions and packed NCHW/NCDHW strides, and must not alias X or Y.
+> On channels-last tensors, graphs whose window, stride, datatype and rank need a per-thread tile
+> above the scratch limit of MIOpen's tiled kernels (about 128 KiB) are not supported; on
+> channels-first tensors, graphs whose window and stride overflow the tile-size estimate of those
+> kernels are not supported (a known MIOpen limitation). Pass-by-value and ragged tensors, in-place
+> execution and override-shape graphs are not supported.
+
+> [!NOTE]
 > **Sparse Support:** All operations currently work with dense tensors only.
 
 > [!NOTE]
@@ -146,7 +171,7 @@ The following table lists all operations currently supported in hipDNN:
 
 ## Deterministic Engine Support
 
-The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, and binary pointwise operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
+The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, binary pointwise and resample forward (pooling) operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
 
 To use the deterministic engine, set it as the preferred engine on your graph before building:
 
