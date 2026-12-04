@@ -24,6 +24,11 @@
 #include "enum.hpp"
 #include "instruction/instruction.hpp"
 
+// Single source of truth for the MFMA/WMMA encoding verdicts (scaled / neg_lo width /
+// matrix_*_fmt emit gate). Shared with the gfx1250 logical-IR lowering
+// (stinkytofu ToStinkyAsmPass); rocisa links stinkytofu so it can include this header.
+#include "stinkytofu/hardware/MFMAEncoding.hpp"
+
 namespace rocisa
 {
     using ParamVariant = std::variant<std::shared_ptr<rocisa::Container>, int, std::string>;
@@ -170,11 +175,14 @@ namespace rocisa
         // which cannot tell the steppings apart.
         bool forceScaledWMMA() const
         {
-            bool        isWMMA      = !capOrDefault(getAsmCaps(), "HasMFMA");
             std::string instTypeStr = typeConvert(instType);
             // Affected instructions: v_wmma_f32_16x16x128_f8f6f4, v_wmma_f32_32x16x128_f4
             bool isLowPrecision = (instTypeStr == "f8f6f4") || (instTypeStr == "f4");
-            return isWMMA && rocIsa::getInstance().getForceScaledWMMA() && isLowPrecision;
+            // Single source for the scaled verdict (stinkytofu mfma_encoding), shared with
+            // the gfx1250 logical-IR lowering (ToStinkyAsmPass::mfmaScaled).
+            return stinkytofu::mfma_encoding::forceScaled(
+                capOrDefault(getAsmCaps(), "HasMFMA"), rocIsa::getInstance().getForceScaledWMMA(),
+                isLowPrecision);
         }
 
         // gfx1250 K=128 FP8/BF8 uses the dedicated v_wmma_*_16x16x128_{fp8,bf8}_{fp8,bf8}
@@ -182,8 +190,9 @@ namespace rocisa
         // strict build (forceScaledWMMA toggle) keeps the scaled f8f6f4 form.
         bool useNativeFp8WMMA() const
         {
-            return capOrDefault(getAsmCaps(), "HasWMMA_V3") && variant[2] == 128
-                   && !rocIsa::getInstance().getForceScaledWMMA();
+            return stinkytofu::mfma_encoding::useNativeFp8(capOrDefault(getAsmCaps(), "HasWMMA_V3"),
+                                                           variant[2],
+                                                           rocIsa::getInstance().getForceScaledWMMA());
         }
 
         std::string typeConvert(InstType iType) const
@@ -252,7 +261,10 @@ namespace rocisa
         std::vector<InstructionInput> getParams() const override
         {
             std::string negStr
-                = !neg ? "" : (capOrDefault(getAsmCaps(), "HasWMMA_V1") ? " neg_lo:[1,1,1]" : " neg_lo:[1,1]");
+                = !neg ? ""
+                       : (stinkytofu::mfma_encoding::negSrcs(capOrDefault(getAsmCaps(), "HasWMMA_V1")) == 3
+                              ? " neg_lo:[1,1,1]"
+                              : " neg_lo:[1,1]");
             return {acc, a, b, acc2.has_value() ? acc2.value() : InstructionInput(acc2_imm), negStr};
         }
 
@@ -301,9 +313,11 @@ namespace rocisa
 
         std::string getArgStr() const
         {
-            size_t      f4_t = capOrDefault(getAsmCaps(), "HasWMMA_V3") ? 32 : 0;
             std::string negStr
-                = !neg ? "" : (capOrDefault(getAsmCaps(), "HasWMMA_V1") ? " neg_lo:[1,1,1]" : " neg_lo:[1,1]");
+                = !neg ? ""
+                       : (stinkytofu::mfma_encoding::negSrcs(capOrDefault(getAsmCaps(), "HasWMMA_V1")) == 3
+                              ? " neg_lo:[1,1,1]"
+                              : " neg_lo:[1,1]");
             std::string inputPermuteStr = "";
             std::string scaleStr        = "";
             // Only f8f6f4 opcodes use CBSZ/BLGP to select operand formats.
@@ -368,7 +382,18 @@ namespace rocisa
             }
             else if(capOrDefault(getAsmCaps(), "HasWMMA_f8f6f4"))
             {
-                bool fp8Fmt = (variant[2] > 64) && !useNativeFp8WMMA();
+                // matrix_*_fmt emit gate: single source (stinkytofu mfma_encoding). The
+                // per-operand format strings in the switch below stay as the rocisa data map;
+                // only the gate condition is shared with ToStinkyAsmPass::emitMatrixFmt.
+                // fp8Fmt covers the fp8/bf8 pairs, wide (== variant[2] > 64) the f6/bf6 pairs
+                // and every mixed pair, f4mod the pure-f4 case.
+                namespace me       = stinkytofu::mfma_encoding;
+                const bool hasV3   = capOrDefault(getAsmCaps(), "HasWMMA_V3");
+                const bool fscaled = rocIsa::getInstance().getForceScaledWMMA();
+                const bool fp8Fmt  = me::emitMatrixFmt(me::MFMAFmt::FP8, me::MFMAFmt::FP8, variant[0],
+                                                       variant[1], variant[2], true, hasV3, fscaled);
+                const bool wide    = me::emitMatrixFmt(me::MFMAFmt::FP6, me::MFMAFmt::FP6, variant[0],
+                                                       variant[1], variant[2], true, hasV3, fscaled);
                 switch(instType)
                 {
                 case InstType::INST_F8:
@@ -389,129 +414,130 @@ namespace rocisa
                     break;
                 case InstType::INST_F6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_FP6"
                               : "";
                     break;
                 case InstType::INST_BF6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_BF6"
                               : "";
                     break;
                 case InstType::INST_F6_B6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_BF6"
                               : "";
                     break;
                 case InstType::INST_B6_F6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_FP6"
                               : "";
                     break;
                 case InstType::INST_F4:
                 {
-                    bool useModifier = ((variant[0] < f4_t) && (variant[1] < f4_t));
+                    const bool f4mod = me::emitMatrixFmt(me::MFMAFmt::FP4, me::MFMAFmt::FP4, variant[0],
+                                                         variant[1], variant[2], true, hasV3, fscaled);
                     inputPermuteStr
-                        = useModifier ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP4"
-                                      : "";
+                        = f4mod ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP4"
+                                : "";
                     break;
                 }
                 case InstType::INST_F8_F4:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_FP4"
                               : "";
                     break;
                 case InstType::INST_F4_F8:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP8"
                               : "";
                     break;
                 case InstType::INST_F6_F4:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_FP4"
                               : "";
                     break;
                 case InstType::INST_F4_F6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP6"
                               : "";
                     break;
                 case InstType::INST_F8_F6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_FP6"
                               : "";
                     break;
                 case InstType::INST_F6_F8:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_FP8"
                               : "";
                     break;
                 case InstType::INST_F8_B6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP8 matrix_b_fmt:MATRIX_FMT_BF6"
                               : "";
                     break;
                 case InstType::INST_B6_F8:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_FP8"
                               : "";
                     break;
                 case InstType::INST_B8_F4:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP4"
                               : "";
                     break;
                 case InstType::INST_F4_B8:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_BF8"
                               : "";
                     break;
                 case InstType::INST_B6_F4:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_FP4"
                               : "";
                     break;
                 case InstType::INST_F4_B6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_BF6"
                               : "";
                     break;
                 case InstType::INST_B8_F6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP6"
                               : "";
                     break;
                 case InstType::INST_F6_B8:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_FP6 matrix_b_fmt:MATRIX_FMT_BF8"
                               : "";
                     break;
                 case InstType::INST_B8_B6:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_BF6"
                               : "";
                     break;
                 case InstType::INST_B6_B8:
                     inputPermuteStr
-                        = (variant[2] > 64)
+                        = wide
                               ? " matrix_a_fmt:MATRIX_FMT_BF6 matrix_b_fmt:MATRIX_FMT_BF8"
                               : "";
                     break;

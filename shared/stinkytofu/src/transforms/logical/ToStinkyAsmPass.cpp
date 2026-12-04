@@ -26,6 +26,7 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/HwRegHelpers.hpp"
+#include "stinkytofu/hardware/MFMAEncoding.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
@@ -115,33 +116,24 @@ std::string generateMXMFMAMnemonic(int m, int n, int k, int block, const std::st
     return "v_wmma_scale" + blockStr + "_f32_" + variantStr + "_" + instType;
 }
 
-// gfx1250 logical-IR migration (W1): forceScaledWMMA verdict, re-derived in lowering
-// from the forwarded caps instead of being baked in by the rocisa->logical converter.
-// Mirrors rocisa mfma.hpp forceScaledWMMA(): isWMMA(!HasMFMA) && getForceScaledWMMA()
-// && isLowPrecision, where isLowPrecision tests the coarse instType (f8f6f4 / f4).
+// gfx1250 logical-IR migration (W1): forceScaledWMMA verdict. Single source is
+// stinkytofu mfma_encoding::forceScaled, shared with rocisa mfma.hpp so the two back
+// ends cannot drift. isLowPrecision still tests the coarse instType (f8f6f4 / f4).
 bool mfmaScaled(const MFMAData* data, const AsmCapsConfig& caps) {
-    const bool isWMMA = !caps.hasMFMA;
     const bool isLowPrecision = (data->instType == "f8f6f4") || (data->instType == "f4");
-    return isWMMA && caps.forceScaledWMMA && isLowPrecision;
+    return mfma_encoding::forceScaled(caps.hasMFMA, caps.forceScaledWMMA, isLowPrecision);
 }
 
 // gfx1250 f8f6f4-family WMMA: whether the (un-gated) per-matrix formats carried on the
-// logical MFMA should be emitted as matrix_*_fmt modifiers. Reproduces the gating that
-// rocisa mfma.hpp getArgStr bakes into its HasWMMA_f8f6f4 switch -- fp8Fmt for the pure
-// fp8/bf8 pairs, the variant[0]/[1] check for pure f4, and variant[2]>64 otherwise --
-// but from the forwarded caps + variant + the gfx1250-strict toggle. The pair/variant
-// partition is an exact restatement of that per-InstType switch.
+// logical MFMA should be emitted as matrix_*_fmt modifiers. Single source is stinkytofu
+// mfma_encoding::emitMatrixFmt, shared with rocisa mfma.hpp getArgStr; here we only map
+// the StinkyTofu MatrixFmt to the neutral MFMAFmt (1:1 by value).
 bool emitMatrixFmt(MatrixFmt a, MatrixFmt b, int m, int n, int k, const AsmCapsConfig& caps) {
-    if (!caps.hasWMMA_f8f6f4) return false;
-    if (a == MatrixFmt::NONE && b == MatrixFmt::NONE) return false;
-    const bool useNativeFp8 = caps.hasWMMA_V3 && (k == 128) && !caps.forceScaledWMMA;
-    const int f4_t = caps.hasWMMA_V3 ? 32 : 0;
-    const bool bothFp8Bf8 = (a == MatrixFmt::FP8 || a == MatrixFmt::BF8) &&
-                            (b == MatrixFmt::FP8 || b == MatrixFmt::BF8);
-    const bool bothFp4 = (a == MatrixFmt::FP4) && (b == MatrixFmt::FP4);
-    if (bothFp8Bf8) return (k > 64) && !useNativeFp8;
-    if (bothFp4) return (m < f4_t) && (n < f4_t);
-    return (k > 64);
+    const auto toFmt = [](MatrixFmt f) {
+        return static_cast<mfma_encoding::MFMAFmt>(static_cast<uint8_t>(f));
+    };
+    return mfma_encoding::emitMatrixFmt(toFmt(a), toFmt(b), m, n, k, caps.hasWMMA_f8f6f4,
+                                        caps.hasWMMA_V3, caps.forceScaledWMMA);
 }
 
 // Helper to create assembly instruction from IR
@@ -513,9 +505,9 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
                 mod.reuseB = data->reuseB;
                 if (data->neg) {
                     // rocisa MFMAInstruction::getArgStr: HasWMMA_V1 prints
-                    // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. Re-derived from the
-                    // forwarded cap rather than the converter-baked negSrcs width.
-                    const int nSrcs = caps.hasWMMA_V1 ? 3 : 2;
+                    // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. Single source is
+                    // stinkytofu mfma_encoding::negSrcs, shared with rocisa mfma.hpp.
+                    const int nSrcs = mfma_encoding::negSrcs(caps.hasWMMA_V1);
                     mod.negBits.numSrcs = static_cast<uint8_t>(nSrcs);
                     mod.negBits.negLo = {1, 1, static_cast<uint8_t>(nSrcs == 3 ? 1 : 0)};
                 }
