@@ -13,6 +13,7 @@ given (the installed CTest entry passes it whenever it installed the copy).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from rocke.assets import library_root
@@ -75,3 +76,47 @@ def sdpa_fwd_golden_graphs() -> list[Path]:
             ("meta.json", "support.json", "sweep.json", "template.json")
         )
     )
+
+
+_SDPA_BWD_JSON_HELPER = (
+    "projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/"
+    "SdpaBackwardAttributes.hpp"
+)
+
+
+def sdpa_bwd_json_helper() -> Path | None:
+    """hipDNN's ``SdpaBackwardAttributes`` JSON helper, the authority on the
+    backward node's keys. Source checkouts only (not in the installed copy)."""
+    root = repo_root()
+    path = None if root is None else root / _SDPA_BWD_JSON_HELPER
+    return path if path is not None and path.is_file() else None
+
+
+def sdpa_bwd_graph_templates() -> list[Path]:
+    """The SdpaBackward sweep templates (``graph.template.json``)."""
+    bundles = golden_bundle_root()
+    if bundles is None:
+        return []
+    return sorted(bundles.glob("*/SdpaBackward*/**/graph.template.json"))
+
+
+def sdpa_bwd_golden_graphs() -> list[Path]:
+    """The checked-in graphs with an ``SdpaBackwardAttributes`` node.
+
+    The SdpaBackward bundles also carry each case's forward graph
+    (``*_fwd_pair/``), which has no backward node; those are left out by content,
+    not by folder name, as are the meta, support, sweep and template files.
+    """
+    bundles = golden_bundle_root()
+    if bundles is None:
+        return []
+    out = []
+    for p in sorted(bundles.glob("*/SdpaBackward*/**/*.json")):
+        if p.name.endswith(
+            ("meta.json", "support.json", "sweep.json", "template.json")
+        ):
+            continue
+        nodes = json.loads(p.read_text()).get("nodes", ())
+        if any(n.get("type") == "SdpaBackwardAttributes" for n in nodes):
+            out.append(p)
+    return out
