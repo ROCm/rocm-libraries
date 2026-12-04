@@ -348,46 +348,77 @@ std::string AllocationRules::toString() const {
 // Applying rules
 // ---------------------------------------------------------------------------
 
-SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
-                                   const AllocationRules& rules) {
-    if (!function.hasAttachedSSA() || rules.empty()) return base;
+namespace {
 
-    const SSASlotIndexes& slots = base.slots();
+/// Calls \p callback with each instruction of \p function that carries attached
+/// SSA, and the values behind its operands, in program order.
+template <typename Callback>
+void forEachInstructionWithValues(const Function& function, Callback&& callback) {
     const RegClassSet& lifted = function.ssaArena().liftedClasses();
-    std::vector<std::pair<SSAValueID, SlotIndex>> earliest;
-    std::vector<std::pair<SSAValueID, SlotIndex>> readLate;
-
     for (const BasicBlock& block : function) {
         for (const IRBase& ir : block) {
             const auto* instruction = dyn_cast<StinkyInstruction>(&ir);
             if (instruction == nullptr || !instruction->hasAttachedSSA()) continue;
-
-            if (rules.clobbersEarly(*instruction) != nullptr) {
-                const SlotIndex use = slots.useSlot(instruction);
-                if (use != SSASlotIndexes::kInvalidSlot) {
-                    forEachResult(*instruction,
-                                  [&](SSAValueID id) { earliest.emplace_back(id, use); });
-                }
-            }
-
-            // The other half of an overlap rule, its ties, is collected by
-            // AllocationConstraints::build().
-            if (rules.separates()) {
-                const SlotIndex def = slots.defSlot(instruction);
-                if (def == SSASlotIndexes::kInvalidSlot) continue;
-                const OperandGroups groups = operandGroupsOf(*instruction, lifted);
-                const OperandValues values = [&groups](size_t operand, bool isDest) {
-                    return groups.at(operand, isDest);
-                };
-                OperandOverlap overlap;
-                rules.limitsOverlap(*instruction, values, overlap);
-                for (const SSAValueID id : overlap.readLate) readLate.emplace_back(id, def);
-            }
+            const OperandGroups groups = operandGroupsOf(*instruction, lifted);
+            callback(*instruction, operandValuesOf(groups));
         }
     }
+}
 
-    return SSALiveIntervals::withLiveAt(SSALiveIntervals::withEarlierStarts(base, earliest),
-                                        readLate);
+/// Each result of an instruction a clobbersEarly rule names, live from where
+/// the instruction reads.
+std::vector<std::pair<SSAValueID, SlotIndex>> earlyStarts(const Function& function,
+                                                          const SSASlotIndexes& slots,
+                                                          const AllocationRules& rules) {
+    std::vector<std::pair<SSAValueID, SlotIndex>> earliest;
+    for (const BasicBlock& block : function) {
+        for (const IRBase& ir : block) {
+            const auto* instruction = dyn_cast<StinkyInstruction>(&ir);
+            if (instruction == nullptr || !instruction->hasAttachedSSA()) continue;
+            if (rules.clobbersEarly(*instruction) == nullptr) continue;
+            const SlotIndex use = slots.useSlot(instruction);
+            if (use == SSASlotIndexes::kInvalidSlot) continue;
+            forEachResult(*instruction, [&](SSAValueID id) { earliest.emplace_back(id, use); });
+        }
+    }
+    return earliest;
+}
+
+}  // namespace
+
+SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
+                                   const AllocationRules& rules) {
+    if (!function.hasAttachedSSA() || rules.empty()) return base;
+
+    // The other half of an overlap rule, its ties, is collected by
+    // AllocationConstraints::build().
+    const SSASlotIndexes& slots = base.slots();
+    std::vector<std::pair<SSAValueID, SlotIndex>> readLate;
+    if (rules.separates()) {
+        forEachInstructionWithValues(
+            function, [&](const StinkyInstruction& instruction, const OperandValues& values) {
+                const SlotIndex def = slots.defSlot(&instruction);
+                if (def == SSASlotIndexes::kInvalidSlot) return;
+                OperandOverlap overlap;
+                rules.limitsOverlap(instruction, values, overlap);
+                for (const SSAValueID id : overlap.readLate) readLate.emplace_back(id, def);
+            });
+    }
+    return SSALiveIntervals::widened(base, earlyStarts(function, slots, rules), readLate);
+}
+
+SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
+                                   const AllocationRules& rules,
+                                   const AllocationConstraints& constraints) {
+    if (!function.hasAttachedSSA() || rules.empty()) return base;
+
+    const SSASlotIndexes& slots = base.slots();
+    std::vector<std::pair<SSAValueID, SlotIndex>> readLate;
+    for (const auto& [instruction, id] : constraints.readLate()) {
+        const SlotIndex def = slots.defSlot(instruction);
+        if (def != SSASlotIndexes::kInvalidSlot) readLate.emplace_back(id, def);
+    }
+    return SSALiveIntervals::widened(base, earlyStarts(function, slots, rules), readLate);
 }
 
 std::vector<std::string> auditRules(const Function& function, const AllocationResult& coloring,
@@ -482,70 +513,53 @@ std::vector<std::string> auditRules(const Function& function, const AllocationRe
                 break;
             }
             case RuleKind::Overlap: {
-                const RegClassSet& classes = function.ssaArena().liftedClasses();
-                for (const BasicBlock& block : function) {
-                    for (const IRBase& ir : block) {
-                        const auto* instruction = dyn_cast<StinkyInstruction>(&ir);
-                        if (instruction == nullptr || !instruction->hasAttachedSSA()) continue;
-                        const OperandGroups groups = operandGroupsOf(*instruction, classes);
-                        const OperandValues values = [&groups](size_t operand, bool isDest) {
-                            return groups.at(operand, isDest);
-                        };
-                        OperandOverlap overlap;
-                        rule.limitsOverlap(*instruction, values, overlap);
-
-                        for (const SSAValueID src : overlap.readLate) {
-                            if (!coloring.isAssigned(src)) continue;
-                            const RegKey srcReg = coloring.assignmentOf(src);
-                            forEachResult(*instruction, [&](SSAValueID dest) {
-                                if (!coloring.isAssigned(dest)) return;
-                                if (coloring.assignmentOf(dest) != srcReg) return;
-                                report(rule, valueName(dest) + " and " + valueName(src) +
-                                                 " share " + regKeyToString(srcReg) + " across " +
-                                                 mnemonicOf(*instruction) + ", which reads " +
-                                                 valueName(src) + " after it starts writing");
-                            });
-                        }
-                        for (const auto& [dest, src] : overlap.inPlace) {
-                            if (!coloring.isAssigned(dest) || !coloring.isAssigned(src)) continue;
-                            if (coloring.assignmentOf(dest) == coloring.assignmentOf(src)) continue;
-                            report(rule, valueName(dest) + " is " +
-                                             regKeyToString(coloring.assignmentOf(dest)) + " but " +
-                                             mnemonicOf(*instruction) + " writes it over " +
-                                             valueName(src) + " on " +
-                                             regKeyToString(coloring.assignmentOf(src)));
-                        }
+                forEachInstructionWithValues(function, [&](const StinkyInstruction& instruction,
+                                                           const OperandValues& values) {
+                    OperandOverlap overlap;
+                    rule.limitsOverlap(instruction, values, overlap);
+                    for (const SSAValueID src : overlap.readLate) {
+                        if (!coloring.isAssigned(src)) continue;
+                        const RegKey srcReg = coloring.assignmentOf(src);
+                        forEachResult(instruction, [&](SSAValueID dest) {
+                            if (!coloring.isAssigned(dest)) return;
+                            if (coloring.assignmentOf(dest) != srcReg) return;
+                            report(rule, valueName(dest) + " and " + valueName(src) + " share " +
+                                             regKeyToString(srcReg) + " across " +
+                                             mnemonicOf(instruction) + ", which reads " +
+                                             valueName(src) + " after it starts writing");
+                        });
                     }
-                }
+                    for (const auto& [dest, src] : overlap.inPlace) {
+                        if (!coloring.isAssigned(dest) || !coloring.isAssigned(src)) continue;
+                        if (coloring.assignmentOf(dest) == coloring.assignmentOf(src)) continue;
+                        report(rule, valueName(dest) + " is " +
+                                         regKeyToString(coloring.assignmentOf(dest)) + " but " +
+                                         mnemonicOf(instruction) + " writes it over " +
+                                         valueName(src) + " on " +
+                                         regKeyToString(coloring.assignmentOf(src)));
+                    }
+                });
                 break;
             }
             case RuleKind::Pin: {
                 if (!rule.pinToProducer) break;
-                const RegClassSet& classes = function.ssaArena().liftedClasses();
-                for (const BasicBlock& block : function) {
-                    for (const IRBase& ir : block) {
-                        const auto* instruction = dyn_cast<StinkyInstruction>(&ir);
-                        if (instruction == nullptr || !instruction->hasAttachedSSA()) continue;
-                        const OperandGroups groups = operandGroupsOf(*instruction, classes);
-                        const OperandValues values = [&groups](size_t operand, bool isDest) {
-                            return groups.at(operand, isDest);
-                        };
-                        std::vector<SSAValueID> pinned;
-                        rule.pinToProducer(*instruction, values, pinned);
-                        for (const SSAValueID id : pinned) {
-                            if (id == kInvalidSSAValueID || !coloring.isAssigned(id)) continue;
-                            const StinkySSAValue* value = function.ssaArena().get(id);
-                            if (value == nullptr || !value->hasPhysicalBinding()) continue;
-                            const StinkySSAValue::PhysicalBinding& binding = value->physical();
-                            const RegKey producer{binding.type, binding.idx, RegHalf::NONE};
-                            const RegKey physical = coloring.assignmentOf(id);
-                            if (physical == producer) continue;
-                            report(rule, valueName(id) + " is " + regKeyToString(physical) +
-                                             " but the producer placed it at " +
-                                             regKeyToString(producer));
-                        }
+                forEachInstructionWithValues(function, [&](const StinkyInstruction& instruction,
+                                                           const OperandValues& values) {
+                    std::vector<SSAValueID> pinned;
+                    rule.pinToProducer(instruction, values, pinned);
+                    for (const SSAValueID id : pinned) {
+                        if (id == kInvalidSSAValueID || !coloring.isAssigned(id)) continue;
+                        const StinkySSAValue* value = function.ssaArena().get(id);
+                        if (value == nullptr || !value->hasPhysicalBinding()) continue;
+                        const StinkySSAValue::PhysicalBinding& binding = value->physical();
+                        const RegKey producer{binding.type, binding.idx, RegHalf::NONE};
+                        const RegKey physical = coloring.assignmentOf(id);
+                        if (physical == producer) continue;
+                        report(rule, valueName(id) + " is " + regKeyToString(physical) +
+                                         " but the producer placed it at " +
+                                         regKeyToString(producer));
                     }
-                }
+                });
                 break;
             }
             case RuleKind::Preference:

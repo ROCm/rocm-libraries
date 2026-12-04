@@ -43,6 +43,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace stinkytofu {
 
@@ -71,6 +73,9 @@ class SSASlotIndexes {
     /// Where \p instruction writes its results.
     SlotIndex defSlot(const StinkyInstruction* instruction) const;
 
+    /// The block whose indexes hold \p slot, or null past the last.
+    const BasicBlock* blockAt(SlotIndex slot) const;
+
     /// One past the last index in the function.
     SlotIndex slotCount() const {
         return slotCount_;
@@ -94,6 +99,9 @@ class SSASlotIndexes {
 
     std::unordered_map<const BasicBlock*, BlockRange> byBlock_;
     std::unordered_map<const StinkyInstruction*, SlotIndex> byInstruction_;
+    /// Each block's first index, ascending, since blocks tile the indexes in
+    /// block-list order.
+    std::vector<std::pair<SlotIndex, const BasicBlock*>> starts_;
     SlotIndex slotCount_ = 0;
 };
 

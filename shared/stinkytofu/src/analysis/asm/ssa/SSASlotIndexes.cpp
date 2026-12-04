@@ -22,6 +22,9 @@
  * ************************************************************************ */
 #include "stinkytofu/analysis/asm/ssa/SSASlotIndexes.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
@@ -76,10 +79,21 @@ SSASlotIndexes computeSSASlotIndexes(const Function& function) {
 
         range.end = next;
         indexes.byBlock_.emplace(&block, range);
+        indexes.starts_.emplace_back(range.start, &block);
     }
 
     indexes.slotCount_ = next;
     return indexes;
+}
+
+const BasicBlock* SSASlotIndexes::blockAt(SlotIndex slot) const {
+    if (slot >= slotCount_) return nullptr;
+    const auto after = std::upper_bound(
+        starts_.begin(), starts_.end(), slot,
+        [](SlotIndex wanted, const std::pair<SlotIndex, const BasicBlock*>& start) {
+            return wanted < start.first;
+        });
+    return after == starts_.begin() ? nullptr : std::prev(after)->second;
 }
 
 }  // namespace stinkytofu

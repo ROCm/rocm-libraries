@@ -180,7 +180,18 @@ class SSALiveIntervals {
     static SSALiveIntervals withLiveAt(const SSALiveIntervals& base,
                                        std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
 
+    /// withLiveAt(withEarlierStarts(base, earliestStart), liveAt), copying
+    /// \p base once.
+    static SSALiveIntervals widened(const SSALiveIntervals& base,
+                                    std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart,
+                                    std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
+
    private:
+    /// The two widenings in place. Each says whether a range changed; the
+    /// caller then recomputes the peak.
+    bool startEarlier(std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart);
+    bool keepLiveAt(std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
+
     friend struct SSALiveIntervalsBuilder;
 
     /// Refill peakByClass_ from the current segments. Keeps the peak from

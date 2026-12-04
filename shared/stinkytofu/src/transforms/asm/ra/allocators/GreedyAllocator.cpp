@@ -644,13 +644,8 @@ class Greedy {
     /// value's weight can reflect how often its uses execute.
     void measure() {
         std::unordered_map<const BasicBlock*, uint32_t> depth;
-        for (const BasicBlock& bb : context_.function) {
-            uint32_t nesting = 0;
-            for (const Loop& loop : context_.loops) {
-                if (loop.contains(&bb)) ++nesting;
-            }
-            depth.emplace(&bb, nesting);
-        }
+        for (const BasicBlock& bb : context_.function)
+            depth.emplace(&bb, loopNestDepth(context_.loops, &bb));
 
         const size_t valueCount = context_.function.ssaArena().valueCount();
         std::vector<uint32_t> depthOfValue(valueCount + 1, 0);

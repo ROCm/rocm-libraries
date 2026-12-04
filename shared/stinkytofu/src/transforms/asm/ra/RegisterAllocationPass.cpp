@@ -776,7 +776,7 @@ struct RuleRun {
           placement(matrix),
           rules(std::move(resolved)),
           constraints(AllocationConstraints::build(facts.function, facts.target, rules)),
-          ruleIntervals(applyEarlyClobber(facts.function, facts.intervals, rules)),
+          ruleIntervals(applyEarlyClobber(facts.function, facts.intervals, rules, constraints)),
           regionScope(
               regionScopeOf(constraints, ruleIntervals, facts.options.allocate, facts.regionEnd)) {}
 

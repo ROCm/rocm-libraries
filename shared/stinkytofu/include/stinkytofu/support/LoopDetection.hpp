@@ -23,6 +23,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -106,6 +107,17 @@ inline std::vector<Loop> detectLoops(Function& func) {
     }
 
     return loops;
+}
+
+/// How deep in \p loops \p bb is nested: how many of them hold it. A loop is a
+/// back edge's, so a header with two latches heads two loops, and its blocks
+/// count once for each.
+inline uint32_t loopNestDepth(const std::vector<Loop>& loops, const BasicBlock* bb) {
+    uint32_t depth = 0;
+    for (const Loop& loop : loops) {
+        if (loop.contains(bb)) ++depth;
+    }
+    return depth;
 }
 
 /// Find which Loop (if any) a given BB belongs to.
