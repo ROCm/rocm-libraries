@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from test_tail_folding import _config, _emit_one, _next_free_vgpr
+from test_tail_folding import CEIL, _config, _emit_one, _mx_config, _next_free_vgpr
 import tensilelite.SolutionStructs.Solution  # noqa: F401  (registers the module for _disable)
 
 pytestmark = pytest.mark.unit
@@ -126,7 +126,43 @@ def test_single_wave(tmp_path):
                    ("StoreVectorWidth", 1), ("ClusterLocalRead", 0)])
     asm = _emit_one(tmp_path, cfg, "ctp_w1.yaml")
     assert ODD_ENTRY in asm
+    # one wave now folds the K tail too: every k-tile copy shrinks the K dims it loads
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
     copy1 = _ins(_section(asm, ODD_ENTRY, "label_LoopEndL:"))
     first_ds = next(i for i, l in enumerate(copy1) if l.startswith("ds_load"))
     assert any(l.startswith("s_wait_tensorcnt") for l in copy1[:first_ds])
     assert all("_X0_" in l for l in copy1 if l.startswith("ds_load"))
+
+
+def test_mx_with_tail_folding(tmp_path):
+    # MX at DepthU == MI_K (128) folds the K tail and prefetches the next k-tile: both loop copies step the data
+    # and the scale K dims, the prologue reads the scales of k-tile 0 too, and the NLL reads nothing
+    asm = _emit_one(tmp_path, _mx_config(du=128, extra=[("ClusterLocalRead", 0)]), "ctp_mx.yaml")
+    assert ODD_ENTRY in asm and CEIL in asm and "label_TailLoopBeginL" not in asm
+    for begin, end in (("label_LoopBeginL:", ODD_ENTRY), (ODD_ENTRY, "label_LoopEndL:")):
+        body = _section(asm, begin, end)
+        assert "TailFolding: scale K dim" in body and "TailFolding: K dim -=" in body
+        assert [l for l in _ins(body) if l.startswith("ds_load") and "MXS" in l]
+    pro = _section(asm, "label_PLRwhenLoopIters1_OddPrefetch", "label_openLoopL:")
+    assert [l for l in _ins(pro) if l.startswith("ds_load") and "ValuMXSA_X1" in l]
+    nll = _ins(_section(asm, "label_toPGR1:", "label_toPGR1end_OrdNLL:"))
+    assert not [l for l in nll if l.startswith("ds_load")]
+
+
+@pytest.mark.parametrize("ta,tb", [(False, False), (True, True), (False, True)], ids=["nn", "tt", "nt"])
+def test_k_in_dim1_with_tail_folding(tmp_path, ta, tb):
+    # LDSTrInst keeps NN / NT / TT free of operand packing; these fold the K tail with the K dim in dim1 (rows), and
+    # both loop copies step it at their own tensor load
+    over = [("MatrixInstruction", [16, 16, 32, 1, 1, 4, 4, 2, 2]), ("WorkGroup", [32, 4, 1]), ("DepthU", 32), ("ClusterDim", [1, 1]),
+            ("LocalReadVectorWidth", -1), ("VectorWidthA", -1), ("VectorWidthB", -1), ("StoreVectorWidth", -1),
+            ("ClusterLocalRead", 0), ("TransposeLDS", -1), ("LDSTrInst", True), ("LdsPadA", -1), ("LdsPadB", -1),
+            ("LdsBlockSizePerPadA", -1), ("LdsBlockSizePerPadB", -1), ("GlobalReadVectorWidthA", -1), ("GlobalReadVectorWidthB", -1)]
+    cfg = _config(over)
+    cfg["BenchmarkProblems"][0][0].update(TransposeA=ta, TransposeB=tb)
+    asm = _emit_one(tmp_path, cfg, "ctp_dim1_%u%u.yaml" % (ta, tb))
+    assert ODD_ENTRY in asm and CEIL in asm and "label_TailLoopBeginL" not in asm
+    for begin, end in (("label_LoopBeginL:", ODD_ENTRY), (ODD_ENTRY, "label_LoopEndL:")):
+        body = _section(asm, begin, end)
+        assert "tensor_load_to_lds" in body and "TailFolding:" in body
+    nll = _ins(_section(asm, "label_toPGR1:", "label_toPGR1end_OrdNLL:"))
+    assert not [l for l in nll if l.startswith("ds_load")]
