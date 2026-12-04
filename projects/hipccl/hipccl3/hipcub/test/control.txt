@@ -115,3 +115,4 @@
 /HipcubDeviceUniqueByKeySingleTests\.LargeIndices.*/ : /<all>/                                         : *      : asan           : "Skipping large size test in ASAN build."
 /HipcubDeviceTransformNonTypedTests\.LargeIndices/   : /<all>/                                         : *      : valgrind       : "Skipping large size test under Valgrind."
 /HipcubDeviceRunLengthEncodeNonTypedTests\.LargeSizes.*/ : /<all>/                                     : *      : valgrind       : "Skipping large size test under Valgrind."
+/HipcubDeviceSegmentedRadixSortLargeInput\.SortKeysLargeSegments/ : /<apus>/                                : *      : *              : "Skipping 2^32-element test on APUs due to memory aperture violation."
