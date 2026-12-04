@@ -31,7 +31,6 @@
 #endif
 
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocblaslt_adaptive_sm_count.hpp"
-#include "client_process.hpp"
 #include "d_vector.hpp"
 #include "utility.hpp"
 #include <atomic>
@@ -300,13 +299,8 @@ hipblaslt_local_handle::hipblaslt_local_handle(const Arguments& arg)
 
     if(arg.tensile_solution_selection_method >= 0)
     {
-        auto sol_selec_env = getenv("TENSILE_SOLUTION_SELECTION_METHOD");
-        if(sol_selec_env)
-            m_sol_selec_saved_status = std::string(sol_selec_env);
-        m_sol_selec_env_set = true;
-        hipblaslt_clients::setEnv("TENSILE_SOLUTION_SELECTION_METHOD",
-                                  std::to_string(arg.tensile_solution_selection_method).c_str(),
-                                  1);
+        m_selection_method.emplace("TENSILE_SOLUTION_SELECTION_METHOD",
+                                   std::to_string(arg.tensile_solution_selection_method).c_str());
     }
     // memory guard control, with multi-threading should not change values across threads
     d_vector_set_pad_length(arg.pad);
@@ -314,11 +308,7 @@ hipblaslt_local_handle::hipblaslt_local_handle(const Arguments& arg)
 
 hipblaslt_local_handle::~hipblaslt_local_handle()
 {
-    if(m_sol_selec_env_set)
-    {
-        hipblaslt_clients::setEnv(
-            "TENSILE_SOLUTION_SELECTION_METHOD", m_sol_selec_saved_status.c_str(), 1);
-    }
+    m_selection_method.reset();
     hipblasLtDestroy(m_handle);
 }
 

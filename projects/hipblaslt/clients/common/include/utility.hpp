@@ -26,11 +26,13 @@
 
 #pragma once
 
+#include "client_process.hpp"
 #include "hipblaslt_vector.hpp"
 #include <cstdio>
 #include <hipblaslt/hipblaslt.h>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -112,9 +114,8 @@ enum class hipblaslt_batch_type
 /*! \brief  local handle which is automatically created and destroyed  */
 class hipblaslt_local_handle
 {
-    hipblasLtHandle_t m_handle;
-    std::string    m_sol_selec_saved_status = "";
-    bool           m_sol_selec_env_set{false};
+    hipblasLtHandle_t                           m_handle;
+    std::optional<hipblaslt_clients::ScopedEnv> m_selection_method;
 
 public:
     hipblaslt_local_handle();
