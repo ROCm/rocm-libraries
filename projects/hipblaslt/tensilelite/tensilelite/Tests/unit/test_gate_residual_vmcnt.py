@@ -60,7 +60,7 @@ def _unready_gate_reads(src):
             m = _VMCNT.search(line)
             if m:
                 keep = int(m[1])
-                pending = pending[len(pending) - keep:] if keep else []
+                pending = pending[-keep:] if keep else []
             continue
         if _VMEM.match(op):
             gate = "load Gate" in line
