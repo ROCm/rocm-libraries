@@ -23,6 +23,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
+| Pointwise Activation Backward (standalone) | FP16, FP32 | Rank 1-4, identical dense layouts | Single-node graph<sup>11</sup> |
 | Pointwise Binary Elementwise (standalone) | FP16, FP32 | NCHW, NCDHW | Single-node graph<sup>8</sup> |
 | Reduction (standalone) | FP16, FP32 | Any, rank 1-5 | Single-node graph<sup>9</sup> |
 
@@ -36,6 +37,7 @@ The following table lists all operations currently supported in hipDNN:
 ⁸ See Standalone Binary Elementwise note below
 ⁹ See Standalone Reduction note below
 ¹⁰ See Convolution Applicability note below
+¹¹ See Standalone Activation Backward note below
 
 ## Detailed Requirements
 
@@ -105,6 +107,18 @@ The following table lists all operations currently supported in hipDNN:
 > **Standalone Activation:** A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh. Tensors have rank 1-4. `x` and `y` have identical dims and are both packed with the same layout, in any dimension order; strides of unit dimensions are ignored. A padded, sliced, broadcast or otherwise non-packed tensor is declined because of [MIOpen issue 16024](https://github.com/ROCm/rocm-libraries/issues/16024).
 
 > [!NOTE]
+> **Standalone Activation Backward:** `RELU_BWD`, `SIGMOID_BWD` and `TANH_BWD` take `dy` (`in_0`)
+> and `x` (`in_1`) and write `dx`. The three tensors share one type, shape and dense layout; shape
+> overrides, broadcasting and ragged tensors are not supported. Sigmoid and tanh need a non-null
+> scratch of one IO tensor. Buffers must not overlap (not checked), except that `dx` may use
+> exactly the buffer of `dy` or `x`.
+>
+> FP16 uses MIOpen's native arithmetic: small sigmoid and tanh derivatives, leaky slopes and clip
+> bounds below FP16 resolution can round to zero. Sigmoid and tanh recompute the forward result on
+> the plugin's MIOpen handle, so [MIOpen issue 16023](https://github.com/ROCm/rocm-libraries/issues/16023)
+> can give wrong gradients after another activation shape with the same cache key ran on it.
+
+> [!NOTE]
 > **ReLU parameters:** An unset `relu_lower_clip` is treated as 0, an unset `relu_upper_clip` as no
 > upper bound, and an unset `relu_lower_clip_slope` or a slope of exactly 0 as no leaky slope, so
 > equivalent encodings select the same MIOpen activation. A non-zero `relu_lower_clip` without an
@@ -142,7 +156,7 @@ The following table lists all operations currently supported in hipDNN:
 
 ## Deterministic Engine Support
 
-The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, and binary pointwise operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
+The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, standalone activation backward, and binary pointwise operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
 
 To use the deterministic engine, set it as the preferred engine on your graph before building:
 

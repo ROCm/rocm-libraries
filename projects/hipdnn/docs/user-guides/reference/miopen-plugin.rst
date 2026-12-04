@@ -83,6 +83,10 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``FP32``
      - NCHW, NHWC
      - Single-node graph
+   * - Pointwise Activation Backward (standalone)
+     - ``FP16``, ``FP32``
+     - Rank 1–4, identical dense layouts
+     - Single-node ReLU, sigmoid or tanh gradient
    * - Pointwise Binary Elementwise (standalone)
      - ``FP16``, ``FP32``
      - NCHW, NCDHW
@@ -158,6 +162,8 @@ Operation notes
 
 - **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
 - **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
+- **Standalone Activation Backward**: ``RELU_BWD``, ``SIGMOID_BWD`` and ``TANH_BWD`` take ``dy`` and ``x`` and produce ``dx``. The three tensors share one type, shape (rank 1–4) and dense layout; broadcasting, ragged tensors and shape overrides are not supported. Sigmoid and tanh need a non-null scratch of one IO tensor. Buffers must not overlap (not checked), except that ``dx`` may use exactly the buffer of ``dy`` or ``x``.
+  FP16 uses MIOpen's native arithmetic: small sigmoid and tanh derivatives, leaky slopes and clip bounds below FP16 resolution can round to zero. Sigmoid and tanh recompute the forward result on the plugin's MIOpen handle, so `MIOpen issue 16023 <https://github.com/ROCm/rocm-libraries/issues/16023>`_ can give wrong gradients after another activation shape with the same cache key ran on it.
 - **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
 - ⁷ **Standalone Binary Elementwise**: A single-node pointwise graph supports ADD, SUB, MUL, MAX and MIN across ranks 3-5, with packed channels-first strides and ``FP16``/``FP32`` datatypes only. ``in_0`` must be the full-shape operand; only ``in_1`` may broadcast per-axis at matching rank, and all three tensors must share one datatype. In-place execution (``out_0`` aliasing an input) isn't supported.
 - ⁸ **Standalone Reduction**: A single-node reduction graph supports ADD, MUL, MIN, MAX, AMAX, AVG, NORM1 and NORM2 with an ``FP32`` compute type. Input and output share one datatype and one rank (1-5), and each output dimension is either 1 (reduced) or equal to the input dimension, with at least one dimension reduced. MUL_NO_ZEROS, ``BFP16``, deterministic reduction (``is_deterministic``) and in-place execution aren't supported; reduction is only available through the default (non-deterministic) engine.
