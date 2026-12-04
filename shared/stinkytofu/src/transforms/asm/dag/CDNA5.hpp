@@ -1048,6 +1048,12 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // A ds_load of a stage that keeps the default pacing (dsTensorSideBarrierDefaultPacing) runs
     // with the default skip, not the configured one. A stage that only has its own batch width
     // (dsTensorSideBatchWmmas) keeps the configured skip.
+    // A ds_load that is catching up, or (dsCatchUpSkipPastEnd) one whose stage is past its end.
+    bool dsCatchingUpForSkip(const DAGNode* ds) const {
+        if (dsSpread_.catchingUp(ds->id, wmmaIssuedCountThisRegion_)) return true;
+        return getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpSkipPastEnd &&
+               dsSpread_.pastEnd(ds->id, wmmaIssuedCountThisRegion_);
+    }
     bool dsCatchUpGapHeld(const DAGNode* ds) const {
         const auto& dagFeatures = getPassContext().getPassFeatureConfig().dagFeatures;
         const int skip = dagFeatures.dsTensorSideBarrierDefaultPacing &&
@@ -1056,7 +1062,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
                              : dagFeatures.dsCatchUpSkipWmma;
         const int sinceDs = wmmaIssuedCountThisRegion_ - lastDsGapThisRegion_;
         if (skip <= 0 || wmmaQueue.empty() || sinceDs < 1 || sinceDs > skip) return false;
-        return lastDsCatchingUp_ || dsSpread_.catchingUp(ds->id, wmmaIssuedCountThisRegion_);
+        return lastDsCatchingUp_ || dsCatchingUpForSkip(ds);
     }
     bool dsSecondWaitAluHeld(const DAGNode* ds) const {
         if (!windowTookWaitAluDs_ || wmmaQueue.empty()) return false;
@@ -1403,7 +1409,7 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
         ++dsIssuedThisRegion_;
         lastDsGapThisRegion_ = wmmaIssuedCountThisRegion_;
         ++dsIssuedThisGap_;
-        lastDsCatchingUp_ = dsSpread_.catchingUp(node->id, wmmaIssuedCountThisRegion_);
+        lastDsCatchingUp_ = dsCatchingUpForSkip(node);
         dsReadInflight_.push(dsReadCreditLifetime(*node->inst));
         dsSpread_.noteIssue(node->id, wmmaIssuedCountThisRegion_);
         // Query before onScheduled commits this ds, so the flag is the wait
@@ -2107,6 +2113,11 @@ bool CDNA5ReadyQueue::promoteDueLastDs() {
         if (!dsSpread_.due(n->id, wmmaIssuedCountThisRegion_)) continue;
         if (!dsWarClear(n) || !issuableNow(n) || dsReadInflight_.full()) continue;
         if (dsHeldThisGap(n)) continue;
+        // A due load past its stage end keeps the catch-up skip only with dsCatchUpSkipPastEnd;
+        // otherwise the last loads before a barrier go as soon as they can.
+        if (getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpSkipPastEnd &&
+            dsCatchUpGapHeld(n))
+            continue;
         if (!due || n->dsReadPriority < due->dsReadPriority) due = n;
     }
     if (!due) return false;

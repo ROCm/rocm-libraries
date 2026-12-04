@@ -222,6 +222,16 @@ class DsSpreadPacer {
         return (st.batchIdx == idx ? st.allow : allowFor(st, idx)) > quota;
     }
 
+    // Whether the ds_load's stage is past its last batch with loads left: what is left is late, not
+    // paced, so behind() and catchingUp() are false there. DsCatchUpSkipPastEnd lets such a load
+    // keep the catch-up skip.
+    bool pastEnd(unsigned nodeId, int wmmaIssued) const {
+        auto it = stageOf_.find(nodeId);
+        if (!active_ || it == stageOf_.end() || wmmaIssued >= wmmaTotal_) return false;
+        const Stage& st = stages_[it->second];
+        return st.issued < st.total && batchOf(st, wmmaIssued) >= st.batches;
+    }
+
     // Whether the ds_load's stage keeps the default pacing (see plan).
     bool defaultPacing(unsigned nodeId) const {
         auto it = stageOf_.find(nodeId);

@@ -210,6 +210,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--ds-spread-proportional" || arg == "--ds-spread-merge-tail-batch" ||
                 arg.starts_with("--ds-catch-up-skip-wmma=") ||
                 arg.starts_with("--ds-max-loads-per-gap=") ||
+                arg == "--ds-catch-up-skip-past-end" ||
                 arg == "--war-gate-strict-first" ||
                 arg.starts_with("--barrier-half-slack=") ||
                 arg.starts_with("--wmma-barrier-cover-cycles=") ||
@@ -662,6 +663,8 @@ int main(int argc, char** argv) {
                 std::stoi(a.substr(std::string("--ds-catch-up-skip-wmma=").size()));
         } else if (a == "--war-gate-strict-first") {
             passFeatureConfig.dagFeatures.warGateStrictFirst = true;
+        } else if (a == "--ds-catch-up-skip-past-end") {
+            passFeatureConfig.dagFeatures.dsCatchUpSkipPastEnd = true;
         } else if (a.starts_with("--ds-max-loads-per-gap=")) {
             passFeatureConfig.dagFeatures.dsMaxLoadsPerGap =
                 std::stoi(a.substr(std::string("--ds-max-loads-per-gap=").size()));

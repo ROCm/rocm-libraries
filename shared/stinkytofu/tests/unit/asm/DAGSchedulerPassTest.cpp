@@ -3793,6 +3793,52 @@ TEST_F(DAGSchedulerPassTest, DsMaxLoadsPerGap_CapsTheLoadsBetweenTwoWmmas) {
         EXPECT_LE(longestRun(shapes[v]), static_cast<size_t>(caps[v])) << shapes[v];
 }
 
+// DsCatchUpSkipPastEnd: the ds_loads read their address from WMMA 4, so their stage (one-WMMA
+// batches, a fast LDS rate) has ended before the first of them can issue, and the rest is late,
+// not paced. Off, the late loads are never catching up and DsCatchUpSkipWmma leaves no WMMAs between
+// their gaps; on, the skip keeps at least N + 1 WMMAs between them. Every load still issues.
+TEST_F(DAGSchedulerPassTest, DsCatchUpSkipPastEnd_KeepsTheSkipAfterTheStageEnd) {
+    std::string shapes[2];
+    for (int on = 0; on < 2; ++on) {
+        SetUp();
+        for (int i = 0; i < 5; i++) createWmmaF32_16x16x16_bf16(i == 4 ? 700 : 8 * i, 100 + 8 * i);
+        for (int i = 0; i < 12; i++) createMovableDsLoad(600 + i * 4, /*addrReg=*/700, i + 1);
+        for (int i = 5; i < 48; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.dsBatchWmmas = 1;
+        pfc.dagFeatures.dsReadCyclesPerLoad = 1;
+        pfc.dagFeatures.dsMaxLoadsPerGap = 2;
+        pfc.dagFeatures.dsCatchUpSkipWmma = 2;
+        pfc.dagFeatures.dsCatchUpSkipPastEnd = on == 1;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[on] = wdShape(mnemonicSequence(*bb));
+        EXPECT_EQ(std::count(shapes[on].begin(), shapes[on].end(), 'd'), 12) << shapes[on];
+        EXPECT_EQ(std::count(shapes[on].begin(), shapes[on].end(), 'W'), 48) << shapes[on];
+    }
+    auto minWmmasBetweenDs = [](const std::string& s) {
+        const size_t first = s.find('d'), last = s.rfind('d');
+        size_t best = SIZE_MAX, run = 0;
+        for (size_t i = first; i <= last; ++i) {
+            if (s[i] == 'W') {
+                ++run;
+            } else {
+                if (run > 0) best = std::min(best, run);
+                run = 0;
+            }
+        }
+        return best;
+    };
+    EXPECT_EQ(minWmmasBetweenDs(shapes[0]), 1u) << shapes[0];
+    EXPECT_GE(minWmmasBetweenDs(shapes[1]), 3u) << shapes[1];
+}
+
 // WarGateStrictFirst: a ds_load overwrites a vgpr WMMA 0 read. The WAR gate (WarGateWmmas = 12
 // matrix ops) is lifted for a ds_load whose stage is behind; with the option on, the first ds_load
 // of a WMMA gap is not lifted, so it issues no earlier than 12 WMMAs after the reader.
