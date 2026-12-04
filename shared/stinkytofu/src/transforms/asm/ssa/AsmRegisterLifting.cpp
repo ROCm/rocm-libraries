@@ -223,13 +223,15 @@ class Lifter {
     bool rename();
     void renameBlock(unsigned block, std::vector<RegKey>& pushedKeys);
 
-    /// Record what this arena describes: the program it was built from, and the
-    /// classes it was built for. Only on success, so a rejected lift leaves no
-    /// claim behind. Both are needed, because the shape hashes the physical
-    /// program, which is identical whichever classes were lifted.
+    /// Record what this arena describes: the program it was built from, the
+    /// classes it was built for and the settings it was built with. Only on
+    /// success, so a rejected lift leaves no claim behind. The shape is not
+    /// enough, because it hashes the physical program, which is identical
+    /// whichever classes were lifted.
     void stamp() {
         function_.ssaArena().setShape(computeFunctionShape(function_));
         function_.ssaArena().setLiftedClasses(options_.classes);
+        function_.ssaArena().setLiftSettings({options_.verify, options_.allowInferredLiveIns});
     }
 
     LiftAttachedSSAResult counts() const {
