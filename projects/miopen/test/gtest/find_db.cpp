@@ -155,12 +155,14 @@ void RunSkippedForWorkspace()
 
 } // namespace
 
-class GPU_FindDbSkippedWorkspace_FP32 : public testing::Test
+class GPU_FindDbSkippedWorkspace_FP32 : public testing::TestWithParam<int>
 {
     void SetUp() override { prng::reset_seed(); }
 };
 
-TEST_F(GPU_FindDbSkippedWorkspace_FP32, NotMeasuredEntry) { RunSkippedForWorkspace(); }
+TEST_P(GPU_FindDbSkippedWorkspace_FP32, NotMeasuredEntry) { RunSkippedForWorkspace(); }
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_FindDbSkippedWorkspace_FP32, testing::Values(0));
 
 class GPU_FindDb_FP32 : public testing::TestWithParam<miopenDataType_t>
 {
