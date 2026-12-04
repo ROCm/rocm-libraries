@@ -1226,6 +1226,81 @@ TEST_F(DAGSchedulerPassTest, TensorBarrierPullMovesWindowTailBehindTensorBarrier
     EXPECT_EQ(wmmaCountBefore(*bb, both.tensorSignal), baseDscnt + 2) << scheduleOrder(*bb);
 }
 
+// DsPlanIgnoresTensorBarrierPull: the pull moves the tensor-side pair earlier, and the DS spread
+// plans the stage that pair opens as if it had not moved: the stage is held to the unpulled window
+// and spread over the span it has with no pull, while the pair keeps its pulled place. Without
+// the option the stage opens with the pulled pair, so its loads go inside the pulled WMMAs. With
+// no pull the option changes nothing.
+TEST_F(DAGSchedulerPassTest, DsPlanIgnoresTensorBarrierPull_PlansTheStageWithoutThePulledWmmas) {
+    struct Out {
+        int tensorSignal = 0;
+        // WMMAs issued before each ds_load that reads the tensor barrier's token
+        std::vector<int> behindTensor;
+        std::vector<int> dsAt;  // WMMAs issued before each ds_load, in schedule order
+    };
+    auto run = [&](int pull, bool ignorePull) {
+        SetUp();
+        bb->addSuccessor(bb);
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/0);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/100, /*src0Start=*/0);
+        for (int i = 0; i < 22; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/400 + i * 16, /*src0Start=*/64 + i * 16);
+        auto tensorBarrier = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
+        std::vector<StinkyInstruction*> behind;
+        for (int j = 0; j < 6; ++j)
+            behind.push_back(
+                createMovableDsLoad(/*destReg=*/500 + 4 * j, /*addrReg=*/204, /*ldsToken=*/1));
+        createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+        createUnrelatedDsLoads(22);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.dsBatchWmmas = 1;
+        pfc.dagFeatures.dsMaxLoadsPerGap = 2;
+        pfc.dagFeatures.tensorBarrierPullWmmas = pull;
+        pfc.dagFeatures.dsPlanIgnoresTensorBarrierPull = ignorePull;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        Out out;
+        out.tensorSignal = wmmaCountBefore(*bb, tensorBarrier.first);
+        for (const StinkyInstruction* load : behind)
+            out.behindTensor.push_back(wmmaCountBefore(*bb, load));
+        int wmmas = 0;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (isMatrixInstruction(*inst)) ++wmmas;
+            if (isDSRead(*inst)) out.dsAt.push_back(wmmas);
+        }
+        return out;
+    };
+    const Out plain = run(/*pull=*/0, /*ignorePull=*/false);
+    const Out pulled = run(/*pull=*/4, /*ignorePull=*/false);
+    const Out ignored = run(/*pull=*/4, /*ignorePull=*/true);
+
+    EXPECT_LT(pulled.tensorSignal, plain.tensorSignal) << "the barrier is pulled earlier";
+    EXPECT_EQ(ignored.tensorSignal, pulled.tensorSignal) << "the option does not move the barrier";
+    auto first = [](const Out& o) {
+        return *std::min_element(o.behindTensor.begin(), o.behindTensor.end());
+    };
+    auto last = [](const Out& o) {
+        return *std::max_element(o.behindTensor.begin(), o.behindTensor.end());
+    };
+    // Pulled, the stage opens with the barrier and its first load goes inside the pulled WMMAs.
+    EXPECT_LT(first(pulled), plain.tensorSignal);
+    // Ignored, the stage is held to the unpulled window: no load goes before it, so the pulled
+    // WMMAs hold none, and the stage then spreads over the span it has with no pull.
+    EXPECT_GE(first(ignored), plain.tensorSignal);
+    EXPECT_LE(last(ignored), last(plain));
+    // Off, or with nothing pulled, the option changes nothing.
+    EXPECT_EQ(run(4, false).dsAt, pulled.dsAt);
+    EXPECT_EQ(run(0, true).dsAt, plain.dsAt);
+}
+
 // The latest matching ds_load does not overlap any WMMA, so lastOverlap is 0.
 // An earlier ds_load on the same token overwrites a VGPR read by WMMA 12, so
 // that WMMA is its register-DAG parent. The parent index plus the Step 4 drain

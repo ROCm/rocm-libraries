@@ -62,6 +62,11 @@ class DsSpreadPacer {
         // The load's stage keeps the default pacing (plan's defaultBatch / defaultMaxPerBatch)
         // instead of the configured one. A stage whose loads disagree keeps the configured pacing.
         bool defaultPacing = false;
+        // No load of the stage issues before its start, even when the barrier it opens at has
+        // issued earlier (a tensor-side barrier pulled earlier, DsPlanIgnoresTensorBarrierPull):
+        // the stage is paced from `start`, as if that barrier had not moved. A stage whose loads
+        // disagree is not held.
+        bool holdToStart = false;
     };
 
     // A stage the LDS rate can not finish by its end: its loads need `needed` WMMAs from its start
@@ -143,6 +148,7 @@ class DsSpreadPacer {
                 st.end = end;
                 st.opener = l.opener;
                 st.defaultPacing = l.defaultPacing && defaultBatch > 0;
+                st.holdToStart = l.holdToStart;
                 st.spacing = spacing;
                 stages_.push_back(st);
             }
@@ -150,6 +156,7 @@ class DsSpreadPacer {
             if (!fresh && cur.opener != l.opener) cur.opener = UINT_MAX;
             if (!fresh && cur.defaultPacing != (l.defaultPacing && defaultBatch > 0))
                 cur.defaultPacing = false;
+            if (!fresh && !l.holdToStart) cur.holdToStart = false;
             ordinalOf_[l.nodeId] = cur.total;
             earliestOf_[l.nodeId] = l.earliest;
             ++cur.total;
@@ -192,6 +199,7 @@ class DsSpreadPacer {
         auto it = stageOf_.find(nodeId);
         if (!active_ || it == stageOf_.end() || wmmaIssued >= wmmaTotal_) return true;
         const Stage& st = stages_[it->second];
+        if (st.holdToStart && wmmaIssued < st.start) return false;
         const int idx = batchOf(st, wmmaIssued);
         if (idx >= st.batches)
             return true;  // past the stage's end: what is left is late, not paced
@@ -317,6 +325,7 @@ class DsSpreadPacer {
         int batch = 1;    // WMMAs per batch
         int maxPerBatch = 0;
         bool defaultPacing = false;
+        bool holdToStart = false;  // no load issues before `start` (Load::holdToStart)
         Spacing spacing = Spacing::Equal;
         int total = 0;    // its loads
         int issued = 0;

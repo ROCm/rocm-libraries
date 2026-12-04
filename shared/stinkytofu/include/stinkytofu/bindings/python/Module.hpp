@@ -171,6 +171,7 @@
     X(DsReadBarrierDelayWmmas, int, 0) /* shift dscnt-to-tensor barrier window by N WMMAs */      \
     X(DsReadBarrierBorrowWmmas, int, 0) /* dscnt barrier N WMMAs later; tensor barrier stays */   \
     X(TensorBarrierPullWmmas, int, 0) /* tensor barrier N WMMAs earlier; dscnt barrier stays */   \
+    X(DsPlanIgnoresTensorBarrierPull, bool, false) /* ds spread plans the pulled tensor barrier unpulled */ \
     X(ClusterBarrierRule3SignalLeadCycles, int, -1)                                                \
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
     X(ClusterBarrierSignalCmpLead, bool, false) /* WaveIdx s_cmp with up to two WMMAs before branch */ \

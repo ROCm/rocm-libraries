@@ -162,6 +162,12 @@ struct PassFeatureConfig {
         /// WMMAs of the window from the preceding exclusive ds_read-drain barrier go behind it;
         /// that barrier stays put. At least one WMMA is left in the window; 0 = off.
         int tensorBarrierPullWmmas = 0;
+        /// The ds spread plan treats a tensor-side barrier that tensorBarrierPullWmmas moved
+        /// earlier as if it had not moved: the stage it opens starts at the unpulled window and
+        /// none of its loads issues before it, so the pulled WMMAs do not stretch that stage. The
+        /// barrier itself still issues at the pulled window. Mirrors
+        /// ModuleOptions::DsPlanIgnoresTensorBarrierPull. false = the plan follows the pull.
+        bool dsPlanIgnoresTensorBarrierPull = false;
         /// ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the region's even share when
         /// the batch began behind the even line (a dependency delayed its loads), so the region
         /// closes the gap gradually. 0 = no catching up.

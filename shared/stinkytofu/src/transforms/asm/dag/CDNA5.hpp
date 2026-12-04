@@ -4374,6 +4374,19 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                 barrierWmmaThresholds_.find(const_cast<StinkyInstruction*>(deps.dag.nodes[n].inst));
             return th == barrierWmmaThresholds_.end() ? -1 : th->second;
         };
+        // The window a barrier opens its stage at. With dsPlanIgnoresTensorBarrierPull a
+        // tensor-side barrier that tensorBarrierPullWmmas moved earlier opens it where it stood
+        // before the pull, so the pulled WMMAs are not counted in the stage. The window it
+        // closes a stage at (cutWindow) is its real, pulled one: its loads must be done by then.
+        auto openWindow = [&](unsigned n) {
+            if (dagFeatures.dsPlanIgnoresTensorBarrierPull) {
+                auto it = barrierUnpulledThresholds_.find(deps.dag.nodes[n].inst);
+                // A later raise (raiseStageAnchors) past the unpulled window still counts.
+                if (it != barrierUnpulledThresholds_.end())
+                    return std::max(it->second, cutWindow(n));
+            }
+            return cutWindow(n);
+        };
         const auto& predsRef = preds;
         // A barrier more than kStageHops dependency hops away (through non-WMMA, non-ds nodes) is
         // not a stage edge of the load.
@@ -4414,7 +4427,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         auto buildStageLoads = [&]() {
             std::vector<int> earliestAt(deps.dag.nodes.size(), 0);
             for (unsigned n = 0; n < deps.dag.nodes.size(); ++n) {
-                int e = std::max(0, cutWindow(n));
+                int e = std::max(0, openWindow(n));
                 for (unsigned pr : predsRef[n])
                     e = std::max(e,
                                  wmmaPos[pr] >= 0 ? wmmaPos[pr] + 1 + queueDelay : earliestAt[pr]);
@@ -4442,7 +4455,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                 const int w = cutWindow(m);
                                 if (w >= 0) {
                                     if (!forward) {
-                                        const int at = std::max(w, earliestAt[m]);
+                                        const int at = std::max(openWindow(m), earliestAt[m]);
                                         const bool first = opener == UINT_MAX;
                                         const bool later = at > start;
                                         const bool nearer = at == start && hop < openerHop;
@@ -4494,7 +4507,14 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                     (dagFeatures.dsTensorSideBarrierDefaultPacing ||
                      dagFeatures.dsTensorSideBatchWmmas > 0) &&
                     opener != UINT_MAX && tensorSideBarriers_.count(deps.dag.nodes[opener].inst) != 0;
-                loads.push_back({id, start, end, earliestAt[id], drain, opener, defaultPacing});
+                // A stage opened by a barrier that was pulled earlier waits for its unpulled
+                // window, so the pulled WMMAs hold no ds_load of it.
+                const bool holdToStart = dagFeatures.dsPlanIgnoresTensorBarrierPull &&
+                                         opener != UINT_MAX &&
+                                         barrierUnpulledThresholds_.count(
+                                             deps.dag.nodes[opener].inst) != 0;
+                loads.push_back({id, start, end, earliestAt[id], drain, opener, defaultPacing,
+                                 holdToStart});
                 closers.push_back(std::move(closer));
             }
         };

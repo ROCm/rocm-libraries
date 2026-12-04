@@ -671,3 +671,29 @@ TEST(DsSpreadPacer, ASpacingCountsTheBatchesOfARestartedStageToo) {
     EXPECT_NE(batchesAfterRestart(DsSpreadPacer::Spacing::MergeTail).find("batches=5"),
               std::string::npos);
 }
+
+TEST(DsSpreadPacer, HoldToStartKeepsAStageClosedUntilItsStart) {
+    // 8 loads over [8, 16), batches of 1. Without the hold the stage's first batch is open before
+    // its start (an opener that issued early); with it nothing goes until WMMA 8, then the stage
+    // is paced as usual.
+    for (bool hold : {false, true}) {
+        Loads v;
+        add(v, 8, 0, /*start=*/8, /*end=*/16);
+        for (auto& l : v) l.holdToStart = hold;
+        DsSpreadPacer p;
+        p.plan(v, /*wmmaTotal=*/32, /*batch=*/1, /*catchUp=*/0);
+        EXPECT_EQ(p.released(0, 4), !hold) << "hold=" << hold;
+        EXPECT_TRUE(p.released(0, 8)) << "hold=" << hold;
+        auto pending = ids(v);
+        for (int w = 8; w < 16; ++w) EXPECT_EQ(issueBatch(p, w, pending), 1) << "w=" << w;
+    }
+}
+
+TEST(DsSpreadPacer, HoldToStartNeedsEveryLoadOfTheStageToAsk) {
+    Loads v;
+    add(v, 4, 0, /*start=*/8, /*end=*/16);
+    v[0].holdToStart = true;
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/32, /*batch=*/1, /*catchUp=*/0);
+    EXPECT_TRUE(p.released(0, 4));
+}
