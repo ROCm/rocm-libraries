@@ -49,6 +49,38 @@ def test_kernel_min_result_fields():
     assert (r.err, r.cuoccupancy, r.pgr, r.mathclk) == (1, 4, 5, 6)
 
 
+def test_verify_only_emits_no_assembly_source(monkeypatch):
+    class _Kernel(dict):
+        pass
+
+    kernel = _Kernel(
+        UseLoopModel=True,
+        ISA=[12, 5, 0],
+        WavefrontSize=32,
+        CUOccupancy=-1,
+        PrefetchGlobalRead=2,
+        MathClocksUnrolledLoop=0,
+    )
+    kernel._state = {}
+    calls = []
+    writer = SimpleNamespace(
+        verifyLoopModel=lambda actual: calls.append(actual) or 0,
+        getSourceFileString=lambda _kernel: pytest.fail("assembly source was emitted"),
+        getHeaderFileString=lambda _kernel: pytest.fail("assembly header was emitted"),
+    )
+    monkeypatch.setitem(M.globalParameters, "LoopModelIRVerifyOnly", True)
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", False)
+    monkeypatch.setattr(M, "_assertCorrectBackendForKernel", lambda _kernel: None)
+    monkeypatch.setattr(M, "getKernelFileBase", lambda _split, _kernel: "verified")
+
+    result = M._emitKernel(writer, False, kernel)
+
+    assert calls == [kernel]
+    assert result.err == 0
+    assert result.src == ""
+    assert result.header == ""
+
+
 # ---------------------------------------------------------------------------
 # _stinky_asm_verify_wanted / _stinky_out
 # ---------------------------------------------------------------------------
@@ -228,3 +260,44 @@ def test_rename_fallbacks_per_arch():
     assert "y_plain" in m.lazyLibraries
     # the deep-copied tree's placeholder was arch-suffixed
     assert m.library.rows[0]["library"].filenamePrefix == "tree_fallback_gfx942"
+
+
+# ---------------------------------------------------------------------------
+# _wantsLoopModelDump / _writeFailedLoopModelDumps
+#
+# OutputLoopIR dumps the LoopModel IR. A non-LoopModel kernel has none, so it must
+# write no file at all rather than a one-line "unavailable" stub.
+# ---------------------------------------------------------------------------
+def test_wants_loop_model_dump_off_by_default(monkeypatch):
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", False)
+    assert M._wantsLoopModelDump({"UseLoopModel": True}) is False
+
+
+def test_wants_loop_model_dump_only_for_a_loop_model_kernel(monkeypatch):
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
+    assert M._wantsLoopModelDump({"UseLoopModel": True}) is True
+    assert M._wantsLoopModelDump({"UseLoopModel": False}) is False
+    assert M._wantsLoopModelDump({}) is False
+
+
+def test_failed_dumps_write_nothing_for_a_non_loop_model_kernel(tmp_path, monkeypatch):
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
+    monkeypatch.setattr(M, "_loopModelDumpTexts", lambda w: ("ir", "gir"))
+    irDir = tmp_path / "ir"
+    M._writeFailedLoopModelDumps(object(), {"UseLoopModel": False}, "k", irDir)
+    assert not irDir.exists()  # lazy: no LoopModel kernel leaves no dir either
+
+
+def test_failed_dumps_write_both_files_for_a_loop_model_kernel(tmp_path, monkeypatch):
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
+    monkeypatch.setattr(M, "_loopModelDumpTexts", lambda w: ("ir", "gir"))
+    irDir = tmp_path / "ir"
+    M._writeFailedLoopModelDumps(object(), {"UseLoopModel": True}, "k", irDir)
+    assert (irDir / "k.txt").read_text() == "ir"
+    assert (irDir / "k.gir").read_text() == "gir"
+
+
+def test_ir_dir_is_created_on_first_write_and_reused(tmp_path):
+    irDir = tmp_path / "deep" / "ir"
+    assert M._irDir(irDir) == irDir and irDir.is_dir()
+    assert M._irDir(irDir) == irDir  # second writer must not raise

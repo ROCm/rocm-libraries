@@ -872,8 +872,17 @@ _MX_DIM1_AUTO = [("TransposeLDS", -1), ("LdsPadA", -1), ("LdsPadB", -1), ("LdsBl
                  ("GlobalReadVectorWidthB", -1), ("LocalReadVectorWidth", -1)]
 
 
-@pytest.mark.parametrize("fuse", [0, 1, 2, 3])
-@pytest.mark.parametrize("side,transpose", [("A", "TT"), ("B", "NN")])
+# A block row seats both scales on ONE data tensor, so with a single live scale only the row whose
+# tensor owns it keeps a set any grouping names -- 2 ({A,MXSA,MXSB}) for a scale on A, 3 for B.
+# The other block row would seat a tensor with the peer's scale and is declined; rows 0 and 1 take
+# either side. See Solution.tdmOneSidedBlockFuse.
+_MX_DIM1_CELLS = [(side, transpose, fuse)
+                  for side, transpose, block in (("A", "TT", 2), ("B", "NN", 3))
+                  for fuse in (0, 1, block)]
+
+
+@pytest.mark.parametrize("side,transpose,fuse", _MX_DIM1_CELLS,
+                         ids=["%s-%s-%d" % cell for cell in _MX_DIM1_CELLS])
 @pytest.mark.parametrize("dtype", ["F4", "F6", "F8"])
 def test_fold_mx_k_in_dim1(tmp_path, dtype, side, transpose, fuse):
     # MX with the scale on the K-contiguous tensor and the other data tensor's K in dim1 (scale A + TT, scale B + NN;
@@ -972,8 +981,14 @@ def test_fold_mx_lone_scale_gl2(tmp_path):
                      asm, re.M)
 
 
-@pytest.mark.parametrize("side", ["AB", "A", "B"])
-@pytest.mark.parametrize("fuse", [1, 2, 3])
+# With both scales every row seats them; with one, only the block row whose data tensor owns it
+# (2 for a scale on A, 3 for B) survives -- the other names no set. See _MX_DIM1_CELLS.
+_MIXED_SET_CELLS = [(side, fuse) for side, block in (("AB", None), ("A", 2), ("B", 3))
+                    for fuse in (1, 2, 3) if block is None or fuse in (1, block)]
+
+
+@pytest.mark.parametrize("side,fuse", _MIXED_SET_CELLS,
+                         ids=["%s-%d" % cell for cell in _MIXED_SET_CELLS])
 def test_fold_mx_mixed_sets(tmp_path, fuse, side):
     # TDMFuse 1-3 seat a scale on a data tensor's descriptor set. Each wave carries one member, so at every address
     # step of such a set the data waves shrink dim0 (dwords 1-2) by their increment and the scale waves dim1

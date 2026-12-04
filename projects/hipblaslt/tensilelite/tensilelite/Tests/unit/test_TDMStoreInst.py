@@ -62,6 +62,7 @@ def _state(**overrides):
     "SuppressNoLoadLoop": False,
     "TDMInst": 3,
     "HalfPLR": 0,
+    "_HalfPLR": 0,
     "GlobalSplitU": 1,
     "GlobalSplitUAlgorithm": "MultipleBuffer",
     "AdaptiveGemmGSUA": 0,
@@ -85,6 +86,8 @@ def _state(**overrides):
   }
   for key, value in overrides.items():
     (problemType if key in _PROBLEM_TYPE_KEYS else state)[key] = value
+  # Off UseLoopModel the derived value is the request; `tdmStoreRejectReason` reads the former.
+  state["_HalfPLR"] = state["HalfPLR"]
   return state
 
 

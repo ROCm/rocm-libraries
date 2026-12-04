@@ -111,6 +111,7 @@ def _codegenKernel(**overrides):
         "UseCustomMainLoopSchedule": 0,
         "SuppressNoLoadLoop": True,
         "HalfPLR": 0,
+        "_HalfPLR": 0,
     }
     kernel.update(overrides)
     return kernel
@@ -233,6 +234,7 @@ def _make_params(gfx1250_iim, **overrides):
         "DirectToVgprSparseMetadata": False,
         "WorkGroupMapping": 1,
         "HalfPLR": 0,
+        "_HalfPLR": 0,
     }
     params.update(overrides)
     mi_params = matrixInstructionToMIParameters(

@@ -75,6 +75,7 @@ from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileK
 from ..SolutionStructs import CompactSolution as _compact
 from ..SolutionStructs.CompactSolution import CompactSolution, compactLibrarySolutions, hydrateSolution
 
+from ..Components.LoopModel.Program import loopModelGirTextCached, loopModelIrTextCached
 from ..CustomYamlLoader import load_logic_gfx_arch, archMatch
 from ..KernelHelperNaming import kernelObjectNameCallables, initHelperKernelObjects
 from ..MatchingTable import numpyAvailable
@@ -268,6 +269,8 @@ class KernelCodeGenResult(NamedTuple):
     # The epilogue codegen switches LdsOffsetBias between its GSU / non-GSU values and leaves
     # the last one on the kernel (KernelWriterAssembly); returned so worker codegen records it too.
     ldsOffsetBias: Optional[int] = None
+    ir: Optional[str] = None  # LoopModel θ-IR text dump (only when OutputLoopIR is set)
+    gir: Optional[str] = None  # finalized GIR + emit plan (only when OutputLoopIR is set)
 
 class KernelMinResult(NamedTuple):
     err: int
@@ -421,6 +424,45 @@ def memCompress(obj):
 def memDecompress(byt):
     return pickle.loads(zlib.decompress(byt))
 
+def _loopModelDumpTexts(kernelWriter):
+    try:
+        irText = loopModelIrTextCached(kernelWriter)
+    except Exception as e:
+        irText = f"# LoopModel IR unavailable (bridge error): {e}\n"
+    try:
+        girText = loopModelGirTextCached(kernelWriter)
+    except Exception as e:
+        girText = f"# GIR unavailable (dump error): {e}\n"
+    return irText, girText
+
+
+def _wantsLoopModelDump(kernel) -> bool:
+    """Only a LoopModel kernel has an IR; the rest would dump an "unavailable" stub."""
+    return bool(globalParameters.get("OutputLoopIR", False)) and bool(
+        kernel.get("UseLoopModel", False)
+    )
+
+
+def _irDir(irPath) -> Path:
+    """Create the OutputLoopIR dir on the first write, from whichever worker gets there first."""
+    directory = Path(irPath)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _writeFailedLoopModelDumps(kernelWriter, kernel, kernelName, irPath):
+    """Best-effort observability for an exception raised before KernelCodeGenResult exists."""
+    if irPath is None or not _wantsLoopModelDump(kernel):
+        return
+    irText, girText = _loopModelDumpTexts(kernelWriter)
+    try:
+        directory = _irDir(irPath)
+        (directory / f"{kernelName}.txt").write_text(irText, encoding="utf-8")
+        (directory / f"{kernelName}.gir").write_text(girText, encoding="utf-8")
+    except Exception as e:
+        printWarning(f"Failed to write IR for failed kernel {kernelName}: {e}")
+
+
 _GFX1250 = (12, 5)
 
 
@@ -441,43 +483,64 @@ def _assertCorrectBackendForKernel(kernel) -> None:
         )
 
 
-def _emitKernel(kernelWriterAssembly, splitGSU, kernel, compress=False) -> KernelCodeGenResult:
+def _emitKernel(kernelWriterAssembly, splitGSU, kernel, compress=False,
+                irPath=None) -> KernelCodeGenResult:
     """Run codegen on a single kernel after rocisa state has been set up."""
     _assertCorrectBackendForKernel(kernel)
     asmFilename = getKernelFileBase(splitGSU, kernel)
-    err, src = kernelWriterAssembly.getSourceFileString(kernel)
+    verifyOnly = bool(globalParameters.get("LoopModelIRVerifyOnly", False))
+    try:
+        if verifyOnly:
+            err = kernelWriterAssembly.verifyLoopModel(kernel)
+            src = ""
+        else:
+            err, src = kernelWriterAssembly.getSourceFileString(kernel)
+    except Exception:
+        _writeFailedLoopModelDumps(kernelWriterAssembly, kernel, asmFilename, irPath)
+        raise
     if compress:
         src = memCompress(src)
-    header = kernelWriterAssembly.getHeaderFileString(kernel)
+    header = "" if verifyOnly else kernelWriterAssembly.getHeaderFileString(kernel)
     objFilename = kernel._state.get("codeObjectFile", None)
     pgr = int(kernel["PrefetchGlobalRead"])
     customKernelDef = kernel._state.get("CustomKernel", None)
     cuocc = kernel["CUOccupancy"]
-    if cuocc <= 0 and getVerbosity() >= 2:
+    if not verifyOnly and cuocc <= 0 and getVerbosity() >= 2:
         print2(
             f"[codegen] CUOccupancy={cuocc} (<=0) after codegen for kernel {asmFilename}; "
             f"runtime will clamp to 1."
         )
+    irText = girText = None
+    if _wantsLoopModelDump(kernel):
+        # Observability only, and never allowed to break codegen: both render what the writer
+        # already cached, so neither can disagree with the `.s` beside it.
+        irText, girText = _loopModelDumpTexts(kernelWriterAssembly)
     return KernelCodeGenResult(
         err, src, header, asmFilename, objFilename, tuple(kernel["ISA"]),
         kernel["WavefrontSize"], cuocc,
         pgr, kernel["MathClocksUnrolledLoop"],
         customKernelDef, kernel._state.get("LdsNumBytes"), kernel._state.get("LoopIters"),
-        kernel._state.get("_subtileUnitScaleVgpr"), kernel._state.get("LdsOffsetBias")
+        kernel._state.get("_subtileUnitScaleVgpr"), kernel._state.get("LdsOffsetBias"),
+        irText, girText
     )
 
 
-def processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress = False) -> KernelCodeGenResult:
+def processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress = False,
+                        irPath=None) -> KernelCodeGenResult:
     """Generate source for a single kernel."""
     kernelWriterAssembly.setRocIsa(data, outOptions)
-    return _emitKernel(kernelWriterAssembly, splitGSU, hydrateSolution(kernel), compress)
+    return _emitKernel(kernelWriterAssembly, splitGSU, hydrateSolution(kernel), compress, irPath)
 
 
 def _processKernelSourceItem(compress, item) -> KernelCodeGenResult:
     """processKernelSource for one (kernelWriterAssembly, rocisaData, outOptions, splitGSU,
-    kernel) item of generateBenchmarkKernels."""
-    kernelWriterAssembly, data, outOptions, splitGSU, kernel = item
-    return processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress)
+    kernel, irPath) item of generateBenchmarkKernels."""
+    kernelWriterAssembly, data, outOptions, splitGSU, kernel, irPath = item
+    # `irPath` is the OutputLoopIR dump, off by default: omit it when there is nothing to
+    # dump so the ordinary call carries exactly the arguments it always did.
+    irKwargs = {} if irPath is None else {"irPath": irPath}
+    return processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress,
+                               **irKwargs)
 
 
 def _mapKernels(fn, kernels, procs=None):
@@ -695,7 +758,7 @@ def passPostKernelInfoToLibrary(results, kernels, masterLibraries, splitGSU: boo
                         print(f"{'='*80}\n")
                         raise
 
-def writeAssembly(asmPath: Union[Path, str], result: KernelCodeGenResult):
+def writeAssembly(asmPath: Union[Path, str], result: KernelCodeGenResult, irPath: Optional[Union[Path, str]] = None):
     if result.err:
         printExit(f"Failed to build kernel {result.name} because it has error code {result.err}")
     path = Path(asmPath) / f"{result.name}.s"
@@ -706,6 +769,26 @@ def writeAssembly(asmPath: Union[Path, str], result: KernelCodeGenResult):
         if isinstance(src, bytes):
             src = memDecompress(src)
         f.write(src)
+
+    # OutputLoopIR: mirror the .s write into the adjacent ir/ dir as a plain-text .txt.
+    # The IR string is already ASCII-sanitized in adapter.kernel_to_ir_text.
+    if irPath is not None and result.ir is not None:
+        try:
+            irFile = _irDir(irPath) / f"{result.name}.txt"
+            with open(irFile, "w", encoding="utf-8") as f:
+                f.write(result.ir)
+        except Exception as e:
+            printWarning(f"Failed to write LoopModel IR for {result.name}: {e}")
+
+    # ...and the finalized GIR + emit plan as a sibling .gir, so a defect can be localized to a
+    # layer by diffing the two dumps against the .s (LoopIR decided / GIR carried / L3 emitted).
+    if irPath is not None and result.gir is not None:
+        try:
+            girFile = _irDir(irPath) / f"{result.name}.gir"
+            with open(girFile, "w", encoding="utf-8") as f:
+                f.write(result.gir)
+        except Exception as e:
+            printWarning(f"Failed to write GIR for {result.name}: {e}")
 
     minResult = KernelMinResult(result.err, result.cuoccupancy, result.pgr, result.mathclk)
     return path, isa, wfsize, minResult
@@ -810,6 +893,9 @@ class BenchmarkKernelBuild:
     helperBuild: Optional[Future]
     # Set by generateBenchmarkKernels.
     asmResults: Optional[List[KernelCodeGenResult]] = None
+    # OutputLoopIR dump dir, None when no dump is wanted. Both later phases write to it, so it
+    # travels with the build rather than being re-derived from buildTmpPath.
+    irOutputPath: Optional[Path] = None
 
 
 def _profileKernelBuild(running: bool):
@@ -873,6 +959,9 @@ def prepareSolutionsAndKernels(
         objectTmpPath = ensurePath(
             buildTmpPath / "code_object_tmp"
         )  # Temp path for HSA code object files (.hsaco)
+        # OutputLoopIR: ir/ dir ADJACENT to the assembly/ dir (both under build_tmp).
+        # Named here, created by the first writer, so no LoopModel kernel leaves no dir.
+        irOutputPath = (buildTmpPath / "ir") if globalParameters.get("OutputLoopIR", False) else None
 
         kernelGroups = _normalizeKernelGroups(kernels, splitGSU)
         asmGroups = [
@@ -932,6 +1021,7 @@ def prepareSolutionsAndKernels(
         rocisaData=rocisa.rocIsa.getInstance().getData(),
         outOptions=outOptions,
         poolSize=benchmarkPoolSize(generateSourcesAndExit),
+        irOutputPath=irOutputPath,
         helperBuild=helperBuild,
     )
 
@@ -949,6 +1039,7 @@ def generateBenchmarkKernels(builds: List[BenchmarkKernelBuild]):
             itertools.repeat(build.outOptions),
             itertools.repeat(build.splitGSU),
             build.asmKernels,
+            itertools.repeat(build.irOutputPath),
         )
         for build in builds
     ))
@@ -984,6 +1075,7 @@ def finishSolutionsAndKernels(build: BenchmarkKernelBuild):
     assemblyTmpPath = build.assemblyTmpPath
     removeTemporaries = build.removeTemporaries
     poolSize = build.poolSize
+    irOutputPath = build.irOutputPath
     numKernels = len(asmKernels)
     _profileKernelBuild(True)
     codeObjectFiles = []
@@ -999,6 +1091,14 @@ def finishSolutionsAndKernels(build: BenchmarkKernelBuild):
         passPostKernelInfoToSolution(
             asmResults, asmKernels, solutions, splitGSU
         )
+
+    if globalParameters.get("LoopModelIRVerifyOnly", False):
+        if not build.generateSourcesAndExit:
+            raise RuntimeError(
+                "LoopModelIRVerifyOnly requires GenerateSourcesAndExit=True"
+            )
+        build.asmResults = None
+        return codeObjectFiles, numKernels
 
     # assemble goes to the pool workers: it must not refer to build (helperBuild is a Future).
     def assemble(ret):
@@ -1016,7 +1116,11 @@ def finishSolutionsAndKernels(build: BenchmarkKernelBuild):
         if removeTemporaries:
             p.unlink()
 
-    unaryWriteAssembly = functools.partial(writeAssembly, assemblyTmpPath)
+    # Same rule as the processKernelSource partial above: with no dump requested the call keeps
+    # exactly the arguments it always had.
+    unaryWriteAssembly = functools.partial(
+        writeAssembly, assemblyTmpPath, **({} if irOutputPath is None else {"irPath": irOutputPath})
+    )
     compose = lambda *F: functools.reduce(lambda f, g: lambda x: f(g(x)), F)
     with timing_context("python_kernel_write_assemble"):
         ret = ParallelMap2(
@@ -1108,6 +1212,9 @@ def writeSolutionsAndKernelsTCL(
     # also writes. HelperKernelCache keys on their contents read from this same
     # directory, so the three have to travel together.
     copyStaticFiles(buildTmpPath)
+    # OutputLoopIR: ir/ dir ADJACENT to the assembly/ dir (both under build_tmp).
+    # Named here, created by the first writer, so no LoopModel kernel leaves no dir.
+    irOutputPath = (buildTmpPath / "ir") if globalParameters.get("OutputLoopIR", False) else None
 
     splitGSU = False
     kernelGroups = _normalizeKernelGroups(kernels, splitGSU)
@@ -1145,9 +1252,14 @@ def writeSolutionsAndKernelsTCL(
         rocisa.rocIsa.getInstance().getData(),
         outOptions,
         splitGSU,
+        **({} if irOutputPath is None else {"irPath": irOutputPath}),
     )
 
-    unaryWriteAssembly = functools.partial(writeAssembly, assemblyTmpPath)
+    # Same rule as the processKernelSource partial above: with no dump requested the call keeps
+    # exactly the arguments it always had.
+    unaryWriteAssembly = functools.partial(
+        writeAssembly, assemblyTmpPath, **({} if irOutputPath is None else {"irPath": irOutputPath})
+    )
     def compose(assemble, unaryWriteAssembly, unaryProcessKernelSource):
         def composed_function(kernel):
             processed_kernel = unaryProcessKernelSource(kernel)
