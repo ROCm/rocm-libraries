@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
-#include <iterator>
 #include <limits>
 #include <optional>
 #include <set>
@@ -302,12 +301,14 @@ void validate(const IGraph& opGraph)
     {
         decline("scale dimension 0 must be 1");
     }
-    const auto [scaleMismatch, inputMismatch]
-        = std::mismatch(scaleDims.rbegin(), scaleDims.rend(), xDims.rbegin(), xDims.rend());
-    static_cast<void>(inputMismatch);
-    const auto matchCount = static_cast<size_t>(std::distance(scaleDims.rbegin(), scaleMismatch));
     const size_t rank = xDims.size();
-    const size_t k = matchCount >= rank ? 1 : rank - matchCount;
+    size_t k = rank;
+    while(k > 1
+          && scaleDims[static_cast<flatbuffers::uoffset_t>(k - 1)]
+                 == xDims[static_cast<flatbuffers::uoffset_t>(k - 1)])
+    {
+        --k;
+    }
     if(k == rank)
     {
         decline("scale has no trailing dims matching x");
