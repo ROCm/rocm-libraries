@@ -982,7 +982,7 @@ A refusal is a `missed` remark. Under `split=report` it is followed by a `SplitA
 
 Each line names the split that would reach that refusal, with its copies and its cost (`planSplit`, `LiveRangeSplit.hpp`), or says why none would: no kind fits, the kind is not built yet, or a rule refuses it, such as a copy that would sit in a loop or read a value still arriving from memory. A local split is planned in full, `local split of v2 in ^B, 2 copies, cost 20; local splits are made under split=all`. A kind not built yet names where its copies would go, `region split around ^B, about 2 copies, cost 2`, and a cost counts 10 per copy for each loop around them. When a rule refuses the merge split but another kind would reach the refusal, the line names that kind and the refused merge split after it, and the count ends with `; 1 with a merge split a rule refuses`. A refusal made before any block is placed, such as a tie wider than its operands can address, names no block, and the line says so. Nothing is edited. `tests/filecheck/allocation_split_report_test.stir` and `allocation_split_report_refused_test.stir` hold examples.
 
-Under `split=merges` and `split=all`, a colouring a round made ends the report with `split[...]`, then a line per split with its round and the copies it kept:
+Under `split=merges` and `split=all`, a colouring a round made ends the report with `split[...]`, then a line per split with its round and the copies it kept. Only the symbol sync's warnings, which are given whether or not `report` is set, come after it:
 
 ```text
 split[rounds=1 copies=1 kept=1 merge=1]
