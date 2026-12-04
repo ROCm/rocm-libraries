@@ -118,9 +118,9 @@ struct rocfft_field_t
     /**
      * @return The field's global data range (as a contiguous layout), i.e.,
      * the minimal full layout that logically includes all bricks' partial layouts.
-     * @note In-buffer strides are meaningless in this object, and it carries no array
-     * type nor precision (see `get_array_type()` and `get_precision()`).
-    */
+     * @note The layout carries the field's array type and precision. Its in-buffer
+     * strides do not describe the storage of the individual bricks.
+     */
     const data_set_t& get_global_data_range() const
     {
         return global_data_range;
@@ -155,14 +155,11 @@ struct rocfft_field_t
     rocfft_precision get_precision() const;
 
     /**
-     * @brief Relabels the array type of all bricks (see `data_set_t::reinterpret_as`).
-     *
      * @param[in] new_array_type array type to be given to all bricks.
-     *
-     * @throw Whatever `data_set_t::reinterpret_as` throws for any brick, in which
-     * case the field is left unchanged (all-or-nothing).
+     * @return A field with all bricks relabeled to `new_array_type`.
+     * @throw Whatever `data_set_t::reinterpret_as` throws for any brick.
      */
-    void reinterpret_as(rocfft_array_type new_array_type);
+    rocfft_field_t reinterpret_as(rocfft_array_type new_array_type) const;
 
     /**
      * @brief Verifies whether this field is consistent as input (resp. output)
@@ -225,21 +222,24 @@ struct rocfft_field_t
      * @param[in] field_bricks vector of bricks composing the field. Must be
      * non-empty and dimensionally consistent (all bricks must have the same
      * length rank and batch rank), and all bricks must have the same, set
-     * array type and precision once given `array_type` and `precision`.
-     * @param[in] array_type array type given to the bricks that have none
-     * (ignored if unset, the default).
-     * @param[in] precision precision given to the bricks that have none
-     * (ignored if `std::nullopt`, the default).
+     * array type and precision.
      *
      * @throw std::invalid_argument if @p field_bricks is empty, if any brick has
      * an unset array type or precision, if bricks have different array types or
-     * precisions (or ones different from `array_type` or `precision` if provided),
-     * if bricks are not dimensionally consistent, or if the bricks do not form a
-     * valid tessellation of the field's global data range.
+     * precisions, if bricks are not dimensionally consistent, or if the bricks do
+     * not form a valid tessellation of the field's global data range.
      */
-    rocfft_field_t(std::vector<rocfft_brick_t>     field_bricks,
-                   rocfft_array_type               array_type = rocfft_array_type_unset,
-                   std::optional<rocfft_precision> precision  = std::nullopt);
+    rocfft_field_t(std::vector<rocfft_brick_t> field_bricks);
+
+    /**
+     * @brief Constructs a field, assigning the given array type and precision to
+     * bricks that lack them before validating the field as above.
+     * @throw std::invalid_argument if `array_type` is unset, an existing brick's
+     * array type or precision conflicts with the given values, or validation fails.
+     */
+    rocfft_field_t(std::vector<rocfft_brick_t> field_bricks,
+                   rocfft_array_type           array_type,
+                   rocfft_precision            precision);
 
     rocfft_field_t(const rocfft_field_t&) = default;
     rocfft_field_t& operator=(const rocfft_field_t&) = default;
@@ -277,6 +277,10 @@ struct rocfft_field_t
     }
 
 private:
+    static std::vector<rocfft_brick_t> type_bricks(std::vector<rocfft_brick_t> field_bricks,
+                                                   rocfft_array_type           array_type,
+                                                   rocfft_precision            precision);
+
     /**
      * @return true iff all parts of the field's full range of logical indices are covered
      * once and only once by the field's bricks.
@@ -292,14 +296,14 @@ private:
      * @brief Validates and refreshes the derived state of a field whose bricks were
      * added incrementally (and thus unvalidated) through the public C API
      * (`rocfft_field_create` + `rocfft_field_add_brick`), by re-running the
-     * brick-vector constructor over the current bricks. Intended solely for
-     * finalizing such externally, incrementally-defined fields.
+     * typed brick-vector constructor. Intended solely for finalizing such externally,
+     * incrementally-defined fields.
      *
      * @note If validation fails, the object is left in an undefined state.
      */
-    inline void finalize()
+    inline void finalize(rocfft_array_type array_type, rocfft_precision precision)
     {
-        rocfft_field_t finalized_field(std::move(bricks));
+        rocfft_field_t finalized_field(std::move(bricks), array_type, precision);
         std::swap(*this, finalized_field);
     }
 
@@ -325,6 +329,7 @@ private:
     // - re-ordering length axes by increasing in-buffer strides.
     // These operations require access to the private members of this class.
     friend struct rocfft_plan_description_t;
+    friend struct field_test_access;
 };
 
 struct rocfft_plan_description_t
@@ -667,8 +672,6 @@ private:
      * plan, no input-gathering plan items are created.
      * 
      * @param[in] exec_plan_metadata single-device execution plan's metadata.
-     * @param[in] exec_plan_input_layout input data set of the single-device execution plan
-     * (see `get_single_dev_exec_plan_metadata`).
      * @param[in] exec_plan_location location of the single-device execution plan.
      * @return An `std::vector<size_t>` of indices of the created
      * plan items that the execution plan would need to wait for before beginning.
@@ -677,7 +680,6 @@ private:
      */
     std::vector<size_t>
         CreateInputGatheringItemsIfNeeded(const NodeMetaData&      exec_plan_metadata,
-                                          const data_set_t&        exec_plan_input_layout,
                                           const rocfft_location_t& exec_plan_location);
 
     /**
@@ -688,8 +690,6 @@ private:
      * plan items are created.
      * 
      * @param[in] exec_plan_metadata single-device execution plan's metadata.
-     * @param[in] exec_plan_output_layout output data set of the single-device execution plan
-     * (see `get_single_dev_exec_plan_metadata`).
      * @param[in] exec_plan_location location of the single-device execution plan.
      * @param[in] device_specific_ops store ops that are bound to specific output bricks
      * (i.e. JIT callbacks)
@@ -701,7 +701,6 @@ private:
      */
     std::vector<size_t>
         CreateOutputScatteringItemsIfNeeded(const NodeMetaData&            exec_plan_metadata,
-                                            const data_set_t&              exec_plan_output_layout,
                                             const rocfft_location_t&       exec_plan_location,
                                             const std::optional<StoreOps>& dev_specific_store_ops);
 
@@ -763,12 +762,8 @@ private:
      * 
      * @param[in] exec_plan_location location where the single-device execution plan
      * configured by the returned object is meant to reside.
-     * @param[out] exec_plan_io_layouts the input and output data sets of the single-device
-     * execution plan (in that order), with the description's array types and precision,
-     * which the returned object's lengths, strides and distances describe untyped.
      */
-    NodeMetaData get_single_dev_exec_plan_metadata(const rocfft_location_t& exec_plan_location,
-                                                   std::vector<data_set_t>& exec_plan_io_layouts);
+    NodeMetaData get_single_dev_exec_plan_metadata(const rocfft_location_t& exec_plan_location);
 
     struct field_view_t
     {
@@ -783,13 +778,26 @@ private:
 
         inline bool operator==(const field_view_t& other) const
         {
-            // group_name is irrelevant for logical comparisons of field views
-            // Do not use a strict equality of `array_type` as that would prevent simple
-            // re-interpretation of `rocfft_array_type_hermitian_interleaved` into
-            // `rocfft_array_type_complex_interleaved` and vice-versa.
-            return field == other.field && precision == other.precision
-                   && array_type_is_complex(array_type) == array_type_is_complex(other.array_type)
-                   && buffers == other.buffers;
+            // Ignore group names. Hermitian and complex views of the same storage
+            // format compare equal if their buffers, precision and brick layouts match.
+            if(precision != other.precision || buffers != other.buffers
+               || (array_type != other.array_type
+                   && !(array_type_is_complex(array_type) && array_type_is_complex(other.array_type)
+                        && array_type_is_planar(array_type)
+                               == array_type_is_planar(other.array_type))))
+                return false;
+            if(field.empty() || other.field.empty())
+                return field.empty() && other.field.empty();
+
+            const auto type       = field.get_array_type();
+            const auto other_type = other.field.get_array_type();
+            if(type == other_type)
+                return field == other.field;
+
+            return array_type_is_complex(type) && array_type_is_complex(other_type)
+                   && array_type_is_planar(type) == array_type_is_planar(other_type)
+                   && field.get_precision() == other.field.get_precision()
+                   && field.reinterpret_as(other_type) == other.field;
         }
         inline bool operator!=(const field_view_t& other) const
         {

@@ -439,23 +439,22 @@ struct NodeMetaData
     // by two data_set_t member objects instead.
     inline data_set_t layout_for(io_data_label io) const
     {
-        switch(io)
-        {
-        case io_data_label::INPUT:
-            return data_set_t::full_range(length, inStride, batch, iDist);
-        case io_data_label::OUTPUT:
-            return data_set_t::full_range(outputLength, outStride, batch, oDist);
-        default:
+        if(io != io_data_label::INPUT && io != io_data_label::OUTPUT)
             throw std::invalid_argument("Unknown io data label given to "
                                         + ROCFFT_CURRENT_FUNCTION);
-        }
+
+        auto ret       = io == io_data_label::INPUT
+                             ? data_set_t::full_range(length, inStride, batch, iDist)
+                             : data_set_t::full_range(outputLength, outStride, batch, oDist);
+        ret.array_type = io == io_data_label::INPUT ? inArrayType : outArrayType;
+        ret.set_precision(precision);
+        return ret;
     };
 
     inline bool is_using_default_contiguous_layout_for(io_data_label io) const
     {
-        return layout_for(io)
-               == data_set_t::default_full_range(io == io_data_label::INPUT ? length : outputLength,
-                                                 batch);
+        const auto layout = layout_for(io);
+        return layout == layout.get_packed_data_set();
     };
 
     explicit NodeMetaData(TreeNode* refNode);

@@ -41,6 +41,22 @@ struct data_set_test_access
     {
         data_set.full_range_reset(lengths, {}, {batch}, {}, false);
     }
+
+    static data_set_t default_full_range(const std::vector<size_t>& lengths,
+                                         const std::vector<size_t>& batches,
+                                         bool                       real_case_with_padding = false)
+    {
+        data_set_t ret;
+        ret.full_range_reset(lengths, {}, batches, {}, real_case_with_padding);
+        return ret;
+    }
+    static data_set_t default_full_range(const std::vector<size_t>& lengths,
+                                         size_t                     batch,
+                                         bool                       real_case_with_padding = false)
+    {
+        return default_full_range(lengths, std::vector<size_t>{batch}, real_case_with_padding);
+    }
+
     // Copy of a data set (embedding included) given an array type and a precision
     // (left unset if std::nullopt) the way friends set them, e.g., upon finalization.
     static data_set_t with_type(data_set_t                      data_set,

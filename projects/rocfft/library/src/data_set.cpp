@@ -161,20 +161,6 @@ data_set_t data_set_t::full_range(const std::vector<size_t>& lengths,
                       1};
 }
 
-data_set_t data_set_t::default_full_range(const std::vector<size_t>& lengths,
-                                          const std::vector<size_t>& batches,
-                                          bool                       real_case_with_padding)
-{
-    data_set_t                ret;
-    const std::vector<size_t> empty_for_default_strides_and_dist = {};
-    ret.full_range_reset(lengths,
-                         empty_for_default_strides_and_dist,
-                         batches,
-                         empty_for_default_strides_and_dist,
-                         real_case_with_padding);
-    return ret;
-}
-
 size_t data_set_t::get_len_rank() const
 {
     return len_axes.size();
@@ -488,12 +474,14 @@ data_set_t data_set_t::make_contiguous_intersection_of(const data_set_t& first,
     return ret;
 }
 
-std::vector<size_t> data_set_t::length_axes_by_increasing_strides(bool pin_innermost_axis) const
+std::vector<size_t> data_set_t::length_axes_by_increasing_strides() const
 {
     std::vector<size_t> ret(get_len_rank(), 0);
     if(ret.size() <= 1)
         return ret;
     std::iota(ret.begin(), ret.end(), 0);
+    const bool pin_innermost_axis
+        = array_type == rocfft_array_type_real || array_type_is_hermitian(array_type);
     if(ret.size() == 2 && pin_innermost_axis)
         return ret;
     std::sort(ret.begin() + (pin_innermost_axis ? 1 : 0),
@@ -515,6 +503,12 @@ void data_set_t::reorder_length_axes(const std::vector<size_t>& len_axis_order)
     {
         throw std::invalid_argument("Invalid re-ordering of length axes requested to "
                                     + ROCFFT_CURRENT_FUNCTION);
+    }
+    if((array_type == rocfft_array_type_real || array_type_is_hermitian(array_type))
+       && !len_axis_order.empty() && len_axis_order[0] != 0)
+    {
+        throw std::logic_error("Cannot move the innermost length axis of real or Hermitian data in "
+                               + ROCFFT_CURRENT_FUNCTION);
     }
     if(current_order != len_axis_order) // nothing to do otherwise
     {

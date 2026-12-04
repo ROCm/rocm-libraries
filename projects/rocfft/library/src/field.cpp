@@ -38,33 +38,52 @@ void rocfft_field_t::add_brick_internal(rocfft_field_t& field, const rocfft_bric
     field.bricks.emplace_back(brick);
 }
 
-rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t>     field_bricks,
-                               rocfft_array_type               array_type,
-                               std::optional<rocfft_precision> precision)
+std::vector<rocfft_brick_t> rocfft_field_t::type_bricks(std::vector<rocfft_brick_t> field_bricks,
+                                                        rocfft_array_type           array_type,
+                                                        rocfft_precision            precision)
+{
+    if(array_type == rocfft_array_type_unset)
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " requires a set array type");
+
+    for(auto& brick : field_bricks)
+    {
+        auto&      layout         = brick.layout;
+        const bool has_array_type = layout.has_array_type();
+        const bool has_precision  = layout.has_precision();
+        if((has_array_type && layout.get_array_type() != array_type)
+           || (has_precision && layout.get_precision() != precision))
+        {
+            throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                        + " requires brick array types and precisions to match "
+                                          "the requested array type and precision");
+        }
+        if(!has_array_type)
+            layout.array_type = array_type;
+        if(!has_precision)
+            layout.set_precision(precision);
+    }
+    return field_bricks;
+}
+
+rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks,
+                               rocfft_array_type           array_type,
+                               rocfft_precision            precision)
+    : rocfft_field_t(type_bricks(std::move(field_bricks), array_type, precision))
+{
+}
+
+rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks)
     : bricks(std::move(field_bricks))
 {
     if(bricks.empty())
     {
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " cannot operate on empty fields.");
     }
-    // give the provided values to the bricks that don't have them yet
-    for(auto& brick : bricks)
-    {
-        if(array_type != rocfft_array_type_unset && !brick.layout.has_array_type())
-            brick.layout.array_type = array_type;
-        if(precision && !brick.layout.has_precision())
-            brick.layout.set_precision(*precision);
-    }
     const auto& ref = bricks[0].layout;
-    if(std::any_of(bricks.begin(),
-                   bricks.end(),
-                   [&ref](const rocfft_brick_t& b) {
-                       return !b.layout.has_array_type() || !b.layout.has_precision()
-                              || b.layout.array_type != ref.array_type
-                              || b.layout.precision != ref.precision;
-                   })
-       || (array_type != rocfft_array_type_unset && ref.array_type != array_type)
-       || (precision && ref.get_precision() != *precision))
+    if(std::any_of(bricks.begin(), bricks.end(), [&ref](const rocfft_brick_t& b) {
+           return !b.layout.has_array_type() || !b.layout.has_precision()
+                  || b.layout.array_type != ref.array_type || b.layout.precision != ref.precision;
+       }))
     {
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                     + " requires bricks with set and consistent array types "
@@ -95,7 +114,8 @@ rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t>     field_bricks,
     }
     // note: strides are irrelevant for the global data range.
     // Default contiguous strides are used here for simplicity.
-    global_data_range = data_set_t::default_full_range(global_lengths, global_batches);
+    global_data_range = ref;
+    global_data_range.full_range_reset(global_lengths, {}, global_batches, {}, false);
 
     // verify consistency and validity of the bricks as a field tessellation
     if(!has_valid_tessellation())
@@ -255,20 +275,19 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
 
 rocfft_array_type rocfft_field_t::get_array_type() const
 {
-    return get_brick(0).layout.get_array_type();
+    return global_data_range.get_array_type();
 }
 
 rocfft_precision rocfft_field_t::get_precision() const
 {
-    return get_brick(0).layout.get_precision();
+    return global_data_range.get_precision();
 }
 
-void rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type)
+rocfft_field_t rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
-    // relabel copies first so that a failure leaves this field unchanged
     std::vector<rocfft_brick_t> relabeled_bricks;
     relabeled_bricks.reserve(bricks.size());
     for(const auto& brick : bricks)
         relabeled_bricks.emplace_back(brick.layout.reinterpret_as(new_array_type), brick.location);
-    std::swap(bricks, relabeled_bricks);
+    return rocfft_field_t(std::move(relabeled_bricks));
 }

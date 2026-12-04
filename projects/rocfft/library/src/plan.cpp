@@ -646,8 +646,7 @@ rocfft_location_t rocfft_plan_description_t::get_current_location() const
 }
 
 NodeMetaData
-    rocfft_plan_t::get_single_dev_exec_plan_metadata(const rocfft_location_t& exec_plan_location,
-                                                     std::vector<data_set_t>& exec_plan_io_layouts)
+    rocfft_plan_t::get_single_dev_exec_plan_metadata(const rocfft_location_t& exec_plan_location)
 {
     NodeMetaData root_plan(nullptr);
     root_plan.dimension         = desc.rank();
@@ -782,8 +781,6 @@ NodeMetaData
     root_plan.oDist        = root_plan_output_layout->distance();
 
     root_plan.deviceProp = get_curr_device_prop();
-
-    exec_plan_io_layouts = {*root_plan_input_layout, *root_plan_output_layout};
 
     return root_plan;
 }
@@ -986,8 +983,8 @@ rocfft_status
         return rc_mpi;
 #endif
     // --------------------------------------------------------------------
-    //   Resolve unset I/O array types and give them (and the precision) to
-    //   all bricks of the I/O fields, prior to validating the fields
+    //   Resolve unset I/O array types and finalize the fields with their types
+    //   and precision
     // --------------------------------------------------------------------
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
@@ -1011,26 +1008,12 @@ rocfft_status
                                             + ROCFFT_CURRENT_FUNCTION);
             }
         }
-        // Bricks (added by users or all-gathered across processes) carry neither an array
-        // type nor a precision until here
-        auto& io_fields = io == io_data_label::INPUT ? inFields : outFields;
-        for(auto& io_field : io_fields)
-        {
-            for(auto& brick : io_field.bricks)
-            {
-                brick.layout.array_type = io_layout.array_type;
-                brick.layout.set_precision(precision);
-            }
-        }
-    }
-    for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
-    {
         const auto& expected_full_range = io == io_data_label::INPUT ? input_layout : output_layout;
         auto&       io_fields           = io == io_data_label::INPUT ? inFields : outFields;
         // Re-construct fields via the validating constructor (bricks were added
         // incrementally by the public C API without validation)
-        std::for_each(
-            io_fields.begin(), io_fields.end(), [](auto& io_field) { io_field.finalize(); });
+        for(auto& io_field : io_fields)
+            io_field.finalize(expected_full_range.get_array_type(), precision);
         if(std::any_of(
                io_fields.begin(), io_fields.end(), [&expected_full_range](const auto& io_field) {
                    return !expected_full_range.is_dimensionally_consistent_with(
@@ -1127,33 +1110,30 @@ rocfft_status
         {
             // Sort qualifying dimensions by increasing strides, if that can be done
             // consistently across all relevant layouts at play
-            auto bricks_have_consistent_stride_ordering
-                = [this, is_real_dft](io_data_label io) -> bool {
+            auto bricks_have_consistent_stride_ordering = [this](io_data_label io) -> bool {
                 const auto& io_full_layout
                     = io == io_data_label::INPUT ? input_layout : output_layout;
                 const auto& io_fields = io == io_data_label::INPUT ? inFields : outFields;
                 return std::all_of(
                     io_fields.begin(),
                     io_fields.end(),
-                    [&io_full_layout, is_real_dft](const rocfft_field_t& field) {
+                    [&io_full_layout](const rocfft_field_t& field) {
                         return std::all_of(
                             field.get_bricks().begin(),
                             field.get_bricks().end(),
-                            [&io_full_layout, is_real_dft](const auto& brick) {
-                                return io_full_layout.length_axes_by_increasing_strides(is_real_dft)
-                                       == brick.layout.length_axes_by_increasing_strides(
-                                           is_real_dft);
+                            [&io_full_layout](const auto& brick) {
+                                return io_full_layout.length_axes_by_increasing_strides()
+                                       == brick.layout.length_axes_by_increasing_strides();
                             });
                     });
             };
 
-            if(input_layout.length_axes_by_increasing_strides(is_real_dft)
-                   == output_layout.length_axes_by_increasing_strides(is_real_dft)
+            if(input_layout.length_axes_by_increasing_strides()
+                   == output_layout.length_axes_by_increasing_strides()
                && bricks_have_consistent_stride_ordering(io_data_label::INPUT)
                && bricks_have_consistent_stride_ordering(io_data_label::OUTPUT))
             {
-                const auto new_len_order
-                    = input_layout.length_axes_by_increasing_strides(is_real_dft);
+                const auto new_len_order = input_layout.length_axes_by_increasing_strides();
                 for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
                 {
                     auto& io_layout = io == io_data_label::INPUT ? input_layout : output_layout;
@@ -1600,8 +1580,7 @@ const rocfft_field_t& rocfft_plan_description_t::get_field_for(io_data_label io,
 }
 
 std::vector<size_t>
-    rocfft_plan_t::CreateInputGatheringItemsIfNeeded(const NodeMetaData& exec_plan_metadata,
-                                                     const data_set_t&   exec_plan_input_layout,
+    rocfft_plan_t::CreateInputGatheringItemsIfNeeded(const NodeMetaData&      exec_plan_metadata,
                                                      const rocfft_location_t& exec_plan_location)
 {
     std::vector<size_t> gather_plan_items; // to be returned;
@@ -1619,7 +1598,7 @@ std::vector<size_t>
     const auto  input_buffers   = GatherUserBuffers(BufferPtr::user_input, input_bricks);
     const auto  input_elem_size = element_size(precision, desc.input_layout.get_array_type());
     // data layout to be observed by the final results of the data-gathering steps
-    const auto& single_dev_input_layout = exec_plan_input_layout;
+    const auto single_dev_input_layout = exec_plan_metadata.layout_for(io_data_label::INPUT);
 
     // Load ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the first thing that
@@ -1661,8 +1640,7 @@ std::vector<size_t>
         // input buffer, or we have load ops. A temporary buffer is used to pack input buffers
         // locally before transposing it to match the data layout that's expected by the
         // execution plan.
-        const data_set_t packed_layout = data_set_t::default_full_range(
-            single_dev_input_layout.lengths(), single_dev_input_layout.batch());
+        const auto packed_layout       = single_dev_input_layout.get_packed_data_set();
         const auto packing_temp_buffer = tempBuffers.emplace(
             exec_plan_location, packed_layout.logical_count() * input_elem_size);
         gather_node = std::make_unique<CommGather>(local_comm_rank,
@@ -1753,7 +1731,6 @@ std::vector<size_t>
 
 std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
     const NodeMetaData&            exec_plan_metadata,
-    const data_set_t&              exec_plan_output_layout,
     const rocfft_location_t&       exec_plan_location,
     const std::optional<StoreOps>& dev_specific_store_ops)
 {
@@ -1777,7 +1754,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         output_bricks);
     const auto output_elem_size = element_size(precision, desc.output_layout.get_array_type());
     // data layout of the results to be scattered
-    const auto& single_dev_output_layout = exec_plan_output_layout;
+    const auto single_dev_output_layout = exec_plan_metadata.layout_for(io_data_label::OUTPUT);
 
     // Store ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the last thing that
@@ -1819,8 +1796,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         // output buffer, or we have store ops. A temporary buffer is used to pack the successive
         // output chunks contiguously. These (contiguous) chunks are then scattered and unpacked
         // into their respective destinations.
-        const data_set_t packed_layout = data_set_t::default_full_range(
-            single_dev_output_layout.lengths(), single_dev_output_layout.batch());
+        const auto packed_layout       = single_dev_output_layout.get_packed_data_set();
         const auto packing_temp_buffer = tempBuffers.emplace(
             exec_plan_location, packed_layout.logical_count() * output_elem_size);
         scatter_node              = std::make_unique<CommScatter>(precision,
@@ -1920,11 +1896,9 @@ void rocfft_plan_t::MakeSingleDevPlanWithGatherScatterIfNeeded()
     // should not be instructed to operate on another device, as it may be
     // incapable of accessing any user-provided work buffer if peer-to-peer
     // device access is not enabled.
-    const auto              exec_plan_location = rocfft_location_t::rank0_current_device();
-    const bool              plan_is_single_dev = desc.has_undistributed_io_on_current_location();
-    std::vector<data_set_t> exec_plan_io_layouts;
-    auto                    exec_plan_metadata
-        = get_single_dev_exec_plan_metadata(exec_plan_location, exec_plan_io_layouts);
+    const auto exec_plan_location = rocfft_location_t::rank0_current_device();
+    const bool plan_is_single_dev = desc.has_undistributed_io_on_current_location();
+    auto       exec_plan_metadata = get_single_dev_exec_plan_metadata(exec_plan_location);
     if(plan_is_single_dev
        && (exec_plan_metadata.input_buffer.ptr_type() == BufferPtr::PTR_TEMP
            || exec_plan_metadata.output_buffer.ptr_type() == BufferPtr::PTR_TEMP))
@@ -1937,16 +1911,13 @@ void rocfft_plan_t::MakeSingleDevPlanWithGatherScatterIfNeeded()
     std::vector<size_t> gather_items;
     std::vector<size_t> scatter_items;
     if(!plan_is_single_dev)
-        gather_items = CreateInputGatheringItemsIfNeeded(
-            exec_plan_metadata, exec_plan_io_layouts[0], exec_plan_location);
+        gather_items = CreateInputGatheringItemsIfNeeded(exec_plan_metadata, exec_plan_location);
 
     auto dev_specific_store_ops = StoreOps::copy_device_specific(desc.storeOps);
 
     if(!plan_is_single_dev)
-        scatter_items = CreateOutputScatteringItemsIfNeeded(exec_plan_metadata,
-                                                            exec_plan_io_layouts[1],
-                                                            exec_plan_location,
-                                                            dev_specific_store_ops);
+        scatter_items = CreateOutputScatteringItemsIfNeeded(
+            exec_plan_metadata, exec_plan_location, dev_specific_store_ops);
 
     // If they were created, gather/scatter items will execute load
     // ops and device-specific store ops.  But if they were not
