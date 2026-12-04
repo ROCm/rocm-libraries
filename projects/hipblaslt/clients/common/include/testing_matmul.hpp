@@ -6917,9 +6917,10 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
     CHECK_SOLUTION_FOUND(returnedAlgoCount);
 
-    // expected_kernel is one name, or several separated by newlines, matched
-    // in order against the first solutions. A name matches when the launched
-    // kernel contains it.
+    // expected_kernel is one whole kernel name, or several separated by
+    // newlines and matched in order against the first solutions. A single
+    // name must equal the launched kernel. A list entry matches when the
+    // launched kernel contains it.
     if(arg.expected_kernel[0] != '\0')
     {
         std::string spec(arg.expected_kernel);
