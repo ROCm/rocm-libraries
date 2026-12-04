@@ -6917,9 +6917,10 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
     CHECK_SOLUTION_FOUND(returnedAlgoCount);
 
-    // expected_kernel is one name, or several separated by newlines, matched
-    // in order against the first solutions. A name matches when the launched
-    // kernel contains it.
+    // expected_kernel is one whole kernel name, or several separated by
+    // newlines and matched in order against the first solutions. A single
+    // name must equal the launched kernel. A list entry matches when the
+    // launched kernel contains it.
     if(arg.expected_kernel[0] != '\0')
     {
         std::string spec(arg.expected_kernel);
@@ -6962,21 +6963,49 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
 
     // A Stream-K case that got no Stream-K kernel (TileProcessingStrategy StreamK, "TPSSK" in the
-    // kernel name) would pass while testing none.
+    // kernel name, or a checked-in rocRoller Stream-K kernel, "RR_GEMM_..._SK_WGT_") would pass
+    // while testing none. Whether the heuristic offers one depends on the library, so the case
+    // is skipped, unless it names the kernel it expects: then the pick is wrong.
     if(arg.requires_streamk)
     {
         bool streamk = false;
         for(auto& r : heuristicResult)
-            streamk |= hipblaslt_ext::getKernelNameFromAlgo(handle, r.algo).find("_TPSSK_")
-                       != std::string::npos;
+        {
+            const std::string name = hipblaslt_ext::getKernelNameFromAlgo(handle, r.algo);
+            streamk |= name.find("_TPSSK_") != std::string::npos
+                       || (name.rfind("RR_GEMM_", 0) == 0
+                           && name.find("_SK_WGT_") != std::string::npos);
+        }
         if(!streamk)
         {
             const std::string why = "none of the " + std::to_string(heuristicResult.size())
                                     + " solutions for this case is a Stream-K kernel";
 #ifdef GOOGLE_TEST
+            if(arg.expected_kernel[0])
+                FAIL() << why;
             GTEST_SKIP() << why;
 #else
             hipblaslt_cout << why << std::endl;
+            return;
+#endif
+        }
+    }
+
+    // A single name is the whole kernel name. Another tile passes the norm
+    // check too, so the launched name must be that name. A newline-separated
+    // list was matched above.
+    if(arg.expected_kernel[0] && std::string(arg.expected_kernel).find('\n') == std::string::npos)
+    {
+        const std::string name
+            = hipblaslt_ext::getKernelNameFromAlgo(handle, heuristicResult[0].algo);
+        if(name != arg.expected_kernel)
+        {
+            const std::string why = std::string("the first solution runs ") + name
+                                    + ", and this case expects " + arg.expected_kernel;
+#ifdef GOOGLE_TEST
+            FAIL() << why;
+#else
+            hipblaslt_cerr << why << std::endl;
             return;
 #endif
         }
