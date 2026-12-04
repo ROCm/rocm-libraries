@@ -172,8 +172,8 @@ weight(block) = Σ over members:  useCount × 10^min(depth, 4) / max(1, length)
 
 | Constant | Value | Role |
 |---|---|---|
-| `kLoopWeight` | 10.0 | multiplier per loop level |
-| `kMaxLoopDepth` | 4 | depth stops growing here |
+| `kBankCostLoopWeight` | 10.0 | multiplier per loop level (`loopNestWeight`, `BankCostModel.hpp`) |
+| `kBankCostMaxLoopDepth` | 4 | depth stops growing here |
 | `kMaxEvictionsPerBlock` | 2 | per-block eviction cap |
 
 Depth enters as a *multiplier*, not a factor. Written literally as `useCount × depth / length` it would zero every value outside a loop. As it stands, a short range read often inside a loop outranks a long-lived value read once, which is the usual block-frequency intuition without a frequency analysis to draw on.

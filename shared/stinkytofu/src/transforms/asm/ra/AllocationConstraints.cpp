@@ -429,13 +429,13 @@ AllocationConstraints AllocationConstraints::build(const Function& function,
             // because that is where an operand means anything. Skipped entirely
             // on a chip with none, so nothing here costs a std::function on the
             // common path.
-            if (rules.pairs() || rules.pins() || rules.separates()) {
+            if (rules.pairs() || rules.pins() || rules.limitsOverlaps()) {
                 const OperandValues values = operandValuesOf(groups);
                 if (rules.pairs())
                     rules.addPreferences(*instruction, values, constraints.preferences_);
-                if (rules.separates()) {
+                if (rules.limitsOverlaps()) {
                     // The sources an overlap rule reads late, which
-                    // applyEarlyClobber makes live where the instruction
+                    // applyRuleWidening makes live where the instruction
                     // writes, and its ties. Rule by rule, so each tie names the
                     // rule that asked for it.
                     for (const AllocationRule& rule : rules.all()) {

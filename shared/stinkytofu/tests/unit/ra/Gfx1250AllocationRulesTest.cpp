@@ -240,9 +240,9 @@ TEST_F(Gfx1250AllocationRulesTest, WithoutTheCapabilityNoRangeIsWidened) {
     createSLoadB64(entry, 4, 0);
     ASSERT_TRUE(liftForAllocation(*func));
 
-    const AllocationRules rules = gfx1250Rules(/*xnack=*/false);
     const SSALiveIntervals base = computeSSALiveIntervals(*func);
-    EXPECT_EQ(applyEarlyClobber(*func, base, rules).toString(), base.toString());
+    AllocationSetup setup(*func, RegClassSet::only(RegType::S), {}, gfx1250Rules(/*xnack=*/false));
+    EXPECT_EQ(setup.context().intervals.toString(), base.toString());
 }
 
 TEST_F(Gfx1250AllocationRulesTest, ForcedActiveItSeparatesTheDestinationFromTheAddress) {
@@ -267,8 +267,8 @@ TEST_F(Gfx1250AllocationRulesTest, ForcedActiveItSeparatesTheDestinationFromTheA
     // The address dies at the load, so without the rule it and the result may
     // share a register. With it they may not.
     EXPECT_FALSE(base.overlap(address->valueId(), result->valueId()));
-    EXPECT_TRUE(
-        applyEarlyClobber(*func, base, rules).overlap(address->valueId(), result->valueId()));
+    AllocationSetup setup(*func, RegClassSet::only(RegType::S), {}, std::move(rules));
+    EXPECT_TRUE(setup.context().intervals.overlap(address->valueId(), result->valueId()));
 }
 
 TEST_F(Gfx1250AllocationRulesTest, ForcedActiveTheColouringKeepsThemApart) {
@@ -1211,8 +1211,13 @@ StinkyInstruction* createSwmmacF16(BasicBlock* bb, int dst, int a, int b, int in
 /// What the shipped table's overlap rule says of \p inst.
 OperandOverlap overlapOf(const Function& function, const StinkyInstruction& inst) {
     const OperandGroups groups = operandGroupsOf(inst, function.ssaArena().liftedClasses());
+    const OperandValues values = operandValuesOf(groups);
+    const AllocationRules rules = gfx1250Rules(/*xnack=*/true);
     OperandOverlap overlap;
-    gfx1250Rules(/*xnack=*/true).limitsOverlap(inst, operandValuesOf(groups), overlap);
+    for (const AllocationRule& rule : rules.all()) {
+        if (rule.status == RuleStatus::Active && rule.limitsOverlap)
+            rule.limitsOverlap(inst, values, overlap);
+    }
     return overlap;
 }
 

@@ -29,7 +29,6 @@
 // write srcRegs/destRegs. Those belong to AllocationConstraints,
 // AllocationVerifier, and destroyAttachedSSA.
 
-#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>

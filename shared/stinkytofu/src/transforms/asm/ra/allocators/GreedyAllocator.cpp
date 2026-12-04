@@ -828,7 +828,6 @@ class Greedy {
     void adviseSplit(const Block& block) const {
         SplitAdvice* advice = context_.splitAdvice;
         if (advice == nullptr || foldedAny_) return;
-        *advice = {};
         advice->regClass = block.regClass;
         advice->width = block.width;
         advice->ceiling = block.maxIndex;

@@ -580,16 +580,6 @@ bool SSALiveIntervals::keepLiveAt(std::span<const std::pair<SSAValueID, SlotInde
     return changed;
 }
 
-SSALiveIntervals SSALiveIntervals::withEarlierStarts(
-    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart) {
-    return widened(base, earliestStart, {});
-}
-
-SSALiveIntervals SSALiveIntervals::withLiveAt(
-    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {
-    return widened(base, {}, liveAt);
-}
-
 SSALiveIntervals SSALiveIntervals::widened(
     const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart,
     std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {

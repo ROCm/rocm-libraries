@@ -527,8 +527,8 @@ TEST_F(AllocationRulesTest, EarlyClobberMakesADyingSourceOverlapTheDestination) 
     // a normal instruction reuse its dying source's register.
     ASSERT_FALSE(base.overlap(dying->valueId(), defined->valueId()));
 
-    const SSALiveIntervals widened = applyEarlyClobber(*func, base, earlyClobberOf(add));
-    EXPECT_TRUE(widened.overlap(dying->valueId(), defined->valueId()));
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {}, earlyClobberOf(add));
+    EXPECT_TRUE(setup.context().intervals.overlap(dying->valueId(), defined->valueId()));
 
     // The pure set is untouched, which keeps the shadow report's pressure floor
     // a property of the program.
@@ -542,8 +542,9 @@ TEST_F(AllocationRulesTest, EarlyClobberAtAuditWidensNothing) {
     ASSERT_TRUE(liftForAllocation(*func));
 
     const SSALiveIntervals base = computeSSALiveIntervals(*func);
-    EXPECT_EQ(applyEarlyClobber(*func, base, earlyClobberOf(add, RuleStatus::Audit)).toString(),
-              base.toString());
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {},
+                          earlyClobberOf(add, RuleStatus::Audit));
+    EXPECT_EQ(setup.context().intervals.toString(), base.toString());
 }
 
 TEST_F(AllocationRulesTest, EarlyClobberRefusesTheReuseItForbids) {
@@ -620,7 +621,8 @@ TEST_F(AllocationRulesTest, ReadingLateMakesOnlyTheNamedSourceOverlapTheDestinat
     ASSERT_FALSE(base.overlap(src0->valueId(), defined->valueId()));
     ASSERT_FALSE(base.overlap(src1->valueId(), defined->valueId()));
 
-    const SSALiveIntervals widened = applyEarlyClobber(*func, base, overlapOf(add, 0));
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {}, overlapOf(add, 0));
+    const SSALiveIntervals& widened = setup.context().intervals;
     EXPECT_TRUE(widened.overlap(src0->valueId(), defined->valueId()));
     EXPECT_FALSE(widened.overlap(src1->valueId(), defined->valueId()));
     EXPECT_EQ(base.toString(), computeSSALiveIntervals(*func).toString());
@@ -652,12 +654,12 @@ TEST_F(AllocationRulesTest, AnOverlapRuleAtAuditWidensAndTiesNothing) {
     ASSERT_TRUE(liftForAllocation(*func));
 
     const AllocationRules audit = overlapOf(add, 0, 1, RuleStatus::Audit);
-    EXPECT_FALSE(audit.separates());
+    EXPECT_FALSE(audit.limitsOverlaps());
     const SSALiveIntervals base = computeSSALiveIntervals(*func);
-    EXPECT_EQ(applyEarlyClobber(*func, base, audit).toString(), base.toString());
 
     AllocationSetup plain(*func);
     AllocationSetup audited(*func, RegClassSet::only(RegType::V), {}, audit);
+    EXPECT_EQ(audited.context().intervals.toString(), base.toString());
     EXPECT_EQ(audited.constraints().affinitySets().size(),
               plain.constraints().affinitySets().size());
 }

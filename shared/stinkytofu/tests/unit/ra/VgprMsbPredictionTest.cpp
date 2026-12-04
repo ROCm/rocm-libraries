@@ -144,7 +144,7 @@ class VgprMsbPredictionTest : public ::testing::Test {
     /// The prediction for the function's one loop, headed by "loop".
     std::optional<uint32_t> predicted(const AllocationResult& colouring,
                                       VgprMsbPolicy policy = VgprMsbPolicy::ExactWord,
-                                      SplitCopyCount copies = SplitCopyCount::Every) {
+                                      SplitCopyCount copies = SplitCopyCount::Kept) {
         const std::vector<Loop> loops = detectLoops(*func);
         const std::vector<LoopVgprMsbSwitches> found =
             predictLoopVgprMsbSwitches(*func, colouring, loops, kEncodableVgprs, policy, copies);
@@ -246,7 +246,6 @@ TEST_F(VgprMsbPredictionTest, ASplitCopyCountsOnlyWhereTheColouringKeepsIt) {
     ASSERT_TRUE(liftForAllocation(*func));
 
     const AllocationResult producer = createLegacyColoring(*func);
-    EXPECT_EQ(predicted(producer), 3u);
     EXPECT_EQ(predicted(producer, VgprMsbPolicy::ExactWord, SplitCopyCount::None), 1u);
     EXPECT_EQ(predicted(producer, VgprMsbPolicy::ExactWord, SplitCopyCount::Kept), 1u);
     AllocationResult moved = producer;

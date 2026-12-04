@@ -200,14 +200,12 @@ std::vector<LoopPressure> measureLoopPressure(const Function& function,
             }
         }
 
-        // Only a value live at the peak is counted, and only one live at the
-        // header can be a passenger, so nothing else needs a kind.
-        const SlotIndex header = slots.blockStart(loop.headerBB);
+        // Only a value live at the peak is counted, and a passenger covers every
+        // block of the loop, the peak's too, so nothing else needs a kind.
+        if (entry.peakSlot == SSASlotIndexes::kInvalidSlot) continue;
         for (const SSAValueID id : vgprs) {
             const LiveRange& range = intervals.rangeOf(id);
-            const bool atPeak =
-                entry.peakSlot != SSASlotIndexes::kInvalidSlot && range.covers(entry.peakSlot);
-            if (!atPeak && !range.covers(header)) continue;
+            if (!range.covers(entry.peakSlot)) continue;
 
             const StinkySSAValue& value = *arena.get(id);
             const BasicBlock* defined =
@@ -223,9 +221,8 @@ std::vector<LoopPressure> measureLoopPressure(const Function& function,
                 kind = PressureKind::Invariant;
 
             if (kind == PressureKind::Passenger) entry.passengers.push_back(id);
-            if (atPeak)
-                entry.byKind[static_cast<size_t>(kind)] +=
-                    std::max<uint32_t>(1, value.type().dwordWidth);
+            entry.byKind[static_cast<size_t>(kind)] +=
+                std::max<uint32_t>(1, value.type().dwordWidth);
         }
     }
     return measured;

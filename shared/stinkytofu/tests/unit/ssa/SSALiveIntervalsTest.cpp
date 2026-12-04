@@ -336,7 +336,7 @@ TEST_F(SSALiveIntervalsTest, AnEarlierStartWidensTheDefinitionsSegmentWhereverIt
     ASSERT_FALSE(live.rangeOf(id).covers(start));
 
     const std::pair<SSAValueID, SlotIndex> earliest[] = {{id, start}};
-    const SSALiveIntervals widened = SSALiveIntervals::withEarlierStarts(live, earliest);
+    const SSALiveIntervals widened = SSALiveIntervals::widened(live, earliest, {});
     EXPECT_TRUE(widened.rangeOf(id).covers(start)) << widened.rangeOf(id).toString();
     EXPECT_EQ(segmentsOf(widened, id).front(), segmentsOf(live, id).front());
 }
@@ -358,7 +358,7 @@ TEST_F(SSALiveIntervalsTest, LiveAtAddsOneSlotThatThePressureProfileAndPeakCount
 
     const std::pair<SSAValueID, SlotIndex> liveAt[] = {{id, at},
                                                        {id, live.slots().slotCount() + 4}};
-    const SSALiveIntervals widened = SSALiveIntervals::withLiveAt(live, liveAt);
+    const SSALiveIntervals widened = SSALiveIntervals::widened(live, {}, liveAt);
     EXPECT_TRUE(widened.rangeOf(id).covers(at));
     EXPECT_LE(segmentsOf(widened, id).back().end, live.slots().slotCount());
     const std::vector<uint32_t> after = widened.pressureProfile(RegType::V);

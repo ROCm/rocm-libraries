@@ -54,7 +54,7 @@ std::vector<LoopVgprMsbSwitches> predictLoopVgprMsbSwitches(
 
             const OperandGroups groups =
                 inst->hasAttachedSSA() ? operandGroupsOf(*inst, lifted) : OperandGroups{};
-            if (copies != SplitCopyCount::Every && inst->getModifier<SplitCopyData>() != nullptr) {
+            if (inst->getModifier<SplitCopyData>() != nullptr) {
                 if (copies == SplitCopyCount::None) continue;
                 const std::span<const SSAValueID> dest = groups.at(0, /*isDest=*/true);
                 const std::span<const SSAValueID> src = groups.at(0, /*isDest=*/false);

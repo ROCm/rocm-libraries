@@ -271,10 +271,6 @@ class AllocationRules {
     /// First Active rule under which \p inst clobbers early; nullptr when none.
     const AllocationRule* clobbersEarly(const StinkyInstruction& inst) const;
 
-    /// Append what every Active overlap rule says of \p inst.
-    void limitsOverlap(const StinkyInstruction& inst, const OperandValues& values,
-                       OperandOverlap& overlap) const;
-
     /// Append the relations every Active rule requires.
     void addRelations(const Function& function, std::vector<TupleRun>& tupleRuns,
                       std::vector<AffinitySet>& affinitySets) const;
@@ -311,9 +307,10 @@ class AllocationRules {
     }
 
     /// True when any Active rule limits how an instruction's destinations
-    /// overlap its sources, so the walks that apply it can be skipped.
-    bool separates() const {
-        return separates_;
+    /// overlap its sources (limitsOverlap), so the walks that apply such rules
+    /// can be skipped on a chip with none.
+    bool limitsOverlaps() const {
+        return limitsOverlaps_;
     }
 
     /// Names \p overrides asks to activate and to disable at once. Refused for
@@ -358,7 +355,7 @@ class AllocationRules {
     bool prices_ = false;
     bool pairs_ = false;
     bool pins_ = false;
-    bool separates_ = false;
+    bool limitsOverlaps_ = false;
 };
 
 /// "off", "audit" or "active".
@@ -373,19 +370,14 @@ STINKYTOFU_EXPORT const char* ruleKindName(RuleKind kind);
 /// PhysRegMatrix refuses to share a register between them; and with every
 /// source an overlap rule says is read late made live at its instruction's
 /// 'd' point, so it overlaps that instruction's destinations the same way.
+/// The sources read late are the ones \p constraints collected, which
+/// AllocationConstraints::build() made under \p rules.
 ///
 /// Returns \p base unchanged when no clobbersEarly or limitsOverlap rule is
 /// Active. Build this beside the pure intervals rather than in place of them:
 /// widening raises peak pressure, and the shadow report presents that as a
 /// property of the program.
-STINKYTOFU_EXPORT SSALiveIntervals applyEarlyClobber(const Function& function,
-                                                     const SSALiveIntervals& base,
-                                                     const AllocationRules& rules);
-
-/// The same, with the sources read late taken from \p constraints, which
-/// AllocationConstraints::build() made under \p rules, rather than asked of
-/// the rules a second time.
-STINKYTOFU_EXPORT SSALiveIntervals applyEarlyClobber(const Function& function,
+STINKYTOFU_EXPORT SSALiveIntervals applyRuleWidening(const Function& function,
                                                      const SSALiveIntervals& base,
                                                      const AllocationRules& rules,
                                                      const AllocationConstraints& constraints);

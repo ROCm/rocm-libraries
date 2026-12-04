@@ -184,7 +184,7 @@ void AllocationRules::refresh() {
     pins_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
         return rule.status == RuleStatus::Active && static_cast<bool>(rule.pinToProducer);
     });
-    separates_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
+    limitsOverlaps_ = std::any_of(rules_.begin(), rules_.end(), [](const AllocationRule& rule) {
         return rule.status == RuleStatus::Active && static_cast<bool>(rule.limitsOverlap);
     });
 }
@@ -225,14 +225,6 @@ const AllocationRule* AllocationRules::clobbersEarly(const StinkyInstruction& in
         if (rule.clobbersEarly(inst)) return &rule;
     }
     return nullptr;
-}
-
-void AllocationRules::limitsOverlap(const StinkyInstruction& inst, const OperandValues& values,
-                                    OperandOverlap& overlap) const {
-    for (const AllocationRule& rule : rules_) {
-        if (rule.status != RuleStatus::Active || !rule.limitsOverlap) continue;
-        rule.limitsOverlap(inst, values, overlap);
-    }
 }
 
 void AllocationRules::addRelations(const Function& function, std::vector<TupleRun>& tupleRuns,
@@ -386,28 +378,7 @@ std::vector<std::pair<SSAValueID, SlotIndex>> earlyStarts(const Function& functi
 
 }  // namespace
 
-SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
-                                   const AllocationRules& rules) {
-    if (!function.hasAttachedSSA() || rules.empty()) return base;
-
-    // The other half of an overlap rule, its ties, is collected by
-    // AllocationConstraints::build().
-    const SSASlotIndexes& slots = base.slots();
-    std::vector<std::pair<SSAValueID, SlotIndex>> readLate;
-    if (rules.separates()) {
-        forEachInstructionWithValues(
-            function, [&](const StinkyInstruction& instruction, const OperandValues& values) {
-                const SlotIndex def = slots.defSlot(&instruction);
-                if (def == SSASlotIndexes::kInvalidSlot) return;
-                OperandOverlap overlap;
-                rules.limitsOverlap(instruction, values, overlap);
-                for (const SSAValueID id : overlap.readLate) readLate.emplace_back(id, def);
-            });
-    }
-    return SSALiveIntervals::widened(base, earlyStarts(function, slots, rules), readLate);
-}
-
-SSALiveIntervals applyEarlyClobber(const Function& function, const SSALiveIntervals& base,
+SSALiveIntervals applyRuleWidening(const Function& function, const SSALiveIntervals& base,
                                    const AllocationRules& rules,
                                    const AllocationConstraints& constraints) {
     if (!function.hasAttachedSSA() || rules.empty()) return base;

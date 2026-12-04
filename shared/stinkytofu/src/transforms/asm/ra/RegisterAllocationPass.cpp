@@ -483,18 +483,19 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
     // refusal that sent Auto on to allocating follows on a line of its own.
     // A run that colours no VGPR moves none of them, so it says nothing here.
     const std::string chosen = unbankable.automatic ? "auto " : "";
-    if (!scope.classes().contains(RegType::V)) {
-    } else if (!unbankable.held.empty()) {
-        text += " unbankable[" + chosen + "held";
-        for (const AllocationScope::HeldRange& range : unbankable.held) {
-            text += " " + regTypeToString(range.regClass) + std::to_string(range.start);
-            if (range.end != range.start) text += ":" + std::to_string(range.end);
+    if (scope.classes().contains(RegType::V)) {
+        if (!unbankable.held.empty()) {
+            text += " unbankable[" + chosen + "held";
+            for (const AllocationScope::HeldRange& range : unbankable.held) {
+                text += " " + regTypeToString(range.regClass) + std::to_string(range.start);
+                if (range.end != range.start) text += ":" + std::to_string(range.end);
+            }
+            text += "]";
+        } else if (const CappedValues capped = cappedValuesOf(function, constraints);
+                   capped.count > 0) {
+            text += " unbankable[" + chosen + "allocated " + std::to_string(capped.count) +
+                    " value(s) max " + std::to_string(capped.ceiling) + "]";
         }
-        text += "]";
-    } else if (const CappedValues capped = cappedValuesOf(function, constraints);
-               capped.count > 0) {
-        text += " unbankable[" + chosen + "allocated " + std::to_string(capped.count) +
-                " value(s) max " + std::to_string(capped.ceiling) + "]";
     }
     if (!matrix.shapeRefusal.empty()) {
         text += "\n  pinned the matrix operands because placing them by shape was refused: " +
@@ -614,10 +615,11 @@ AllocationRules placedBy(AllocationRules rules, RegisterAllocationOptions::Matri
     return rules;
 }
 
-/// Write \p allocated into the operands, the only step that changes the
-/// function. A message when destruction refuses, nullopt otherwise. \p warnings
-/// receives what the symbol sync found suspect. \p splitCopies says whether the
-/// program holds split copies, the ones left as moves to themselves erased.
+/// Write \p allocated into the operands. Once that succeeds the function is
+/// committed to this colouring, and no other can be tried. A message when
+/// destruction refuses, nullopt otherwise. \p warnings receives what the symbol
+/// sync found suspect. \p splitCopies says whether the program holds split
+/// copies, the ones left as moves to themselves erased.
 std::optional<std::string> applyColouring(Function& function, const AllocationResult& allocated,
                                           const RegisterAllocationOptions& options,
                                           bool splitCopies, std::string* warnings) {
@@ -727,10 +729,7 @@ struct ProgramFacts {
                                  RegisterAllocationOptions::UnbankableOperands::Allocate ||
                              !opts.allocate.contains(RegType::V)
                          ? std::vector<AllocationScope::HeldRange>{}
-                         : AllocationScope::unbankableOperandRegisters(func, target)),
-          dominance(opts.split == RegisterAllocationOptions::Split::Off
-                        ? DominanceInfo{}
-                        : computeDominanceInfo(func)) {}
+                         : AllocationScope::unbankableOperandRegisters(func, target)) {}
 
     Function& function;
     const RegisterAllocationOptions& options;
@@ -747,9 +746,6 @@ struct ProgramFacts {
     /// under Allocate, which never holds them, and where no VGPR is coloured,
     /// since every such field is a VGPR's.
     const std::vector<AllocationScope::HeldRange> unbankable;
-    /// What the split planner asks whether a read comes first on every path.
-    /// Empty unless splitting is asked for.
-    const DominanceInfo dominance;
 
     /// Prices VGPR banks for a planned attempt. Built by the first one, since
     /// under quadrant=auto most functions colour before any plan is made; null
@@ -762,9 +758,17 @@ struct ProgramFacts {
         return bankCost_.get();
     }
 
+    /// What the split planner asks whether a read comes first on every path.
+    /// Built by the first plan, for the same reason.
+    const DominanceInfo& dominance() const {
+        if (!dominance_.has_value()) dominance_ = computeDominanceInfo(function);
+        return *dominance_;
+    }
+
    private:
     mutable std::unique_ptr<const BankCostModel> bankCost_;
     mutable bool bankCostBuilt_ = false;
+    mutable std::optional<DominanceInfo> dominance_;
 };
 
 /// What colouring takes under one table of rules: the constraints they add to
@@ -776,7 +780,7 @@ struct RuleRun {
           placement(matrix),
           rules(std::move(resolved)),
           constraints(AllocationConstraints::build(facts.function, facts.target, rules)),
-          ruleIntervals(applyEarlyClobber(facts.function, facts.intervals, rules, constraints)),
+          ruleIntervals(applyRuleWidening(facts.function, facts.intervals, rules, constraints)),
           regionScope(
               regionScopeOf(constraints, ruleIntervals, facts.options.allocate, facts.regionEnd)) {}
 
@@ -793,22 +797,18 @@ struct RuleRun {
     const AllocationScope regionScope;
 };
 
-/// A request found well-formed: the rules and region it names and, once
-/// prepareColouring has built them, what every table of rules shares.
+/// A request found well-formed: the rules and region it names.
 struct Request {
     AllocationRules rules;
     /// The block whose end bounds what may move, or null for the whole function.
     const BasicBlock* regionEnd = nullptr;
     /// Whether the program holds split copies, which a round puts in.
     bool splitCopies = false;
-    /// Null until prepareColouring builds it.
-    std::unique_ptr<ProgramFacts> facts;
 };
 
-/// The checks of prepareColouring that need no live ranges: why no allocator
-/// could colour \p function as asked, whatever it is given, or the rules and
-/// region the request names. \p splitCopies says whether the program holds
-/// split copies.
+/// The checks that need no live ranges: why no allocator could colour
+/// \p function as asked, whatever it is given, or the rules and region the
+/// request names. \p splitCopies says whether the program holds split copies.
 Expected<Request> checkRequest(Function& function, const RegisterAllocationOptions& options,
                                bool splitCopies) {
     using Result = Expected<Request>;
@@ -847,23 +847,7 @@ Expected<Request> checkRequest(Function& function, const RegisterAllocationOptio
                 ", which is empty because the bounds are inclusive and run backwards");
         }
     }
-    return Request{std::move(*rules), regionEnd, splitCopies, nullptr};
-}
-
-/// The allocator-independent half of colouring \p function, or why no
-/// allocator could colour it as asked. \p checked, when given, is what
-/// checkRequest found for this program and these options; otherwise it is
-/// checked here, with \p splitCopies saying whether the program holds copies.
-Expected<Request> prepareColouring(Function& function, const RegisterAllocationOptions& options,
-                                   bool splitCopies, std::optional<Request> checked) {
-    if (!checked.has_value()) {
-        Expected<Request> fresh = checkRequest(function, options, splitCopies);
-        if (fresh.hasError()) return fresh;
-        checked = std::move(*fresh);
-    }
-    checked->facts =
-        std::make_unique<ProgramFacts>(function, options, checked->regionEnd, checked->splitCopies);
-    return std::move(*checked);
+    return Request{std::move(*rules), regionEnd, splitCopies};
 }
 
 /// Why \p coloured keeps too many split copies in loop bodies, without the
@@ -1075,18 +1059,94 @@ std::string chainRefusal(const Function& function, const RegisterAllocationOptio
                        refusals);
 }
 
-/// The waves per SIMD \p vgprs VGPRs allow on \p function's target, or the
-/// largest int where occupancy is not modelled.
-int wavesForVgprs(const Function& function, uint32_t vgprs) {
-    return getWavesPerSimd(archOf(function), static_cast<int>(vgprs));
-}
-
 /// The waves \p coloured runs, and the most any colouring could, which the
-/// VGPR peak of \p intervals sets.
+/// VGPR peak of \p intervals sets: the largest int where occupancy is not
+/// modelled.
 std::pair<int, int> vgprWaves(const Function& function, const SSALiveIntervals& intervals,
                               const AllocationResult& coloured) {
-    return {wavesForVgprs(function, highestIndex(coloured, RegType::V) + 1),
-            wavesForVgprs(function, std::max<uint32_t>(intervals.peakPressure(RegType::V), 1))};
+    const GfxArchID arch = archOf(function);
+    const auto waves = [arch](uint32_t vgprs) {
+        return getWavesPerSimd(arch, static_cast<int>(vgprs));
+    };
+    return {waves(highestIndex(coloured, RegType::V) + 1),
+            waves(std::max<uint32_t>(intervals.peakPressure(RegType::V), 1))};
+}
+
+/// The colouring occupancy=best keeps, who made it under which bank choice,
+/// and, when that is not the first that coloured, why.
+struct BestColouring {
+    Expected<AllocationResult> result;
+    RegisterAllocator* winner = nullptr;
+    RegisterAllocationOptions::Quadrant bank = RegisterAllocationOptions::Quadrant::Any;
+    std::string occupancyNote;
+};
+
+/// Under occupancy=best, once chain[\p first] coloured \p run as \p trial under
+/// \p bank: the colouring to report and apply. One that runs fewer waves than
+/// the rule ranges allow is a near miss, so the rest of the chain under \p
+/// bank, and the whole chain under each later choice in \p banks, are tried,
+/// and the one that runs the most waves is coloured again, the earlier of
+/// equals. What refused before the near miss would refuse again, so it is not
+/// tried. When applying the one kept is refused, the first is kept instead.
+BestColouring colourForOccupancy(const RuleRun& run, std::span<RegisterAllocator* const> chain,
+                                 size_t first,
+                                 std::span<const RegisterAllocationOptions::Quadrant> banks,
+                                 RegisterAllocationOptions::Quadrant bank, const MatrixNote& note,
+                                 const AllocationResult& trial, Report* report) {
+    using Quadrant = RegisterAllocationOptions::Quadrant;
+    const Function& function = run.facts.function;
+    RegisterAllocator* const allocator = chain[first];
+    // The widened ranges are the floor no colouring under these rules goes
+    // below.
+    const SSALiveIntervals& floor = run.ruleIntervals;
+    const auto [firstWaves, peakWaves] = vgprWaves(function, floor, trial);
+    int bestWaves = firstWaves;
+    RegisterAllocator* winner = allocator;
+    Quadrant winnerBank = bank;
+    const size_t current =
+        static_cast<size_t>(std::find(banks.begin(), banks.end(), bank) - banks.begin());
+    for (size_t b = current; b < banks.size() && bestWaves < peakWaves; ++b) {
+        for (size_t a = b == current ? first + 1 : 0; a < chain.size() && bestWaves < peakWaves;
+             ++a) {
+            Expected<AllocationResult> other =
+                colourWith(run, *chain[a], banks[b], note, nullptr, nullptr, false);
+            if (other.hasError()) continue;
+            const int waves = vgprWaves(function, floor, *other).first;
+            if (waves <= bestWaves) continue;
+            bestWaves = waves;
+            winner = chain[a];
+            winnerBank = banks[b];
+        }
+    }
+    // The bank is named only when it is what changed.
+    const auto under = [&](Quadrant choice) {
+        return winnerBank != bank ? std::string(" under quadrant=") + quadrantName(choice)
+                                  : std::string();
+    };
+    std::string occupancyNote;
+    if (winner != allocator || winnerBank != bank) {
+        occupancyNote = "for " + std::to_string(bestWaves) + " waves" + under(winnerBank) +
+                        ", since " + allocator->name() + under(bank) + " ran " +
+                        std::to_string(firstWaves);
+    }
+    // Shape was refused under this bank, which says nothing of another.
+    MatrixNote winnerNote = note;
+    if (winnerBank != bank) winnerNote.shapeRefusal.clear();
+    Expected<AllocationResult> result =
+        colourWith(run, *winner, winnerBank, winnerNote, report, nullptr);
+    // The winner coloured as a trial, so only applying it can refuse here; the
+    // first colouring is then kept instead, and the summary says what it gave
+    // up.
+    if (result.hasError() && (winner != allocator || winnerBank != bank)) {
+        occupancyNote = "not the colouring for " + std::to_string(bestWaves) + " waves " +
+                        winner->name() + under(winnerBank) +
+                        " made, since applying it was refused: " +
+                        nested(withoutFunctionName(function, result.getError()));
+        winner = allocator;
+        winnerBank = bank;
+        result = colourWith(run, *allocator, bank, note, report, nullptr);
+    }
+    return {std::move(result), winner, winnerBank, std::move(occupancyNote)};
 }
 
 /// Colour \p function as it stands, as \p options ask: for each bank choice the
@@ -1100,25 +1160,18 @@ std::pair<int, int> vgprWaves(const Function& function, const SSALiveIntervals& 
 ///
 /// When \p notes is set and every attempt refuses, it receives the split that
 /// would reach each refusal, one for each block that failed (onePlanPerBlock).
-/// \p checked, when given, is what checkRequest found for the program as it
-/// stands.
+/// \p request is what checkRequest found for the program as it stands.
 Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptions& options,
                                std::span<RegisterAllocator* const> chain, Report* report,
-                               RefusalNotes* notes, bool splitCopies,
-                               std::optional<Request> checked = std::nullopt) {
+                               RefusalNotes* notes, Request request) {
     using Matrix = RegisterAllocationOptions::Matrix;
     using Quadrant = RegisterAllocationOptions::Quadrant;
-    Expected<Request> request =
-        prepareColouring(function, options, splitCopies, std::move(checked));
-    if (request.hasError()) {
-        PASS_DEBUG(std::cerr << "RegisterAllocation: " << request.getError() << "\n");
-        return Expected<Colouring>::Error(request.getError());
-    }
 
     // The live ranges, loops and bank model are built once, and each
     // placement's rules once, whichever bank choice is tried.
+    const ProgramFacts facts(function, options, request.regionEnd, request.splitCopies);
     const std::vector<Matrix> placements =
-        matrixAttempts(options.matrix, request->rules, options.allocate.contains(RegType::V));
+        matrixAttempts(options.matrix, request.rules, options.allocate.contains(RegType::V));
     std::vector<std::unique_ptr<const RuleRun>> runs(placements.size());
     const std::vector<Quadrant> banks = quadrantAttempts(options, chain);
     // Under occupancy=best a colouring is only compared at first, and the one
@@ -1132,7 +1185,7 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
             const Matrix placement = placements[index];
             if (runs[index] == nullptr) {
                 runs[index] = std::make_unique<const RuleRun>(
-                    *request->facts, placedBy(request->rules, placement), placement);
+                    facts, placedBy(request.rules, placement), placement);
             }
             MatrixNote note;
             // A run that colours no VGPR places no matrix operand.
@@ -1157,58 +1210,12 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                 Quadrant winnerBank = bank;
                 std::string occupancyNote;
                 if (compare) {
-                    // The widened ranges are the floor no colouring under these
-                    // rules goes below.
-                    const SSALiveIntervals& floor = runs[index]->ruleIntervals;
-                    const auto [firstWaves, peakWaves] = vgprWaves(function, floor, *result);
-                    int bestWaves = firstWaves;
-                    // A near miss: what refused before this colouring would refuse
-                    // again, so only the rest of the chain and the later banks are
-                    // tried.
-                    const size_t current = static_cast<size_t>(
-                        std::find(banks.begin(), banks.end(), bank) - banks.begin());
-                    for (size_t b = current; b < banks.size() && bestWaves < peakWaves; ++b) {
-                        for (size_t a = b == current ? first + 1 : 0;
-                             a < chain.size() && bestWaves < peakWaves; ++a) {
-                            Expected<AllocationResult> other = colourWith(
-                                *runs[index], *chain[a], banks[b], note, nullptr, nullptr, false);
-                            if (other.hasError()) continue;
-                            const int waves = vgprWaves(function, floor, *other).first;
-                            if (waves <= bestWaves) continue;
-                            bestWaves = waves;
-                            winner = chain[a];
-                            winnerBank = banks[b];
-                        }
-                    }
-                    // The bank is named only when it is what changed.
-                    const auto under = [&](Quadrant choice) {
-                        return winnerBank != bank
-                                   ? std::string(" under quadrant=") + quadrantName(choice)
-                                   : std::string();
-                    };
-                    if (winner != allocator || winnerBank != bank) {
-                        occupancyNote = "for " + std::to_string(bestWaves) + " waves" +
-                                        under(winnerBank) + ", since " + allocator->name() +
-                                        under(bank) + " ran " + std::to_string(firstWaves);
-                    }
-                    // Shape was refused under this bank, which says nothing of
-                    // another.
-                    MatrixNote winnerNote = note;
-                    if (winnerBank != bank) winnerNote.shapeRefusal.clear();
-                    result =
-                        colourWith(*runs[index], *winner, winnerBank, winnerNote, report, nullptr);
-                    // The winner coloured as a trial, so only applying it can
-                    // refuse here; the first colouring is then kept instead,
-                    // and the summary says what it gave up.
-                    if (result.hasError() && (winner != allocator || winnerBank != bank)) {
-                        occupancyNote = "not the colouring for " + std::to_string(bestWaves) +
-                                        " waves " + winner->name() + under(winnerBank) +
-                                        " made, since applying it was refused: " +
-                                        nested(withoutFunctionName(function, result.getError()));
-                        winner = allocator;
-                        winnerBank = bank;
-                        result = colourWith(*runs[index], *allocator, bank, note, report, nullptr);
-                    }
+                    BestColouring best = colourForOccupancy(*runs[index], chain, first, banks, bank,
+                                                            note, *result, report);
+                    result = std::move(best.result);
+                    winner = best.winner;
+                    winnerBank = best.bank;
+                    occupancyNote = std::move(best.occupancyNote);
                     // As under occupancy=first, a colouring that cannot be
                     // applied is its allocator's refusal.
                     if (result.hasError()) {
@@ -1220,9 +1227,12 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                 }
                 // Taken, so the refusals before it plan nothing.
                 if (notes != nullptr) notes->advice.clear();
+                // The allocators before this one refused under this bank, so
+                // that is said only of a colouring this one made under it.
+                const bool firstColouring = winner == allocator && winnerBank == bank;
                 Colouring colouring{
                     std::move(*result), winner,
-                    winner == allocator ? std::move(refusals) : std::vector<std::string>{}};
+                    firstColouring ? std::move(refusals) : std::vector<std::string>{}};
                 colouring.occupancyNote = occupancyNote;
                 if (!bankRefusals.empty()) {
                     colouring.bankNote = std::string("quadrant=") + quadrantName(bank) + ", since";
@@ -1247,12 +1257,12 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
     // Every attempt refused, so the advice is planned, each under the rules it
     // was made under: the runs still hold those ranges and constraints.
     if (notes != nullptr) {
-        const ProgramFacts& facts = *request->facts;
         for (const auto& [run, advice] : notes->advice) {
-            notes->plans.push_back(planSplit(
-                SplitFacts{function, run->ruleIntervals, facts.loops, run->constraints,
-                           facts.dominance, options.split == RegisterAllocationOptions::Split::All},
-                advice));
+            notes->plans.push_back(
+                planSplit(SplitFacts{function, run->ruleIntervals, facts.loops, run->constraints,
+                                     facts.dominance(),
+                                     options.split == RegisterAllocationOptions::Split::All},
+                          advice));
         }
         notes->advice.clear();
         notes->plans = onePlanPerBlock(std::move(notes->plans));
@@ -1263,6 +1273,19 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
         names.push_back(std::string("quadrant=") + quadrantName(bank));
     return Expected<Colouring>::Error(refusedEach(
         function, "refused under every bank choice quadrant=auto tries", names, bankRefusals));
+}
+
+/// colourOnce for a request not yet checked. \p splitCopies says whether the
+/// program holds split copies.
+Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptions& options,
+                               std::span<RegisterAllocator* const> chain, Report* report,
+                               RefusalNotes* notes, bool splitCopies) {
+    Expected<Request> request = checkRequest(function, options, splitCopies);
+    if (request.hasError()) {
+        PASS_DEBUG(std::cerr << "RegisterAllocation: " << request.getError() << "\n");
+        return Expected<Colouring>::Error(request.getError());
+    }
+    return colourOnce(function, options, chain, report, notes, std::move(*request));
 }
 
 /// The options \p function's SSA was lifted with, so that lifting it again
@@ -1276,6 +1299,14 @@ LiftAsmRegistersToSSAOptions liftedAs(const Function& function) {
     return lift;
 }
 
+/// Clear \p function's SSA and lift it again with \p lift: empty, or what a
+/// message adds when that lift fails.
+std::string liftAgain(Function& function, const LiftAsmRegistersToSSAOptions& lift) {
+    function.clearAttachedSSA();
+    Expected<LiftAttachedSSAResult> lifted = liftAsmRegistersToAttachedSSA(function, lift);
+    return lifted.hasError() ? "lifting it again failed: " + lifted.getError() : std::string();
+}
+
 /// What splitting did for one function, for the report and the remarks.
 struct SplitRecord {
     /// One split whose copies went in.
@@ -1284,6 +1315,8 @@ struct SplitRecord {
         /// Its index among that round's plans, as SplitCopyData records it.
         uint32_t index = 0;
         SplitPlan plan;
+        /// How many of its copies the colouring kept, once a round colours.
+        size_t kept = 0;
     };
 
     /// A split a round planned and did not make, and why.
@@ -1316,10 +1349,22 @@ struct SplitRecord {
         });
         return found == applied.end() ? nullptr : &*found;
     }
+
+    /// Forget the instruction each plan's copies go before, once the rounds are
+    /// over: it can be a copy an earlier round inserted, which erasing the
+    /// copies frees. What the report reads of a plan is its blocks.
+    void forgetAnchors() {
+        const auto forget = [](SplitPlan& plan) {
+            for (SplitPoint& point : plan.points) point.before = nullptr;
+        };
+        for (SplitPlan& plan : plans) forget(plan);
+        for (Applied& entry : applied) forget(entry.plan);
+        for (Skipped& entry : skipped) forget(entry.plan);
+    }
 };
 
-/// Colour \p function as colourOnce does and, under split=merges when nothing
-/// colours it, split and colour again for up to splitRounds rounds.
+/// Colour \p function as colourOnce does and, under split=merges or split=all
+/// when nothing colours it, split and colour again for up to splitRounds rounds.
 ///
 /// Each round inserts the copies of the plans the last refusal made, as long as
 /// they fit what is left of splitCopies, and lifts the edited function again as
@@ -1330,29 +1375,31 @@ struct SplitRecord {
 /// the pass was handed; without it the function is left with none, for a
 /// caller that lifts it itself. The first refusal is returned with what
 /// splitting tried.
-/// \p record, when set, receives what splitting planned and did. \p checked is
-/// what checkRequest found for the program as it was handed.
+/// \p split receives what splitting planned and did. \p checked is what
+/// checkRequest found for the program as it was handed, and \p lift how that
+/// program was lifted.
 Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationOptions& options,
                                    std::span<RegisterAllocator* const> chain, Report* report,
-                                   SplitRecord* record, Request checked, bool relift) {
+                                   SplitRecord& split, Request checked,
+                                   const LiftAsmRegistersToSSAOptions& lift, bool relift) {
     using Split = RegisterAllocationOptions::Split;
     bool copies = checked.splitCopies;
     if (options.split == Split::Off)
-        return colourOnce(function, options, chain, report, nullptr, copies, std::move(checked));
+        return colourOnce(function, options, chain, report, nullptr, std::move(checked));
 
-    SplitRecord own;
-    SplitRecord& split = record != nullptr ? *record : own;
     split.attempted = true;
     RefusalNotes notes;
     Expected<Colouring> first =
-        colourOnce(function, options, chain, report, &notes, copies, std::move(checked));
+        colourOnce(function, options, chain, report, &notes, std::move(checked));
     split.plans = std::move(notes.plans);
     // A shadow run must not edit the program, and a run held to a region
     // cannot move what the copies would split.
     split.edits = splitMakesCopies(options) && options.applyToOperands && options.regionEnd.empty();
     if (first.hasValue() || !split.edits) return first;
 
-    const LiftAsmRegistersToSSAOptions lift = liftedAs(function);
+    const auto madeIn = [](uint32_t round) {
+        return "round " + std::to_string(round) + " made the same split";
+    };
     std::string stopped;
     bool roundsSpent = false;
     if (options.splitRounds == 0) {
@@ -1362,6 +1409,9 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
     // A round whose colouring keeps too many copies in loops plans nothing
     // more, so that refusal, not the missing plan, is why the rounds stop.
     std::string keptTooMany;
+    // The last round's refusal when it planned nothing and kept no copy too
+    // many: nothing else says why that round was refused.
+    std::string unplanned;
     for (uint32_t round = 1; round <= options.splitRounds; ++round) {
         std::vector<SplitPlan> taken;
         bool overBudget = false;
@@ -1376,9 +1426,8 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
             if (const SplitRecord::Applied* made = split.made(plan)) {
                 repeated = true;
                 split.skipped.push_back(
-                    {plan, made->round == round
-                               ? "another plan of this round makes the same split"
-                               : "round " + std::to_string(made->round) + " made the same split"});
+                    {plan, made->round == round ? "another plan of this round makes the same split"
+                                                : madeIn(made->round)});
                 continue;
             }
             if (split.copies + plan.copies > options.splitCopies) {
@@ -1417,15 +1466,17 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
         Expected<Colouring> next = colourOnce(function, inRound, chain, report, &refused, copies);
         split.plans = std::move(refused.plans);
         if (next.hasValue()) {
+            const std::map<std::pair<uint32_t, uint32_t>, size_t> kept =
+                splitCopiesByPlan(function);
+            size_t keptCopies = 0;
+            size_t locals = 0;
+            for (SplitRecord::Applied& applied : split.applied) {
+                const auto found = kept.find({applied.round, applied.index});
+                applied.kept = found == kept.end() ? 0 : found->second;
+                keptCopies += applied.kept;
+                if (applied.plan.kind == SplitKind::Local) ++locals;
+            }
             if (options.report && report != nullptr) {
-                const std::map<std::pair<uint32_t, uint32_t>, size_t> kept =
-                    splitCopiesByPlan(function);
-                size_t keptCopies = 0;
-                for (const auto& [plan, copies] : kept) keptCopies += copies;
-                size_t locals = 0;
-                for (const SplitRecord::Applied& applied : split.applied) {
-                    if (applied.plan.kind == SplitKind::Local) ++locals;
-                }
                 std::string& text = report->comparison;
                 text += "\nsplit[rounds=" + std::to_string(split.rounds) +
                         " copies=" + std::to_string(split.copies) +
@@ -1434,15 +1485,16 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
                 if (locals > 0) text += " local=" + std::to_string(locals);
                 text += "]";
                 for (const SplitRecord::Applied& applied : split.applied) {
-                    const auto found = kept.find({applied.round, applied.index});
                     text += "\n  round " + std::to_string(applied.round) + ": " +
                             describeSplitPlan(applied.plan) + "; kept " +
-                            std::to_string(found == kept.end() ? 0 : found->second);
+                            std::to_string(applied.kept);
                 }
             }
+            split.forgetAnchors();
             return next;
         }
         keptTooMany = std::move(refused.keptTooMany);
+        unplanned = split.plans.empty() && keptTooMany.empty() ? next.getError() : std::string();
         if (round == options.splitRounds) {
             stopped = keptTooMany.empty() ? "no round coloured it"
                                           : "no round coloured it; in the last, " + keptTooMany;
@@ -1454,13 +1506,12 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
     if (roundsSpent) {
         for (const SplitPlan& plan : split.plans) {
             const SplitRecord::Applied* made = plan.ready() ? split.made(plan) : nullptr;
-            split.skipped.push_back(
-                {plan, !plan.ready() ? ""
-                       : made != nullptr
-                           ? "round " + std::to_string(made->round) + " made the same split"
-                           : "no round is left to make it"});
+            split.skipped.push_back({plan, !plan.ready()     ? ""
+                                           : made != nullptr ? madeIn(made->round)
+                                                             : "no round is left to make it"});
         }
     }
+    split.forgetAnchors();
 
     // No round inserted a copy, so the program is the one the pass was handed.
     if (split.rounds == 0)
@@ -1473,8 +1524,12 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
     std::string note = "\n  split: tried " + std::to_string(split.rounds) + " round(s) and " +
                        copiesText(split.copies) + ", then " + stopped + "; the copies are removed";
     if (relift) {
-        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, lift);
-        if (restored.hasError()) note += "; lifting it again failed: " + restored.getError();
+        if (const std::string failed = liftAgain(function, lift); !failed.empty())
+            note += "; " + failed;
+    }
+    if (!unplanned.empty()) {
+        note += "\n  round " + std::to_string(split.rounds) + ": " +
+                nested(withoutFunctionName(function, unplanned));
     }
     return Expected<Colouring>::Error(first.getError() + note);
 }
@@ -1488,11 +1543,11 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
 /// disagree about what was tried or how a refusal reads.
 Expected<Colouring> colourFunction(Function& function, const RegisterAllocationOptions& options,
                                    std::span<RegisterAllocator* const> chain, Report* report,
-                                   SplitRecord* record) {
+                                   SplitRecord& record) {
     // A round puts split copies in, and the driver keeps count from there, so
     // the program is walked for them once, for a function handed in with some.
     const bool copies = hasSplitCopies(function);
-    if (record != nullptr) record->hadCopies = copies;
+    record.hadCopies = copies;
     // A request no allocator can colour, whatever it is given, is refused as
     // it stands: no split round and no fallback would read it differently.
     Expected<Request> checked = checkRequest(function, options, copies);
@@ -1503,8 +1558,8 @@ Expected<Colouring> colourFunction(Function& function, const RegisterAllocationO
     const bool scalarsNext = options.scalarsAlone && options.allocate.contains(RegType::V) &&
                              options.allocate.contains(RegType::S);
     const LiftAsmRegistersToSSAOptions handed = liftedAs(function);
-    Expected<Colouring> together =
-        colourAndSplit(function, options, chain, report, record, std::move(*checked), !scalarsNext);
+    Expected<Colouring> together = colourAndSplit(function, options, chain, report, record,
+                                                  std::move(*checked), handed, !scalarsNext);
     if (together.hasValue() || !scalarsNext) return together;
 
     // Lifted alone, the SGPRs colour as classes=s colours them: every VGPR is
@@ -1524,23 +1579,18 @@ Expected<Colouring> colourFunction(Function& function, const RegisterAllocationO
             : colourOnce(function, scalars, chain, report, nullptr, /*splitCopies=*/false);
     if (alone.hasError()) {
         // Give back the lift the pass was handed.
-        function.clearAttachedSSA();
-        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, handed);
         std::string message = together.getError() + "\n  SGPRs alone: " +
                               nested(withoutFunctionName(function, alone.getError()));
-        if (restored.hasError()) message += "; lifting it again failed: " + restored.getError();
+        if (const std::string failed = liftAgain(function, handed); !failed.empty())
+            message += "; " + failed;
         return Expected<Colouring>::Error(message);
     }
     alone->refusedTogether = together.getError();
     // A shadow colouring applied nothing, so the SGPR-only lift goes too.
     if (!options.applyToOperands) {
-        function.clearAttachedSSA();
-        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, handed);
-        if (restored.hasError()) {
+        if (const std::string failed = liftAgain(function, handed); !failed.empty()) {
             return Expected<Colouring>::Error(together.getError() +
-                                              "\n  SGPRs alone: coloured, but lifting it again "
-                                              "failed: " +
-                                              restored.getError());
+                                              "\n  SGPRs alone: coloured, but " + failed);
         }
     }
     return alone;
@@ -1555,7 +1605,7 @@ Expected<AllocationResult> allocateRegisters(Function& function, RegisterAllocat
     Report said;
     SplitRecord split;
     Expected<Colouring> colouring =
-        colourFunction(function, options, chain, report != nullptr ? &said : nullptr, &split);
+        colourFunction(function, options, chain, report != nullptr ? &said : nullptr, split);
     if (report != nullptr) *report = said.text();
     if (colouring.hasError()) return Expected<AllocationResult>::Error(colouring.getError());
     // As the pass does, so a later allocation does not take the copies this
@@ -1628,7 +1678,7 @@ class RegisterAllocationPassImpl : public Pass {
 
         Report report;
         SplitRecord split;
-        Expected<Colouring> colouring = colourFunction(func, options, chain, &report, &split);
+        Expected<Colouring> colouring = colourFunction(func, options, chain, &report, split);
         // Where splitting could edit, the rounds say what they did with each
         // plan; elsewhere the plans are only advice. A request refused before
         // any colouring was tried has neither.
@@ -1693,12 +1743,7 @@ class RegisterAllocationPassImpl : public Pass {
     static void emitSplits(const Function& func, const PassContext& passCtx,
                            const SplitRecord& split, bool coloured) {
         const std::string name = "@" + func.getName() + ": ";
-        const std::map<std::pair<uint32_t, uint32_t>, size_t> kept =
-            coloured && !split.applied.empty() ? splitCopiesByPlan(func)
-                                               : std::map<std::pair<uint32_t, uint32_t>, size_t>{};
         for (const SplitRecord::Applied& applied : split.applied) {
-            const auto found = kept.find({applied.round, applied.index});
-            const size_t copies = found == kept.end() ? 0 : found->second;
             const std::string what = "split in round " + std::to_string(applied.round) + ": " +
                                      describeSplitPlan(applied.plan);
             if (!coloured) {
@@ -1706,14 +1751,14 @@ class RegisterAllocationPassImpl : public Pass {
                                      name + what +
                                          "; undone, since no round coloured the "
                                          "function"});
-            } else if (copies == 0) {
+            } else if (applied.kept == 0) {
                 emitRemark(passCtx, {OptimizationRemark::Kind::Missed, kPassName, "SplitNotKept",
                                      name + what +
                                          "; the colouring needed none of its copies, "
                                          "so they were erased"});
             } else {
                 emitRemark(passCtx, {OptimizationRemark::Kind::Passed, kPassName, "Split",
-                                     name + what + "; kept " + std::to_string(copies)});
+                                     name + what + "; kept " + std::to_string(applied.kept)});
             }
         }
         // A refusal that comes back in a later round plans the same split again.
@@ -1739,8 +1784,8 @@ class RegisterAllocationPassImpl : public Pass {
                                         "place, so no split is planned"});
             return;
         }
-        std::array<size_t, 4> byKind{};
-        std::array<size_t, 4> ready{};
+        std::array<size_t, kSplitKindCount> byKind{};
+        std::array<size_t, kSplitKindCount> ready{};
         size_t none = 0;
         size_t mergesRefused = 0;
         for (const SplitPlan& plan : plans) {

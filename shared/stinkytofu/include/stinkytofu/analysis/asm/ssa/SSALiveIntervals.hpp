@@ -149,39 +149,26 @@ class SSALiveIntervals {
     /// Deterministic dump: one line per value, then one line per class peak.
     std::string toString() const;
 
-    /// A copy of \p base in which each listed value is live from at least the
-    /// given slot, with peak pressure recomputed to match.
+    /// A copy of \p base in which each value \p earliestStart lists is live from
+    /// at least the given slot, and each value \p liveAt lists is also live at
+    /// the given slot, with peak pressure recomputed to match.
     ///
     /// Purely mechanical: it knows nothing about why a caller wants a range to
-    /// start earlier. Register allocation uses it to model early clobber, where
-    /// a destination starting at its instruction's 'u' point rather than its 'd'
-    /// point makes it overlap the sources dying there.
-    ///
-    /// The segment widened is the first to start after the given slot, which
-    /// is the definition's when the slot is its instruction's 'u' point, as
-    /// early clobber gives it, whichever segment comes first in slot order.
-    ///
-    /// Widening only -- a value already live at its override is left alone --
-    /// so a segment can never be inverted and no range can shrink.
-    static SSALiveIntervals withEarlierStarts(
-        const SSALiveIntervals& base,
-        std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart);
-
-    /// A copy of \p base in which each listed value is also live at the given
-    /// slot, with peak pressure recomputed to match.
-    ///
-    /// The other half of withEarlierStarts. Register allocation uses it for a
-    /// source an instruction may still read after it starts writing: live at
+    /// widen. Register allocation uses \p earliestStart to model early clobber,
+    /// where a destination starting at its instruction's 'u' point rather than
+    /// its 'd' point makes it overlap the sources dying there, and \p liveAt for
+    /// a source an instruction may still read after it starts writing: live at
     /// that instruction's 'd' point, the source overlaps every destination
     /// written there and nothing else.
     ///
-    /// Widening only -- a value already live at its slot is left alone, and
-    /// so is one listed at a slot past the function.
-    static SSALiveIntervals withLiveAt(const SSALiveIntervals& base,
-                                       std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
-
-    /// withLiveAt(withEarlierStarts(base, earliestStart), liveAt), copying
-    /// \p base once.
+    /// The segment an earliest start widens is the first to start after the
+    /// given slot, which is the definition's when the slot is its instruction's
+    /// 'u' point, as early clobber gives it, whichever segment comes first in
+    /// slot order.
+    ///
+    /// Widening only -- a value already live at its slot is left alone, and so
+    /// is one \p liveAt lists at a slot past the function -- so a segment can
+    /// never be inverted and no range can shrink.
     static SSALiveIntervals widened(const SSALiveIntervals& base,
                                     std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart,
                                     std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
