@@ -217,6 +217,13 @@ class AllocationConstraints {
         return preferences_;
     }
 
+    /// Each source an instruction still reads after it starts writing, as the
+    /// limitsOverlap rules say, in program order. Collected with their in-place
+    /// ties, so applyEarlyClobber need not ask the rules again.
+    std::span<const std::pair<const StinkyInstruction*, SSAValueID>> readLate() const {
+        return readLate_;
+    }
+
     std::string toString() const;
 
    private:
@@ -231,6 +238,7 @@ class AllocationConstraints {
     std::vector<TupleRun> tupleRuns_;
     std::vector<AffinitySet> affinitySets_;
     std::vector<Preference> preferences_;
+    std::vector<std::pair<const StinkyInstruction*, SSAValueID>> readLate_;
 };
 
 }  // namespace stinkytofu

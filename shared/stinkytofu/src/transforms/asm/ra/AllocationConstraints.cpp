@@ -430,19 +430,20 @@ AllocationConstraints AllocationConstraints::build(const Function& function,
             // on a chip with none, so nothing here costs a std::function on the
             // common path.
             if (rules.pairs() || rules.pins() || rules.separates()) {
-                const OperandValues values = [&groups](size_t operand, bool isDest) {
-                    return groups.at(operand, isDest);
-                };
+                const OperandValues values = operandValuesOf(groups);
                 if (rules.pairs())
                     rules.addPreferences(*instruction, values, constraints.preferences_);
                 if (rules.separates()) {
-                    // The half of an overlap rule that is an equality. The
-                    // sources it reads late are applyEarlyClobber's. Rule by
-                    // rule, so each tie names the rule that asked for it.
+                    // The sources an overlap rule reads late, which
+                    // applyEarlyClobber makes live where the instruction
+                    // writes, and its ties. Rule by rule, so each tie names the
+                    // rule that asked for it.
                     for (const AllocationRule& rule : rules.all()) {
                         if (rule.status != RuleStatus::Active || !rule.limitsOverlap) continue;
                         OperandOverlap overlap;
                         rule.limitsOverlap(*instruction, values, overlap);
+                        for (const SSAValueID id : overlap.readLate)
+                            constraints.readLate_.emplace_back(instruction, id);
                         for (const auto& [dest, source] : overlap.inPlace) {
                             if (dest == kInvalidSSAValueID || source == kInvalidSSAValueID)
                                 continue;

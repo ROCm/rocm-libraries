@@ -244,8 +244,7 @@ void limitMatrixOverlap(const StinkyInstruction& inst, const OperandValues& valu
         inst, [&](const StinkyRegister& reg, size_t operand, bool isDest, int /*slot*/) {
             if (isDest || !reg.isRegister() || reg.reg.type != RegType::V) return;
             const std::span<const SSAValueID> source = values(operand, /*isDest=*/false);
-            const bool inPlace = operand == accumulator && reg.reg.type == d.reg.type &&
-                                 reg.reg.idx == d.reg.idx && reg.reg.num == d.reg.num;
+            const bool inPlace = operand == accumulator && reg == d;
             if (inPlace) {
                 for (size_t unit = 0; unit < dest.size() && unit < source.size(); ++unit) {
                     if (dest[unit] == kInvalidSSAValueID || source[unit] == kInvalidSSAValueID)

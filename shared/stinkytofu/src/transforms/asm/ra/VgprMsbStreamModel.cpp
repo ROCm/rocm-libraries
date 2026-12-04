@@ -26,12 +26,8 @@ VgprMsbStreamModel::VgprMsbStreamModel(const Function& function, const std::vect
     const RegClassSet& lifted = function.ssaArena().liftedClasses();
     std::vector<std::pair<SSAValueID, uint32_t>> uses;
     for (const BasicBlock& bb : function) {
-        uint32_t nesting = 0;
-        for (const Loop& loop : loops) {
-            if (loop.contains(&bb)) ++nesting;
-        }
         // The greedy's loop weighting too, so a switch and a use weigh alike.
-        const double weight = loopNestWeight(nesting);
+        const double weight = loopNestWeight(loopNestDepth(loops, &bb));
 
         // Walked as InsertVgprMsbPass walks it, so the segments are where its
         // tracker forgets the word or takes one from a setter in the stream.

@@ -60,14 +60,6 @@ std::string registerList(RegType regClass, std::vector<uint32_t> indexes) {
     return text;
 }
 
-uint32_t loopDepth(const std::vector<Loop>& loops, const BasicBlock* block) {
-    uint32_t depth = 0;
-    for (const Loop& loop : loops) {
-        if (loop.contains(block)) ++depth;
-    }
-    return depth;
-}
-
 /// True when \p range is live anywhere in [start, end).
 bool liveWithin(const LiveRange& range, SlotIndex start, SlotIndex end) {
     for (const LiveSegment& segment : range.segments()) {
@@ -76,29 +68,34 @@ bool liveWithin(const LiveRange& range, SlotIndex start, SlotIndex end) {
     return false;
 }
 
-/// The block whose slots hold \p slot, or null.
-const BasicBlock* blockAt(const SplitFacts& facts, SlotIndex slot) {
-    const SSASlotIndexes& slots = facts.intervals.slots();
-    for (const BasicBlock& block : facts.function) {
-        if (slot >= slots.blockStart(&block) && slot < slots.blockEnd(&block)) return &block;
-    }
-    return nullptr;
-}
-
 /// The one block where \p a and \p b are both live, or null when they meet in
 /// several blocks or nowhere.
 const BasicBlock* meetingBlock(const SplitFacts& facts, const LiveRange& a, const LiveRange& b) {
+    const SSASlotIndexes& slots = facts.intervals.slots();
     const BasicBlock* where = nullptr;
     for (const LiveSegment& left : a.segments()) {
         for (const LiveSegment& right : b.segments()) {
             const SlotIndex start = std::max(left.start, right.start);
             const SlotIndex end = std::min(left.end, right.end);
             if (start >= end) continue;
-            const BasicBlock* first = blockAt(facts, start);
-            if (first == nullptr || first != blockAt(facts, end - 1)) return nullptr;
+            const BasicBlock* first = slots.blockAt(start);
+            if (first == nullptr || first != slots.blockAt(end - 1)) return nullptr;
             if (where != nullptr && where != first) return nullptr;
             where = first;
         }
+    }
+    return where;
+}
+
+/// The one block where every blocker at \p base meets the member it blocks, or
+/// null when they meet in several blocks, nowhere, or there are none.
+const BasicBlock* blockersMeetIn(const SplitFacts& facts, const SplitAdvice::Base& base) {
+    const BasicBlock* where = nullptr;
+    for (const SplitAdvice::Blocker& blocker : base.blockers) {
+        const BasicBlock* meeting = meetingBlock(facts, facts.intervals.rangeOf(blocker.member),
+                                                 facts.intervals.rangeOf(blocker.value));
+        if (meeting == nullptr || (where != nullptr && meeting != where)) return nullptr;
+        where = meeting;
     }
     return where;
 }
@@ -249,6 +246,30 @@ const BasicBlock* blockEndingNarrowed(const Function& function) {
     return nullptr;
 }
 
+/// What issuedUnderNarrowExec found in each block a plan has asked about.
+using MaskedByBlock =
+    std::unordered_map<const BasicBlock*, std::unordered_set<const StinkyInstruction*>>;
+
+/// blockEndingNarrowed(\p function), worked out the first time a plan asks, so
+/// one plan's merge and local splits walk the function for it once.
+class NarrowedBlock {
+   public:
+    explicit NarrowedBlock(const Function& function) : function_(function) {}
+
+    const BasicBlock* get() const {
+        if (!known_) {
+            block_ = blockEndingNarrowed(function_);
+            known_ = true;
+        }
+        return block_;
+    }
+
+   private:
+    const Function& function_;
+    mutable const BasicBlock* block_ = nullptr;
+    mutable bool known_ = false;
+};
+
 /// Union-find over a failed block's members, by position.
 class Ties {
    public:
@@ -299,26 +320,17 @@ Web webOf(const SplitFacts& facts, const SplitAdvice& advice) {
     }
     web.ties = Ties(web.members.size());
 
-    // The merges, collected as AllocationConstraints::build() makes their
-    // affinity sets, so a set that is a merge can be told from one that a rule
-    // or a read-write tie made.
-    std::map<std::vector<SSAValueID>, size_t> mergeSets;
     for (const BasicBlock& block : facts.function) {
         for (const SSABlockArgument& argument : block.ssaArguments()) {
             if (argument.value == nullptr || argument.incoming.empty()) continue;
             if (!web.contains(argument.value->valueId())) continue;
             Merge merge{argument.value->valueId(), {}};
-            std::vector<SSAValueID> set{merge.value};
             for (const SSABlockIncoming& incoming : argument.incoming) {
                 const StinkySSAValue* input =
                     incoming.use == nullptr ? nullptr : incoming.use->value();
                 if (input == nullptr || input->isUndefined()) continue;
                 merge.inputs.emplace_back(incoming.predecessor, input->valueId());
-                set.push_back(input->valueId());
             }
-            std::sort(set.begin(), set.end());
-            set.erase(std::unique(set.begin(), set.end()), set.end());
-            if (set.size() >= 2) ++mergeSets[set];
             web.merges.push_back(std::move(merge));
         }
     }
@@ -334,14 +346,11 @@ Web webOf(const SplitFacts& facts, const SplitAdvice& advice) {
                 first = found->second;
         }
     };
+    // The merges are what a split cuts, so their own sets tie nothing here;
+    // a rule's tie or a read-write tie holds whatever is copied.
     for (const TupleRun& run : facts.constraints.tupleRuns()) joinAll(run.units);
     for (const AffinitySet& set : facts.constraints.affinitySets()) {
-        const auto merge = mergeSets.find(set.members);
-        if (merge != mergeSets.end() && merge->second > 0) {
-            --merge->second;
-            continue;
-        }
-        joinAll(set.members);
+        if (set.origin != AffinitySet::Origin::Merge) joinAll(set.members);
     }
     return web;
 }
@@ -403,7 +412,7 @@ std::vector<Candidate> candidatesOf(const SplitFacts& facts, const Web& web, boo
 std::string legality(const SplitFacts& facts, const Candidate& candidate,
                      const BasicBlock* narrowed) {
     const BasicBlock& predecessor = *candidate.predecessor;
-    if (loopDepth(facts.loops, &predecessor) > 0 && !facts.splitAll)
+    if (loopNestDepth(facts.loops, &predecessor) > 0 && !facts.splitAll)
         return blockName(&predecessor) + " is in a loop, so the copies would run on every trip";
     // With no block ending narrowed, EXEC is full at every block's end, where
     // the copies go.
@@ -445,7 +454,8 @@ std::string legality(const SplitFacts& facts, const Candidate& candidate,
 /// The cheapest merge split that frees one of \p advice's bases, preferring one
 /// no rule refuses. \p note says why there is none, for the report.
 std::optional<Candidate> bestMergeSplit(const SplitFacts& facts, const SplitAdvice& advice,
-                                        Web& web, std::string& note) {
+                                        Web& web, const NarrowedBlock& narrowedBlock,
+                                        std::string& note) {
     if (web.merges.empty()) return std::nullopt;
     bool copied = false;
     std::vector<Candidate> candidates = candidatesOf(facts, web, copied);
@@ -457,7 +467,7 @@ std::optional<Candidate> bestMergeSplit(const SplitFacts& facts, const SplitAdvi
 
     const SSAArena& arena = facts.function.ssaArena();
     const SSASlotIndexes& slots = facts.intervals.slots();
-    const BasicBlock* narrowed = blockEndingNarrowed(facts.function);
+    const BasicBlock* narrowed = narrowedBlock.get();
     std::vector<Candidate> reaching;
     for (Candidate& candidate : candidates) {
         candidate.anchor = endAnchor(*candidate.predecessor);
@@ -518,7 +528,7 @@ std::optional<Candidate> bestMergeSplit(const SplitFacts& facts, const SplitAdvi
             if (value->hasPhysicalBinding()) candidate.indexes.push_back(value->physical().idx);
         }
         candidate.cost = static_cast<double>(candidate.units.size()) *
-                         loopNestWeight(loopDepth(facts.loops, candidate.predecessor));
+                         loopNestWeight(loopNestDepth(facts.loops, candidate.predecessor));
         candidate.refusal = legality(facts, candidate, narrowed);
         reaching.push_back(std::move(candidate));
     }
@@ -587,7 +597,7 @@ std::pair<size_t, const BasicBlock*> readsOf(const SplitFacts& facts, const Spli
             ++reads;
             const BasicBlock* block = reader->getParentBlock();
             if (block == nullptr) continue;
-            const uint32_t depth = loopDepth(facts.loops, block);
+            const uint32_t depth = loopNestDepth(facts.loops, block);
             if (deepest == nullptr || depth > deepestDepth) {
                 deepest = block;
                 deepestDepth = depth;
@@ -635,29 +645,18 @@ std::optional<NamedSplit> namedSplitOf(const SplitFacts& facts, const SplitAdvic
         }
         if (region) {
             // The copies go at the loop's borders, in whatever encloses it.
-            const uint32_t depth = loopDepth(facts.loops, around->headerBB);
+            const uint32_t depth = loopNestDepth(facts.loops, around->headerBB);
             const size_t copies = 2 * movable.size();
             return NamedSplit{
                 SplitKind::Region, around->headerBB, copies,
                 static_cast<double>(copies) * loopNestWeight(depth > 0 ? depth - 1 : 0)};
         }
 
-        const BasicBlock* where = nullptr;
-        bool local = true;
-        for (const SplitAdvice::Blocker& blocker : base.blockers) {
-            const BasicBlock* meeting = meetingBlock(facts, facts.intervals.rangeOf(blocker.member),
-                                                     facts.intervals.rangeOf(blocker.value));
-            if (meeting == nullptr || (where != nullptr && meeting != where)) {
-                local = false;
-                break;
-            }
-            where = meeting;
-        }
-        if (local) {
+        if (const BasicBlock* where = blockersMeetIn(facts, base)) {
             const size_t copies = 2 * movable.size();
             return NamedSplit{
                 SplitKind::Local, where, copies,
-                static_cast<double>(copies) * loopNestWeight(loopDepth(facts.loops, where))};
+                static_cast<double>(copies) * loopNestWeight(loopNestDepth(facts.loops, where))};
         }
     }
     return std::nullopt;
@@ -751,10 +750,9 @@ struct LocalSplit {
 /// True when \p a and \p b are both live somewhere in [start, end).
 bool meetWithin(const LiveRange& a, const LiveRange& b, SlotIndex start, SlotIndex end) {
     for (const LiveSegment& left : a.segments()) {
-        for (const LiveSegment& right : b.segments()) {
-            if (std::max({left.start, right.start, start}) < std::min({left.end, right.end, end}))
-                return true;
-        }
+        const SlotIndex from = std::max(left.start, start);
+        const SlotIndex to = std::min(left.end, end);
+        if (from < to && liveWithin(b, from, to)) return true;
     }
     return false;
 }
@@ -787,7 +785,9 @@ bool landsElsewhere(const SplitFacts& facts, const SplitAdvice& advice,
 /// there.
 std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
                           const SplitAdvice::Base& base, const BasicBlock& where,
-                          const TupleIndex& tuples, const MergeInputs& merges, LocalSplit& split) {
+                          const TupleIndex& tuples, const MergeInputs& merges,
+                          const NarrowedBlock& narrowedBlock, MaskedByBlock& masked,
+                          LocalSplit& split) {
     const SSASlotIndexes& slots = facts.intervals.slots();
     std::vector<SSAValueID> members;
     for (const auto& [id, offset] : advice.members) members.push_back(id);
@@ -856,13 +856,15 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
         }
     }
 
-    if (const BasicBlock* narrowed = blockEndingNarrowed(facts.function))
+    if (const BasicBlock* narrowed = narrowedBlock.get())
         return blockName(narrowed) +
                " ends with EXEC narrowed, so no copy can tell which lanes to move";
     // A copy runs under the mask in force before its anchor, which is still
-    // narrow at the write that closes a span.
-    const std::unordered_set<const StinkyInstruction*> masked =
-        issuedUnderNarrowExec(where, wavefrontSizeOf(facts.function));
+    // narrow at the write that closes a span. Worked out once per block, for
+    // every base whose blockers meet the failed block there.
+    const auto [entry, fresh] = masked.try_emplace(&where);
+    if (fresh) entry->second = issuedUnderNarrowExec(where, wavefrontSizeOf(facts.function));
+    const std::unordered_set<const StinkyInstruction*>& underNarrowExec = entry->second;
     const SSAArena& arena = facts.function.ssaArena();
     std::sort(points.begin(), points.end(),
               [](const LocalPoint& a, const LocalPoint& b) { return a.slot < b.slot; });
@@ -871,7 +873,7 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
         // it is cannot refuse the split.
         if (point.values.empty()) continue;
         const StinkyInstruction* anchor = point.before != nullptr ? point.before : endAnchor(where);
-        if (anchor != nullptr && masked.contains(anchor))
+        if (anchor != nullptr && underNarrowExec.contains(anchor))
             return "a copy in " + blockName(&where) + " would be under a narrowed EXEC";
         if (insideClause(where, anchor))
             return "a copy in " + blockName(&where) + " would be inside an s_clause";
@@ -911,7 +913,8 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
     split.indexes.erase(std::unique(split.indexes.begin(), split.indexes.end()),
                         split.indexes.end());
     split.where = &where;
-    split.cost = static_cast<double>(split.copies) * loopNestWeight(loopDepth(facts.loops, &where));
+    split.cost =
+        static_cast<double>(split.copies) * loopNestWeight(loopNestDepth(facts.loops, &where));
     return {};
 }
 
@@ -921,25 +924,16 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
 /// around that value. \p why says what stopped the first such base when none
 /// can be split.
 std::optional<LocalSplit> localSplitOf(const SplitFacts& facts, const SplitAdvice& advice,
-                                       std::string& why) {
+                                       const NarrowedBlock& narrowedBlock, std::string& why) {
     const TupleIndex tuples(facts.constraints);
     const MergeInputs merges = mergeInputsOf(facts.function);
+    MaskedByBlock masked;
     for (const SplitAdvice::Base& base : advice.bases) {
-        const BasicBlock* where = nullptr;
-        bool oneBlock = !base.blockers.empty();
-        for (const SplitAdvice::Blocker& blocker : base.blockers) {
-            const BasicBlock* meeting = meetingBlock(facts, facts.intervals.rangeOf(blocker.member),
-                                                     facts.intervals.rangeOf(blocker.value));
-            if (meeting == nullptr || (where != nullptr && meeting != where)) {
-                oneBlock = false;
-                break;
-            }
-            where = meeting;
-        }
-        if (!oneBlock) continue;
+        const BasicBlock* where = blockersMeetIn(facts, base);
+        if (where == nullptr) continue;
         LocalSplit split;
-        const std::string refusal =
-            localCopiesAt(facts, advice, base, *where, tuples, merges, split);
+        const std::string refusal = localCopiesAt(facts, advice, base, *where, tuples, merges,
+                                                  narrowedBlock, masked, split);
         if (refusal.empty()) return split;
         if (why.empty()) why = refusal;
     }
@@ -995,8 +989,9 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     // block, or the block itself, inside one block. Region and use splits are
     // only named here.
     Web web = webOf(facts, advice);
+    const NarrowedBlock narrowed(facts.function);
     std::string note;
-    const std::optional<Candidate> merge = bestMergeSplit(facts, advice, web, note);
+    const std::optional<Candidate> merge = bestMergeSplit(facts, advice, web, narrowed, note);
     const auto asMerge = [&plan, &merge]() {
         plan.kind = SplitKind::Merge;
         plan.indexes = merge->indexes;
@@ -1025,7 +1020,7 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     // advice says what split=all would do. A capped refusal names a use split
     // instead, unless the local split will be made.
     std::string localRefusal;
-    const std::optional<LocalSplit> local = localSplitOf(facts, advice, localRefusal);
+    const std::optional<LocalSplit> local = localSplitOf(facts, advice, narrowed, localRefusal);
     const auto asLocal = [&plan, &local, &facts, &refused]() {
         plan.kind = SplitKind::Local;
         plan.where = local->where;
@@ -1046,7 +1041,7 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
         plan.where = deepest;
         plan.copies = reads;
         plan.cost = static_cast<double>(reads) *
-                    loopNestWeight(deepest != nullptr ? loopDepth(facts.loops, deepest) : 0);
+                    loopNestWeight(deepest != nullptr ? loopNestDepth(facts.loops, deepest) : 0);
         plan.refusal = "use splits are not built yet" + refused;
         return plan;
     }
