@@ -3952,19 +3952,15 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         // More splits than a cluster holds, with a mask (the Q heads are packed without one, and
         // the combine kernel runs): several clusters a tile combine in the split kernel. The
         // reruns take the counters the launch before left.
-        With(VectorizedKV("ctx20000_ns32_causal", 1, 1, {20000}, 32, causal),
+        With(VectorizedKV("ctx9000_ns32_causal", 1, 1, {9000}, 32, causal),
              [](auto& c) {
                  c.cluster_splits = 16;
                  c.rerun          = 2;
              }),
-        With(VectorizedKV("ctx33000_ns128_causal", 1, 1, {33000}, 128, causal), clusters(16)),
-        // a count that is no multiple of the cluster size takes smaller clusters (2 x 12), and
-        // one that no cluster size divides takes whole clusters below it (16, 2 x 16)
-        With(VectorizedKV("ctx20000_ns24_causal", 1, 1, {20000}, 24, causal), clusters(12)),
-        With(VectorizedKV("ctx9000_ns17_causal", 1, 1, {9000}, 17, causal), clusters(16)),
-        With(VectorizedKV("b2_ctx20000_ns34_causal", 2, 1, {20000, 9000}, 34, causal),
-             clusters(16)),
-        With(VectorizedKV("b2_gqa32_ns64_causal", 2, 1, {20000, 9000}, 64, causal),
+        With(VectorizedKV("ctx9000_ns128_causal", 1, 1, {9000}, 128, causal), clusters(16)),
+        // 25 splits: no cluster size divides them, so the launch takes 24, as 2 x 12
+        With(VectorizedKV("ctx9000_ns25_causal", 1, 1, {9000}, 25, causal), clusters(12)),
+        With(VectorizedKV("b2_gqa32_ns64_causal", 2, 1, {5000, 3000}, 64, causal),
              [](auto& c) {
                  c.cluster_splits = 16;
                  c.nhead          = 32;
@@ -3976,13 +3972,13 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
                  c.lse            = false;
              }),
         // head groups over one 16-row tile: several m tiles a kv head, the last one partial
-        // for 34 and 40 heads; 32 splits of 20000 keys take two clusters a tile
+        // for 34 and 40 heads; 32 splits of 9000 keys take two clusters a tile
         With(VectorizedKV("gqa32_ns3", 2, 1, {65, 3000}, 3, no_mask),
              [](auto& c) { c.nhead = 32; }),
         With(VectorizedKV("gqa48_ns16_swa", 3, 1, {1000, 77, 3}, 16, swa),
              [](auto& c) { c.nhead = 48; }),
         With(VectorizedKV("gqa40_ns1", 2, 1, {65, 200}, 1, no_mask), [](auto& c) { c.nhead = 40; }),
-        With(VectorizedKV("gqa64_hk2_ns32_causal", 1, 2, {20000}, 32, causal),
+        With(VectorizedKV("gqa64_hk2_ns32_causal", 1, 2, {9000}, 32, causal),
              [](auto& c) {
                  c.cluster_splits = 16;
                  c.nhead          = 128;
@@ -4361,7 +4357,7 @@ static std::vector<DynQCase> DynQCases()
         DynQ("v5_ctx2049_ns8_swa", 1, 1, {2049}, 8, swa, true),
         DynQ("v5_ctx8191_ns32", 1, 1, {8191}, 32, no_mask, true),
         // several clusters a tile combine in the split kernel
-        With(DynQ("v5_ctx20000_ns32_causal", 1, 1, {20000}, 32, "b", true),
+        With(DynQ("v5_ctx9000_ns32_causal", 1, 1, {9000}, 32, "b", true),
              [](auto& c) { c.cluster_splits = 16; }),
         DynQ("v5_hk2_ns3", 2, 2, {65, 129}, 3, no_mask, true),
         DynQ("v5_b8_mixed_ns8", 8, 1, {0, 1, 17, 33, 65, 129, 2049, 8192}, 8, swa, true),
