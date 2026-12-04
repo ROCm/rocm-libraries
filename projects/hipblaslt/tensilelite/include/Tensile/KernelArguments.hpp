@@ -172,7 +172,7 @@ namespace TensileLite
         friend class const_iterator;
 
         using ArgPair = std::pair<void const*, size_t>;
-        class TENSILELITEHOST_EXPORT const_iterator
+        class const_iterator
         {
         public:
             // iterator traits
