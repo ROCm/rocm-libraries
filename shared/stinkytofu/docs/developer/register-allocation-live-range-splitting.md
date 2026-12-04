@@ -681,10 +681,10 @@ These rules hold for every kind. Merge and local splits enforce the ones marked 
 | at a block's top: after labels and pseudo instructions | a label stays first | not used: a local split whose meeting starts at a block's top is refused |
 | never inside the instructions an `s_clause` covers | a VALU in a clause changes what the clause covers | yes |
 | never directly after an `s_getpc_b64` | the instruction after it takes the PC it returns as its own address: a long branch's `s_add_i32 sX, label, 4` counts the offset to its label from there | yes |
-| never on a loop backedge; inside a loop body only for a kind that allows it, and only on request | the copy would run on every iteration | yes: merge and local splits enter loop bodies only under `split=all` |
+| inside a loop body, its backedge included, only for a kind that allows it, and only on request | the copy would run on every iteration | yes: merge and local splits enter loop bodies only under `split=all`, where a merge split may put its copy at the end of a latch, on the backedge |
 | at a block's end only in a block outside every loop body | it runs once each time that block runs, whichever edge follows, so a critical edge costs no more than any other | yes, for merge splits, unless `split=all` asks |
 | all of a tuple's units at one point, one `v_mov_b32` per unit for now | a later use reads the run as consecutive registers; `AsmMovePropagationPass` matches only 32-bit moves | yes |
-| no copy of a value nothing defines (an undefined live-in) | there is nothing to move | yes |
+| no copy of a value nothing defines (an undefined live-in) | there is nothing to move | for merge splits, whose candidates are inputs something defines; a local split may copy one, which is not pinned, and so moves nothing at the cost of a copy |
 | SGPR copies (`s_mov_b32`) wherever an instruction may go | scalar copies do not depend on EXEC, and `s_mov` writes no SCC | not yet: they follow the VGPR rules |
 
 ### 4.8. Cost and acceptance

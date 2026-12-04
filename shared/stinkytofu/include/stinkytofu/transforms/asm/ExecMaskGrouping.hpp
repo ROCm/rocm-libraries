@@ -63,7 +63,10 @@ STINKYTOFU_EXPORT std::unordered_set<const StinkyInstruction*> execMaskedInstruc
 /// execMaskedInstructions covers, and also the exec writes inside a span that
 /// close it or narrow it further, which issue before they change the mask. An
 /// instruction inserted before one of these runs under a narrow mask; one
-/// inserted before any other instruction of \p bb runs under the full mask.
+/// inserted before any other instruction of \p bb runs under the mask \p bb
+/// was entered with. That is full unless a predecessor left EXEC narrow, which
+/// execMaskedInstructions reports as \p unmatched for that predecessor, so a
+/// caller that needs the full mask checks that no block does.
 STINKYTOFU_EXPORT std::unordered_set<const StinkyInstruction*> issuedUnderNarrowExec(
     const BasicBlock& bb, uint32_t wavefrontSize);
 
