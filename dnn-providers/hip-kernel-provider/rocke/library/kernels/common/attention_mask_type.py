@@ -25,8 +25,14 @@ Consumers of the band helpers:
   name use ``check_right_bound`` / ``right_bound_tag``;
 * the tiled 2D / 3D bodies (the 4-warp bodies included): ``diagonal_offset`` and
   :class:`BandMask`;
+* the scalar unified body: ``diagonal_offset`` and ``upper_lim``;
 * the gfx942 / gfx950 dense specs: ``check_dense_right_bound`` and
   ``dense_band_name_parts``; the dense bodies: ``upper_lim``.
+
+The C++ engine mirrors every helper but the dense ones (which have no C++ builder)
+in ``cpp/instances/common/attention_mask_type.cpp``
+(``rocke/helper_rocke.instances.common.attention_mask_type.h``); a change here is
+mirrored there.
 
 Every helper emits nothing for the causal band (``right_bound == 0``), so a
 default spec builds exactly the IR it built before the band existed. The IR

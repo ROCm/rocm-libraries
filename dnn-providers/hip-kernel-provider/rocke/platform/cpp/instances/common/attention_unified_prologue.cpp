@@ -337,8 +337,8 @@ void rocke_attn_unified_emit_prologue(rocke_attn_unified_build_ctx_t* ctx)
     ctx->kv_len = rocke_b_global_load_i32(b, ctx->abi_seq_lens, ctx->seq_idx, 4);
     /* context_len = _scalar_context_len(b, p, kv_len, q_len): the diagonal
      * offset, 0 for a top-left mask. */
-    ctx->context_len = ctx->p->causal_top_left ? rocke_b_const_i32(b, 0)
-                                               : rocke_b_sub(b, ctx->kv_len, ctx->q_len);
+    ctx->context_len
+        = rocke_attn_diagonal_offset(b, ctx->p->causal_top_left, ctx->kv_len, ctx->q_len);
     /* kv_head = _magic_div(b, q_head, num_queries_per_kv) */
     ctx->kv_head = rocke_unified_attn_magic_div(b, ctx->q_head, ctx->num_queries_per_kv);
 

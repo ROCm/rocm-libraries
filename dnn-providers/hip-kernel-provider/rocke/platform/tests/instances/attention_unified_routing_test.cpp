@@ -240,6 +240,8 @@ static void test_supports_tiled_3d(void)
     p.right_bound = 5;
     CHECK(rocke_unified_attention_supports_tiled_2d(&p, "gfx950", reason, sizeof(reason)));
     CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx950", reason, sizeof(reason)));
+    CHECK(rocke_unified_attention_supports_tiled_2d(&p, "gfx942", reason, sizeof(reason)));
+    CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx942", reason, sizeof(reason)));
     p.right_bound = 0;
     p.causal_top_left = false;
 

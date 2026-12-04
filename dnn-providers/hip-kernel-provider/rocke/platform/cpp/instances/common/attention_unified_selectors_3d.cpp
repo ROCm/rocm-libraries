@@ -402,8 +402,7 @@ rocke_unified_attention_3d_tiled_spec_t
         s.use_kv_lds_swizzle = rocke_unified_attn_kv_lds_swizzle_3d(p, arch);
         s.use_wave_page_id_load = rocke_unified_attn_wave_page_id_load_3d(p, arch);
     }
-    /* gfx950 implements the whole band; gfx942 implements causal_top_left, and
-     * its C spec validator rejects a right_bound other than 0 (Python-only). */
+    /* gfx950 and gfx942 both build the whole band. */
     s.causal_top_left = p->causal_top_left;
     s.right_bound = p->right_bound;
     /* Python's tail: additive bias is a gfx950 3D spec field only. */

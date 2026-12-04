@@ -1099,6 +1099,114 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(32, s);
         s->causal_top_left = true;
         break;
+    case 61: /* cfg4 + narrow 16x16 small-Q, unbounded right (rbu). */
+        make_spec(4, s);
+        s->right_bound = -1;
+        break;
+    case 62: /* cfg1 + narrow 16x16 + softcap, 16-key lookahead (rb16). */
+        make_spec(1, s);
+        s->right_bound = 16;
+        break;
+    case 63: /* cfg1 + cfg62 on the top-left diagonal. */
+        make_spec(1, s);
+        s->right_bound = 16;
+        s->causal_top_left = true;
+        break;
+    case 64: /* cfg0 + narrow SW 2048 + rbu: non-causal window. */
+        make_spec(0, s);
+        s->right_bound = -1;
+        break;
+    case 65: /* cfg0 + narrow SW 2048 + rb16: two-sided window. */
+        make_spec(0, s);
+        s->right_bound = 16;
+        break;
+    case 66: /* cfg0 + cfg65 on the top-left diagonal. */
+        make_spec(0, s);
+        s->right_bound = 16;
+        s->causal_top_left = true;
+        break;
+    case 67: /* cfg5 + transposed x8 (stqk), rbu. */
+        make_spec(5, s);
+        s->right_bound = -1;
+        break;
+    case 68: /* cfg56 + transposed x8 top-left, rb16. */
+        make_spec(56, s);
+        s->right_bound = 16;
+        break;
+    case 69: /* cfg5 + transposed x8, left-only window. */
+        make_spec(5, s);
+        s->sliding_window = 1024;
+        break;
+    case 70: /* cfg5 + transposed x8, two-sided window. */
+        make_spec(5, s);
+        s->sliding_window = 1024;
+        s->right_bound = 16;
+        break;
+    case 71: /* cfg22 + transposed mask-limit (mlim) valid_tail, rb16. */
+        make_spec(22, s);
+        s->right_bound = 16;
+        break;
+    case 72: /* cfg22 + mlim, top-left rbu. */
+        make_spec(22, s);
+        s->right_bound = -1;
+        s->causal_top_left = true;
+        break;
+    case 73: /* cfg31 + mlim + qdir phase split, RIGHT > 0 branch. */
+        make_spec(31, s);
+        s->right_bound = 16;
+        break;
+    case 74: /* cfg31 + mlim + qdir phase split, RIGHT < 0 branch. */
+        make_spec(31, s);
+        s->right_bound = -1;
+        break;
+    case 75: /* cfg32 + narrow phase split, top-left rb16. */
+        make_spec(32, s);
+        s->right_bound = 16;
+        s->causal_top_left = true;
+        break;
+    case 76: /* cfg27 + sliced-K ring (ksring) mlim, rb16. */
+        make_spec(27, s);
+        s->right_bound = 16;
+        break;
+    case 77: /* cfg30 + ksring + SW 512, non-causal window. */
+        make_spec(30, s);
+        s->right_bound = -1;
+        break;
+    case 78: /* cfg30 + ksring + SW 512, top-left two-sided. */
+        make_spec(30, s);
+        s->right_bound = 16;
+        s->causal_top_left = true;
+        break;
+    case 79: /* cfg20 + direct-Q (qdir) cfvst mlim, rb16. */
+        make_spec(20, s);
+        s->right_bound = 16;
+        break;
+    case 80: /* cfg50 + decode (q-major grid, register PV), rbu. */
+        make_spec(50, s);
+        s->right_bound = -1;
+        break;
+    case 81: /* cfg7 + decode register PV (i64 KV), rb16. */
+        make_spec(7, s);
+        s->right_bound = 16;
+        break;
+    case 82: /* cfg15 + mfma32x8 non-transposed + LSE, rb16. */
+        make_spec(15, s);
+        s->right_bound = 16;
+        break;
+    case 83: /* cfg15 + mfma32x8 non-transposed + LSE, non-causal window. */
+        make_spec(15, s);
+        s->right_bound = -1;
+        s->sliding_window = 512;
+        break;
+    case 84: /* cfg47 + conflict-free V (cfv), rb16. */
+        make_spec(47, s);
+        s->right_bound = 16;
+        break;
+    case 85: /* cfg21 + mlim + hoist + single K buffer, top-left rbu. */
+        make_spec(21, s);
+        s->right_bound = -1;
+        s->causal_top_left = true;
+        break;
     default:
         return -1;
     }

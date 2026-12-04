@@ -20,10 +20,9 @@ versus the Python engine across every kernel family (see
   0 mismatch**.
 
 None of the gaps below are on the *valid-config emission path*, which is why the
-gate is fully green, with three exceptions: §5 (additive bias on the dense kernels),
-§5b (gfx942 K from HBM) and §9 (gfx942 attention band) cover Python-engine-only features
-that *are* reachable from a valid config — see those sections for why the gate stays green
-anyway. They fall into three kinds:
+gate is fully green, with two exceptions: §5 (additive bias on the dense kernels) and
+§5b (gfx942 K from HBM) cover Python-engine-only features that *are* reachable from a valid
+config — see those sections for why the gate stays green anyway. They fall into three kinds:
 
 1. **Faithful rejection mirrors** — a `ROCKE_ERR_NOTIMPL` (or a reject-message)
    that translates a Python `raise NotImplementedError` / `ValueError` /
@@ -351,37 +350,6 @@ itself is measured with the Python lowerer at one LLVM flavor.
 
 **What unblocks a C++ twin:** a decision to port the authoring layer; until then, a new form the
 package emits gets a lowering test parametrized over `ENGINES`.
-
----
-
-## 9. gfx942 attention band (`right_bound`) — Python engine only
-
-**Subsystem:** `instances/gfx942/attention_tiled_{2d,3d}*`, `cpp/bindings/rocke_engine_attention.cpp`
-
-The attention band generalizes the causal mask to a `[left, right]` diagonal window:
-`causal_top_left` moves the diagonal, `right_bound` sets its right edge (`-1` unbounded, `> 0`
-lookahead), and `sliding_window` with either gives the non-causal windows. The gfx950 C++ twins
-implement the whole band. On gfx942 only part of it has a C++ twin:
-
-| Body | C++ twin | Python only |
-|---|---|---|
-| gfx942 tiled 2D / 3D | `causal_top_left` (with and without `sliding_window`) | `right_bound != 0` and every window it enables |
-
-The C spec structs carry `right_bound`, and the gfx942 C builders refuse a non-zero one
-(`gfx942 tiled attention does not implement <band> masks`) rather than build the causal kernel.
-The C++ unified-attention selector forwards the problem's band, so a gfx942 problem with
-`right_bound != 0` is refused by the C engine where the Python engine builds it. The provider
-engines on gfx942 request no band (they serve bottom-right causal only), so Python and C++
-selection agree on every problem the provider can express, and the gate stays green.
-
-**What is gated:** the Python IR of each gfx942 band variant is pinned by representative golden
-cases in [`rocke_ir_parity_harness.py`](../../tests/instances/rocke_ir_parity_harness.py)
-(`attention/gfx942/{2d,3d}_*_{top_left,rb16,rbu,left_only_sw64,two_sided_sw64_rb16}` and the gfx942
-4-warp GQA `*_top_left` cases), and each case asserts the kernel-name tag of the body it pins. The
-`causal_top_left` C++ twin is gated by the `gfx942_attention_tiled_{2d,3d}_emit` parity configs.
-
-**What closes it:** the band body (row band, K-tile range, empty-row handling) ported into the gfx942
-C++ twins and the C validators switched from refusing to building `right_bound`.
 
 ---
 

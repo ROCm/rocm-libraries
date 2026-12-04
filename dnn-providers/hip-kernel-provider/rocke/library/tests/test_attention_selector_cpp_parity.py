@@ -455,13 +455,6 @@ def test_gfx942_spec_matches_python(engine):
         cpp, cpp_err = _outcome(
             engine.gfx942_attn_tiled_spec_from_problem, asdict(p), arch
         )
-        if p.right_bound != 0:
-            # gfx942 builds right_bound in the Python engine only; the C spec
-            # validator refuses it (known_gaps.md section 9), possibly ahead of
-            # another refusal Python reports first.
-            if cpp_err is None or (py_err is None and cpp_err is not ValueError):
-                bad.append(f"C++ did not refuse right_bound: {p}")
-            continue
         if py_err or cpp_err:
             if py_err != cpp_err:
                 bad.append(f"raises {py_err} in Python, {cpp_err} in C++: {p}")
@@ -490,13 +483,6 @@ def test_tiled_3d_spec_matches_python(engine, arch):
     for p in _matrix_problems():
         p = replace(p, max_seqlen_q=1, total_q=p.num_seqs)
         hook = getattr(engine, f"{arch}_attn_tiled_3d_spec_from_problem")
-        if arch == "gfx942" and p.right_bound != 0:
-            # gfx942 builds right_bound in the Python engine only; the C spec
-            # validator refuses it (known_gaps.md section 9).
-            au._tiled_3d_spec_from_problem(p, arch)
-            with pytest.raises(ValueError, match="gfx942 tiled attention does not"):
-                hook(asdict(p), arch)
-            continue
         py, py_err = _outcome(au._tiled_3d_spec_from_problem, p, arch)
         cpp, cpp_err = _outcome(hook, asdict(p), arch)
         if py_err or cpp_err:

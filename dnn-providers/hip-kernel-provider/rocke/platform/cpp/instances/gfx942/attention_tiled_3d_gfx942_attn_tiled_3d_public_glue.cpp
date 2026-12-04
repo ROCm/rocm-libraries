@@ -139,17 +139,6 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_3d spec is NULL");
         return false;
     }
-    /* gfx942 implements causal_top_left in both engines but right_bound only in
-     * the Python engine, so the C builder refuses a non-zero one rather than
-     * silently building the causal kernel. */
-    if(s->right_bound != 0)
-    {
-        char label[64];
-        rocke_attn_unified_band_label(s->causal_top_left, s->right_bound, label, sizeof(label));
-        rocke_i_set_err(
-            b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
-        return false;
-    }
     /* The gfx942 Python spec has no additive-bias field, so this message has no
      * Python counterpart: only a hand-built C spec can carry one. */
     if(s->use_additive_bias)
@@ -175,6 +164,15 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
                         ROCKE_ERR_VALUE,
                         "strided KV requires fp16/bf16 async loads without paged i64 addressing");
         return false;
+    }
+    {
+        char msg[160];
+        if(!rocke_attn_check_right_bound(
+               s->right_bound, s->use_alibi, s->use_qq_bias, msg, sizeof(msg)))
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+            return false;
+        }
     }
     /* The segment loaders never read this flag, so accepting it would build a
      * kernel with 32-bit KV addressing for a cache that needs 64-bit. */
@@ -321,7 +319,7 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
      *   "kvswz" if use_kv_lds_swizzle else "",
      *   "wpid" if use_wave_page_id_load else "",
      *   "stridedkv" if kv_layout == "strided" else "",
-     *   "tl" if causal_top_left else "")
+     *   *tiled_band_name_parts(causal_top_left, right_bound))
      *
      * The whole thing is a positional parts list (NOT flags=...): empty parts
      * are skipped by kernel_name_join. We materialise each part string and feed
@@ -414,9 +412,15 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
     {
         parts[np++] = "stridedkv";
     }
-    if(s->causal_top_left)
+    const rocke_attn_band_name_parts_t band
+        = rocke_attn_tiled_band_name_parts(s->causal_top_left, s->right_bound);
+    if(band.tl[0] != '\0')
     {
-        parts[np++] = "tl";
+        parts[np++] = band.tl;
+    }
+    if(band.rb[0] != '\0')
+    {
+        parts[np++] = band.rb;
     }
 
     /* kernel_name_join takes prefix + parts; we pass everything as parts with a

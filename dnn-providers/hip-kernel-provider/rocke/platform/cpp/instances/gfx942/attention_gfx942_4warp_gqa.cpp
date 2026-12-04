@@ -27,6 +27,7 @@
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* rocke_decode_mfma_lanes */
 #include "rocke/helper_rocke.helpers.transforms.h"
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_attn_diagonal_offset */
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 
 #define FWG_LOG2E 1.4426950408889634
@@ -519,18 +520,6 @@ static void fwg_q_desc(fwg_ctx_t* c)
 }
 
 /* last = x - 1 */
-/* diagonal_offset(b, causal_top_left, klen, qlen): query q sits on diagonal
- * position context_off + q. Bottom-right klen - qlen; top-left 0. */
-static rocke_value_t* fwg_diagonal_offset(fwg_ctx_t* c,
-                                          bool causal_top_left,
-                                          rocke_value_t* klen,
-                                          rocke_value_t* qlen)
-{
-    if(causal_top_left)
-        return ci(c, 0);
-    return rocke_b_sub(c->b, klen, qlen);
-}
-
 static rocke_value_t* fwg_minus_one(fwg_ctx_t* c, rocke_value_t* x)
 {
     return rocke_b_sub(c->b, x, ci(c, 1));
@@ -692,7 +681,8 @@ static rocke_kernel_def_t* fwg_build_lean(rocke_ir_builder_t* b,
         iters[2 + nt].init = rocke_b_zero_vec_f32(b, c->CPL);
     }
     /* prefix in KV cache (qlen != klen: chunked/decode); 0 = top-left */
-    rocke_value_t* context_off = fwg_diagonal_offset(c, spec->causal_top_left, s.klen, s.qlen);
+    rocke_value_t* context_off
+        = rocke_attn_diagonal_offset(c->b, spec->causal_top_left, s.klen, s.qlen);
     rocke_value_t* cq = rocke_b_add(b, context_off, s.qbase);
     cq = rocke_b_add(b, cq, ci(c, 128 + c->BN - 1));
     rocke_value_t* causal_t = rocke_b_div(b, cq, ci(c, c->BN));
@@ -1273,7 +1263,7 @@ static rocke_kernel_def_t* fwg_build_general(rocke_ir_builder_t* b,
         iters[2 + nt].init = rocke_b_zero_vec_f32(b, c->CPL);
     }
     /* prefix in KV cache (qlen != klen: chunked/decode); 0 = top-left */
-    g->context_off = fwg_diagonal_offset(c, spec->causal_top_left, s.klen, s.qlen);
+    g->context_off = rocke_attn_diagonal_offset(c->b, spec->causal_top_left, s.klen, s.qlen);
     g->window = spec->sliding_window;
     const int BN = c->BN;
     rocke_value_t* cq = rocke_b_add(b, g->context_off, s.qbase);

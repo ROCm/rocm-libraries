@@ -124,12 +124,11 @@ static rocke_value_t* fh_max_seq_prefix_len(rocke_gfx942_attn2d_build_ctx_t* ctx
     /* Reuse the cached prologue value (Python keeps one local). */
     if(ctx->max_seq_prefix_len_v != NULL)
         return ctx->max_seq_prefix_len_v;
-    int bm1_div_nqk = (ctx->BLOCK_M - 1) / ctx->NQK;
-    rocke_value_t* msp_raw = rocke_b_add(ctx->b,
-                                         rocke_b_add(ctx->b, ctx->context_len, ctx->qb_start_pos),
-                                         rocke_b_const_i32(ctx->b, bm1_div_nqk + 1));
-    return rocke_b_select(
-        ctx->b, rocke_b_cmp_lt(ctx->b, msp_raw, ctx->seq_len), msp_raw, ctx->seq_len);
+    return rocke_attn_band_mask_max_prefix_len(&ctx->band,
+                                               ctx->context_len,
+                                               ctx->qb_start_pos,
+                                               (ctx->BLOCK_M - 1) / ctx->NQK,
+                                               ctx->seq_len);
 }
 
 /* ===================================================================== *
@@ -683,8 +682,8 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 = ctx->TRANSPOSED_INVARIANT_HOIST ? ctx->st_causal_lim_hoist : st_causal_lim_iter;
             rocke_value_t* prefix_tail
                 = rocke_b_sub(b, max_seq_prefix_len, rocke_b_const_i32(b, 1));
-            rocke_value_t* valid_tail = rocke_b_select(
-                b, rocke_b_cmp_lt(b, mlim_causal_lim, prefix_tail), mlim_causal_lim, prefix_tail);
+            rocke_value_t* valid_tail
+                = rocke_attn_band_mask_valid_tail(&ctx->band, mlim_causal_lim, prefix_tail);
             st_row_half_base = rocke_b_mul(b, lane_half, rocke_b_const_i32(b, 4));
             rocke_value_t* neg_big = rocke_b_const_i32(b, -(1 << 30));
             rocke_value_t* valid_tail_eff = rocke_b_select(b, mlim_row_ok, valid_tail, neg_big);
@@ -813,9 +812,11 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                         col_abs = rocke_b_add(b, group_tile_off, k_local);
                         if(mask_fallback)
                             causal_lim = rocke_b_add(b, ctx->context_len, qp_r);
-                        rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
+                        rocke_value_t* causal_ok
+                            = rocke_attn_band_mask_upper_ok(&ctx->band, col_abs, causal_lim);
                         rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
-                        m_ok = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
+                        m_ok = rocke_attn_band_mask_row_mask(
+                            &ctx->band, row_ok, causal_ok, in_prefix);
                         if(ctx->SLIDING_WINDOW > 0)
                         {
                             rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
@@ -1093,10 +1094,11 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 /* col_abs = tile_off + _mfma_32x32_c_col(lane, n). */
                 rocke_value_t* col_abs
                     = rocke_b_add(b, tile_off, rocke__mfma_32x32_c_col(b, ctx->lane, n));
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
+                rocke_value_t* causal_ok
+                    = rocke_attn_band_mask_upper_ok(&ctx->band, col_abs, causal_lim);
                 rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
                 rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
+                    = rocke_attn_band_mask_row_mask(&ctx->band, row_ok, causal_ok, in_prefix);
                 if(ctx->SLIDING_WINDOW > 0)
                 {
                     rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
@@ -1330,10 +1332,11 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                     col_abs = rocke_b_add(
                         b, rocke_b_add(b, tile_off, rocke_b_mul(b, cn, c16)), lane_col);
                 }
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
+                rocke_value_t* causal_ok
+                    = rocke_attn_band_mask_upper_ok(&ctx->band, col_abs, causal_lim);
                 rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
                 rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
+                    = rocke_attn_band_mask_row_mask(&ctx->band, row_ok, causal_ok, in_prefix);
                 if(ctx->SLIDING_WINDOW > 0)
                 {
                     rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);

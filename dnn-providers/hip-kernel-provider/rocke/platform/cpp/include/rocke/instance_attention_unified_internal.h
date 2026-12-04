@@ -65,6 +65,7 @@
 
 #include "rocke/arena.h"
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* band: BandMask, diagonal_offset */
 #include "rocke/instance_attention_unified.h"
 #include "rocke/ir.h"
 /* Re-uses the already-ported selector/descriptor/emit surface (paged-KV

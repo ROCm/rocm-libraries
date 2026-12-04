@@ -319,12 +319,7 @@ def test_3d_hook_rejects_other_arch_and_bad_fields(engine, arch):
         hook(p, other)
     biased = hook(dict(p, use_additive_bias=True), arch)
     assert biased["use_additive_bias"] is (arch == "gfx950")
-    band = dict(p, causal_top_left=True, right_bound=-1)
-    if arch == "gfx950":
-        spec = hook(band, arch)
-        assert (spec["causal_top_left"], spec["right_bound"]) == (True, -1)
-    else:
-        with pytest.raises(ValueError, match="top-left/unbounded"):
-            hook(band, arch)
+    spec = hook(dict(p, causal_top_left=True, right_bound=-1), arch)
+    assert (spec["causal_top_left"], spec["right_bound"]) == (True, -1)
     with pytest.raises(ValueError):
         hook(dict(p, num_kv_heads=3), arch)
