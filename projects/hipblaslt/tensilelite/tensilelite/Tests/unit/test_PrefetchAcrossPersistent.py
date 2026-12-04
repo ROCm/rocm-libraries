@@ -2484,8 +2484,8 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
                          ForceDisableShadowInit=True, ClusterLocalRead=0)
     assert sol.get("Valid") and asm, capsys.readouterr().out
     barrier = r"s_barrier_(?:signal|wait) -[13]"
-    prefetch = asm[asm.index("Do not prefetch a reservation twice"):]
-    prefetch = prefetch[:prefetch.index("checkpoint WorkGroup0 for PAP restore")]
+    prefetch = asm[asm.index("No next persistent iteration"):]
+    prefetch = prefetch[:prefetch.index("NGLL decoded the next tile?")]
     assert re.findall(barrier, prefetch) == [
         "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
     primed = re.findall(r"s_cbranch_scc1\s+(\w+)\s*//\s*skip first PGR group if primed", asm)
@@ -2494,7 +2494,7 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
         entry = asm[asm.index(target + ":"):]
         entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
         assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
-    assert "restore current PersistentPhantomTile after PAP" in asm
+    assert "primed: PersistentPhantomTile from the PAP record" in asm
 
 
 @pytest.mark.parametrize("pap", [0, 1])
