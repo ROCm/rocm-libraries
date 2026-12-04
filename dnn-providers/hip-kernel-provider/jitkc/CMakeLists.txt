@@ -83,9 +83,21 @@ else()
   endif()
   find_library(JITKC_LLVM_LIB NAMES ${_jitkc_llvm_names} HINTS ${_jitkc_llvm_hints} PATH_SUFFIXES llvm/lib REQUIRED)
 endif()
-set(JITKC_LLVM_LIBS ${JITKC_LLVM_LIB})
 # The LLVM C API headers of the library found: <llvm>/include beside <llvm>/lib.
 get_filename_component(_jitkc_llvm_libdir "${JITKC_LLVM_LIB}" DIRECTORY)
+# In multi-stage builds (e.g. TheRock with -DROCM_PATH=), find_library may resolve libLLVM.so inside an unflattened
+# stage tree (<subproj>/stage/lib/llvm/lib) whose own $ORIGIN RUNPATH expects sibling runtime dependencies
+# (rocm_sysdeps/lib) that exist only in the flattened dist tree (<subproj>/dist/lib/llvm/lib). Prefer the dist copy
+# when it sits alongside stage.
+if(NOT WIN32 AND NOT APPLE AND _jitkc_llvm_libdir MATCHES "^(.+)/stage/(lib/llvm/lib)$")
+  get_filename_component(_jitkc_llvm_name "${JITKC_LLVM_LIB}" NAME)
+  set(_jitkc_llvm_dist_dir "${CMAKE_MATCH_1}/dist/${CMAKE_MATCH_2}")
+  if(EXISTS "${_jitkc_llvm_dist_dir}/${_jitkc_llvm_name}")
+    set(_jitkc_llvm_libdir "${_jitkc_llvm_dist_dir}")
+    set(JITKC_LLVM_LIB "${_jitkc_llvm_dist_dir}/${_jitkc_llvm_name}")
+  endif()
+endif()
+set(JITKC_LLVM_LIBS ${JITKC_LLVM_LIB})
 get_filename_component(JITKC_LLVM_INCLUDE_DIR "${_jitkc_llvm_libdir}/../include" ABSOLUTE)
 set(_jitkc_llvm_found "${JITKC_LLVM_LIB}")
 if(WIN32)
@@ -238,10 +250,16 @@ include(GNUInstallDirs)
 add_executable(jitkc-worker tools/jitkc_worker.cpp)
 target_link_libraries(jitkc-worker PRIVATE jitkc_compiler)
 add_dependencies(jitkc jitkc-worker)
-# Built where the libraries go, so the library (or a plugin linking jitkc_client, e.g. the HKP
-# superbuild's CMAKE_LIBRARY_OUTPUT_DIRECTORY) finds it beside itself.
-if(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
-  set_target_properties(jitkc-worker PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+# Keep jitkc-worker in RUNTIME_OUTPUT_DIRECTORY (beside jitkc, jitkc_test_worker, and on Windows jitkc.dll). On
+# POSIX when libjitkc.so goes to a separate CMAKE_LIBRARY_OUTPUT_DIRECTORY (e.g. a superbuild's lib/ vs bin/),
+# also stage a copy beside libjitkc.so so C API clients loading libjitkc.so from the build tree find it.
+if(NOT WIN32 AND CMAKE_LIBRARY_OUTPUT_DIRECTORY
+   AND NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY STREQUAL CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+  add_custom_command(
+    TARGET jitkc-worker POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:jitkc-worker>" "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+    COMMENT "Staging jitkc-worker into ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
 endif()
 
 # How the worker finds its libraries, deterministically (never the host's search path; the worker's
@@ -290,8 +308,23 @@ function(jitkc_set_install_rpath target install_dir)
       list(APPEND _rp "$ORIGIN/${_rel}")
     endif()
   endforeach()
+  # Append the SDK dirs explicitly in addition to INSTALL_RPATH_USE_LINK_PATH: when a toolchain or
+  # superproject puts -L<dir> in CMAKE_EXE_LINKER_FLAGS, CMake treats <dir> as an implicit link dir
+  # and omits it from INSTALL_RPATH_USE_LINK_PATH. (TheRock overrides INSTALL_RPATH at post-configure
+  # with pure $ORIGIN-relative paths.)
+  list(APPEND _rp "${_jitkc_llvm_libdir}" "$<TARGET_FILE_DIR:amd_comgr>")
   list(REMOVE_DUPLICATES _rp)
   set_target_properties(${target} PROPERTIES INSTALL_RPATH "${_rp}" INSTALL_RPATH_USE_LINK_PATH TRUE)
+endfunction()
+# Explicit build-tree RUNPATH on POSIX: superprojects such as TheRock inject -L<stage/lib> into
+# CMAKE_EXE_LINKER_FLAGS before project(), which makes CMake treat those directories as implicit link dirs and
+# omit them from automatic BUILD_RPATH. Naming the SDK library directories explicitly ensures build-time runs
+# (AOT catalogs, tests) resolve libLLVM.so and comgr without LD_LIBRARY_PATH (which the worker strips).
+function(jitkc_set_build_rpath target)
+  if(WIN32 OR APPLE)
+    return()
+  endif()
+  set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${_jitkc_llvm_libdir}" "$<TARGET_FILE_DIR:amd_comgr>")
 endfunction()
 if(WIN32)
   # Build-time SDK DLL directories (pipe-separated: '|' is illegal in Windows paths and never splits CMake lists).
@@ -320,6 +353,7 @@ function(jitkc_worker_dll_loading target)
   target_link_libraries(${target} PRIVATE delayimp)
 endfunction()
 jitkc_worker_dll_loading(jitkc-worker)
+jitkc_set_build_rpath(jitkc-worker)
 if(WIN32)
   jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_BINDIR}")
 else()
@@ -343,6 +377,7 @@ target_compile_definitions(jitkc_cli PRIVATE JITKC_INSTALL_LIBDIR="${CMAKE_INSTA
 add_dependencies(jitkc_cli jitkc-worker)
 jitkc_set_install_rpath(jitkc_cli "${CMAKE_INSTALL_BINDIR}")
 jitkc_worker_dll_loading(jitkc_cli)
+jitkc_set_build_rpath(jitkc_cli)
 
 # Install: the library, its header, jitkc, and jitkc-std's sources at <prefix>/share/jitkc/std (for
 # reading and for an explicit std_dir; the compiler itself uses the std compiled into it).
@@ -438,6 +473,7 @@ target_link_libraries(jitkc_robust_concurrency PRIVATE jitkc Threads::Threads)
 add_executable(jitkc_robust_option_isolation EXCLUDE_FROM_ALL tests/robust/option_isolation.cpp)
 target_link_libraries(jitkc_robust_option_isolation PRIVATE jitkc ${JITKC_LLVM_LIBS})
 target_include_directories(jitkc_robust_option_isolation SYSTEM PRIVATE ${JITKC_LLVM_INCLUDE_DIR})
+jitkc_set_build_rpath(jitkc_robust_option_isolation)
 if(Python3_FOUND)
   set(_jitkc_robust ${CMAKE_CURRENT_SOURCE_DIR}/tests/robust)
   add_custom_target(jitkc_robust_fuzz
@@ -460,9 +496,11 @@ if(JITKC_BUILD_TESTS)
   target_link_libraries(jitkc-worker-testfaults PRIVATE jitkc_compiler)
   target_compile_definitions(jitkc-worker-testfaults PRIVATE JITKC_WORKER_TEST_FAULTS=1)
   jitkc_worker_dll_loading(jitkc-worker-testfaults)
+  jitkc_set_build_rpath(jitkc-worker-testfaults)
   add_executable(jitkc_test_worker tests/worker/test_worker.cpp)
   target_link_libraries(jitkc_test_worker PRIVATE jitkc_compiler)
   add_dependencies(jitkc_test_worker jitkc-worker jitkc-worker-testfaults)
+  jitkc_set_build_rpath(jitkc_test_worker)
   if(WIN32)
     # The test compiles in process too, importing comgr and LLVM-C.dll: Windows looks for them in the executable's
     # directory first, before System32 (where the AMD driver installs an older amd_comgr.dll of the same name) and
@@ -483,6 +521,7 @@ if(JITKC_BUILD_TESTS)
   # jitkc-std byte-identity harness, tier 1 (CPU only): front end to BIR, no LLVM (tests/std/bir_dump.cpp).
   add_executable(jitkc_bir_dump tests/std/bir_dump.cpp)
   target_link_libraries(jitkc_bir_dump PRIVATE jitkc_compiler)
+  jitkc_set_build_rpath(jitkc_bir_dump)
 endif()
 
 # CTest registration (labels nogpu / gpu / slow / worker / kb) and the jitkc_check_kb target. Every test in this

@@ -856,11 +856,29 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
     # link dependencies, so the jitkc client is linked onto the plugin itself. The client
     # links no LLVM: every JIT compile runs in jitkc-worker, found next to the plugin (FOUNDATION §4.2).
     target_link_libraries(hip_kernel_provider PRIVATE jitkc_client)
-    add_dependencies(hip_kernel_provider jitkc-worker)
-    set_target_properties(jitkc-worker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}")
+    set(_hkp_staged_jitkc_worker "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}/jitkc-worker${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+        OUTPUT "${_hkp_staged_jitkc_worker}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:jitkc-worker>"
+                "${_hkp_staged_jitkc_worker}"
+        DEPENDS jitkc-worker
+        COMMENT "Staging jitkc-worker beside hip_kernel_provider"
+    )
+    add_custom_target(
+        hkp_stage_jitkc_worker ALL
+        DEPENDS "${_hkp_staged_jitkc_worker}"
+        COMMENT "Stage jitkc-worker beside hip_kernel_provider"
+    )
+    add_dependencies(hip_kernel_provider hkp_stage_jitkc_worker)
     install(TARGETS jitkc-worker RUNTIME DESTINATION ${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR})
     # The worker finds libLLVM / comgr from the plugin directory too (RUNPATH, $ORIGIN-relative + the SDK's).
     jitkc_set_install_rpath(jitkc-worker "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}")
+    # TheRock overrides INSTALL_RPATH on every executable assuming it installs into bin/; set the
+    # actual plugin-engine origin so TheRock emits $ORIGIN/../../... paths matching hip_kernel_provider.
+    set_target_properties(jitkc-worker PROPERTIES
+        THEROCK_INSTALL_RPATH_ORIGIN "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}")
 endif()
 
 # ============================================================================
