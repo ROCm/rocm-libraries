@@ -7,8 +7,9 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
-#include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_scheduled_policy.hpp"
+#include "ck_tile/ops/gemm/block/block_gemm_mx_areg_breg_creg_tdm.hpp"
 #include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_tdm_base_policy.hpp"
+#include "ck_tile/ops/gemm/pipeline/mx_gemm_tdm_problem.hpp"
 
 namespace ck_tile {
 
@@ -408,11 +409,15 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
         return row * 4 + row * 4 / kScaleBlockBytes * kScalePadBytes;
     }
 
-    /// The block GEMM: comp_tdm_scheduled's (the WMMAs, the accumulators and the C tile).
+    /// The block GEMM: the MX TDM compute part with LDS scale tiles (the ring reads the fragments
+    /// and scales itself).
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetBlockGemm()
     {
-        return MxGemmPipelineAgBgCrCompTDMScheduledPolicy<>::template GetBlockGemm<Problem>();
+        return BlockGemmMxARegBRegCRegTDM<Problem,
+                                          MxGemmPipelineAgBgCrTDMBasePolicy,
+                                          decltype(GetBlockGemmV1Policy<Problem>()),
+                                          false>{};
     }
 
     // ------------------------------------------------------------------ rules
