@@ -97,6 +97,14 @@ try
             handle, size_scalars, size_work_x_temp, size_workArr_temp_arr, size_diag_trfac_invA,
             size_trfact_workTrmm_invA_arr, size_ipiv_savedB);
 
+    {
+        bool const has_work = (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
+
     // memory workspace allocation
     void *scalars, *work_x_temp, *workArr_temp_arr, *diag_trfac_invA, *trfact_workTrmm_invA_arr,
         *ipiv_savedB;

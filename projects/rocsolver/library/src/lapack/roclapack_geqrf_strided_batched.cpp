@@ -88,7 +88,7 @@ try
             size_Abyx_norms_trfact, size_diag_tmptr, size_workArr);
 
     {
-        bool const has_work = (m >= 1) && (n >= 1) && (batch_count_arg >= 1);
+        bool const has_work = (batch_count_arg >= 1);
         if(!has_work)
         {
             return (rocblas_status_success);
