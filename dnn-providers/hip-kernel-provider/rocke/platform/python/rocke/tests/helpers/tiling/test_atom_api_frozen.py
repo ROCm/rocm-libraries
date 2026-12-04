@@ -10,7 +10,8 @@ the plan records it as a finding. This test fails on any change, so each one is 
 
     ROCKE_UPDATE_ATOM_API=1 pytest tests/helpers/tiling/test_atom_api_frozen.py
 
-An addition passes with `ROCKE_ATOM_API_ALLOW_ADDITIONS=1`; it still lists what was added.
+An addition must be listed in `atom_api_additions.json` (per work package); write the list with
+`ROCKE_UPDATE_ATOM_API_ADDITIONS=1`. `ROCKE_ATOM_API_ALLOW_ADDITIONS=1` skips that check.
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ MODULES = [
     "sync",
 ]
 SNAPSHOT = pathlib.Path(__file__).with_name("atom_api_wp7.json")
+# Additions after the freeze, by work package (the plan records each one as a finding).
+ADDITIONS = pathlib.Path(__file__).with_name("atom_api_additions.json")
 
 
 def _sig(obj) -> str:
@@ -121,5 +124,9 @@ def test_the_atom_api_is_frozen():
     changed = sorted(k for k in frozen if k in now and frozen[k] != now[k])
     added = sorted(k for k in now if k not in frozen)
     assert not removed and not changed, {"removed": removed, "changed": changed}
+    if os.environ.get("ROCKE_UPDATE_ATOM_API_ADDITIONS"):
+        ADDITIONS.write_text(json.dumps({"WP8": added}, indent=1) + "\n")
+    recorded = {k for keys in json.loads(ADDITIONS.read_text()).values() for k in keys}
+    unrecorded = [k for k in added if k not in recorded]
     if not os.environ.get("ROCKE_ATOM_API_ALLOW_ADDITIONS"):
-        assert not added, {"added": added}
+        assert not unrecorded, {"added, not recorded": unrecorded}

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import functools
 from dataclasses import dataclass
-from typing import Any, Callable, List, Sequence
+from typing import Any, Callable, List, Optional, Sequence
 
 from .sync import barrier
 
@@ -395,3 +395,82 @@ def select_c_store(
 
 
 __all__ += ["FragmentStore", "select_c_store"]
+
+
+# -- elementwise epilogue (AICK-3607 WP8) ---------------------------------------------------------
+_GELU_C = 0.7978845608028654  # sqrt(2 / pi)
+
+
+@dataclass(frozen=True)
+class BiasActivation:
+    """`act(acc + bias[m])` on the f32 accumulators, before a C mover (A4 `Elementwise`).
+
+    The bias runs along the kernel M axis (the contiguous axis of C, the output feature of a linear
+    layer), so a lane's 4 accumulator values of one atom take 4 consecutive bias values: one 8-byte
+    `G2R` per atom row block, out-of-bounds lanes read zeros. **act** is `"none"`, `"relu"` or
+    `"gelu"` (the tanh form, as hipBLASLt `GELU`). **row_perm** is the A-row permutation of the
+    operand reader (it must keep the two low bits of the row). **bias** `False`: activation only.
+    """
+
+    acc: AccLayout
+    M: int
+    dtype: Any
+    act: str = "none"
+    bias: bool = True
+    row_perm: Optional[Callable[[Any, Any], Any]] = None
+
+    ACTS = ("none", "relu", "gelu")
+
+    def __post_init__(self) -> None:
+        if self.act not in self.ACTS:
+            raise ValueError(f"act must be one of {self.ACTS}, got {self.act!r}")
+
+    def _activate(self, b: Any, x: Any) -> Any:
+        if self.act == "relu":
+            return b.fmax(x, b.const_f32(0.0))
+        if self.act == "gelu":
+            x3 = b.fmul(b.fmul(x, x), x)
+            inner = b.fmul(b.const_f32(_GELU_C), b.fma(b.const_f32(0.044715), x3, x))
+            half_x = b.fmul(b.const_f32(0.5), x)
+            return b.fma(half_x, b.tanh(inner), half_x)
+        return x
+
+    def apply(
+        self, b: Any, res: List[Any], bias_ptr: Any, m0: Any, lane: Any
+    ) -> List[Any]:
+        """New accumulators. `m0`: the first kernel-M row of the wave's tile (IR value)."""
+        from ..core.ir import F32, VectorType
+        from .copy import G2R, GlobalMatrix
+
+        if self.act == "none" and not self.bias:
+            return list(res)
+        c = b.const_i32
+        a = self.acc
+        rows = None
+        if self.bias:
+            g4 = b.mul(b.div(lane, c(a.atom)), c(a.per_lane))
+            if self.row_perm is not None:
+                g4 = self.row_perm(b, g4)
+            rsrc = GlobalMatrix(1, self.M, self.dtype).resource(b, bias_ptr)
+            load = G2R(a.per_lane * 2)
+            eb = 2
+            first = b.mul(b.add(m0, g4), c(eb))
+            rows = [
+                load.emit(b, rsrc, first, c(mi * a.atom * eb), self.dtype)
+                for mi in range(a.m_sub)
+            ]
+        out = list(res)
+        for mi in range(a.m_sub):
+            for nj in range(a.n_sub):
+                i = a.index(mi, nj)
+                vals = []
+                for v in range(a.per_lane):
+                    x = b.vec_extract(res[i], v)
+                    if rows is not None:
+                        x = b.fadd(x, b.cast_to_f32(b.vec_extract(rows[mi], v)))
+                    vals.append(self._activate(b, x))
+                out[i] = b.vec_pack(vals, F32)
+        return out
+
+
+__all__ += ["BiasActivation"]

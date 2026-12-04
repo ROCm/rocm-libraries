@@ -12,4 +12,8 @@ control. Tuning tables (swizzle choices) are module-level constants.
 | `atom_k32`    | `build_atom_k32`    | `build_gfx942_gemm` (gfx942, f16, f8)     |
 | `atom_dma`    | `build_atom_dma`    | `build_dma_gemm` (gfx950 f16)             |
 | `atom_dma_f8` | `build_atom_dma_f8` | `build_dma_gemm_f8` (gfx950 f8)           |
+
+WP8 held-out kernel (no hand-written control; the reference is hipBLASLt):
+`atom_gemm_bias_act` (`build_atom_gemm_bias_act`, `run_atom_gemm_bias_act`): gfx950 f16, layouts
+TN, NT, NN, TT, bias and relu or gelu.
 """

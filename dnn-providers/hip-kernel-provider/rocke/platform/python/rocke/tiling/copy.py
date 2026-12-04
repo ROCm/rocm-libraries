@@ -710,3 +710,290 @@ class AsyncLdsTileCopy:
             )
             plan.append((voff, lds_const))
         return _BoundAsyncCopy(self, rsrc, lds_base, plan)
+
+
+# -- MN-contiguous operands (AICK-3607 WP8) -------------------------------------------------------
+def k_swap23(b: Any, row: Any) -> Any:
+    """`row` with bits 2 and 3 swapped (IR). The K-row order of an MN-major LDS tile with
+    `k_swap=True`: K rows `8 g + j` and `8 (g + 1) + j` (`j < 4`) land in adjacent groups of 4 LDS
+    rows, so the two 16-lane groups of a half-wave read 8 consecutive LDS rows."""
+    c = b.const_i32
+    b2 = b.mod(b.div(row, c(4)), c(2))
+    b3 = b.mod(b.div(row, c(8)), c(2))
+    return b.add(row, b.mul(b.sub(b2, b3), c(4)))
+
+
+def _k_swap23_int(row: int) -> int:
+    """Host-side `k_swap23`."""
+    return row + 4 * (((row >> 2) & 1) - ((row >> 3) & 1))
+
+
+@dataclass(frozen=True)
+class L2RT(_CopyAtom):
+    """LDS to registers with a 16-bit transpose: `ds_read_b64_tr_b16` (8 bytes per lane).
+
+    Measured on gfx950 (`wp8/tr_probe.py`): in each group of 16 lanes, source lane `4j + q` names
+    4 consecutive elements at its address; destination lane `4q + r` receives, for `j = 0..3`,
+    element `r` of source lane `4j + q`. Four rows of 16 elements become 16 lanes of 4 elements.
+    """
+
+    width: int = 8
+    name = "L2RT"
+    counter = Counter.LGKM
+
+    def __post_init__(self) -> None:
+        if self.width != 8:
+            raise ValueError(f"L2RT moves 8 bytes per lane, got {self.width}")
+
+    def supported(self, target: Any) -> Support:
+        t = _target(target)
+        if not t.memory.has_ds_read_tr:
+            return Support(False, f"L2RT: {t.gfx} has no LDS transpose read")
+        return Support(True)
+
+    def emit(self, b: Any, lds: Any, index: Any, dtype: Any) -> Any:
+        from ..core.ir import type_bytes
+
+        if type_bytes(dtype) != 2:
+            raise ValueError(f"L2RT reads 16-bit elements, got {dtype.name}")
+        return b.ds_read_tr16_b64(lds, index, dtype=dtype)
+
+
+@dataclass
+class _BoundKRowCopy:
+    mover: "AsyncLdsKRowCopy"
+    rsrc: Any
+    lds_base: Any
+    plan: List[Tuple[Any, Any]]
+
+    def ops(self, b: Any, slot: Any, k_row: Any) -> List[Callable[[], None]]:
+        """Thunks that issue this wave's `G2L` ops for the slab that starts at global K row `k_row`
+        into ring slot `slot` (IR values)."""
+        from ..core.ir import I64
+
+        m = self.mover
+        soffset = b.mul(k_row, b.const_i32(m.row_bytes_global))
+
+        def make(voff, lds_const):
+            def issue():
+                off = b.add(b.mul(slot, b.const_i32(m.slot_bytes)), lds_const)
+                dst = b.smem_ptr_add(self.lds_base, b.sext(b.readfirstlane(off), I64))
+                m.g2l.emit(b, self.rsrc, dst, voff, soffset, m.coherency)
+
+            return issue
+
+        return [make(voff, lds_const) for voff, lds_const in self.plan]
+
+
+@dataclass(frozen=True)
+class AsyncLdsKRowCopy:
+    """G2L mover `async_lds` for an MN-contiguous operand: global rows are K, the LDS tile is
+    `(tile_k rows, tile_mn cols)` with its rows in K order.
+
+    The lane plan follows `AsyncLdsTileCopy`: a DMA op writes 64 lanes contiguously (`rows_per_op`
+    tile rows), so the swizzle goes into the global address. Unlike `AsyncLdsTileCopy`, an op may
+    cover fewer rows than the swizzle period: the logical chunk of a lane is computed per op from
+    the tile row the op starts at. A lane of tile row `r` reads global K row `k_row + r`, columns
+    `col0 + chunk * chunk_elems ..`; the slab K offset goes into the scalar offset
+    (`k_row * row_bytes_global`). Columns past the matrix read the next K row or, at the end, zeros:
+    they feed only rows of C that the epilogue clips.
+
+    **k_swap**: LDS row `L` holds K row `k_swap23(L)` (bits 2 and 3 swapped). `MmaOperandTrReader`
+    with `k_swap=True` reads this order.
+    """
+
+    tile: LdsTile
+    row_bytes_global: int
+    dma_waves: int
+    target: Any
+    stages: int
+    width: int = 16
+    coherency: int = 0
+    k_swap: bool = False
+
+    def __post_init__(self) -> None:
+        self.g2l.supported(self.target).require()
+        if self.row_bytes > 64 * self.width or (64 * self.width) % self.row_bytes:
+            raise ValueError(
+                f"one DMA op covers 64 lanes x {self.width} bytes; rows of {self.row_bytes} bytes "
+                "must divide it"
+            )
+        if self.tile.chunk_elems * self.elem_bytes != self.width:
+            raise ValueError(
+                f"one {self.width}-byte chunk per lane, the tile has another chunk size"
+            )
+        if self.tile.rows % (self.rows_per_op * self.dma_waves):
+            raise ValueError(
+                f"{self.dma_waves} DMA waves of {self.rows_per_op} rows do not divide "
+                f"{self.tile.rows} rows"
+            )
+        if self.k_swap and (self.rows_per_op > 4 or self.tile.rows % 16):
+            raise ValueError(
+                "k_swap needs ops of at most 4 rows and whole groups of 16 K rows"
+            )
+        # the first row of each wave's share must keep the swizzle
+        self.tile.row_offset(self.ops_per_wave * self.rows_per_op)
+
+    @property
+    def g2l(self) -> G2L:
+        return G2L(self.width)
+
+    @property
+    def elem_bytes(self) -> int:
+        from ..core.ir import type_bytes
+
+        return type_bytes(self.tile.desc.dtype)
+
+    @property
+    def row_bytes(self) -> int:
+        return self.tile.cols * self.elem_bytes
+
+    @property
+    def rows_per_op(self) -> int:
+        return 64 * self.width // self.row_bytes
+
+    @property
+    def ops_per_wave(self) -> int:
+        return self.tile.rows // self.rows_per_op // self.dma_waves
+
+    @property
+    def slot_bytes(self) -> int:
+        return self.tile.rows * self.row_bytes
+
+    @property
+    def ring_bytes(self) -> int:
+        return self.stages * self.slot_bytes
+
+    @property
+    def ring_elems(self) -> int:
+        return self.ring_bytes // self.elem_bytes
+
+    def lane_coords(self, b: Any, lane: Any) -> Tuple[Any, Any]:
+        """`(row in the op, physical chunk)` of lane `lane`. `bind` applies the swizzle per op."""
+        chunks = self.tile.swizzle.chunks
+        return b.div(lane, b.const_i32(chunks)), b.mod(lane, b.const_i32(chunks))
+
+    def bind(
+        self,
+        b: Any,
+        lanes: Tuple[Any, Any],
+        rsrc: Any,
+        col0: Any,
+        wave: Any,
+        lds_base: Any,
+    ) -> _BoundKRowCopy:
+        """Emit the lane part of the addresses for the columns `col0 ..` (IR value) and wave `wave`."""
+        c = b.const_i32
+        lrow, phys = lanes
+        n, rpo = self.ops_per_wave, self.rows_per_op
+        op_bytes = rpo * self.row_bytes
+        period = self.tile.period_rows
+        col_base = b.mul(col0, c(self.elem_bytes))
+        lchunks = {}
+        plan = []
+        for j in range(n):
+            shift = (j * rpo) % period
+            if shift not in lchunks:
+                f = self.tile.xor_value(b, b.add(lrow, c(shift)) if shift else lrow)
+                lchunk = phys if f is None else b.xor(phys, f)
+                lchunks[shift] = b.add(col_base, b.mul(lchunk, c(self.width)))
+            first_row = b.add(b.mul(wave, c(n * rpo)), c(j * rpo))
+            # LDS row L holds K row k_swap23(L) (an involution); lrow < 4 keeps bits 2 and 3.
+            g_row = k_swap23(b, first_row) if self.k_swap else first_row
+            voff = b.add(
+                b.mul(b.add(g_row, lrow), c(self.row_bytes_global)), lchunks[shift]
+            )
+            lds_const = b.add(
+                b.mul(b.readfirstlane(wave), c(n * op_bytes)), c(j * op_bytes)
+            )
+            plan.append((voff, lds_const))
+        return _BoundKRowCopy(self, rsrc, lds_base, plan)
+
+
+@dataclass(frozen=True)
+class MmaOperandTrReader:
+    """Read the 16-byte operand of a 16 x 16 x 32 matrix atom from a K-row tile (rows K, columns
+    M or N) with two `L2RT` reads, for 16-bit elements.
+
+    Lane `l = 16 g + i` of the atom needs `M = i`, `K = 8 g .. 8 g + 7` (the K order of the K-major
+    reader). Read `h` (0, 1) gives `K = 8 g + 4 h + j`, `j = 0..3`: source lane `l` points at K row
+    `8 (l // 16) + 4 h + (l % 16) // 4` and the 4 columns `4 (l % 4) ..`. `KPack(8, 16).join` makes
+    the operand. **row_perm** (`(b, r) -> r`, for example `PermlaneWideStore.row_permutation`) must
+    keep the two low bits of the row: the reader applies it to the quad offset `4 (l % 4)`.
+
+    The swizzle period must divide `h_rows` (the constant offsets `h_rows * h + 32 kk`). The column
+    of a block goes into the lane offset, so `lane_offsets` returns one offset per atom block.
+    **k_swap**: the tile holds K rows in `k_swap23` order (`AsyncLdsKRowCopy(k_swap=True)`). Then
+    the two 16-lane groups of a half-wave read 8 consecutive LDS rows, and a swizzle over 8 rows
+    spreads them over the 64 banks.
+    """
+
+    tile: LdsTile
+    row_perm: Optional[Callable[[Any, Any], Any]] = None
+    k_group: int = 32  # K of one atom
+    k_swap: bool = False
+    target: Any = None  # when given, the reader checks that the target has `L2RT`
+
+    @property
+    def h_rows(self) -> int:
+        """LDS rows between read `h = 0` and `h = 1` (K rows `+4`, bit 2; with `k_swap` bit 3)."""
+        return 8 if self.k_swap else 4
+
+    def __post_init__(self) -> None:
+        if self.target is not None:
+            self.l2rt.supported(self.target).require()
+        if self.h_rows % self.tile.period_rows:
+            raise ValueError(
+                f"the swizzle period ({self.tile.period_rows} rows) must divide {self.h_rows} rows"
+            )
+        if self.tile.rows % self.k_group:
+            raise ValueError(f"{self.tile.rows} K rows are not whole K groups")
+
+    @property
+    def l2rt(self) -> L2RT:
+        return L2RT()
+
+    def lane_offsets(self, b: Any, lane: Any, col0: Any, blocks: int) -> List[Any]:
+        """Element index of lane `lane` (read `h = 0`, K group 0, slot 0) for each atom block
+        `0 .. blocks - 1`; block `i` covers columns `col0 + 16 i ..` (`col0`: IR value, a multiple
+        of 16, for example the wave's first column)."""
+        c = b.const_i32
+        e = self.tile.chunk_elems
+        krow = b.add(b.mul(b.div(lane, c(16)), c(8)), b.div(b.mod(lane, c(16)), c(4)))
+        if self.k_swap:
+            krow = k_swap23(b, krow)
+        quad = b.mul(b.mod(lane, c(4)), c(4))
+        if self.row_perm is not None:
+            quad = self.row_perm(b, quad)
+        out = []
+        for i in range(blocks):
+            col = b.add(b.add(col0, c(16 * i)), quad)
+            chunk = b.div(col, c(e))
+            sub = b.mod(col, c(e))
+            out.append(b.add(self.tile.index(b, krow, chunk), sub))
+        return out
+
+    def slot_base(self, b: Any, lane_offset: Any, slot: Any) -> Any:
+        """Move a lane offset to ring slot `slot` (IR value)."""
+        return b.add(
+            lane_offset, b.mul(slot, b.const_i32(self.tile.rows * self.tile.cols))
+        )
+
+    def read(
+        self, b: Any, lds: Any, base: Any, kk: int, h: int, lds_base: int = 0
+    ) -> Any:
+        """`L2RT` of read `h` of K group `kk` from a lane base (`lane_offsets` + `slot_base`)."""
+        from ..core.ir import type_bytes
+
+        offset = lds_base + self.tile.row_offset(self.k_group * kk + self.h_rows * h)
+        if offset * type_bytes(self.tile.desc.dtype) > DS_OFFSET_MAX:
+            raise ValueError(
+                f"read offset {offset * type_bytes(self.tile.desc.dtype)} bytes exceeds the "
+                f"ds_read offset field ({DS_OFFSET_MAX})"
+            )
+        return self.l2rt.emit(
+            b, lds, b.add(base, b.const_i32(offset)), self.tile.desc.dtype
+        )
+
+
+__all__ += ["L2RT", "AsyncLdsKRowCopy", "MmaOperandTrReader", "k_swap23"]
