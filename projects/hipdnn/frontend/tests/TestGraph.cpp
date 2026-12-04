@@ -11162,7 +11162,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsAlreadyBarredCandidate)
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true, false}));
 }
 
-TEST_F(TestGraph, BuildPlansHeuristicsChoiceActivePlanOverWorkspaceLimitDoesNotFallBack)
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceActivePlanOverWorkspaceLimitFallsBack)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
@@ -11171,18 +11171,32 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceActivePlanOverWorkspaceLimitDoesNotF
     graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
     graph.setActivePlanForTest(0);
 
-    // The active plan finalizes, so no fallback applies even though its workspace is over
-    // the limit.
     mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
-    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/100);
 
     auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
-    ASSERT_TRUE(result.is_bad());
-    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
-    EXPECT_NE(result.err_msg.find("exceeds deselect limit"), std::string::npos) << result.err_msg;
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceRejectsAllPlansOverWorkspaceLimit)
+{
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.deselect_workspace_greater_than(100);
+    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/-1, /*barred=*/false);
+    graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
+    graph.setActivePlanForTest(0);
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/101);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/102);
+
+    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_FALSE(graph.isExecutionPlanFinalized());
-    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true}));
 }
 
 TEST_F(TestGraph, BuildPlansHeuristicsChoicePreferredEngineFailureFallsBackFromTopOfList)

@@ -350,13 +350,11 @@ void graphBindings(nb::module_& m)
              nb::arg("policy") = BuildPlanPolicy::HEURISTICS_CHOICE,
              "Finalize execution plans. HEURISTICS_CHOICE compiles the active plan (the "
              "preferred engine's plan when it is among the ranked candidates, otherwise the "
-             "top-ranked plan). If that plan fails to finalize for any reason, the other "
-             "ranked plans are tried, from the top of the list; the first that finalizes "
-             "becomes active. Candidates barred by deselect_engines() or over the "
-             "deselect_workspace_greater_than() limit are skipped. If no plan finalizes, an "
-             "error listing every attempted engine and its failure is returned and the active "
-             "plan is unchanged. An active plan that finalizes but is over the workspace limit "
-             "is an error. ALL compiles every plan, skipping any that fail.")
+             "top-ranked plan). If that plan fails to finalize or exceeds the workspace "
+             "limit, the other ranked plans are tried from the top of the list. The first "
+             "eligible plan that finalizes becomes active. If none qualifies, an error "
+             "reports the attempted engines and the active plan is unchanged. "
+             "ALL compiles every plan, skipping any that fail or exceed the limit.")
         .def(
             "get_workspace_size",
             [](const graph::Graph& g) {

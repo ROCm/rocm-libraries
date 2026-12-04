@@ -193,6 +193,7 @@ sum. `--exhaustive` composes with `--suite`, `--shard`, `--release`, `--workers`
 `--nodeids-file PATH` limits pass 1 to the listed node ids; the pinned passes keep their own listings.
 `--resume` accepts a non-empty `--out` and runs, per pass directory, only the node ids that have no row,
 from a node-id file and without `--shard`; a `crash` row counts as a row, so a crash is never run again.
+For each pass, the runner reads its recorded node IDs once before filtering the pending cases.
 Every link writes its options to `<out>/run-options.json` (`schema`, `hipdnn_prefix`, `all_engines`, `pairs`,
 `exhaustive`, `kernel_ids`, `layout_mode`, `fwd_no_stats`, `suite`, `release`, `shard`, `packed_gpu`), and
 `--resume` needs the same flags on every link: when they differ from that file in any key but `schema` and `hipdnn_prefix` the runner

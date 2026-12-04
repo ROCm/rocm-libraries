@@ -223,6 +223,7 @@ protected:
         std::vector<KnobSetting> knobSettings;
         int64_t workspaceSize = -1; ///< Cached workspace size; -1 = not yet queried
         bool barred = false; ///< Set at evaluation time by build_plans/autotuneImpl
+        bool ranked = false; ///< Only heuristic plans inherit the graph workspace cap.
     };
 
     // All compiled plans. create_execution_plans() retains all engine configs
@@ -456,8 +457,23 @@ protected:
     // plan's engine config and execution plan descriptors must already be valid.
     // Returns {ErrorCode::OK, ""} on success, or a populated backend Error
     // identifying the step that failed.
-    static Error finalizePlanDescriptor(CompiledPlan& plan)
+    Error finalizePlanDescriptor(CompiledPlan& plan)
     {
+        if(plan.ranked && _maxWorkspaceAllowed >= 0 && plan.workspaceSize == -1)
+        {
+            const auto limitStatus = detail::hipdnnBackend()->backendSetAttribute(
+                plan.executionPlanDesc->get(),
+                HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT,
+                HIPDNN_TYPE_INT64,
+                1,
+                &_maxWorkspaceAllowed);
+            // Older same-major backends can still enforce the post-build filter.
+            if(limitStatus != HIPDNN_STATUS_NOT_SUPPORTED)
+            {
+                HIPDNN_RETURN_ON_BACKEND_FAILURE(
+                    limitStatus, "Failed to set the execution plan workspace limit");
+            }
+        }
         auto setStatus = detail::hipdnnBackend()->backendSetAttribute(
             plan.executionPlanDesc->get(),
             HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
@@ -1072,6 +1088,7 @@ private:
             CompiledPlan plan;
             plan.engineConfigDesc = std::move(engineConfigs[i]);
             plan.engineId = engineIds[i];
+            plan.ranked = true;
             plans.push_back(std::move(plan));
         }
 
@@ -2746,7 +2763,6 @@ public:
                     "The plan-spec path and compiled-plan path are mutually exclusive."};
         }
 
-        _maxWorkspaceAllowed = -1;
         _barredEngineIds.clear();
 
         if(!hasReadyGraphDesc())
@@ -2808,7 +2824,6 @@ public:
                     "The plan-spec path and compiled-plan path are mutually exclusive."};
         }
 
-        _maxWorkspaceAllowed = -1;
         _barredEngineIds.clear();
 
         if(!hasReadyGraphDesc())
@@ -3408,10 +3423,8 @@ public:
      *     deselect_workspace_greater_than() limit are skipped with an info log. If no
      *     plan finalizes, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED is returned
      *     with a message listing every attempted engine and its failure, and the
-     *     active plan is unchanged. This applies to a single-plan graph too. An
-     *     active plan that finalizes but whose workspace exceeds the
-     *     deselect_workspace_greater_than() limit is an error
-     *     (ErrorCode::INVALID_VALUE); no other plan is tried.
+     *     active plan is unchanged. An active plan that exceeds the workspace limit
+     *     is barred and the remaining ranked plans are tried.
      *   - ALL: compile every plan in _compiledPlans, setting _activePlanIndex
      *     to the first plan that compiles successfully
      *
@@ -3540,12 +3553,21 @@ public:
         {
             return finalizeErr;
         }
+        const auto workspaceFailure = [this](const CompiledPlan& plan) {
+            return "workspace " + std::to_string(plan.workspaceSize)
+                   + " exceeds deselect limit " + std::to_string(_maxWorkspaceAllowed);
+        };
+        if(finalizeErr.is_good() && _maxWorkspaceAllowed >= 0
+           && activePlan.workspaceSize > _maxWorkspaceAllowed)
+        {
+            activePlan.barred = true;
+            finalizeErr = {ErrorCode::INVALID_VALUE, workspaceFailure(activePlan)};
+        }
         if(finalizeErr.is_bad())
         {
-            HIPDNN_FE_LOG_WARN("Failed to finalize active plan (engine "
+            HIPDNN_FE_LOG_WARN("Rejecting active plan (engine "
                                << activePlan.engineId << "): " << finalizeErr.get_message()
                                << "; trying the other ranked plans");
-            // Failures in attempt order, the active plan first.
             std::string failures = "engine " + std::to_string(activePlan.engineId) + ": "
                                    + finalizeErr.get_message();
 
@@ -3597,6 +3619,8 @@ public:
                 if(_maxWorkspaceAllowed >= 0 && candidate.workspaceSize > _maxWorkspaceAllowed)
                 {
                     candidate.barred = true;
+                    failures += "; engine " + std::to_string(candidate.engineId) + ": "
+                                + workspaceFailure(candidate);
                     HIPDNN_FE_LOG_INFO("Skipping plan index "
                                        << i << " (engine " << candidate.engineId << "): workspace "
                                        << candidate.workspaceSize << " exceeds limit "
@@ -3613,14 +3637,6 @@ public:
             return {ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED,
                     "Failed to finalize any execution plan (policy=HEURISTICS_CHOICE): "
                         + failures};
-        }
-
-        if(_maxWorkspaceAllowed >= 0 && activePlan.workspaceSize > _maxWorkspaceAllowed)
-        {
-            activePlan.barred = true;
-            return {ErrorCode::INVALID_VALUE,
-                    "Active plan workspace " + std::to_string(activePlan.workspaceSize)
-                        + " exceeds deselect limit " + std::to_string(_maxWorkspaceAllowed) + "."};
         }
 
         setActivePlanState(_activePlanIndex, detail::ActivePlanFinalization::FINALIZED);
@@ -4811,10 +4827,13 @@ public:
     /**
      * @brief Store a workspace threshold for deferred plan barring
      *
-     * Stores the workspace limit. Plans whose compiled workspace exceeds
-     * this threshold are barred during @c build_plans() and @c autotuneImpl().
+     * Passes the workspace limit to ranked plans during construction so engines that
+     * support the workspace knob can choose a smaller implementation. Plans still
+     * exceeding the threshold are barred. Explicit and autotune plan settings are
+     * unchanged; the threshold filters their compiled workspace.
      * Uses last-write-wins semantics: a subsequent call replaces the
      * previous threshold.
+     * The threshold survives execution-plan creation; pass a negative value to clear it.
      *
      * @param workspace Maximum allowed workspace size in bytes
      * @return Reference to @c *this for method chaining
@@ -4833,7 +4852,7 @@ public:
      * Resolves each name to an engine ID and adds it to the barred engine ID
      * set. Plans whose engine matches are barred during @c build_plans() and
      * @c autotuneImpl(). Accumulates across calls (set union), and is cleared
-     * along with the rest of the filter state by @c create_execution_plans().
+     * by @c create_execution_plans().
      *
      * Resolution goes through @c engineNameOrIdToId, so a registered name, a
      * name a plugin declared, and the hexadecimal ID an unnamed engine displays

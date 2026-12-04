@@ -48,6 +48,14 @@ ENGINE_KEY = f"hipkernel:aotriton_{OP}"
 DEST = Path("AOTriton/sdpa_bwd_gfx1250/decode") / ARCH
 OPTIONS = {"num_warps": 4, "num_stages": 1}
 THREADS = OPTIONS["num_warps"] * common.WAVE_SIZE
+# The KMD has one field set for both catalog modes, including the defaulted
+# padded fields on a dense-only catalog. Deriving this from selected rows
+# would leave the specialization contract incomplete during packing.
+MATCHER_ONLY_FIELDS = sorted((
+    "heads_q", "heads_kv", "keys", "head_width", "padded_mha_zero_tails",
+    "batch", "dtype", "causal_type", "kv_tile", "workspace_cap_bytes",
+    "grouped_shared_bytes", "reduce_shared_bytes",
+))
 SYMBOLS = {"grouped": "bwd_decode_grouped", "reduce": "bwd_decode_reduce"}
 PARAMS = {
     "grouped": {
@@ -349,9 +357,7 @@ def _documents(objects: dict[str, dict], include_padded_mha: bool = False) -> di
                         "engine_id": _id("engine"),
                         "kmd_id": _id("kmd"),
                         "metadata_fields": [],
-                        "matcher_only_fields": sorted({
-                            field for descriptor in descriptors for field in descriptor["metadata"]
-                        }),
+                        "matcher_only_fields": MATCHER_ONLY_FIELDS,
                         "bindings": {},
                         "vocabulary": {},
                     }

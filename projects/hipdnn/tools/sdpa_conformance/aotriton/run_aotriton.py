@@ -725,7 +725,8 @@ class Runner:
     def run_pass(self, pass_dir, slug, pins, nodeids, note):
         """Run the ``nodeids`` of ``pass_dir`` that have no row, per selection that collected
         them, then re-run each new crash with repro capture."""
-        todo = [n for n in nodeids if n not in recorded_ids(pass_dir)]
+        done = recorded_ids(pass_dir)
+        todo = [n for n in nodeids if n not in done]
         for label, selection in passes(self.args):
             chosen = [n for n in todo if n in self.pass_ids[label]]
             if not chosen:
@@ -921,7 +922,11 @@ def main(argv=None):
             f"pass '{label}': {len(ids)} cases collected -> {collected_path}",
             flush=True,
         )
-        todo = [i for i in ids if i not in recorded_ids(out)] if args.resume else ids
+        if args.resume:
+            done = recorded_ids(out)
+            todo = [nodeid for nodeid in ids if nodeid not in done]
+        else:
+            todo = ids
         if not todo:
             continue
         if args.resume:  # the missing ids as a node-id file, not --shard

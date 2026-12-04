@@ -16,7 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import _gfx1250_env as env
@@ -88,7 +88,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        guarded = policy in (1, 2, 3, 4, 6, 7)
+        guarded = policy in (1, 2, 3, 4, 6, 7, 8)
         lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
@@ -285,6 +285,9 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     else:
         mod, resolve = fmha_bwd_dq_gfx11, tuning.bwd_dq_knobs
         builder = mod.build_fmha_bwd_dq_gfx11_module_primary
+    overrides = {"split_head_dim": False} if policy == 5 else {}
+    if policy == 8:
+        overrides = {"num_waves": 4, "transposed_source": "derived"}
     knobs = resolve(
         env.TARGET,
         meta.dtype,
@@ -295,8 +298,19 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
         meta.hdim_qk,
         meta.hdim_vo,
         transpose_load=transpose_load,
-        **(spec.knobs | ({"split_head_dim": False} if policy == 5 else {})),
+        **(spec.knobs | overrides),
     )
+    if policy == 8:
+        # Match the measured four-wave Q32/KV16 ownership without changing dQ.
+        layout = tuning.dkdv_lds_layout(
+            knobs.block_q, 256, 256, knobs.num_waves, knobs.split_head_dim,
+            knobs.transposed_source, True,
+        )
+        knobs = tuning.BwdDkDvKnobs(**(asdict(knobs) | dict(
+            transpose_load=True, lds_bytes=layout.total * 2,
+        )))
+        if knobs.lds_bytes > LDS_LIMIT:
+            raise GeneratorError("D256 Q32 dK/dV exceeds the concrete LDS limit")
     if not knobs.legal or knobs.arch != env.TARGET:
         raise GeneratorError(f"illegal concrete tuning for {spec.key()}: {knobs}")
     if tile != spec.tile:

@@ -728,6 +728,12 @@ to measured batch-two BF16 MHA cases: H64 at S8192 or S16384, plain H64
 at S32768, and causal H128 at S16384 or S32768. Neighboring shapes and
 layouts retain the padded incumbent.
 
+Policy 8 selects four-wave Q32/BK16 dK/dV for packed batch-one BF16
+D256 top-left causal square GQA, with contiguous FP32 row statistics
+and Hkv=Hv=2. It serves only `(Hq, Sq)` of `(16, 12288)`,
+`(16, 16385)` and `(24, 16384)`. It leaves prep, dQ and the shared
+workspace requirement unchanged. Other shapes retain the incumbent.
+
 These policies are matcher-only. The merge is compiled for wave32
 from `c2_merge.hip` using the `ROCM_PATH` SDK, with fast math and
 contraction disabled. The cap and exact/missing-row fallback are part of

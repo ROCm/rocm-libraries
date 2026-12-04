@@ -36,6 +36,7 @@ private:
     // (_tensorAlignments[i] applies to _tensorUids[i]).
     std::vector<int64_t> _tensorAlignments;
     int64_t _workspaceSize = INVALID_WORKSPACE_SIZE;
+    std::optional<int64_t> _workspaceLimit;
     int64_t _engineId = INVALID_ENGINE_ID;
     bool _isOverrideShapeEnabled = false;
 

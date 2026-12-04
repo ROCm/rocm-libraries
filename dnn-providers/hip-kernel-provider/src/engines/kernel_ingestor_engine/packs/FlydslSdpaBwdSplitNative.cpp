@@ -1185,6 +1185,55 @@ bool matchesNativeMixedWidth(const MatchContext& context, const GraphFacts& fact
     return matches(a.stats_tensor_uid(), 1, true);
 }
 
+bool matchesQualifiedD256(const MatchContext& context, const GraphFacts& facts)
+{
+    const auto heads = facts.numHeads;
+    const auto seq = facts.seqLenQ;
+    // The even H16/S16384 case retains its hosted default.
+    const bool measured = (heads == 16 && (seq == 12288 || seq == 16385))
+                          || (heads == 24 && seq == 16384);
+    if(!measured || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName)
+                        != "gfx1250"
+       || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.batch != 1
+       || facts.numKvHeads != 2 || facts.numVHeads != 2 || facts.seqLenKv != seq
+       || facts.headDimQk != 256 || facts.headDimV != 256 || facts.dropout || facts.dbias
+       || context.graph.nodeCount() != 1)
+    {
+        return false;
+    }
+    const auto& a
+        = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    if(a.padding_mask() || a.alibi_mask() || a.attn_mask_tensor_uid().has_value()
+       || a.scale_tensor_uid().has_value() || !a.causal_mask() || a.causal_mask_bottom_right()
+       || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+       || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+       || a.right_bound().value_or(0) != 0 || a.attn_scale_value().value_or(1.0F) != 0.0625F)
+    {
+        return false;
+    }
+    for(const auto uid : {a.q_tensor_uid(), a.o_tensor_uid(), a.do_tensor_uid(), a.dq_tensor_uid()})
+    {
+        if(!flydsl_sdpa_local_schedule::matchesOperand(context, uid, heads, seq, 256))
+        {
+            return false;
+        }
+    }
+    for(const auto uid : {a.k_tensor_uid(), a.v_tensor_uid(), a.dk_tensor_uid(), a.dv_tensor_uid()})
+    {
+        if(!flydsl_sdpa_local_schedule::matchesOperand(context, uid, 2, seq, 256))
+        {
+            return false;
+        }
+    }
+    const auto* stats = flydsl_sdpa::findTensor(context, a.stats_tensor_uid());
+    return stats != nullptr && !stats->ragged_offset_tensor_uid().has_value()
+           && stats->data_type() == data_objects::DataType::FLOAT && stats->dims() != nullptr
+           && stats->strides() != nullptr && stats->dims()->size() == 4 && stats->strides()->size() == 4
+           && stats->dims()->Get(0) == 1 && stats->dims()->Get(1) == heads
+           && stats->dims()->Get(2) == seq && stats->dims()->Get(3) == 1
+           && stats->strides()->Get(1) == seq && stats->strides()->Get(2) == 1;
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -1281,6 +1330,14 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             if(SLOT != Slot::DKDV || row->tile != 192 || row->padded != 1
                || flydsl_sdpa::integerMetadata(kernel, "head_dim_v").value_or(0) != 128
                || !matchesNativeMixedWidth(context, *facts))
+            {
+                return false;
+            }
+            break;
+        case 8:
+            if(SLOT != Slot::DKDV || row->tile != 256 || row->padded != 0 || row->blockQ != 32
+               || row->blockKv != 16 || blockThreadsOf(SLOT, *row) != 128
+               || !matchesQualifiedD256(context, *facts))
             {
                 return false;
             }
