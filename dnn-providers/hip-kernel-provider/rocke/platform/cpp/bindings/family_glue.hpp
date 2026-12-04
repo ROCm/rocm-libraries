@@ -24,7 +24,8 @@
  * unqualified. require_arch is global (below); serialize_kernel and
  * verify_kernel live in namespace rocke_bind with the other helpers every
  * binding translation unit shares (dict_int / dict_bool / dict_spec_flag /
- * dict_spec_optional_flag / dict_str / take_lowered), and a file that uses
+ * dict_spec_optional_flag / dict_spec_real / dict_spec_optional_real /
+ * dict_str / take_lowered), and a file that uses
  * the macros brings them into scope with using-declarations. They are
  * namespaced rather than global so a file that defines its own same-named
  * readers (winograd_glue.hpp's rocke_wino_bind, pulled in with a
@@ -150,6 +151,45 @@ inline int
     if(!pybind11::isinstance<pybind11::bool_>(value))
         refuse_spec_value(owner, key, value, "a bool or None");
     return value.cast<bool>() ? 1 : 0;
+}
+
+/* A real-number field of the Python spec `owner`: a numbers.Real that is not a
+ * bool, as the spec's __post_init__ requires; anything else is refused as Python
+ * refuses it ("expected {expected}"). A cast to double would instead read True as
+ * 1.0 and raise a TypeError of its own on a string. */
+inline double spec_real(const char* owner,
+                        const char* key,
+                        const pybind11::handle value,
+                        const char* expected)
+{
+    const pybind11::object real = pybind11::module_::import("numbers").attr("Real");
+    if(PyBool_Check(value.ptr()) || !pybind11::isinstance(value, real))
+        refuse_spec_value(owner, key, value, expected);
+    return value.cast<double>();
+}
+
+/* A real-number field of the Python spec `owner` (spec_real): absent keeps
+ * `dflt`; None is refused like any other non-number. */
+inline double
+    dict_spec_real(const pybind11::dict& d, const char* owner, const char* key, double dflt)
+{
+    if(!d.contains(key))
+        return dflt;
+    return spec_real(owner, key, d[key], "a real number");
+}
+
+/* A `float | None` field of the Python spec `owner`: absent or None leaves `out`
+ * unset and returns false; a real number (spec_real) is stored in `out` and
+ * returns true. */
+inline bool dict_spec_optional_real(const pybind11::dict& d,
+                                    const char* owner,
+                                    const char* key,
+                                    double& out)
+{
+    if(!d.contains(key) || d[key].is_none())
+        return false;
+    out = spec_real(owner, key, d[key], "a real number or None");
+    return true;
 }
 
 /* Optional string: returns true + sets `out` if present (non-None). */
