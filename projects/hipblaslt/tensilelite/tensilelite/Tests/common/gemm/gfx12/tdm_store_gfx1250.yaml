@@ -596,7 +596,8 @@ BenchmarkProblems:
   #
   # GSU MultipleBuffer at GlobalSplitU=-1: the GSU>1 pass stages each workgroup's tile of its fp32
   # slice in LDS and stores it with one tensor_store_from_lds per wave, the GSU == 1 pass of the same
-  # kernel stores D through the block, and the PostGSU kernel reduces the slices with buffer_store.
+  # kernel stores D through the block, and the PostGSU kernel reduces the slices into D and stores it
+  # with tensor_store_from_lds.
   # With SourceSwap the store vector width is VectorWidthA, which -1 resolves from MIWaveTile0, so
   # MIWaveTile0 1, 2, 4 and 8 stage the slice in 4-, 8-, 16- and 32-byte fp32 vectors, the last as
   # two 16-byte DS stores. K=128 runs GSU 1 and the K=512 sizes on few tiles GSU > 1, with NonEdge,
@@ -768,8 +769,8 @@ BenchmarkProblems:
           - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
   ########################################
   # Static GSU MultipleBuffer: a GlobalSplitU=2 kernel shares its code with GlobalSplitU=-1. The GSU>1
-  # pass it runs stores its fp32 workspace slices, which the PostGSU kernel reduces into D with
-  # buffer_store, and its GSU == 1 path, which a split-K setting can select, stores D. TDMStoreInst
+  # pass it runs stores its fp32 workspace slices, which the PostGSU kernel reduces into D and stores
+  # with tensor_store_from_lds, and its GSU == 1 path, which a split-K setting can select, stores D. TDMStoreInst
   # takes it for the slices: the block stores each workgroup's tile of its slice with one
   # tensor_store_from_lds per wave, as in the GlobalSplitU=-1 group above. MIWaveTile0 1, 2, 4 and 8 stage the slice
   # in 4-, 8-, 16- and 32-byte fp32 vectors. Every size splits K in two, with NonEdge, M-edge
@@ -804,4 +805,39 @@ BenchmarkProblems:
           - Exact: [255, 64, 1, 512]
           - Exact: [256, 61, 1, 512]
           - Exact: [254, 61, 1, 512]
+          - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
+  ########################################
+  # Static GSU MultipleBuffer whose workspace keeps buffer_store: at MacroTile 128x128 with DepthU 32 the staged fp32
+  # workspace tile would lower the workgroups the LDS lets a CU hold below those of the kernel that stages D alone, so
+  # the workspace writes keep buffer_store and the kernel stages D alone. TDMStoreInst still takes the kernel: the
+  # final-D store of its GSU == 1 path, which a split-K setting can select, goes through the block, and the PostGSU
+  # kernel, which reduces the slices into D, stores D with tensor_store_from_lds. Every size splits K in two, with
+  # NonEdge, M-edge (M % 8 of 7), N-edge-only and corner (M % 8 of 6) workgroups.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:   # [MI_M, MI_N, MI_K, numBlks, Blkm, WaveTile0, WaveTile1, WaveGroup0, WaveGroup1]
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]   # MT128x128
+        - WavefrontSize: [32]
+        - DepthU: [32]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [2]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 128, 1, 512]
+          - Exact: [255, 128, 1, 512]
+          - Exact: [256, 125, 1, 512]
+          - Exact: [254, 125, 1, 512]
           - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
