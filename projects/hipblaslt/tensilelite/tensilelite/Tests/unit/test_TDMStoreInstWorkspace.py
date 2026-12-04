@@ -290,6 +290,25 @@ def test_a_workspace_tile_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx12
   assert _normalised(asm) == _normalised(refAsm)
 
 
+@pytest.mark.parametrize("mi, depthU, kept", [(None, 64, True), (_MT128, 32, False)], ids=["mt256_du64", "mt128_du32"])
+def test_a_workspace_tile_that_lowers_lds_occupancy_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                      monkeypatch, mi, depthU, kept):
+  """The staged fp32 workspace tile shares the region of the D tile. Where it takes the kernel's LDS past what lets a CU
+  hold as many workgroups as the kernel that stages D alone, as at MT128x128 with DepthU 32, the workspace writes keep
+  buffer_store and the kernel is the one TDMStoreInst builds without a workspace; where the workgroups stay, as at
+  MT256x256 with DepthU 64, the workspace stays on the block."""
+  args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer", DepthU=depthU)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, **args)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert ("_TDMStoreWorkspace" in sol) == kept
+  if not kept:
+    _noWorkspace(monkeypatch)
+    ref, refAsm = _emit_asm(gfx1250_iim, assembler, mi=mi, **args)
+    assert ref.get("Valid"), capsys.readouterr().out
+    assert sol["LdsNumBytes"] == ref["LdsNumBytes"]
+    assert _normalised(asm) == _normalised(refAsm)
+
+
 def test_a_d_tile_that_does_not_fit_is_rejected(gp_gfx1250, gfx1250_iim, assembler, capsys):
   """With MaxLDS one byte below what the staged D tile takes without a pad, dropping the workspace is not enough, and
   the kernel is rejected as the TDMStoreInst kernel without a workspace is, with the D tile named."""

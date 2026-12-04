@@ -483,10 +483,15 @@ def tdmStoreLdsBytes(state):
   in passes of the kernel that never run together, so it holds the larger of the two tiles.
   Reserving too much costs LDS only; reserving too little would stage over live LDS.
   """
-  stagedD = 0
-  if state["TDMStoreInst"]:
-    stagedD = tdmStorePitch(state) * _transferredColumns(state) * int(state["ProblemType"]["DestDataType"].numBytes())
-  return max(stagedD, tdmStoreWorkspaceLdsBytes(state))
+  return max(tdmStoreDLdsBytes(state), tdmStoreWorkspaceLdsBytes(state))
+
+
+def tdmStoreDLdsBytes(state):
+  """Return the LDS bytes of the staged D tile alone (0 without TDMStoreInst), the region a kernel whose workspace
+  writes keep buffer_store reserves (tdmStoreLdsBytes)."""
+  if not state["TDMStoreInst"]:
+    return 0
+  return tdmStorePitch(state) * _transferredColumns(state) * int(state["ProblemType"]["DestDataType"].numBytes())
 
 
 def storesFinalD(kernel, atomic):

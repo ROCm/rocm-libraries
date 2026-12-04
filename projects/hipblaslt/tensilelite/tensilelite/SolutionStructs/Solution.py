@@ -96,7 +96,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
-from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, \
+from ..Components.TDMStoreInst import tdmStoreDLdsBytes, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, \
   tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
   tdmStoreWorkspaceVectorBypassReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
@@ -8370,6 +8370,20 @@ class Solution(collections.abc.Mapping):
       # buffer_store as in a kernel without a workspace, and the D tile is then sized alone, as without one.
       del state["_TDMStoreWorkspace"]
       del state["_TDMStoreWorkspaceLdsPad"]
+    if state.get("_TDMStoreWorkspace", False):
+      # The workspace tile can only add LDS to the region of the D tile. Where that lowers the workgroups the LDS lets a
+      # CU hold below those of the kernel that stages D alone, the workspace writes keep buffer_store as well, so the
+      # kernel keeps the occupancy of the D-only kernel and with it the VGPR budget its store batches are sized from.
+      ldsGranule = isaInfoMap[isa].archCaps["LdsGranularity"]
+      ldsPool = (2 if isa[0] == 11 else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
+      def ldsWorkgroups(stagedBytes):
+        # In whole granules, as getOccupancy counts a workgroup's LDS.
+        lds = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + stagedBytes) \
+          + ldsAmaxDBytes
+        return ldsPool // (min(lds + ldsGranule - 1, ldsPool) & ~(ldsGranule - 1))
+      if ldsWorkgroups(tdmStoreLdsBytes(state)) < ldsWorkgroups(tdmStoreDLdsBytes(state)):
+        del state["_TDMStoreWorkspace"]
+        del state["_TDMStoreWorkspaceLdsPad"]
     tdmStoreBytes = tdmStoreLdsBytes(state)
     for pad in tdmStorePads[1:]:
       if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
