@@ -471,18 +471,19 @@ __device__ __host__ inline T rocblas_abs(T x)
     return x < 0 ? -x : x;
 }
 
-// For complex, we have defined a __device__ __host__ compatible std::abs.
-// It returns 0 for NaN + 0i and NaN for Inf + Inf i, so a NaN in either part gives NaN and,
-// otherwise, an infinite part gives infinity.
+// For complex, we have defined a __device__ __host__ compatible std::abs, but it returns 0 for
+// NaN + 0i and NaN for Inf + Inf i. To match LAPACK, whose complex ABS follows the C99 hypot
+// rules, rocblas_abs returns infinity if either part is infinite (even if the other part is NaN),
+// otherwise NaN if either part is NaN, and otherwise std::abs.
 template <typename T, std::enable_if_t<rocblas_is_complex<T>, int> = 0>
 __device__ __host__ inline auto rocblas_abs(T x)
 {
-    using S = decltype(std::real(x));
+    using S = decltype(std::real(T{}));
     const S re = std::real(x), im = std::imag(x);
-    if(std::isnan(re) || std::isnan(im))
-        return std::numeric_limits<S>::quiet_NaN();
     if(std::isinf(re) || std::isinf(im))
         return std::numeric_limits<S>::infinity();
+    if(std::isnan(re) || std::isnan(im))
+        return std::numeric_limits<S>::quiet_NaN();
     return std::abs(x);
 }
 

@@ -8,8 +8,8 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Resolved issues
 
 * Fixed LANGE for complex entries with a NaN or infinite part. The one-, infinity- and max-norms
-  were finite for a NaN + 0i entry and NaN for an Inf + Inf i entry; they are now NaN and
-  infinity, as in LAPACK.
+  were finite for a NaN + 0i entry and NaN for an Inf + Inf i entry. As in LAPACK, the absolute
+  value of such an entry is now infinity if either part is infinite, and NaN otherwise.
 
 
 

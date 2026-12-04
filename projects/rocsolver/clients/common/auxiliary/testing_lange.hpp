@@ -105,19 +105,20 @@ void lange_initData(const rocblas_handle handle,
     {
         rocblas_init<T>(hA, true);
 
-        // singular = 1: one NaN entry (NaN + 0i for complex types), so the norm is NaN
-        // singular = 2: one infinite entry (Inf + Inf i for complex types), so the norm is infinity
-        T& entry = hA[0][m / 2 + (n / 2) * lda];
+        // if singular > 0, one entry is set to re + im i (re for real types):
+        // singular = 1: NaN + 0i,   singular = 2: Inf + Inf i,   singular = 3: 0 + NaN i,
+        // singular = 4: Inf + NaN i,   singular = 5: NaN + Inf i
         const S nan = std::numeric_limits<S>::quiet_NaN();
         const S inf = std::numeric_limits<S>::infinity();
-        if(singular == 1)
-            entry = T(nan);
-        else if(singular == 2)
+        const S re[] = {nan, inf, 0, inf, nan};
+        const S im[] = {0, inf, nan, nan, inf};
+        if(singular >= 1 && singular <= 5)
         {
+            T& entry = hA[0][m / 2 + (n / 2) * lda];
             if constexpr(rocblas_is_complex<T>)
-                entry = T(inf, inf);
+                entry = T(re[singular - 1], im[singular - 1]);
             else
-                entry = T(inf);
+                entry = T(re[singular - 1]);
         }
     }
 
@@ -159,21 +160,19 @@ void lange_getError(const rocblas_handle handle,
     char norm = rocsolver2char_norm_type(norm_type);
     hnorms[0][0] = cpu_lange<T, S>(norm, m, n, hA[0], lda, work.data());
 
-    if(singular == 1)
+    const S ref = hnorms[0][0];
+    const S res = hnorms_res[0][0];
+    if(!std::isfinite(ref) || !std::isfinite(res))
     {
-        // a NaN entry must give a NaN norm, as in LAPACK
-        *max_err = std::isnan(hnorms_res[0][0]) ? 0 : std::numeric_limits<double>::infinity();
-    }
-    else if(singular == 2)
-    {
-        // an infinite entry must give an infinite norm, as in LAPACK
-        *max_err = std::isinf(hnorms_res[0][0]) ? 0 : std::numeric_limits<double>::infinity();
+        // a NaN or infinite norm must match LAPACK exactly
+        bool same = (std::isnan(ref) && std::isnan(res)) || ref == res;
+        *max_err = same ? 0 : std::numeric_limits<double>::infinity();
     }
     else
     {
         // error is ||hnorms - hnorms_res|| / ||hnorms||
         // using absolute value since we only have a single scalar
-        *max_err = std::abs(hnorms[0][0] - hnorms_res[0][0]) / std::abs(hnorms[0][0]);
+        *max_err = std::abs(ref - res) / std::abs(ref);
     }
 }
 
