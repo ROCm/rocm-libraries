@@ -55,7 +55,7 @@ def test_cluster_pap_group_syncs_once_behind_the_cluster_handoff(_gp_gfx1250, gf
                        ForceDisableShadowInit=True, ClusterLocalRead=0,
                        **dict(_NO_MX_EMIT, PrefetchLocalRead=0))
     assert asm, "rejected or not emitted: %r" % capsys.readouterr().out
-    block = asm[asm.index("Do not prefetch a reservation twice"):asm.index("label_PersistentSkipPrefetch:")]
+    block = asm[asm.index("label_toPGR1:"):asm.index("label_PersistentSkipPrefetch:")]
     block = block[:block.rindex("tensor_load_to_lds")]
     assert re.findall(r"s_barrier_(?:signal|wait) -[13]", block) == [
         "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
