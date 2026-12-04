@@ -63,11 +63,18 @@ RUN = re.compile(rf"^\[ RUN      \] {TEST}$", re.M)
 END = re.compile(
     rf"^\[ +(OK|FAILED|SKIPPED) +\] {TEST}(?=$|, where | \([0-9]+ ms\)$)", re.M
 )
-GTEST_FLAGS = [f"--gtest_filter={SUITE}.*", "--gtest_color=no", "--gtest_repeat=1"]
+# Keep the per-case progress markers and let every selected case run.
+GTEST_FLAGS = [
+    f"--gtest_filter={SUITE}.*",
+    "--gtest_color=no",
+    "--gtest_repeat=1",
+    "--gtest_brief=0",
+    "--gtest_fail_fast=0",
+]
 MAX_INDEX = 2**31 - 1
 # The case's parameter, "solution index N, kernel K" with an optional
 # " (reason)", in the gtest report and on the first line of its log output.
-KERNEL = re.compile(r"kernel (\S+?)(?: \(|$)", re.M)
+KERNEL = re.compile(r"^solution index [0-9]+, kernel (\S+?)(?: \(|$)", re.M)
 
 
 def device_configs(args, out):
@@ -168,22 +175,24 @@ def run_command(command, env, log_path, timeout, *, watch_cases=False):
 def library_indices(args, config_path, out):
     """Every solution index of the library, from the test's case list."""
     env = client_environment(args)
-    env["HIPBLASLT_SOLUTION_INDEX_RANGE"] = f"0:{MAX_INDEX}"
+    env["HIPBLASLT_SOLUTION_INDEX_RANGE"] = f"0:{MAX_INDEX + 1}"
+    report = out / "inventory.json"
     command = [args.rocjitsu, "--config", config_path, "--", args.client]
-    command += [*GTEST_FLAGS, "--gtest_list_tests"]
+    command += [*GTEST_FLAGS, "--gtest_list_tests", f"--gtest_output=json:{report}"]
     log = out / "discovery.log"
     status = run_command(command, env, log, args.discovery_timeout)
     if status != 0:
         raise SystemExit(f"solution-index discovery ended ({status}); see {log}")
-    listing = log.read_text(errors="replace")
-    setup = re.search(r"^  matmul/Setup\b.*", listing, re.M)
-    if setup:
+    try:
+        cases = read_cases(report, inventory=True)
+    except (OSError, KeyError, TypeError, ValueError) as error:
         raise SystemExit(
-            f"solution-index discovery failed: {setup[0].strip()}; see {log}"
-        )
-    return sorted(
-        int(index) for index in re.findall(r"^  matmul/idx([0-9]+)\b", listing, re.M)
-    )
+            f"invalid solution-index inventory: {error}; see {log}"
+        ) from error
+    if "Setup" in cases:
+        detail = cases["Setup"].get("value_param", "")
+        raise SystemExit(f"solution-index discovery failed: {detail}; see {log}")
+    return sorted(int(case[3:]) for case in cases)
 
 
 def indices_from(args, config_path, out):
@@ -205,17 +214,30 @@ def indices_from(args, config_path, out):
     return list(indices)
 
 
-def read_report(path, indices):
-    """Read a complete gtest report, including a possible setup failure."""
+def read_cases(path, *, inventory=False):
     suites = json.loads(path.read_text())["testsuites"]
+    if inventory:
+        # GoogleTest's listing includes empty suites filtered out of the run.
+        suites = [suite for suite in suites if suite["testsuite"]]
     if len(suites) != 1 or suites[0]["name"] != SUITE:
         raise ValueError("expected one solution-index suite")
-    outcomes = {}
+    cases = {}
     for test in suites[0]["testsuite"]:
         name = re.fullmatch(rf"matmul/{CASE}", test["name"])
-        if not name or test["status"] != "RUN":
-            raise ValueError("unexpected test or status in report")
-        case = name[1]
+        if not name:
+            raise ValueError(f"unexpected test in report: {test['name']}")
+        if name[1] in cases:
+            raise ValueError(f"duplicate result for {name[1]}")
+        cases[name[1]] = test
+    return cases
+
+
+def read_report(path, indices):
+    """Read a complete gtest report, including a possible setup failure."""
+    outcomes = {}
+    for case, test in read_cases(path).items():
+        if test["status"] != "RUN":
+            raise ValueError(f"test did not run: {case}")
         param = test.get("value_param", "")
         failures = [entry["failure"] for entry in test.get("failures", [])]
         if test["result"] == "SKIPPED":
@@ -234,8 +256,6 @@ def read_report(path, indices):
             result = {"outcome": "PASSED", "detail": ""}
         if match := KERNEL.search(param):
             result["kernel"] = match[1]
-        if case in outcomes:
-            raise ValueError(f"duplicate result for {case}")
         outcomes[case] = result
     if list(outcomes) == ["Setup"] and outcomes["Setup"]["outcome"] == "FAILED":
         setup = {"outcome": "FAILED", "detail": f"setup: {outcomes['Setup']['detail']}"}
@@ -360,6 +380,17 @@ def run_device(args, config_path, out, indices):
         outcomes, error, retry = run_once(args, config_path, directory, remaining)
         if error:
             errors.append(f"{directory}: {error}")
+            if retry or len(outcomes) == len(remaining):
+                # Keep the observed test verdicts without certifying a failed process.
+                outcomes = {
+                    index: dict(
+                        result,
+                        outcome="PROCESS_ERROR",
+                        reported_outcome=result["outcome"],
+                        detail=error,
+                    )
+                    for index, result in outcomes.items()
+                }
         results.update(outcomes)
         remaining = [i for i in remaining if i not in results]
         if error and not retry:

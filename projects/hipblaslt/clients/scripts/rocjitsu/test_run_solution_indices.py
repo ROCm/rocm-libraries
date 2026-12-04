@@ -23,25 +23,39 @@ suite = "Library/SolutionIndexTest"
 mode = os.environ["SWEEP_TEST_MODE"]
 if mode in ("startup-timeout", "discovery-timeout"):
     time.sleep(60)
+prefix = "--gtest_output=json:"
+reports = [Path(arg[len(prefix):]) for arg in sys.argv if arg.startswith(prefix)]
 if "--gtest_list_tests" in sys.argv:
     print(suite + ".")
+    tests = [{"name": "matmul/idx1"}, {"name": "matmul/idx2"}]
     if mode == "missing-shard":
-        print("  matmul/Setup  # GetParam() = cannot load mapped metadata shard: missing.dat")
-    else:
-        print("  matmul/idx1")
-        print("  matmul/idx2")
+        tests = [{
+            "name": "matmul/Setup",
+            "value_param": "cannot load mapped metadata shard: missing.dat",
+        }]
+    # Additional output is not part of the inventory.
+    print("  matmul/idx0")
+    for test in tests:
+        print(f"  {test['name']}  # {test.get('value_param', '')}")
+    if reports:
+        reports[0].write_text(json.dumps({"testsuites": [
+            {"name": "UnrelatedSuite", "testsuite": []},
+            {"name": suite, "testsuite": tests},
+        ]}))
     sys.exit(0)
 
 indices = Path(os.environ["HIPBLASLT_SOLUTION_INDEX_LIST"]).read_text().split()
-prefix = "--gtest_output=json:"
-report = Path(next(arg[len(prefix):] for arg in sys.argv if arg.startswith(prefix)))
+report = reports[0]
+brief = os.getenv("GTEST_BRIEF") == "1" and "--gtest_brief=0" not in sys.argv
+fail_fast = os.getenv("GTEST_FAIL_FAST") == "1" and "--gtest_fail_fast=0" not in sys.argv
 tests = []
 for index in indices:
     if index == "2" and mode == "missing-index":
         continue
     name = f"matmul/idx{index}"
     param = f"solution index {index}, kernel example"
-    print(f"[ RUN      ] {suite}.{name}", flush=True)
+    if not brief:
+        print(f"[ RUN      ] {suite}.{name}", flush=True)
     print(param, flush=True)
     if index == "3" and mode == "truncated-timeout":
         report.write_text('{"testsuites": [')
@@ -53,11 +67,14 @@ for index in indices:
         failures.append({"failure": "Special value mismatch"})
     status = "[  FAILED  ]" if failures else "[       OK ]"
     comment = f", where GetParam() = {param}" if failures else ""
-    print(f"{status} {suite}.{name}{comment}", flush=True)  # GTEST_PRINT_TIME=0
+    if not brief or failures:
+        print(f"{status} {suite}.{name}{comment}", flush=True)  # GTEST_PRINT_TIME=0
     entry = {"name": name, "result": "COMPLETED", "status": "RUN", "value_param": param}
     if failures:
         entry["failures"] = failures
     tests.append(entry)
+    if fail_fast and failures:
+        break
 report.write_text(json.dumps({"testsuites": [{"name": suite, "testsuite": tests}]}))
 sys.exit(2 if mode == "bad-exit" else int(any("failures" in test for test in tests)))
 """
@@ -81,7 +98,7 @@ class SolutionIndexDriverTest(unittest.TestCase):
         }
         self.config.write_text(json.dumps({"vm": {"gpu": {"device": device}}}))
 
-    def run_driver(self, mode, *options):
+    def run_driver(self, mode, *options, env=None):
         return subprocess.run(
             [
                 sys.executable,
@@ -98,7 +115,7 @@ class SolutionIndexDriverTest(unittest.TestCase):
                 str(self.config),
                 *options,
             ],
-            env=dict(os.environ, SWEEP_TEST_MODE=mode),
+            env=dict(os.environ, SWEEP_TEST_MODE=mode, **(env or {})),
             capture_output=True,
             text=True,
             timeout=8,
@@ -132,7 +149,12 @@ class SolutionIndexDriverTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 2, run.stderr)
 
     def test_recovers_from_a_timeout_with_a_truncated_report(self):
-        run = self.run_driver("truncated-timeout", "--range=1:20", "--timeout=0.5")
+        run = self.run_driver(
+            "truncated-timeout",
+            "--range=1:20",
+            "--timeout=0.5",
+            env={"GTEST_BRIEF": "1", "GTEST_FAIL_FAST": "1"},
+        )
         self.assertEqual(run.returncode, 1, run.stderr)
         expected = dict.fromkeys(map(str, range(1, 20)), "PASSED")
         expected.update({"2": "FAILED", "3": "TIMEOUT"})
@@ -143,7 +165,8 @@ class SolutionIndexDriverTest(unittest.TestCase):
         run = self.run_driver("bad-exit", "--range=1:3")
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("process exit 2 disagrees", run.stderr)
-        self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+        self.assert_outcomes({"1": "PROCESS_ERROR", "2": "PROCESS_ERROR"})
+        self.assertEqual(self.results()["1"]["reported_outcome"], "PASSED")
 
     def test_missing_index_cannot_pass(self):
         run = self.run_driver("missing-index", "--range=1:3")
