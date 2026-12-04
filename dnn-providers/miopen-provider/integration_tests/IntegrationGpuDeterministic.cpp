@@ -2,6 +2,8 @@
 // SPDX-License-Identifier:  MIT
 
 #include <cstring>
+#include <unordered_map>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -678,6 +680,98 @@ using IntegrationGpuDeterministicUnaryActivationFp32 = DeterministicUnaryActivat
 using IntegrationGpuDeterministicUnaryActivationFp16 = DeterministicUnaryActivation<half>;
 
 // ============================================================================
+// Activation Backward Determinism Test
+// ============================================================================
+// No SKIP_IF_WINDOWS/SKIP_IF_ASAN here either, for the same reason as unary
+// activation above: miopenActivationBackward and the forward recompute that
+// feeds it are plain elementwise kernels, not a rocBLAS/Tensile/CK GEMM path.
+
+template <typename T>
+class DeterministicActivationBackward : public DeterministicTestBase<PointwiseMode>
+{
+protected:
+    void runDeterminismTest()
+    {
+        constexpr size_t ELEMENTS = 588;
+        constexpr size_t BYTES = ELEMENTS * sizeof(T);
+        const auto mode = DeterministicActivationBackward::GetParam();
+        const auto type = getDataTypeEnumFromType<T>();
+        const std::vector<int64_t> dims = {1, 3, 14, 14};
+        const auto strides = generateStrides(dims);
+        Graph graph;
+        graph.set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_intermediate_data_type(type)
+            .set_io_data_type(type);
+        const auto dy
+            = std::make_shared<TensorAttributes>(makeTensorAttributes("dy", dims, strides));
+        const auto x = std::make_shared<TensorAttributes>(makeTensorAttributes("x", dims, strides));
+        PointwiseAttributes attrs;
+        attrs.set_mode(mode);
+        const auto dx = graph.pointwise(dy, x, attrs);
+        dx->set_output(true);
+        const auto assertOk
+            = [](const auto& result) { ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg; };
+        ASSERT_NO_FATAL_FAILURE(assertOk(graph.validate()));
+        ASSERT_NO_FATAL_FAILURE(assertOk(graph.build_operation_graph(this->_handle)));
+        ASSERT_NO_FATAL_FAILURE(
+            assertOk(graph.create_execution_plan_ext(MIOPEN_ENGINE_DETERMINISTIC_ID, {})));
+        ASSERT_NO_FATAL_FAILURE(assertOk(graph.build_plans()));
+        int64_t selected = -1;
+        ASSERT_NO_FATAL_FAILURE(assertOk(graph.get_execution_plan_engine_id(selected)));
+        ASSERT_EQ(selected, MIOPEN_ENGINE_DETERMINISTIC_ID);
+        int64_t workspaceBytes = -1;
+        ASSERT_NO_FATAL_FAILURE(assertOk(graph.get_workspace_size(workspaceBytes)));
+        ASSERT_EQ(workspaceBytes,
+                  mode == PointwiseMode::RELU_BWD ? 0 : static_cast<int64_t>(BYTES));
+
+        std::vector<T> hostX(ELEMENTS);
+        std::vector<T> hostDy(ELEMENTS);
+        std::vector<unsigned char> first(BYTES);
+        std::vector<unsigned char> second(BYTES);
+        for(size_t i = 0; i < hostX.size(); ++i)
+        {
+            hostX[i] = T(static_cast<float>(static_cast<int>(i % 17) - 8) / 8.0f);
+            hostDy[i] = T(static_cast<float>(1 + i % 13) / 8.0f);
+        }
+        const Workspace deviceX(BYTES);
+        const Workspace deviceDy(BYTES);
+        const Workspace deviceDx(BYTES);
+        const Workspace scratch(static_cast<size_t>(workspaceBytes));
+        ASSERT_EQ(hipMemcpy(deviceX.get(), hostX.data(), BYTES, hipMemcpyHostToDevice), hipSuccess);
+        ASSERT_EQ(hipMemcpy(deviceDy.get(), hostDy.data(), BYTES, hipMemcpyHostToDevice),
+                  hipSuccess);
+        std::unordered_map<int64_t, void*> pack{{x->get_uid(), deviceX.get()},
+                                                {dy->get_uid(), deviceDy.get()},
+                                                {dx->get_uid(), deviceDx.get()}};
+        const auto run
+            = [&](int outputSentinel, int scratchSentinel, std::vector<unsigned char>& output) {
+                  ASSERT_EQ(hipMemsetAsync(deviceDx.get(), outputSentinel, BYTES, this->_stream),
+                            hipSuccess);
+                  if(workspaceBytes != 0)
+                  {
+                      ASSERT_EQ(hipMemsetAsync(scratch.get(),
+                                               scratchSentinel,
+                                               static_cast<size_t>(workspaceBytes),
+                                               this->_stream),
+                                hipSuccess);
+                  }
+                  const auto result = graph.execute(
+                      this->_handle, pack, workspaceBytes != 0 ? scratch.get() : nullptr);
+                  ASSERT_EQ(hipStreamSynchronize(this->_stream), hipSuccess);
+                  ASSERT_NO_FATAL_FAILURE(assertOk(result));
+                  ASSERT_EQ(hipMemcpy(output.data(), deviceDx.get(), BYTES, hipMemcpyDeviceToHost),
+                            hipSuccess);
+              };
+        ASSERT_NO_FATAL_FAILURE(run(0xA5, 0x3C, first));
+        ASSERT_NO_FATAL_FAILURE(run(0x5A, 0xC3, second));
+        EXPECT_EQ(first, second);
+    }
+};
+
+using IntegrationGpuDeterministicActivationBackwardFp32 = DeterministicActivationBackward<float>;
+using IntegrationGpuDeterministicActivationBackwardFp16 = DeterministicActivationBackward<half>;
+
+// ============================================================================
 // Binary Pointwise Determinism Test
 // ============================================================================
 // No SKIP_IF_WINDOWS/SKIP_IF_ASAN here either, for the same reason as unary
@@ -1159,6 +1253,32 @@ INSTANTIATE_TEST_SUITE_P(
     Smoke,
     IntegrationGpuDeterministicUnaryActivationFp16,
     testing::ValuesIn(test_activation_common::createFwdActivationSmokeCases()));
+
+// ============================================================================
+// Activation Backward Determinism Tests
+// ============================================================================
+
+TEST_P(IntegrationGpuDeterministicActivationBackwardFp32, Determinism)
+{
+    runDeterminismTest();
+}
+
+TEST_P(IntegrationGpuDeterministicActivationBackwardFp16, Determinism)
+{
+    runDeterminismTest();
+}
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicActivationBackwardFp32,
+                         testing::Values(PointwiseMode::RELU_BWD,
+                                         PointwiseMode::SIGMOID_BWD,
+                                         PointwiseMode::TANH_BWD));
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicActivationBackwardFp16,
+                         testing::Values(PointwiseMode::RELU_BWD,
+                                         PointwiseMode::SIGMOID_BWD,
+                                         PointwiseMode::TANH_BWD));
 
 // ============================================================================
 // Binary Pointwise Determinism Tests
