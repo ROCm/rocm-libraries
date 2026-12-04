@@ -205,6 +205,10 @@ briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FA
 The fused convolution, bias, and activation plans (the fusion API) and the batchnorm inference
 plans were captured on the first execution with no extra setup.
 
+Standalone RMSNorm forward plans lazily compile and load their MIOpen kernel on the first
+``execute()`` for a given data type and flattened shape. Run the plan eagerly once before capture
+to avoid compilation during capture.
+
 Test an engine with the integration tests
 =========================================
 
