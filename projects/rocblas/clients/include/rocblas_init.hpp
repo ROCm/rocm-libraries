@@ -35,6 +35,20 @@
 #endif
 #include <vector>
 
+// Multiplier applied to the sum of the absolute values of the off-diagonal entries to make the
+// diagonal of a diagonally dominant triangular matrix. For complex types the diagonal gets a
+// nonzero imaginary part (the multiplier has magnitude 1.01 and phase atan(0.8/0.6)), so that
+// routines that must conjugate the diagonal (e.g. trsm with transA=C) are distinguished from
+// ones that do not. For real types it is 1.01.
+template <typename T>
+T diagonally_dominant_multiplier()
+{
+    if constexpr(rocblas_is_complex<T>)
+        return T(1.01 * 0.6, 1.01 * 0.8);
+    else
+        return T(1.01);
+}
+
 //!
 //! @brief enum to check for NaN initialization of the Input vector/matrix
 //!
@@ -307,8 +321,8 @@ void rocblas_init_matrix(rocblas_check_matrix_type matrix_type,
                 A[i + j * lda] = value;
             }
 
-        const T multiplier = T(
-            1.01); // Multiplying factor to slightly increase the base value of (abs_sum_off_diagonal_row + abs_sum_off_diagonal_col) dominant diagonal element. If tests fail and it seems that there are numerical stability problems, try increasing multiplier, it should decrease the condition number of the matrix and thereby avoid numerical stability issues.
+        // Multiplying factor to slightly increase the base value of (abs_sum_off_diagonal_row + abs_sum_off_diagonal_col) dominant diagonal element. If tests fail and it seems that there are numerical stability problems, try increasing multiplier, it should decrease the condition number of the matrix and thereby avoid numerical stability issues.
+        const T multiplier = diagonally_dominant_multiplier<T>();
 
         if(uplo == 'U') // rocblas_fill_upper
         {
@@ -472,8 +486,8 @@ void rocblas_init_matrix(rocblas_check_matrix_type matrix_type,
                     A[i + j * lda] = value;
                 }
 
-            const T multiplier = T(
-                1.01); // Multiplying factor to slightly increase the base value of (abs_sum_off_diagonal_row + abs_sum_off_diagonal_col) dominant diagonal element. If tests fail and it seems that there are numerical stability problems, try increasing multiplier, it should decrease the condition number of the matrix and thereby avoid numerical stability issues.
+            // Multiplying factor to slightly increase the base value of (abs_sum_off_diagonal_row + abs_sum_off_diagonal_col) dominant diagonal element. If tests fail and it seems that there are numerical stability problems, try increasing multiplier, it should decrease the condition number of the matrix and thereby avoid numerical stability issues.
+            const T multiplier = diagonally_dominant_multiplier<T>();
 
             if(uplo == 'U') // rocblas_fill_upper
             {
