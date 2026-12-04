@@ -1038,6 +1038,23 @@ namespace
                && std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
     }
 
+    // Rebuilds each problem's MX scale descriptors the way a gfx1250 runner builds them (K blocks
+    // padded to 128 / block, the free dimension unpadded), whatever device runs the test:
+    // ClientProblemFactory pads the free dimension to 32 and the K blocks to 8 on a gfx950
+    // runner. Call it before constructing the DataInitialization, so the buffers follow these
+    // descriptors.
+    void useGfx1250ScaleDescriptors(TensileLite::Client::ClientProblemFactory const& factory)
+    {
+        for(auto const& problem : factory.problems())
+        {
+            auto& gemm = dynamic_cast<ContractionProblemGemm&>(*problem);
+            if(gemm.mxBlockA())
+                gemm.setMXScaleA(gemm.mxTypeA(), gemm.mxBlockA(), {}, false, gemm.mxBlockFreeA());
+            if(gemm.mxBlockB())
+                gemm.setMXScaleB(gemm.mxTypeB(), gemm.mxBlockB(), {}, false, gemm.mxBlockFreeB());
+        }
+    }
+
     TensileLite::Client::po::variables_map
         makeMXLaunchArgs(std::vector<std::vector<size_t>> const& problemSizes)
     {
@@ -1765,7 +1782,8 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
     setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
     setOption(args, "verify-upload-skip", true);
     TensileLite::Client::ClientProblemFactory factory(args);
-    MXReuseProbe                              init(args, factory);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe init(args, factory);
     init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel runs
     auto*       problem = factory.problems()[0].get();
     auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
@@ -1797,7 +1815,9 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
 // The default upload (the kernel's InMemorySwizzle, with no --mx-scale-format) swizzles the
 // canonical scales in prepareGPUInputs; --mx-scale-format 1 builds the swizzled copy from the
 // generator's scales. Both must give a gfx1250 kernel the same bytes in every orientation, a
-// partial trailing K block included.
+// partial trailing K block included, and across groups of 128 / block K blocks (K = 161 and 256).
+// The descriptors are the gfx1250 ones whatever device runs the test (a gfx950 runner pads the
+// free dimension, which would move the second group).
 TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
 {
     int deviceCount = 0;
@@ -1807,7 +1827,7 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
                               "Contraction_l_Ailk_Bljk_Cijk_Dijk",
                               "Contraction_l_Ailk_Bjlk_Cijk_Dijk",
                               "Contraction_l_Alik_Bjlk_Cijk_Dijk"})
-        for(size_t k : {size_t(128), size_t(33)})
+        for(size_t k : {size_t(128), size_t(33), size_t(161), size_t(256)})
         {
             SCOPED_TRACE(std::string(layout) + " K " + std::to_string(k));
             // Uploads the scales of A and B the way a gfx1250 kernel with this format reads them.
@@ -1816,7 +1836,8 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
                 setOption(args, "problem-identifier", std::string(layout));
                 setOption(args, "mx-scale-format", clientFormat);
                 TensileLite::Client::ClientProblemFactory factory(args);
-                MXReuseProbe                              init(args, factory);
+                useGfx1250ScaleDescriptors(factory);
+                MXReuseProbe init(args, factory);
                 init.useGfx1250ScaleLayout(); // host transform only; no kernel runs
                 auto*               problem = factory.problems()[0].get();
                 auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
@@ -1899,10 +1920,12 @@ TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
 // The GFX1250 swizzle groups 128 / block K blocks per free element (or, with MXBlockFree > 1, per
 // free tile) in every orientation, and the scale tensor pads K blocks to 128 / block as well, so
 // each swizzled batch fills its slot at the descriptor's batch stride. With K along the columns
-// (non-transposed A, M = 50, K = 128) scale (tile t, K block kb) lands at
+// (non-transposed A, M = 50) scale (tile t, K block kb) lands at
 // (kb / 4) * tiles * 4 + t * 4 + kb % 4 of its batch, for one and two batches, with one and two
-// free elements per scaling tile. Grouping the free dimension instead used to need more bytes
-// than the slot holds.
+// free elements per scaling tile. K = 161 has six K blocks, the last one partial, padded to eight:
+// the second group checks the stride between groups, and the two padding blocks must upload as
+// zero in every batch. Grouping the free dimension instead used to need more bytes than the slot
+// holds. The descriptors are the gfx1250 ones whatever device runs the test.
 TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
 {
     int deviceCount = 0;
@@ -1910,18 +1933,25 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
         GTEST_SKIP() << "No HIP device";
     struct Case
     {
-        size_t batches, freeBlock;
+        size_t batches, freeBlock, k;
     };
-    for(Case c : {Case{1, 1}, Case{2, 1}, Case{1, 2}, Case{2, 2}})
+    for(Case c : {Case{1, 1, 128},
+                  Case{2, 1, 128},
+                  Case{1, 2, 128},
+                  Case{2, 2, 128},
+                  Case{1, 1, 161},
+                  Case{2, 1, 161},
+                  Case{2, 2, 161}})
     {
         SCOPED_TRACE("batches " + std::to_string(c.batches) + " free block "
-                     + std::to_string(c.freeBlock));
-        auto args = makeMXLaunchArgs({{50, 64, c.batches, 128}});
+                     + std::to_string(c.freeBlock) + " K " + std::to_string(c.k));
+        auto args = makeMXLaunchArgs({{50, 64, c.batches, c.k}});
         setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
         setOption(args, "mx-a-free-block", int(c.freeBlock));
         setOption(args, "verify-upload-skip", true);
         TensileLite::Client::ClientProblemFactory factory(args);
-        MXReuseProbe                              init(args, factory);
+        useGfx1250ScaleDescriptors(factory);
+        MXReuseProbe init(args, factory);
         init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel
         auto*               problem = factory.problems()[0].get();
         auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
@@ -1936,20 +1966,29 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
         auto const&  sa        = gemm.mxsa();
         size_t const tiles     = sa.sizes()[0];
         size_t const kBlocks   = sa.sizes()[1];
+        size_t const active    = (c.k + 31) / 32;
         size_t const dimk      = 128 / 32;
         size_t const batchStep = c.batches > 1 ? sa.strides()[2] : 0;
         ASSERT_EQ(tiles, (50 + c.freeBlock - 1) / c.freeBlock);
-        ASSERT_EQ(kBlocks % dimk, 0u);
+        ASSERT_EQ(kBlocks, (active + dimk - 1) / dimk * dimk);
         auto const canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
         auto const device    = deviceMXScaleA(inputs, gemm);
         ASSERT_LE((c.batches - 1) * batchStep + tiles * kBlocks, device.size());
         for(size_t b = 0; b < c.batches; b++)
             for(size_t kb = 0; kb < kBlocks; kb++)
                 for(size_t t = 0; t < tiles; t++)
-                    ASSERT_EQ(
-                        device[b * batchStep + (kb / dimk) * tiles * dimk + t * dimk + kb % dimk],
-                        canonical[b * batchStep + kb * sa.strides()[1] + t * sa.strides()[0]])
-                        << "batch " << b << " tile " << t << " K block " << kb;
+                {
+                    uint8_t const got
+                        = device[b * batchStep + (kb / dimk) * tiles * dimk + t * dimk + kb % dimk];
+                    if(kb < active)
+                        ASSERT_EQ(
+                            got,
+                            canonical[b * batchStep + kb * sa.strides()[1] + t * sa.strides()[0]])
+                            << "batch " << b << " tile " << t << " K block " << kb;
+                    else
+                        ASSERT_EQ(got, 0)
+                            << "padding: batch " << b << " tile " << t << " K block " << kb;
+                }
         init.postProblem();
     }
 }
