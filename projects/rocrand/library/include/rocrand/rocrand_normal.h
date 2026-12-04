@@ -883,8 +883,20 @@ float rocrand_normal(rocrand_state_xorwow* state)
 __forceinline__ __device__ __host__
 float2 rocrand_normal2(rocrand_state_xorwow* state)
 {
+#if defined(ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH)
+    unsigned int state1, state2;
+    state->next2(state1, state2);
+    #if defined(ROCRAND_BOX_MULLER_SETPRIO) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    // Opt-in: the XORWOW steps (integer work) at the caller's priority, the Box-Muller
+    // transform (transcendental work) at priority 1, so that a wave holding transcendental
+    // work is picked first and overlaps with other waves' generator steps; box_muller sets
+    // the priority back to 0.
+    __builtin_amdgcn_s_setprio(1);
+    #endif
+#else
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
+#endif
     return rocrand_device::detail::normal_distribution2(state1, state2);
 }
 
