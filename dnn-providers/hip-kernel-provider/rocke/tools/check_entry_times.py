@@ -72,13 +72,17 @@ own name, well inside the CI step.
 A projection divides an entry's recorded time over its shards, so tests added
 to an entry do not move it. So ``check`` also fails a collected split pytest
 entry (``check`` lists the cases of split entries only; an unsplit entry's
-growth is not judged) that selects more tests than its recorded time covers: ``record`` keeps,
-with each pytest entry's time, the number of tests the run it measured ran
-(``test_counts``: every process's summary line, over every shard of a whole
-run), and the grown entry fails until its time is re-recorded from a run of
-its current tests. An entry without a count (a column recorded before counts
-existed, a runner that is not pytest, logs without a whole run of it) cannot
-be judged; ``check`` names it and fails nothing for it.
+growth is not judged) that selects more tests than its recorded time covers:
+``record`` keeps, with each pytest entry's time, the number of tests the run it
+measured ran (``test_counts``: every process's summary line, over every shard
+of a whole run), and the grown entry fails until its time is re-recorded from a
+run of its current tests. An entry without a count (a column recorded before
+counts existed, a runner that is not pytest, logs without a whole run of it)
+cannot be judged; ``check`` names it and fails nothing for it. Neither can a
+build that makes the C++ engine's Python modules (``--build-makes-engine-modules``,
+which its CTest entry passes when the build has ``ROCKE_BUILD_PYBIND`` on): CI's
+build does not make them, so there entries select tests that CI does not run,
+and ``check`` says growth is not judged instead of comparing their counts.
 
 ``check`` also prints the projection of each tier in ``SCHEDULED_TIERS``
 (comprehensive), which has no budget yet, and fails on nothing there. Its
@@ -1505,15 +1509,19 @@ def _check(arguments: argparse.Namespace) -> int:
     for verdict in evaluate_tiers(entries, column, entry_keys, SCHEDULED_TIERS):
         print(scheduled_tier_report(verdict, entries, seconds))
     uncounted = uncounted_entries(entry_keys, column)
-    if uncounted:
+    if uncounted and not arguments.build_makes_engine_modules:
         print(
             "growth not judged, as no test count is recorded for them: "
             + ", ".join(uncounted)
         )
-    breaches = [
-        *tier_breaches(entries, column, verdicts),
-        *grown_entry_breaches(entry_keys, column),
-    ]
+    breaches = tier_breaches(entries, column, verdicts)
+    if arguments.build_makes_engine_modules:
+        print(
+            "growth not judged: this build makes the C++ engine's Python modules, "
+            "which CI's build does not, so its entries select tests CI does not run"
+        )
+    else:
+        breaches += grown_entry_breaches(entry_keys, column)
     for breach in breaches:
         print(f"FAIL {breach}")
     return 1 if breaches else 0
@@ -1701,6 +1709,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="the operating system whose registration is listed (default: this one)",
     )
     _add_registration_source(check)
+    check.add_argument(
+        "--build-makes-engine-modules",
+        action="store_true",
+        help=(
+            "the build makes the C++ engine's Python modules, which CI's build "
+            "does not: do not judge entries' growth against CI's test counts"
+        ),
+    )
     add_shard_argument(
         check,
         help="check only on the CI shard that keeps this check's one case",

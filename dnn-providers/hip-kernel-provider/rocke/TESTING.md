@@ -1422,12 +1422,16 @@ show on that shard. It fails when:
   exactly one source, the description of the run that measured it;
 - a collected split pytest entry selects more tests than its recorded time
   covers (the column's `test_counts`; the check lists the cases of split
-  entries only, so an unsplit entry's growth is not judged). The projection divides an entry's
-  recorded time over its shards, so tests added to an entry would not move it:
-  the grown entry fails until its time is re-recorded from a run of its
-  current tests. An entry without a recorded count (a column recorded before
-  counts existed, a runner that is not pytest, or one whose logs hold no
-  whole run) is named as not judged and fails nothing.
+  entries only, so an unsplit entry's growth is not judged). The projection
+  divides an entry's recorded time over its shards, so tests added to an entry
+  would not move it: the grown entry fails until its time is re-recorded from
+  a run of its current tests. An entry without a recorded count (a column
+  recorded before counts existed, a runner that is not pytest, or one whose
+  logs hold no whole run) is named as not judged and fails nothing. A build
+  that makes the C++ engine's Python modules (`ROCKE_BUILD_PYBIND` on) passes
+  `--build-makes-engine-modules`: CI's build does not make them, so there
+  entries select tests CI does not run, and the check says growth is not
+  judged instead of comparing their counts with CI's.
 
 It also prints the comprehensive tier's projection per shard against the 1800 s
 step and names the comprehensive entries with no time; that line fails nothing

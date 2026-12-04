@@ -906,9 +906,16 @@ if(ROCKE_INSTALL_TESTS)
     # Would every entry of this registration fit its CI shard budget? Run
     # from the CTest directory, the check lists the registration there.
     # It is one case of its own, so a sharded tier runs it on one shard only.
+    # A build that makes the C++ engine's Python modules selects tests CI's
+    # build does not run, so the check does not judge entries' growth there.
     if(EXISTS "${_ROCKE_ENTRY_TIME_CHECK}")
+      get_property(_rocke_built_engine_modules GLOBAL PROPERTY ROCKE_ENGINE_PYTHON_MODULES)
+      set(_rocke_entry_time_check_options "")
+      if(_rocke_built_engine_modules)
+        set(_rocke_entry_time_check_options " --build-makes-engine-modules")
+      endif()
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-             "add_test(rocke_entry_time_check python \"${ROCKE_TEST_CTEST_REL}tests/tools/check_entry_times.py\" check --ctest-dir . --rocke-shard-from-gtest-env)\n"
+             "add_test(rocke_entry_time_check python \"${ROCKE_TEST_CTEST_REL}tests/tools/check_entry_times.py\" check --ctest-dir . --rocke-shard-from-gtest-env${_rocke_entry_time_check_options})\n"
              "set_tests_properties(rocke_entry_time_check PROPERTIES\n"
              "  LABELS \"ckc;python;host;standard\"\n"
              "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"

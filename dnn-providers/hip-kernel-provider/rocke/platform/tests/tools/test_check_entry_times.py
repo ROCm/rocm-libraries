@@ -1451,6 +1451,25 @@ def test_check_fails_an_entry_that_selects_more_tests_than_its_time_covers(
     ) in capsys.readouterr().out
 
 
+def test_a_build_with_the_engine_modules_does_not_judge_growth(
+    tmp_path, capsys
+) -> None:
+    """A build that makes the C++ engine's Python modules selects tests CI's
+    build does not run, so its counts are not compared with CI's: the grown
+    entry passes there, and the check says why."""
+    covered = len(HEAVY) + len(LIGHT)
+    argv = _grown_sweep_check(tmp_path, {"rocke_library_gpu_pytest": covered})
+    with (tmp_path / "tree" / "test_sweep.py").open("a", encoding="utf-8") as tests:
+        tests.write("\n\ndef test_added():\n    pass\n")
+    assert check.main([*argv, "--build-makes-engine-modules"]) == 0
+    out = capsys.readouterr().out
+    assert "selects" not in out
+    assert (
+        "growth not judged: this build makes the C++ engine's Python modules, "
+        "which CI's build does not, so its entries select tests CI does not run"
+    ) in out
+
+
 def test_check_names_an_entry_whose_growth_it_cannot_judge(tmp_path, capsys) -> None:
     """Without a recorded count the growth is unjudged: named, not failed."""
     assert check.main(_grown_sweep_check(tmp_path, None)) == 0
