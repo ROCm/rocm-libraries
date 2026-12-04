@@ -97,6 +97,13 @@ try
         return rocblas_set_optimal_device_memory_size(handle, size_Acpy, size_J, size_norms,
                                                       size_top, size_bottom, size_completed);
 
+    {
+        bool const has_work = (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
     // memory workspace allocation
     void *Acpy, *J, *norms, *top, *bottom, *completed;
     rocblas_device_malloc mem(handle, size_Acpy, size_J, size_norms, size_top, size_bottom,

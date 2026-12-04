@@ -109,6 +109,13 @@ try
                                                       size_work3, size_work4, size_work5,
                                                       size_work6, size_iinfo);
 
+    {
+        bool const has_work = (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
     // memory workspace allocation
     void *scalars, *work1, *work2, *work3, *work4, *work5, *work6, *iinfo;
     rocblas_device_malloc mem(handle, size_scalars, size_work1, size_work2, size_work3, size_work4,

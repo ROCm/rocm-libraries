@@ -98,6 +98,13 @@ try
             handle, size_scalars, size_workE, size_workTau, size_workVec, size_workSplits,
             size_work1, size_work2, size_work3, size_work4, size_workArr);
 
+    {
+        bool const has_work = (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
     // memory workspace allocation
     void *scalars, *work1, *work2, *work3, *work4, *workE, *workVec, *workSplits, *workTau, *workArr;
     rocblas_device_malloc mem(handle, size_scalars, size_workE, size_workTau, size_workVec,
