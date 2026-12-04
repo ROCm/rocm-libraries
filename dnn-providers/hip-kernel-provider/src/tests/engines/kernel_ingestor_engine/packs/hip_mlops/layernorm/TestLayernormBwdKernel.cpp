@@ -468,3 +468,18 @@ TEST(TestLayernormBwdKernelConfig, ScaleBiasLaunchesCoverEveryInnerElementForAny
         }
     }
 }
+
+TEST(TestLayernormBwdKernel, BuildPassesOneRowPerWorkgroupAndNoVectors)
+{
+    // The backward kernels never vectorize or share a block between rows, whatever the shape: an
+    // inner size every vector width divides, and a short one.
+    for(const auto& [dims, strides] : {std::pair<std::vector<int64_t>, std::vector<int64_t>>{
+                                           {1, 3, 224, 224}, {150528, 50176, 224, 1}},
+                                       {{1, 2, 4, 4}, {32, 16, 4, 1}}})
+    {
+        auto [fbb, params] = createParamsFromGraph(strides, dims);
+        const auto options = defaultBuild(params).options;
+        EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_BLOCK_Y=1"));
+        EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_VEC_SIZE=1"));
+    }
+}

@@ -75,7 +75,9 @@ constexpr int64_t rowLocalSize(int64_t innerSize)
 /// row is short (about 4 elements per thread), the block is 2D: y is the stride position and
 /// one block handles one outer index. Threads that differ in y then read adjacent addresses,
 /// so the loads coalesce, and the block is no longer mostly idle. Otherwise one block handles
-/// one row: x = @p localSize and y = 1.
+/// one row: x = @p localSize and y = 1. In a 2D block each thread covers about 4 elements of its
+/// row, as in rowLocalSize(): x is the row length rounded up to a power of two, over 4. A wider x
+/// would leave most of a short row's threads idle.
 struct RowBlockShape
 {
     int64_t x;
@@ -99,10 +101,20 @@ constexpr RowBlockShape rowBlockShape(int64_t innerSize, int64_t stride, int64_t
             {
                 size *= 2;
             }
-            return {std::min(size, rowThreads), stride};
+            return {std::max<int64_t>(size / ELEMENTS_PER_THREAD, 1), stride};
         }
     }
     return {localSize, 1};
+}
+
+/// The default workgroup of the layernorm forward: the full 1024-thread budget when that lets
+/// the strided rows of one outer index share a 2D block (rowBlockShape()), else the workgroup
+/// sized to the row (rowLocalSize()). A budget sized to the row alone would keep a short strided
+/// row 1D whenever the stride exceeds it.
+constexpr int64_t defaultFwdLocalSize(int64_t innerSize, int64_t stride)
+{
+    constexpr int64_t MAX_SIZE = 1024;
+    return rowBlockShape(innerSize, stride, MAX_SIZE).y > 1 ? MAX_SIZE : rowLocalSize(innerSize);
 }
 
 /// Elements per vectorized access: only contiguous rows whose length divides evenly, so every

@@ -45,7 +45,7 @@ public:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* scale() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* mean() const;
 
-    // The widest workgroup, and the one whose launch the applicability checks assume.
+    // The widest workgroup.
     static constexpr int64_t LOCAL_SIZE = 1024;
 
 private:
@@ -56,7 +56,8 @@ private:
 };
 
 /// The launch heuristics' configuration for @p params: a workgroup sized to the row length
-/// (rowLocalSize()).
+/// (rowLocalSize()), or the widest when strided rows can share a 2D block
+/// (defaultFwdLocalSize()).
 LayernormFwdConfig defaultLayernormFwdConfig(const LayernormFwdParams& params);
 
 /// The launch of a problem of the given sizes, a workgroup of @p localSize threads per row (or
