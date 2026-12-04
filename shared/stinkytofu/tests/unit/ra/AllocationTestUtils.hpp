@@ -145,7 +145,7 @@ class AllocationSetup {
           target_(AsmTargetRegisters::forFunction(function)),
           constraints_(markAndBuild(function, target_, rules_)),
           loops_(detectLoops(function)),
-          ruleIntervals_(applyEarlyClobber(function, intervals_, rules_, constraints_)),
+          ruleIntervals_(applyRuleWidening(function, intervals_, rules_, constraints_)),
           scope_(buildScope(constraints_, ruleIntervals_, allocate, region)),
           context_{function, ruleIntervals_, target_, constraints_, loops_, rules_, scope_} {}
 

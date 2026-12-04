@@ -219,7 +219,7 @@ class AllocationConstraints {
 
     /// Each source an instruction still reads after it starts writing, as the
     /// limitsOverlap rules say, in program order. Collected with their in-place
-    /// ties, so applyEarlyClobber need not ask the rules again.
+    /// ties, so applyRuleWidening need not ask the rules again.
     std::span<const std::pair<const StinkyInstruction*, SSAValueID>> readLate() const {
         return readLate_;
     }

@@ -242,7 +242,7 @@ TEST_F(Gfx1250AllocationRulesTest, WithoutTheCapabilityNoRangeIsWidened) {
 
     const AllocationRules rules = gfx1250Rules(/*xnack=*/false);
     const SSALiveIntervals base = computeSSALiveIntervals(*func);
-    EXPECT_EQ(applyEarlyClobber(*func, base, rules).toString(), base.toString());
+    EXPECT_EQ(applyRuleWidening(*func, base, rules).toString(), base.toString());
 }
 
 TEST_F(Gfx1250AllocationRulesTest, ForcedActiveItSeparatesTheDestinationFromTheAddress) {
@@ -268,7 +268,7 @@ TEST_F(Gfx1250AllocationRulesTest, ForcedActiveItSeparatesTheDestinationFromTheA
     // share a register. With it they may not.
     EXPECT_FALSE(base.overlap(address->valueId(), result->valueId()));
     EXPECT_TRUE(
-        applyEarlyClobber(*func, base, rules).overlap(address->valueId(), result->valueId()));
+        applyRuleWidening(*func, base, rules).overlap(address->valueId(), result->valueId()));
 }
 
 TEST_F(Gfx1250AllocationRulesTest, ForcedActiveTheColouringKeepsThemApart) {

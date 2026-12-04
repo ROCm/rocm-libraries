@@ -46,7 +46,8 @@ STINKYTOFU_EXPORT std::string copiesText(size_t copies);
 /// Where split copies go, and what they copy.
 struct SplitPoint {
     const BasicBlock* block = nullptr;
-    /// The copies go before this; null for the end of the block.
+    /// The copies go before this; null for the end of the block. It can be a
+    /// copy an earlier round inserted, which erasing the copies frees.
     const IRBase* before = nullptr;
     /// The registers copied here, one per DWORD unit, in register order.
     std::vector<uint32_t> indexes;
@@ -67,9 +68,10 @@ struct SplitPlan {
     /// Where the copies go, each point with its registers. Empty unless the
     /// kind is built and its copies could be placed.
     std::vector<SplitPoint> points;
-    /// For a kind not built yet, the block its copies would go in or around:
-    /// where a local split meets its blockers, the header of the loop a region
-    /// split goes around, or the block of a use split's deepest read.
+    /// The block where a local split meets its blockers, which its copies go
+    /// in; for a kind not built yet, the header of the loop a region split goes
+    /// around, or the block of a use split's deepest read. Null for a merge
+    /// split, whose one point names its block.
     const BasicBlock* where = nullptr;
     /// The copies the plan inserts or, for a kind not built yet, roughly would.
     size_t copies = 0;

@@ -614,10 +614,11 @@ AllocationRules placedBy(AllocationRules rules, RegisterAllocationOptions::Matri
     return rules;
 }
 
-/// Write \p allocated into the operands, the only step that changes the
-/// function. A message when destruction refuses, nullopt otherwise. \p warnings
-/// receives what the symbol sync found suspect. \p splitCopies says whether the
-/// program holds split copies, the ones left as moves to themselves erased.
+/// Write \p allocated into the operands. Once that succeeds the function is
+/// committed to this colouring, and no other can be tried. A message when
+/// destruction refuses, nullopt otherwise. \p warnings receives what the symbol
+/// sync found suspect. \p splitCopies says whether the program holds split
+/// copies, the ones left as moves to themselves erased.
 std::optional<std::string> applyColouring(Function& function, const AllocationResult& allocated,
                                           const RegisterAllocationOptions& options,
                                           bool splitCopies, std::string* warnings) {
@@ -776,7 +777,7 @@ struct RuleRun {
           placement(matrix),
           rules(std::move(resolved)),
           constraints(AllocationConstraints::build(facts.function, facts.target, rules)),
-          ruleIntervals(applyEarlyClobber(facts.function, facts.intervals, rules, constraints)),
+          ruleIntervals(applyRuleWidening(facts.function, facts.intervals, rules, constraints)),
           regionScope(
               regionScopeOf(constraints, ruleIntervals, facts.options.allocate, facts.regionEnd)) {}
 
@@ -1089,6 +1090,81 @@ std::pair<int, int> vgprWaves(const Function& function, const SSALiveIntervals& 
             wavesForVgprs(function, std::max<uint32_t>(intervals.peakPressure(RegType::V), 1))};
 }
 
+/// The colouring occupancy=best keeps, who made it, and, when that is not the
+/// first that coloured, why.
+struct BestColouring {
+    Expected<AllocationResult> result;
+    RegisterAllocator* winner = nullptr;
+    std::string occupancyNote;
+};
+
+/// Under occupancy=best, once chain[\p first] coloured \p run as \p trial under
+/// \p bank: the colouring to report and apply. One that runs fewer waves than
+/// the rule ranges allow is a near miss, so the rest of the chain under \p
+/// bank, and the whole chain under each later choice in \p banks, are tried,
+/// and the one that runs the most waves is coloured again, the earlier of
+/// equals. What refused before the near miss would refuse again, so it is not
+/// tried. When applying the one kept is refused, the first is kept instead.
+BestColouring colourForOccupancy(const RuleRun& run, std::span<RegisterAllocator* const> chain,
+                                 size_t first,
+                                 std::span<const RegisterAllocationOptions::Quadrant> banks,
+                                 RegisterAllocationOptions::Quadrant bank, const MatrixNote& note,
+                                 const AllocationResult& trial, Report* report) {
+    using Quadrant = RegisterAllocationOptions::Quadrant;
+    const Function& function = run.facts.function;
+    RegisterAllocator* const allocator = chain[first];
+    // The widened ranges are the floor no colouring under these rules goes
+    // below.
+    const SSALiveIntervals& floor = run.ruleIntervals;
+    const auto [firstWaves, peakWaves] = vgprWaves(function, floor, trial);
+    int bestWaves = firstWaves;
+    RegisterAllocator* winner = allocator;
+    Quadrant winnerBank = bank;
+    const size_t current =
+        static_cast<size_t>(std::find(banks.begin(), banks.end(), bank) - banks.begin());
+    for (size_t b = current; b < banks.size() && bestWaves < peakWaves; ++b) {
+        for (size_t a = b == current ? first + 1 : 0; a < chain.size() && bestWaves < peakWaves;
+             ++a) {
+            Expected<AllocationResult> other =
+                colourWith(run, *chain[a], banks[b], note, nullptr, nullptr, false);
+            if (other.hasError()) continue;
+            const int waves = vgprWaves(function, floor, *other).first;
+            if (waves <= bestWaves) continue;
+            bestWaves = waves;
+            winner = chain[a];
+            winnerBank = banks[b];
+        }
+    }
+    // The bank is named only when it is what changed.
+    const auto under = [&](Quadrant choice) {
+        return winnerBank != bank ? std::string(" under quadrant=") + quadrantName(choice)
+                                  : std::string();
+    };
+    std::string occupancyNote;
+    if (winner != allocator || winnerBank != bank) {
+        occupancyNote = "for " + std::to_string(bestWaves) + " waves" + under(winnerBank) +
+                        ", since " + allocator->name() + under(bank) + " ran " +
+                        std::to_string(firstWaves);
+    }
+    // Shape was refused under this bank, which says nothing of another.
+    MatrixNote winnerNote = note;
+    if (winnerBank != bank) winnerNote.shapeRefusal.clear();
+    Expected<AllocationResult> result =
+        colourWith(run, *winner, winnerBank, winnerNote, report, nullptr);
+    // The winner coloured as a trial, so only applying it can refuse here; the
+    // first colouring is then kept instead, and the summary says what it gave
+    // up.
+    if (result.hasError() && (winner != allocator || winnerBank != bank)) {
+        occupancyNote = "not the colouring for " + std::to_string(bestWaves) + " waves " +
+                        winner->name() + under(winnerBank) +
+                        " made, since applying it was refused: " +
+                        nested(withoutFunctionName(function, result.getError()));
+        winner = allocator;
+        result = colourWith(run, *allocator, bank, note, report, nullptr);
+    }
+    return {std::move(result), winner, std::move(occupancyNote)};
+}
+
 /// Colour \p function as it stands, as \p options ask: for each bank choice the
 /// options try, and under it each matrix placement, every allocator in \p chain
 /// in order, until one colours it. Only that colouring is reported and applied.
@@ -1154,61 +1230,13 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                     continue;
                 }
                 RegisterAllocator* winner = allocator;
-                Quadrant winnerBank = bank;
                 std::string occupancyNote;
                 if (compare) {
-                    // The widened ranges are the floor no colouring under these
-                    // rules goes below.
-                    const SSALiveIntervals& floor = runs[index]->ruleIntervals;
-                    const auto [firstWaves, peakWaves] = vgprWaves(function, floor, *result);
-                    int bestWaves = firstWaves;
-                    // A near miss: what refused before this colouring would refuse
-                    // again, so only the rest of the chain and the later banks are
-                    // tried.
-                    const size_t current = static_cast<size_t>(
-                        std::find(banks.begin(), banks.end(), bank) - banks.begin());
-                    for (size_t b = current; b < banks.size() && bestWaves < peakWaves; ++b) {
-                        for (size_t a = b == current ? first + 1 : 0;
-                             a < chain.size() && bestWaves < peakWaves; ++a) {
-                            Expected<AllocationResult> other = colourWith(
-                                *runs[index], *chain[a], banks[b], note, nullptr, nullptr, false);
-                            if (other.hasError()) continue;
-                            const int waves = vgprWaves(function, floor, *other).first;
-                            if (waves <= bestWaves) continue;
-                            bestWaves = waves;
-                            winner = chain[a];
-                            winnerBank = banks[b];
-                        }
-                    }
-                    // The bank is named only when it is what changed.
-                    const auto under = [&](Quadrant choice) {
-                        return winnerBank != bank
-                                   ? std::string(" under quadrant=") + quadrantName(choice)
-                                   : std::string();
-                    };
-                    if (winner != allocator || winnerBank != bank) {
-                        occupancyNote = "for " + std::to_string(bestWaves) + " waves" +
-                                        under(winnerBank) + ", since " + allocator->name() +
-                                        under(bank) + " ran " + std::to_string(firstWaves);
-                    }
-                    // Shape was refused under this bank, which says nothing of
-                    // another.
-                    MatrixNote winnerNote = note;
-                    if (winnerBank != bank) winnerNote.shapeRefusal.clear();
-                    result =
-                        colourWith(*runs[index], *winner, winnerBank, winnerNote, report, nullptr);
-                    // The winner coloured as a trial, so only applying it can
-                    // refuse here; the first colouring is then kept instead,
-                    // and the summary says what it gave up.
-                    if (result.hasError() && (winner != allocator || winnerBank != bank)) {
-                        occupancyNote = "not the colouring for " + std::to_string(bestWaves) +
-                                        " waves " + winner->name() + under(winnerBank) +
-                                        " made, since applying it was refused: " +
-                                        nested(withoutFunctionName(function, result.getError()));
-                        winner = allocator;
-                        winnerBank = bank;
-                        result = colourWith(*runs[index], *allocator, bank, note, report, nullptr);
-                    }
+                    BestColouring best = colourForOccupancy(*runs[index], chain, first, banks, bank,
+                                                            note, *result, report);
+                    result = std::move(best.result);
+                    winner = best.winner;
+                    occupancyNote = std::move(best.occupancyNote);
                     // As under occupancy=first, a colouring that cannot be
                     // applied is its allocator's refusal.
                     if (result.hasError()) {
@@ -1316,10 +1344,22 @@ struct SplitRecord {
         });
         return found == applied.end() ? nullptr : &*found;
     }
+
+    /// Forget the instruction each plan's copies go before, once the rounds are
+    /// over: it can be a copy an earlier round inserted, which erasing the
+    /// copies frees. What the report reads of a plan is its blocks.
+    void forgetAnchors() {
+        const auto forget = [](SplitPlan& plan) {
+            for (SplitPoint& point : plan.points) point.before = nullptr;
+        };
+        for (SplitPlan& plan : plans) forget(plan);
+        for (Applied& entry : applied) forget(entry.plan);
+        for (Skipped& entry : skipped) forget(entry.plan);
+    }
 };
 
-/// Colour \p function as colourOnce does and, under split=merges when nothing
-/// colours it, split and colour again for up to splitRounds rounds.
+/// Colour \p function as colourOnce does and, under split=merges or split=all
+/// when nothing colours it, split and colour again for up to splitRounds rounds.
 ///
 /// Each round inserts the copies of the plans the last refusal made, as long as
 /// they fit what is left of splitCopies, and lifts the edited function again as
@@ -1440,6 +1480,7 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
                             std::to_string(found == kept.end() ? 0 : found->second);
                 }
             }
+            split.forgetAnchors();
             return next;
         }
         keptTooMany = std::move(refused.keptTooMany);
@@ -1461,6 +1502,7 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
                            : "no round is left to make it"});
         }
     }
+    split.forgetAnchors();
 
     // No round inserted a copy, so the program is the one the pass was handed.
     if (split.rounds == 0)

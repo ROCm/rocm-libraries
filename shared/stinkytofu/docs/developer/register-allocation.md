@@ -41,7 +41,7 @@ flowchart TD
         Slots["SSASlotIndexes"] --> Intervals["SSALiveIntervals"]
         Target["AsmTargetRegisters"] --> Constraints["AllocationConstraints"]
         Rules["AllocationRules"] --> Constraints
-        Intervals --> Early["applyEarlyClobber"]
+        Intervals --> Early["applyRuleWidening"]
         Rules --> Early
     end
 
@@ -108,7 +108,7 @@ Everything but `function` is rebuilt on each call, in this order — `constraint
 | `target` | `AsmTargetRegisters::forFunction(function)` |
 | `constraints` | `AllocationConstraints::build(function, target, rules)` |
 | `loops` | `detectLoops(function)` |
-| allocator / verifier intervals | `applyEarlyClobber(function, intervals, rules)` — identical until a `clobbersEarly` or `limitsOverlap` rule is Active |
+| allocator / verifier intervals | `applyRuleWidening(function, intervals, rules)` — identical until a `clobbersEarly` or `limitsOverlap` rule is Active |
 | `scope` | `AllocationScope::wholeFunction`, or `upTo` when `regionEnd` is set, over the allocator intervals |
 
 A policy decides two things: which value to colour next, and which candidate to take when the first is occupied. It does not derive legality from operands, does not verify, and does not apply. It also never learns which chip it is running on: it queries `context.rules`, and that is what keeps every present and future policy subject to whatever table applies. Section 14 is the rules themselves.
@@ -408,7 +408,7 @@ Ranges are half-open, which gives two rules:
 
 No policy queries slot indexes directly; they are the coordinate system intervals are expressed in.
 
-An early-clobber destination starts at the `u` point instead of the `d` point, so it overlaps sources dying at that instruction. That widening is not this numbering: `applyEarlyClobber` derives a second interval set for the allocator and the verifier (section 14.4). The dump and the shadow report still read the unwidened ranges.
+An early-clobber destination starts at the `u` point instead of the `d` point, so it overlaps sources dying at that instruction. That widening is not this numbering: `applyRuleWidening` derives a second interval set for the allocator and the verifier (section 14.4). The dump and the shadow report still read the unwidened ranges.
 
 ## 5. Live intervals
 
@@ -505,7 +505,7 @@ Only allocatable classes have storage. EXEC, VCC, SCC, M0, literals, and memtoke
 
 The matrix is a utility rather than part of the interface: a linear-scan or graph-colouring policy may want a different structure and should not pay for this one.
 
-When a `clobbersEarly` or `limitsOverlap` rule is Active, the allocator and the verifier see the widened ranges from `applyEarlyClobber`, so `available()` refuses the reuse the rule forbids without the matrix knowing what a rule is.
+When a `clobbersEarly` or `limitsOverlap` rule is Active, the allocator and the verifier see the widened ranges from `applyRuleWidening`, so `available()` refuses the reuse the rule forbids without the matrix knowing what a rule is.
 
 ## 7. Target registers
 
@@ -1127,7 +1127,7 @@ The kernel name records only the mode: no tag for mode 0, so a kernel that does 
 | `TargetRegisterInfo` subclass per target | `AsmTargetRegisters` for the file, plus one `AllocationRules` table per triple |
 | `TargetSubtargetInfo` feature bits | `AsmCapsConfig`, the rules factory argument |
 | `MCOI::EARLY_CLOBBER` / `MCOI::TIED_TO` | `clobbersEarly` / `addRelations`, or `limitsOverlap` for both at once, as a WMMA's `"@earlyclobber $vdst,$vdst = $src2"` says. LLVM puts both on the operand; this IR has no operand flags, so both are derived from `InstFlag` plus operand shape |
-| `SlotIndex::Slot_EarlyClobber` | the widening in `applyEarlyClobber` (section 14.4). LLVM has 4 sub-slots, this has 2 |
+| `SlotIndex::Slot_EarlyClobber` | the widening in `applyRuleWidening` (section 14.4). LLVM has 4 sub-slots, this has 2 |
 | `TRI::getCostPerUse`, `AllocationOrder` | `baseCost`, honoured in `Greedy::pickBase` |
 | `VirtRegMap` | `AllocationResult` |
 | copy / preferred physreg | `PhysicalBinding` → `hintFor()` |
@@ -1284,7 +1284,7 @@ flowchart TD
     table -->|"addPreferences"| pref["Greedy::foldPairs"] --> pick
     table -->|"addRelations"| cons["AllocationConstraints::build"] --> offs["OffsetUnion"]
     table -->|"pinToProducer"| cons
-    table -->|"clobbersEarly"| adj["applyEarlyClobber"] --> mat["PhysRegMatrix::available"]
+    table -->|"clobbersEarly"| adj["applyRuleWidening"] --> mat["PhysRegMatrix::available"]
     table -->|"limitsOverlap: read late"| adj
     table -->|"limitsOverlap: in place"| cons
 
@@ -1298,7 +1298,7 @@ flowchart TD
     table -->|"any status"| audit["auditRules<br/>against the producer's colouring"]
 ```
 
-The dotted edge into the verifier is the whole difference between hard and soft: a price or a wish reaches the colouring but never the verifier. `auditRules` ignores status — its question is whether the *input* already breaks a rule. The widened ranges `applyEarlyClobber` makes are read once more outside the colouring: they set the floor the report's pressure lines measure against a wave more, and the peak `occupancy=best` searches up to (section 12.1, section 12.2), since no colouring under the rules goes below them. Honouring of the soft kinds is documented with greedy, because those sites are inside that policy; `legacy` still cannot violate the hard ones, because the verifier is the enforcement point.
+The dotted edge into the verifier is the whole difference between hard and soft: a price or a wish reaches the colouring but never the verifier. `auditRules` ignores status — its question is whether the *input* already breaks a rule. The widened ranges `applyRuleWidening` makes are read once more outside the colouring: they set the floor the report's pressure lines measure against a wave more, and the peak `occupancy=best` searches up to (section 12.1, section 12.2), since no colouring under the rules goes below them. Honouring of the soft kinds is documented with greedy, because those sites are inside that policy; `legacy` still cannot violate the hard ones, because the verifier is the enforcement point.
 
 **A pairing rule has two chances and needs neither.** `foldPairs` is the strong one: it puts both values in one block so they share by construction. It only applies when the rule would accept a single register for the pair, which the allocator discovers by asking `satisfiedBy(k, k)` — so a rule wanting its pair merely *near*, or *apart*, declines automatically and nothing in the allocator has to know what any rule means. Whatever is not folded is still scored in `pickBase`. And because folding asks placement for one long run where two shorter ones would have fitted, a refusal is retried with folding off: a soft rule may improve a colouring, never prevent one.
 
@@ -1320,7 +1320,7 @@ The dotted edge into the verifier is the whole difference between hard and soft:
 
 The only newly-conflicting values are those dying at `I`. That is the definition of early clobber.
 
-Two sets of ranges, on purpose. `applyEarlyClobber` derives a second set beside the pure one; the allocator, the scope, and the verifier read the widened ranges, while the shadow report reads the pure ones for the peaks it names. Widening raises peak pressure, and the report presents that as the program's pressure floor, so a rule-adjusted peak would report a floor the program does not have; only how far a loop is from a wave more is measured on the widened ranges, since no colouring goes below them (section 12.1). `SSALiveIntervals::withEarlierStarts` takes value/slot pairs and knows nothing about rules. Widening is monotone — a value already live at its override slot is untouched — and reaches back from the definition's segment, the first to start after the slot, which need not be the first in slot order when a block that reads the value is laid out before the one that defines it. `withLiveAt` ignores a slot past the function.
+Two sets of ranges, on purpose. `applyRuleWidening` derives a second set beside the pure one; the allocator, the scope, and the verifier read the widened ranges, while the shadow report reads the pure ones for the peaks it names. Widening raises peak pressure, and the report presents that as the program's pressure floor, so a rule-adjusted peak would report a floor the program does not have; only how far a loop is from a wave more is measured on the widened ranges, since no colouring goes below them (section 12.1). `SSALiveIntervals::withEarlierStarts` takes value/slot pairs and knows nothing about rules. Widening is monotone — a value already live at its override slot is untouched — and reaches back from the definition's segment, the first to start after the slot, which need not be the first in slot order when a block that reads the value is laid out before the one that defines it. `withLiveAt` ignores a slot past the function.
 
 This is a modelling shortcut with a stated expiry. Widening asserts something false about liveness (the destination is not readable at the `u` point) in order to get the right answer about interference, and it works only because range overlap *is* the interference model. If a real conflict relation ever appears, early clobber belongs there and this widening should be deleted. A required tie that contradicts early clobber is a rule-authoring error: `addRelations` demands they share while `clobbersEarly` demands they do not, and the colouring is refused.
 
