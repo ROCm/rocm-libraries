@@ -52,6 +52,7 @@ struct BlockFmhaPipelineQSKSVS
     static constexpr bool kPadHeadDimQ      = Problem::kPadHeadDimQ;
     static constexpr bool kPadHeadDimV      = Problem::kPadHeadDimV;
     static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasSink          = Problem::kHasSink;
     static constexpr auto BiasEnum          = Problem::BiasEnum;
     static constexpr bool kStoreLSE         = Problem::kStoreLSE;
     static constexpr bool kHasDropout       = Problem::kHasDropout;
