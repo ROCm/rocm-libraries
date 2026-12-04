@@ -1150,21 +1150,41 @@ struct MxGemmKernel
                                          {0, 0},
                                        c_block_tile.get_tile_distribution());
         s_wait_tensorcnt_barrier<0, 0>(); // the pipeline's LDS use is over
-        auto acc = c_block_tile;
-        EpiloguePipeline{}.cast_lds_tile(acc, in_lds);
-        block_sync_lds();
-        CK_EXP_STAMP(2); // partial tile staged in LDS
         const auto g_view = make_naive_tensor_view<address_space_enum::global>(
             ws + t.piece * slice, make_tuple(M, N), make_tuple(N, 1), number<1>{}, number<1>{});
         const TDMConfig cfg{};
-        // the other pieces' bands: one TDM store per band of kM / kB rows for 2, 4 or 8 pieces,
-        // else kBand rows at a time
-        const auto store_bands = [&](auto kb_c) {
-            constexpr index_t kB = decltype(kb_c)::value;
-            if constexpr(kB > 0)
+#if defined(CK_TILE_EXP_COOP_STAGED) // SCRATCH: 4 pieces, one band = whole M iterations: stage
+                                     // band by band, each band's TDM store issued as soon as it
+                                     // is in LDS (the next band's LDS writes overlap it)
+        using AccDstr             = remove_cvref_t<decltype(c_block_tile.get_tile_distribution())>;
+        constexpr auto y_lengths  = to_sequence(AccDstr{}.get_ys_to_d_descriptor().get_lengths());
+        constexpr index_t kMIterW = y_lengths.at(number<0>{});
+        constexpr bool kStagedOk  = kM % 4 == 0 && kMIterW % 4 == 0;
+        bool staged               = false;
+        if constexpr(kStagedOk)
+        {
+            if(t.pieces == 4)
             {
-                constexpr index_t kR = kM / kB;
+                staged                 = true;
+                constexpr index_t kB   = 4;
+                constexpr index_t kR   = kM / kB;
+                constexpr index_t kMIB = kMIterW / kB;
+                using StageEpi = TdmEpilogueStaged<typename EpiloguePipeline::Problem, kMIB>;
+                constexpr auto stage_dstr =
+                    StageEpi::template StageDistribution<typename AccDstr::DstrEncode>();
+                constexpr auto stage_y = y_lengths.modify(number<0>{}, number<kMIB>{});
+                constexpr auto y_zero  = uniform_sequence_gen_t<AccDstr::NDimY, 0>{};
                 static_for<0, kB, 1>{}([&](auto q) {
+                    auto band_lds = make_tile_window(lds_view,
+                                                     make_tuple(number<kR>{}, number<kN>{}),
+                                                     {q.value * kR, 0},
+                                                     stage_dstr);
+                    auto band =
+                        make_static_distributed_tensor<typename CBlockTile::DataType>(stage_dstr);
+                    band.get_thread_buffer() = c_block_tile.get_y_sliced_thread_data(
+                        y_zero.modify(number<0>{}, number<q.value * kMIB>{}), stage_y);
+                    EpiloguePipeline{}.cast_lds_tile(band, band_lds);
+                    block_sync_lds();
                     if(own_in_lds && q.value == t.piece)
                         return; // own rows: read from LDS by this piece
                     auto out_lds = make_tile_window(lds_view,
@@ -1176,34 +1196,65 @@ struct MxGemmKernel
                                                     {t.i_m + q.value * kR, t.i_n});
                     store_tile_tdm(cfg, out_g, out_lds);
                 });
+                CK_EXP_STAMP(2);
             }
+        }
+        if(!staged)
+#endif
+        {
+            auto acc = c_block_tile;
+            EpiloguePipeline{}.cast_lds_tile(acc, in_lds);
+            block_sync_lds();
+            CK_EXP_STAMP(2); // partial tile staged in LDS
+            // the other pieces' bands: one TDM store per band of kM / kB rows for 2, 4 or 8 pieces,
+            // else kBand rows at a time
+            const auto store_bands = [&](auto kb_c) {
+                constexpr index_t kB = decltype(kb_c)::value;
+                if constexpr(kB > 0)
+                {
+                    constexpr index_t kR = kM / kB;
+                    static_for<0, kB, 1>{}([&](auto q) {
+                        if(own_in_lds && q.value == t.piece)
+                            return; // own rows: read from LDS by this piece
+                        auto out_lds =
+                            make_tile_window(lds_view,
+                                             make_tuple(number<kR>{}, number<kN>{}),
+                                             {q.value * kR, 0},
+                                             impl::tdm_wave_linear_distr<kBlock, kR, kN>());
+                        auto out_g = make_tile_window(g_view,
+                                                      make_tuple(number<kR>{}, number<kN>{}),
+                                                      {t.i_m + q.value * kR, t.i_n});
+                        store_tile_tdm(cfg, out_g, out_lds);
+                    });
+                }
+                else
+                {
+                    const index_t own0 = BandBegin(t.piece, t.pieces);
+                    const index_t own1 = BandBegin(t.piece + 1, t.pieces);
+                    static_for<0, kM / kBand, 1>{}([&](auto b) {
+                        constexpr index_t r = b.value * kBand;
+                        if(own_in_lds && r >= own0 && r < own1)
+                            return;
+                        auto out_lds =
+                            make_tile_window(lds_view,
+                                             make_tuple(number<kBand>{}, number<kN>{}),
+                                             {r, 0},
+                                             impl::tdm_wave_linear_distr<kBlock, kBand, kN>());
+                        auto out_g = make_tile_window(
+                            g_view, make_tuple(number<kBand>{}, number<kN>{}), {t.i_m + r, t.i_n});
+                        store_tile_tdm(cfg, out_g, out_lds);
+                    });
+                }
+            };
+            if(t.pieces == 2 && kM % (2 * kBand) == 0)
+                store_bands(number<2>{});
+            else if(t.pieces == 4 && kM % (4 * kBand) == 0)
+                store_bands(number<4>{});
+            else if(t.pieces == 8 && kM % (8 * kBand) == 0)
+                store_bands(number<8>{});
             else
-            {
-                const index_t own0 = BandBegin(t.piece, t.pieces);
-                const index_t own1 = BandBegin(t.piece + 1, t.pieces);
-                static_for<0, kM / kBand, 1>{}([&](auto b) {
-                    constexpr index_t r = b.value * kBand;
-                    if(own_in_lds && r >= own0 && r < own1)
-                        return;
-                    auto out_lds =
-                        make_tile_window(lds_view,
-                                         make_tuple(number<kBand>{}, number<kN>{}),
-                                         {r, 0},
-                                         impl::tdm_wave_linear_distr<kBlock, kBand, kN>());
-                    auto out_g = make_tile_window(
-                        g_view, make_tuple(number<kBand>{}, number<kN>{}), {t.i_m + r, t.i_n});
-                    store_tile_tdm(cfg, out_g, out_lds);
-                });
-            }
-        };
-        if(t.pieces == 2 && kM % (2 * kBand) == 0)
-            store_bands(number<2>{});
-        else if(t.pieces == 4 && kM % (4 * kBand) == 0)
-            store_bands(number<4>{});
-        else if(t.pieces == 8 && kM % (8 * kBand) == 0)
-            store_bands(number<8>{});
-        else
-            store_bands(number<0>{});
+                store_bands(number<0>{});
+        }
         __builtin_amdgcn_s_wait_tensorcnt(0); // landed before the arrive
         CK_EXP_STAMP(3);                      // other pieces' bands stored
 
