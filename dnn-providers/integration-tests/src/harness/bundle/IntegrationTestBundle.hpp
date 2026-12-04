@@ -173,8 +173,11 @@ private:
                                              + " references missing offset tensor "
                                              + std::to_string(offsetUid));
                 }
-                const auto lengths
-                    = hipdnn_test_sdk::utilities::findRaggedLengths(lengthUids, tensors, uid);
+                const auto maxSeq = attributes->dims() != nullptr && attributes->dims()->size() > 2
+                                        ? std::optional<int64_t>(attributes->dims()->Get(2))
+                                        : std::nullopt;
+                const auto lengths = hipdnn_test_sdk::utilities::findRaggedLengths(
+                    lengthUids, tensors, uid, maxSeq);
                 tensors[uid] = hipdnn_test_sdk::utilities::raggedTensorFromFileAndAttributes(
                     blobs->pathForUid(uid), *attributes, offsetIt->second, lengths);
             }

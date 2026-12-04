@@ -948,7 +948,7 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::prepare
     return std::nullopt;
 }
 
-const std::unordered_map<int64_t, int64_t>&
+const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>&
     IntegrationBundleVerificationHarness::cachedRaggedLengthUids() const
 {
     if(!_raggedLengthUidsCache.has_value())
@@ -966,7 +966,7 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::fillBun
 
     // Random offsets would send the engine reading out of bounds, so every offset and
     // seq_len tensor of a ragged graph must have its exact values in the metadata.
-    std::unordered_map<int64_t, int64_t> lengthUids;
+    std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid> lengthUids;
     try
     {
         lengthUids = cachedRaggedLengthUids();
@@ -1112,7 +1112,8 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::fillBun
 }
 
 std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::checkRaggedLayouts(
-    const std::unordered_map<int64_t, int64_t>& lengthUids) const
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids)
+    const
 {
     const auto wrapper = _bundle->graphWrapper();
     for(const auto& [uid, attrs] : wrapper.getTensorMap())
