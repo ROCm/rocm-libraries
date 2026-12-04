@@ -146,18 +146,21 @@ def make_tuning_candidate(
 
 def _dense_packed_precheck(req: AttentionRequest) -> tuple[bool, str]:
     """A ``layout='ragged'`` request is a dense kernel's only as one packed
-    sequence: the kernels read ``[B, S, H, D]`` rows of equal length, and the
-    binding views the packed ``[S, H, D]`` tensors as the one row. Several
-    sequences, and the outputs and operands whose packed forms the dense binding
-    does not define, are refused with the reason the caller reads."""
+    sequence: the binding views the packed ``[S, H, D]`` tensors as the one
+    ``[1, S, H, D]`` row. Everything else is refused as ``NOT_YET_IMPLEMENTED``:
+    these are gaps in this binding's wiring, not kernel limits. gfx950's dense
+    kernel has a contiguous varlen body (packed rows through ``cu_seqlens``, and
+    a packed LSE layout) and gfx942's refuses varlen as not yet supported, but
+    the request wires neither; fp8 K/V and a bias would view like the other
+    operands but have no packed form here."""
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
     if layout != "ragged":
         return True, "ok"
     if int(req.batch) != 1:
         return False, (
-            "layout='ragged' runs on a dense kernel as one packed sequence "
-            f"(batch=1), not batch={int(req.batch)}: the dense kernels have no "
-            "multi-sequence form"
+            "NOT_YET_IMPLEMENTED: layout='ragged' is served on a dense kernel as "
+            f"one packed sequence (batch=1), not batch={int(req.batch)}; "
+            "multi-sequence varlen is not wired from the request"
         )
     for stated, what in (
         (req.emit_lse, "an LSE output"),
@@ -165,7 +168,9 @@ def _dense_packed_precheck(req: AttentionRequest) -> tuple[bool, str]:
         (req.use_fp8, "fp8 K/V"),
     ):
         if stated:
-            return False, f"layout='ragged' on a dense kernel has no form for {what}"
+            return False, (
+                f"NOT_YET_IMPLEMENTED: the packed dense binding has no form for {what}"
+            )
     return True, "ok"
 
 

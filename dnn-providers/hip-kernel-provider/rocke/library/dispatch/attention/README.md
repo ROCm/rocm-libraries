@@ -116,8 +116,13 @@ Its tensors are the packed ones: `q`/`out` `[seqlen_q, Hq, D]`, `k`/`v`
 reads no host values), drops the `cu_seqlens`, and gives the kernel the
 `[1, S, H, D]` views of the same storage, so `out` is written in place. The
 dense candidates refuse the other ragged requests with the reason in the
-request's own terms: several sequences (`batch > 1`), an LSE output, an
-additive bias, fp8 K/V, `seqused_q`, and single-row (decode) requests.
+request's own terms, on a pinned request and on an unpinned one (the unpinned
+`dispatch_attention` raises with the candidates' reasons): several sequences
+(`batch > 1`), an LSE output, an additive bias and fp8 K/V, tagged
+`NOT_YET_IMPLEMENTED` because they are gaps in this binding's wiring, not
+kernel limits (gfx950's dense kernel has a varlen body and gfx942's has none
+yet, and the request wires neither; wiring them belongs with the dense varlen
+work); and `seqused_q` and single-row (decode) requests.
 
 The dense kernels take the Q/K/V/O strides at launch: twelve trailing `i32`
 kernel arguments (a batch, head and token element stride per tensor; the

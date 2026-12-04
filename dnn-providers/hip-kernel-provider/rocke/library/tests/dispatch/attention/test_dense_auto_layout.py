@@ -188,8 +188,15 @@ def test_packed_single_sequence_gets_the_dense_layout_selection(arch, overrides)
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_packed_several_sequences_are_refused_with_the_dense_reason(arch):
     request = _packed(arch, batch=5, seqlen_q=4096, seqlen_k=4096)
-    with pytest.raises(ValueError):
+    # Unpinned dispatch says why, not "pin an opt-in candidate": the dense reason, as the
+    # implementation gap it is (NOT_YET_IMPLEMENTED), not as a kernel limit.
+    with pytest.raises(ValueError, match="no dense candidate admits") as unpinned:
         dispatch_attention(request)
+    assert "NOT_YET_IMPLEMENTED" in str(unpinned.value)
+    assert "one packed sequence" in str(unpinned.value) and "batch=5" in str(
+        unpinned.value
+    )
+    assert "opt-in" not in str(unpinned.value)
     for candidate in _dense_candidates(arch):
         pin = dataclasses.replace(
             request, algorithm=candidate.algorithm, spec_id=candidate.spec_id
@@ -225,9 +232,10 @@ def test_packed_refuses_what_has_no_packed_dense_form(arch, overrides, reason):
             request, algorithm=candidate.algorithm, spec_id=candidate.spec_id
         )
     )
-    assert not admitted and reason in why
-    with pytest.raises(ValueError):
+    assert not admitted and reason in why and "NOT_YET_IMPLEMENTED" in why
+    with pytest.raises(ValueError, match="no dense candidate admits") as unpinned:
         dispatch_attention(request)
+    assert reason in str(unpinned.value) and "opt-in" not in str(unpinned.value)
 
 
 def test_packed_refuses_fp8_kv_where_the_dense_layout_serves_it():
@@ -241,16 +249,16 @@ def test_packed_refuses_fp8_kv_where_the_dense_layout_serves_it():
 
     assert candidate.admits(pin(_request("gfx950", use_fp8=True)))[0]
     admitted, why = candidate.admits(pin(_packed("gfx950", use_fp8=True)))
-    assert not admitted and "fp8 K/V" in why
-    with pytest.raises(ValueError):
+    assert not admitted and "fp8 K/V" in why and "NOT_YET_IMPLEMENTED" in why
+    with pytest.raises(ValueError, match="fp8 K/V"):
         dispatch_attention(_packed("gfx950", use_fp8=True))
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_packed_seqused_q_and_single_row_requests_stay_refused(arch):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="seqused_q"):
         dispatch_attention(_packed(arch, seqused_q=True))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="single query row"):
         dispatch_attention(_packed(arch, seqlen_q=1, seqlen_k=1, mask_type=0))
 
 
@@ -332,6 +340,10 @@ def _without(name):
         (_without("q"), "needs tensors q"),
         (
             lambda t: t.update(q=_Packed((4000, 32, 128))),
+            r"q must be the packed \[4096, heads, head_size\]",
+        ),
+        (
+            lambda t: t.update(q=_Packed((4096, 32 * 128))),
             r"q must be the packed \[4096, heads, head_size\]",
         ),
         (
