@@ -23,7 +23,7 @@ that leaves knobs unnamed (it spans their whole domains), or a knob that multipl
 cap can pass on one and fail on the other. On Windows the CLI's Job Object also holds the workers it starts, so a
 worker's cap there is the smaller of the two (it shows only with `--memory-cap-mb` below the worker's 4 GiB). The
 worker reports an out-of-memory by throwing `std::bad_alloc` from its new-handler; on Windows that throw crosses
-statically linked LLVM and comgr frames, which is not yet tested (the memory-cap test is Linux-only).
+LLVM (`LLVM-C.dll`) and comgr frames, which is not yet tested (the memory-cap test is Linux-only).
 
 The phases a diagnostic names: `load descriptor and kernel file`, `check`, `enumerate`, `key`, `hipdnn
 (descriptor files, catalog)`, `compile (code generation runs in jitkc-worker)` in the CLI; `resolve (knobs, modules,

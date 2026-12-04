@@ -174,8 +174,7 @@ Windows) and comgr's. The compiler does not generate textual LLVM IR.
   library that starts it, carries no `AMD_COMGR_*` variable from the application and sets
   `AMD_COMGR_CACHE=0`, so the link has no cache and writes nothing outside its own temporary directory.
 - **The cache key can identify the exact toolchain:** the LLVM and comgr versions and the build identity
-  of each loaded library, or, for LLVM linked statically, a digest of the libraries linked
-  ([§9](#9-deterministic-compiles)).
+  of each loaded library ([§9](#9-deterministic-compiles)).
 
 LLVM's command-line options are global to a process, and the C API can set them but cannot reset them. A
 kernel that sets an LLVM option (`jitkc.llvm_option`) therefore ends its worker: the worker replies, exits,
