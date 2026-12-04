@@ -42,6 +42,7 @@ namespace
         setOption(args, "num-syncs-per-benchmark", syncsPerBenchmark);
         setOption(args, "use-gpu-timer", true);
         setOption(args, "sleep-percent", 0);
+        setOption(args, "csv-export-extra-cols", false);
         setOption(args, "skip-slow-solution-ratio", 0.0f);
         setOption(args, "prob-sol-map", std::map<int, int>{});
         return args;
@@ -70,7 +71,13 @@ namespace
         }
         void finalizeReport() override {}
 
+        void setRowValueProvider(RowValueProvider const& provider) override
+        {
+            rowValueProvider = provider;
+        }
+
         std::map<std::string, double> doubles;
+        RowValueProvider              rowValueProvider;
     };
 
     class ScriptedTimer : public BenchmarkTimer
@@ -145,6 +152,33 @@ TEST_F(BenchmarkTimerTest, ReportsMeanOfEnqueueTimes)
     start(timer);
     runSolution(timer, {10, 1, 9, 2, 8, 3, 7, 4, 6, 5});
     EXPECT_NEAR(reported(ResultKey::TimeUS), 5.5, 1e-9);
+}
+
+TEST_F(BenchmarkTimerTest, ReportsWinnerColumnsBeforeTimingWhenExportEnabled)
+{
+    auto args = makeTimerArgs(1, 1);
+    setOption(args, "csv-export-extra-cols", true);
+    ScriptedTimer timer(args, device, 0.0f);
+    start(timer);
+    timer.preSolution(&solution);
+
+    EXPECT_EQ(reporter->doubles.count(ResultKey::TilesPerCu), 1u);
+    EXPECT_EQ(reporter->doubles.count(ResultKey::TotalGranularity), 1u);
+    EXPECT_FALSE(reporter->rowValueProvider);
+}
+
+TEST_F(BenchmarkTimerTest, DefersWinnerColumnsWhenExportDisabled)
+{
+    ScriptedTimer timer(makeTimerArgs(1, 1), device, 0.0f);
+    start(timer);
+    timer.preSolution(&solution);
+
+    EXPECT_EQ(reporter->doubles.count(ResultKey::TilesPerCu), 0u);
+    EXPECT_EQ(reporter->doubles.count(ResultKey::TotalGranularity), 0u);
+    ASSERT_TRUE(reporter->rowValueProvider);
+    reporter->rowValueProvider(*reporter);
+    EXPECT_EQ(reporter->doubles.count(ResultKey::TilesPerCu), 1u);
+    EXPECT_EQ(reporter->doubles.count(ResultKey::TotalGranularity), 1u);
 }
 
 TEST_F(BenchmarkTimerTest, SubtractsFlushTime)
