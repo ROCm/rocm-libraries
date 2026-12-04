@@ -530,15 +530,12 @@ void SSALiveIntervals::recomputePeakPressure() {
     }
 }
 
-SSALiveIntervals SSALiveIntervals::withEarlierStarts(
-    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart) {
-    SSALiveIntervals adjusted = base;
-    if (earliestStart.empty()) return adjusted;
-
+bool SSALiveIntervals::startEarlier(
+    std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart) {
     bool changed = false;
     for (const auto& [id, start] : earliestStart) {
-        if (id == kInvalidSSAValueID || id >= adjusted.byValue_.size()) continue;
-        const LiveRange& range = adjusted.byValue_[id];
+        if (id == kInvalidSSAValueID || id >= byValue_.size()) continue;
+        const LiveRange& range = byValue_[id];
         if (range.empty() || range.covers(start)) continue;  // already live by then
 
         // The definition's segment is the first to start after the slot. It
@@ -556,25 +553,19 @@ SSALiveIntervals SSALiveIntervals::withEarlierStarts(
         for (auto segment = segments.begin(); segment != segments.end(); ++segment)
             widened.addSegment(segment == definition ? start : segment->start, segment->end);
         widened.finalize();
-        adjusted.byValue_[id] = std::move(widened);
+        byValue_[id] = std::move(widened);
         changed = true;
     }
-
-    if (changed) adjusted.recomputePeakPressure();
-    return adjusted;
+    return changed;
 }
 
-SSALiveIntervals SSALiveIntervals::withLiveAt(
-    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {
-    SSALiveIntervals adjusted = base;
-    if (liveAt.empty()) return adjusted;
-
+bool SSALiveIntervals::keepLiveAt(std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {
     bool changed = false;
     for (const auto& [id, slot] : liveAt) {
-        if (id == kInvalidSSAValueID || id >= adjusted.byValue_.size()) continue;
+        if (id == kInvalidSSAValueID || id >= byValue_.size()) continue;
         // A slot past the function names no point of it.
-        if (slot >= adjusted.slots_.slotCount()) continue;
-        const LiveRange& range = adjusted.byValue_[id];
+        if (slot >= slots_.slotCount()) continue;
+        const LiveRange& range = byValue_[id];
         if (range.empty() || range.covers(slot)) continue;
 
         LiveRange widened;
@@ -583,11 +574,29 @@ SSALiveIntervals SSALiveIntervals::withLiveAt(
         }
         widened.addSegment(slot, slot + 1);
         widened.finalize();
-        adjusted.byValue_[id] = std::move(widened);
+        byValue_[id] = std::move(widened);
         changed = true;
     }
+    return changed;
+}
 
-    if (changed) adjusted.recomputePeakPressure();
+SSALiveIntervals SSALiveIntervals::withEarlierStarts(
+    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart) {
+    return widened(base, earliestStart, {});
+}
+
+SSALiveIntervals SSALiveIntervals::withLiveAt(
+    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {
+    return widened(base, {}, liveAt);
+}
+
+SSALiveIntervals SSALiveIntervals::widened(
+    const SSALiveIntervals& base, std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart,
+    std::span<const std::pair<SSAValueID, SlotIndex>> liveAt) {
+    SSALiveIntervals adjusted = base;
+    const bool started = adjusted.startEarlier(earliestStart);
+    const bool kept = adjusted.keepLiveAt(liveAt);
+    if (started || kept) adjusted.recomputePeakPressure();
     return adjusted;
 }
 

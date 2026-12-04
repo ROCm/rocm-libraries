@@ -1211,11 +1211,8 @@ StinkyInstruction* createSwmmacF16(BasicBlock* bb, int dst, int a, int b, int in
 /// What the shipped table's overlap rule says of \p inst.
 OperandOverlap overlapOf(const Function& function, const StinkyInstruction& inst) {
     const OperandGroups groups = operandGroupsOf(inst, function.ssaArena().liftedClasses());
-    const OperandValues values = [&groups](size_t operand, bool isDest) {
-        return groups.at(operand, isDest);
-    };
     OperandOverlap overlap;
-    gfx1250Rules(/*xnack=*/true).limitsOverlap(inst, values, overlap);
+    gfx1250Rules(/*xnack=*/true).limitsOverlap(inst, operandValuesOf(groups), overlap);
     return overlap;
 }
 

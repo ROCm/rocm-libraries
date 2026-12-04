@@ -70,6 +70,12 @@ struct StinkyInstruction;
 /// Empty for an operand the lift did not cover.
 using OperandValues = std::function<std::span<const SSAValueID>(size_t operand, bool isDest)>;
 
+/// \p groups as a rule reads an instruction's operands. \p groups must outlive
+/// the result.
+inline OperandValues operandValuesOf(const OperandGroups& groups) {
+    return [&groups](size_t operand, bool isDest) { return groups.at(operand, isDest); };
+}
+
 /// Deployment state, not strength.
 ///
 /// A rule cannot go straight to Active. verifyAllocation runs on every
@@ -375,6 +381,14 @@ STINKYTOFU_EXPORT const char* ruleKindName(RuleKind kind);
 STINKYTOFU_EXPORT SSALiveIntervals applyEarlyClobber(const Function& function,
                                                      const SSALiveIntervals& base,
                                                      const AllocationRules& rules);
+
+/// The same, with the sources read late taken from \p constraints, which
+/// AllocationConstraints::build() made under \p rules, rather than asked of
+/// the rules a second time.
+STINKYTOFU_EXPORT SSALiveIntervals applyEarlyClobber(const Function& function,
+                                                     const SSALiveIntervals& base,
+                                                     const AllocationRules& rules,
+                                                     const AllocationConstraints& constraints);
 
 /// One message per place \p coloring already violates a rule of \p rules,
 /// whatever that rule's status. Empty when nothing does.

@@ -292,28 +292,10 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
                     destRegs.push_back(srcRegs[k]);
                 }
             }
-            // Every RW dest field is ALSO a read (v_swap exchange; s_cmov_b32
-            // conditionally preserves its old dest). rocisa models these in both
-            // getDstParams and getSrcParams; the generic logical->asm mapping only
-            // put them in destRegs, so use-def tracking (and the DAG scheduler)
-            // missed the read. Mirror rocisa: every RW dest must also appear in
-            // srcRegs (emitSrcCount ignores dest fields, so it is not re-emitted).
-            size_t destIdx = 0;
-            for (const auto& f : desc->operandFields) {
-                if (!f.isDest) continue;
-                if (f.isReadWrite && destIdx < destRegs.size()) {
-                    const StinkyRegister& rw = destRegs[destIdx];
-                    bool present = false;
-                    for (const auto& s : srcRegs) {
-                        if (s == rw) {
-                            present = true;
-                            break;
-                        }
-                    }
-                    if (!present) srcRegs.push_back(rw);
-                }
-                ++destIdx;
-            }
+            // Every RW dest field is also a read (v_swap exchange; s_cmov_b32
+            // conditionally preserves its old dest), which
+            // legalizeReadWriteSources lists as a source once the instruction
+            // is built.
         }
 
         canonicalizeHwregOperands(destRegs);
