@@ -23,6 +23,7 @@ inline void to_json(nlohmann::json& j, const CustomOpAttributes& attr)
     j["input_tensor_uids"] = attr.input_tensor_uids();
     j["output_tensor_uids"] = attr.output_tensor_uids();
     j["data"] = attr.data();
+    j["declared_flops"] = attr.declared_flops();
 }
 
 }
@@ -40,13 +41,19 @@ inline auto to<data_objects::CustomOpAttributes>(flatbuffers::FlatBufferBuilder&
     const auto inputUids = entry.at("input_tensor_uids").get<std::vector<int64_t>>();
     const auto outputUids = entry.at("output_tensor_uids").get<std::vector<int64_t>>();
     const auto data = entry.at("data").get<std::vector<uint8_t>>();
+    // Optional, and absent from graphs serialized before the field existed.
+    std::optional<int64_t> declaredFlops;
+    if(const auto found = entry.find("declared_flops"); found != entry.end())
+    {
+        declaredFlops = found->get<std::optional<int64_t>>();
+    }
 
     const auto idOffset = builder.CreateString(customOpId);
     const auto inputsOffset = builder.CreateVector(inputUids);
     const auto outputsOffset = builder.CreateVector(outputUids);
     const auto dataOffset = builder.CreateVector(data);
     return data_objects::CreateCustomOpAttributes(
-        builder, idOffset, inputsOffset, outputsOffset, dataOffset);
+        builder, idOffset, inputsOffset, outputsOffset, dataOffset, declaredFlops);
 }
 
 }
