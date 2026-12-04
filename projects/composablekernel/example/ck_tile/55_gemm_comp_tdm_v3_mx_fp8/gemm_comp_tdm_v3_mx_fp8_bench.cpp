@@ -468,6 +468,9 @@ struct Instance
     struct Ex55PolicyStages : Ex55Policy
     {
         static constexpr ck_tile::index_t kReadAheadStages = CK_EX55_RA_STAGES;
+#if defined(CK_EX55_RA_PA)
+        static constexpr bool kReadAheadPublishAhead = CK_EX55_RA_PA != 0;
+#endif
     };
     using PipelinePolicy = std::conditional_t<TileK == 128, Ex55PolicyStages, Ex55Policy>;
 #else
