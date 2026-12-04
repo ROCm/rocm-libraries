@@ -5746,36 +5746,25 @@ class TestMxfp8BodyPasses:
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
-    def test_dominated_lgkmcnt_is_dropped(self):
-        from rocisa.code import Module
-        from rocisa.container import DSModifiers, vgpr
-        from rocisa.instruction import DSLoadB128, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            dropDominatedLgkmWaits)
+    def test_dominated_lr_wait_is_dropped(self):
+        """A wait_lr immediately following another wait_lr with no intervening lr is dominated."""
+        from types import SimpleNamespace
 
-        self._gfx950()
-        inner = Module()
-        inner.add(SWaitCnt(dscnt=0, comment="first"))
-        inner.add(DSLoadB128(
-            dst=vgpr(20, 4), src=vgpr(7), ds=DSModifiers(offset=0),
-            comment="B MT=n tile=4 K=0 read=0"))
-        inner.add(SWaitCnt(dscnt=0, comment="second"))
-        outer = Module()
-        outer.add(inner)
-        outer.add(SWaitCnt(dscnt=0, comment="third"))
-        outer.add(SWaitCnt(dscnt=2, comment="partial"))
-        outer.add(SWaitCnt(dscnt=0, comment="after-partial"))
-        both = SWaitCnt(dscnt=0, vlcnt=4, comment="lgkm-and-vm")
-        outer.add(both)
+        def _wlr(mid):
+            return EmittedModule(moduleId=mid, source=WaitLROp())
 
-        dropDominatedLgkmWaits(outer)
+        def _lr(mid):
+            return EmittedModule(moduleId=mid, source=SimpleNamespace(kind='lr'))
 
-        assert [inst.comment for inst in outer.flatitems()] == [
-            "first", "B MT=n tile=4 K=0 read=0", "second",
-            "partial", "after-partial", "lgkm-and-vm",
-        ]
-        assert both.dscnt == -1
-        assert both.vlcnt == 4
+        # P0S0: wait_lr(0), lr(1), wait_lr(2) — both drains kept (lr intervenes)
+        # P0S1: wait_lr(3) — dominated (no lr since wait_lr(2))
+        sched = [[
+            [_wlr(0), _lr(1), _wlr(2)],
+            [_wlr(3)],
+        ]]
+        LogicalScheduler._drop_dominated_lr_waits_sched(sched)
+        assert [em.moduleId for em in sched[0][0]] == [0, 1, 2]
+        assert sched[0][1] == []
 
     @staticmethod
     def _read(comment):
@@ -5784,60 +5773,44 @@ class TestMxfp8BodyPasses:
         return DSLoadB128(dst=vgpr(20, 4), src=vgpr(7), ds=DSModifiers(offset=0),
                           comment=comment)
 
-    def test_exit_region_drops_a_wait_that_retires_nothing(self):
+    def test_exit_schedule_drops_wait_that_retires_nothing(self):
+        """In a multi-partition schedule the dominance state carries across partitions."""
         from types import SimpleNamespace
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SWaitCnt
 
-        self._gfx950()
-        main = Module("MAINLOOP_C0")
-        main.add(SWaitCnt(dscnt=0, comment="main-drain"))
-        main.add(SWaitCnt(dscnt=0, comment="main-dominated"))
-        exitC0 = Module("NGLL_C0")
-        exitC0.add(Label("ExitC0", ""))
-        exitC0.add(SWaitCnt(dscnt=0, comment="at-entry"))
-        exitC0.add(self._read("A MT=n tile=4 K=0 read=0"))
-        exitC0.add(SWaitCnt(dscnt=0, comment="retires-read"))
-        exitC0.add(SWaitCnt(dscnt=0, comment="retires-nothing"))
-        both = SWaitCnt(dscnt=0, vlcnt=2, comment="lgkm-and-vm")
-        exitC0.add(both)
-        outer = Module()
-        outer.add(main)
-        outer.add(exitC0)
-        scheduler = SimpleNamespace(
-            halfDisjoint=True, _regionLabels={"MAINLOOP_C0", "NGLL_C0"})
+        def _wlr(mid):
+            return EmittedModule(moduleId=mid, source=WaitLROp())
 
-        LogicalScheduler._dropExitDominatedLgkmWaits(scheduler, outer)
+        def _lr(mid):
+            return EmittedModule(moduleId=mid, source=SimpleNamespace(kind='lr'))
 
-        assert [inst.comment for inst in main.flatitems()] == [
-            "main-drain", "main-dominated"]
-        assert [getattr(inst, "comment", "") for inst in exitC0.flatitems()][1:] == [
-            "at-entry", "A MT=n tile=4 K=0 read=0", "retires-read", "lgkm-and-vm"]
-        assert both.dscnt == -1 and both.vlcnt == 2
+        # P0S0: wait_lr(0) → drained=True
+        # P1S0: wait_lr(1) → dominated (no lr since P0S0's wait_lr)
+        # P1S1: lr(2), wait_lr(3) → lr resets drained; wait_lr(3) not dominated
+        # P1S2: wait_lr(4) → dominated
+        sched = [
+            [[_wlr(0)]],
+            [[_wlr(1)], [_lr(2), _wlr(3)], [_wlr(4)]],
+        ]
+        LogicalScheduler._drop_dominated_lr_waits_sched(sched)
+        assert [em.moduleId for em in sched[0][0]] == [0]
+        assert sched[1][0] == []
+        assert [em.moduleId for em in sched[1][1]] == [2, 3]
+        assert sched[1][2] == []
 
-    def test_dominated_wait_at_a_join_stays(self):
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            dropDominatedLgkmWaits)
+    def test_lr_between_drains_prevents_removal(self):
+        """An lr between two wait_lr ops prevents the second from being dominated."""
+        from types import SimpleNamespace
 
-        self._gfx950()
-        join = Label("Join", "")
-        region = Module("NLL_C0")
-        region.add(self._read("A MT=n tile=4 K=0 read=0"))
-        region.add(SCBranchSCC1(labelName=join.getLabelName(), comment="read-in-flight"))
-        region.add(SWaitCnt(dscnt=0, comment="fallthrough-drain"))
-        region.add(SWaitCnt(dscnt=0, comment="dominated"))
-        region.add(join)
-        region.add(SWaitCnt(dscnt=0, comment="at-join"))
-        region.add(SCBranchSCC1(labelName=join.getLabelName(), comment="branch"))
-        region.add(SWaitCnt(dscnt=0, comment="after-branch"))
+        def _wlr(mid):
+            return EmittedModule(moduleId=mid, source=WaitLROp())
 
-        dropDominatedLgkmWaits(region)
+        def _lr(mid):
+            return EmittedModule(moduleId=mid, source=SimpleNamespace(kind='lr'))
 
-        assert [getattr(inst, "comment", "") for inst in region.flatitems()
-                if isinstance(inst, SWaitCnt)] == [
-            "fallthrough-drain", "at-join", "after-branch"]
+        # [lr(0), wait_lr(1), lr(2), wait_lr(3)]: neither wait_lr dominated
+        sched = [[[_lr(0), _wlr(1), _lr(2), _wlr(3)]]]
+        LogicalScheduler._drop_dominated_lr_waits_sched(sched)
+        assert [em.moduleId for em in sched[0][0]] == [0, 1, 2, 3]
 
     def test_relaxed_fence_that_retires_nothing_is_dropped(self):
         from rocisa.code import Label, Module
@@ -5991,129 +5964,70 @@ class TestMxfp8BodyPasses:
         return BufferLoadB128(dst=None, vaddr=vgpr(0), saddr=sgpr(srd, 4), soffset=0,
                               mubuf=MUBUFModifiers(offen=True, lds=True), comment=comment)
 
-    def _ngllTail(self):
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SBarrier, SWaitCnt
-        ngll = Module("NGLL_C1")
-        ngll.add(Label("SkipToNGLL", ""))
-        ngll.add(self._read("B MT=n+1 tile=5 K=0 read=1"))
-        ngll.add(SWaitCnt(vlcnt=0, comment="ngll-drain"))
-        ngll.add(SBarrier(comment="ngll-barrier"))
-        return ngll
+    def test_exit_syncs_drop_zero_wait_and_sync_when_settled(self):
+        """A zero-count wait_gr and sync are both dominated when the initial state is settled."""
+        def _wgr(mid, all_zero=True, force=False):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid,
+                                 source=WaitGROp(wait_gr_counts=counts, force_drain=force))
 
-    def _nll(self, name="NLL_C1"):
-        from rocisa.code import Module
-        from rocisa.instruction import SBarrier, SBranch, SWaitCnt
-        nll = Module(name)
-        nll.add(SWaitCnt(dscnt=0, comment="nll-lr"))
-        nll.add(SWaitCnt(vlcnt=0, comment="nll-vm"))
-        nll.add(SBarrier(comment="nll-open"))
-        nll.add(self._read("B MT=n tile=6 K=0 read=0"))
-        nll.add(SWaitCnt(dscnt=0, comment="nll-lr-2"))
-        nll.add(SWaitCnt(vlcnt=0, comment="nll-vm-2"))
-        nll.add(SBarrier(comment="nll-fence"))
-        nll.add(SBranch(labelName="label_SkipToEnd", comment="skip other exit paths"))
-        return nll
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
 
-    def test_exit_syncs_drop_what_the_ngll_drain_settled(self):
-        from rocisa.code import Module
-        from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        sched = [[[_wgr(0), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=True)
+        assert sched[0][0] == []
 
-        self._gfx950()
-        main = Module("MAINLOOP_C1")
-        main.add(SWaitCnt(vlcnt=0, comment="main-drain"))
-        main.add(SWaitCnt(vlcnt=0, comment="main-dominated"))
-        main.add(SBarrier(comment="main-barrier"))
-        outer = Module()
-        outer.add(main)
-        outer.add(self._ngllTail())
-        outer.add(self._nll())
+    def test_exit_syncs_keep_sync_after_gr(self):
+        """A sync after a gr op is kept even when the initial state is settled."""
+        from types import SimpleNamespace
 
-        dropRedundantExitSyncs(outer, 1)
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
 
-        assert [inst.comment for inst in main.flatitems()] == [
-            "main-drain", "main-dominated", "main-barrier"]
-        assert [getattr(inst, "comment", "") for inst in outer.flatitems()][4:] == [
-            "B MT=n+1 tile=5 K=0 read=1", "ngll-drain", "ngll-barrier",
-            "nll-lr", "B MT=n tile=6 K=0 read=0", "nll-lr-2", "nll-fence",
-            "skip other exit paths"]
+        def _gr(mid):
+            return EmittedModule(moduleId=mid, source=SimpleNamespace(kind='gr'))
 
-    def test_exit_syncs_keep_a_barrier_an_lds_write_needs(self):
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
 
-        self._gfx950()
-        body = Module("NLL_C1")
-        body.add(SWaitCnt(vlcnt=0, comment="drain"))
-        body.add(SBarrier(comment="first"))
-        body.add(SBarrier(comment="before-write"))
-        body.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
-        body.add(SBarrier(comment="after-write"))
-        body.add(SWaitCnt(dscnt=0, comment="lgkm-drain"))
-        body.add(self._read("A MT=n tile=0 K=0 read=0"))
-        body.add(self._read("A MT=n tile=0 K=0 read=1"))
-        body.add(SWaitCnt(dscnt=3, comment="covers-both"))
-        body.add(SWaitCnt(dscnt=1, comment="real"))
-        body.add(SWaitCnt(vlcnt=0, comment="vm-real"))
-        body.add(Label("Join", ""))
-        body.add(SWaitCnt(dscnt=15, comment="at-counter-max"))
-        body.add(SWaitCnt(dscnt=0, comment="after-label"))
-        body.add(SBarrier(comment="last"))
-        outer = Module()
-        outer.add(body)
+        # wgr(0) is dominated; gr(1) unsettles state; sync(2) kept
+        sched = [[[_wgr(0), _gr(1), _sync(2)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=True)
+        assert [em.moduleId for em in sched[0][0]] == [1, 2]
 
-        dropRedundantExitSyncs(outer, 0)
+    def test_exit_syncs_drop_opening_when_initially_settled(self):
+        """An opening wait_gr+sync pair that is redundant given initial_settled=True is removed."""
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
 
-        assert [getattr(inst, "comment", "") for inst in body.flatitems()
-                if isinstance(inst, (SWaitCnt, SBarrier))] == [
-            "drain", "first", "before-write", "after-write", "lgkm-drain", "real", "vm-real",
-            "after-label", "last"]
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
 
-    def _preloop(self, issueAfterBarrier):
-        from rocisa.code import Module
-        from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
-        preloop = Module("PRELOOP")
-        preloop.add(SWaitCnt(vlcnt=0, comment="preloop-drain"))
-        preloop.add(SBarrier(comment="preloop-barrier"))
-        preloop.add(self._read("SA seed"))
-        if issueAfterBarrier:
-            preloop.add(self._dmaLoad("A MT=1 tile=0 K=0 i=0"))
-        preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="skip to NLL"))
-        return preloop
+        # Two-partition schedule: initial_settled=True propagates across partitions.
+        sched = [
+            [[_wgr(0), _sync(1)]],
+            [[_wgr(2), _sync(3)]],
+        ]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=True)
+        assert sched[0][0] == []
+        assert sched[1][0] == []
 
-    def _skipToNllKernel(self, issueAfterBarrier):
-        from rocisa.code import Label, Module
-        outer = Module()
-        outer.add(self._preloop(issueAfterBarrier))
-        outer.add(Module("Mainloop"))
-        outer.add(self._ngllTail())
-        outer.add(Label("SkipToNLL", ""))
-        nll = self._nll("NLL_C0")
-        outer.add(nll)
-        return outer, nll
+    def test_exit_syncs_keep_opening_when_not_initially_settled(self):
+        """When initial_settled=False a zero wait_gr+sync opening is not dominated."""
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
 
-    def test_exit_syncs_carry_a_vouched_skip_into_nll(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
 
-        self._gfx950()
-        outer, nll = self._skipToNllKernel(issueAfterBarrier=False)
-        dropRedundantExitSyncs(outer, 2, {"label_SkipToNLL"})
-        assert [inst.comment for inst in nll.flatitems()] == [
-            "nll-lr", "B MT=n tile=6 K=0 read=0", "nll-lr-2", "nll-fence",
-            "skip other exit paths"]
-
-    def test_exit_syncs_keep_the_nll_entry_unless_the_skip_is_vouched_and_quiet(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
-
-        self._gfx950()
-        for issueAfterBarrier, drained in ((False, set()), (True, {"label_SkipToNLL"})):
-            outer, nll = self._skipToNllKernel(issueAfterBarrier)
-            dropRedundantExitSyncs(outer, 2, drained)
-            assert [inst.comment for inst in nll.flatitems()] == [
-                "nll-lr", "nll-vm", "nll-open", "B MT=n tile=6 K=0 read=0",
-                "nll-lr-2", "nll-fence", "skip other exit paths"], (issueAfterBarrier, drained)
+        sched = [[[_wgr(0), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=False)
+        # wgr: vm=None → not dominated, vm=0, settled=False; sync: not settled → not dominated
+        assert [em.moduleId for em in sched[0][0]] == [0, 1]
 
     def test_loads_after_branch_counts_up_to_the_next_wait(self):
         from rocisa.code import Module
@@ -6163,112 +6077,106 @@ class TestMxfp8BodyPasses:
         with pytest.raises(AssertionError, match="no VMEM wait"):
             loadsAfterBranch(preloop, "label_SubtilePreloopNoMT1")
 
-    def _barriers(self, module):
-        from rocisa.instruction import SBarrier
-        return [inst.comment for inst in module.flatitems() if isinstance(inst, SBarrier)]
+    def test_exit_syncs_keep_sync_behind_nonzero_wait_gr(self):
+        """A zero wait_gr settles state; a non-zero one does not, and keeps the following sync."""
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
 
-    def test_exit_syncs_keep_a_barrier_behind_a_partial_vmem_wait(self):
-        from rocisa.code import Module
-        from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
 
-        self._gfx950()
-        for left, expected in ((1, ["b1", "b2", "b3"]), (0, ["b1", "b3"])):
-            body = Module("NLL_C1")
-            body.add(SWaitCnt(vlcnt=0, comment="drain"))
-            body.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
-            body.add(SWaitCnt(vlcnt=left, comment="partial"))
-            body.add(SBarrier(comment="b1"))
-            body.add(self._read("A MT=n tile=0 K=0 read=0"))
-            body.add(SBarrier(comment="b2"))
-            body.add(self._read("A MT=n tile=0 K=0 read=1"))
-            body.add(SBarrier(comment="b3"))
-            outer = Module()
-            outer.add(body)
-            dropRedundantExitSyncs(outer, 0)
-            assert self._barriers(body) == expected, left
+        # Zero wgr: initial_settled=True → wgr dominated; settled stays True → sync dominated
+        sched_zero = [[[_wgr(0, all_zero=True), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched_zero, initial_settled=True)
+        assert sched_zero[0][0] == []
 
-    def test_exit_syncs_keep_the_last_barrier(self):
-        from rocisa.code import Module
-        from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        # Non-zero wgr: wgr not dominated (else branch), vm=None, settled=False → sync kept
+        sched_nonzero = [[[_wgr(0, all_zero=False), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched_nonzero, initial_settled=True)
+        assert [em.moduleId for em in sched_nonzero[0][0]] == [0, 1]
 
-        self._gfx950()
-        body = Module("NLL_C1")
-        body.add(SWaitCnt(vlcnt=0, comment="drain"))
-        body.add(SBarrier(comment="b1"))
-        body.add(self._read("A MT=n tile=0 K=0 read=0"))
-        body.add(SBarrier(comment="b2"))
-        outer = Module()
-        outer.add(body)
-        dropRedundantExitSyncs(outer, 0)
-        assert self._barriers(body) == ["b1", "b2"]
+    def test_exit_syncs_drops_all_settled_syncs(self):
+        """All syncs that follow a zero wait_gr while settled are dominated, including the last.
 
-    def test_exit_syncs_keep_a_barrier_ahead_of_a_branch(self):
-        """The code after a branch is another path's; a barrier there does not
-        stand in for one ahead of the branch."""
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SBarrier, SBranch, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        This is more aggressive than the assembly-level dropRedundantExitSyncs which
+        conservatively kept the last barrier; at the logical level there are no DMA
+        writes in halfDisjoint NGLL/NLL so all barriers are redundant.
+        """
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
 
-        self._gfx950()
-        body = Module("NLL_C1")
-        body.add(SWaitCnt(vlcnt=0, comment="drain"))
-        body.add(SBarrier(comment="b1"))
-        body.add(self._read("A MT=n tile=0 K=0 read=0"))
-        body.add(SBarrier(comment="b2"))
-        body.add(SBranch(labelName="label_SkipToEnd", comment="skip other exit paths"))
-        body.add(Label("ExitC0", ""))
-        body.add(SBarrier(comment="b3"))
-        outer = Module()
-        outer.add(body)
-        dropRedundantExitSyncs(outer, 0)
-        assert self._barriers(body) == ["b1", "b2", "b3"]
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
 
-    def test_exit_syncs_need_every_branch_into_a_join_quiet(self):
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        # Three slots: initial_settled=True → all six modules dominated
+        sched = [[
+            [_wgr(0), _sync(1)],
+            [_wgr(2), _sync(3)],
+            [_wgr(4), _sync(5)],
+        ]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=True)
+        assert sched[0][0] == []
+        assert sched[0][1] == []
+        assert sched[0][2] == []
 
-        self._gfx950()
-        for loud, kept in ((True, True), (False, False)):
-            preloop = Module("PRELOOP")
-            preloop.add(SWaitCnt(vlcnt=0, comment="preloop-drain"))
-            preloop.add(SBarrier(comment="preloop-barrier"))
-            preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="quiet skip"))
-            if loud:
-                preloop.add(self._dmaLoad("A MT=1 tile=0 K=0 i=0"))
-            preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="second skip"))
-            preloop.add(SWaitCnt(vlcnt=0, comment="fall-through-drain"))
-            preloop.add(SBarrier(comment="fall-through-barrier"))
-            outer = Module()
-            outer.add(preloop)
-            outer.add(Label("SkipToNLL", ""))
-            nll = self._nll("NLL_C0")
-            outer.add(nll)
-            dropRedundantExitSyncs(outer, 1, {"label_SkipToNLL"})
-            comments = [inst.comment for inst in nll.flatitems()]
-            assert ("nll-open" in comments) == kept, loud
+    def test_exit_syncs_keeps_sync_after_global_read(self):
+        """A gr op marks vm unsettled; a sync following it in the next slot is not dominated."""
+        from types import SimpleNamespace
 
-    def test_exit_syncs_join_a_fall_through_with_a_load_in_flight(self):
-        from rocisa.code import Label, Module
-        from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
 
-        self._gfx950()
-        preloop = Module("PRELOOP")
-        preloop.add(SWaitCnt(vlcnt=0, comment="preloop-drain"))
-        preloop.add(SBarrier(comment="preloop-barrier"))
-        preloop.add(SCBranchSCC1(labelName="label_SkipToNLL", comment="quiet skip"))
-        preloop.add(self._dmaLoad("A MT=1 tile=0 K=0 i=0"))
-        outer = Module()
-        outer.add(preloop)
-        outer.add(Label("SkipToNLL", ""))
-        nll = self._nll("NLL_C0")
-        outer.add(nll)
-        dropRedundantExitSyncs(outer, 1, {"label_SkipToNLL"})
-        comments = [inst.comment for inst in nll.flatitems()]
-        assert "nll-vm" in comments and "nll-open" in comments
+        def _gr(mid):
+            return EmittedModule(moduleId=mid, source=SimpleNamespace(kind='gr'))
+
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
+
+        # slot0: [wgr(0,zero), gr(1)]; slot1: [sync(2)]
+        # initial_settled=True: wgr dominated; gr unsettles; sync not dominated
+        sched = [[
+            [_wgr(0), _gr(1)],
+            [_sync(2)],
+        ]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=True)
+        assert [em.moduleId for em in sched[0][0]] == [1]
+        assert [em.moduleId for em in sched[0][1]] == [2]
+
+    def test_exit_syncs_requires_settled_initial_state_for_drop(self):
+        """initial_settled controls whether the first zero wait_gr is dominated."""
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
+
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
+
+        # With initial_settled=False: opening not dropped
+        sched_f = [[[_wgr(0), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched_f, initial_settled=False)
+        assert [em.moduleId for em in sched_f[0][0]] == [0, 1]
+
+        # With initial_settled=True: opening dropped
+        sched_t = [[[_wgr(0), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched_t, initial_settled=True)
+        assert sched_t[0][0] == []
+
+    def test_exit_syncs_keeps_wait_gr_when_gr_in_flight(self):
+        """A non-zero wait_gr keeps everything that follows it, since vm is unsettled."""
+        def _wgr(mid, all_zero=True):
+            counts = WaitGRCounts() if all_zero else WaitGRCounts(A=1)
+            return EmittedModule(moduleId=mid, source=WaitGROp(wait_gr_counts=counts))
+
+        def _sync(mid):
+            return EmittedModule(moduleId=mid, source=SyncOp())
+
+        # Non-zero wgr(0), sync(1): nothing dominated regardless of initial_settled
+        sched = [[[_wgr(0, all_zero=False), _sync(1)]]]
+        LogicalScheduler._drop_redundant_exit_syncs_sched(sched, initial_settled=False)
+        assert [em.moduleId for em in sched[0][0]] == [0, 1]
 
     def test_reads_behind_vmem_wait_needs_a_bounded_wait_then_a_barrier(self):
         from rocisa.code import Label

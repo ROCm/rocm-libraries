@@ -165,11 +165,11 @@ class Pass(IntEnum):
     REMOVE_DEPS         = 6
     GR_INC              = 7
     GROUP_LR_GR         = 8
-    REMOVE_WAIT_LR_SYNC = 9
-    REMOVE_WAIT_GR_SYNC = 10
-    EMIT                = 11
-    BUILD               = 12
-    POPULATE            = 13
+    REMOVE_WAIT_LR_SYNC      = 9
+    REMOVE_WAIT_GR_SYNC      = 10
+    EMIT                     = 11
+    BUILD                    = 12
+    POPULATE                 = 13
 
     @classmethod
     def pipeline(cls) -> Tuple[Pass, ...]:
@@ -1088,7 +1088,8 @@ class LogicalScheduler:
         # use in flight (_order_preloop_mt0_by_first_reads).
         self._preloopDefersMt0 = False
         # True when the preloop's skip to NLL is only taken after a vmcnt(0) and
-        # its barrier, so dropRedundantExitSyncs may carry that state into NLL.
+        # its barrier, so _dropRedundantExitSyncs may carry that settled
+        # state into NLL.
         self._preloopNllSkipDrained = False
         # The entry scale reads the loop tail had no gap for: the next C0 and
         # the NGLL behind the loop take them.
@@ -3869,6 +3870,79 @@ class LogicalScheduler:
                         if not isinstance(op, WaitGROp)]
 
 
+    @staticmethod
+    def _drop_dominated_lr_waits_sched(
+            emitted_schedule: 'EmittedSchedule') -> None:
+        """Remove dominated wait_lr modules from an emitted schedule.
+
+        A wait_lr is dominated when no lr has issued since the previous
+        wait_lr: the second full drain retires nothing.  Walks
+        [partition][subIterK][EmittedModule] in emission order.
+        """
+        drained = False
+        for pi, partition in enumerate(emitted_schedule):
+            for si, slot in enumerate(partition):
+                dominated: set = set()
+                for em in slot:
+                    if em.opType == 'wait_lr':
+                        if drained:
+                            dominated.add(em.moduleId)
+                        else:
+                            drained = True
+                    elif em.opType == 'lr':
+                        drained = False
+                if dominated:
+                    emitted_schedule[pi][si] = LogicalScheduler._rewire_before(
+                        slot, dominated)
+
+    @staticmethod
+    def _drop_redundant_exit_syncs_sched(
+            emitted_schedule: 'EmittedSchedule',
+            initial_settled: bool = False) -> None:
+        """Remove redundant zero-count wait_gr and sync modules from an emitted schedule.
+
+        After build_ngll / build_nll zero the wait_gr counts, removes those
+        zero-count wait_gr when VMEM is already drained and the following sync
+        when settled (vm==0 at last barrier, no GR since).
+
+        initial_settled is True when the caller can prove VMEM is fully drained
+        with a barrier already passed at the top of the schedule (e.g., NGLL
+        after a halfDisjoint body that always ends with a full drain + barrier).
+        """
+        vm: Optional[int] = 0 if initial_settled else None
+        settled: bool = initial_settled
+        for pi, partition in enumerate(emitted_schedule):
+            for si, slot in enumerate(partition):
+                dominated: set = set()
+                for em in slot:
+                    src = em.source
+                    if em.opType == 'wait_gr':
+                        counts = getattr(src, 'wait_gr_counts', None)
+                        force = getattr(src, 'force_drain', False)
+                        all_zero = (not force and counts is not None
+                                    and counts.A == 0 and counts.B == 0
+                                    and counts.SA == 0 and counts.SB == 0
+                                    and not (src.wait_gr_counts_by_unroll
+                                             and any(c.A or c.B or c.SA or c.SB
+                                                     for c in src.wait_gr_counts_by_unroll)))
+                        if all_zero and vm == 0:
+                            dominated.add(em.moduleId)
+                        else:
+                            vm = 0 if all_zero else None
+                            settled = False
+                    elif em.opType == 'sync':
+                        if settled:
+                            dominated.add(em.moduleId)
+                        else:
+                            settled = (vm == 0)
+                    elif em.opType == 'gr':
+                        # A GR may be a DMA-to-LDS load: conservatively reset settled.
+                        vm = None
+                        settled = False
+                if dominated:
+                    emitted_schedule[pi][si] = LogicalScheduler._rewire_before(
+                        slot, dominated)
+
     def _split_deps(self, deps: List[Dep], consumer_pi: int,
                     consumer_slot: int) -> Tuple[List[Dep], List[Dep]]:
         """Split deps into same-subIterK and cross-subIterK lists.
@@ -5537,6 +5611,7 @@ class LogicalScheduler:
         """
         from .InstructionScheduler import (
             deferBalancedCurrentCellWait,
+            dropDominatedLgkmWaits,
             instructionSchedule,
             instructionScheduleHalf,
             issueSaluFirst,
@@ -5544,7 +5619,6 @@ class LogicalScheduler:
             lateScaleReadsPrecedeSecondHalf,
             placeTailScaleRefreshes,
             readInOpeningBarrierGap,
-            dropDominatedLgkmWaits,
             relaxWaitGrForOutstandingStores,
             scaleLoadsRetireBeforeEntryReads,
             spillC0ScaleRefreshes,
@@ -5867,6 +5941,9 @@ class LogicalScheduler:
                     f"{label}: the balanced current-cell reads could not leave "
                     "partition 0's prefix (deferBalancedCurrentCellWait refused)")
         if bodyPasses and self.halfDisjoint:
+            # The deferral removes a drain and moves reads behind it, so
+            # dropDominatedLgkmWaits runs after to prove drops against the
+            # final order.
             dropDominatedLgkmWaits(module)
         if self.halfDisjoint and bodyPasses:
             barrier_gap_reads = (label == "MAINLOOP_C1" and self.config.dualPeriodScale

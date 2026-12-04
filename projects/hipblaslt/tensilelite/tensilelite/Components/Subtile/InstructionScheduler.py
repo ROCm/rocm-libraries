@@ -1168,9 +1168,6 @@ def _bodyLeaves(module):
     return out
 
 
-_MAX_VM_COUNT = 63
-
-
 def _vmCount(wait):
     """The VMEM count an s_waitcnt waits for, or None when it does not wait on it.
 
@@ -1199,6 +1196,9 @@ def _issuedCounts(inst):
     vm = isinstance(inst, (GlobalReadInstruction, GlobalWriteInstruction)) or name.startswith(
         ("Buffer", "TBuffer", "Global", "Scratch"))
     return int(_mayIncrementLgkm(inst)), int(vm)
+
+
+_MAX_VM_COUNT = 63
 
 
 def _writesLds(inst) -> bool:
