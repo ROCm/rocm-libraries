@@ -416,9 +416,9 @@ inline bool tileEstimateOverflows(size_t elementSize,
 // work size reaches 2^32, and MIOpen throws `miopenStatusInternalError` at
 // execute (src/hipoc/hipoc_kernel.cpp). Its kernel
 // (src/kernels/MIOpenLayerNorm.cpp) uses 32-bit element offsets, which wrap
-// above 2^32 elements, and a 32-bit row loop counter, which wraps above
-// 2^32 - 8192 elements per row; either computes wrong addresses with a success
-// status.
+// above 2^32 elements and compute wrong addresses with a success status, and a
+// 32-bit row loop counter, which wraps above 2^32 - 8192 elements per row into
+// an infinite loop.
 //
 // WORKAROUND_ALMIOPEN_3570_DECLINES_ROWS(rows) and
 // WORKAROUND_ALMIOPEN_3570_DECLINES_ELEMENTS(elements) are true for the sizes
