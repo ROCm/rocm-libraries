@@ -3756,6 +3756,43 @@ TEST_F(DAGSchedulerPassTest, DsCatchUpSkipWmma_LeavesWmmasBetweenCatchUpGaps) {
     EXPECT_GE(minWmmasBetweenDs(shapes[2]), 3u) << shapes[2];
 }
 
+// DsMaxLoadsPerGap: with no spread the ds_loads burst; the cap keeps at most N of them between two
+// WMMAs, and every load and WMMA still issues. -1 and 0 leave the burst as it is.
+TEST_F(DAGSchedulerPassTest, DsMaxLoadsPerGap_CapsTheLoadsBetweenTwoWmmas) {
+    const int caps[] = {-1, 0, 1, 2, 3};
+    std::string shapes[std::size(caps)];
+    for (size_t v = 0; v < std::size(caps); ++v) {
+        SetUp();
+        for (int i = 0; i < 16; i++) createMovableDsLoad(600 + i * 4, /*addrReg=*/80, i + 1);
+        for (int i = 0; i < 48; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.dsMaxLoadsPerGap = caps[v];
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[v] = wdShape(mnemonicSequence(*bb));
+        EXPECT_EQ(std::count(shapes[v].begin(), shapes[v].end(), 'd'), 16) << shapes[v];
+        EXPECT_EQ(std::count(shapes[v].begin(), shapes[v].end(), 'W'), 48) << shapes[v];
+    }
+    auto longestRun = [](const std::string& s) {
+        size_t best = 0, run = 0;
+        for (char c : s) {
+            run = c == 'd' ? run + 1 : 0;
+            best = std::max(best, run);
+        }
+        return best;
+    };
+    EXPECT_GE(longestRun(shapes[0]), 4u) << shapes[0];
+    EXPECT_EQ(shapes[0], shapes[1]);
+    for (size_t v = 2; v < std::size(caps); ++v)
+        EXPECT_LE(longestRun(shapes[v]), static_cast<size_t>(caps[v])) << shapes[v];
+}
+
 // Fixed with batch size 1 is the one-WMMA-at-a-time refill the queue model always had.
 TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchOfOneMatchesTheDefault) {
     std::string shapes[2];

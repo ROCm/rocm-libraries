@@ -162,6 +162,10 @@ struct PassFeatureConfig {
         /// is in a batch that began behind the even line, so catching up leaves at least N + 1
         /// WMMAs between ds_load gaps. With no WMMA ready the load issues. 0 = off.
         int dsCatchUpSkipWmma = 0;
+        /// The most ds_loads that issue between two WMMAs (one WMMA gap). Past it a ds_load waits
+        /// for the next WMMA; with no WMMA queued it still issues. Mirrors
+        /// ModuleOptions::DsMaxLoadsPerGap. -1 (or any value <= 0) = no limit.
+        int dsMaxLoadsPerGap = -1;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
         /// Extra cycles kept between an after-barrier and the before-side
