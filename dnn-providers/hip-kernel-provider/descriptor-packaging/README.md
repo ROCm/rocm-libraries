@@ -262,8 +262,9 @@ An empty flag or environment value counts as absent, so `--op-schema-registry ""
 through to the next step.
 
 To check an authored root by hand, run the packer into scratch directories. The pack
-fails on a malformed descriptor, including one with a duplicate JSON key or a `nodes`
-pattern that does not resolve:
+fails on a malformed descriptor, including one with a duplicate JSON key, JSON comments
+(unlike the runtime loader, which tolerates `//` and `/* */` comments per RFC 0020
+§4.4), or a `nodes` pattern that does not resolve:
 
 ```bash
 cd dnn-providers/hip-kernel-provider/descriptor-packaging
@@ -279,13 +280,17 @@ python3 tools/hkp_pack.py \
     --op-schema-registry <hipDNN prefix>/share/hipdnn_flatbuffers_sdk/op_schema_registry.json
 ```
 
-Omit `--op-schema-registry` to use the repository copy. Add `--disable-kind rocke` when
-rocKE is not installed.
+To use the repository copy, omit `--op-schema-registry` and leave
+`HKP_OP_SCHEMA_REGISTRY` and `HKP_OP_SCHEMA_REGISTRY_UNAVAILABLE` unset. Add
+`--disable-kind rocke` when rocKE is not installed.
 
-In the build, the `HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY` CMake cache variable names the
-registry. Its default is the registry of the hipDNN the provider builds against:
+In the build, `_hkp_resolve_op_schema_registry()` resolves the
+`HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY` CMake cache variable. Its default is the registry
+of the hipDNN the provider builds against (note that a standalone ingestor-enabled
+configure rejects an explicitly ingestor-off `hipdnn_plugin_sdk` earlier in
+`CMakeLists.txt` before reaching the resolver):
 
-| hipDNN | Default |
+| hipDNN (`_hkp_resolve_op_schema_registry`) | Default |
 |---|---|
 | Installed, built with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` | `HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY` from its package config, under `<prefix>/share/hipdnn_flatbuffers_sdk/` |
 | Installed, built without the kernel ingestor | empty |

@@ -2441,8 +2441,8 @@ endfunction()
 #   whose cascade runs each test once per tier with no overlap. Configuration
 #   fails when Python3_EXECUTABLE cannot import pytest, the module the suite
 #   itself imports, so a missing one fails configure with a remedy instead of
-#   failing a registered test at run time. jsonschema is not required: the one
-#   test that uses it skips without it.
+#   failing a registered test at run time. jsonschema is not required: schema tests that
+#   use jsonschema skip without it.
 #
 #   The HIP compiler is a requirement of the whole ingestor, so the
 #   compiler-dependent tests are hard-gated: their fixture fails on a missing

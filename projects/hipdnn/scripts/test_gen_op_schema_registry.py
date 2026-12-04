@@ -22,6 +22,11 @@ from gen_op_schema_registry import (
     emit_header,
     emit_json,
 )
+from test_gen_cache_key import (
+    field,
+    schema as base_schema,
+    table as base_table,
+)
 
 NS = "test_ns"
 NODE = f"{NS}.Node"
@@ -30,27 +35,6 @@ NODE = f"{NS}.Node"
 DATA_TYPE_ENUM = 0
 NODE_ATTRIBUTES_UNION = 1
 MODE_ENUM = 2
-
-
-def field(
-    name, base_type, field_id, *, index=-1, element=None, optional=False, **attrs
-):
-    """A reflection Field. @p attrs maps annotation keys to values (True for a flag)."""
-    entry = {
-        "name": name,
-        "id": field_id,
-        "type": {"base_type": base_type, "index": index},
-        "attributes": [],
-    }
-    if element is not None:
-        entry["type"]["element"] = element
-    if optional:
-        entry["optional"] = True
-    for key, value in attrs.items():
-        entry["attributes"].append(
-            {"key": key, "value": "0" if value is True else value}
-        )
-    return entry
 
 
 def edge(name, field_id, direction, matcher_name, *, optional=False):
@@ -71,7 +55,7 @@ def edge_list(name, field_id, direction):
 
 
 def table(name, fields, opcode=None):
-    entry = {"name": f"{NS}.{name}", "fields": fields}
+    entry = base_table(f"{NS}.{name}", fields)
     if opcode is not None:
         entry["attributes"] = [{"key": "matcher_opcode", "value": opcode}]
     return entry
@@ -107,7 +91,7 @@ def schema(tables, *, node_fields=None, extra_objects=()):
         {"name": f"{NS}.NodeAttributes", "values": union_values, "is_union": True},
         {"name": f"{NS}.Mode", "values": []},
     ]
-    return {"objects": objects, "enums": enums}
+    return base_schema(objects, enums)
 
 
 def build(tables, **kwargs):

@@ -10,6 +10,7 @@ the wording, so both sides match the same plain substring, literally. A valid
 fixture carries no `error`.
 """
 
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -30,6 +31,7 @@ from hkp_pack.graph_pattern import (
     NODE_REQUIRED_KEYS,
     OP_SCHEMA_REGISTRY_ENV,
     OP_SCHEMA_REGISTRY_UNAVAILABLE_ENV,
+    RESERVED_ROOTS,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -50,6 +52,7 @@ def _ued_text(case):
 
 
 _VALID_FIXTURES = [path for path in _FIXTURES if _read_case(path)["valid"]]
+_INVALID_FIXTURES = [path for path in _FIXTURES if not _read_case(path)["valid"]]
 
 _NODES_UED = {
     "version": "1.0",
@@ -125,6 +128,7 @@ _SCHEMA_REJECTED_FIXTURES = [
     "empty_nodes",
     "empty_op",
     "graph_match_not_object",
+    "malformed_bindings_reported_in_name_order",
     "neither_arm",
     "node_id_not_identifier",
     "node_id_not_string",
@@ -132,6 +136,7 @@ _SCHEMA_REJECTED_FIXTURES = [
     "node_missing_kind",
     "node_missing_op",
     "node_not_object",
+    "node_parse_errors_precede_cross_node_checks",
     "nodes_not_array",
     "nodes_over_limit",
     "one_of_duplicate_member",
@@ -144,22 +149,33 @@ _SCHEMA_REJECTED_FIXTURES = [
     "op_object_without_one_of",
     "operands_not_object",
     "optional_result",
+    "result_question_mark_checked_before_form",
     "results_not_object",
+    "sdk_version_invalid_tweak",
     "unknown_node_key",
+    "unknown_node_keys_checked_first_in_name_order",
 ]
 
 
 @pytest.mark.quick
-@pytest.mark.parametrize("name", _SCHEMA_REJECTED_FIXTURES)
-def test_schema_rejects_the_invalid_fixture(name):
+def test_schema_rejected_fixtures_list_has_no_stale_entries():
+    invalid_stems = {path.stem for path in _INVALID_FIXTURES}
+    assert set(_SCHEMA_REJECTED_FIXTURES) <= invalid_stems
+
+
+@pytest.mark.quick
+@pytest.mark.parametrize("fixture", _INVALID_FIXTURES, ids=lambda path: path.stem)
+def test_schema_rejection_matches_expected_partition(fixture):
     jsonschema = pytest.importorskip("jsonschema")
 
-    case = _read_case(FIXTURE_DIR / f"{name}.json")
+    case = _read_case(fixture)
     assert not case["valid"]
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     ued = json.loads(_ued_text(case))
 
-    assert list(jsonschema.Draft7Validator(schema).iter_errors(ued))
+    assert bool(list(jsonschema.Draft7Validator(schema).iter_errors(ued))) == (
+        fixture.stem in _SCHEMA_REJECTED_FIXTURES
+    )
 
 
 @pytest.mark.quick
@@ -341,3 +357,29 @@ def test_a_registry_with_a_malformed_edge_names_the_registry_and_the_op(tmp_path
     with pytest.raises(HkpPackError, match="op 'pointwise' operands must be") as exc:
         load_flat_input(root, GENERIC_TARGETS, op_schema_registry=registry)
     assert str(registry) in str(exc.value)
+
+
+@pytest.mark.quick
+def test_reserved_roots_match_across_packer_codegen_and_cpp(monkeypatch):
+    scripts_dir = _REPO_ROOT / "projects" / "hipdnn" / "scripts"
+    monkeypatch.syspath_prepend(str(scripts_dir))
+    generator_path = scripts_dir / "gen_op_schema_registry.py"
+    spec = importlib.util.spec_from_file_location(
+        "gen_op_schema_registry", generator_path
+    )
+    assert spec is not None and spec.loader is not None
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    header_path = (
+        _PLUGIN_SDK / "include" / "hipdnn_plugin_sdk" / "ingestor" / "GraphPattern.hpp"
+    )
+    header_text = header_path.read_text(encoding="utf-8")
+    match = re.search(
+        r"PATTERN_RESERVED_ROOTS\s*\{([^}]+)\}", header_text, flags=re.DOTALL
+    )
+    assert match is not None, f"PATTERN_RESERVED_ROOTS not found in {header_path}"
+    cpp_roots = set(re.findall(r'"([^"]+)"', match.group(1)))
+    assert cpp_roots
+
+    assert set(RESERVED_ROOTS) == set(generator.RESERVED_ROOTS)
+    assert set(RESERVED_ROOTS) == cpp_roots

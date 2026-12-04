@@ -832,6 +832,36 @@ TEST(TestConvFwdDispatch, PrepareRejectsAKernelDeclaringAnUnsupportedDtype)
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+/// A shape whose block count fits in uint32_t (16,777,216 <= UINT_MAX) yet whose total
+/// launched work-items (blocks * block_size = 2^32) exceed HIP's 32-bit launch axis limit
+/// must be rejected at prepare() instead of failing at launch time.
+TEST(TestConvFwdDispatch, PrepareRejectsAGridExceedingTheLaunchAxisWorkItemLimit)
+{
+    const GraphFixture fixture(
+        buildConvFwdGraph(data_objects::DataType::FLOAT,
+                          data_objects::ConvMode::CROSS_CORRELATION,
+                          /*stride=*/std::vector<int64_t>{1, 1},
+                          /*dilation=*/std::vector<int64_t>{1, 1},
+                          /*prePadding=*/std::vector<int64_t>{0, 0},
+                          /*postPadding=*/std::vector<int64_t>{0, 0},
+                          /*xDims=*/std::vector<int64_t>{1024, 1, 1024, 2048},
+                          /*wDims=*/std::vector<int64_t>{2, 1, 1, 1}));
+    const auto bound = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+    const auto& handler = dispatchHandler(CONV_FWD);
+
+    try
+    {
+        handler.prepare(fixture.context(), *bound, makeKernel(256, "FLOAT", "ConvFwd"));
+        ADD_FAILURE() << "prepare() accepted a grid exceeding the 32-bit launch axis item limit";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        EXPECT_NE(std::string(error.what()).find("launch axis"), std::string::npos) << error.what();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Shipped descriptor set: source kind/file, behavior notes, operation metadata
 // ---------------------------------------------------------------------------

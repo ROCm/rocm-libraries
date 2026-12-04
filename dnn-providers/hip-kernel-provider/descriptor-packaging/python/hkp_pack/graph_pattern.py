@@ -41,8 +41,9 @@ RESERVED_ROOTS = ("graph", "kernel", "device")
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# Environment override for the registry path. CMake sets it for tests and the
-# configure probe. The pack step passes the path as an argument.
+# Environment override for the registry path. CMake sets it for pack steps,
+# configure probes, and registered tests; the build never passes
+# --op-schema-registry on the CLI.
 OP_SCHEMA_REGISTRY_ENV = "HKP_OP_SCHEMA_REGISTRY"
 
 # Set by CMake, with a reason, when the build has no registry to offer. A pattern
@@ -53,7 +54,7 @@ OP_SCHEMA_REGISTRY_UNAVAILABLE_ENV = "HKP_OP_SCHEMA_REGISTRY_UNAVAILABLE"
 
 # The committed registry, for a run that names no registry: direct CLI use and
 # tools CMake starts before _hkp_resolve_op_schema_registry() has run. A configured
-# build names its registry through the argument or OP_SCHEMA_REGISTRY_ENV, and
+# build sets OP_SCHEMA_REGISTRY_ENV (never --op-schema-registry on the CLI), and
 # HkpPackaging.cmake owns the default it picks. This path must stay the same as
 # that function's in-tree fallback. This package sits at
 # <repo>/dnn-providers/hip-kernel-provider/descriptor-packaging/python/hkp_pack.

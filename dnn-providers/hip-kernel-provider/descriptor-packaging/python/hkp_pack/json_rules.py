@@ -99,14 +99,15 @@ def _reject_unpaired_surrogates(value):
 
 
 def loads_strict(text):
-    """Parse JSON text as the runtime loader does.
+    """Parse JSON text with strict descriptor validation.
 
     Rejects a duplicate key in any object at any depth, the NaN, Infinity and
     -Infinity literals, a number outside the range of a double, and an unpaired
-    surrogate escape. A plain parse keeps the last of two equal keys and
-    accepts the rest, so a document the runtime refuses would pack silently.
-    Raises DuplicateKeyError, NonStandardLiteralError, UnrepresentableValueError
-    or json.JSONDecodeError.
+    surrogate escape. Unlike the runtime loader (which tolerates `//` and
+    `/* */` comments per RFC 0020 §4.4), `loads_strict` rejects JSON comments.
+    A plain parse keeps the last of two equal keys and accepts the rest, so a
+    document the runtime refuses would pack silently. Raises DuplicateKeyError,
+    NonStandardLiteralError, UnrepresentableValueError or json.JSONDecodeError.
     """
     doc = json.loads(
         text,

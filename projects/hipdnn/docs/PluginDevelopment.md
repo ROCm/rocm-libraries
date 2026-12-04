@@ -530,7 +530,7 @@ The descriptor loader rejects a JSON object that repeats a key, at any depth, in
 The hip-kernel-provider's pointwise and convolution native graph matches publish their bindings through `publishTensor()` and `publishGraph()` (`hipdnn_plugin_sdk/ingestor/BindingPublication.hpp`). They decline a graph, so the engine reports no support, when any of these holds:
 
 - A pointwise float attribute (`relu_lower_clip`, `relu_upper_clip`, `relu_lower_clip_slope`, `swish_beta`, `elu_alpha` or `softplus_beta`) is NaN or infinite.
-- A stored scalar tensor value is not finite once rounded to a 32-bit float.
+- A stored scalar tensor value is NaN, infinite, or has a magnitude greater than `FLT_MAX` (rejected before rounding to a 32-bit float).
 - An enum value has no name: an operand data type, the node's compute data type, the pointwise mode or the convolution mode.
 - An operand has an extent of zero or less, or its element count overflows `int64_t`.
 - A convolution operand has an extent greater than `INT_MAX`.
