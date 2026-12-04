@@ -174,6 +174,7 @@ def _changed_architectures(root: Path, list_file: Path):
         (tensilelite / "LibraryIO.py").resolve(),
         (tensilelite / "resources.py").resolve(),
         (root / "tensilelite" / "rocisa" / "rocisa" / "include" / "hardware_caps.hpp").resolve(),
+        (root / "tensilelite" / "rocisa" / "rocisa" / "include" / "instruction" / "mfma.hpp").resolve(),
         Path(__file__).resolve(),
     ]
     archs = set()

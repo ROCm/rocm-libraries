@@ -91,6 +91,9 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
         "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
+        # matrixInstructionMnemonic() spells the mnemonic the matrix-instruction
+        # validator checks through rocisa's MFMA instruction classes.
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/instruction/mfma.hpp",
         "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/logic_corpus.py",
         "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/"
         "test_solution_uid_uniqueness.py",

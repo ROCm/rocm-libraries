@@ -79,6 +79,7 @@ class LogicCorpusSelectionTest(unittest.TestCase):
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
         "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/instruction/mfma.hpp",
     ]
 
     def test_check_all_dependency_runs_logic_corpus(self):

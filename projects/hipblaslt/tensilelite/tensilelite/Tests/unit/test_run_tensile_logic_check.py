@@ -124,6 +124,7 @@ def test_paths_outside_logic_and_validators_select_nothing(script, project, tmp_
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
         "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/instruction/mfma.hpp",
     ],
 )
 def test_a_changed_validator_checks_everything(script, tmp_path, validator):
