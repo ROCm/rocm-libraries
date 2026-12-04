@@ -18,6 +18,11 @@ find_package(Threads REQUIRED)
 
 add_executable(
     hipdnn_backend_tests
+    cache/TestCacheConfig.cpp
+    cache/TestCachePlacement.cpp
+    cache/TestCacheStoreContract.cpp
+    cache/TestFileCacheStore.cpp
+    cache/TestUnifiedCache.cpp
     descriptors/TestBackendDescriptor.cpp
     descriptors/TestBlockScaleDequantizeOperationDescriptor.cpp
     descriptors/TestBlockScaleDequantizeOperationFromNode.cpp
@@ -184,6 +189,24 @@ install(TARGETS hipdnn_autotune_cross_process_helper_test RUNTIME DESTINATION ${
 target_compile_definitions(
     hipdnn_backend_tests PRIVATE
     HIPDNN_AUTOTUNE_CROSS_PROCESS_HELPER_NAME="$<TARGET_FILE_NAME:hipdnn_autotune_cross_process_helper_test>"
+)
+
+# Standalone writer process for TestFileCacheStore.ConcurrentWritersLeaveWholeValues, spawned
+# (never forked from the multithreaded test binary) and resolved beside the test binary at run
+# time, as for the autotune helper above.
+add_executable(hipdnn_cache_store_helper_test cache/CacheStoreHelper.cpp)
+target_link_libraries(hipdnn_cache_store_helper_test Threads::Threads hipdnn_backend_private)
+target_compile_definitions(hipdnn_cache_store_helper_test PRIVATE HIPDNN_BACKEND_COMPILATION)
+target_compile_options(hipdnn_cache_store_helper_test PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+set_target_properties(
+    hipdnn_cache_store_helper_test
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+)
+add_dependencies(hipdnn_backend_tests hipdnn_cache_store_helper_test)
+install(TARGETS hipdnn_cache_store_helper_test RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+target_compile_definitions(
+    hipdnn_backend_tests PRIVATE
+    HIPDNN_CACHE_STORE_HELPER_NAME="$<TARGET_FILE_NAME:hipdnn_cache_store_helper_test>"
 )
 
 target_compile_definitions(

@@ -97,16 +97,26 @@ inline bool startsWithUserProfileToken(const std::wstring& path)
 } // namespace detail
 #endif
 
-/// Resolves and ensures the existence of hipDNN's shared on-disk cache root directory.
+/// The cache root as configured, before anything is created.
+struct ResolvedCacheRoot
+{
+    /// The root, or empty if caching is disabled or the root cannot be resolved.
+    std::filesystem::path path;
+    /// True if the root came from `HIPDNN_CACHE_DIR` rather than the built-in default.
+    bool fromEnv = false;
+};
+
+/// Resolves hipDNN's shared on-disk cache root without creating anything.
 ///
 /// `HIPDNN_DISABLE_CACHE` is checked first: if set to a truthy value, this returns an
 /// empty path unconditionally -- see cacheDisabledByEnv(). Otherwise, resolution order is:
 /// `HIPDNN_CACHE_DIR` if set to a non-empty value, otherwise a CMake-baked per-platform
 /// default (`~/.cache/hipdnn/` on Linux, `%USERPROFILE%\.hipdnn\cache\` on Windows),
 /// passed through expandUser() so a leading `~`/`%USERPROFILE%` follows $HOME at run
-/// time. The directory is created if absent.
+/// time. `HIPDNN_CACHE_DIR` is read with getSecureEnv(): a cache can hold code that runs on
+/// the GPU, so a setuid process ignores it (RFC 0026 §9.3).
 ///
-/// On Windows this is composed entirely in UTF-16 (getEnvW()/expandUserW()), never
+/// On Windows this is composed entirely in UTF-16 (getSecureEnvW()/expandUserW()), never
 /// through the narrow getEnv()/expandUser(): GetEnvironmentVariableA transcodes the
 /// natively-UTF-16 environment through the process ANSI code page, while
 /// std::filesystem::path's narrow constructor is interpreted as UTF-8 by MSVC's
@@ -115,15 +125,9 @@ inline bool startsWithUserProfileToken(const std::wstring& path)
 /// and fail `create_directories` silently, defeating the CreateFileW the design
 /// (LineStore.hpp) chose specifically to support such paths.
 ///
-/// Never throws. If the resolved path cannot be created or is unusable (e.g. it exists as
-/// a file), returns an empty/invalid path -- callers must fall back to in-memory-only
-/// behavior. This is also the caching-disabled return value, so every caller already
-/// treats an empty root as "no disk cache" without a separate disabled check.
-///
-/// @return The cache root directory, guaranteed to exist, on success; an empty/invalid
-///     path if disabled via `HIPDNN_DISABLE_CACHE`, or on any resolution or filesystem
-///     failure.
-inline std::filesystem::path cacheRoot()
+/// Never throws. Reading a cache must create nothing (RFC 0026 contract rule C3), so readers
+/// use this and create the root only when they first write.
+inline ResolvedCacheRoot resolveCacheRoot()
 {
     if(cacheDisabledByEnv())
     {
@@ -134,7 +138,7 @@ inline std::filesystem::path cacheRoot()
     // HIPDNN_DATA_SDK_CACHE_ROOT_DEFAULT is a CMake-baked literal composed only of ASCII
     // characters (see data_sdk/CMakeLists.txt), so widening it byte-for-byte is exact --
     // no transcoding step is involved, unlike the environment reads below.
-    std::wstring rawPath = getEnvW(L"HIPDNN_CACHE_DIR");
+    std::wstring rawPath = getSecureEnvW(L"HIPDNN_CACHE_DIR");
     const bool fromEnv = !rawPath.empty();
     if(!fromEnv)
     {
@@ -157,9 +161,9 @@ inline std::filesystem::path cacheRoot()
         return {};
     }
 
-    std::filesystem::path resolved(expanded);
+    return {std::filesystem::path(expanded), fromEnv};
 #else
-    std::string rawPath = getEnv("HIPDNN_CACHE_DIR");
+    std::string rawPath = getSecureEnv("HIPDNN_CACHE_DIR");
     const bool fromEnv = !rawPath.empty();
     if(!fromEnv)
     {
@@ -177,8 +181,29 @@ inline std::filesystem::path cacheRoot()
         return {};
     }
 
-    std::filesystem::path resolved(expanded);
+    return {std::filesystem::path(expanded), fromEnv};
 #endif
+}
+
+/// Resolves and ensures the existence of hipDNN's shared on-disk cache root directory.
+///
+/// Resolution is resolveCacheRoot(); the directory is then created if absent.
+///
+/// Never throws. If the resolved path cannot be created or is unusable (e.g. it exists as
+/// a file), returns an empty/invalid path -- callers must fall back to in-memory-only
+/// behavior. This is also the caching-disabled return value, so every caller already
+/// treats an empty root as "no disk cache" without a separate disabled check.
+///
+/// @return The cache root directory, guaranteed to exist, on success; an empty/invalid
+///     path if disabled via `HIPDNN_DISABLE_CACHE`, or on any resolution or filesystem
+///     failure.
+inline std::filesystem::path cacheRoot()
+{
+    std::filesystem::path resolved = resolveCacheRoot().path;
+    if(resolved.empty())
+    {
+        return {};
+    }
 
     std::error_code failed;
     std::filesystem::create_directories(resolved, failed);
