@@ -1549,11 +1549,9 @@ _MT128 = [16, 16, 32, 1, 1, 4, 4, 2, 2]
                                         (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]})],
                          ids=["sk3", "dp", "sk4", "sk3_cluster"])
 def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, assembler, capsys, mi, policy):
-  """With TDM loads the persistent tile handoff ends with a workgroup barrier before the next tile's work, so the
-  TDM flush adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes
-  LDS. Without TDM
-  loads a StaticGrid StreamK 3 handoff has no barrier, and the flush keeps its own. The control is
-  MT128x128."""
+  """A multi-wave persistent tile handoff ends with a workgroup barrier before the next tile's work, so the TDM flush
+  adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes LDS. The
+  control, MT128x128 without TDM loads, has no flush barrier either."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=3, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   assert _FLUSH_BARRIER not in asm and "tensor_store_from_lds " in asm
@@ -1569,17 +1567,14 @@ def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, asse
     assert not writes, (lines[end], writes[:2])
   csol, control = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=3)
   assert csol.get("Valid") and control, capsys.readouterr().out
-  assert _FLUSH_BARRIER in control
+  assert _FLUSH_BARRIER not in control
 
 
 @pytest.mark.parametrize("streamk", [4, 5], ids=["sk4", "sk5"])
 def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembler, capsys, streamk):
-  """Without TDM loads, epilogue vectors or a cluster only the queue fences the tile handoff:
-  DynamicWorkQueue.closeLoop ends every tile with a workgroup barrier before its back-edge, and the next work
-  item is checked for exhaustion after it. From the end of every store section with a TDM store to that barrier
-  nothing writes LDS. A StreamK 4 kernel therefore has no flush barrier. A StreamK 5 kernel runs
-  StaticGrid.closeLoop, which has no queue barrier, on its static arm, so its flush keeps a barrier that the
-  dynamic arm branches around."""
+  """Without TDM loads, epilogue vectors or a cluster the multi-wave tile handoff still ends with a workgroup barrier
+  on every arm, including the static arm of a Hybrid kernel. From the end of every store section with a TDM store to
+  that barrier nothing writes LDS, so the flush adds no barrier."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=streamk)
   assert sol.get("Valid"), capsys.readouterr().out
   assert "tensor_store_from_lds " in asm
@@ -1592,19 +1587,7 @@ def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembl
     assert handoff is not None and "Sync before persistent re-entry" in lines[handoff], lines[end]
     writes = [code for code in map(_code, lines[end:handoff]) if code.startswith(("ds_store", "ds_write", "tensor_load_to_lds"))]
     assert not writes, (lines[end], writes[:2])
-  flushes = [i for i, line in enumerate(lines) if _FLUSH_BARRIER in line]
-  if streamk == 4:
-    assert not flushes
-    return
-  assert flushes
-  for flush in flushes:
-    branch = next(i for i in range(flush, -1, -1) if _code(lines[i]).startswith("s_cbranch_scc0"))
-    target = _code(lines[branch]).split()[1]
-    # WorkAssignmentMode 0 is the static arm, whose handoff has no barrier: scc0 skips the barrier on the other arm.
-    assert "TDMStoreFlushDynamicArm" in target, lines[branch]
-    assert re.fullmatch(r"s_cmp_eq_u32\s+s\[sgprWorkAssignmentMode\],\s*0", _code(lines[branch - 1])), \
-      lines[branch - 1:branch + 1]
-    assert any(_code(line) == target + ":" for line in lines[flush + 1:flush + 4]), target
+  assert not any(_FLUSH_BARRIER in line for line in lines)
 
 
 @pytest.mark.parametrize("policy", [{"StreamK": 3, "StreamKForceDPOnly": 1}, {"StreamK": 4}], ids=["dp", "sk4"])
