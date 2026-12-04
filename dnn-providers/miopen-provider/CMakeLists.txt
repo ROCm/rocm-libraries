@@ -197,6 +197,7 @@ message(STATUS "miopen-provider: linking MIOpen library target '${MIOPEN_PROVIDE
 add_library(
     miopen_plugin_impl OBJECT
     engines/MiopenEngine.cpp
+    engines/plans/MiopenActivationBackwardChecks.cpp
     engines/plans/MiopenBatchnormApplicabilityChecks.cpp
     engines/plans/MiopenBatchnormBwdPlan.cpp
     engines/plans/MiopenBatchnormFwdInferencePlan.cpp
