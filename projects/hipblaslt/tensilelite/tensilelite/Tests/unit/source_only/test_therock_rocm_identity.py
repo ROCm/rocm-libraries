@@ -48,10 +48,18 @@ def test_therock_forwards_its_package_version(tmp_path, package_version):
     assert _resolve_version(tmp_path, package_version=package_version) == package_version
 
 
-@pytest.mark.parametrize("package_version", [None, "", "git"])
-def test_therock_without_a_real_version_is_a_development_build(tmp_path, package_version):
-    """A missing value or TheRock's local "git" marker leaves the wheel unstamped."""
-    assert _resolve_version(tmp_path, package_version=package_version) == ""
+def test_therock_git_placeholder_is_a_development_build(tmp_path):
+    """TheRock's local "git" marker leaves the wheel unstamped."""
+    assert _resolve_version(tmp_path, package_version="git") == ""
+
+
+@pytest.mark.parametrize("package_version", [None, ""])
+def test_therock_without_a_package_version_fails(tmp_path, package_version):
+    """Once TheRock always passes a version, a missing one means it was lost."""
+    result = _run(tmp_path, package_version=package_version)
+
+    assert result.returncode != 0
+    assert "requires THEROCK_PACKAGE_VERSION" in " ".join(result.stderr.split())
 
 
 def test_therock_adhocbuild_warns_and_leaves_the_wheel_unstamped(tmp_path):
