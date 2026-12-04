@@ -1305,6 +1305,133 @@ def test_record_updates_logged_entries_and_keeps_the_rest(tmp_path) -> None:
     assert check.source_breaches("linux", recorded) == []
 
 
+def _summary_shard_log(number: int, index: int, summaries: list[str]) -> str:
+    """Shard ``index`` of 4 of a split pytest entry, with one summary line per
+    process of it (its workers, the run of the tests that run alone)."""
+    lines = _shard_log(number, index, 10.0).splitlines(keepends=True)
+    return "".join(
+        lines[:2] + [f"{number}: {line}\n" for line in summaries] + lines[2:]
+    )
+
+
+# Each shard's processes; every count but the tests that ran is left out.
+_SHARD_SUMMARIES = (
+    [
+        "[w0] ======= 7 passed, 91 deselected in 1.10s =======",
+        "[w1] ==== 6 passed, 2 skipped, 91 deselected, 1 warning in 4.35s ====",
+    ],
+    ["= 49 passed, 1 skipped, 227 deselected, 15 subtests passed in 10.32s ="],
+    ["[w0] ==== 3 failed, 1 error, 1 xfailed, 1 xpassed, 40 deselected in 0.5s ===="],
+    ["[alone] ====== 6 passed, 1362 deselected in 7.73s ======"],
+)
+_SHARD_TESTS_RUN = 7 + 6 + 2 + 49 + 1 + 3 + 1 + 1 + 1 + 6
+
+
+def _summary_logs(tmp_path: Path, shards=range(4)) -> list[Path]:
+    logs = []
+    for index in shards:
+        logs.append(tmp_path / f"summary{index}.log")
+        logs[-1].write_text(
+            _summary_shard_log(7, index, _SHARD_SUMMARIES[index]), encoding="utf-8"
+        )
+    return logs
+
+
+def test_test_counts_add_the_tests_every_process_of_every_shard_ran(tmp_path) -> None:
+    """A test runs in one shard and one process of a run, so the tests the
+    entry's time covers are every process's ran tests, over every shard."""
+    logs = _summary_logs(tmp_path)
+    assert check.test_counts_from_ctest_logs(logs) == {
+        "rocke_library_gpu_pytest": _SHARD_TESTS_RUN
+    }
+    # A run missing a shard does not show the whole selection: no count.
+    assert check.test_counts_from_ctest_logs(logs[:3]) == {}
+    # A runner that prints no pytest summary has none either.
+    shard_log = tmp_path / "shard3.log"
+    shard_log.write_text(_SHARD_LOG, encoding="utf-8")
+    assert check.test_counts_from_ctest_logs([shard_log]) == {}
+
+
+def test_record_keeps_each_count_with_the_time_it_covers(tmp_path) -> None:
+    times = tmp_path / "entry_times.json"
+    column = _column(rocke_library_gpu_pytest=40.0, rocke_not_in_logs=12.0)
+    column["linux"]["test_counts"] = {
+        "rocke_library_gpu_pytest": 3,
+        "rocke_not_in_logs": 5,
+    }
+    times.write_text(json.dumps(column), encoding="utf-8")
+    argv = ["--entry-times", str(times), "record", "--column", "linux"]
+    logs = [str(log) for log in _summary_logs(tmp_path)]
+    assert check.main([*argv, "--source", "test logs", *logs]) == 0
+    recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]
+    assert recorded["test_counts"] == {
+        "rocke_library_gpu_pytest": _SHARD_TESTS_RUN,
+        "rocke_not_in_logs": 5,
+    }
+    # A re-recorded time without a whole run in its logs drops the old count,
+    # which described the old time.
+    logs = [str(log) for log in _summary_logs(tmp_path, shards=range(3))]
+    assert check.main([*argv, "--source", "part of a run", *logs]) == 0
+    recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]
+    assert recorded["test_counts"] == {"rocke_not_in_logs": 5}
+
+
+def _grown_sweep_check(tmp_path: Path, test_counts: dict | None) -> list[str]:
+    """``check`` over a split entry whose time covers ``test_counts``."""
+    tree = tmp_path / "tree"
+    _write_sweep_tree(tree, declare_heavy_costs=True)
+    listing = tmp_path / "listing.json"
+    listing.write_text(
+        json.dumps(_listing(_sweep_entry(tree, workers=1))), encoding="utf-8"
+    )
+    column = _column(
+        test_seconds={"rocke_library_gpu_pytest": SWEEP_TEST_SECONDS},
+        rocke_library_gpu_pytest=SWEEP_WHOLE_SECONDS,
+    )
+    if test_counts is not None:
+        column["linux"]["test_counts"] = test_counts
+    times = tmp_path / "entry_times.json"
+    times.write_text(json.dumps(column), encoding="utf-8")
+    return [
+        *_data_options(times),
+        "check",
+        "--column",
+        "linux",
+        "--listing",
+        str(listing),
+    ]
+
+
+def test_check_fails_an_entry_that_selects_more_tests_than_its_time_covers(
+    tmp_path, capsys
+) -> None:
+    """The projection divides the recorded time over the shards, so tests
+    added to an entry do not move it: the check fails the grown entry instead,
+    until a time recorded from a run of its current tests covers them."""
+    covered = len(HEAVY) + len(LIGHT)
+    argv = _grown_sweep_check(tmp_path, {"rocke_library_gpu_pytest": covered})
+    assert check.main(argv) == 0
+    # The mutation: one more test in the entry, at the same recorded time.
+    with (tmp_path / "tree" / "test_sweep.py").open("a", encoding="utf-8") as tests:
+        tests.write("\n\ndef test_added():\n    pass\n")
+    capsys.readouterr()
+    assert check.main(argv) == 1
+    assert (
+        f"FAIL linux: rocke_library_gpu_pytest selects {covered + 1} tests, its "
+        f"recorded time covers {covered}; record its time from a run of the "
+        "current tests"
+    ) in capsys.readouterr().out
+
+
+def test_check_names_an_entry_whose_growth_it_cannot_judge(tmp_path, capsys) -> None:
+    """Without a recorded count the growth is unjudged: named, not failed."""
+    assert check.main(_grown_sweep_check(tmp_path, None)) == 0
+    assert (
+        "growth not judged, as no test count is recorded for them: "
+        "linux: rocke_library_gpu_pytest"
+    ) in capsys.readouterr().out
+
+
 def test_pruned_column_keeps_only_registered_entries() -> None:
     entries = check.registered_entries(
         [_test("rocke_golden_static", ["quick"], WHOLE_COMMAND)]

@@ -69,6 +69,16 @@ it with its reason. Every tier fails on an entry whose CTest ``TIMEOUT`` is over
 ``TIMEOUT_CAP_FACTOR`` times its budget, so a hang ends that entry, under its
 own name, well inside the CI step.
 
+A projection divides an entry's recorded time over its shards, so tests added
+to an entry do not move it. So ``check`` also fails a collected split pytest
+entry that selects more tests than its recorded time covers: ``record`` keeps,
+with each pytest entry's time, the number of tests the run it measured ran
+(``test_counts``: every process's summary line, over every shard of a whole
+run), and the grown entry fails until its time is re-recorded from a run of
+its current tests. An entry without a count (a column recorded before counts
+existed, a runner that is not pytest, logs without a whole run of it) cannot
+be judged; ``check`` names it and fails nothing for it.
+
 ``check`` also prints the projection of each tier in ``SCHEDULED_TIERS``
 (comprehensive), which has no budget yet, and fails on nothing there. Its
 entries without a time are named and left out, and a split entry that only
@@ -94,7 +104,8 @@ time). A time that falls below ``RECORD_DROP_FRACTION`` of the entry's previous
 one is refused unless ``--accept-drops`` is given: a run that skipped most of
 an entry's tests still passes. Each recorded entry moves under its ``--source``
 text in the column's ``sources``, so every time keeps the description of the
-run that measured it.
+run that measured it, and each pytest entry's ``test_counts`` comes from the
+same logs (an entry re-recorded without a whole run in them loses its count).
 A split entry's whole time is the sum over its shards of each shard's median;
 when the logs lack a shard, it is the shard count times the median shard. Test
 seconds come from the logs that carry pytest's ``--durations`` report, for the
@@ -181,6 +192,7 @@ __all__ = [
     "evaluate_tiers",
     "gpu_allowlist_breaches",
     "gpu_entry_breaches",
+    "grown_entry_breaches",
     "host_column",
     "item_budget_breaches",
     "large_drops",
@@ -189,14 +201,17 @@ __all__ = [
     "measured_entries_from_ctest_logs",
     "pruned_column",
     "recorded_sources",
+    "recorded_test_counts",
     "recorded_test_seconds",
     "registered_entries",
     "scheduled_tier_report",
     "slow_test_seconds_from_ctest_logs",
     "source_breaches",
     "split_entry_shard_seconds",
+    "test_counts_from_ctest_logs",
     "tier_breaches",
     "timeout_cap_breaches",
+    "uncounted_entries",
     "untimed_entries",
 ]
 
@@ -916,14 +931,16 @@ def pruned_column(
     column: Mapping[str, Any], entries: Iterable[RegisteredEntry]
 ) -> tuple[dict[str, Any], list[str]]:
     """``column`` (one operating system's data) without the entry times,
-    slow-test times, measured marks and sources of entries that ``entries``
-    does not register, and the names it dropped from any of them, sorted. A
+    slow-test times, test counts, measured marks and sources of entries that
+    ``entries`` does not register, and the names it dropped from any of them,
+    sorted. A
     source left with no entry is dropped; the ceilings are kept as they are.
     """
     registered = {entry.name for entry in entries}
     timed = (
         set(column.get("seconds", {}))
         | set(column.get("test_seconds", {}))
+        | set(column.get("test_counts", {}))
         | set(column.get("tests_measured", ()))
         | {name for names in column.get("sources", {}).values() for name in names}
     )
@@ -938,6 +955,12 @@ def pruned_column(
         kept["test_seconds"] = {
             name: tests
             for name, tests in column["test_seconds"].items()
+            if name in registered
+        }
+    if "test_counts" in column:
+        kept["test_counts"] = {
+            name: count
+            for name, count in column["test_counts"].items()
             if name in registered
         }
     if "tests_measured" in column:
@@ -1108,6 +1131,15 @@ _RESULT = re.compile(
 _MEASURED_STATUS = "Passed"
 _COMMAND = re.compile(r"(?:^|\s)(\d+): Test command: (.*)$")
 _SHARD = re.compile(r"(?:^|\s)(\d+): rocke-ctest-shard: (\d+)/(\d+)\b")
+# The summary line pytest prints at the end of each run, as an entry prints it
+# (a worker's line carries its `[w<index>]` prefix, the run of the tests that run
+# alone `[alone]`): the comma-separated counts before ` in <seconds>s`.
+_SUMMARY = re.compile(r"(?:^|\s)(\d+): (?:\[\w+\] )?=+ (.+?) in [\d.]+s\b.*=+\s*$")
+# The outcomes of a test that ran. `deselected` (another shard's or worker's
+# tests), warnings and `subtests ...` are not tests of the entry's own.
+_RAN_OUTCOMES = frozenset(
+    ("passed", "failed", "skipped", "xfailed", "xpassed", "error", "errors")
+)
 # One line of pytest's `--durations` report, as an entry prints it (a worker's
 # lines carry its `[w<index>]` prefix).
 _DURATION = re.compile(
@@ -1162,6 +1194,30 @@ def _test_seconds_in_log(text: str) -> dict[str, dict[str, float]]:
     return {
         names[number]: tests
         for number, tests in by_number.items()
+        if names.get(number, "").startswith(ROCKE_ENTRY_PREFIX)
+    }
+
+
+def _tests_run_in_log(text: str) -> dict[str, int]:
+    """Each ``rocke_*`` entry's number of tests that ran, as one shard's log
+    shows it: the tests each of its pytest processes (its workers and the run
+    of the tests that run alone) reports in its summary line, added up."""
+    by_number: dict[str, int] = {}
+    names = {}
+    for line in text.splitlines():
+        if match := _SUMMARY.search(line):
+            number, counts = match.groups()
+            ran = 0
+            for part in counts.split(", "):
+                count, _, outcome = part.partition(" ")
+                if count.isdigit() and outcome in _RAN_OUTCOMES:
+                    ran += int(count)
+            by_number[number] = by_number.get(number, 0) + ran
+        elif match := _RESULT.search(line):
+            names[match.group(1)] = match.group(2)
+    return {
+        names[number]: ran
+        for number, ran in by_number.items()
         if names.get(number, "").startswith(ROCKE_ENTRY_PREFIX)
     }
 
@@ -1254,6 +1310,93 @@ def measured_entries_from_ctest_logs(logs: Iterable[Path]) -> list[str]:
         for name, counts in _reported_shards(logs).items()
         if any(indices == set(range(count)) for count, indices in counts.items())
     )
+
+
+def test_counts_from_ctest_logs(logs: Iterable[Path]) -> dict[str, int]:
+    """Per ``rocke_*`` pytest entry, the number of tests one whole run of it ran:
+    over the logs of every shard of a run, the tests each passed shard run
+    reports (:func:`_tests_run_in_log`), added up; the median over the runs the
+    logs hold whole. A test runs in one shard and one process of a run, so that
+    is the entry's selection when it ran, the count its recorded time covers.
+    An entry the logs show on some shards only, or with no pytest summary (a
+    runner that is not pytest), has none."""
+    samples: dict[str, dict[int, dict[int, list[int]]]] = {}
+    for log in logs:
+        text = _read_log(log)
+        runs = _shard_runs_in_log(text)
+        for name, ran in _tests_run_in_log(text).items():
+            if name in runs:
+                run = runs[name]
+                by_index = samples.setdefault(name, {}).setdefault(run.count, {})
+                by_index.setdefault(run.index, []).append(ran)
+    counts = {}
+    for name, by_count in sorted(samples.items()):
+        wholes = [
+            sum(statistics.median(by_index[index]) for index in range(count))
+            for count, by_index in by_count.items()
+            if set(by_index) == set(range(count))
+        ]
+        if wholes:
+            counts[name] = round(statistics.median(wholes))
+    return counts
+
+
+def recorded_test_counts(
+    column: Mapping[str, Any], seconds: Mapping[str, float], counts: Mapping[str, int]
+) -> dict[str, int]:
+    """``column``'s test counts after a ``record`` of logs that give ``seconds``
+    and ``counts``: an entry whose time the logs re-record gets their count, or
+    none when they hold no whole run of it (its old count described the old
+    time); every other entry keeps what it had."""
+    kept = {
+        name: count
+        for name, count in column.get("test_counts", {}).items()
+        if name not in seconds
+    }
+    return dict(sorted({**kept, **counts}.items()))
+
+
+def grown_entry_breaches(
+    entry_keys: Mapping[str, ShardKeyListing | None],
+    entry_times: Mapping[str, Mapping],
+) -> list[str]:
+    """One line per collected split entry that now selects more tests than its
+    recorded time covers (the column's ``test_counts``), per column, sorted.
+
+    The projection divides an entry's recorded time over its shards, so adding
+    tests to an entry does not move it: only a time recorded from a run of the
+    grown selection shows what the new tests cost. An entry without a recorded
+    count, or that skips on this host (``None``), cannot be judged and is not
+    a breach (:func:`uncounted_entries` names it)."""
+    breaches = []
+    for column, recorded in entry_times.items():
+        counts = recorded.get("test_counts", {})
+        for name, keys in sorted(entry_keys.items()):
+            if keys is None or name not in counts:
+                continue
+            collected = len(keys.key_of_case)
+            if collected > counts[name]:
+                breaches.append(
+                    f"{column}: {name} selects {collected} tests, its recorded time "
+                    f"covers {counts[name]}; record its time from a run of the "
+                    "current tests"
+                )
+    return breaches
+
+
+def uncounted_entries(
+    entry_keys: Mapping[str, ShardKeyListing | None],
+    entry_times: Mapping[str, Mapping],
+) -> list[str]:
+    """The collected split entries that have no recorded test count in a
+    column, as ``column: name``, sorted: their growth goes unjudged until a
+    ``record`` of a whole run of them gives one."""
+    return [
+        f"{column}: {name}"
+        for column, recorded in entry_times.items()
+        for name, keys in sorted(entry_keys.items())
+        if keys is not None and name not in recorded.get("test_counts", {})
+    ]
 
 
 def large_drops(
@@ -1356,7 +1499,16 @@ def _check(arguments: argparse.Namespace) -> int:
     seconds = column[arguments.column]["seconds"]
     for verdict in evaluate_tiers(entries, column, entry_keys, SCHEDULED_TIERS):
         print(scheduled_tier_report(verdict, entries, seconds))
-    breaches = tier_breaches(entries, column, verdicts)
+    uncounted = uncounted_entries(entry_keys, column)
+    if uncounted:
+        print(
+            "growth not judged, as no test count is recorded for them: "
+            + ", ".join(uncounted)
+        )
+    breaches = [
+        *tier_breaches(entries, column, verdicts),
+        *grown_entry_breaches(entry_keys, column),
+    ]
     for breach in breaches:
         print(f"FAIL {breach}")
     return 1 if breaches else 0
@@ -1384,6 +1536,13 @@ def _record(arguments: argparse.Namespace) -> int:
     column["sources"] = recorded_sources(
         column.get("sources", {}), arguments.source, seconds
     )
+    test_counts = recorded_test_counts(
+        column, seconds, test_counts_from_ctest_logs(arguments.logs)
+    )
+    if test_counts:
+        column["test_counts"] = test_counts
+    else:
+        column.pop("test_counts", None)
     column["seconds"] = dict(sorted({**column.get("seconds", {}), **seconds}.items()))
     test_seconds = slow_test_seconds_from_ctest_logs(arguments.logs)
     measured = measured_entries_from_ctest_logs(arguments.logs)

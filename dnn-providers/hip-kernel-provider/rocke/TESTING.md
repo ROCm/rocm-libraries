@@ -1415,7 +1415,14 @@ show on that shard. It fails when:
 - an entry's CTest `TIMEOUT` is over the cap of a tier that runs it, twice the
   tier's budget (60 s quick, 1080 s standard; `TIMEOUT_CAP_FACTOR`);
 - the column's `sources` misdescribe its times: each timed entry sits under
-  exactly one source, the description of the run that measured it.
+  exactly one source, the description of the run that measured it;
+- a collected split pytest entry selects more tests than its recorded time
+  covers (the column's `test_counts`). The projection divides an entry's
+  recorded time over its shards, so tests added to an entry would not move it:
+  the grown entry fails until its time is re-recorded from a run of its
+  current tests. An entry without a recorded count (a column recorded before
+  counts existed, a runner that is not pytest, or one whose logs hold no
+  whole run) is named as not judged and fails nothing.
 
 It also prints the comprehensive tier's projection per shard against the 1800 s
 step and names the comprehensive entries with no time; that line fails nothing
@@ -1423,7 +1430,10 @@ until the tier has a budget.
 
 `check_entry_times.py record --column <os> --source "<what these runs are>" LOG...`
 records times from `ctest -V` logs and moves each recorded entry under its
-`--source` text in the column's `sources`. It refuses a time below half of the
+`--source` text in the column's `sources`. With each pytest entry's time it
+records the tests that time covers, its `test_counts`: the tests every process
+of every shard of a whole run reports in its summary line (passed, failed,
+skipped, xfailed, xpassed, errors), added up. It refuses a time below half of the
 entry's previous time (by at least 1 s) and writes nothing, since a run that
 skipped most of an entry's tests still passes; pass `--accept-drops` when the
 entry really got cheaper. `check_entry_times.py prune` drops the times of
