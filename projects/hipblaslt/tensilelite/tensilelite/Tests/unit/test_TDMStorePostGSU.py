@@ -78,9 +78,10 @@ def test_postgsu_off_source_is_the_on_source_without_the_tdm_block(types):
                                                     (dict(data="D", dest="D", compute="d"), 3, 1),
                                                     (dict(data="Z", dest="Z", compute="z"), 3, 2)])
 def test_postgsu_tdm_block_stages_and_stores_d(types, dataSize, units):
-  """One block per kernel, guarded to the architectures with TDM: the wave stages its vectors, runs the LDS flush,
-  whose wait also covers the staging stores, stores each column with one tensor_store_from_lds of data_size elements,
-  waits for its transfers and flushes again."""
+  """One block per kernel, guarded to the architectures with TDM: the wave stages its vectors, runs the LDS flush on a
+  gfx125x target, whose wait also covers the staging stores, and waits for them with s_wait_dscnt 0 alone elsewhere,
+  stores each column with one tensor_store_from_lds of data_size elements, waits for its transfers and on a gfx125x
+  target flushes again."""
   for src in _sources(True, **types):
     kernels = _KERNEL.findall(src)
     blocks = _TDM_BLOCK.findall(src)
@@ -93,7 +94,11 @@ def test_postgsu_tdm_block_stages_and_stores_d(types, dataSize, units):
       store = block.index('asm volatile("tensor_store_from_lds %0, %1" :: "s"(tdmG0), "s"(tdmG1) : "memory");')
       tensorcnt = block.index('asm volatile("s_wait_tensorcnt 0x0"')
       assert len(flushes) == 2 and staged < flushes[0] < store < tensorcnt < flushes[1], (flushes, store, tensorcnt)
-      assert 'asm volatile("s_wait_dscnt 0x0"' not in block
+      guards = re.findall(r"^#if (.*) // the LDS flush$", block, re.M)
+      assert len(guards) == 2 and all("defined(__gfx1250__)" in g and "__gfx942__" not in g for g in guards), guards
+      plain = block.index('asm volatile("s_wait_dscnt 0x0"')
+      assert block.count('asm volatile("s_wait_dscnt 0x0"') == 1
+      assert flushes[0] < block.index("#else\n", flushes[0]) < plain < block.index("#endif\n", plain) < store
       assert "tdmV8 tdmG1 = {%du << 16, tdmDimHi, 1u << 16, tdmDimHi, 1u, tdmDim, 0u, 0u};" % dataSize in block
       # The asm reads both descriptors from SGPRs: every word is a constant or a readfirstlane result.
       g0 = block[block.index("tdmV4 tdmG0 = {"):block.index("};", block.index("tdmV4 tdmG0 = {"))]
@@ -102,6 +107,29 @@ def test_postgsu_tdm_block_stages_and_stores_d(types, dataSize, units):
         assert "uint32_t %s = (uint32_t)__builtin_amdgcn_readfirstlane(" % word in block
       assert ("uint32_t tdmUnits = tdmLen * %d;" % units if units > 1 else "uint32_t tdmUnits = tdmLen;") in block
     assert src.count("if(batch_mode != 0) {") == sum(1 for name in kernels if "_GG" not in name)
+
+
+def test_postgsu_lds_flush_only_on_gfx125x():
+  """Only ISA 12.5, the gfx125x targets, takes the LDS flush. Built also for another architecture with TDM, the block
+  keeps its guard for both and each flush has a guard of its own for the gfx125x targets, whose #else waits with
+  s_wait_dscnt 0; built only for another architecture with TDM, the block has no flush."""
+  from tensilelite.Common.Architectures import archMacroNames
+  other = IsaVersion(9, 5, 0)
+  assert archMacroNames(other)
+  tdm = lambda: SimpleNamespace(asmCaps={"v_pk_add_f32": True, "HasTDM": True})
+  for isaInfoMap, flushed in (({IsaVersion(12, 5, 0): tdm(), other: tdm()}, True), ({other: tdm()}, False)):
+    for writer in initConversionKernelObjects(_solution(True), isaInfoMap):
+      blocks = _TDM_BLOCK.findall(writer.getSourceFileString()[1])
+      assert blocks
+      for block in blocks:
+        assert all(m in block.splitlines()[0] for m in archMacroNames(other)), block.splitlines()[0]
+        guards = re.findall(r"^#if (.*) // the LDS flush$", block, re.M)
+        assert block.count('asm volatile("s_wait_dscnt 0x0"') == 1
+        if flushed:
+          assert len(_FLUSH.findall(block)) == 2 and len(guards) == 2, guards
+          assert all("defined(__gfx1250__)" in g and not any(m in g for m in archMacroNames(other)) for g in guards)
+        else:
+          assert not guards and "ds_or_b32" not in block
 
 
 def test_size_mapping_carries_tdm_store_inst(gp_gfx1250, gfx1250_iim, assembler):
