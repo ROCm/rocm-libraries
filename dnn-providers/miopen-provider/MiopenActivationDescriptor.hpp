@@ -14,6 +14,10 @@ class MiopenActivationDescriptor
 public:
     explicit MiopenActivationDescriptor(
         const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& pointwiseAttrs);
+    MiopenActivationDescriptor(miopenActivationMode_t mode,
+                               double alpha,
+                               double beta,
+                               double gamma);
 
     MiopenActivationDescriptor(const MiopenActivationDescriptor&) = delete;
     MiopenActivationDescriptor& operator=(const MiopenActivationDescriptor&) = delete;
