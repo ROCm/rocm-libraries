@@ -74,12 +74,14 @@ lambda_per_quartic_root_k = 2.5
 lambda = 35.0
 lambda_per_quartic_root_k = 2.0
 
-# Backward weights, bfloat16: the CK grouped backward-weights split-K kernels (ALMIOPEN-3380).
-# These kernels are occasionally wrong by up to about 2 on the two 3D cases
-# 8_16_16_16_16_bfp16_ncdhw_* and _ndhwc_* of ConvolutionWrw (ROCm/rocm-libraries#8029 and #8030),
-# nondeterministically, at K = 32,768. The band of this table (atol about 13 at that K) covers it:
-# on an MI325X (gfx942) the old fixed 0.2 band failed 26 of 300 runs (largest difference 1.94);
-# 600 of 600 runs passed at this band, and 600 of 600 on gfx90a.
+# Backward weights, bfloat16: the CK grouped backward-weights split-K kernels add their partial
+# results in bf16 (ALMIOPEN-3380). On the two 3D cases 8_16_16_16_16_bfp16_ncdhw_* and _ndhwc_* of
+# ConvolutionWrw (K = 32,768) MIOpen picks such a kernel with 64 splits added by atomics, so the
+# output differs from run to run by up to about 2 on a sigma of about 60: correct by the
+# calibration's rule (an error below sigma / 4), the split-K rounding of ALMIOPEN-3380 and not a
+# separate defect (ROCm/rocm-libraries#8029, closed upstream as a trade-off, and #8030). On an
+# MI325X (gfx942) the old fixed 0.2 band failed 26 of 300 runs (largest difference 1.94); 600 of
+# 600 runs passed at this band, and 600 of 600 on gfx90a.
 [conv_wrw_tolerance.bfloat16]
 lambda = 1.0
 lambda_per_quartic_root_k = 2.0

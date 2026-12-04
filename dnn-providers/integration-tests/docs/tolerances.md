@@ -1160,9 +1160,10 @@ test-plan bundles (`ConvolutionBwd`, `ConvolutionBwdPointwise`; no fused case
 executes), of the same problems posed as backward weights (x the shape of dx,
 dw the shape of w; calibration bundles not in the tree) together with the
 backward-weights bundles in the tree, at all four levels. gfx942 (MI325X and
-MI308X): 6 input seeds. gfx90a (MI250): 4 input seeds, and 3 more for the
-outputs above 4 M elements. Each output was compared with the harness reference
-and with a float64 recomputation from the same inputs, over every element.
+MI308X): 5 input seeds, 6 for the outputs above 4 M elements. gfx90a (MI250):
+4 input seeds, 3 for the outputs above 4 M elements. Each output was compared
+with the harness reference and with a float64 recomputation from the same
+inputs, over every element.
 Outputs above 4 M elements are analysed whole in both directions (backward
 weights up to `K` of 2.8 million), so their headroom is exact. The backward-data
 ones on gfx942, 6 seeds, at MIOpen's allowance:
@@ -1174,23 +1175,42 @@ ones on gfx942, 6 seeds, at MIOpen's allowance:
 | bfloat16 | 336 | 3 to 628,864 | 0 | 3.31 |
 
 Not in the data: the mixed-type class `F20` (MIOpen faults on it on gfx942:
-ALMIOPEN-3302) and the constant-fill class `F21const` (both operands 1.0), which
-takes the per-op default.
+ALMIOPEN-3302).
 
-Outputs MIOpen computes wrongly are not data for the fit: an output whose
-error against the float64 result exceeds a quarter of `sigma`, or that holds a
-NaN or an infinity. That leaves out the mixed-layout class `F15`
-(ALMIOPEN-3298), the non-packed-stride classes `F16plane`, `F16chan` and
-`F16fast` (ALMIOPEN-3300), and the extreme-magnitude class `F21` (`F21tiny` and
-`F21large`: values that underflow or overflow), the last on both architectures.
-On gfx90a, 13 float32 backward-weights cases (the multipass Winograd
-backward-weights solver and 4 assembly implicit-GEMM shapes) err by about 3e-5
-to 1.9e-4 relative, and two bfloat16 assembly backward-weights outputs were
-wrong on one seed: MIOpen accuracy defects (ALMIOPEN-3564), not data for the
-fit. These cases and the failing half `F21` backward cases come from the
-conv-dgrad test-plan bundles and the backward-weights bundles derived from them
-for the calibration; neither set is in this tree, so no skip goes with this
-change. The left-out tests number 455 on gfx942 and 525 on gfx90a.
+A case (a test, with all its seeds) is left out of the fit by one of three
+rules:
+
+1. MIOpen computes it wrongly by the calibration's rule: on some seed an error
+   against the float64 result above a quarter of `sigma`, or a NaN or an
+   infinity. That takes the mixed-layout class `F15` (ALMIOPEN-3298), the
+   non-packed-stride classes `F16plane`, `F16chan` and `F16fast`
+   (ALMIOPEN-3300) and, on gfx90a, five bfloat16 NCHW 3x3 backward-weights
+   cases (`H3` to `H6`, `M9`; 0.28 to 0.49 `sigma`, ALMIOPEN-3564).
+2. The case is outside what the band describes: the class `F21`, values that
+   underflow or overflow (`F21tiny`, `F21large`), a zero `sigma` (`F21zero`) or
+   two constant operands (`F21const`, which takes the per-op default).
+3. A ticketed MIOpen accuracy defect below that rule (ALMIOPEN-3564, gfx90a):
+   13 float32 backward-weights cases (the multipass Winograd backward-weights
+   solver and 4 assembly implicit-GEMM shapes), which err by about 3e-5 to
+   1.9e-4 relative (at most 2e-4 `sigma`), and two bfloat16 assembly
+   backward-weights cases (`H13`, `S2`) at 0.23 and 0.25 `sigma` on one seed.
+
+An allowance prices arithmetic MIOpen chose and documents, the same on every
+shape a kernel runs (Winograd's transforms, split-K partial results in the
+output type, the fp16 alternate implementation); an error that is not of that
+kind is a defect, with a ticket and not an allowance. The float cases of rule 3
+are of the second kind: the assembly implicit-GEMM solver errs on those 4
+shapes and is at float roundoff on the 276 other backward-weights shapes it runs
+on gfx90a (a need of at most -2.0), the multipass Winograd solver errs on every
+shape it runs, and covering them would take a float backward-weights `lambda`
+of 680 or more on every MIOpen output, against 15.
+
+Left out, counted as cases under the first rule that takes each (outputs are
+cases times seeds): 524 cases (2,620 outputs) on gfx942, 168 by rule 1 and 356
+by rule 2; 525 cases (2,097 outputs) on gfx90a, 154 by rule 1, 356 by rule 2
+and 15 by rule 3. These cases come from the conv-dgrad test-plan bundles and
+the backward-weights bundles derived from them for the calibration; neither set
+is in this tree, so no skip goes with this change.
 
 | Arch | Direction | Output | Correct outputs | Fail the per-op default | Fail MIOpen's allowance | Smallest headroom (MIOpen's) | Conforming outputs | Fail the SDK defaults | Smallest headroom (SDK, conforming) |
 |---|---|---|---|---|---|---|---|---|---|
@@ -1243,7 +1263,15 @@ need per class of solver and the allowances:
 | backward weights, float | Winograd (`ConvBinWinogradRxSf2x3`, `Sf2x3g1`) at `K` = 1 to 2: 8.76 / 8.76 | 1.28 (assembly implicit GEMM, `K` = 4) / none needed | 5 | 15 |
 
 A value in the allowance columns is not 1.5 times the need: the headroom is
-that of the whole band, `rtol` included, at the element where it is smallest.
+that of the whole band, `rtol` included, at the element where it is smallest,
+so the case that sets an allowance need not be the one with the largest need.
+MIOpen's backward-data float values are set so: 15 on gfx942 by `R073` (`K` =
+2, a 1x1 filter; 14.5 at the headroom on a seed whose solver the log does not
+name; the log gives `GemmBwd1x1_stride1` on one seed and
+`ConvBinWinogradRxSf2x3g1` on another, with needs of 7.14 and 6.52) and 18 on
+gfx90a by `L16a` (`ConvBinWinogradRxSf3x2`, `K` = 384; 17.2 at the headroom),
+whose error fits inside the summation term at headroom 1 (a need of -2.1) and
+needs `lambda` only for the headroom.
 
 The backward-weights half and bfloat16 need is not that of a half running
 sum, which grows as `sqrt(K)`. It comes from split-K kernels that add their
@@ -1331,17 +1359,28 @@ band is the same, and for fills with a nonzero mean on both operands it is wider
 
 ### The cases the SDK bound failed, backward
 
-Five half cases (16 outputs over the seeds) exceed the worst-case bound
-(`calculateConvDgradTolerance<T, T, float>()` and
-`calculateConvWrwTolerance<T, T, float>()`, as `atol` and `rtol`), all at `K` =
-2 or 3: backward data `L37`, `L77` and `R125` (one seed, on the GPU where
-MIOpen picks Winograd for it) and backward weights `S13` and `S14` (a 16x16 and
-an 18x18 filter over a 16x16 image). Every one runs a Winograd solver
-(`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3g1`, `ConvBinWinogradRxSf2x3`):
-not a sum of the `K` products, with half transform intermediates, an error of
-about 0.7 `eps * sigma` rms whatever `K` is, against a bound of 2 to 3 `eps`.
-The bound had the true input maxima, and none involves a graph rounding or a
-subnormal flush. No bfloat16 or float output exceeds it.
+The worst-case bound (`calculateConvDgradTolerance<T, T, float>()` and
+`calculateConvWrwTolerance<T, T, float>()`, as `atol` and `rtol`, with the
+true input maxima) fails 149 correct outputs of 34 cases, all at `K` = 1 to 16,
+and no bfloat16 output (outputs, with cases in brackets):
+
+| Arch | Backward data, half | Backward weights, half | Backward weights, float |
+|---|---|---|---|
+| gfx942 | 14 (4) | 17 (4) | 12 (2) |
+| gfx90a | 63 (19) | 37 (12) | 6 (2) |
+
+There are two causes. On gfx942, and for float on gfx90a, every one runs a
+Winograd solver (`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3g1`,
+`ConvBinWinogradRxSf2x3`): backward data `L37`, `L77`, `R124` and `R125`,
+backward weights `S13` and `S14` (a 16x16 and an 18x18 filter over a 16x16
+image) and, half and float, `L13` and `L14` (a 56x56 or 58x58 filter over a
+56x56 image, `K` = 1). Winograd does not sum the `K` products; with half
+transform intermediates its error is about 0.7 `eps * sigma` rms whatever `K`
+is, against a bound of 2 to 3 `eps`. On gfx90a the other 100 half outputs come
+from the kernels of MIOpen's fp16 alternate implementation, whose operands are
+rounded to bfloat16 (`GemmBwd1x1_stride1` and the assembly implicit-GEMM
+backward-data and backward-weights solvers; 2 are attributed to the naive
+solver, see "Which backward solvers need lambda" for that attribution).
 
 Detection, measured by injecting each bug into the exact result and grading
 it against the real reference (gfx942, the fit seeds; the fraction of mutated
