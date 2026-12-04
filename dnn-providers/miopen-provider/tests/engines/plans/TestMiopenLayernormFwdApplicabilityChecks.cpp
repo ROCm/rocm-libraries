@@ -101,7 +101,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, GraphEligibility)
 
 TEST(TestMiopenLayernormFwdApplicabilityChecks, ComputeType)
 {
-    for(auto type : EnumValuesDataType())
+    for(const auto type : EnumValuesDataType())
     {
         if(type != DataType::FLOAT)
         {
@@ -294,7 +294,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, ReadOnlyUidSharing)
 
 TEST(TestMiopenLayernormFwdApplicabilityChecks, FloatingEpsilonOperands)
 {
-    for(auto type : {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16})
+    for(const auto type : {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16})
     {
         SCOPED_TRACE(EnumNameDataType(type));
         for(const bool runtime : {false, true})
@@ -315,7 +315,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, FloatingEpsilonOperands)
 
 TEST(TestMiopenLayernormFwdApplicabilityChecks, UnsupportedRuntimeEpsilonTypes)
 {
-    for(auto type : EnumValuesDataType())
+    for(const auto type : EnumValuesDataType())
     {
         if(type != DataType::FLOAT && type != DataType::DOUBLE && type != DataType::HALF
            && type != DataType::BFLOAT16)

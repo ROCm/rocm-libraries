@@ -347,11 +347,11 @@ protected:
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_io_data_type(hipdnn_frontend::DataType::FLOAT);
 
-        auto xTensorAttr = std::make_shared<TensorAttributes>(
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("X", dims, generateStrides(dims)));
-        auto scaleTensorAttr = std::make_shared<TensorAttributes>(
+        const auto scaleTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("scale", affineDims, generateStrides(affineDims)));
-        auto biasTensorAttr = std::make_shared<TensorAttributes>(
+        const auto biasTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("bias", affineDims, generateStrides(affineDims)));
         auto epsilonTensorAttr = makeScalarTensor("epsilon", mode, epsilonValue);
 

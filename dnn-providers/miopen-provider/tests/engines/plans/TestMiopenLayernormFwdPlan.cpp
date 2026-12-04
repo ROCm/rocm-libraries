@@ -169,7 +169,7 @@ protected:
 
     static MiopenLayernormFwdPlan makePlan(const LayernormFwdGraphSpec& spec)
     {
-        auto fbb = createLayernormFwdGraph(spec);
+        const auto fbb = createLayernormFwdGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
         return {makeParams(graph), {}};
     }
