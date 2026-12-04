@@ -959,24 +959,24 @@ def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> 
 
 
 def test_tdm_fuse_hint_group_non_mx() -> None:
-    """Non-MX: 4 group entries as a separate group dimension, THD stays flat."""
+    """Non-MX: 3 group entries, THD stays flat. THA=THB=1 excluded."""
     profile = g1250_opt.GFX1250GAParams(_cfg(dt="H"))
     params, groups = profile.generate_for_size((128, 128, 1, 128))
-    # TDMFuse and TH A/B not in flat params.
     assert "TDMFuse" not in params
     assert "TemporalHintA" not in params and "TemporalHintB" not in params
     assert params["TemporalHintD"].values == [0, 1]
-    # One group dimension with 4 hint entries.
     hint_groups = [g for g in groups if g and "TDMFuse" in g[0]]
     assert len(hint_groups) == 1
     entries = hint_groups[0]
-    assert len(entries) == 4
+    assert len(entries) == 3
     combos = [(e["TDMFuse"].values[0], e["TemporalHintA"].values[0], e["TemporalHintB"].values[0]) for e in entries]
-    assert combos == [(0, 0, 0), (0, 1, 1), (1, 1, 0), (1, 0, 1)]
+    assert combos == [(0, 0, 0), (1, 1, 0), (1, 0, 1)]
+    # No entry has both THA and THB non-zero.
+    assert not any(e["TemporalHintA"].values[0] and e["TemporalHintB"].values[0] for e in entries)
 
 
 def test_tdm_fuse_hint_group_mx() -> None:
-    """MX: 12 group entries (TDMFuse 0/1/2/3 × 3), THD stays flat."""
+    """MX: 11 group entries (TH values 0/3), TDMFuse 0/1/2/3, THD stays flat."""
     cfg = _cfg(arch="gfx1250_96cu", dt="F4", mx=True)
     profile = g1250_opt.GFX1250GAParams(cfg)
     params, groups = profile.generate_for_size((128, 128, 1, 128))
@@ -987,12 +987,17 @@ def test_tdm_fuse_hint_group_mx() -> None:
     hint_groups = [g for g in groups if g and "TDMFuse" in g[0]]
     assert len(hint_groups) == 1
     entries = hint_groups[0]
-    assert len(entries) == 12
+    assert len(entries) == 11
     fuse_values = sorted(set(e["TDMFuse"].values[0] for e in entries))
     assert fuse_values == [0, 1, 2, 3]
+    # TH values are 0 and 3 (not 1).
+    all_th = set()
     for e in entries:
-        assert all(name in e for name in ("TemporalHintA", "TemporalHintB",
-                                           "TemporalHintMXSA", "TemporalHintMXSB"))
+        for name in ("TemporalHintA", "TemporalHintB", "TemporalHintMXSA", "TemporalHintMXSB"):
+            all_th.add(e[name].values[0])
+    assert all_th == {0, 3}
+    # No entry has both THA and THB non-zero.
+    assert not any(e["TemporalHintA"].values[0] and e["TemporalHintB"].values[0] for e in entries)
 
 
 def test_tdm_fuse_hint_group_flat_policy_keeps_flat_params() -> None:

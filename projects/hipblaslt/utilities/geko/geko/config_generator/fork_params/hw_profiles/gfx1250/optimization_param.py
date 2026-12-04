@@ -931,6 +931,14 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         return self._make_param("GlobalReadVectorWidthB", [-1])
 
     @param
+    def vector_width_a(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("VectorWidthA", [-1, 4])
+
+    @param
+    def vector_width_b(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("VectorWidthB", [-1, 4])
+
+    @param
     def cluster_local_read(self, ctx: SizeContext) -> Optional[ForkParameter]:
         """Independent param for TN (gfx950 pairs it with LDSTrInst otherwise)."""
         if self._is_tn():
@@ -1113,16 +1121,17 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
         Each entry pairs TDMFuse with the TemporalHint values valid for that
         fuse mode's descriptor sets.  TemporalHintD stays flat.
+        Entries where both THA and THB are non-temporal are excluded.
 
-        Non-MX (4 entries):
-          Fuse 0 {A,B}: THA=THB → (0,0), (1,1).
-          Fuse 1 {A}+{B}: independent, exclude both=1 and (0,0) → (1,0), (0,1).
+        Non-MX (3 entries, TH values 0/1):
+          Fuse 0 {A,B}: THA=THB=0 only (THA=THB=1 excluded).
+          Fuse 1 {A}+{B}: (1,0) and (0,1).
 
-        MX (12 entries, TDMFuse 0/1/2/3 × 3 each):
-          Fuse 0 {A,B}+{MXSA,MXSB}: THA=THB, THMXA=THMXB, exclude both-sides=1.
-          Fuse 1 {A,MXSA}+{MXSB,B}: THA=THMXA, THB=THMXB, exclude both-sides=1.
-          Fuse 2 {A,MXSA,MXSB}+{B}: THA=THMXA=THMXB, THB indep, exclude both=1.
-          Fuse 3 {B,MXSA,MXSB}+{A}: THB=THMXA=THMXB, THA indep, exclude both=1.
+        MX (11 entries, TH values 0/3, TDMFuse 0/1/2/3):
+          Fuse 0 {A,B}+{MXSA,MXSB}: THA=THB, THMXA=THMXB; AB=3 excluded.
+          Fuse 1 {A,MXSA}+{MXSB,B}: THA=THMXA, THB=THMXB; exclude both-sides=3.
+          Fuse 2 {A,MXSA,MXSB}+{B}: THA=THMXA=THMXB, THB indep; exclude both=3.
+          Fuse 3 {B,MXSA,MXSB}+{A}: THB=THMXA=THMXB, THA indep; exclude both=3.
 
         Returns None with ``TDMFuseHintPolicy: "flat"``; the flat @param methods
         handle that path.
@@ -1137,13 +1146,12 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
         if not is_mx:
             entries = []
-            # Fuse 0: THA=THB (shared load)
-            for v in (0, 1):
-                entries.append({
-                    "TDMFuse": _fp("TDMFuse", 0),
-                    "TemporalHintA": _fp("TemporalHintA", v),
-                    "TemporalHintB": _fp("TemporalHintB", v),
-                })
+            # Fuse 0: THA=THB (shared load), only (0,0); (1,1) excluded.
+            entries.append({
+                "TDMFuse": _fp("TDMFuse", 0),
+                "TemporalHintA": _fp("TemporalHintA", 0),
+                "TemporalHintB": _fp("TemporalHintB", 0),
+            })
             # Fuse 1: independent, exclude both=1 and (0,0)
             for a, b in ((1, 0), (0, 1)):
                 entries.append({
@@ -1153,7 +1161,9 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
                 })
             return entries
 
-        # MX path
+        # MX path: TH non-temporal value is 3 (not 1).
+        NT = 3
+
         def _entry(fuse, a, b, mxsa, mxsb):
             return {
                 "TDMFuse": _fp("TDMFuse", fuse),
@@ -1164,17 +1174,17 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
             }
 
         entries = []
-        # Fuse 0 {A,B}+{MXSA,MXSB}: THA=THB, THMXA=THMXB, exclude both-sides=1
-        for ab, mx in ((0, 0), (1, 0), (0, 1)):
+        # Fuse 0 {A,B}+{MXSA,MXSB}: THA=THB, THMXA=THMXB; AB=NT excluded
+        for ab, mx in ((0, 0), (0, NT)):
             entries.append(_entry(0, ab, ab, mx, mx))
-        # Fuse 1 {A,MXSA}+{MXSB,B}: THA=THMXA, THB=THMXB, exclude both-sides=1
-        for a, b in ((0, 0), (1, 0), (0, 1)):
+        # Fuse 1 {A,MXSA}+{MXSB,B}: THA=THMXA, THB=THMXB; exclude both=NT
+        for a, b in ((0, 0), (NT, 0), (0, NT)):
             entries.append(_entry(1, a, b, a, b))
-        # Fuse 2 {A,MXSA,MXSB}+{B}: THA=THMXA=THMXB, THB indep, exclude both=1
-        for a, b in ((0, 0), (1, 0), (0, 1)):
+        # Fuse 2 {A,MXSA,MXSB}+{B}: THA=THMXA=THMXB, THB indep; exclude both=NT
+        for a, b in ((0, 0), (NT, 0), (0, NT)):
             entries.append(_entry(2, a, b, a, a))
-        # Fuse 3 {B,MXSA,MXSB}+{A}: THB=THMXA=THMXB, THA indep, exclude both=1
-        for a, b in ((0, 0), (1, 0), (0, 1)):
+        # Fuse 3 {B,MXSA,MXSB}+{A}: THB=THMXA=THMXB, THA indep; exclude both=NT
+        for a, b in ((0, 0), (NT, 0), (0, NT)):
             entries.append(_entry(3, a, b, b, b))
         return entries
 
