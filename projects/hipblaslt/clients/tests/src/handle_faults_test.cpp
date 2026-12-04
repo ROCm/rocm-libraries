@@ -4,14 +4,14 @@
 // hipblaslt-test-handle-faults makes one chosen HIP call inside hipblasLtCreate or
 // hipblasLtDestroy fail, then checks the returned status and which buffers are
 // still allocated. This executable exports its own hipMalloc, hipMemset, hipFree,
-// hipHostMalloc, hipHostFree, hipMemcpy, hipGetDevice and
-// hipGetDevicePropertiesR0600, and libhipblaslt binds to them ahead of
+// hipHostMalloc, hipHostFree, hipHostGetDevicePointer, hipMemcpy, hipGetDevice
+// and hipGetDevicePropertiesR0600, and libhipblaslt binds to them ahead of
 // libamdhip64's. Keep these definitions out of
 // hipblaslt-test, which runs this binary from
 // HandleCreateErrors.smoke_FaultInjectionHelper.
 //
-// dlfcn.h (RTLD_NEXT), spawn.h, sys/wait.h and unistd.h are POSIX and glibc
-// headers, and the interposition relies on ELF symbol binding. CMake builds this
+// dlfcn.h, signal.h, spawn.h, sys/wait.h and unistd.h are POSIX headers, and the
+// interposition also relies on ELF symbol binding (RTLD_NEXT). CMake builds this
 // file only when not on Windows and with a shared libhipblaslt.
 #include "handle_test_exit_codes.hpp"
 
@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -215,8 +216,21 @@ extern "C" hipError_t hipHostFree(void* ptr)
         return e;
     const hipError_t e = next(ptr);
     if(e == hipSuccess && ptr != nullptr && onTestThread())
+    {
         state.live.erase(std::remove(state.live.begin(), state.live.end(), ptr), state.live.end());
+        if(scope.counts())
+            state.freed.push_back(ptr);
+    }
     return e;
+}
+
+extern "C" hipError_t hipHostGetDevicePointer(void** devPtr, void* hstPtr, unsigned int flags)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void**, void*, unsigned int)>("hipHostGetDevicePointer");
+    if(hipError_t e = inject(scope, "hipHostGetDevicePointer"); e != hipSuccess)
+        return e;
+    return next(devPtr, hstPtr, flags);
 }
 
 extern "C" hipError_t hipMemcpy(void* dst, const void* src, size_t sizeBytes, hipMemcpyKind kind)
@@ -852,14 +866,27 @@ namespace
         char        self[] = "/proc/self/exe";
         char* const argv[] = {self, filter.data(), nullptr};
         pid_t       pid    = -1;
-        int         status = 0;
-        if(posix_spawn(&pid, self, nullptr, nullptr, argv, envp.data()) != 0
-           || waitpid(pid, &status, 0) != pid)
+        if(posix_spawn(&pid, self, nullptr, nullptr, argv, envp.data()) != 0)
         {
             ADD_FAILURE() << "couldn't run a copy of this binary";
             return false;
         }
-        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        // Well under hipblaslt-test's limit for the whole helper, so a hung child
+        // fails this case instead of stalling the run.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        int        status   = 0;
+        pid_t      done     = 0;
+        while((done = waitpid(pid, &status, WNOHANG)) == 0
+              && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if(done == 0)
+        {
+            kill(pid, SIGKILL);
+            static_cast<void>(waitpid(pid, &status, 0));
+            ADD_FAILURE() << "a copy of this binary didn't finish within 60 s and was killed";
+            return false;
+        }
+        return done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
 
     // Reruns every other case in a copy of this binary that logs at the API level
@@ -900,9 +927,9 @@ namespace
     // With HIPBLASLT_ADAPTIVE_SM_COUNT=1 the handle also owns the controller's
     // pinned probe buffer, allocated before the check-numerics flag and freed
     // after it.
-    hipblasLtHandle_t createTrackedWithProbe()
+    hipblasLtHandle_t createTrackedWithProbe(size_t buffers = kHandleBuffers + 1)
     {
-        hipblasLtHandle_t handle = createTracked(kHandleBuffers + 1);
+        hipblasLtHandle_t handle = createTracked(buffers);
         if(handle != nullptr && state.host.size() != 1)
         {
             ADD_FAILURE() << "expected one pinned host buffer, the probe";
@@ -976,6 +1003,66 @@ namespace
 
         arm();
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // A handle can own the probe without the check-numerics flag. A refused probe
+    // free must keep that handle too.
+    TEST(HandleFaults_AdaptiveSmProbe, ProbeOnlyRefusedFreeKeepsHandle)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        ASSERT_EQ(unsetenv("HIPBLASLT_CHECK_NUMERICS"), 0);
+        // The Synchronizer, StreamKFlags and the probe.
+        hipblasLtHandle_t handle = createTrackedWithProbe(kHandleBuffers);
+        EXPECT_EQ(setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1), 0);
+        if(handle == nullptr)
+            return;
+        void* const probe = state.host[0];
+        arm({"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return;
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{probe})
+            << "only the probe should be left, owned by the kept handle";
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // Setting up the controller can fail after the probe is allocated. If HIP
+    // then refuses the probe's free, no handle can own it, so the library keeps it
+    // and the next hipblasLtCreate frees it with hipHostFree.
+    TEST(HandleFaults_AdaptiveSmProbe, RefusedSetupFreeRetriedByNextCreate)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        state = State{};
+        arm({"hipHostGetDevicePointer", 1, hipErrorInvalidValue},
+            {"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS)
+            << "the handle should work without the controller";
+        EXPECT_EQ(state.injected, 2);
+        void* const probe = state.host.size() == 1 ? state.host[0] : nullptr;
+        EXPECT_NE(probe, nullptr) << "expected one pinned host buffer, the probe";
+        EXPECT_EQ(std::count(state.live.begin(), state.live.end(), probe), 1)
+            << "the refused probe should still be allocated";
+
+        arm();
+        hipblasLtHandle_t next = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&next), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), probe), 1)
+            << "the next create should free the refused probe";
+        if(next != nullptr)
+            EXPECT_EQ(hipblasLtDestroy(next), HIPBLAS_STATUS_SUCCESS);
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
         releaseLive();
     }

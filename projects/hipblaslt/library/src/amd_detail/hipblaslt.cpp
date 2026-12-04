@@ -30,6 +30,7 @@
 #include "exceptions.hpp"
 #include "emulation.hpp"
 #include "handle.h"
+#include "rocblaslt_refused_frees.hpp"
 #include "hipblaslt/hipblaslt-ext-op.h"
 #include "hipblaslt_internal.hpp"
 #include "utility.hpp" /* fixedPointEmulatedComputeDataType */
@@ -724,9 +725,11 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
 
 namespace
 {
-    // Device buffers whose rollback hipFree in hipblasLtCreate HIP refused because
-    // a stream capture was in progress. HIP accepts the same free once the capture
-    // ends, so the next hipblasLtCreate or hipblasLtDestroy retries them. The slots
+    // Buffers whose free HIP refused because a stream capture was in progress, at a
+    // point where no handle can own them: the rollback hipFree in hipblasLtCreate,
+    // and the adaptive SM controller's probe when its setup fails. HIP accepts the
+    // same free once the capture ends, so the next hipblasLtCreate or
+    // hipblasLtDestroy retries them. The slots
     // are a fixed array of lock-free atomics, so keeping or retrying a buffer never
     // allocates, locks or throws, and no failure can lose a buffer already kept.
     // They need no cleanup: nothing may call hipFree at unload, when HIP may
@@ -745,18 +748,11 @@ namespace
         return reinterpret_cast<void*>(std::uintptr_t{1});
     }
 
-    // Called from the rollback deleter, which can run during unwinding. Returns
-    // false when every slot is in use, and the buffer can't be kept.
-    bool keepRefusedRollbackFree(void* buffer) noexcept
-    {
-        for(auto& slot : pendingRollbackFrees)
-        {
-            void* empty = nullptr;
-            if(slot.compare_exchange_strong(empty, buffer))
-                return true;
-        }
-        return false;
-    }
+    // A pinned host buffer's slot holds its address with this bit set, so the
+    // retry frees it with hipHostFree. hipMalloc and hipHostMalloc results are at
+    // least 256-byte aligned, so the bit is otherwise clear, and a tagged address is
+    // even, so it can't equal the odd retrying() marker.
+    constexpr std::uintptr_t c_hostFreeTag = 2;
 
     // Best-effort: it never changes the caller's status. A retry claims a slot
     // before freeing its buffer, so two threads retrying at once never free the
@@ -767,18 +763,21 @@ namespace
     {
         for(auto& slot : pendingRollbackFrees)
         {
-            void* buffer = slot.load();
-            if(buffer == nullptr || buffer == retrying()
-               || !slot.compare_exchange_strong(buffer, retrying()))
+            void* entry = slot.load();
+            if(entry == nullptr || entry == retrying()
+               || !slot.compare_exchange_strong(entry, retrying()))
                 continue;
-            const hipError_t e = hipFree(buffer);
-            slot.store(e == hipErrorStreamCaptureUnsupported ? buffer : nullptr);
+            const auto       address = reinterpret_cast<std::uintptr_t>(entry);
+            const bool       host    = (address & c_hostFreeTag) != 0;
+            void* const      buffer  = reinterpret_cast<void*>(address & ~c_hostFreeTag);
+            const hipError_t e       = host ? hipHostFree(buffer) : hipFree(buffer);
+            slot.store(e == hipErrorStreamCaptureUnsupported ? entry : nullptr);
             if(e != hipSuccess && e != hipErrorStreamCaptureUnsupported)
             {
                 try
                 {
                     log_error("hipblasLt",
-                              "hipFree(refused rollback buffer)",
+                              host ? "hipHostFree(refused buffer)" : "hipFree(refused buffer)",
                               hipGetErrorString(e),
                               "hipError",
                               int(e));
@@ -790,6 +789,21 @@ namespace
         }
     }
 } // namespace
+
+bool hipblaslt_keep_refused_free(void* buffer, bool host) noexcept
+{
+    const auto address = reinterpret_cast<std::uintptr_t>(buffer);
+    if(buffer == nullptr || (address & (c_hostFreeTag | 1)) != 0)
+        return false;
+    void* const entry = reinterpret_cast<void*>(host ? address | c_hostFreeTag : address);
+    for(auto& slot : pendingRollbackFrees)
+    {
+        void* empty = nullptr;
+        if(slot.compare_exchange_strong(empty, entry))
+            return true;
+    }
+    return false;
+}
 
 extern "C" {
 
@@ -851,7 +865,8 @@ try
     auto freeDevice = [](void* p) {
         if(hipError_t e = hipFree(p); e != hipSuccess)
         {
-            const bool kept = e == hipErrorStreamCaptureUnsupported && keepRefusedRollbackFree(p);
+            const bool kept
+                = e == hipErrorStreamCaptureUnsupported && hipblaslt_keep_refused_free(p, false);
             try
             {
                 log_error("hipblasLtCreate",

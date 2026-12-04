@@ -3,6 +3,7 @@
 
 #include "rocblaslt_adaptive_sm_controller.hpp"
 #include "check_numerics_matrix.hpp"
+#include "rocblaslt_refused_frees.hpp"
 #include "utility.hpp"
 
 #include <hip/hip_runtime.h>
@@ -150,9 +151,25 @@ namespace rocblaslt
         {
         }
 
+        // A controller that still holds a probe whose free HIP refused, such as one
+        // whose setup failed after the allocation, would lose it here, so the
+        // library keeps it for the next hipblasLtCreate or hipblasLtDestroy. A
+        // handle kept after a refusal keeps its controller instead.
         Controller::~Controller()
         {
-            static_cast<void>(releaseProbeBuffer(false));
+            if(releaseProbeBuffer(false) != hipErrorStreamCaptureUnsupported)
+                return;
+            const bool kept = hipblaslt_keep_refused_free(m_probeHost, true);
+            try
+            {
+                rocblaslt_adaptive_sm_log(kept ? "probe free refused during a stream capture; "
+                                                 "kept for a later retry"
+                                               : "probe free refused during a stream capture; "
+                                                 "it can't be recorded, so it leaks");
+            }
+            catch(...)
+            {
+            }
         }
 
         hipError_t Controller::releaseProbeBuffer(bool keepOnFailure)
