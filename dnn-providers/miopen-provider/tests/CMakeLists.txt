@@ -19,6 +19,7 @@ add_executable(
     common/TestWorkarounds.cpp
     engines/plans/TestMiopenActivationBackwardChecks.cpp
     engines/plans/TestMiopenActivationBackwardPlan.cpp
+    engines/plans/TestMiopenActivationBackwardPlanBuilder.cpp
     engines/plans/TestMiopenBatchnormApplicabilityChecks.cpp
     engines/plans/TestMiopenBatchnormBwdPlan.cpp
     engines/plans/TestMiopenBatchnormFwdInferencePlan.cpp

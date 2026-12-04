@@ -199,6 +199,7 @@ add_library(
     engines/MiopenEngine.cpp
     engines/plans/MiopenActivationBackwardChecks.cpp
     engines/plans/MiopenActivationBackwardPlan.cpp
+    engines/plans/MiopenActivationBackwardPlanBuilder.cpp
     engines/plans/MiopenBatchnormApplicabilityChecks.cpp
     engines/plans/MiopenBatchnormBwdPlan.cpp
     engines/plans/MiopenBatchnormFwdInferencePlan.cpp
