@@ -162,3 +162,169 @@ class SlabPipeline:
         else:
             for r in reads:
                 r()
+
+
+# -- the LDS-DMA ring -----------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RingPlacement:
+    """Tuning knobs of `RingPipeline`. The defaults are the author tier.
+
+    **dma_pos**: where a trip issues the next slab's DMA ops. `pre`: before the MFMAs; `mix`: between
+    them, spread over the first `dma_spread` of the stream; `post`: after the last MFMA.
+    """
+
+    dma_pos: str = "pre"
+    dma_spread: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.dma_pos not in ("pre", "mix", "post"):
+            raise ValueError(f"dma_pos must be pre, mix or post, got {self.dma_pos!r}")
+        if not 0.0 <= self.dma_spread <= 1.0:
+            raise ValueError(f"dma_spread must be in [0, 1], got {self.dma_spread}")
+
+
+class RingPipeline:
+    """A ring of `stages` LDS slots filled by asynchronous loads (LDS-DMA).
+
+    One trip: wait for the oldest slab, barrier, issue the slab `stages - 1` ahead into the slot that
+    just became free, run the MFMAs of the current slot. The waits come from a `SyncLedger`, which
+    also checks that the trip is a steady state. The prologue always issues `stages - 1` slabs; slabs
+    past the end of K repeat the last slab (no trip reads them).
+
+    **ops_per_slab** is the number of DMA operations one issuing wave puts in flight per slab.
+    **role_test** emits the IR bool `wave < dma_waves` when only some waves issue DMA, else `None`.
+
+    Order of one trip in the kernel: `begin_trip`, build the DMA thunks, `place_dma` (a `pre`
+    placement issues them here, before the LDS reads), the LDS reads, `run_trip`.
+    """
+
+    def __init__(
+        self,
+        b: Any,
+        target: Any,
+        stages: int,
+        ops_per_slab: int,
+        placement: RingPlacement | None = None,
+        role_test: Callable[[], Any] | None = None,
+    ):
+        from .sync import Counter, SyncLedger
+
+        if stages < 2:
+            raise ValueError(f"a ring needs at least 2 stages, got {stages}")
+        self.b, self.stages, self.ops_per_slab = b, stages, ops_per_slab
+        self.placement = placement or RingPlacement()
+        self.role_test = role_test  # emits a fresh `wave < dma_waves` compare per use
+        self.ledger = SyncLedger(target)
+        self._vm = Counter.VM
+        self._loop = None
+
+    # -- role -------------------------------------------------------------------------------------
+    def _issue(self, thunks: Sequence[Thunk]) -> None:
+        if self.role_test is None:
+            for t in thunks:
+                t()
+            return
+        with self.b.scf_if(self.role_test()):
+            for t in thunks:
+                t()
+
+    # -- prologue, trip, drain --------------------------------------------------------------------
+    def prologue(self, slab_ops: Callable[[int], Sequence[Thunk]]) -> None:
+        """Issue slabs 0 .. stages-2. `slab_ops(slot)` returns the DMA thunks of slab `slot`."""
+        for slot in range(self.stages - 1):
+            self._issue(slab_ops(slot))
+            self.ledger.issue(self._vm, self.ops_per_slab, ring="slab")
+        self._loop = self.ledger.loop()
+        self._loop.__enter__()
+
+    def begin_trip(self, kiv: Any, step: Any):
+        """Emit the slot of this trip, the derived wait and the barrier. Returns `(cur, next_slot)`."""
+        b = self.b
+        stages_c = b.const_i32(self.stages)
+        ki = b.div(kiv, step)
+        cur = b.mod(ki, stages_c)
+        self.ledger.wait(b, self.ledger.oldest("slab"))
+        self.ledger.barrier(b)
+        nxt = b.mod(b.add(ki, b.const_i32(self.stages - 1)), stages_c)
+        return cur, nxt
+
+    def next_k(self, kiv: Any, step: int, last_k: Any) -> Any:
+        """K offset of the slab `stages - 1` ahead, clamped to the last slab."""
+        b = self.b
+        return b.smin(b.add(kiv, b.const_i32((self.stages - 1) * step)), last_k)
+
+    def place_dma(self, dma: Sequence[Thunk]) -> List[Thunk]:
+        """Record this trip's slab in the ledger. A `pre` placement issues the thunks now; the
+        other placements return them for `run_trip`."""
+        self.ledger.issue(self._vm, self.ops_per_slab, ring="slab")
+        if self.placement.dma_pos == "pre":
+            self._issue(dma)
+            return []
+        return list(dma)
+
+    def run_trip(
+        self,
+        dma: Sequence[Thunk],
+        mfma_stream: Callable[[List[Any]], List[Thunk]],
+        accs: List[Any],
+    ) -> List[Any]:
+        """Run the MFMA stream with the DMA thunks that `place_dma` returned. `mfma_stream(acc_list)`
+        returns thunks that update `acc_list` in place. Returns the accumulators after the trip.
+        """
+        b = self.b
+        pos = self.placement.dma_pos
+        if not dma:
+            for m in mfma_stream(accs):
+                m()
+            return accs
+
+        def with_dma(acc_list):
+            mfmas = mfma_stream(acc_list)
+            if pos == "post":
+                for m in mfmas:
+                    m()
+                for t in dma:
+                    t()
+                return
+            pending = list(dma)
+            per = (
+                max(
+                    1,
+                    int(len(mfmas) * (self.placement.dma_spread or 1.0))
+                    // len(pending),
+                )
+                if pending
+                else 0
+            )
+            for n, m in enumerate(mfmas, start=1):
+                m()
+                if pending and n % per == 0:
+                    pending.pop(0)()
+            for t in pending:
+                t()
+
+        if self.role_test is None:
+            with_dma(accs)
+            return accs
+        branch = b.scf_if_else(self.role_test(), result_types=[v.type for v in accs])
+        with branch as (then_ctx, else_ctx):
+            with then_ctx:
+                acc_d = list(accs)
+                with_dma(acc_d)
+                b.scf_yield(*acc_d)
+            with else_ctx:
+                acc_c = list(accs)
+                for m in mfma_stream(acc_c):
+                    m()
+                b.scf_yield(*acc_c)
+        return list(branch.results)
+
+    def drain(self) -> None:
+        """Close the loop (steady-state check) and wait for every slab in flight."""
+        if self._loop is not None:
+            self._loop.__exit__(None, None, None)
+            self._loop = None
+        self.ledger.drain(self.b, self._vm)
+
+
+__all__ += ["RingPlacement", "RingPipeline"]

@@ -46,6 +46,9 @@ __all__ = [
     "MmaOperandReader",
 ]
 
+# The immediate byte offset of ds_read / ds_write is 16 bits.
+DS_OFFSET_MAX = 0xFFFF
+
 # A buffer offset past every buffer the GEMM kernels use: a load at it returns zeros.
 OUT_OF_BOUNDS_OFFSET = 0x7FFFF000
 
@@ -158,6 +161,21 @@ class G2L(_CopyAtom):
                 f"G2L({self.width}): {t.gfx} LDS-DMA moves at most {most} bytes per lane",
             )
         return Support(True)
+
+    def emit(
+        self,
+        b: Any,
+        rsrc: Any,
+        lds_ptr: Any,
+        voffset: Any,
+        soffset: Any,
+        coherency: int = 0,
+    ) -> None:
+        """Each lane copies `width` bytes from the buffer to `lds_ptr + lane * width` (wave-uniform
+        `lds_ptr`). The swizzle goes into the global address, not the LDS address."""
+        b.async_buffer_load_lds(
+            rsrc, lds_ptr, voffset, soffset, self.width // 4, coherency
+        )
 
 
 def select_g2l_mover(target: Any, bytes_per_lane: int = 16) -> str:
@@ -370,6 +388,9 @@ class MmaOperandReader:
     atom_rows: int = 16
     wave: int = 64
     width: int = 16
+    # Optional permutation of the row inside the atom, `(b, row) -> row`. The permlane epilogue
+    # (`epilogue.PermlaneWideStore.row_permutation`) needs the A rows in another order.
+    row_perm: Optional[Callable[[Any, Any], Any]] = None
 
     def __post_init__(self) -> None:
         if self.wave % self.atom_rows:
@@ -395,19 +416,165 @@ class MmaOperandReader:
     def lane_offsets(self, b: Any, lane: Any) -> List[Any]:
         """The swizzled element index of lane `lane` in block 0, one per part."""
         r = b.mod(lane, b.const_i32(self.atom_rows))
+        if self.row_perm is not None:
+            r = self.row_perm(b, r)
         g = b.div(lane, b.const_i32(self.atom_rows))
         return [
             self.tile.index(b, r, b.add(g, b.const_i32(self.groups * part)))
             for part in range(self.parts)
         ]
 
-    def base(self, b: Any, lane_offset: Any, row: Any) -> Any:
-        """Add the first row `row` (an IR value, a multiple of the swizzle period) to a lane offset."""
-        return b.add(lane_offset, b.mul(row, b.const_i32(self.tile.cols)))
+    def base(self, b: Any, lane_offset: Any, row: Any, lds_base: int = 0) -> Any:
+        """Add the first row `row` (an IR value, a multiple of the swizzle period) and the element
+        offset `lds_base` of the tile in the LDS buffer to a lane offset. `lds_base` goes into the
+        wave-uniform part, so it does not use the immediate offset field of the reads.
+        """
+        origin = b.mul(row, b.const_i32(self.tile.cols))
+        if lds_base:
+            origin = b.add(origin, b.const_i32(lds_base))
+        return b.add(lane_offset, origin)
 
     def read(self, b: Any, lds: Any, base: Any, block: int, lds_base: int = 0) -> Any:
-        """`L2R` of atom block `block` (rows `block * atom_rows ..`) from a base of `base`."""
+        """`L2R` of atom block `block` (rows `block * atom_rows ..`) from a base of `base`.
+
+        The constant part (`lds_base` + the block offset) must fit the 16-bit byte offset of
+        `ds_read`: a larger constant costs one VALU add per read. Pass a large `lds_base` to `base`.
+        """
+        from ..core.ir import type_bytes
+
         offset = lds_base + self.tile.row_offset(block * self.atom_rows)
+        if offset * type_bytes(self.tile.desc.dtype) > DS_OFFSET_MAX:
+            raise ValueError(
+                f"read offset {offset * type_bytes(self.tile.desc.dtype)} bytes exceeds the ds_read "
+                f"offset field ({DS_OFFSET_MAX}); pass lds_base to base() instead"
+            )
         return L2R(self.width).emit(
             b, lds, b.add(base, b.const_i32(offset)), self.tile.desc.dtype
         )
+
+
+# -- the LDS-DMA ring mover -----------------------------------------------------------------------
+@dataclass
+class _BoundAsyncCopy:
+    mover: "AsyncLdsTileCopy"
+    rsrc: Any
+    lds_base: Any  # LDS address (pointer) of slot 0 of this operand's ring
+    plan: List[
+        Tuple[Any, Any]
+    ]  # (voffset, wave-uniform LDS byte offset in the slot) per op
+
+    def ops(self, b: Any, slot: Any, k_elem: Any) -> List[Callable[[], None]]:
+        """Thunks that issue this wave's `G2L` ops for the slab at K element `k_elem` into ring
+        slot `slot` (IR values)."""
+        from ..core.ir import I64
+
+        m = self.mover
+        soffset = b.mul(k_elem, b.const_i32(m.elem_bytes))
+
+        def make(voff, lds_const):
+            def issue():
+                off = b.add(b.mul(slot, b.const_i32(m.slot_bytes)), lds_const)
+                dst = b.smem_ptr_add(self.lds_base, b.sext(b.readfirstlane(off), I64))
+                m.g2l.emit(b, self.rsrc, dst, voff, soffset, m.coherency)
+
+            return issue
+
+        return [make(voff, lds_const) for voff, lds_const in self.plan]
+
+
+@dataclass(frozen=True)
+class AsyncLdsTileCopy:
+    """G2L mover `async_lds`: fill one ring slot of a K-contiguous tile with LDS-DMA loads.
+
+    **tile** is one slot (`LdsTile`, rows x cols, with its swizzle). **row_bytes_global** is the
+    row stride of the global tensor in bytes. **dma_waves** waves issue the ops; each takes
+    `ops_per_wave` blocks of `rows_per_op` rows. A DMA op writes one wave's lanes contiguously into
+    LDS, so lane `l` writes physical chunk `l % chunks` of row `l // chunks`. To keep the tile's
+    swizzle, the lane reads the logical chunk that the swizzle stores there:
+    `chunk ^ f(row)` (the XOR swizzle is its own inverse).
+    """
+
+    tile: LdsTile
+    row_bytes_global: int
+    dma_waves: int
+    target: Any
+    stages: int
+    width: int = 16
+    coherency: int = 0
+
+    def __post_init__(self) -> None:
+        self.g2l.supported(self.target).require()
+        if self.tile.chunk_elems * self.elem_bytes != self.width:
+            raise ValueError(
+                f"one {self.width}-byte chunk per lane, the tile has another chunk size"
+            )
+        if self.tile.rows % (self.rows_per_op * self.dma_waves):
+            raise ValueError(
+                f"{self.dma_waves} DMA waves of {self.rows_per_op} rows do not divide {self.tile.rows} rows"
+            )
+        self.tile.row_offset(self.rows_per_op)  # an op of rows must keep the swizzle
+
+    @property
+    def g2l(self) -> G2L:
+        return G2L(self.width)
+
+    @property
+    def elem_bytes(self) -> int:
+        from ..core.ir import type_bytes
+
+        return type_bytes(self.tile.desc.dtype)
+
+    @property
+    def row_bytes(self) -> int:
+        return self.tile.cols * self.elem_bytes
+
+    @property
+    def rows_per_op(self) -> int:
+        return 64 * self.width // self.row_bytes
+
+    @property
+    def ops_per_wave(self) -> int:
+        return self.tile.rows // self.rows_per_op // self.dma_waves
+
+    @property
+    def slot_bytes(self) -> int:
+        return self.tile.rows * self.row_bytes
+
+    @property
+    def ring_bytes(self) -> int:
+        return self.stages * self.slot_bytes
+
+    def lane_coords(self, b: Any, lane: Any) -> Tuple[Any, Any]:
+        """`(row in the op, logical chunk to read)` of lane `lane`."""
+        chunks = self.tile.swizzle.chunks
+        row = b.div(lane, b.const_i32(chunks))
+        phys = b.mod(lane, b.const_i32(chunks))
+        f = self.tile.xor_value(b, row)
+        return row, (phys if f is None else b.xor(phys, f))
+
+    def bind(
+        self,
+        b: Any,
+        lanes: Tuple[Any, Any],
+        rsrc: Any,
+        row0: Any,
+        wave: Any,
+        lds_base: Any,
+    ) -> _BoundAsyncCopy:
+        """Emit the lane part of the addresses for global rows `row0 ..` (IR value) and wave `wave`."""
+        c = b.const_i32
+        lrow, lchunk = lanes
+        n, rpo = self.ops_per_wave, self.rows_per_op
+        op_bytes = rpo * self.row_bytes
+        plan = []
+        for j in range(n):
+            first_row = b.add(b.mul(wave, c(n * rpo)), c(j * rpo))
+            grow = b.add(b.add(row0, first_row), lrow)
+            voff = b.add(
+                b.mul(grow, c(self.row_bytes_global)), b.mul(lchunk, c(self.width))
+            )
+            lds_const = b.add(
+                b.mul(b.readfirstlane(wave), c(n * op_bytes)), c(j * op_bytes)
+            )
+            plan.append((voff, lds_const))
+        return _BoundAsyncCopy(self, rsrc, lds_base, plan)

@@ -629,7 +629,16 @@ def run_general_f8(
     arch = cfg.get("arch", "gfx950")
     tile_m, tile_n = cfg.get("tile_m", 256), cfg.get("tile_n", 256)
     waves_m, waves_n = cfg.get("waves_m", 4), cfg.get("waves_n", 2)
-    kernel, mma = build_dma_gemm_f8(N, M, K, **cfg)
+    builder = build_dma_gemm_f8
+    if cfg.pop("atom", False):
+        from .tiling_gemm_atom_dma_f8 import build_atom_dma_f8 as builder
+
+        if "device" not in cfg:
+            from rocke.dispatch.device_profile import device_profile
+            from rocke.runtime.hip_module import get_device_arch
+
+            cfg["device"] = device_profile(get_device_arch(0) or arch)
+    kernel, mma = builder(N, M, K, **cfg)
     launcher = _launcher(kernel, arch)
     rng = np.random.default_rng(seed)
     if verify:

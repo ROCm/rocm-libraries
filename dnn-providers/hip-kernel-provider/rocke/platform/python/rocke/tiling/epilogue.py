@@ -234,3 +234,83 @@ class LdsStagedStore:
 
 Wave = _Wave
 __all__.append("Wave")
+
+
+@dataclass(frozen=True)
+class PermlaneWideStore:
+    """Store the accumulators as 16-byte rows of C without LDS (gfx950: `v_permlane32_swap`).
+
+    A lane holds 4 M values of one atom. Two atoms `2p` and `2p + 1` give 8 values per lane after one
+    `permlane32_swap` of each dword pair, if the A rows of each 16-row atom were read in the order of
+    `row_permutation` (bits 2 and 3 of the row swapped). Then lane `l` holds M
+    `32p + 8 * (l // 16) .. + 7` of column `l % 16`: one 16-byte store.
+
+    The mover needs `LaneSwap` (`permlane32_swap`) on the target, an even `m_sub`, and a grid of
+    whole tiles (it does not clip). **streaming** sets the non-temporal store hint.
+    """
+
+    acc: AccLayout
+    M: int
+    dtype: Any
+    streaming: bool = False
+
+    def __post_init__(self) -> None:
+        if self.acc.m_sub % 2:
+            raise ValueError(
+                f"PermlaneWideStore pairs atoms along M: m_sub {self.acc.m_sub} is odd"
+            )
+
+    @staticmethod
+    def supported(target: Any) -> bool:
+        """Whether `llvm.amdgcn.permlane32.swap` compiles for `target`: the arch-domain table
+        (`core.arch.domain`) says `ok` for it in at least one committed LLVM flavor."""
+        from ..core.arch import domain
+
+        gfx = target if isinstance(target, str) else target.gfx
+        for flavor in domain.committed_flavors():
+            column = domain.load(flavor)
+            cell = column.lookup("amdgcn.permlane32.swap", gfx) if column else None
+            if cell is not None and cell.status == "ok":
+                return True
+        return False
+
+    @staticmethod
+    def row_permutation(b: Any, r16: Any) -> Any:
+        """The A-row order the mover needs: swap bits 2 and 3 of the row inside the 16-row atom."""
+        c = b.const_i32
+        return b.add(
+            b.add(b.mod(r16, c(4)), b.mul(b.div(r16, c(8)), c(4))),
+            b.mul(b.mod(b.div(r16, c(4)), c(2)), c(8)),
+        )
+
+    def emit(
+        self, b: Any, c_ptr: Any, res: List[Any], m0: Any, n0: Any, lane: Any
+    ) -> None:
+        """`m0`, `n0`: the first M and N of the wave's accumulator tile (IR values)."""
+        from ..core.ir import I32, TemporalHint, VectorType
+
+        c = b.const_i32
+        a = self.acc
+        hint = TemporalHint.STREAMING if self.streaming else TemporalHint.DEFAULT
+        m_lane = b.add(m0, b.mul(b.div(lane, c(16)), c(8)))
+        n_lane = b.add(n0, b.mod(lane, c(16)))
+        base = b.add(b.mul(n_lane, c(self.M)), m_lane)
+
+        def dwords(acc):
+            packed = b.vec_bitcast(cast(b, acc, self.dtype), VectorType(I32, 2))
+            return b.vec_extract(packed, 0), b.vec_extract(packed, 1)
+
+        for p in range(a.m_sub // 2):
+            for nj in range(a.n_sub):
+                x0, x1 = dwords(res[a.index(2 * p, nj)])
+                y0, y1 = dwords(res[a.index(2 * p + 1, nj)])
+                x0, y0 = b.permlane32_swap(x0, y0)
+                x1, y1 = b.permlane32_swap(x1, y1)
+                value = b.vec_bitcast(
+                    b.vec_pack([x0, x1, y0, y1], I32), VectorType(self.dtype, 8)
+                )
+                index = b.add(base, c(nj * a.atom * self.M + 2 * a.atom * p))
+                b.global_store_vN(c_ptr, index, value, 8, align=16, temporal_hint=hint)
+
+
+__all__.append("PermlaneWideStore")

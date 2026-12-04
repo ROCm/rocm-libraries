@@ -87,10 +87,26 @@ class KPack:
     atom_bytes: int
 
     def __post_init__(self) -> None:
-        if self.read_bytes % self.atom_bytes or self.ratio not in (1, 2):
+        ok = (self.read_bytes % self.atom_bytes == 0 and self.ratio in (1, 2)) or (
+            self.atom_bytes == 2 * self.read_bytes
+        )
+        if not ok:
             raise ValueError(
-                f"KPack supports a read of 1 or 2 atom operands, got {self.read_bytes} / {self.atom_bytes} bytes"
+                f"KPack supports 1 or 2 operands per read, or 2 reads per operand; got "
+                f"{self.read_bytes} / {self.atom_bytes} bytes"
             )
+
+    @property
+    def reads_per_operand(self) -> int:
+        return max(1, self.atom_bytes // self.read_bytes)
+
+    def join(self, b: Any, pieces: List[Any]) -> Any:
+        """Join `reads_per_operand` reads (in K order) into one operand."""
+        if len(pieces) != self.reads_per_operand:
+            raise ValueError(
+                f"{len(pieces)} reads for an operand of {self.reads_per_operand}"
+            )
+        return pieces[0] if len(pieces) == 1 else b.vec_concat(pieces[0], pieces[1])
 
     @property
     def ratio(self) -> int:
