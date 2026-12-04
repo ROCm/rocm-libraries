@@ -222,13 +222,44 @@ inline std::filesystem::path helperPackPath(const KernelDefinition& attention,
     return origin.parent_path().parent_path() / op / origin.filename() / packFile;
 }
 
-/// Whether @p attention's shard ships the helper op @p op (helperPackPath()).
+/**
+ * @brief Whether @p attention's shard ships the helper op @p op (helperPackPath()).
+ *
+ * Kernel matchers ask this for every candidate kernel of a graph that needs the helper (a
+ * padded head width, a dropout dump), and every kernel of one pack shares its origin
+ * directory, so the answer is remembered per (origin directory, op) on this thread: a match
+ * then makes one filesystem query per pack and helper instead of one per kernel, with no lock.
+ * Packs are staged before the plugin loads them, so the answer cannot change while it runs;
+ * a kernel moved to another directory is another key.
+ */
 inline bool
     hasHelperPack(const KernelDefinition& attention, std::string_view op, std::string_view packFile)
 {
+    if(attention.originDirectory.empty())
+    {
+        return false;
+    }
+    struct Entry
+    {
+        std::filesystem::path::string_type origin;
+        std::string op;
+        std::string packFile;
+        bool present;
+    };
+    thread_local std::vector<Entry> s_known;
+    const auto& origin = attention.originDirectory.native();
+    const auto known = std::find_if(s_known.begin(), s_known.end(), [&](const Entry& entry) {
+        return entry.origin == origin && entry.op == op && entry.packFile == packFile;
+    });
+    if(known != s_known.end())
+    {
+        return known->present;
+    }
     std::error_code ignored;
-    return !attention.originDirectory.empty()
-           && std::filesystem::is_regular_file(helperPackPath(attention, op, packFile), ignored);
+    const bool present
+        = std::filesystem::is_regular_file(helperPackPath(attention, op, packFile), ignored);
+    s_known.push_back(Entry{origin, std::string(op), std::string(packFile), present});
+    return present;
 }
 
 /// Where the writer's pack sits for the attention kernel @p attention:
