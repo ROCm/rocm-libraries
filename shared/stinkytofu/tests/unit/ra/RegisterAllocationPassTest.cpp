@@ -1168,6 +1168,21 @@ TEST_F(RegisterAllocationPassTest, AShadowColouringOfTheScalarsAloneGivesBackThe
     EXPECT_FALSE(func->ssaArena().liftSettings().verify);
 }
 
+TEST_F(RegisterAllocationPassTest, ARequestRefusedBeforeAnyColouringGivesNoSplitAdvice) {
+    // An unknown region end is refused before any allocator runs, so no
+    // refusal planned a split and the pass says nothing about splitting.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.split = RegisterAllocationOptions::Split::All;
+    options.regionEnd = "nowhere";
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<CompactingGreedyAllocator>());
+    EXPECT_TRUE(contains(text, "region end block 'nowhere' was not found")) << text;
+    EXPECT_FALSE(contains(text, "split advice")) << text;
+}
+
 TEST_F(RegisterAllocationPassTest, WithoutClassesAutoAVectorRefusalLeavesTheScalarsAsWritten) {
     buildVectorsReadIntoHighScalars(block("entry"));
     const std::string before = physicalIR(*func);
