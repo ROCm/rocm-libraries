@@ -59,7 +59,7 @@ from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SCBr
   SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMulHIU32, SMulI32, SOrB32, SSubU32, SWaitAlu, SWaitCnt, \
   SWaitTensorcnt, VAddU32, VLShiftLeftB32, VMulLOU32, VReadfirstlaneB32, VSubU32
 
-from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore, ldsNoopAtomic, stinkyTofuSchedules
+from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore, isLdsNoopAtomicIsa, ldsNoopAtomic, stinkyTofuSchedules
 from ..Common import persistentSpatialCluster
 from ..ExecutionPolicy import isPersistent
 from ..SolutionStructs.Problem import isFusedA2A
@@ -396,15 +396,15 @@ def emitTDMStoreSetup(gwb) -> Module:
 
   The tile is staged M-contiguous, its columns tdmStorePitch elements apart, from LDS offset _TDMStoreLdsOffset,
   after the epilogue vectors. It lies over the main-loop buffers, so every wave is fenced here before the staged
-  tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them. A block that
-  loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence.
+  tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them. On ISA 12.5
+  (isLdsNoopAtomicIsa) a block that loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence.
   """
   module = Module("TDMStoreSetup")
   kw = gwb.parentWriter
   # enableTDMMetadata requires TDMInst > 0 (enableTDMA or enableTDMB), so the metadata load is drained too.
   if gwb.kernel["enableTDMA"] or gwb.kernel["enableTDMB"]:
     module.add(SWaitTensorcnt(tensorcnt=0, comment="drain tensor_load_to_lds before reusing its LDS"))
-  if gwb.tdmStoreLoadC:
+  if gwb.tdmStoreLoadC and isLdsNoopAtomicIsa(gwb.kernel):
     with kw.allocTmpSgpr(gwb.kernel["WavefrontSize"] // 32, tag="TDMStoreInst load-C no-op atomic exec") as saveExec:
       module.add(_cLoadNoopAtomic(gwb, saveExec.idx))
     module.add(SWaitCnt(dscnt=0, comment="DS stores and the no-op atomic done before the TDM load of C"))
@@ -713,8 +713,8 @@ def _storeNoopAtomic(gwb, saveExec) -> Module:
 def emitTDMStoreFlush(gwb) -> Module:
   """Store the staged D tile with one tensor_store_from_lds per wave.
 
-  Before the store every wave runs the LDS no-op atomic (_storeNoopAtomic), which the staging wait and the barrier
-  complete.
+  On ISA 12.5 (isLdsNoopAtomicIsa) every wave runs the LDS no-op atomic (_storeNoopAtomic) before the store, which
+  the staging wait and the barrier complete.
 
   Each wave stores ceil(MacroTile1/numWaves) consecutive columns of the tile. In a persistent kernel the next tile
   must not write LDS before every wave's store has read the staged tile: each wave waits for its store
@@ -732,9 +732,12 @@ def emitTDMStoreFlush(gwb) -> Module:
   with kw.allocTmpSgpr(8, alignment=4, tag="TDMStoreInst store descriptor group1") as group1, \
       kw.allocTmpSgpr(4, alignment=4, tag="TDMStoreInst store descriptor group0") as group0:
     with kw.allocTmpSgpr(2, tag="TDMStoreInst store temporaries") as tmp:
-      module.add(_storeNoopAtomic(gwb, tmp.idx))
+      noopAtomic = isLdsNoopAtomicIsa(gwb.kernel)
+      if noopAtomic:
+        module.add(_storeNoopAtomic(gwb, tmp.idx))
       _tdmStoreDescriptor(gwb, module, tdm, group0.idx, group1.idx, tmp, "D")
-      module.add(SWaitCnt(dscnt=0, comment="staging stores and the no-op atomic done"))
+      module.add(SWaitCnt(dscnt=0, comment="staging stores and the no-op atomic done" if noopAtomic
+                          else "staging stores done"))
       module.add(kw._syncThreads(gwb.kernel, "every wave has staged its part of the tile"))
       module.add(_skipTest(gwb, sizeJ, tmp))
       module.add(SCBranchSCC1(labelName=skipStore.getLabelName(), comment="skip the store"))

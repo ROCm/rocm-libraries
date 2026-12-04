@@ -118,11 +118,11 @@ def stinkyTofuSchedules(kernel):
 def ldsNoopAtomic(addrVgpr, zeroVgpr, saveExec, wavefrontSize, ldsAddr, memTokens, comment, fences):
     """The LDS no-op atomic: exactly six lanes OR 0 into one LDS dword.
 
-    s_wait_dscnt 0 alone does not order a DS store with a later tensor access of the same LDS bytes; this sequence
-    followed by s_wait_dscnt 0 does, so the caller puts that wait before the tensor access. OR 0 leaves the dword as it
-    is, so any dword of the kernel's LDS serves. memTokens names the LDS of that access, so the scheduler keeps the
-    access after the OR. saveExec holds exec across the six lanes. For dword 0 one register can serve as both address
-    and data (addrVgpr == zeroVgpr).
+    On ISA 12.5 (isLdsNoopAtomicIsa) s_wait_dscnt 0 alone does not order a DS store with a later tensor access of the
+    same LDS bytes; this sequence followed by s_wait_dscnt 0 does, so the caller puts that wait before the tensor
+    access. OR 0 leaves the dword as it is, so any dword of the kernel's LDS serves. memTokens names the LDS of that
+    access, so the scheduler keeps the access after the OR. saveExec holds exec across the six lanes. For dword 0 one
+    register can serve as both address and data (addrVgpr == zeroVgpr).
 
     StinkyTofu does not order exec writes against DS instructions, so where it schedules the kernel (fences, see
     stinkyTofuSchedules) scheduling fences keep every other DS store out of the six-lane window and the OR inside it.
@@ -157,12 +157,18 @@ def ldsMemTokens(states):
         tokens.update(token for row in states.memTokenLdsDcp.values() for token in row)
     return tokens
 
+def isLdsNoopAtomicIsa(kernel):
+    """Whether the kernel's ISA takes the LDS no-op atomic (ldsNoopAtomic): ISA 12.5, the gfx125x targets. Every
+    placement of the no-op atomic checks it: the TDM store and the TDM load of C of a TDMStoreInst kernel, and the
+    placements of isTensorLoadNoopAtomic."""
+    return tuple(kernel["ISA"][:2]) == (12, 5)
+
 def isTensorLoadNoopAtomic(kernel):
     """Whether each wave runs the LDS no-op atomic ahead of tensor loads into LDS, before the persistent loop and at the
-    persistent tile handoff: in a TDMStoreInst kernel that loads A, B or the sparse metadata with tensor loads. With
-    buffer loads the first tensor access of a tile is the TDM load of C or a TDM store, which have no-op atomics of their
-    own."""
-    return bool(kernel.get("TDMStoreInst") and (
+    persistent tile handoff: in a TDMStoreInst kernel on ISA 12.5 (isLdsNoopAtomicIsa) that loads A, B or the sparse
+    metadata with tensor loads. With buffer loads the first tensor access of a tile is the TDM load of C or a TDM store,
+    which have no-op atomics of their own."""
+    return bool(kernel.get("TDMStoreInst") and isLdsNoopAtomicIsa(kernel) and (
         kernel.get("enableTDMA") or kernel.get("enableTDMB") or kernel.get("enableTDMMetadata")))
 
 def tensorLoadNoopAtomic(writer, kernel, comment, wait=True):

@@ -2278,7 +2278,7 @@ def test_one_wave_cluster_kernel_keeps_the_flush_barrier(gp_gfx1250, gfx1250_iim
 
 
 # The LDS no-op atomic (AsmMemoryHelpers.ldsNoopAtomic): six lanes OR 0 into LDS dword 0 between DS stores and a tensor
-# access of LDS, and s_wait_dscnt 0 then completes it. A TDMStoreInst kernel runs one before every
+# access of LDS, and s_wait_dscnt 0 then completes it. On ISA 12.5 a TDMStoreInst kernel runs one before every
 # tensor_store_from_lds, one before the TDM load of C, one per wave ahead of its first tensor load of A, B or the
 # metadata, one at each persistent tile handoff ahead of the next tile's tensor loads, and one at each work-item mailbox
 # of a DynamicWorkQueue or Hybrid kernel; nothing else emits one.
@@ -2829,3 +2829,83 @@ def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, ca
   monkeypatch.undo()
   monkeypatch.setattr(tdmStoreInst, "_storeNoopAtomic", lambda *args, **kwargs: Module("dropped"))
   assert _dsWritesReachingTensorAccesses(emit())
+
+
+_ISA_GATE_POLICIES = {"one_tile": {}, "data_parallel": _DATA_PARALLEL, "dynamic": _DYNAMIC}
+
+
+def _emitGated(gfx1250_iim, assembler, capsys, policy):
+  """The lines of a gfx1250 TDMStoreInst kernel with TDM loads and beta."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=3, **_ISA_GATE_POLICIES[policy])
+  assert sol.get("Valid"), capsys.readouterr().out
+  return asm.splitlines()
+
+
+def _isaGateProblems(raw, gate, policy):
+  """Problems of the no-op atomics of an _emitGated kernel against the ISA gate. Open (ISA 12.5): one at each TDM
+  store, each TDM load of C and the wave start, and at the tile handoff only in the data-parallel kernel; the work-item
+  mailbox one in the DynamicWorkQueue kernel. Closed (any other ISA): no ds_or_b32, while the TDM stores remain."""
+  lines = [_code(line) for line in raw]
+  if not any(line.startswith("tensor_store_from_lds ") for line in lines):
+    return ["no tensor_store_from_lds"]
+  if not gate:
+    return ["%u: ds_or_b32 with the ISA gate closed" % i for i, line in enumerate(lines)
+            if line.startswith("ds_or_b32 ")]
+  if policy == "dynamic":
+    return list(_mailboxNoopAtomicProblems(raw, True))
+  persistent = policy == "data_parallel"
+  problems = list(_storeNoopAtomicProblems(lines)) + list(_cLoadNoopAtomicProblems(lines)) + \
+    list(_waveStartProblems(lines, True, persistent))
+  if bool(_handoffNoopAtomics(lines)) != persistent:
+    problems.append("tile-handoff no-op atomic %s" % ("missing" if persistent else "in a one-tile kernel"))
+  return problems
+
+
+@pytest.mark.parametrize("version", [(12, 5, 0), (12, 5, 1), (12, 6, 0), (11, 5, 0), (9, 5, 0)],
+                         ids=["isa_12_5_0", "isa_12_5_1", "isa_12_6_0", "isa_11_5_0", "isa_9_5_0"])
+def test_noop_atomic_only_on_isa_12_5(version):
+  """The LDS no-op atomic is emitted only on ISA 12.5 (gfx125x): isLdsNoopAtomicIsa, which the TDM store and C-load
+  placements check, holds for 12.5.0 and 12.5.1 and for no other ISA, and so do isTensorLoadNoopAtomic (wave start,
+  tile handoff) and the mailbox check of a DynamicWorkQueue TDMStoreInst kernel with tensor loads."""
+  import tensilelite.Components.WorkAssignment as workAssignment
+  from tensilelite.AsmMemoryHelpers import isLdsNoopAtomicIsa, isTensorLoadNoopAtomic
+
+  kernel = {"ISA": version, "TDMStoreInst": True, "enableTDMA": True, "enableTDMB": True,
+            "WorkAssignment": "DynamicWorkQueue"}
+  checks = (isLdsNoopAtomicIsa(kernel), isTensorLoadNoopAtomic(kernel), workAssignment._mailboxNoopAtomicOn(kernel))
+  assert checks == (version[:2] == (12, 5),) * 3, checks
+
+
+@pytest.mark.parametrize("gate", [True, False], ids=["open", "closed"])
+@pytest.mark.parametrize("policy", sorted(_ISA_GATE_POLICIES))
+def test_noop_atomic_placements_follow_the_isa_gate(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, policy,
+                                                    gate):
+  """Every no-op atomic of a gfx1250 TDMStoreInst kernel with tensor loads goes through isLdsNoopAtomicIsa: open, as
+  on ISA 12.5, the kernel has every placement of its policy; closed, as on any other ISA, it has no ds_or_b32 while
+  its TDM stores remain, one-tile, data-parallel and DynamicWorkQueue."""
+  import tensilelite.AsmMemoryHelpers as asmMemoryHelpers
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+
+  if not gate:
+    for module in (asmMemoryHelpers, tdmStoreInst):
+      monkeypatch.setattr(module, "isLdsNoopAtomicIsa", lambda kernel: False)
+  problems = _isaGateProblems(_emitGated(gfx1250_iim, assembler, capsys, policy), gate, policy)
+  assert not problems, problems
+
+
+def test_isa_gate_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for the ISA gate tests: the closed-gate check fails when the gate is closed on one side only,
+  the TDM store and C-load placements of TDMStoreInst or those of isTensorLoadNoopAtomic (wave start, tile handoff,
+  work-item mailbox), and an ISA 12.6 kernel takes the no-op atomics once the ISA check is dropped."""
+  import tensilelite.AsmMemoryHelpers as asmMemoryHelpers
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+  import tensilelite.Components.WorkAssignment as workAssignment
+
+  for module in (tdmStoreInst, asmMemoryHelpers):
+    with monkeypatch.context() as patch:
+      patch.setattr(module, "isLdsNoopAtomicIsa", lambda kernel: False)
+      found = _isaGateProblems(_emitGated(gfx1250_iim, assembler, capsys, "dynamic"), False, "dynamic")
+      assert found and all("ds_or_b32" in problem for problem in found), (module.__name__, found)
+  monkeypatch.setattr(asmMemoryHelpers, "isLdsNoopAtomicIsa", lambda kernel: True)
+  kernel = {"ISA": (12, 6, 0), "TDMStoreInst": True, "enableTDMA": True, "WorkAssignment": "DynamicWorkQueue"}
+  assert asmMemoryHelpers.isTensorLoadNoopAtomic(kernel) and workAssignment._mailboxNoopAtomicOn(kernel)
