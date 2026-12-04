@@ -276,7 +276,7 @@ Tiers (`HIP_KERNEL_PROVIDER_test_categories.yaml`, matched on the GTest full nam
 
 | Tier | Runs |
 |---|---|
-| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and two host checks that read the staged shard and so run from standard: the `TestFlydslSdpaBwdPhiloxForward*` suite (it also reads the loaded aiw pack set) and the gfx1200/gfx1201 `TestFlydslSdpaBwd*` census entries (`HKP_PACK_test_categories_external.yaml`) |
+| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and three host checks that read the staged shard and so run from standard: the `TestFlydslSdpaBwdPhiloxForward*` suite (it also reads the loaded aiw pack set), the gfx1200/gfx1201 `TestFlydslSdpaBwd*` census entries and the `TestShippedEnginePredictors` census entries, which load every trained FlyDSL L1 (`HKP_PACK_test_categories_external.yaml`) |
 | standard | Quick plus the FlyDSL device suites: `Standard*` instantiations and the unprefixed `TestGpuFlydsl*` / `IntegrationGpuFlydsl*` cases. Excludes `Comprehensive*` and `Full*` |
 | comprehensive (nightly) | Standard plus the `Comprehensive*` instantiations. Excludes `Full*` |
 | full | Everything not disabled |
@@ -1367,8 +1367,11 @@ its engine estimate is the `default` slot the loader disables, and autotune meas
 order. Each installed model records the selector revision it was trained against, which
 digests the engine's kernel catalog and ranker: a change to an SDPA catalog, its kernel
 fields or a ranker makes those models refused at run time, so such a change retrains or
-re-stamps them in the same pull request. `TestFlydslModelBinding` (the census) fails the
-build on a stale stamp. The RMSNorm engines (`rmsnorm`, `rmsnorm_bwd`) keep their trained
+re-stamps them in the same pull request (`python -m uhd_gen restamp`, which the failure
+names, or by hand when the tool refuses and its steps say so). `TestShippedEnginePredictors`
+(the engine-predictor census) fails the build on a stale L1 stamp, and
+`TestFlydslModelBinding` on a ranker the loader refuses.
+The RMSNorm engines (`rmsnorm`, `rmsnorm_bwd`) keep their trained
 models; their catalog is unchanged.
 
 ### 6.1 Runtime features audited against compiled-out builds
