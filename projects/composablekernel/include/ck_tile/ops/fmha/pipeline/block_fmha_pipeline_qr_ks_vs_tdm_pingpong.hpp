@@ -541,8 +541,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // branch than as a second copy of the trip (fp8 d128 128-key trips: 512 -> 414 VGPRs).
     // Without sink tokens, whose tiles lead the key range, every mask here is a band.
     static constexpr bool kSplitEdgeTrips = !kHasSink && FmhaMask::IsMasking;
+    // (16-bit d128's 128-key trips read one slice ahead: two leave no VGPRs for the V
+    // fragments kept alive under the PV gemm, see the policy's GetKVBlockGemm)
     static constexpr bool kKReadsTwoSlicesAhead =
-        kPrefetchNextSlice && kPlainSoftmaxTile && kQKHeaddim / kK0 >= 3;
+        kPrefetchNextSlice && kPlainSoftmaxTile && kQKHeaddim / kK0 >= 3 &&
+        !(kQKHeaddim == 128 && BlockFmhaShape::kN0 == 128 && sizeof(KDataType) == 2);
     static constexpr bool kReadVBeforeSoftmax =
         !kThreeWavesNoReadAhead && LdsReadSchedule::kReadVBeforeSoftmaxMinRows > 0 &&
         BlockFmhaShape::kM0 >= LdsReadSchedule::kReadVBeforeSoftmaxMinRows&& kDoubleV;

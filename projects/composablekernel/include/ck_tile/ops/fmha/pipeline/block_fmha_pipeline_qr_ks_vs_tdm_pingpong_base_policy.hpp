@@ -401,13 +401,25 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
                                             false,
                                             WGAttrNumAccessEnum::Default>;
 
+        // 16-bit d128's 128-key trips keep the V fragments of three WMMAs back alive: the next
+        // slice's reads then leave the registers the last WMMAs read (expert scheduling mode
+        // waits for a WMMA before a read into its source; qr_tdm_sched's
+        // kWmmaSourceKeepDepth). With the K reads one slice ahead (kKReadsTwoSlicesAhead):
+        // gfx1250 bf16, dense / causal / windows of 512 keys, 8 shapes -1.2% (to -4.7%).
+        constexpr index_t kKeepV =
+            Problem::BlockFmhaShape::kQKHeaddim == 128 && Problem::BlockFmhaShape::kM0 == 128 &&
+                    Problem::BlockFmhaShape::kN0 == 128 && sizeof(typename Problem::VDataType) == 2
+                ? 3
+                : 0;
         using BlockGemmPolicy =
             BlockGemmARegBRegCRegV2CustomPolicy<typename Problem::PDataType,
                                                 typename Problem::VDataType,
                                                 typename Problem::OaccDataType,
                                                 typename Problem::BlockFmhaShape::Gemm1BlockWarps,
                                                 WarpGemm,
-                                                GemmLoopOrder::KMN>;
+                                                GemmLoopOrder::KMN,
+                                                false,
+                                                kKeepV>;
 
         return BlockGemmARegBRegCRegV2<GemmProblem, BlockGemmPolicy>{};
     }
