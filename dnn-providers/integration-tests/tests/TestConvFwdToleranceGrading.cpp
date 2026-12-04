@@ -1552,4 +1552,21 @@ TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfOneTypeLeavesTheOtherTypes
                    dgradTolerance<float>());
 }
 
+// Half at |ref| = 8, with the SDK's allowance (lambda 6 for dgrad) and the default fills (uniform
+// on [-1, 1]). dx has K = 72 and sigma = sqrt(72/9) = 2.83, so atol is 6 * 2^-10 * 2.83 = 0.0166
+// and the band, with rtol * 8 = 2^-9 * 8 = 0.0156, is 0.0323. Two half steps (0.0156, 0.48 of it)
+// are inside and eight (0.0625, 1.94 of it) outside.
+TEST_F(TestConvFwdToleranceGradingFixture, DgradOutputInsideTheDynamicBandPassesAndOutsideFails)
+{
+    expectBackwardBandIsTheLimit(backwardSpec(Direction::DGRAD, true), dgradTolerance<half>());
+}
+
+// The same for dw with lambda 11, K = 16 and sigma = sqrt(16/9) = 1.33: atol is
+// 11 * 2^-10 * 1.33 = 0.0143 and the band 0.0300, so two half steps are 0.52 of it and eight 2.08
+// of it.
+TEST_F(TestConvFwdToleranceGradingFixture, WrwOutputInsideTheDynamicBandPassesAndOutsideFails)
+{
+    expectBackwardBandIsTheLimit(backwardSpec(Direction::WRW, true), wrwTolerance<half>());
+}
+
 // NOLINTEND(readability-identifier-naming)

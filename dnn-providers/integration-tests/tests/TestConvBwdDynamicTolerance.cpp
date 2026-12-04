@@ -68,6 +68,7 @@ struct GraphSpec
     std::optional<int64_t> graded; ///< the graded output, when not the default (gradedOutput)
     bool activationOperandsSwapped = false; ///< the conv result as the forward input (in_1)
     DataType outType = DataType::HALF; ///< the stored type of the activation's result
+    bool activationReadsForwardInput = true; ///< false: a one-operand mode such as IDENTITY
 };
 
 fb::GraphWrapper buildGraph(flatbuffers::FlatBufferBuilder& b, const GraphSpec& spec)
@@ -260,7 +261,7 @@ std::optional<sdk::ConvWrwErrorScale> wrwScale(const GraphSpec& spec)
     return std::get<sdk::ConvWrwErrorScale>(*scale);
 }
 
-// Whether the graph is modeled when its two convolution operands (dy and w for dgrad, x and dy
+// The error scale of the graph when its two convolution operands (dy and w for dgrad, x and dy
 // for wrw) are filled from these recipes and every other input from a free one.
 bool modeledWithRecipes(const GraphSpec& spec,
                         const hipdnn_integration_tests::FillRecipe& first,
@@ -281,7 +282,15 @@ bool modeledWithRecipes(const GraphSpec& spec,
         return tol::recipeMoments(hipdnn_integration_tests::FillRecipe::free(-1.0f, 1.0f));
     };
     flatbuffers::FlatBufferBuilder b;
-    return tol::convErrorScale(buildGraph(b, spec), lookup, gradedOutput(spec)).has_value();
+    return tol::convErrorScale(buildGraph(b, spec), lookup, gradedOutput(spec));
+}
+
+// Whether the graph is modeled with those recipes.
+bool modeledWithRecipes(const GraphSpec& spec,
+                        const hipdnn_integration_tests::FillRecipe& first,
+                        const hipdnn_integration_tests::FillRecipe& second)
+{
+    return errorScaleWithRecipes(spec, first, second).has_value();
 }
 
 // One FIXED operand still changes sign with the other; two sum products that round alike.
@@ -404,6 +413,18 @@ TEST(TestConvBwdDynamicTolerance, DgradResultStoredInHalfAndReadByAnActivationIs
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].epsilon, std::ldexp(1.0, -10));
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].magnitude, 216.0);
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].slope, 1.0);
+}
+
+// Catches the mean term of a rounding point's magnitude being dropped or mis-scaled behind a
+// dgrad. The constant operands of the test above cannot: their mean square equals their squared
+// mean. dy and w are uniform on [0, 2] (mean square 4/3, mean 1); w has 4 output channels in 2
+// groups of 1x1 taps, so K = 2.
+TEST(TestConvBwdDynamicTolerance, DgradResultMagnitudeAddsWhatTheMeansOfTheOperandsSum)
+{
+    GraphSpec spec;
+    spec.dyDims = {2, 4, 8, 8};
+    spec.wDims = {4, 8, 1, 1};
+    expectRoundingPointMagnitudeToCarryTheMeans(spec);
 }
 
 // Catches a priced backward mode dropped from the priced set: each has a derivative of at most 1.
@@ -609,6 +630,20 @@ TEST(TestConvBwdDynamicTolerance, BackwardActivationBehindWrwIsNotModeled)
         spec.direction = Direction::WRW;
         EXPECT_FALSE(errorScale(spec).has_value()) << EnumNamePointwiseMode(mode);
     }
+}
+
+// Catches the mean term of a rounding point's magnitude being dropped or mis-scaled behind a wrw.
+// A wrw result stored in half and read by a one-operand node is a rounding point at its size; x
+// and dy are uniform on [0, 2] (mean square 4/3, mean 1) and K = 2 * 1 * 1 = 2.
+TEST(TestConvBwdDynamicTolerance, WrwResultMagnitudeAddsWhatTheMeansOfTheOperandsSum)
+{
+    GraphSpec spec;
+    spec.direction = Direction::WRW;
+    spec.xDims = {2, 16, 3, 3};
+    spec.dyDims = {2, 32, 1, 1};
+    spec.backwardMode = PointwiseMode::IDENTITY;
+    spec.activationReadsForwardInput = false;
+    expectRoundingPointMagnitudeToCarryTheMeans(spec);
 }
 
 // ── Output dispatch ─────────────────────────────────────────────────────────
