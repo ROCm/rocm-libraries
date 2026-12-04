@@ -302,7 +302,7 @@ set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TEST
 # that pins the shared dense spec's C++ mirror to the Python, the
 # oracle-free uniform-probability checker and subject contracts, the gfx942
 # dense golden IR hashes (pure text lowering, a few seconds), the dense
-# varlen-keys host checks, every attention problem's and spec's refusal of a
+# varlen offset host checks, every attention problem's and spec's refusal of a
 # non-bool flag, the gfx950 dense varlen K/V buffer bound on the emitted
 # IR, and the backward-test memo bound in tests/conftest.py. Then the forward
 # routing and admission checks: the spec builder's arch argument, the gfx950
@@ -331,7 +331,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_paged_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"
     "test_attention_dense_spec_vectors.py"
-    "test_attention_dense_varlen_keys.py"
+    "test_attention_dense_varlen_offsets.py"
     "test_attention_scalar_cache_key.py"
     "test_attention_spec_predicate_parity.py"
     "test_attention_spec_bool_flags.py"

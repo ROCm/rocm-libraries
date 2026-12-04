@@ -214,7 +214,7 @@ from kernels.common.attention_dense_spec import (
     check_dense_scale,
     check_dense_spec_preflight,
     partial_tile_reason,
-    validate_dense_sinks,
+    validate_dense_launch,
 )
 
 # C-output lane maps: IDENTICAL between the 32x32x8 (gfx942) and 32x32x16 (gfx950)
@@ -227,7 +227,6 @@ from kernels.common._attention_dense_paged import (
     paged_launch_args,
     paged_seq_setup,
     paged_wave_row_base,
-    validate_paged_launch,
 )
 from kernels.common.attention_dense_kv_split import (
     SEGMENT_PARAMS,
@@ -241,7 +240,6 @@ from kernels.common.attention_dense_kv_split import (
 from kernels.common._lse_store import (
     dense_row_has_key,
     lse_store,
-    validate_dense_lse,
     zero_keyless_row,
 )
 
@@ -2968,10 +2966,17 @@ def run_attention_dense_torch(
             "cu_seqlens_* provided but gfx942 attention_dense is dense-only (varlen "
             "is rejected by supports_attention_dense); the ABI has no cu_seqlens args"
         )
-    validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
-    validate_dense_sinks(spec, q, sinks)
-    validate_dense_lse(
-        spec, q, k, v, out, lse, block_tables=block_tables, kv_lens=kv_lens, sinks=sinks
+    validate_dense_launch(
+        spec,
+        q=q,
+        k=k,
+        v=v,
+        out=out,
+        lse=lse,
+        block_tables=block_tables,
+        kv_lens=kv_lens,
+        sinks=sinks,
+        validate_paged=validate_paged,
     )
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig

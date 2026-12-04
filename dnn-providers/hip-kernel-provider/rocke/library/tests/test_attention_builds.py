@@ -1909,64 +1909,136 @@ class TestAttentionHelpers(unittest.TestCase):
             [a["name"] for a in attention_dense_signature(arms["runtime-shape"])],
         )
 
-    def test_gfx950_launcher_rejects_tensors_whose_heads_disagree_with_the_spec(self):
-        """The spec's head counts set the kernel's strides, GQA divide and K/V
-        buffer extent (runtime kernargs on the runtime-shape grid), and nothing on
-        the device checks them against the allocation, so the launcher must reject
-        a tensor whose trailing (heads, head_size) disagrees -- before compiling."""
+    def test_dense_launchers_reject_tensors_whose_shape_disagrees_with_the_spec(self):
+        """The spec's batch, sequence lengths and head counts set the kernel's
+        strides, GQA divide and buffer extents (runtime kernargs on the
+        runtime-shape grid), and nothing on the device checks them against the
+        allocation, so both launchers must reject a tensor of another shape --
+        before compiling (no torch, no GPU needed)."""
         from types import SimpleNamespace
 
+        from rocke.tests.host_arrays import HostArray
+
+        from kernels.common.attention_dense_spec import validate_dense_tensor_shapes
+        from kernels.gfx942.attention_dense import (
+            Gfx942AttentionDenseSpec,
+            run_attention_dense_torch as run_gfx942,
+        )
         from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            _check_head_dims,
-            run_attention_dense_torch,
+            Gfx950AttentionDenseSpec,
+            run_attention_dense_torch as run_gfx950,
         )
 
         def t(*shape):
             return SimpleNamespace(shape=shape)
 
-        spec = AttentionDenseSpec(
-            batch=1,
+        good = {
+            "q": t(2, 512, 32, 128),
+            "k": t(2, 768, 8, 128),
+            "v": t(2, 768, 8, 128),
+            "out": t(2, 512, 32, 128),
+        }
+        bad_shapes = (
+            ("q", t(2, 512, 16, 128), r"num_query_heads=32"),
+            ("out", t(2, 512, 32, 64), r"head_size=128"),
+            ("k", t(2, 768, 4, 128), r"num_kv_heads=8"),
+            ("v", t(2, 768, 8, 64), r"head_size=128"),
+            ("q", t(1, 512, 32, 128), r"batch=2"),
+            ("out", t(2, 256, 32, 128), r"seqlen_q=512"),
+            ("k", t(2, 512, 8, 128), r"seqlen_kv=768"),
+            ("v", t(2, 1024, 8, 128), r"seqlen_kv=768"),
+            ("k", t(2 * 768, 8, 128), r"seqlen_kv=768"),
+        )
+        for spec_cls, run in (
+            (Gfx942AttentionDenseSpec, run_gfx942),
+            (Gfx950AttentionDenseSpec, run_gfx950),
+        ):
+            spec = spec_cls(
+                batch=2,
+                seqlen_q=512,
+                seqlen_kv=768,
+                num_query_heads=32,
+                num_kv_heads=8,
+                head_size=128,
+                causal=False,
+                dtype="bf16",
+            )
+            validate_dense_tensor_shapes(spec, **good)
+            # A raw device address carries no shape to check.
+            validate_dense_tensor_shapes(spec, **{**good, "k": 0x1000})
+            # A described array of the right shape must also be contiguous.
+            strided_k = HostArray(
+                (2, 768, 8, 128), "bf16", strides=(768 * 8 * 256, 8 * 256, 256, 1)
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                r"k\.strides=\(1572864, 2048, 256, 1\), expected a contiguous",
+            ):
+                validate_dense_tensor_shapes(spec, **{**good, "k": strided_k})
+            for name, bad, expected in bad_shapes:
+                with self.subTest(arch=spec_cls.__name__, tensor=name, shape=bad.shape):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        rf"^attention_dense launch failed - {name}\.shape=.*{expected}",
+                    ):
+                        validate_dense_tensor_shapes(spec, **{**good, name: bad})
+                    # Wired into the launcher, before any compile or device access.
+                    with self.assertRaisesRegex(ValueError, rf"{name}\.shape="):
+                        run(spec=spec, scale=0.125, **{**good, name: bad})
+
+    def test_packed_varlen_launch_holds_tensors_to_one_token_count(self):
+        """A packed launch's tensors are [tokens, heads, head_size]: q and out
+        share one token count and k and v another, which the offsets are then
+        checked against; each must be a contiguous described array."""
+        from rocke.tests.host_arrays import HostArray
+
+        from kernels.common.attention_dense_spec import validate_dense_tensor_shapes
+        from kernels.gfx950.attention_dense import Gfx950AttentionDenseSpec
+
+        spec = Gfx950AttentionDenseSpec(
+            batch=2,
             seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=32,
-            num_kv_heads=8,
+            seqlen_kv=256,
+            num_query_heads=4,
+            num_kv_heads=1,
             head_size=128,
             causal=True,
             dtype="bf16",
+            varlen=True,
         )
-        self.assertTrue(spec.runtime_shape)
-        good = dict(
-            q=t(1, 512, 32, 128),
-            k=t(1, 512, 8, 128),
-            v=t(1, 512, 8, 128),
-            out=t(1, 512, 32, 128),
-        )
-        _check_head_dims(spec, **good)  # dense layout passes
-        # Packed varlen [tokens, heads, D] and a paged cache [blocks, page, Hkv, D]
-        # end in the same (heads, head_size) and pass too.
-        _check_head_dims(
-            spec,
-            q=t(512, 32, 128),
-            k=t(64, 16, 8, 128),
-            v=t(64, 16, 8, 128),
-            out=t(512, 32, 128),
-        )
-        for name, bad in (
-            ("q", t(1, 512, 16, 128)),
-            ("out", t(1, 512, 32, 64)),
-            ("k", t(1, 512, 4, 128)),
-            ("v", t(1, 512, 8, 64)),
+
+        def packed(tokens, heads, **kw):
+            return HostArray((tokens, heads, 128), "bf16", **kw)
+
+        good = {
+            "q": packed(768, 4),
+            "k": packed(384, 1),
+            "v": packed(384, 1),
+            "out": packed(768, 4),
+        }
+        validate_dense_tensor_shapes(spec, **good)
+        for name, bad, expected in (
+            (
+                "out",
+                packed(767, 4),
+                r"out\.shape\[0\]=767, expected q's token count 768",
+            ),
+            ("v", packed(383, 1), r"v\.shape\[0\]=383, expected k's token count 384"),
+            (
+                "k",
+                packed(384, 2),
+                r"k\.shape=\(384, 2, 128\), expected \[tokens, num_kv_heads=1",
+            ),
+            ("k", HostArray((2, 192, 1, 128), "bf16"), r"k\.shape=\(2, 192, 1, 128\)"),
+            (
+                "k",
+                HostArray((384, 1, 128), "bf16", strides=(256, 256, 1)),
+                r"k\.strides=\(256, 256, 1\), expected a contiguous array",
+            ),
         ):
-            with self.subTest(tensor=name):
-                with self.assertRaisesRegex(ValueError, rf"^{name} trailing"):
-                    _check_head_dims(spec, **{**good, name: bad})
-        # Wired into the launcher: a GQA ratio the spec does not have is rejected
-        # before any compile or device access (no torch, no GPU needed).
-        with self.assertRaisesRegex(ValueError, r"^k trailing"):
-            run_attention_dense_torch(
-                spec=spec, scale=0.125, **{**good, "k": t(1, 512, 4, 128)}
-            )
+            with self.subTest(tensor=name, expected=expected):
+                with self.assertRaisesRegex(ValueError, expected):
+                    validate_dense_tensor_shapes(spec, **{**good, name: bad})
 
     def test_every_dense_launcher_binds_the_runtime_kernargs(self):
         """A module that packs kernargs with ``attention_dense_signature`` must take

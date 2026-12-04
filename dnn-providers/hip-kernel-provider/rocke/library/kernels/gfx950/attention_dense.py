@@ -102,7 +102,7 @@ from kernels.common.attention_dense_spec import (
     check_dense_spec_preflight,
     require_fp8_kv_scale,
     require_ocp_fp8_kv,
-    validate_dense_sinks,
+    validate_dense_launch,
 )
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -125,7 +125,6 @@ from kernels.common._attention_dense_paged import (
     paged_launch_args,
     paged_seq_setup,
     paged_wave_row_base,
-    validate_paged_launch,
 )
 from kernels.common.attention_dense_kv_split import (
     SEGMENT_PARAMS,
@@ -139,8 +138,6 @@ from kernels.common.attention_dense_kv_split import (
 from kernels.common._lse_store import (
     dense_row_has_key,
     lse_store,
-    validate_dense_lse,
-    validate_varlen_keys,
     zero_keyless_row,
 )
 
@@ -3202,34 +3199,6 @@ def attention_dense_signature(spec: AttentionDenseSpec):
     return sig.build()
 
 
-def _check_head_dims(spec: AttentionDenseSpec, *, q, k, v, out) -> None:
-    """Hold the tensors' trailing (heads, head_size) dims to the spec.
-
-    The spec's head counts reach the kernel as strides, the GQA divide and the K/V
-    buffer-resource extent (runtime kernargs on the runtime-shape grid, baked
-    constants elsewhere), and nothing on the device checks them against the
-    allocation. A tensor with other head counts would be read out of range or
-    mis-strided with no error, so reject it here. Every layout this launcher takes
-    (dense, ragged, varlen packed, paged cache) ends in (heads, head_size). A raw
-    device address (an int, as the SDPA replay passes) carries no shape to check.
-    """
-    D = spec.head_size
-    for name, tensor, heads in (
-        ("q", q, spec.num_query_heads),
-        ("out", out, spec.num_query_heads),
-        ("k", k, spec.num_kv_heads),
-        ("v", v, spec.num_kv_heads),
-    ):
-        shape = getattr(tensor, "shape", None)
-        if shape is None:
-            continue
-        got = tuple(shape[-2:])
-        if got != (heads, D):
-            raise ValueError(
-                f"{name} trailing (heads, head_size) {got} != spec ({heads}, {D})"
-            )
-
-
 _DENSE_LAUNCHER_CACHE: dict = {}
 
 
@@ -3266,9 +3235,10 @@ def run_attention_dense_torch(
     :class:`rocke.runtime.device_array.DeviceArray`, anything
     :func:`~rocke.runtime.device_array.array_info` describes (scratch, when the spec
     needs it, is allocated of the same kind as ``q``). ``q``/``k``/``v``/``out`` are
-    dense contiguous arrays ([B, S, H, D] for q/out, [B, Skv, Hkv, D] for k/v);
-    ``scale`` is the
-    softmax scale (1/sqrt(D)) and is supported in ``[2**-64, 2**4]`` (the
+    dense contiguous arrays ([B, S, H, D] for q/out, [B, Skv, Hkv, D] for k/v),
+    held to the spec's shapes
+    (:func:`kernels.common.attention_dense_spec.validate_dense_launch`); ``scale``
+    is the softmax scale (1/sqrt(D)) and is supported in ``[2**-64, 2**4]`` (the
     ordinary kernel takes the row max on unscaled scores and folds the scale
     into an fma; see the scale-range note above ``_EMPTY_ROW_MAX_GRID``). A NaN
     or infinite scale raises ``ValueError``; a finite scale outside the range
@@ -3281,16 +3251,16 @@ def run_attention_dense_torch(
     Fully masked real rows write O=0 and LSE=-inf; with a finite attention sink,
     those rows instead write the sink logit as LSE. Invalid padded rows do not
     write. Supplying ``lse`` with ``emit_lse=False`` is an error.
-    The enabled varlen path checks cumulative offsets on the host (a device
-    sync): Q lengths must be block_m multiples, KV lengths positive block_n
-    multiples, and both must be within their spec maxima.
-    A varlen launch without LSE checks only what this body would get wrong, also on
-    the host: every KV sequence must be nonempty and, with a sliding window, no
-    sequence may leave query rows without a key (this body zeroes such rows only with
-    LSE). Tile alignment and the spec maxima are not checked without LSE, nor are the
-    first and last offsets or their order. This check reads both offset tensors (a
-    device->host sync): pass ``validate_varlen=False`` to skip it on a hot or
-    graph-captured path. It does not apply with LSE, whose checks always run.
+    A varlen launch checks its cumulative offsets on the host, with or without LSE
+    (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`): each
+    starts at 0, never decreases and ends at its packed tensor's token count; Q
+    lengths are block_m multiples and KV lengths block_n multiples, within their spec
+    maxima. With LSE every KV sequence must be nonempty. Without LSE the check also
+    rejects what this body would get wrong: a sequence with queries and no keys and,
+    with a sliding window, a sequence that leaves query rows without a key (this body
+    zeroes such rows only with LSE). The check reads both offset tensors (a
+    device->host sync): without LSE, pass ``validate_varlen=False`` to skip it on a
+    hot or graph-captured path; with LSE it always runs.
 
     Arbitrary (non-256-multiple) sequence lengths are served WITHOUT host
     padding by the in-kernel ragged path: build ``spec`` with ``ragged=True``
@@ -3340,26 +3310,21 @@ def run_attention_dense_torch(
         )
     if not spec.varlen and (cu_seqlens_q is not None or cu_seqlens_kv is not None):
         raise ValueError("cu_seqlens_* provided but spec.varlen is False")
-    validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
-    validate_dense_sinks(spec, q, sinks)
-
-    if spec.varlen and not spec.emit_lse and validate_varlen:
-        validate_varlen_keys(spec, cu_seqlens_q, cu_seqlens_kv)
-    validate_dense_lse(
+    validate_dense_launch(
         spec,
-        q,
-        k,
-        v,
-        out,
-        lse,
+        q=q,
+        k=k,
+        v=v,
+        out=out,
+        lse=lse,
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_kv=cu_seqlens_kv,
         block_tables=block_tables,
         kv_lens=kv_lens,
         sinks=sinks,
+        validate_paged=validate_paged,
+        validate_varlen=validate_varlen,
     )
-    # After the LSE presence checks, which must fail before any input is touched.
-    _check_head_dims(spec, q=q, k=k, v=v, out=out)
 
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig
