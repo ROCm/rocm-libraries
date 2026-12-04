@@ -76,6 +76,8 @@ Engines verified for stream capture report `SUPPORTS_GRAPH_CAPTURE`, so `select_
 
 `deselect_numeric_notes({NONDETERMINISTIC})` keeps only engines whose reported numerical notes omit `NONDETERMINISTIC`. A provider claims determinism with an explicit empty list; an engine that declares nothing is reported `NONDETERMINISTIC`, so a missing claim proves nothing. A failed note query for an engine fails the filter instead of passing it.
 
+Separately, `SdpaBackwardAttributes::set_deterministic_algorithm(true)` requests deterministic execution for the backward graph. An engine that cannot honor the request declines the graph ([SEM-029](./SdpaSemanticsRegister.md)). The numerical-note filter does not set this graph attribute.
+
 A claim is made for the engine ID and the finalized graph, never per plan, configuration or knob.
 
 The hip-kernel-provider SDPA and HIP MLOps engines report these claims. An SDPA claim rests on a source trace (no atomics, every split or cross-workgroup combine in a fixed order, every output byte written by one writer or by writers that store the same value), on the engine declining every output and stats tensor whose strides map two logical elements to one address, and on a device test that runs every launch structure of the engine on one device per code-object target it ships. The claim also covers the target's other devices, which run the same code objects and have no device run of their own: gfx11-generic is proven on gfx1100 (gfx1101 to gfx1103 and gfx1150 to gfx1153 not run), gfx12-generic on gfx1201 (gfx1200 not run), gfx942 on MI300X and MI325X (MI308X and MI300A not run), gfx90a on MI210 (MI250 and MI250X not run).
@@ -150,6 +152,16 @@ hipDNN knob IDs are matched to `KnobType_t` by their last dot-separated segment,
 | `set_sm_count`, `set_sm_version`, `set_device_properties` | Record `INVALID_VALUE`. |
 | `deselect_workspace_greater_than` | Forwarded; reapplied after plan creation. |
 | `deselect_shared_mem_greater_than` | `0`: no-op. Non-zero: records `GRAPH_NOT_SUPPORTED` (no shared-memory metadata). |
+
+## SDPA operands
+
+One accepted range is wider than cuDNN's documented contract. It is a supported superset: every graph cuDNN accepts is accepted unchanged. The sink range admits a BFLOAT16 or HALF sink in the model data type (vLLM, HF) without a conversion; the FlyDSL forward sink objects already read a 16-bit sink (hip-kernel-provider `flydsl/COVERAGE.md`).
+
+| Operand | cuDNN | hipDNN |
+|---|---|---|
+| `sink_token`, `dsink_token` (forward and backward) | Documented and tested as FLOAT `[1, H_q, 1, 1]`; the frontend checks nothing | FLOAT, or BFLOAT16 or HALF equal to Q's data type (the graph I/O data type when Q's is unset) set on the tensor itself; any other type, an FP8 sink in an FP8 graph included, is rejected; an untyped sink or dSink takes the graph I/O type and must then be FLOAT. Dims exactly `[1, H_q, 1, 1]`; `dsink_token` must have the sink's data type ([SEM-022](./SdpaSemanticsRegister.md)) |
+
+The forward sink follows the sink rule above: FLOAT, or BFLOAT16 or HALF equal to Q's data type set on the sink itself (an FP8 Q's own type is not accepted); an untyped sink in a 16-bit graph fails `validate()` with `INVALID_VALUE`. The frontend tests `TestSdpaFwdNode.PreValidateSinkShapeAndType`, `PreValidateSinkTypeFilledFromTheGraphIsUntyped`, `GraphValidateRejectsUntypedSinkInAHalfGraph`, `GraphValidateAcceptsASinkTypedInQsDataType` and `PreValidateSinkDataTypeReferentIsQ` cover the forward sink rules.
 
 ## SDPA cumulative sequence lengths
 
