@@ -8,6 +8,7 @@ from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr, SMEMModifiers, GLOBALModifiers, EXEC, ContinuousRegister, DSModifiers, MemTokenData
 from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
 import abc
+import re
 from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, \
     tensorLoadNoopAtomic
 from ..Component import Component
@@ -221,6 +222,11 @@ class WorkAssignment(Component):
             if noopAtomic:
                 beforeReentry.add(tensorLoadNoopAtomic(writer, kernel, "before the next tile's tensor loads"))
             return always, beforeReentry
+        if cluster and self.earlyTileCloseArrive(writer, kernel):
+            # Nothing after the early site touches LDS or tensor memory, so there is no TDM store (which
+            # isTensorLoadNoopAtomic needs) and no LDS-staged epilogue: neither fence below is skipped.
+            assert not noopAtomic and not epilogue, "early tile-close arrive in a kernel whose store touches LDS"
+            return always, beforeReentry
 
         # Preserve the epilogue's exit fence; it also covers re-entry.
         fence = always if epilogue else beforeReentry
@@ -251,6 +257,62 @@ class WorkAssignment(Component):
             if debug:
                 beforeReentry.add(skipArrive)
         return always, beforeReentry
+
+    def earlyTileCloseArrive(self, writer, kernel):
+        """Move the tile handoff (LDS drain, local barrier, elected cluster arrive) to
+        right after endSummation, or return False to keep it at the tile close.
+
+        The arrive tells the peers this workgroup no longer reads the LDS their
+        multicast loads for the next tile write, and the local barrier hands this
+        workgroup's own banks to its next-tile loads. Every compute LDS read of a
+        tile is done by endSummation, so the handoff can go there unless the store
+        path still touches LDS (StreamK arrival mailbox, LocalSplitU reduction,
+        epilogue vectors, StoreRemap, TDM store), or a path reaches the close
+        without passing here: then it stays at the close. The arrive keeps the
+        close's guard, so each tile still arrives once, only when a next tile will
+        wait for it; the local fence runs on every tile, which also serves the debug
+        loop's re-entry after the last tile.
+
+        The decision reads the emitted body, so closeLoop must run after the store
+        is in it. A path bypasses the site when an instruction before it names the
+        close or any label after it, whatever the branch form.
+        """
+        site = writer.states.tileCloseArriveSite
+        if site is None:
+            return False
+        body, early = site
+        if early.items():
+            return True
+        items = body.items()
+        at = next(i for i, item in enumerate(items) if item is early)
+        insts = lambda part: [inst for item in part
+                              for inst in (item.flatitems() if isinstance(item, Module) else [item])]
+        after = insts(items[at + 1:])
+        code = lambda inst: str(inst).split("//", 1)[0].strip()
+        assert any(code(inst).startswith(("buffer_store", "global_store", "tensor_store")) for inst in after), \
+            "earlyTileCloseArrive runs before the store is in the kernel body"
+        if any(code(inst).startswith(("ds_", "tensor_")) for inst in after):
+            return False
+        # Every path into the close must pass here (StreamK cluster alpha-zero
+        # non-owners branch to it from the tile start), and so must every path into
+        # the code after the site.
+        before = insts(items[:at])
+        if any("PersistentLoopClose" in str(inst) for inst in before):
+            return False
+        labelsAfter = {inst.getLabelName() for inst in after if isinstance(inst, Label)}
+        if labelsAfter:
+            named = re.compile(r"\b(%s)\b" % "|".join(map(re.escape, sorted(labelsAfter))))
+            if any(named.search(code(inst)) for inst in before if not isinstance(inst, Label)):
+                return False
+        partition = Component.TileProcessingStrategy.find(writer).staticPartition()
+        skip = Label(writer.labels.getNameInc('PersistentMC_SkipEarlyTileArrive'), '')
+        early.add(SWaitCnt(dscnt=0, comment="finish the tile's LDS reads"))
+        early.add(SBarrier(comment="hand compute LDS back to persistent TDM prefetch"))
+        early.add(SCmpGeU32(src0=sgpr(partition.cursor), src1=sgpr(partition.bound), comment='no next tile: nothing to arrive for'))
+        early.add(SCBranchSCC1(labelName=skip.getLabelName()))
+        self._clusterElectArriveSignal(writer, early, labelBase='PersistentMC_SkipTileSignal', electTag='PersistentMulticastTileElect')
+        early.add(skip)
+        return True
 
     def persistentPrimedEntryClusterWait(self, writer, kernel):
         """Pair the tile-close arrive on a primed tile, whose first-load wait is skipped."""
