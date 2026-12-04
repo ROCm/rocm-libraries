@@ -32,12 +32,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaCommon.hpp"
@@ -710,9 +710,8 @@ public:
                 "flydsl_sdpa_rdna_decode");
         }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
@@ -833,7 +832,7 @@ namespace
 /// to it, but a provider's Container is created and destroyed per handle.
 const FlydslSdpaRdnaDecodeDispatchHandler& flydslSdpaRdnaDecodeDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(
         flydslSdpaRdnaDecodeKpackModuleCache());
     static const FlydslSdpaRdnaDecodeDispatchHandler s_dispatchHandler(s_kernelCompiler,
