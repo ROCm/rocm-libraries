@@ -55,8 +55,16 @@ grid-stride loop and no workspace. Mode, storage types, dimensions and strides
 are fixed-size launch metadata rather than shape-baked compile variants.
 Compilation does not classify tensor layout as NCHW or NHWC.
 
-The metadata uses fixed-size `std::array` fields. ABI tests pin field offsets
-and storage codes so saved plans retain their original layout.
+The metadata uses fixed-size `std::array` fields and an HKP-specific `Operation`
+enum. The native matcher explicitly maps supported FlatBuffers modes to that
+enum; its numeric values retain the existing V2 encoding. ABI tests pin field
+offsets and storage codes so saved plans retain their original layout.
+
+Only `GEN_INDEX` computes an axis coordinate; other modes avoid that integer
+division loop. Device storage uses `_Float16` and `__bf16` with native casts.
+The descriptor's zero-valued native score provides no performance estimate:
+the single candidate needs no measured ranking, but its named scorer must
+remain registered while the UHD descriptor uses the `native` adapter.
 
 The current dispatch checks four pointers and a 272-byte metadata struct.
 Saveable plans use `hipkernel.standalone_pointwise.dispatch.v2`; restore validates
@@ -80,7 +88,9 @@ build/bin/hip_kernel_provider_tests \
   --gtest_filter='TestStandalonePointwise*.*:TestIngestorPlanCodec*.*:SourceKinds/TestIngestorPlanCodecRoundTrip.*'
 ```
 
-The device persistence/runtime-refresh case is in the standard tier:
+The device persistence/runtime-refresh and low-precision rounding cases are in
+the standard tier. The rounding case checks ties-to-even and signed zero through
+the actual HALF/BFLOAT16 device stores:
 
 ```sh
 build/bin/hip_kernel_provider_tests \

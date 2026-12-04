@@ -332,7 +332,7 @@ TEST(TestStandalonePointwiseV2, EverySupportedFormulaMatchesCPUReferenceFunctors
     meta.reluParameterized = 1;
     meta.alpha = 1.75f;
     const auto check = [&meta](data::PointwiseMode mode, float a, float b, float expected) {
-        meta.operation = static_cast<int32_t>(mode);
+        meta.operation = static_cast<contract::Operation>(mode);
         EXPECT_NEAR(contract::evaluate(meta, a, b, false), expected, 2e-6f)
             << data::EnumNamePointwiseMode(mode) << " a=" << a << " b=" << b;
     };
@@ -389,7 +389,7 @@ TEST(TestStandalonePointwiseV2, EverySupportedFormulaMatchesCPUReferenceFunctors
                   a,
                   b,
                   reference::SwishBackward<float>{meta.beta}(a, b));
-            meta.operation = static_cast<int32_t>(data::PointwiseMode::BINARY_SELECT);
+            meta.operation = contract::Operation::BINARY_SELECT;
             for(const bool mask : {false, true})
             {
                 EXPECT_EQ(contract::evaluate(meta, a, b, mask),
@@ -414,7 +414,7 @@ TEST(TestStandalonePointwiseV2, PlanRejectsMissingBindingsBeforeCompiling)
 TEST(TestStandalonePointwiseV2, SoftplusRetainsFiniteResultsAtFloatRangeBoundaries)
 {
     contract::Metadata meta;
-    meta.operation = static_cast<int32_t>(data::PointwiseMode::SOFTPLUS_FWD);
+    meta.operation = contract::Operation::SOFTPLUS_FWD;
     for(const auto& [input, beta] : {std::pair{3e38f, 2.0f}, std::pair{-1.05e32f, 1e-30f}})
     {
         SCOPED_TRACE(::testing::Message() << "input=" << input << " beta=" << beta);
@@ -431,7 +431,7 @@ TEST(TestStandalonePointwiseV2, SoftplusRetainsFiniteResultsAtFloatRangeBoundari
 TEST(TestStandalonePointwiseV2, SwishBackwardRemainsFiniteWhenScaledInputOverflows)
 {
     contract::Metadata meta;
-    meta.operation = static_cast<int32_t>(data::PointwiseMode::SWISH_BWD);
+    meta.operation = contract::Operation::SWISH_BWD;
     for(const float beta : {-3e38f, -2.0f, 2.0f, 3e38f})
     {
         meta.beta = beta;
@@ -452,7 +452,7 @@ TEST(TestStandalonePointwiseV2, SwishBackwardRemainsFiniteWhenScaledInputOverflo
 TEST(TestStandalonePointwiseV2, ReferenceBoundaryAndNaNSelectionSemantics)
 {
     contract::Metadata meta;
-    meta.operation = static_cast<int32_t>(data::PointwiseMode::RELU_BWD);
+    meta.operation = contract::Operation::RELU_BWD;
     meta.upper = std::numeric_limits<float>::infinity();
     const auto nan = std::numeric_limits<float>::quiet_NaN();
     EXPECT_EQ(contract::evaluate(meta, 2.0f, nan, false),
@@ -466,13 +466,13 @@ TEST(TestStandalonePointwiseV2, ReferenceBoundaryAndNaNSelectionSemantics)
         EXPECT_EQ(contract::evaluate(meta, 2.0f, input, false),
                   (reference::ParameterizedReluBackward<float>{-1.0f, 1.0f, 0.25f}(2.0f, input)));
     }
-    meta.operation = static_cast<int32_t>(data::PointwiseMode::MAX_OP);
+    meta.operation = contract::Operation::MAX_OP;
     EXPECT_TRUE(std::isnan(contract::evaluate(meta, nan, 1.0f, false)));
     EXPECT_EQ(contract::evaluate(meta, 1.0f, nan, false), 1.0f);
-    meta.operation = static_cast<int32_t>(data::PointwiseMode::MIN_OP);
+    meta.operation = contract::Operation::MIN_OP;
     EXPECT_TRUE(std::isnan(contract::evaluate(meta, nan, 1.0f, false)));
     EXPECT_EQ(contract::evaluate(meta, 1.0f, nan, false), 1.0f);
-    meta.operation = static_cast<int32_t>(data::PointwiseMode::BINARY_SELECT);
+    meta.operation = contract::Operation::BINARY_SELECT;
     EXPECT_EQ(contract::evaluate(meta, nan, 1.0f, false), 1.0f);
     EXPECT_TRUE(std::isnan(contract::evaluate(meta, nan, 1.0f, true)));
     EXPECT_TRUE(std::signbit(contract::evaluate(meta, -0.0f, 1.0f, true)));
@@ -678,6 +678,71 @@ TEST(TestGpuStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreRe
             }
         }
     }
+}
+
+TEST(TestGpuStandalonePointwiseV2Plan, LowPrecisionStoresRoundTiesToEvenAndPreserveSignedZero)
+{
+    SKIP_IF_NO_DEVICES();
+    namespace fixtures = hip_kernel_provider::testing;
+    using namespace hipdnn_plugin_sdk::ingestor;
+    const auto root = fixtures::descriptorSetRoot(HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR);
+    hipDeviceProp_t properties{};
+    std::string arch;
+    std::filesystem::path directory;
+    ASSERT_NO_FATAL_FAILURE(
+        fixtures::findPackedArchDirectoryUnder(root, properties, arch, directory));
+    if(directory.empty())
+    {
+        GTEST_SKIP() << "no production descriptors packed for " << arch;
+    }
+    KernelDefinition kernel;
+    ASSERT_NO_FATAL_FAILURE(
+        fixtures::readPackedKernelDefinition(directory, "standalone_pointwise.kdp.json", kernel));
+    const auto& handler = dispatchHandler(SYMBOLS);
+    const Handle handle;
+    const auto check
+        = [&](auto& output, data::DataType type, float firstTie, float secondTie, float nextEven) {
+              auto g = graph(data::PointwiseMode::IDENTITY);
+              g.tensors[0]->dims = {1};
+              g.tensors[0]->strides = {1};
+              g.tensors[0]->is_runtime_pass_by_value = true;
+              g.tensors[3]->data_type = type;
+              const GraphFixture fixture(pack(g), currentDeviceProperties());
+              const auto bound = matchesGraph(SYMBOLS, fixture.context());
+              ASSERT_TRUE(bound.has_value());
+              const GenericPlan<Handle> plan({kernel, &handler}, fixture.context(), *bound);
+              float scalar = 0.0f;
+              const std::array<hipdnnPluginDeviceBuffer_t, 2> buffers{
+                  {{1, &scalar}, {4, output.rawDeviceData()}}};
+              for(const auto& [value, expected] : {std::pair{firstTie, 1.0f},
+                                                   std::pair{secondTie, nextEven},
+                                                   std::pair{-0.0f, -0.0f}})
+              {
+                  SCOPED_TRACE(::testing::Message()
+                               << "type=" << static_cast<int>(type) << " value=" << value);
+                  scalar = value;
+                  plan.execute(handle, buffers.data(), static_cast<uint32_t>(buffers.size()));
+                  ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+                  output.markDeviceModified();
+                  static_cast<void>(output.rawHostData());
+                  for(int64_t row = 0; row < 2; ++row)
+                  {
+                      for(int64_t column = 0; column < 3; ++column)
+                      {
+                          const auto actual = static_cast<float>(output.getHostValue(row, column));
+                          EXPECT_EQ(actual, expected);
+                          EXPECT_EQ(std::signbit(actual), std::signbit(expected));
+                      }
+                  }
+              }
+          };
+    hipdnn_data_sdk::utilities::Tensor<hipdnn_data_sdk::types::half> halfOutput({2, 3}, {8, 2});
+    ASSERT_NO_FATAL_FAILURE(
+        check(halfOutput, data::DataType::HALF, 1.00048828125f, 1.00146484375f, 1.001953125f));
+    hipdnn_data_sdk::utilities::Tensor<hipdnn_data_sdk::types::bfloat16> bfloatOutput({2, 3},
+                                                                                      {8, 2});
+    ASSERT_NO_FATAL_FAILURE(
+        check(bfloatOutput, data::DataType::BFLOAT16, 1.00390625f, 1.01171875f, 1.015625f));
 }
 
 } // namespace

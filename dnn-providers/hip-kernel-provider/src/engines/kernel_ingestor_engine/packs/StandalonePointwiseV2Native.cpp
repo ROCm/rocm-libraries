@@ -18,10 +18,10 @@
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
@@ -50,37 +50,96 @@ std::optional<Launch> decline(const std::string& reason)
     return std::nullopt;
 }
 
-int32_t arityFor(data::PointwiseMode mode)
+std::optional<contract::Operation> operationFor(data::PointwiseMode mode)
 {
     switch(mode)
     {
     case data::PointwiseMode::ABS:
-    case data::PointwiseMode::NEG:
-    case data::PointwiseMode::IDENTITY:
-    case data::PointwiseMode::RELU_FWD:
-    case data::PointwiseMode::SIGMOID_FWD:
-    case data::PointwiseMode::TANH_FWD:
-    case data::PointwiseMode::GELU_FWD:
-    case data::PointwiseMode::GELU_APPROX_TANH_FWD:
-    case data::PointwiseMode::SWISH_FWD:
-    case data::PointwiseMode::ELU_FWD:
-    case data::PointwiseMode::SOFTPLUS_FWD:
-    case data::PointwiseMode::GEN_INDEX:
-        return 1;
+        return contract::Operation::ABS;
     case data::PointwiseMode::ADD:
-    case data::PointwiseMode::SUB:
-    case data::PointwiseMode::MUL:
-    case data::PointwiseMode::MIN_OP:
-    case data::PointwiseMode::MAX_OP:
-    case data::PointwiseMode::CMP_GT:
-    case data::PointwiseMode::RELU_BWD:
-    case data::PointwiseMode::SIGMOID_BWD:
-    case data::PointwiseMode::TANH_BWD:
-    case data::PointwiseMode::ELU_BWD:
-    case data::PointwiseMode::SOFTPLUS_BWD:
-    case data::PointwiseMode::SWISH_BWD:
-        return 2;
+        return contract::Operation::ADD;
     case data::PointwiseMode::BINARY_SELECT:
+        return contract::Operation::BINARY_SELECT;
+    case data::PointwiseMode::CMP_GT:
+        return contract::Operation::CMP_GT;
+    case data::PointwiseMode::ELU_BWD:
+        return contract::Operation::ELU_BWD;
+    case data::PointwiseMode::ELU_FWD:
+        return contract::Operation::ELU_FWD;
+    case data::PointwiseMode::GELU_APPROX_TANH_FWD:
+        return contract::Operation::GELU_APPROX_TANH_FWD;
+    case data::PointwiseMode::GELU_FWD:
+        return contract::Operation::GELU_FWD;
+    case data::PointwiseMode::GEN_INDEX:
+        return contract::Operation::GEN_INDEX;
+    case data::PointwiseMode::IDENTITY:
+        return contract::Operation::IDENTITY;
+    case data::PointwiseMode::MAX_OP:
+        return contract::Operation::MAX_OP;
+    case data::PointwiseMode::MIN_OP:
+        return contract::Operation::MIN_OP;
+    case data::PointwiseMode::MUL:
+        return contract::Operation::MUL;
+    case data::PointwiseMode::NEG:
+        return contract::Operation::NEG;
+    case data::PointwiseMode::RELU_BWD:
+        return contract::Operation::RELU_BWD;
+    case data::PointwiseMode::RELU_FWD:
+        return contract::Operation::RELU_FWD;
+    case data::PointwiseMode::SIGMOID_BWD:
+        return contract::Operation::SIGMOID_BWD;
+    case data::PointwiseMode::SIGMOID_FWD:
+        return contract::Operation::SIGMOID_FWD;
+    case data::PointwiseMode::SOFTPLUS_BWD:
+        return contract::Operation::SOFTPLUS_BWD;
+    case data::PointwiseMode::SOFTPLUS_FWD:
+        return contract::Operation::SOFTPLUS_FWD;
+    case data::PointwiseMode::SUB:
+        return contract::Operation::SUB;
+    case data::PointwiseMode::SWISH_BWD:
+        return contract::Operation::SWISH_BWD;
+    case data::PointwiseMode::SWISH_FWD:
+        return contract::Operation::SWISH_FWD;
+    case data::PointwiseMode::TANH_BWD:
+        return contract::Operation::TANH_BWD;
+    case data::PointwiseMode::TANH_FWD:
+        return contract::Operation::TANH_FWD;
+    default:
+        return std::nullopt;
+    }
+}
+
+int32_t arityFor(contract::Operation mode)
+{
+    switch(mode)
+    {
+    case contract::Operation::ABS:
+    case contract::Operation::NEG:
+    case contract::Operation::IDENTITY:
+    case contract::Operation::RELU_FWD:
+    case contract::Operation::SIGMOID_FWD:
+    case contract::Operation::TANH_FWD:
+    case contract::Operation::GELU_FWD:
+    case contract::Operation::GELU_APPROX_TANH_FWD:
+    case contract::Operation::SWISH_FWD:
+    case contract::Operation::ELU_FWD:
+    case contract::Operation::SOFTPLUS_FWD:
+    case contract::Operation::GEN_INDEX:
+        return 1;
+    case contract::Operation::ADD:
+    case contract::Operation::SUB:
+    case contract::Operation::MUL:
+    case contract::Operation::MIN_OP:
+    case contract::Operation::MAX_OP:
+    case contract::Operation::CMP_GT:
+    case contract::Operation::RELU_BWD:
+    case contract::Operation::SIGMOID_BWD:
+    case contract::Operation::TANH_BWD:
+    case contract::Operation::ELU_BWD:
+    case contract::Operation::SOFTPLUS_BWD:
+    case contract::Operation::SWISH_BWD:
+        return 2;
+    case contract::Operation::BINARY_SELECT:
         return 3;
     default:
         return 0;
@@ -189,11 +248,11 @@ bool dtypeCombination(const Launch& launch)
     {
         return false;
     }
-    if(launch.metadata.operation == static_cast<int32_t>(data::PointwiseMode::GEN_INDEX))
+    if(launch.metadata.operation == contract::Operation::GEN_INDEX)
     {
         return out == contract::INT32;
     }
-    if(launch.metadata.operation == static_cast<int32_t>(data::PointwiseMode::CMP_GT))
+    if(launch.metadata.operation == contract::Operation::CMP_GT)
     {
         return a == b && out == contract::BOOLEAN;
     }
@@ -236,12 +295,13 @@ std::optional<Launch> binding(const MatchContext& context)
     }
     const auto& attributes = node.attributesAs<data::PointwiseAttributes>();
     Launch launch;
-    launch.arity = arityFor(attributes.operation());
-    if(launch.arity == 0)
+    const auto operation = operationFor(attributes.operation());
+    if(!operation)
     {
         return decline(std::string("unsupported standalone pointwise mode: ")
                        + data::EnumNamePointwiseMode(attributes.operation()));
     }
+    launch.arity = arityFor(*operation);
     if(node.computeDataType() != data::DataType::FLOAT)
     {
         return decline("compute_data_type must be FLOAT");
@@ -270,7 +330,7 @@ std::optional<Launch> binding(const MatchContext& context)
                        "axis parameter");
     }
     auto& meta = launch.metadata;
-    meta.operation = static_cast<int32_t>(attributes.operation());
+    meta.operation = *operation;
     meta.lower = attributes.relu_lower_clip().value_or(0.0f);
     const bool parameterizedRelu = attributes.relu_lower_clip() || attributes.relu_upper_clip()
                                    || attributes.relu_lower_clip_slope();
@@ -510,7 +570,7 @@ Launch readSaved(const SavedLaunchInputs& inputs)
     Launch launch;
     auto& meta = launch.metadata;
     launch.arity = static_cast<int32_t>(requireLaunchInt(inputs, "arity", 1, 3));
-    meta.operation = static_cast<int32_t>(requireLaunchInt(inputs, "operation", 1, 47));
+    meta.operation = static_cast<contract::Operation>(requireLaunchInt(inputs, "operation", 1, 47));
     meta.scalarMask = static_cast<int32_t>(requireLaunchInt(inputs, "scalar_mask", 0, 7));
     meta.reluParameterized
         = static_cast<int32_t>(requireLaunchInt(inputs, "relu_parameterized", 0, 1));
@@ -523,11 +583,12 @@ Launch readSaved(const SavedLaunchInputs& inputs)
     meta.alpha = static_cast<float>(requireLaunchDouble(inputs, "alpha"));
     meta.axis = static_cast<int32_t>(requireLaunchInt(inputs, "axis", 0, 4));
     int64_t count = 1;
-    bool valid = arityFor(static_cast<data::PointwiseMode>(meta.operation)) == launch.arity
-                 && std::isfinite(meta.lower) && !std::isnan(meta.upper) && meta.lower <= meta.upper
-                 && std::isfinite(meta.slope) && std::isfinite(meta.beta)
-                 && std::isfinite(meta.alpha)
-                 && ((meta.operation != 39 && meta.operation != 40) || meta.beta > 0);
+    bool valid = arityFor(meta.operation) == launch.arity && std::isfinite(meta.lower)
+                 && !std::isnan(meta.upper) && meta.lower <= meta.upper && std::isfinite(meta.slope)
+                 && std::isfinite(meta.beta) && std::isfinite(meta.alpha)
+                 && ((meta.operation != contract::Operation::SOFTPLUS_BWD
+                      && meta.operation != contract::Operation::SOFTPLUS_FWD)
+                     || meta.beta > 0);
     for(size_t axis = 0; axis < 5; ++axis)
     {
         meta.dims[axis] = requireLaunchInt(
@@ -542,7 +603,7 @@ Launch readSaved(const SavedLaunchInputs& inputs)
         }
     }
     valid = valid && count == meta.elements;
-    if(meta.operation == static_cast<int32_t>(data::PointwiseMode::GEN_INDEX))
+    if(meta.operation == contract::Operation::GEN_INDEX)
     {
         valid = valid
                 && meta.dims[static_cast<size_t>(meta.axis)] <= std::numeric_limits<int32_t>::max();
@@ -677,7 +738,7 @@ public:
             throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                                                            "invalid standalone pointwise match");
         }
-        static const HipMlopsKernelCompiler s_compiler;
+        static const compilation::HiprtcKernelCompiler s_compiler;
         static const compilation::KpackKernelLoader s_loader(moduleCache());
         const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
         auto code

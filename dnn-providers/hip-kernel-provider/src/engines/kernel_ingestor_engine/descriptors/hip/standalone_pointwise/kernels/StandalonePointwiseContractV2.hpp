@@ -26,6 +26,37 @@ enum Storage : int32_t
     INT32 = 4
 };
 
+// Values are pinned to the existing V2 launch and saved-plan encoding.
+enum class Operation : int32_t
+{
+    UNSET = 0,
+    ABS = 1,
+    ADD = 2,
+    BINARY_SELECT = 4,
+    CMP_GT = 8,
+    ELU_BWD = 13,
+    ELU_FWD = 14,
+    GELU_APPROX_TANH_FWD = 19,
+    GELU_FWD = 21,
+    GEN_INDEX = 22,
+    IDENTITY = 23,
+    MAX_OP = 28,
+    MIN_OP = 29,
+    MUL = 30,
+    NEG = 31,
+    RELU_BWD = 33,
+    RELU_FWD = 34,
+    SIGMOID_BWD = 36,
+    SIGMOID_FWD = 37,
+    SOFTPLUS_BWD = 39,
+    SOFTPLUS_FWD = 40,
+    SUB = 42,
+    SWISH_BWD = 43,
+    SWISH_FWD = 44,
+    TANH_BWD = 46,
+    TANH_FWD = 47
+};
+
 // Fixed-size launch metadata, not compile-time specialization: every rank, shape,
 // stride, mode, storage combination and scalar shares one code object per arch.
 struct Metadata
@@ -35,7 +66,7 @@ struct Metadata
     std::array<std::array<int64_t, 5>, 4> strides = {};
     std::array<int32_t, 4> types = {};
     int32_t scalarMask = 0;
-    int32_t operation = 0;
+    Operation operation = Operation::UNSET;
     float lower = 0;
     float upper = 0;
     float slope = 0;
@@ -61,42 +92,40 @@ HKP_POINTWISE_DEVICE inline int64_t
     return result;
 }
 
-// Mode numbers are the stable FlatBuffers PointwiseMode values. The native matcher
-// restricts the catalog to the CPU-reference-defined subset below.
 HKP_POINTWISE_DEVICE inline float evaluate(const Metadata& meta, float a, float b, bool mask)
 {
     switch(meta.operation)
     {
-    case 1:
+    case Operation::ABS:
         return fabsf(a);
-    case 2:
+    case Operation::ADD:
         return a + b;
-    case 4:
+    case Operation::BINARY_SELECT:
         return mask ? a : b;
-    case 8:
+    case Operation::CMP_GT:
         return a > b ? 1.0f : 0.0f;
-    case 13:
+    case Operation::ELU_BWD:
         return a * (b > 0.0f ? 1.0f : meta.alpha * expf(b));
-    case 14:
+    case Operation::ELU_FWD:
         return a > 0.0f ? a : meta.alpha * expm1f(a);
-    case 19:
+    case Operation::GELU_APPROX_TANH_FWD:
     {
         const float inner = sqrtf(2.0f / 3.14159265f) * (a + 0.044715f * a * a * a);
         return 0.5f * a * (1.0f + tanhf(inner));
     }
-    case 21:
+    case Operation::GELU_FWD:
         return 0.5f * a * (1.0f + erff(a / sqrtf(2.0f)));
-    case 23:
+    case Operation::IDENTITY:
         return a;
-    case 28:
+    case Operation::MAX_OP:
         return a < b ? b : a;
-    case 29:
+    case Operation::MIN_OP:
         return b < a ? b : a;
-    case 30:
+    case Operation::MUL:
         return a * b;
-    case 31:
+    case Operation::NEG:
         return -a;
-    case 33:
+    case Operation::RELU_BWD:
         if(meta.reluParameterized == 0)
         {
             return a * (b > 0.0f ? 1.0f : 0.0f);
@@ -106,27 +135,27 @@ HKP_POINTWISE_DEVICE inline float evaluate(const Metadata& meta, float a, float 
             return a * meta.slope;
         }
         return a * (b > meta.upper ? 0.0f : 1.0f);
-    case 34:
+    case Operation::RELU_FWD:
         if(a <= meta.lower)
         {
             return meta.slope * (a - meta.lower) + meta.lower;
         }
         return a >= meta.upper ? meta.upper : a;
-    case 36:
+    case Operation::SIGMOID_BWD:
     {
         const float sigmoid = 1.0f / (1.0f + expf(-b));
         return a * (sigmoid * (1.0f - sigmoid));
     }
-    case 37:
+    case Operation::SIGMOID_FWD:
         return 1.0f / (1.0f + expf(-a));
-    case 39:
+    case Operation::SOFTPLUS_BWD:
     {
         const auto value = meta.beta * b;
         const auto sigmoid
             = value >= 0.0f ? 1.0f / (1.0f + expf(-value)) : expf(value) / (1.0f + expf(value));
         return a * sigmoid;
     }
-    case 40:
+    case Operation::SOFTPLUS_FWD:
     {
         // Keep the scaled input and exponential in double until after division:
         // either can exceed float's range even when the final result does not.
@@ -134,11 +163,11 @@ HKP_POINTWISE_DEVICE inline float evaluate(const Metadata& meta, float a, float 
         const auto value = beta * static_cast<double>(a);
         return value > 20.0 ? a : static_cast<float>(log1p(exp(value)) / beta);
     }
-    case 42:
+    case Operation::SUB:
         return a - b;
-    case 44:
+    case Operation::SWISH_FWD:
         return a / (1.0f + expf(-meta.beta * a));
-    case 43:
+    case Operation::SWISH_BWD:
     {
         const auto sigmoid = 1.0f / (1.0f + expf(-meta.beta * b));
         if(sigmoid == 0.0f || sigmoid == 1.0f)
@@ -148,12 +177,12 @@ HKP_POINTWISE_DEVICE inline float evaluate(const Metadata& meta, float a, float 
         }
         return a * (sigmoid + meta.beta * b * sigmoid * (1.0f - sigmoid));
     }
-    case 46:
+    case Operation::TANH_BWD:
     {
         const float value = tanhf(b);
         return a * (1.0f - value * value);
     }
-    case 47:
+    case Operation::TANH_FWD:
         return tanhf(a);
     default:
         return NAN;

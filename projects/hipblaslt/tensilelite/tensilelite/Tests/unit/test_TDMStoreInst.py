@@ -14,11 +14,11 @@ from rocisa.enum import CacheScope, NonVolatile, TemporalHint
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
-from tensilelite.Common.ValidParameters import validParameters
+from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.Components.GlobalWriteBatch import GlobalWriteBatchWriter
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, hasEpilogueSideEffects, \
-  TDM_TILE_DIM_MAX, storesFinalD, tdmStoreBlocks, tdmStoreSinglePath, tdmStoreLdsBytes, tdmStoreLdsSplit, tdmStoreModifiers, \
-  tdmStoreRejectReason, tdmStoreVectorRejectReason
+  TDM_TILE_DIM_MAX, storesFinalD, tdmStoreBlocks, tdmStoreSinglePath, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreLdsSplit, \
+  tdmStoreModifiers, tdmStorePitch, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
 from emit_test_helpers import assert_every_vector_preload_barriers, emit_asm
@@ -76,6 +76,7 @@ def _state(**overrides):
     "_VectorStore": 1,
     "StoreVectorWidth": 8,
     "VectorWidthA": 1,
+    "VectorWidthB": 8,
     "AdaptiveGemm": 0,
     "LocalSplitU": 1,
     "PackedC0IndicesX": [0],
@@ -204,6 +205,8 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"MacroTile0": TDM_TILE_DIM_MAX + 1}, _TILE),
   (dict(_ZGEMM_STATE, MacroTile0=TDM_TILE_DIM_MAX // 2 + 1), _TILE),
   ({"MacroTile1": 4 * TDM_TILE_DIM_MAX + 1}, _TILE),
+  ({"_TDMStoreLdsPad": 2, "MacroTile0": TDM_TILE_DIM_MAX - 1}, _TILE),
+  (dict(_ZGEMM_STATE, _TDMStoreLdsPad=1, MacroTile0=TDM_TILE_DIM_MAX // 2), _TILE),
 ])
 def test_rejects_unsupported(overrides, reason):
   assert tdmStoreRejectReason(_state(**overrides)) == reason
@@ -252,6 +255,120 @@ def test_accepts_the_largest_tile_the_descriptor_holds(overrides):
   """tile_dim0 holds MacroTile0 in data_size units, two per complex double element, and tile_dim1 the columns of a
   wave, MacroTile1 over the four waves rounded up: up to 0xFFFF each."""
   assert tdmStoreRejectReason(_state(**overrides)) is None
+
+
+@pytest.mark.parametrize("overrides", [
+  {"_TDMStoreLdsPad": 16, "MacroTile0": TDM_TILE_DIM_MAX - 16},
+  dict(_ZGEMM_STATE, _TDMStoreLdsPad=1, MacroTile0=TDM_TILE_DIM_MAX // 2 - 1),
+], ids=["largest_tile", "largest_tile_complex_double"])
+def test_accepts_the_largest_padded_tile_the_descriptor_holds(overrides):
+  """The pad Solution derives adds its elements to tile_dim0, which still fits 16 bits at the largest padded tile, in
+  data_size units, two per complex double element."""
+  assert tdmStoreRejectReason(_state(**overrides)) is None
+
+
+@pytest.mark.parametrize("dest, pads", [
+  ("b", [4, 2, 0]), ("h", [4, 2, 0]), ("s", [2, 1, 0]), ("i", [2, 1, 0]), ("f8", [8, 4, 0]), ("i8", [8, 4, 0]),
+  ("d", [1, 0]), ("c", [1, 0]), ("z", [1, 0]),
+])
+def test_pad_is_8_bytes_per_column_without_source_swap(dest, pads):
+  """Without SourceSwap the staged tile's columns get 8 bytes, or one element of 8 bytes or more, then 4 bytes and 0
+  while the padded tile does not fit the LDS; every pad is a whole number of DWORDs."""
+  bpe = int(DataType(dest).numBytes())
+  assert tdmStoreLdsPads(_state(DestDataType=DataType(dest), SourceSwap=False)) == pads
+  assert pads[0] * bpe == max(8, bpe) and all(pad * bpe % 4 == 0 for pad in pads)
+
+
+def test_pad_is_0_with_source_swap_or_without_the_switch():
+  """With SourceSwap at a VectorWidthB of 8 a half-wave stages 32 contiguous bytes of one column, which no pitch moves
+  to other banks, and without TDMStoreInst there is no staged tile: neither gets a pad."""
+  assert tdmStoreLdsPads(_state(SourceSwap=True)) == [0]
+  assert tdmStoreLdsPads(_state(TDMStoreInst=False, SourceSwap=False)) == [0]
+  assert tdmStoreLdsPads(_state(TDMStoreInst=False, SourceSwap=True, StoreVectorWidth=1, VectorWidthB=1)) == [0]
+  assert tdmStoreRejectReason(_state(TDMStoreInst=False)) is None
+
+
+@pytest.mark.parametrize("vwb", [1, 3])
+@pytest.mark.parametrize("dest, svw, pads", [
+  ("b", 8, [8, 4, 2, 0]), ("h", 8, [8, 4, 2, 0]), ("s", 4, [4, 2, 1, 0]), ("i", 4, [4, 2, 1, 0]),
+  ("f8", 16, [16, 8, 4, 0]), ("i8", 16, [16, 8, 4, 0]), ("d", 2, [2, 1, 0]), ("c", 2, [2, 1, 0]), ("z", 1, [1, 0]),
+  ("b", 16, [8, 4, 2, 0]), ("s", 8, [4, 2, 1, 0]), ("d", 4, [2, 1, 0]),
+])
+def test_pad_is_16_bytes_per_column_at_an_odd_vector_width_b(dest, svw, pads, vwb):
+  """At an odd VectorWidthB neighbouring lanes of a staging store are an odd number of columns apart, so with 16-byte
+  stores per lane, one or, for a wider vector, several at the same lane spacing, 16 bytes per column, or whole elements
+  of 8 bytes or more, put them an odd multiple of 16 bytes apart; then 8 and 4 bytes and 0 while the padded tile does
+  not fit the LDS. Every pad is a whole number of DWORDs."""
+  bpe = int(DataType(dest).numBytes())
+  state = _state(DestDataType=DataType(dest), SourceSwap=False, StoreVectorWidth=svw, VectorWidthB=vwb)
+  assert svw * bpe >= 16 and tdmStoreLdsPads(state) == pads
+  assert pads[0] * bpe == max(16, bpe) and all(pad * bpe % 4 == 0 for pad in pads)
+
+
+@pytest.mark.parametrize("vwb", [1, 3])
+@pytest.mark.parametrize("dest, svw, pads", [
+  ("b", 1, [4, 2, 0]), ("b", 2, [4, 2, 0]), ("b", 4, [4, 2, 0]), ("s", 1, [2, 1, 0]), ("s", 2, [2, 1, 0]),
+  ("f8", 4, [8, 4, 0]), ("f8", 8, [8, 4, 0]), ("d", 1, [1, 0]),
+])
+def test_odd_vector_width_b_keeps_8_bytes_with_narrower_stores(dest, svw, pads, vwb):
+  """The 16 bytes need 16-byte staging stores: a narrower store, such as the 2-byte store of bf16 at StoreVectorWidth
+  1, keeps 8 bytes, or one element of 8 bytes or more, at an odd VectorWidthB too."""
+  bpe = int(DataType(dest).numBytes())
+  state = _state(DestDataType=DataType(dest), SourceSwap=False, StoreVectorWidth=svw, VectorWidthB=vwb)
+  assert svw * bpe < 16 and tdmStoreLdsPads(state) == pads
+  assert pads[0] * bpe == max(8, bpe)
+
+
+@pytest.mark.parametrize("vwb", [2, 4, 6, 8])
+def test_pad_stays_8_bytes_per_column_at_an_even_vector_width_b(vwb):
+  """At an even VectorWidthB the pad stays at 8 bytes per column, which keeps the 16-byte staging stores 8-byte
+  aligned; 4 bytes is only the fallback."""
+  assert tdmStoreLdsPads(_state(SourceSwap=False, VectorWidthB=vwb)) == [4, 2, 0]
+
+
+@pytest.mark.parametrize("overrides", [{"MacroTile0": 48, "DestDataType": DataType("f8"), "StoreVectorWidth": 16},
+                                       {"EnableMatrixInstruction": False}], ids=["pitch_16_mod_32", "valu"])
+def test_odd_vector_width_b_keeps_8_bytes_outside_its_layout(overrides):
+  """An odd VectorWidthB with one 16-byte store per lane takes 16 bytes only with the matrix-instruction layout and an
+  unpadded pitch of a multiple of 32 bytes, where 16 bytes put neighbouring lanes an odd multiple of 16 bytes apart;
+  otherwise the pad stays at 8 bytes."""
+  state = _state(SourceSwap=False, VectorWidthB=1, **overrides)
+  bpe = int(state["ProblemType"]["DestDataType"].numBytes())
+  assert tdmStoreLdsPads(state)[0] * bpe == 8
+
+
+@pytest.mark.parametrize("dest, svw, vwb, pads", [
+  ("b", 1, 1, [2, 0]), ("b", 1, 2, [2, 0]), ("h", 1, 1, [2, 0]), ("f8", 1, 1, [4, 0]), ("f8", 2, 2, [4, 0]),
+  ("b", 1, 4, [0]), ("b", 1, 8, [0]), ("b", 2, 1, [0]), ("s", 1, 1, [0]),
+])
+def test_source_swap_pads_4_bytes_at_a_vector_width_b_of_1_or_2(dest, svw, vwb, pads):
+  """With SourceSwap the two half-waves stage columns 8 * VectorWidthB apart. At a VectorWidthB of 1 or 2 and staged
+  elements of at most 2 bytes, 4 bytes per column move the second half-wave onto other banks; otherwise the pad is 0.
+  Every derived pad passes tdmStoreRejectReason."""
+  state = _state(DestDataType=DataType(dest), SourceSwap=True, StoreVectorWidth=svw, VectorWidthB=vwb)
+  assert tdmStoreLdsPads(state) == pads
+  for pad in pads:
+    state["_TDMStoreLdsPad"] = pad
+    assert tdmStoreRejectReason(state) is None, pad
+
+
+def test_source_swap_pad_keeps_tile_dim0_within_16_bits():
+  """The 4-byte pad of SourceSwap is left out when it would take tile_dim0 past 0xFFFF data_size units."""
+  swap = dict(SourceSwap=True, StoreVectorWidth=1, VectorWidthB=1)
+  assert tdmStoreLdsPads(_state(MacroTile0=TDM_TILE_DIM_MAX - 2, **swap)) == [2, 0]
+  assert tdmStoreLdsPads(_state(MacroTile0=TDM_TILE_DIM_MAX - 1, **swap)) == [0]
+
+
+def test_derived_pads_keep_tile_dim0_within_16_bits():
+  """A pad that would take tile_dim0 past 0xFFFF data_size units is left out, so the derived pad never makes
+  tdmStoreRejectReason reject a tile it accepts unpadded."""
+  assert tdmStoreLdsPads(_state(SourceSwap=False, MacroTile0=TDM_TILE_DIM_MAX - 3)) == [2, 0]
+  assert tdmStoreLdsPads(_state(SourceSwap=False, MacroTile0=TDM_TILE_DIM_MAX)) == [0]
+  assert tdmStoreLdsPads(_state(SourceSwap=False, MacroTile0=TDM_TILE_DIM_MAX // 2, **_ZGEMM_STATE)) == [0]
+  for mt0 in (TDM_TILE_DIM_MAX - 4, TDM_TILE_DIM_MAX - 3, TDM_TILE_DIM_MAX):
+    state = _state(SourceSwap=False, MacroTile0=mt0)
+    state["_TDMStoreLdsPad"] = tdmStoreLdsPads(state)[0]
+    assert tdmStoreRejectReason(state) is None, mt0
 
 
 def test_tdm_descriptor_refuses_a_tile_the_16_bit_field_cannot_hold():
@@ -435,6 +552,18 @@ def test_lds_bytes_cover_the_columns_of_every_wave():
   assert tdmStoreLdsBytes(state) == 128 * 81 * 2
 
 
+@pytest.mark.parametrize("pad, pitch", [(None, 256), (0, 256), (2, 258), (8, 264)])
+def test_pad_widens_the_pitch_and_the_lds_bytes_of_the_staged_tile(pad, pitch):
+  """The pad adds its elements to the pitch of the staged tile, so the tile takes pad more elements in each column of
+  every wave, the columns past MacroTile1 of the last wave included. A kernel without _TDMStoreLdsPad has none."""
+  state = {"TDMStoreInst": True, "MacroTile0": 256, "MacroTile1": 128, "NumThreads": 96,
+           "WavefrontSize": 32, "ProblemType": {"DestDataType": DataType("b")}}
+  if pad is not None:
+    state["_TDMStoreLdsPad"] = pad
+  assert tdmStorePitch(state) == pitch
+  assert tdmStoreLdsBytes(state) == pitch * 129 * 2
+
+
 def test_store_modifiers_follow_the_hints_of_d():
   """tensor_store_from_lds takes NonTemporalD, TemporalHintD and NonVolatileD as addStore decodes them.
 
@@ -489,6 +618,24 @@ def test_kernel_name_token_only_when_enabled():
   split, both = getKernelNameMin(split, False), getKernelNameMin(both, False)
   assert "_TDMS1_" in split and "TDMSI" not in split
   assert "_TDMS1_" in both and "_TDMSI%u_" % tdm in both
+
+
+def test_kernel_name_carries_no_pad():
+  """_TDMStoreLdsPad follows from parameters the kernel name already holds, as _TailFolding does, so a padded kernel
+  keeps the name of the unpadded one and the name has no pad token."""
+  plain, padded = _kernel(1), _kernel(1)
+  padded["_TDMStoreLdsPad"] = 4
+  plain, padded = getKernelNameMin(plain, False), getKernelNameMin(padded, False)
+  assert padded == plain and "TDMSLP" not in padded
+
+
+@pytest.mark.parametrize("name", ["TDMStoreLdsPad", "_TDMStoreLdsPad", "_TailFolding"])
+def test_the_pad_is_not_a_parameter(name):
+  """The pad is derived, as _TailFolding is: neither its former name nor the internal one is a parameter, so a config
+  that sets either is refused with an invalid parameter name."""
+  assert name not in validParameters and name not in defaultSolution
+  with pytest.raises(Exception, match="Invalid parameter name: %s" % name):
+    checkParametersAreValid((name, [4]), validParameters)
 
 
 def _params(gfx1250_iim, mi=None, **overrides):
@@ -751,12 +898,26 @@ def test_wide_vectors_split_into_16_byte_ds_ops(gp_gfx1250, gfx1250_iim, assembl
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, StoreVectorWidth=8, ProblemType={"DestDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 4
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 4
   for beta, tag, op in (("0", "stage D element", "ds_store_b128"), ("1", "load C element", "ds_load_b128")):
     lines = [line for line in _tdmBlock(asm, beta, 8).splitlines() if tag in line]
     assert lines and {line.split()[0] for line in lines} == {op}, (beta, lines[:2])
     coords = Counter(re.search(r"%s \((\d+), (\d+)\)" % tag, line).groups() for line in lines)
     assert set(coords.values()) == {2}, (beta, lines[:4])
+
+
+def test_32_byte_vectors_take_16_bytes_at_an_odd_vector_width_b(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """fp32 D at StoreVectorWidth 8 stages each 32-byte vector as two 16-byte stores at the lane spacing of one, so at a
+  VectorWidthB of 1 the derived pad is 4 elements, 16 bytes per column, and every staging store is a ds_store_b128."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=False, VectorWidthA=1, VectorWidthB=1,
+                       StoreVectorWidth=8, ProblemType={"DestDataType": "S"})
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["VectorWidthB"] == 1 and sol["StoreVectorWidth"] == 8 and sol["_TDMStoreLdsPad"] == 4
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 4 and "TDMSLP" not in asm
+  lines = [line for line in _tdmBlock(asm, "0", 8).splitlines() if "stage D element" in line]
+  assert lines and {line.split()[0] for line in lines} == {"ds_store_b128"}, lines[:2]
+  coords = Counter(re.search(r"stage D element \((\d+), (\d+)\)", line).groups() for line in lines)
+  assert set(coords.values()) == {2}, lines[:4]
 
 
 _INT32 = {"DataType": "I8", "MacDataTypeA": "I8", "MacDataTypeB": "I8", "DestDataType": "I",
@@ -771,7 +932,7 @@ def test_int32_d_stages_4_byte_elements(gp_gfx1250, gfx1250_iim, assembler, caps
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=tdm,
                        StoreVectorWidth=1, ProblemType=_INT32)
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 4
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 4
   assert "tensor_store_from_lds" in asm
   for tag, op in (("stage D element", "ds_store_b32"), ("load C element", "ds_load_b32")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -786,7 +947,7 @@ def test_one_byte_d_stages_with_ds_store_b8_at_vw1(gp_gfx1250, gfx1250_iim, asse
                        StoreVectorWidth=1, ProblemType={"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8",
                                                        "DestDataType": "F8", "ComputeDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"]
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"]
   assert "tensor_store_from_lds" in asm
   for tag, op in (("stage D element", "ds_store_b8"), ("load C element", "ds_load_u8")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -817,7 +978,7 @@ def test_eight_byte_d_stages_two_registers_per_element(gp_gfx1250, gfx1250_iim, 
   tdm = 1
   sol, asm = emit_asm(gfx1250_iim, assembler, _fp64_params(TDMStoreInst=tdm, StoreVectorWidth=1))
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 8
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 8
   assert "tensor_store_from_lds" in asm
   for tag, op in (("stage D element", "ds_store_b64"), ("load C element", "ds_load_b64")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -835,15 +996,22 @@ def test_complex_double_descriptor_uses_8_byte_units(gp_gfx1250, gfx1250_iim, as
   """Complex double D on a VALU kernel: TDM data_size is at most 8 bytes, so every descriptor of D and C counts
   8-byte units, two per element, with data_size 3 and tensor_dim0, tile0 and the stride doubled. At store vector
   width 1 every D element is one ds_store_b128 of its four registers, ValuC + 4*sumIdx as addStore stores it, into a
-  staged tile of 16 bytes per element, and with beta != 0 every C element is read back with one ds_load_b128."""
+  staged tile of 16 bytes per element, and with beta != 0 every C element is read back with one ds_load_b128. The
+  derived pad of one element makes tile0 twice the padded pitch, and tensor_dim0 is clamped to MacroTile0 elements
+  before it is doubled."""
   tdm = 1
   sol, asm = emit_asm(gfx1250_iim, assembler, _fp64_params(TDMStoreInst=tdm, StoreVectorWidth=1, ProblemType=_ZGEMM))
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 16
+  pad = sol["_TDMStoreLdsPad"]
+  assert pad == 1
+  assert tdmStoreLdsBytes(sol) == (sol["MacroTile0"] + pad) * sol["MacroTile1"] * 16
   descriptors = asm.count("tensor_dim0 = SizeI - wg0*MT0")
   assert descriptors and set(re.findall(r"Set data_size to (\d+)", asm)) == {"3"}
-  assert re.findall(r"set tile0 to (\d+)", asm) == [str(2 * sol["MacroTile0"])] * descriptors
+  assert re.findall(r"set tile0 to (\d+)", asm) == [str(2 * (sol["MacroTile0"] + pad))] * descriptors
   assert asm.count("tensor_dim0 in 8-byte units") == descriptors
+  tags = "".join("c" if "pad rows lie outside the tensor" in line else "d" for line in asm.splitlines()
+                 if "pad rows lie outside the tensor" in line or "tensor_dim0 in 8-byte units" in line)
+  assert tags == ("cd" if pad else "d") * descriptors, tags
   assert asm.count("stride in data_size units") == descriptors
   for tag, op in (("stage D element", "ds_store_b128"), ("load C element", "ds_load_b128")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -1104,7 +1272,7 @@ def test_mt1_not_a_multiple_of_the_waves(gp_gfx1250, gfx1250_iim, assembler, cap
   waves = sol["NumThreads"] // sol["WavefrontSize"]
   assert sol["MacroTile1"] % waves
   columns = -(-sol["MacroTile1"] // waves)
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * -(-sol["MacroTile1"] // columns) * columns * 2
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * -(-sol["MacroTile1"] // columns) * columns * 2
   assert sol["LdsNumBytes"] >= sol["_TDMStoreLdsOffset"] + tdmStoreLdsBytes(sol)
   blocks = len(re.findall(r"^label_TDMStore(?:LoadC)?Skip\w*:", asm, re.M))
   bounds = [line for line in asm.splitlines() if _code(line).startswith("s_min_u32") and "column bound" in line]
@@ -1381,11 +1549,9 @@ _MT128 = [16, 16, 32, 1, 1, 4, 4, 2, 2]
                                         (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]})],
                          ids=["sk3", "dp", "sk4", "sk3_cluster"])
 def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, assembler, capsys, mi, policy):
-  """With TDM loads the persistent tile handoff ends with a workgroup barrier before the next tile's work, so the
-  TDM flush adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes
-  LDS. Without TDM
-  loads a StaticGrid StreamK 3 handoff has no barrier, and the flush keeps its own. The control is
-  MT128x128."""
+  """A multi-wave persistent tile handoff ends with a workgroup barrier before the next tile's work, so the TDM flush
+  adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes LDS. The
+  control, MT128x128 without TDM loads, has no flush barrier either."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=3, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   assert _FLUSH_BARRIER not in asm and "tensor_store_from_lds " in asm
@@ -1401,17 +1567,14 @@ def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, asse
     assert not writes, (lines[end], writes[:2])
   csol, control = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=3)
   assert csol.get("Valid") and control, capsys.readouterr().out
-  assert _FLUSH_BARRIER in control
+  assert _FLUSH_BARRIER not in control
 
 
 @pytest.mark.parametrize("streamk", [4, 5], ids=["sk4", "sk5"])
 def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembler, capsys, streamk):
-  """Without TDM loads, epilogue vectors or a cluster only the queue fences the tile handoff:
-  DynamicWorkQueue.closeLoop ends every tile with a workgroup barrier before its back-edge, and the next work
-  item is checked for exhaustion after it. From the end of every store section with a TDM store to that barrier
-  nothing writes LDS. A StreamK 4 kernel therefore has no flush barrier. A StreamK 5 kernel runs
-  StaticGrid.closeLoop, which has no queue barrier, on its static arm, so its flush keeps a barrier that the
-  dynamic arm branches around."""
+  """Without TDM loads, epilogue vectors or a cluster the multi-wave tile handoff still ends with a workgroup barrier
+  on every arm, including the static arm of a Hybrid kernel. From the end of every store section with a TDM store to
+  that barrier nothing writes LDS, so the flush adds no barrier."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=streamk)
   assert sol.get("Valid"), capsys.readouterr().out
   assert "tensor_store_from_lds " in asm
@@ -1424,19 +1587,7 @@ def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembl
     assert handoff is not None and "Sync before persistent re-entry" in lines[handoff], lines[end]
     writes = [code for code in map(_code, lines[end:handoff]) if code.startswith(("ds_store", "ds_write", "tensor_load_to_lds"))]
     assert not writes, (lines[end], writes[:2])
-  flushes = [i for i, line in enumerate(lines) if _FLUSH_BARRIER in line]
-  if streamk == 4:
-    assert not flushes
-    return
-  assert flushes
-  for flush in flushes:
-    branch = next(i for i in range(flush, -1, -1) if _code(lines[i]).startswith("s_cbranch_scc0"))
-    target = _code(lines[branch]).split()[1]
-    # WorkAssignmentMode 0 is the static arm, whose handoff has no barrier: scc0 skips the barrier on the other arm.
-    assert "TDMStoreFlushDynamicArm" in target, lines[branch]
-    assert re.fullmatch(r"s_cmp_eq_u32\s+s\[sgprWorkAssignmentMode\],\s*0", _code(lines[branch - 1])), \
-      lines[branch - 1:branch + 1]
-    assert any(_code(line) == target + ":" for line in lines[flush + 1:flush + 4]), target
+  assert not any(_FLUSH_BARRIER in line for line in lines)
 
 
 @pytest.mark.parametrize("policy", [{"StreamK": 3, "StreamKForceDPOnly": 1}, {"StreamK": 4}], ids=["dp", "sk4"])
@@ -1466,7 +1617,7 @@ def test_staged_tile_goes_after_the_epilogue_vectors(gp_gfx1250, gfx1250_iim, as
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StreamK=streamk,
                        ProblemType={"UseBias": useBias, "UseScaleAlphaVec": useBias})
   assert sol.get("Valid"), capsys.readouterr().out
-  staged = sol["MacroTile0"] * sol["MacroTile1"] * 2
+  staged = tdmStorePitch(sol) * sol["MacroTile1"] * 2
   assert tdmStoreLdsBytes(sol) == staged
   assert sol["LdsOffsetBias"] == sol["LdsOffsetBiasNonGSU"] == sol["LdsOffsetBiasGSU"] == 0
   offset = sol["_TDMStoreLdsOffset"]
@@ -1548,6 +1699,148 @@ def test_store_vector_width_1_stores_one_tdm_block(gp_gfx1250, gfx1250_iim, asse
     assert lines[end + 1:end + 3] == ["label_GW_B%s_FD0_VW1_GSU1_%s:" % (beta, part) for part in ("Else", "Then")]
     direct = on[("GSU1", beta)]
     assert direct["then"] == direct["tdm"] == [1] and not direct["nonEdge"] and not direct["buffer"], (beta, direct)
+
+
+def _descriptorTile0(lines):
+  """tile0 of each D and C descriptor, in order: the "set tile0 to" that follows its "tensor_dim0 = SizeI - wg0*MT0".
+  The A and B descriptors of the TDM loads set their own tile0 without that line."""
+  tile0, pending = [], False
+  for line in lines:
+    if "tensor_dim0 = SizeI - wg0*MT0" in line:
+      pending = True
+    elif pending and "set tile0 to" in line:
+      tile0.append(int(re.search(r"set tile0 to (\d+)", line).group(1)))
+      pending = False
+  return tile0
+
+
+@pytest.mark.parametrize("policy", [{}, dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
+def test_pad_lays_out_the_staged_tile_at_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys, policy):
+  """With the pad it derives a bf16 kernel stages D and reads C back at a pitch of MacroTile0 + pad elements: the
+  thread's base and every wave's LDS address at that pitch, every element below 64 KiB at DS offset
+  (column * pitch + row) * 2, every descriptor of D and C with tile0 the pitch and tensor_dim0 at most MT0, so that the
+  pad rows lie outside the tensor, and the staged tile pitch x MacroTile1 x 2 bytes in LDS, for MT256x256 at
+  GlobalSplitU 1 and MT128x128 with data-parallel StreamK 3."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **policy)
+  assert sol.get("Valid"), capsys.readouterr().out
+  pad = sol["_TDMStoreLdsPad"]
+  assert pad > 0
+  pitch, bpe = sol["MacroTile0"] + pad, 2
+  assert tdmStoreLdsBytes(sol) == pitch * sol["MacroTile1"] * bpe
+  assert sol["LdsNumBytes"] >= sol["_TDMStoreLdsOffset"] + tdmStoreLdsBytes(sol)
+  lines = asm.splitlines()
+  setups = [_code(line) for line in lines if "* MT0 + pad" in line]
+  bases = [_code(line) for line in lines if "its LDS address" in line]
+  assert setups and all(int(code.rsplit(",", 1)[1], 0) == pitch for code in setups), setups[:2]
+  assert bases and all(int(code.rsplit(",", 1)[1], 0) == pitch * bpe for code in bases), bases[:2]
+  descriptors = asm.count("tensor_dim0 = SizeI - wg0*MT0")
+  assert descriptors and _descriptorTile0(lines) == [pitch] * descriptors
+  clamps = [_code(line) for line in lines if "pad rows lie outside the tensor" in line]
+  assert len(clamps) == descriptors, clamps[:2]
+  mt0 = sol["MacroTile0"]
+  assert all(re.match(r"s_min_u32 (s\[?\d+\]?), \1, (%u|%s)$" % (mt0, hex(mt0)), clamp) for clamp in clamps), clamps[:2]
+  checked = Counter()
+  for line in lines:
+    m = re.search(r"//.*(stage D|load C) element \((\d+), (\d+)\)", line)
+    if not m or not _code(line).startswith("ds_"):
+      continue
+    full = (int(m.group(3)) * pitch + int(m.group(2))) * bpe
+    if full + 16 <= DS_OFFSET_MAX:
+      offset = re.search(r"offset:(\d+)", _code(line))
+      assert (int(offset.group(1)) if offset else 0) == full, line
+      checked[m.group(1)] += 1
+  assert checked["stage D"] and checked["load C"], checked
+
+
+def test_pad_steps_the_compact_loop_store_by_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                             monkeypatch):
+  """In the CompactLoopStore loop the staged tile's base steps by each iteration's rows at the padded pitch: the same
+  kernel with its derived pad replaced by 0 (tdmStoreLdsPads patched to the 0 it ends with) steps by the same rows at
+  MT0, so step * MT0 == unpadded step * (MT0 + pad). VAddU32 is v_add_nc_u32 on gfx1250."""
+  import importlib
+  # The package re-exports the Solution class under the module's name, so the module comes from sys.modules.
+  solution = importlib.import_module("tensilelite.SolutionStructs.Solution")
+  steps = {}
+  for unpadded in (True, False):
+    with monkeypatch.context() as patch:
+      if unpadded:
+        patch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
+      sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, ProblemType=_AUX_E,
+                           **dict(_AUX_E_SOLUTION, CompactLoopStore=True))
+    assert sol.get("Valid") and sol["CompactLoopStore"], capsys.readouterr().out
+    code = [_code(line) for line in asm.splitlines() if "next iteration's rows of the staged tile" in line]
+    assert code, "no TDM block loops more than once"
+    found = [re.match(r"v_add(?:_nc)?_u32 \S+, (\w+), ", step) for step in code]
+    assert all(found), code[:2]
+    steps[sol["_TDMStoreLdsPad"]] = [int(m.group(1), 0) for m in found]
+  pad = max(steps)
+  assert sorted(steps) == [0, pad] and pad > 0, steps
+  mt0 = sol["MacroTile0"]
+  assert len(steps[pad]) == len(steps[0]), steps
+  assert all(s0 > 0 and s * mt0 == s0 * (mt0 + pad) for s, s0 in zip(steps[pad], steps[0])), steps
+  assert all(s % ((mt0 + pad) * 2) == 0 for s in steps[pad]), steps
+
+
+@pytest.mark.parametrize("swap", [True, False], ids=["source_swap", "stepped_down_to_0"])
+def test_no_pad_keeps_the_unpadded_tile(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, swap):
+  """SourceSwap, whose derived pad is 0, and a kernel without SourceSwap whose pad steps down to 0 (tdmStoreLdsPads
+  patched to the 0 it ends with) keep the pitch at MacroTile0: tile0 MT0, no clamp of tensor_dim0 and the unpadded LDS
+  bytes."""
+  import importlib
+  solution = importlib.import_module("tensilelite.SolutionStructs.Solution")
+  if not swap:
+    monkeypatch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_TDMStoreLdsPad"] == 0
+  tile0 = _descriptorTile0(asm.splitlines())
+  assert tile0 and set(tile0) == {sol["MacroTile0"]}
+  assert "pad rows lie outside the tensor" not in asm and "* MT0 + pad" not in asm and "TDMSLP" not in asm
+  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 2
+
+
+def test_source_swap_0_derives_8_bytes_per_column(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """The bf16 kernel without SourceSwap derives a pad of 4 elements, 8 bytes per column, which the solution keeps:
+  every descriptor of D and C has tile0 MacroTile0 + 4 and clamps tensor_dim0 to MacroTile0, and the kernel name
+  carries no pad token."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_TDMStoreLdsPad"] == 4 and tdmStorePitch(sol) == sol["MacroTile0"] + 4
+  tile0 = _descriptorTile0(asm.splitlines())
+  assert tile0 and set(tile0) == {sol["MacroTile0"] + 4}
+  assert asm.count("pad rows lie outside the tensor") == len(tile0)
+  assert "TDMSLP" not in asm
+
+
+@pytest.mark.parametrize("swap, vwb, svw, pad", [(False, 1, 8, 8), (False, 1, 4, 4), (False, 2, 8, 4), (False, 8, 8, 4),
+                                                 (True, 1, 1, 2), (True, 2, 1, 2), (True, 8, 1, 0)],
+                         ids=["source_swap_0_vwb1", "source_swap_0_vwb1_svw4", "source_swap_0_vwb2",
+                              "source_swap_0_vwb8", "source_swap_1_vwb1", "source_swap_1_vwb2", "source_swap_1_vwb8"])
+def test_vector_width_b_selects_the_derived_pad(gp_gfx1250, gfx1250_iim, assembler, capsys, swap, vwb, svw, pad):
+  """The bf16 kernel derives a pad of 8 elements, 16 bytes per column, without SourceSwap at a VectorWidthB of 1 and
+  StoreVectorWidth 8; at StoreVectorWidth 4 its 8-byte stores keep 4 elements, 8 bytes, as an even VectorWidthB does;
+  with SourceSwap it derives 2 elements, 4 bytes, at a VectorWidthB of 1 or 2 and 0 at 8. Every descriptor of D and C
+  has tile0 MacroTile0 + pad, and the kernel name carries no pad token."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, VectorWidthA=1, VectorWidthB=vwb,
+                       StoreVectorWidth=svw)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["VectorWidthB"] == vwb and sol["StoreVectorWidth"] == svw and sol["_TDMStoreLdsPad"] == pad
+  tile0 = _descriptorTile0(asm.splitlines())
+  assert tile0 and set(tile0) == {sol["MacroTile0"] + pad}
+  assert "TDMSLP" not in asm
+
+
+@pytest.mark.parametrize("maxLds, pad", [(264192, 2), (263168, 1), (262144, 0)])
+def test_pad_steps_down_while_the_padded_tile_does_not_fit_the_lds(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                   maxLds, pad):
+  """fp32 D at MT256x256 stages (256 + pad) x 256 x 4 bytes over the main-loop buffers, more than they take, and
+  derives the pads 2, 1 and 0. With MaxLDS below the tile of a pad the kernel takes the next pad instead of being
+  rejected, down to the unpadded tile."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StoreVectorWidth=8, MaxLDS=maxLds,
+                       ProblemType={"DestDataType": "S"})
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_TDMStoreLdsPad"] == pad
+  assert tdmStoreLdsBytes(sol) == (sol["MacroTile0"] + pad) * sol["MacroTile1"] * 4 <= sol["LdsNumBytes"] <= maxLds
 
 
 def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, gfx1250_iim, assembler, capsys,
