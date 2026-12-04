@@ -1540,6 +1540,7 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/instances/test_flatmm_numeric.py",
         "platform/tests/instances/test_gfx950_grouped_gemm.py",
+        "platform/tests/numeric/test_gfx950_gemm_cshuffle_aliased_numeric.py",
         "platform/tests/numeric/test_warp_shuffle_xor_dpp_numeric.py",
     ),
     *_waiting(
