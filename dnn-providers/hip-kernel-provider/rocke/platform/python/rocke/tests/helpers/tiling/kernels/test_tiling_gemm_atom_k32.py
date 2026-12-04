@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("rocke.helpers.compile", reason="rocke substrate required")
 
-from rocke.helpers.tiling.kernels.tiling_gemm_atom_k32 import build_atom_k32
+from rocke.kernels.gemm.atom_k32 import build_atom_k32
 from rocke.helpers.tiling.kernels.tiling_gemm_gfx942 import build_gfx942_gemm
 
 W42 = dict(tile_m=256, tile_n=256, waves_m=4, waves_n=2)

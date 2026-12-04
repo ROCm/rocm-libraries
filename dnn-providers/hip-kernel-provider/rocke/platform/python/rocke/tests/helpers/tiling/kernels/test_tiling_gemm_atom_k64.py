@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("rocke.helpers.compile", reason="rocke substrate required")
 
-from rocke.helpers.tiling.kernels.tiling_gemm_atom_k64 import build_atom_k64
+from rocke.kernels.gemm.atom_k64 import build_atom_k64
 from rocke.helpers.tiling.kernels.tiling_gemm_gfx942 import build_gfx942_gemm_k64
 
 CONFIGS = [

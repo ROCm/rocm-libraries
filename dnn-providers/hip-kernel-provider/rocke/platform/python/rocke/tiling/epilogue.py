@@ -12,6 +12,10 @@ states this layout once; the movers read it.
 |------------------|-------------------------------|-------------|-----------------------------------------|
 | `DirectStore`    | `cast` + `R2G(8)`             | 8 bytes     | no LDS needed                           |
 | `LdsStagedStore` | `cast` + `R2L(8)`, `L2R(16)`, `R2G(16)` | 16 bytes | full 16-byte rows of C; gfx942 K64 |
+| `PermlaneWideStore` | `cast` + `LaneSwap` + `R2G(16)` | 16 bytes | gfx950, whole tiles |
+| `FragmentStore`  | the tiling verb `store_fragment` | per layout | any atom layout, clips ragged edges |
+
+`select_c_store` picks `PermlaneWideStore` or `FragmentStore` from the target and the problem.
 
 Both clip rows and columns past `M` and `N` when the grid is ragged. `LdsStagedStore` cuts the tile
 into passes of N columns when the LDS buffer is smaller than the padded tile.
@@ -333,3 +337,61 @@ class PermlaneWideStore:
 
 
 __all__.append("PermlaneWideStore")
+
+
+def _concat_all(b: Any, pieces: Sequence[Any]) -> Any:
+    """Balanced `vec_concat` of a list of vectors."""
+    pieces = list(pieces)
+    while len(pieces) > 1:
+        pieces = [
+            b.vec_concat(pieces[i], pieces[i + 1]) if i + 1 < len(pieces) else pieces[i]
+            for i in range(0, len(pieces), 2)
+        ]
+    return pieces[0]
+
+
+@dataclass(frozen=True)
+class FragmentStore:
+    """Store the accumulators with the tiling verb `store_fragment`: C is `(N, M)` row-major (M
+    contiguous). The verb follows the MMA's C layout `c_desc` and clips rows and columns past `M`
+    and `N`. **acc_dtype** is the accumulator element type."""
+
+    c_desc: Any
+    M: int
+    N: int
+    dtype: Any
+    acc_dtype: Any
+
+    def emit(
+        self, b: Any, c_ptr: Any, res: List[Any], m0: Any, n0: Any, tid: Any
+    ) -> None:
+        """`m0`, `n0`: the first M and N of the wave's accumulator tile (IR values)."""
+        from .descriptors import make_tensor_desc, make_window
+        from .emit import store_fragment
+        from .fragments import make_fragment
+
+        c_td = make_tensor_desc((self.N, self.M), (self.M, 1), self.dtype).permute(
+            [1, 0]
+        )
+        frag = make_fragment(self.c_desc, self.acc_dtype, _concat_all(b, res))
+        store_fragment(b, c_ptr, make_window(c_td, (m0, n0)), frag, tid)
+
+
+def select_c_store(
+    kind: str, target: Any, M: int, N: int, tile_m: int, tile_n: int, acc: AccLayout
+) -> str:
+    """Name the C mover for `kind` (`"wide"`, `"wide_nt"`, or another kind) on `target`:
+    `"permlane_wide"` when the target has `LaneSwap`, the grid holds whole tiles, and `m_sub` is even;
+    else `"fragment"`. The kernel holds no target test."""
+    if (
+        kind in ("wide", "wide_nt")
+        and M % tile_m == 0
+        and N % tile_n == 0
+        and acc.m_sub % 2 == 0
+        and PermlaneWideStore.supported(target)
+    ):
+        return "permlane_wide"
+    return "fragment"
+
+
+__all__ += ["FragmentStore", "select_c_store"]

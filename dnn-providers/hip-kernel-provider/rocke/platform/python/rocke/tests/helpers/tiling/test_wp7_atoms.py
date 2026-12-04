@@ -318,7 +318,7 @@ def test_permlane_support_ignores_target_features():
 
 
 def test_atom_dma_f8_guards():
-    from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma_f8 import build_atom_dma_f8
+    from rocke.kernels.gemm.atom_dma_f8 import build_atom_dma_f8
     from rocke.tiling.device import DeviceProfile
 
     dev = DeviceProfile(256, 8)
@@ -437,7 +437,7 @@ def test_mid_barrier_ring_rejects_a_trip_that_is_not_a_steady_state():
 
 
 def test_atom_dma_f16_guards():
-    from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma import build_atom_dma
+    from rocke.kernels.gemm.atom_dma import build_atom_dma
     from rocke.tiling.device import DeviceProfile
 
     dev = DeviceProfile(256, 8)
@@ -556,7 +556,7 @@ def test_ledger_fork_continues_the_parent_serials():
 
 
 def test_atom_dma_pingpong_guards():
-    from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma import build_atom_dma
+    from rocke.kernels.gemm.atom_dma import build_atom_dma
     from rocke.tiling.device import DeviceProfile
 
     dev = DeviceProfile(256, 8)

@@ -14,7 +14,8 @@ It is the tile order of the four baseline GEMM kernels:
 3. Grouped order: `group_m` tile rows form a group, which the workgroups walk column by column.
    `group_m = 0` keeps the launch order (`block_id_y`, `block_id_x`).
 
-`WaveGrid` maps the thread id to `(wave, lane, wave_m, wave_n)` for `waves_m x waves_n` waves.
+`WaveGrid` maps the thread id to `(wave, lane, wave_m, wave_n)` for `waves_m x waves_n` waves. It also
+gives the first row of a wave (`offset`) and the wave-role test (`uniform`, `role_test`).
 
 Both have a host-side form (`tile_of`, `coords`) for tests and models, and an IR form (`emit`).
 """
@@ -22,7 +23,7 @@ Both have a host-side form (`tile_of`, `coords`) for tests and models, and an IR
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 from .device import DeviceProfile
 
@@ -137,3 +138,25 @@ class WaveGrid:
         wave = b.div(tid, c(self.wave))
         lane = b.mod(tid, c(self.wave))
         return wave, lane, b.div(wave, c(self.waves_n)), b.mod(wave, c(self.waves_n))
+
+    @staticmethod
+    def offset(b: Any, index: Any, extent: int, base: Any = None) -> Any:
+        """`base + index * extent` as IR: the first row (or column) of wave `index` along an axis
+        where each wave owns `extent` rows. Without `base` the offset alone."""
+        off = b.mul(index, b.const_i32(extent))
+        return off if base is None else b.add(base, off)
+
+    @staticmethod
+    def uniform(b: Any, wave: Any) -> Any:
+        """The wave index as a wave-uniform (scalar) value, for role tests."""
+        return b.readfirstlane(wave)
+
+    def role_test(self, b: Any, wave_u: Any, waves: int) -> Optional[Callable[[], Any]]:
+        """A function that emits the IR bool `wave < waves` (a fresh compare per call), or `None`
+        when every wave has the role. `wave_u` comes from `uniform`."""
+        n = self.waves_m * self.waves_n
+        if not 1 <= waves <= n:
+            raise ValueError(f"a role needs 1 .. {n} waves, got {waves}")
+        if waves == n:
+            return None
+        return lambda: b.cmp_lt(wave_u, b.const_i32(waves))

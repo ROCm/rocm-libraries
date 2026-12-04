@@ -180,13 +180,17 @@ def test_two_slot_slots_and_lookahead():
         def smin(self, a, b):
             return min(a, b)
 
+    from rocke.tiling.pipeline import KLoop
+
+    loop = KLoop(N(0), 1024, 32)  # last slab at K 992
     for depth in (1, 2):
         pipe = TwoSlotPipeline(N(0), TwoSlotPlacement("pipe", depth=depth))
         assert pipe.slots(96, 32) == (1, 0)
-        assert pipe.ahead(0, 32, 1000) == (depth + 1) * 32
-        assert pipe.ahead(990, 32, 1000) == 1000
-        assert pipe.prologue_ahead(32, 1000) == [32 * (d + 1) for d in range(depth)]
-    assert TwoSlotPipeline(N(0)).ahead(64, 32, 1000) == 96
+        assert pipe.lookahead == depth + 1
+        assert pipe.ahead(0, loop) == (depth + 1) * 32
+        assert pipe.ahead(990, loop) == 992
+        assert pipe.prologue_ahead(loop) == [32 * (d + 1) for d in range(depth)]
+    assert TwoSlotPipeline(N(0)).ahead(64, loop) == 96
 
 
 def test_two_slot_placement_is_checked():

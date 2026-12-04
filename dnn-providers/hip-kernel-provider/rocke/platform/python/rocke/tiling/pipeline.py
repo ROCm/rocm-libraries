@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, List, Sequence, Tuple
 from .sync import barrier as sync_barrier
 from .sync import fence as sync_fence
 
-__all__ = ["Placement", "SlabPipeline", "spread_slots"]
+__all__ = ["KLoop", "Placement", "SlabPipeline", "spread_slots"]
 
 Thunk = Callable[[], None]
 
@@ -82,6 +82,66 @@ def spread_slots(
         for j in range(n_items):
             slots.setdefault(min(first + j * step, n_ops - 1), []).append(j)
     return slots
+
+
+class KLoop:
+    """The K loop of a GEMM: slabs of `step` elements over `k_len` elements.
+
+    It owns the loop bounds and the K offsets that the pipelines and movers take: the offset of a
+    slab (`k`), of the last slab (`last`), and of the slab `n` trips ahead, clamped (`ahead`).
+    `run` emits the loop; `carry` ends a trip with the values the next trip receives.
+    """
+
+    def __init__(self, b: Any, k_len: int, step: int):
+        if step < 1 or k_len % step:
+            raise ValueError(f"K={k_len} is not a multiple of the slab {step}")
+        self.b, self.k_len, self.step = b, k_len, step
+
+    @property
+    def slabs(self) -> int:
+        return self.k_len // self.step
+
+    def k(self, slab: int) -> Any:
+        """K offset of slab `slab`, clamped to the last slab (a prologue past the end of K repeats
+        the last slab)."""
+        return self.b.const_i32(min(slab, self.slabs - 1) * self.step)
+
+    def step_value(self) -> Any:
+        return self.b.const_i32(self.step)
+
+    def last(self) -> Any:
+        return self.b.const_i32(self.k_len - self.step)
+
+    def ahead(self, kiv: Any, n: int) -> Any:
+        """K offset of the slab `n` trips after the trip at `kiv`, clamped to the last slab."""
+        b = self.b
+        return b.smin(b.add(kiv, b.const_i32(n * self.step)), self.last())
+
+    def run(
+        self,
+        init: Sequence[Tuple[str, Any]],
+        first: int = 0,
+        trips: int | None = None,
+        iv_name: str = "k",
+    ):
+        """Emit the loop over slabs `first .. first + trips` (default: to the end) with carried
+        values `init` (`(name, value)` pairs). Use as `with loop.run(init) as (kiv, state)`; the
+        object has `.results` after the block."""
+        c = self.b.const_i32
+        end = self.slabs if trips is None else first + trips
+        if not 0 <= first <= end <= self.slabs:
+            raise ValueError(f"slabs {first} .. {end} outside 0 .. {self.slabs}")
+        return self.b.scf_for_iter(
+            c(first * self.step),
+            c(end * self.step),
+            c(self.step),
+            list(init),
+            iv_name=iv_name,
+        )
+
+    def carry(self, *values: Any) -> None:
+        """End the trip: the values the next trip receives (the accumulators first)."""
+        self.b.scf_yield(*values)
 
 
 class SlabPipeline:
@@ -593,6 +653,12 @@ class PingPongRing:
         if self.prio:
             priority(self.b, 0)
 
+    def groups(self, lead_test: Callable[[], Any]):
+        """The two wave programs: `with ring.groups(test) as (lead, lag)`, then `with lead:` and
+        `with lag:`. `lead_test` emits the IR bool of the lead waves (`WaveGrid.role_test`).
+        """
+        return self.b.scf_if_else(lead_test())
+
     def slot(self, kiv: Any, step: Any) -> Any:
         """Ring slot of the slab at K offset `kiv`."""
         b = self.b
@@ -760,17 +826,20 @@ class TwoSlotPipeline:
         cur = b.mod(b.div(kiv, step), b.const_i32(2))
         return cur, b.sub(b.const_i32(1), cur)
 
-    def ahead(self, kiv: Any, step: int, last_k: Any) -> Any:
-        """K offset of the slab the trip loads: `depth` slabs ahead for `pipe`, else 1 (clamped)."""
-        b = self.b
-        n = self.placement.depth + 1 if self.placement.schedule == "pipe" else 1
-        return b.smin(b.add(kiv, b.const_i32(n * step)), last_k)
+    @property
+    def lookahead(self) -> int:
+        """Slabs between the slab a trip computes and the slab it loads."""
+        return self.placement.depth + 1 if self.placement.schedule == "pipe" else 1
 
-    def prologue_ahead(self, step: int, last_k: Any) -> List[Any]:
+    def ahead(self, kiv: Any, loop: "KLoop") -> Any:
+        """K offset of the slab the trip loads: `depth + 1` slabs ahead for `pipe`, else 1 (clamped)."""
+        return loop.ahead(kiv, self.lookahead)
+
+    def prologue_ahead(self, loop: "KLoop") -> List[Any]:
         """K offsets of the `depth` register slabs the `pipe` prologue loads (slabs 1 .. depth)."""
         b = self.b
         return [
-            b.smin(b.const_i32((d + 1) * step), last_k)
+            b.smin(b.const_i32((d + 1) * loop.step), loop.last())
             for d in range(self.placement.depth)
         ]
 

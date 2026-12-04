@@ -1,0 +1,589 @@
+{
+ "budget": {
+  "ResourceError": {
+   "init": "(self, message: 'str', *, resource: 'str', need: 'int', limit: 'int', target: 'str')",
+   "kind": "class",
+   "members": {}
+  },
+  "Resources": {
+   "fields": [
+    "lds_bytes: int",
+    "threads: int",
+    "allocations: Tuple[Tuple[str, int, int], ...] = ()"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "check_budget": {
+   "kind": "function",
+   "signature": "(resources: 'Resources', target: 'ArchTarget', *, what: 'str' = 'kernel') -> 'Resources'"
+  },
+  "check_kernel": {
+   "kind": "function",
+   "signature": "(kernel, arch: 'str', *, what: 'Optional[str]' = None) -> 'Resources'"
+  },
+  "checked_budget": {
+   "kind": "function",
+   "signature": "(builder: 'Callable') -> 'Callable'"
+  },
+  "kernel_resources": {
+   "kind": "function",
+   "signature": "(kernel, target: 'ArchTarget') -> 'Resources'"
+  }
+ },
+ "copy": {
+  "G2L": {
+   "fields": [
+    "width: int"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', rsrc: 'Any', lds_ptr: 'Any', voffset: 'Any', soffset: 'Any', coherency: 'int' = 0) -> 'None'",
+    "supported": "(self, target: 'Any') -> 'Support'"
+   }
+  },
+  "G2R": {
+   "fields": [
+    "width: int"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', rsrc: 'Any', voffset: 'Any', soffset: 'Any', dtype: 'Any') -> 'Any'",
+    "supported": "(self, target: 'Any') -> 'Support'"
+   }
+  },
+  "GlobalMatrix": {
+   "fields": [
+    "rows: int",
+    "cols: int",
+    "dtype: Any"
+   ],
+   "kind": "class",
+   "members": {
+    "nbytes": "property",
+    "resource": "(self, b: 'Any', ptr: 'Any') -> 'Any'",
+    "row_bytes": "property"
+   }
+  },
+  "L2R": {
+   "fields": [
+    "width: int"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', lds: 'Any', index: 'Any', dtype: 'Any') -> 'Any'"
+   }
+  },
+  "MmaOperandReader": {
+   "fields": [
+    "tile: LdsTile",
+    "atom_rows: int = 16",
+    "wave: int = 64",
+    "width: int = 16",
+    "row_perm: Optional[Callable[[Any, Any], Any]] = None",
+    "xor_on: str = 'chunk'"
+   ],
+   "kind": "class",
+   "members": {
+    "at_slot": "(self, b: 'Any', base: 'Any', slot: 'Any') -> 'Any'",
+    "base": "(self, b: 'Any', lane_offset: 'Any', row: 'Any', lds_base: 'int' = 0) -> 'Any'",
+    "groups": "property",
+    "lane_offsets": "(self, b: 'Any', lane: 'Any') -> 'List[Any]'",
+    "parts": "property",
+    "read": "(self, b: 'Any', lds: 'Any', base: 'Any', block: 'int', lds_base: 'int' = 0) -> 'Any'",
+    "slot_row": "(self, b: 'Any', slot: 'Any') -> 'Any'"
+   }
+  },
+  "R2L": {
+   "fields": [
+    "width: int"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', lds: 'Any', index: 'Any', value: 'Any', dtype: 'Any') -> 'None'"
+   }
+  },
+  "RegStagedTileCopy": {
+   "fields": [
+    "tile: LdsTile",
+    "row_elems: int",
+    "threads: int",
+    "target: Any",
+    "width: int = 16",
+    "slots: int = 1"
+   ],
+   "kind": "class",
+   "members": {
+    "bind": "(self, b: 'Any', lanes: 'Tuple[Any, Any]', rsrc: 'Any', row0: 'Any', lds: 'Any', lds_base: 'int' = 0, lds_index: 'Optional[Any]' = None) -> '_BoundCopy'",
+    "chunks": "property",
+    "elem_bytes": "property",
+    "g2r": "property",
+    "lane_coords": "(self, b: 'Any', tid: 'Any') -> 'Tuple[Any, Any]'",
+    "lds_elems": "property",
+    "passes": "property",
+    "r2l": "property",
+    "rows_per_pass": "property",
+    "scratch_elems": "property"
+   }
+  },
+  "Support": {
+   "fields": [
+    "ok: bool",
+    "reason: str = ''"
+   ],
+   "kind": "class",
+   "members": {
+    "require": "(self) -> 'None'"
+   }
+  },
+  "select_g2l_mover": {
+   "kind": "function",
+   "signature": "(target: 'Any', bytes_per_lane: 'int' = 16) -> 'str'"
+  }
+ },
+ "device": {
+  "DeviceProfile": {
+   "fields": [
+    "cu_count: int",
+    "xcd_count: int"
+   ],
+   "kind": "class",
+   "members": {
+    "cus_per_xcd": "property"
+   }
+  }
+ },
+ "epilogue": {
+  "AccLayout": {
+   "fields": [
+    "m_sub: int",
+    "n_sub: int",
+    "atom: int = 16",
+    "per_lane: int = 4"
+   ],
+   "kind": "class",
+   "members": {
+    "check_problem": "(self, M: 'int', N: 'int') -> 'None'",
+    "index": "(self, mi: 'int', nj: 'int') -> 'int'",
+    "lane_coords": "(self, b: 'Any', lane: 'Any')"
+   }
+  },
+  "DirectStore": {
+   "fields": [
+    "acc: AccLayout",
+    "M: int",
+    "N: int",
+    "dtype: Any",
+    "ragged: bool"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', c_ptr: 'Any', res: 'List[Any]', m_macro: 'Any', n_macro: 'Any', w: '_Wave') -> 'None'"
+   }
+  },
+  "FragmentStore": {
+   "fields": [
+    "c_desc: Any",
+    "M: int",
+    "N: int",
+    "dtype: Any",
+    "acc_dtype: Any"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', c_ptr: 'Any', res: 'List[Any]', m0: 'Any', n0: 'Any', tid: 'Any') -> 'None'"
+   }
+  },
+  "LdsStagedStore": {
+   "fields": [
+    "acc: AccLayout",
+    "M: int",
+    "N: int",
+    "dtype: Any",
+    "ragged: bool",
+    "tile_m: int",
+    "tile_n: int",
+    "lds_elems: int",
+    "threads: int",
+    "pad: int = 8"
+   ],
+   "kind": "class",
+   "members": {
+    "columns_per_pass": "property",
+    "emit": "(self, b: 'Any', c_ptr: 'Any', lds: 'Any', res: 'List[Any]', m_macro: 'Any', n_macro: 'Any', tid: 'Any', w: '_Wave') -> 'None'",
+    "passes": "property",
+    "pitch": "property"
+   }
+  },
+  "PermlaneWideStore": {
+   "fields": [
+    "acc: AccLayout",
+    "M: int",
+    "dtype: Any",
+    "streaming: bool = False"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any', c_ptr: 'Any', res: 'List[Any]', m0: 'Any', n0: 'Any', lane: 'Any') -> 'None'",
+    "row_permutation": "staticmethod (b: 'Any', r16: 'Any') -> 'Any'",
+    "supported": "staticmethod (target: 'Any') -> 'bool'"
+   }
+  },
+  "Wave": {
+   "fields": [
+    "wm: Any",
+    "wn: Any",
+    "warp_m: int",
+    "warp_n: int",
+    "r16: Any",
+    "g: Any"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "cast": {
+   "kind": "function",
+   "signature": "(b: 'Any', value: 'Any', dtype: 'Any') -> 'Any'"
+  },
+  "select_c_store": {
+   "kind": "function",
+   "signature": "(kind: 'str', target: 'Any', M: 'int', N: 'int', tile_m: 'int', tile_n: 'int', acc: 'AccLayout') -> 'str'"
+  }
+ },
+ "grid": {
+  "BlockMap": {
+   "fields": [
+    "tiles_m: int",
+    "tiles_n: int",
+    "group_m: int",
+    "device: DeviceProfile"
+   ],
+   "kind": "class",
+   "members": {
+    "emit": "(self, b: 'Any') -> 'Tuple[Any, Any]'",
+    "for_problem": "classmethod (cls, M: 'int', N: 'int', tile_m: 'int', tile_n: 'int', group_m: 'int', device: 'DeviceProfile') -> \"'BlockMap'\"",
+    "grid": "(self) -> 'Tuple[int, int]'",
+    "origin": "(self, b: 'Any', tile_m: 'int', tile_n: 'int') -> 'Tuple[Any, Any]'",
+    "tile_of": "(self, block_x: 'int', block_y: 'int') -> 'Tuple[int, int]'",
+    "total": "property",
+    "xcd_remap": "property"
+   }
+  },
+  "WaveGrid": {
+   "fields": [
+    "waves_m: int",
+    "waves_n: int",
+    "wave: int = 64"
+   ],
+   "kind": "class",
+   "members": {
+    "coords": "(self, tid: 'int') -> 'Tuple[int, int, int, int]'",
+    "emit": "(self, b: 'Any', tid: 'Any') -> 'Tuple[Any, Any, Any, Any]'",
+    "offset": "staticmethod (b: 'Any', index: 'Any', extent: 'int', base: 'Any' = None) -> 'Any'",
+    "role_test": "(self, b: 'Any', wave_u: 'Any', waves: 'int') -> 'Optional[Callable[[], Any]]'",
+    "threads": "property",
+    "uniform": "staticmethod (b: 'Any', wave: 'Any') -> 'Any'"
+   }
+  }
+ },
+ "lds_tile": {
+  "LdsTile": {
+   "fields": [
+    "desc: TensorDesc",
+    "swizzle: XorSwizzle"
+   ],
+   "kind": "class",
+   "members": {
+    "chunk_elems": "property",
+    "cols": "property",
+    "element": "(self, row: 'int', chunk: 'int') -> 'int'",
+    "element_span": "property",
+    "index": "(self, b: 'Any', row: 'Any', chunk: 'Any', xor_on: 'str' = 'chunk') -> 'Any'",
+    "period_rows": "property",
+    "physical_chunk": "(self, row: 'int', chunk: 'int') -> 'int'",
+    "row_offset": "(self, rows: 'int') -> 'int'",
+    "rows": "property",
+    "xor_value": "(self, b: 'Any', row: 'Any') -> 'Any | None'"
+   }
+  },
+  "lds_addresses": {
+   "kind": "function",
+   "signature": "(b: 'Any', buf: 'Any', offsets: 'Any' = (0,)) -> 'list'"
+  },
+  "lds_buffer": {
+   "kind": "function",
+   "signature": "(b: 'Any', dtype: 'Any', *, elems: 'int' = 0, nbytes: 'int' = 0, name: 'str' = 'lds') -> 'Any'"
+  },
+  "make_lds_tile": {
+   "kind": "function",
+   "signature": "(rows: 'int', cols: 'int', dtype: 'Any', swizzle: 'XorSwizzle | None' = None) -> 'LdsTile'"
+  }
+ },
+ "mma_atom": {
+  "KPack": {
+   "fields": [
+    "read_bytes: int",
+    "atom_bytes: int"
+   ],
+   "kind": "class",
+   "members": {
+    "join": "(self, b: 'Any', pieces: 'List[Any]') -> 'Any'",
+    "permutation": "(self, atom_k_per_lane: 'int', groups: 'int' = 4)",
+    "ratio": "property",
+    "reads_per_operand": "property",
+    "split": "(self, b: 'Any', value: 'Any', piece_type: 'Any') -> 'List[Any]'"
+   }
+  },
+  "MmaAtom": {
+   "fields": [
+    "target: str",
+    "a: Any",
+    "b: Any",
+    "c: Any",
+    "shape: Tuple[int, int, int]",
+    "warp: Tuple[int, int]"
+   ],
+   "kind": "class",
+   "members": {
+    "acc_elems": "(self) -> 'int'",
+    "operand_bytes": "property",
+    "operand_type": "(self)",
+    "zero": "(self, b: 'Any') -> 'Any'"
+   }
+  }
+ },
+ "pipeline": {
+  "KLoop": {
+   "init": "(self, b: 'Any', k_len: 'int', step: 'int')",
+   "kind": "class",
+   "members": {
+    "ahead": "(self, kiv: 'Any', n: 'int') -> 'Any'",
+    "carry": "(self, *values: 'Any') -> 'None'",
+    "k": "(self, slab: 'int') -> 'Any'",
+    "last": "(self) -> 'Any'",
+    "run": "(self, init: 'Sequence[Tuple[str, Any]]', first: 'int' = 0, trips: 'int | None' = None, iv_name: 'str' = 'k')",
+    "slabs": "property",
+    "step_value": "(self) -> 'Any'"
+   }
+  },
+  "MidBarrierRing": {
+   "init": "(self, b: 'Any', target: 'Any', ops_per_slab: 'int', placement: 'RingPlacement | None' = None, role_test: 'Callable[[], Any] | None' = None, prio: 'int' = 0)",
+   "kind": "class",
+   "members": {
+    "drain": "(self) -> 'None'",
+    "next_k": "(self, kiv: 'Any', step: 'int', last_k: 'Any') -> 'Any'",
+    "prologue": "(self, slab_ops: 'Callable[[int], Sequence[Thunk]]', read_group: 'Callable[[Any, int], List[Any]]') -> 'List[Any]'",
+    "steady": "(self)",
+    "trip": "(self, kiv: 'Any', step: 'Any', accs: 'List[Any]', first: 'List[Any]', read_group: 'Callable[[Any, int], List[Any]]', mfma_stream: 'Callable[[List[Any]], Callable[[List[Any]], List[Thunk]]]', dma: 'Callable[[Any], Sequence[Thunk]] | None', read_next: 'bool' = True) -> 'Tuple[List[Any], List[Any] | None]'"
+   }
+  },
+  "PingPongPlacement": {
+   "fields": [
+    "dma_first: bool = True"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "PingPongRing": {
+   "init": "(self, b: 'Any', target: 'Any', stages: 'int', ops_per_slab: 'int', lag_issues: 'bool' = True, placement: 'PingPongPlacement | None' = None, role_test: 'Callable[[], Any] | None' = None, prio: 'int' = 0)",
+   "kind": "class",
+   "members": {
+    "ahead_slab": "(self, kiv: 'Any', step: 'int', last_k: 'Any') -> 'Tuple[Any, Any]'",
+    "drain": "(self, group: 'str') -> 'None'",
+    "groups": "(self, lead_test: 'Callable[[], Any]')",
+    "lag_head": "(self, read: 'Callable[[], Any]', dma: 'Callable[[], Sequence[Thunk]]') -> 'Any'",
+    "lag_tail": "(self, accs: 'List[Any]', carried: 'Any', mfma_stream: 'Callable[[Any], Callable[[List[Any]], List[Thunk]]]') -> 'List[Any]'",
+    "lag_trip": "(self, accs: 'List[Any]', carried: 'Any', read: 'Callable[[], Any]', mfma_stream: 'Callable[[Any], Callable[[List[Any]], List[Thunk]]]', dma: 'Callable[[], Sequence[Thunk]]') -> 'Tuple[List[Any], Any]'",
+    "lead_trip": "(self, accs: 'List[Any]', read: 'Callable[[], Any]', mfma_stream: 'Callable[[Any], Callable[[List[Any]], List[Thunk]]]', dma: 'Callable[[], Sequence[Thunk]]') -> 'List[Any]'",
+    "prologue": "(self, slab_ops: 'Callable[[int], Sequence[Thunk]]') -> 'None'",
+    "slot": "(self, kiv: 'Any', step: 'Any') -> 'Any'",
+    "steady": "(self, group: 'str')"
+   }
+  },
+  "Placement": {
+   "fields": [
+    "ld_span: float = 0.0",
+    "dsw_at: int = 2",
+    "split: int = 0",
+    "fence: bool = True"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "RingPipeline": {
+   "init": "(self, b: 'Any', target: 'Any', stages: 'int', ops_per_slab: 'int', placement: 'RingPlacement | None' = None, role_test: 'Callable[[], Any] | None' = None)",
+   "kind": "class",
+   "members": {
+    "begin_trip": "(self, kiv: 'Any', step: 'Any')",
+    "drain": "(self) -> 'None'",
+    "issue": "(self, thunks: 'Sequence[Thunk]') -> 'None'",
+    "next_k": "(self, kiv: 'Any', step: 'int', last_k: 'Any') -> 'Any'",
+    "place_dma": "(self, dma: 'Sequence[Thunk]') -> 'List[Thunk]'",
+    "prologue": "(self, slab_ops: 'Callable[[int], Sequence[Thunk]]') -> 'None'",
+    "run_trip": "(self, dma: 'Sequence[Thunk]', mfma_stream: 'Callable[[List[Any]], List[Thunk]]', accs: 'List[Any]') -> 'List[Any]'"
+   }
+  },
+  "RingPlacement": {
+   "fields": [
+    "dma_pos: str = 'pre'",
+    "dma_spread: float = 0.0",
+    "guard: str = 'stream'"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "SlabPipeline": {
+   "init": "(self, b: 'Any', placement: 'Placement | None' = None)",
+   "kind": "class",
+   "members": {
+    "barrier": "(self) -> 'None'",
+    "fence": "(self) -> 'None'",
+    "phase_a": "(self, mfmas: 'Sequence[Thunk]', loads: 'Sequence[Thunk]', reads: 'Sequence[Thunk]') -> 'None'",
+    "phase_b1": "(self, mfmas: 'Sequence[Thunk]', writes: 'Sequence[Thunk]') -> 'List[Thunk]'",
+    "phase_b2": "(self, mfmas: 'Sequence[Thunk]', reads: 'Sequence[Thunk]') -> 'None'",
+    "split_loads": "(self, loads: 'Sequence[Thunk]', phases: 'int') -> 'List[List[Thunk]]'"
+   }
+  },
+  "TwoSlotPipeline": {
+   "init": "(self, b: 'Any', placement: 'TwoSlotPlacement | None' = None)",
+   "kind": "class",
+   "members": {
+    "ahead": "(self, kiv: 'Any', loop: \"'KLoop'\") -> 'Any'",
+    "barrier": "(self) -> 'None'",
+    "lookahead": "property",
+    "pipe_trip": "(self, loads: 'Sequence[Thunk]', halves: 'Callable[[], Tuple[Sequence[Thunk], Sequence[Thunk]]]', writes: 'Callable[[], Sequence[Thunk]]', reads: 'Callable[[], Sequence[Thunk]]') -> 'None'",
+    "prologue_ahead": "(self, loop: \"'KLoop'\") -> 'List[Any]'",
+    "simple_trip": "(self, loads: 'Sequence[Thunk]', reads: 'Callable[[], Sequence[Thunk]]', mfmas: 'Callable[[], Sequence[Thunk]]', writes: 'Callable[[], Sequence[Thunk]]') -> 'None'",
+    "slots": "(self, kiv: 'Any', step: 'Any') -> 'Tuple[Any, Any]'"
+   }
+  },
+  "TwoSlotPlacement": {
+   "fields": [
+    "schedule: str = 'simple'",
+    "depth: int = 1",
+    "prio: int = 0",
+    "fence: bool = True"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "spread_slots": {
+   "kind": "function",
+   "signature": "(n_ops: 'int', n_items: 'int', first: 'int', last: 'int') -> 'Dict[int, List[int]]'"
+  }
+ },
+ "swizzle": {
+  "XorSwizzle": {
+   "fields": [
+    "row_bytes: int",
+    "shift: int",
+    "left: int = 0",
+    "chunk_bytes: int = 16",
+    "limit: int = 0"
+   ],
+   "kind": "class",
+   "members": {
+    "chunks": "property",
+    "formula": "(self) -> 'str'",
+    "graph": "(self, rows: 'int')",
+    "lds_swizzle": "(self, elem_bytes: 'int') -> 'Callable'",
+    "physical_chunk": "(self, row: 'int', chunk: 'int') -> 'int'",
+    "span": "property",
+    "values": "property",
+    "xor_value": "(self, row: 'int') -> 'int'"
+   }
+  },
+  "conflict_free_swizzles": {
+   "kind": "function",
+   "signature": "(target: 'str', row_bytes: 'int', *, max_shift: 'int' = 4) -> 'List[XorSwizzle]'"
+  },
+  "conflict_groups": {
+   "kind": "function",
+   "signature": "(target: 'str', sw: 'XorSwizzle') -> 'Tuple[int, int]'"
+  },
+  "derive_swizzle": {
+   "kind": "function",
+   "signature": "(target: 'str', row_bytes: 'int') -> 'XorSwizzle'"
+  }
+ },
+ "sync": {
+  "Counter": {
+   "init": "(self, *args, **kwds)",
+   "kind": "class",
+   "members": {}
+  },
+  "RingWaitFinding": {
+   "fields": [
+    "loop: str",
+    "written: int",
+    "derived: Optional[int]",
+    "prologue_ops: Optional[int]",
+    "trip_ops: int",
+    "note: str = ''"
+   ],
+   "kind": "class",
+   "members": {
+    "checked": "property",
+    "ok": "property"
+   }
+  },
+  "SyncLedger": {
+   "fields": [
+    "target: Any",
+    "_pending: List[Token] = <factory>",
+    "_serial: int = 0",
+    "_limits: Dict[Counter, int] = <factory>",
+    "clamps: List[Tuple[Counter, int, int]] = <factory>"
+   ],
+   "kind": "class",
+   "members": {
+    "barrier": "(self, b: 'Any', kind: 'str' = 'lds') -> 'None'",
+    "derived_counts": "(self, *tokens: 'Token') -> 'Dict[Counter, int]'",
+    "drain": "(self, b: 'Any', counter: 'Counter') -> 'Dict[Counter, int]'",
+    "fork": "(self, inherit: 'bool' = True) -> \"'SyncLedger'\"",
+    "issue": "(self, counter: 'Counter', ops: 'int', *, ring: 'str' = '', ordered: 'bool' = True) -> 'Token'",
+    "loop": "(self) -> \"Iterator['SyncLedger']\"",
+    "oldest": "(self, ring: 'str') -> 'Token'",
+    "pending": "(self, counter: 'Counter', ring: 'Optional[str]' = None) -> 'List[Token]'",
+    "wait": "(self, b: 'Any', *tokens: 'Token') -> 'Dict[Counter, int]'",
+    "wait_counts": "(self, *tokens: 'Token') -> 'Dict[Counter, int]'"
+   }
+  },
+  "Token": {
+   "fields": [
+    "counter: Counter",
+    "serial: int",
+    "ops: int",
+    "ring: str = ''",
+    "ordered: bool = True"
+   ],
+   "kind": "class",
+   "members": {}
+  },
+  "WaitError": {
+   "init": "(self, /, *args, **kwargs)",
+   "kind": "class",
+   "members": {}
+  },
+  "audit_ring_waits": {
+   "kind": "function",
+   "signature": "(kernel: 'Any') -> 'List[RingWaitFinding]'"
+  },
+  "barrier": {
+   "kind": "function",
+   "signature": "(b: 'Any', kind: 'str' = 'lds') -> 'None'"
+  },
+  "counter_limits": {
+   "kind": "function",
+   "signature": "(target: 'Any') -> 'Dict[Counter, int]'"
+  },
+  "fence": {
+   "kind": "function",
+   "signature": "(b: 'Any') -> 'None'"
+  },
+  "priority": {
+   "kind": "function",
+   "signature": "(b: 'Any', level: 'int') -> 'None'"
+  }
+ }
+}

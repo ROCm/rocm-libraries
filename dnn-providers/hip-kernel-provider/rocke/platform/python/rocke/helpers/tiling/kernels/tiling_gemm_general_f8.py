@@ -631,7 +631,7 @@ def run_general_f8(
     waves_m, waves_n = cfg.get("waves_m", 4), cfg.get("waves_n", 2)
     builder = build_dma_gemm_f8
     if cfg.pop("atom", False):
-        from .tiling_gemm_atom_dma_f8 import build_atom_dma_f8 as builder
+        from rocke.kernels.gemm.atom_dma_f8 import build_atom_dma_f8 as builder
 
         # The die count comes from the device profile; `schedule` is unused by both builders.
         cfg.pop("xcds", None)

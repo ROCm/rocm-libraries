@@ -1864,9 +1864,9 @@ def run_general(
     atom_k32 = cfg.pop("atom_k32", False)
     if atom_k32 or cfg.pop("atom_k64", False):
         if atom_k32:
-            from .tiling_gemm_atom_k32 import build_atom_k32 as builder
+            from rocke.kernels.gemm.atom_k32 import build_atom_k32 as builder
         else:
-            from .tiling_gemm_atom_k64 import build_atom_k64 as builder
+            from rocke.kernels.gemm.atom_k64 import build_atom_k64 as builder
 
         if "device" not in cfg:
             # The profile describes the device the kernel runs on, so it takes the device's arch,
@@ -1876,7 +1876,7 @@ def run_general(
 
             cfg["device"] = device_profile(get_device_arch(0) or arch)
     elif cfg.pop("atom_dma", False):
-        from .tiling_gemm_atom_dma import build_atom_dma as builder
+        from rocke.kernels.gemm.atom_dma import build_atom_dma as builder
 
         if not cfg.pop("dma", True):
             # select_config picks the register-staged kernel: K is not a multiple of 64.

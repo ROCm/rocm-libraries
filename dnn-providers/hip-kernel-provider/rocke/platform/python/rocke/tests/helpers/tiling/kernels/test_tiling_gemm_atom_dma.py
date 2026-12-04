@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("rocke.helpers.compile", reason="rocke substrate required")
 
-from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma import build_atom_dma
+from rocke.kernels.gemm.atom_dma import build_atom_dma
 from rocke.helpers.tiling.kernels.tiling_gemm_general import (
     build_dma_gemm,
     select_config,

@@ -20,6 +20,7 @@ Movers:
   K offset in the scalar offset, pass offset as a constant), the idle lanes of a partial last pass,
   and the swizzled LDS index.
 - `MmaOperandReader` reads the operand pieces of a 16-row matrix atom from an `LdsTile` with `L2R`.
+- `GlobalMatrix` is a K-contiguous global operand: it gives the buffer resource the movers read.
 - `select_g2l_mover(target, bytes_per_lane)` names the mover a target supports: `async_lds` when the
   LDS-DMA instruction moves `bytes_per_lane` bytes, else `reg_staged`.
 
@@ -44,6 +45,7 @@ __all__ = [
     "select_g2l_mover",
     "RegStagedTileCopy",
     "MmaOperandReader",
+    "GlobalMatrix",
 ]
 
 # The immediate byte offset of ds_read / ds_write is 16 bits.
@@ -184,6 +186,42 @@ def select_g2l_mover(target: Any, bytes_per_lane: int = 16) -> str:
         return "async_lds"
     G2R(bytes_per_lane).supported(target).require()
     return "reg_staged"
+
+
+# -- the global operand ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class GlobalMatrix:
+    """A `(rows, cols)` row-major global operand of `dtype` (K-contiguous: `cols` is K).
+
+    `resource` gives the buffer resource of the whole matrix; the bound covers `rows * cols` elements,
+    so a load past it returns zeros. The byte offsets of the buffer ops are 32-bit: the matrix must be
+    smaller than 2 GiB.
+    """
+
+    rows: int
+    cols: int
+    dtype: Any
+
+    @property
+    def row_bytes(self) -> int:
+        """The row stride in bytes (the movers take it)."""
+        from ..core.ir import type_bytes
+
+        return self.cols * type_bytes(self.dtype)
+
+    @property
+    def nbytes(self) -> int:
+        return self.rows * self.row_bytes
+
+    def __post_init__(self) -> None:
+        if self.nbytes >= 2**31:
+            raise ValueError(
+                f"operand of {self.nbytes} bytes exceeds the 2 GiB buffer range"
+            )
+
+    def resource(self, b: Any, ptr: Any) -> Any:
+        """The buffer resource of the matrix at `ptr`."""
+        return b.buffer_rsrc(ptr, b.const_i32(self.nbytes))
 
 
 # -- the register-staged mover --------------------------------------------------------------------
@@ -510,6 +548,10 @@ class MmaOperandReader:
             origin = b.add(origin, b.const_i32(lds_base))
         return b.add(lane_offset, origin)
 
+    def slot_row(self, b: Any, slot: Any) -> Any:
+        """First row of ring slot `slot` (an IR value) of a ring of tiles stored back to back."""
+        return b.mul(slot, b.const_i32(self.tile.rows))
+
     def at_slot(self, b: Any, base: Any, slot: Any) -> Any:
         """Move a base to LDS slot `slot` (an IR value) of a ring of tiles stored back to back."""
         return b.add(base, b.mul(slot, b.const_i32(self.tile.rows * self.tile.cols)))
@@ -628,6 +670,11 @@ class AsyncLdsTileCopy:
     @property
     def ring_bytes(self) -> int:
         return self.stages * self.slot_bytes
+
+    @property
+    def ring_elems(self) -> int:
+        """The ring size in tile elements: the offset of a buffer placed after the ring."""
+        return self.ring_bytes // self.elem_bytes
 
     def lane_coords(self, b: Any, lane: Any) -> Tuple[Any, Any]:
         """`(row in the op, logical chunk to read)` of lane `lane`."""

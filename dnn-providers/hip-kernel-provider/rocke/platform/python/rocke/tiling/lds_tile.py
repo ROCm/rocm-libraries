@@ -33,7 +33,7 @@ from typing import Any
 from .descriptors import TensorDesc, make_tensor_desc
 from .swizzle import CHUNK_BYTES, XorSwizzle
 
-__all__ = ["LdsTile", "make_lds_tile"]
+__all__ = ["LdsTile", "make_lds_tile", "lds_buffer", "lds_addresses"]
 
 
 def _log2(n: int) -> int:
@@ -160,3 +160,33 @@ def make_lds_tile(
     if swizzle is None:
         swizzle = XorSwizzle(row_bytes, 0, _log2(row_bytes // CHUNK_BYTES))
     return LdsTile(make_tensor_desc((rows, cols), (cols, 1), dtype), swizzle)
+
+
+# -- LDS buffers ----------------------------------------------------------------------------------
+def lds_buffer(
+    b: Any, dtype: Any, *, elems: int = 0, nbytes: int = 0, name: str = "lds"
+) -> Any:
+    """Allocate one LDS buffer of `elems` elements (or `nbytes` bytes) of `dtype`. The tiles and the
+    movers say how much space they need (`lds_elems`, `ring_bytes`); the kernel adds them up.
+    """
+    from ..core.ir import type_bytes
+
+    if bool(elems) == bool(nbytes):
+        raise ValueError("pass exactly one of elems= and nbytes=")
+    if nbytes:
+        if nbytes % type_bytes(dtype):
+            raise ValueError(f"{nbytes} bytes is not a whole number of {dtype.name}")
+        elems = nbytes // type_bytes(dtype)
+    return b.smem_alloc(dtype, [elems], name_hint=name)
+
+
+def lds_addresses(b: Any, buf: Any, offsets: Any = (0,)) -> list:
+    """LDS addresses of `buf` plus each byte offset in `offsets` (one address cast, then one pointer
+    add per non-zero offset). The DMA movers take these as their slot bases."""
+    from ..core.ir import I64
+
+    base = b.smem_addr_of(buf)
+    return [
+        base if not off else b.smem_ptr_add(base, b.sext(b.const_i32(off), I64))
+        for off in offsets
+    ]
