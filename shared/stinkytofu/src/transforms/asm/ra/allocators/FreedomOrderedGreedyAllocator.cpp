@@ -98,7 +98,7 @@ const char* FreedomOrderedGreedyAllocator::name() const {
 AllocatorCapabilities FreedomOrderedGreedyAllocator::capabilities() const {
     // Ordering changes which register a value gets, not what lowering has to do
     // about it, so this claims exactly what the other greedy policies claim.
-    return {};
+    return {.plansBanks = true};
 }
 
 Expected<AllocationResult> FreedomOrderedGreedyAllocator::allocate(

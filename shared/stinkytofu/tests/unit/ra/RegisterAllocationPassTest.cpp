@@ -1673,14 +1673,16 @@ using Quadrant = RegisterAllocationOptions::Quadrant;
 
 /// Colours as the producer did under one bank choice only, read from the
 /// context as the greedy reads it, and records the choice of every attempt.
+/// It plans banks unless told it does not.
 class ColoursUnderOneBank : public RegisterAllocator {
    public:
-    explicit ColoursUnderOneBank(std::optional<Quadrant> colours) : colours_(colours) {}
+    explicit ColoursUnderOneBank(std::optional<Quadrant> colours, bool plans = true)
+        : colours_(colours), plans_(plans) {}
     const char* name() const override {
         return "colours-under-one-bank";
     }
     AllocatorCapabilities capabilities() const override {
-        return {};
+        return {.plansBanks = plans_};
     }
     Expected<AllocationResult> allocate(const AllocationContext& context) override {
         const Quadrant bank = context.bankCost != nullptr      ? Quadrant::Plan
@@ -1697,6 +1699,7 @@ class ColoursUnderOneBank : public RegisterAllocator {
 
    private:
     std::optional<Quadrant> colours_;
+    bool plans_ = true;
 };
 
 AsmCapsConfig withVgprBanks() {
@@ -1718,6 +1721,25 @@ TEST_F(RegisterAllocationPassTest, QuadrantAutoTriesPreferAndThenPlanOnlyAfterAn
     ASSERT_TRUE(allocateRegisters(*func, planned, options).hasValue());
     EXPECT_EQ(planned.tried,
               (std::vector<Quadrant>{Quadrant::Any, Quadrant::Prefer, Quadrant::Plan}));
+}
+
+TEST_F(RegisterAllocationPassTest, QuadrantAutoTriesNoPlanWithoutAnAllocatorThatPlans) {
+    // Given a plan, an allocator that plans no bank would colour as it did
+    // under quadrant=any, so the plan is not tried.
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.quadrant = Quadrant::Auto;
+    options.caps = withVgprBanks();
+
+    ColoursUnderOneBank unplanned(std::nullopt, /*plans=*/false);
+    Expected<AllocationResult> result = allocateRegisters(*func, unplanned, options);
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(unplanned.tried, (std::vector<Quadrant>{Quadrant::Any, Quadrant::Prefer}));
+    EXPECT_EQ(result.getError(),
+              "@kernel: refused under every bank choice quadrant=auto tries\n"
+              "  quadrant=any: no room in the banks\n"
+              "  quadrant=prefer: no room in the banks");
 }
 
 TEST_F(RegisterAllocationPassTest, QuadrantAutoIsAnyWhenAnyColours) {

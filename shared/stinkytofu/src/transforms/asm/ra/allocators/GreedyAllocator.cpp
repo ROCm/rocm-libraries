@@ -194,6 +194,14 @@ class Greedy {
         if (mayFoldPairs_) foldPairs();
         measure();
         if (mayPlan_) plannedBlocks_ = planBanks(blocks_, context_);
+        // Placed without a plan, the blocks would go where the run before this
+        // one put them.
+        if (mayPlan_ && plannedBlocks_ == 0 && context_.planOnly) {
+            return Expected<AllocationResult>::Error(
+                "@" + context_.function.getName() +
+                ": the bank plan gives no block a bank, so it places as the colouring without a "
+                "plan did");
+        }
         const bool placedAll = place();
         if (!context_.blockDumpPath.empty()) dumpBlocks();
         if (!placedAll) return fail(error_);
@@ -1338,14 +1346,24 @@ Expected<AllocationResult> runGreedyPlacement(const AllocationContext& context, 
     if (!followHints && context.bankCost != nullptr) {
         Greedy planned(context, followHints, policy, mayFold, /*mayPlan=*/true);
         Expected<AllocationResult> result = planned.run();
-        // With nothing to plan, that was an unplanned run already.
-        if (planned.plannedBlocks() == 0)
+        // With nothing to plan, that was an unplanned run already, unless
+        // planOnly stopped it before it placed anything.
+        if (planned.plannedBlocks() == 0) {
+            if (context.planOnly) return result;
             return withoutFoldsIfNeeded(context, followHints, policy, planned, std::move(result));
+        }
         if (context.planOutcome != nullptr) {
             context.planOutcome->planned = planned.plannedBlocks();
             context.planOutcome->honoured = planned.honouredBlocks();
         }
         if (result.hasValue()) return result;
+        // The colouring without a plan was tried already, so the plan's refusal
+        // is the answer. Splitting goes by what that colouring advised, as it
+        // does without planOnly, where the run after this one advises again.
+        if (context.planOnly) {
+            if (context.splitAdvice != nullptr) *context.splitAdvice = {};
+            return result;
+        }
         planRefusal = withoutFunctionName(context.function, result.getError());
     }
 
@@ -1378,7 +1396,8 @@ const char* GreedyAllocator::name() const {
 
 AllocatorCapabilities GreedyAllocator::capabilities() const {
     // Affinity sets keep a merge and its inputs on one register, and no range is
-    // ever split, so lowering needs neither copy insertion nor scratch.
+    // ever split, so lowering needs neither copy insertion nor scratch. It
+    // follows the producer's numbering, so it plans no bank.
     return {};
 }
 
@@ -1391,7 +1410,7 @@ const char* CompactingGreedyAllocator::name() const {
 }
 
 AllocatorCapabilities CompactingGreedyAllocator::capabilities() const {
-    return {};
+    return {.plansBanks = true};
 }
 
 Expected<AllocationResult> CompactingGreedyAllocator::allocate(const AllocationContext& context) {
