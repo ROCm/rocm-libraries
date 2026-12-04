@@ -2423,4 +2423,169 @@ INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
                          TestShippedFirstPass,
                          ::testing::Values("sdpa_fwd", "sdpa_bwd"));
 
+namespace
+{
+
+/// Twenty-four combinations (the values of `mode`) for a search on several threads. Against
+/// the oracle of the test below, `served` is first admitted in the ninth and `late` fits only
+/// two late ones, so the floor key changes while later runs are under way; `refused` sits
+/// past what it serves, so its floor stays open over many combinations and closes a draw at a
+/// time.
+OperationMetadata twentyFourModes()
+{
+    return metadataFor(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": {
+        "M":    { "type": "int64" },
+        "N":    { "type": "int64" },
+        "mode": { "type": "enum", "values": ["a", "b", "c", "d", "e", "f", "g", "h",
+                                             "i", "j", "k", "l", "m", "n", "o", "p",
+                                             "q", "r", "s", "t", "u", "v", "w", "x"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "f", "source": "x.hpp", "arguments": [] },
+      "constraints": [ { "<=": ["$q.N", "$q.M"] } ],
+      "archetypes": [
+        { "name": "served",  "values": { "M": [100, 200], "N": [100] } },
+        { "name": "refused", "values": { "M": [3000, 3100, 3200, 3300, 3400, 3500],
+                                         "N": [100, 200] } },
+        { "name": "late",    "values": { "mode": ["s", "t"], "M": [500], "N": [20] } }],
+      "neighbourhood": {
+        "M": { "kind": "scale", "factors": [0.5, 1, 2] },
+        "N": { "kind": "scale", "factors": [0.5, 1, 2] }
+      },
+      "mixture": { "archetypes": 0.3, "neighbourhood": 0.3, "exploration": 0.4 }
+    })");
+}
+
+/// Everything a search reports, in its order, one line per fact.
+std::vector<std::string> everythingReported(const ProblemCorpus& corpus)
+{
+    std::vector<std::string> lines;
+    const auto add = [&lines](const std::string& what, const auto& value) {
+        lines.push_back(what + " " + std::to_string(value));
+    };
+    for(const auto& combination : corpus.combinations)
+    {
+        lines.push_back("combination " + detail::describe(combination.categorical));
+        for(const auto& point : combination.problems)
+        {
+            lines.push_back("problem " + detail::describe(point));
+        }
+        for(const auto which : combination.archetypeOf)
+        {
+            add("archetype", which);
+        }
+        add("from archetypes", combination.fromArchetypes);
+        add("from neighbourhood", combination.fromNeighbourhood);
+        add("from exploration", combination.fromExploration);
+        add("saturated", combination.saturated);
+        add("capped", combination.searchCapped);
+        add("oracle calls", combination.stats.oracleCalls);
+        add("distinct", combination.stats.distinct);
+        add("seeds found", combination.stats.seedsFound);
+        for(const auto& edge : combination.lowest)
+        {
+            lines.push_back("lowest " + detail::describe(edge));
+        }
+        for(const auto& edge : combination.highest)
+        {
+            lines.push_back("highest " + detail::describe(edge));
+        }
+    }
+    for(const auto& tally : corpus.archetypes)
+    {
+        lines.push_back("tally " + tally.name);
+        add("drawn", tally.drawn);
+        add("refused by constraints", tally.refusedByConstraints);
+        add("refused by oracle", tally.refusedByOracle);
+        add("admitted", tally.admitted);
+        add("held", tally.held);
+        for(const auto& point : tally.refused)
+        {
+            lines.push_back("refused " + detail::describe(point));
+        }
+    }
+    for(const auto& line : corpus.skippedCombinations)
+    {
+        lines.push_back("skipped " + line);
+    }
+    for(const auto& line : corpus.shortfall)
+    {
+        lines.push_back("short " + line);
+    }
+    for(const auto& point : corpus.heldReached)
+    {
+        lines.push_back("held " + detail::describe(point));
+    }
+    add("rejections", corpus.constraintRejections);
+    add("admissions", corpus.constraintAdmissions);
+    const auto& account = corpus.search;
+    add("searched", account.searched);
+    add("seed checks", account.seedChecks);
+    add("seeds accepted", account.seedsAccepted);
+    add("draw checks", account.drawChecks);
+    add("draws accepted", account.drawsAccepted);
+    add("walk checks", account.walkChecks);
+    add("no seed accepted", account.noSeedAccepted);
+    add("recovered by draws", account.recoveredByDraws);
+    add("found nothing", account.foundNothing);
+    return lines;
+}
+
+} // namespace
+
+TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
+{
+    // Combinations run ahead on other threads, under an archetype floor the ones before them
+    // can still change; growth rounds search side by side. Each must reach exactly what one
+    // thread does, in the same order, with the same account.
+    const auto metadata = twentyFourModes();
+    // A function of the point alone, as an engine's answer is. `x` serves nothing; `a` to `h`
+    // serve a corner too small for their share, so growth spends them and splits the need
+    // again over the rest in later rounds, and refuse the `served` archetype, which is first
+    // admitted in `i`.
+    const ProblemOracle serves = [](const ProblemPoint& point) {
+        const auto m = std::get<int64_t>(point.at("M"));
+        const auto n = std::get<int64_t>(point.at("N"));
+        const auto& mode = std::get<std::string>(point.at("mode"));
+        if(mode == "x")
+        {
+            return false;
+        }
+        if(mode < "i")
+        {
+            return m <= 8 && n <= 8;
+        }
+        return m < 3000 && m * n <= 20000;
+    };
+    const ProblemOracle held = [](const ProblemPoint& point) {
+        return (std::get<int64_t>(point.at("M")) + std::get<int64_t>(point.at("N"))) % 16 == 0;
+    };
+    ExplorationRequest request;
+    request.pointsPerCombination = 6;
+    request.budgetPerCombination = 300;
+    request.budgetGrowthLimit = 16;
+    request.corpusTarget = 2000;
+    request.anchorScaling = true;
+    request.seed = 9;
+
+    const auto corpus = exploreProblemSpace(metadata, request, serves, held);
+    ASSERT_GE(corpus.problems().size(), 1500U) << "the growth the threads share did not run";
+    const auto alone = everythingReported(corpus);
+    for(const size_t threads : {3U, 8U})
+    {
+        const std::vector<ProblemOracle> oracles(threads, serves);
+        const auto spread
+            = everythingReported(exploreProblemSpace(metadata, request, oracles, held));
+        ASSERT_EQ(spread.size(), alone.size()) << threads << " threads";
+        for(size_t line = 0; line < alone.size(); ++line)
+        {
+            ASSERT_EQ(spread[line], alone[line]) << threads << " threads, line " << line;
+        }
+    }
+}
+
 } // namespace hipdnn_corpus_gen

@@ -655,6 +655,32 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
         }
     }
 
+    const auto total = [&lanes]() {
+        int64_t sum = 0;
+        for(const auto& lane : lanes)
+        {
+            sum += static_cast<int64_t>(lane.fresh.size());
+        }
+        return sum;
+    };
+
+    const auto report = [&]() {
+        if(!request.progress)
+        {
+            return;
+        }
+        SearchProgress progress;
+        // Named as the quota it fills is keyed.
+        progress.stage = "focus ";
+        progress.stage
+            += focus.formAxis.empty() ? focus.label : formQuotaKey(focus.formAxis, focus.label);
+        progress.done = total();
+        progress.total = wanted;
+        progress.unit = "problems";
+        progress.queries = outcome.queries;
+        request.progress(progress);
+    };
+
     const auto run = [&](Lane& lane) {
         const ShapeOracle oracle = [&](const Shape& shape) {
             const auto known = lane.memo.find(shape);
@@ -702,16 +728,8 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             }
             lane.fresh.push_back(std::move(point));
         }
+        report();
         return found.stats.distinct;
-    };
-
-    const auto total = [&lanes]() {
-        int64_t sum = 0;
-        for(const auto& lane : lanes)
-        {
-            sum += static_cast<int64_t>(lane.fresh.size());
-        }
-        return sum;
     };
 
     // Probe a lane at the first pass's probe budget, as the main search does: a combination the

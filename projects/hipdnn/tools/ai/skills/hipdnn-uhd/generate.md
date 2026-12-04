@@ -100,12 +100,17 @@ binding decides everything below:
      [--per-combination 150] [--max-bytes 4294967296] \
      --seed <unused seed> --bench-path <build>/bin/hipdnn_bench \
      [--exclude-corpus <each active set>/<op>/manifest.json ...] [--keep q.<p>=<v> ...] \
-     [--kdp-root <pack or dir>]
+     [--kdp-root <pack or dir>] [--threads <n>]
    ```
    Run the operations' commands at the same time, one process each: every input above is per
    operation, so each set is the same as when they run one after another, and the step takes
    as long as its slowest operation rather than their sum. corpus_gen only asks the engine
    whether it serves each graph and launches no kernel, so the processes can share the GPU.
+   `--threads <n>` searches on n threads, each with its own hipDNN handle, and makes the same
+   set for any n; give the operations running at once about the host's cores between them.
+   With an engine the gain grows slowly past 8 threads (a FlyDSL `sdpa_fwd` set on gfx1100:
+   3.9 times faster at 8, 4.7 at 16). A search past a minute prints a progress line to stderr
+   once a minute.
    Pass `--per-combination 150` for `sdpa_fwd` only: its default first pass is too small to
    hold every form evenly at `--count 2000` ([corpus-facets.md](corpus-facets.md), §2). Pass
    `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768

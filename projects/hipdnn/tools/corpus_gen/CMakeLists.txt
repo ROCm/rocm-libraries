@@ -10,8 +10,10 @@ add_library(hipdnn_corpus_gen INTERFACE)
 target_include_directories(hipdnn_corpus_gen
     INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 
-# Reuses the shared §6.2 expression parser/interpreter rather than a second evaluator.
-target_link_libraries(hipdnn_corpus_gen INTERFACE hipdnn_plugin_sdk hipdnn_flatbuffers_sdk hipdnn_tools_common)
+# Reuses the shared §6.2 expression parser/interpreter rather than a second evaluator. The
+# search runs on threads of its own (exploreProblemSpace, `--threads`).
+find_package(Threads REQUIRED)
+target_link_libraries(hipdnn_corpus_gen INTERFACE hipdnn_plugin_sdk hipdnn_flatbuffers_sdk hipdnn_tools_common Threads::Threads)
 
 if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
     add_executable(hipdnn_corpus_gen_tool CorpusGen.cpp)
@@ -54,6 +56,7 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             "restarts_zero|--without-engine,--operations,.,--restarts,0|1|--restarts needs a number of at least 1"
             "share_negative|--without-engine,--operations,.,--model-share,-0.5|1|--model-share needs a number of at least 0"
             "seed_negative|--without-engine,--operations,.,--seed,-1|1|--seed needs a number of at least 0"
+            "threads_zero|--without-engine,--operations,.,--threads,0|1|--threads needs a number of at least 1"
             "kdp_root_missing|--without-engine,--operations,${CMAKE_CURRENT_SOURCE_DIR}/operations,--operation,matmul,--kdp-root,no-such-dir|1|does not exist"
             "model_shapes_missing|--without-engine,--operations,${CMAKE_CURRENT_SOURCE_DIR}/operations,--operation,matmul,--model-shapes,no-such.csv|1|cannot be read"
             "engine_id_unsigned|--engine-id,17768770578713086094,--help|0|Usage:"
