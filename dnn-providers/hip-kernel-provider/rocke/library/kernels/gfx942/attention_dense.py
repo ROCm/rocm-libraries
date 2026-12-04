@@ -283,7 +283,6 @@ from kernels.common._attention_dense_strides import (
     emit_dense_slab_ptr,
     packed_launch_strides,
 )
-from kernels.common._spec_checks import require_bool
 
 LOG2E = 1.4426950408889634
 _DTYPE_IR = {"bf16": BF16, "fp16": F16}
@@ -553,10 +552,6 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   tile's score, softmax and PV step; staging and barriers stay in every wave.
     #   Off by default; the dispatch narrow-window geometry turns it on.
     window_wave_skip: bool = field(default=False, kw_only=True)
-    # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
-    #   [B, Hq, Sq, 1] through a trailing ``lse_ptr`` kernel argument. Off by default;
-    #   off emits no new IR, so the shipped kernel and its goldens are unchanged.
-    emit_lse: bool = field(default=False, kw_only=True)
     # kv_segments: split each work item's KV range into this many contiguous
     #   segments, one CTA each, on the default grid. Each segment writes its
     #   unnormalized FP32 partial O plus its running max / denominator to a
@@ -577,9 +572,6 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   ``use_additive_bias``; a value other than None with the bias off is rejected,
     #   and with it off the field never reaches the name or the IR.
     use_bias_x4: bool | None = field(default=None, kw_only=True)
-
-    def _emits_lse(self) -> bool:
-        return self.emit_lse
 
     def _auto_alibi_mode(self) -> str:
         if self.head_size == 64:
@@ -608,7 +600,6 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        require_bool("emit_lse", self.emit_lse)
         # Reject, never coerce: bool("false") is True, so a truthiness read would
         # silently build the CFVST kernel the caller asked to turn off.
         if self.use_cfvst is not None and type(self.use_cfvst) is not bool:

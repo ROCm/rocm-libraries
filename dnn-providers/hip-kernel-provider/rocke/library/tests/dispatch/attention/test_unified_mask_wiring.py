@@ -832,6 +832,33 @@ class TestBandLowering(unittest.TestCase):
 
 
 class TestMaskGates(unittest.TestCase):
+    def test_alibi_is_refused_on_arches_without_an_alibi_kernel(self):
+        from dispatch.attention.common import _unified_path_coverage, attention_problem
+
+        # gfx1250's shape runs plain on split-KV, so only ALiBi refuses it.
+        gfx1250 = dict(
+            arch="gfx1250", nhead_k=4, hdim_q=64, hdim_v=64, kv_block_size=32
+        )
+        for kw, path in (
+            (gfx1250, "2d"),
+            (gfx1250, "3d"),
+            (dict(arch="gfx1151"), "2d"),
+            (dict(arch="gfx1151"), "3d"),
+        ):
+            req = _req(mask_type=BOTTOM_RIGHT, use_alibi=True, **kw)
+            with self.subTest(arch=kw["arch"], path=path):
+                ok, why = _unified_path_coverage(
+                    req, attention_problem(req), path, kw["arch"]
+                )
+                self.assertFalse(ok)
+                if kw is gfx1250:
+                    self.assertIn("ALiBi", why)
+        plain = _req(mask_type=BOTTOM_RIGHT, seqlen_q=1, **gfx1250)
+        ok, why = _unified_path_coverage(
+            plain, attention_problem(plain), "3d", "gfx1250"
+        )
+        self.assertTrue(ok, why)
+
     def test_gates_reject_right_bound_with_alibi_or_qq_bias(self):
         for over in (dict(use_alibi=True), dict(use_qq_bias=True)):
             problem = au.UnifiedAttentionProblem(**_problem_kw(right_bound=-1, **over))
@@ -1057,6 +1084,41 @@ class TestTuningBindingAlibiSlopes(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, match):
                     binding.launch(alibi_slopes=slopes)
+
+
+class TestTuningContractAlibi(unittest.TestCase):
+    """A kernel spec whose ALiBi flag disagrees with the problem would run and
+    drop or add the term, so the tuning contract refuses it."""
+
+    def test_binding_rejects_a_kernel_spec_that_disagrees_on_alibi(self):
+        from dispatch.attention.bindings import validate_tuning_attention_contract
+        from dispatch.attention.common import _tuning_problem
+
+        for arch in ("gfx942", "gfx950"):
+            for spec_id, kw in (
+                (f"{arch}_u2d_narrow_nw1_mw16_t1xb_llvm", _CASES["unified_2d"][1]),
+                (f"{arch}_u3d_splitkv_seg16_t1xb", _CASES["unified_3d"][1]),
+            ):
+                for alibi in (True, False):
+                    req = _req(
+                        arch=arch,
+                        mask_type=BOTTOM_RIGHT,
+                        use_alibi=alibi,
+                        algorithm="unified_tuning",
+                        spec_id=spec_id,
+                        **kw,
+                    )
+                    spec = dispatch_attention(req).spec
+                    spec = replace(
+                        spec, kernel_spec=replace(spec.kernel_spec, use_alibi=not alibi)
+                    )
+                    with self.subTest(spec_id=spec_id, alibi=alibi):
+                        with self.assertRaisesRegex(
+                            ValueError, "kernel_spec.use_alibi"
+                        ):
+                            validate_tuning_attention_contract(
+                                req, _tuning_problem(req), spec
+                            )
 
 
 if __name__ == "__main__":

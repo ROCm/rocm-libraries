@@ -184,7 +184,6 @@ from kernels.common._attention_dense_strides import (
     emit_dense_slab_ptr,
     packed_launch_strides,
 )
-from kernels.common._spec_checks import require_bool
 
 LOG2E = 1.4426950408889634
 
@@ -283,7 +282,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
 
     lds_v_row_pad: int = _DEFAULT_GFX950_LAYOUT["lds_v_row_pad"]
     wide_lds_dma: bool = False
-    emit_lse: bool = field(default=False, kw_only=True)
     # Keys the query may see AHEAD of its diagonal: key ``k`` is visible to the query
     # at diagonal position ``d`` iff ``k <= d + right_bound``. Only meaningful with
     # ``causal=True`` (0 = plain causal, the default; R > 0 = lookahead). ``causal=False``
@@ -309,9 +307,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     def kv_elem_bytes(self) -> int:
         """1 byte per stored K/V element under fp8 KV, else the shared 2."""
         return 1 if self.kv_storage_dtype == "fp8e4m3" else 2
-
-    def _emits_lse(self) -> bool:
-        return self.emit_lse
 
     def _supports_noncausal_window(self) -> bool:
         return True
@@ -428,7 +423,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 f"kv_storage_dtype must be None or one of "
                 f"{sorted(_KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
             )
-        require_bool("emit_lse", self.emit_lse)
         if self.lds_v_row_pad < 0 or self.lds_v_row_pad % 8 != 0:
             raise ValueError(
                 "lds_v_row_pad must be a non-negative multiple of 8 bf16 "

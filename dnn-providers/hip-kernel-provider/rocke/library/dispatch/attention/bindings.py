@@ -127,12 +127,20 @@ def validate_tuning_attention_contract(request, problem, spec) -> None:
                 f"with problem value {expected!r}"
             )
     # The kernel declares the bias params iff its spec has the flag, and the
-    # launcher packs them iff the problem does; kernargs are positional.
+    # launcher packs them iff the problem does; kernargs are positional. The
+    # ALiBi slope pointer is always declared, so an ALiBi mismatch would run
+    # and silently drop or add the term.
     spec_bias = bool(getattr(kernel_spec, "use_additive_bias", False))
     if spec_bias != problem.use_additive_bias:
         raise ValueError(
             f"kernel_spec.use_additive_bias={spec_bias} disagrees with "
             f"problem.use_additive_bias={problem.use_additive_bias}"
+        )
+    spec_alibi = bool(getattr(kernel_spec, "use_alibi", False))
+    if spec_alibi != problem.use_alibi:
+        raise ValueError(
+            f"kernel_spec.use_alibi={spec_alibi} disagrees with "
+            f"problem.use_alibi={problem.use_alibi}"
         )
     expected_kv_dtype = "fp8e4m3" if problem.use_fp8 else None
     if kernel_spec.kv_storage_dtype != expected_kv_dtype:

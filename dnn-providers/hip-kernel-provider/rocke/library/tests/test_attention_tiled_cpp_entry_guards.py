@@ -16,6 +16,9 @@ the same reason, instead of crashing.
 * ALiBi with sinks or LSE output off the top-left diagonal: the specs refuse
   the pairs the unified dispatch gate refuses, so a direct caller cannot build
   them either.
+* A fused ALiBi mode (the term folded into the scale op or the QK
+  accumulator) where softcap or a score bias sits between the scale and the
+  term, or on a 32x32 QK no fused variant implements: only post_score runs.
 
 Each case's Python half runs without the ``rocke_engine`` binding (an
 installed build); only the comparison with the C engine needs it. The C twin's
@@ -192,4 +195,55 @@ def test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python
     lower = getattr(rocke_engine, f"{arch}_attention_tiled_3d_lower_llvm")
     with pytest.raises(Exception) as cpp_err:
         lower({**dataclasses.asdict(spec), "reduce_emit_lse": True}, arch)
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+_NON_TRANSPOSED_32X32 = {
+    "gfx942": dict(
+        head_size=128,
+        block_size=64,
+        num_query_heads=32,
+        num_kv_heads=8,
+        num_warps=2,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32x8=True,
+    ),
+    "gfx950": dict(
+        head_size=64,
+        block_size=32,
+        num_query_heads=32,
+        num_kv_heads=32,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32=True,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "arch, spec_cls", [("gfx942", Gfx942Spec2D), ("gfx950", Gfx950Spec2D)]
+)
+@pytest.mark.parametrize("mode", ["pre_qk", "post_qk", "pre_qk_invariant"])
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("softcap", "is not supported on softcap"),
+        ("qq_bias", "is not supported with QQ"),
+        ("non_transposed_32x32", "is not supported on the non-transposed 32x32"),
+    ],
+)
+def test_fused_alibi_mode_refusals_like_python(arch, spec_cls, mode, case, reason):
+    if case == "non_transposed_32x32":
+        kw = {**_PROBLEM, **_NON_TRANSPOSED_32X32[arch]}
+    else:
+        kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8)
+        kw["has_softcap" if case == "softcap" else "use_qq_bias"] = True
+    post_score = spec_cls(**kw, use_alibi=True, alibi_mode="post_score")
+    with pytest.raises(ValueError, match=f"alibi_mode={mode} {reason}") as py_err:
+        spec_cls(**kw, use_alibi=True, alibi_mode=mode)
+    rocke_engine = pytest.importorskip("rocke_engine")
+    lower = getattr(rocke_engine, f"{arch}_attention_tiled_2d_lower_llvm")
+    with pytest.raises(Exception) as cpp_err:
+        lower({**dataclasses.asdict(post_score), "alibi_mode": mode}, arch)
     assert str(py_err.value) in str(cpp_err.value)

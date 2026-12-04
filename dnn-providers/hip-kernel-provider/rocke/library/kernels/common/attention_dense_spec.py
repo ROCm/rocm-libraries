@@ -18,7 +18,7 @@ from typing import Optional
 from rocke.core.ir import BF16, F16
 from rocke.helpers.spec import kernel_name_join
 
-from kernels.common._attention_alibi import ALIBI_MODES
+from kernels.common._attention_alibi import ALIBI_MODES, check_alibi_mode
 from kernels.common._spec_checks import require_bool
 from kernels.common._attention_dense_paged import paged_cache_bytes, paged_tile_check
 from kernels.common.attention_dense_decode import (
@@ -159,6 +159,9 @@ class AttentionDenseSpec:
     # arch's measured pick for the body (``resolved_alibi_mode``). Not mirrored in
     # C++ specs or hipDNN descriptors, which take "auto".
     alibi_mode: str = field(default="auto", kw_only=True)
+    # Also write the natural-log softmax normalizer (LSE) as FP32 [B, Hq, Sq, 1]
+    # through a trailing ``lse_ptr`` kernel argument. Off emits no new IR.
+    emit_lse: bool = field(default=False, kw_only=True)
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
@@ -183,17 +186,13 @@ class AttentionDenseSpec:
         a causal mask (cross-attention)."""
         return False
 
-    def _emits_lse(self) -> bool:
-        """Whether the kernel writes the LSE: the arch specs' ``emit_lse``; the base
-        spec has no LSE store."""
-        return False
-
     def _band_name_parts(self) -> tuple[str, ...]:
         """Name tokens for band options beyond causal / window (none in the base)."""
         return ()
 
     def __post_init__(self) -> None:
         require_bool("use_alibi", self.use_alibi)
+        require_bool("emit_lse", self.emit_lse)
         if self.dtype not in _DTYPE_IR:
             raise ValueError(
                 f"dtype must be one of {sorted(_DTYPE_IR)}, got {self.dtype}"
@@ -354,14 +353,17 @@ class AttentionDenseSpec:
                 raise ValueError(
                     "causal_bottom_right is not yet supported with paged KV"
                 )
-        if self.alibi_mode != "auto":
-            if not self.use_alibi:
-                raise ValueError("alibi_mode requires use_alibi")
-            if self.alibi_mode not in DENSE_ALIBI_MODES:
-                raise ValueError(
-                    f"alibi_mode must be 'auto' or one of "
-                    f"{sorted(DENSE_ALIBI_MODES)}, got {self.alibi_mode!r}"
-                )
+        # The dense bodies have none of the tiled 2D paths a fused mode refuses.
+        check_alibi_mode(
+            self.alibi_mode,
+            use_alibi=self.use_alibi,
+            has_softcap=False,
+            has_score_bias=False,
+            score_bias_kinds="",
+            non_transposed_32x32=False,
+            transposed_mask_limit=False,
+            modes=DENSE_ALIBI_MODES,
+        )
         if self.use_alibi:
             for name in ("paged", "varlen"):
                 if getattr(self, name):
@@ -377,7 +379,7 @@ class AttentionDenseSpec:
                 )
             # hipDNN defines ALiBi on the top-left diagonal only; off it, the LSE
             # depends on which query index the term uses (O does not).
-            if self.causal_bottom_right and self._emits_lse():
+            if self.causal_bottom_right and self.emit_lse:
                 raise ValueError(
                     "use_alibi with causal_bottom_right does not support emit_lse"
                 )
@@ -413,8 +415,8 @@ class AttentionDenseSpec:
         no narrow-KV field, so it always computes that extent at 2 B, and a
         narrow-KV spec would be sized as its wide twin there. Nothing hands the
         mirror such a spec today: the field lives on the arch subclass, which
-        the mirror does not carry, exactly like ``kv_segments``, ``emit_lse``
-        and ``wide_lds_dma``. Giving the mirror a narrow KV format means giving
+        the mirror does not carry, exactly like ``kv_segments`` and
+        ``wide_lds_dma``. Giving the mirror a narrow KV format means giving
         it the field and the width, not only this property.
         """
         return 2

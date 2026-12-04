@@ -885,10 +885,6 @@ def _problem_with_num_cus(
     )
 
 
-# ALiBi runs on the gfx942 / gfx950 tiled unified paths only.
-UNIFIED_ALIBI_ARCHES = ("gfx942", "gfx950")
-
-
 def _unified_path_coverage(
     req: AttentionRequest, problem: UnifiedAttentionProblem, path: str, arch: str
 ) -> tuple[bool, str]:
@@ -908,11 +904,8 @@ def _unified_path_coverage(
             "unified attention takes an f32 additive bias only, got "
             f"attn_bias_dtype={req.attn_bias_dtype!r}"
         )
-    if problem.use_alibi:
-        if arch not in UNIFIED_ALIBI_ARCHES:
-            return False, f"unified ALiBi runs on {UNIFIED_ALIBI_ARCHES} only"
-        if problem.use_additive_bias:
-            return False, "unified ALiBi does not combine with an additive bias"
+    if problem.use_alibi and problem.use_additive_bias:
+        return False, "unified ALiBi does not combine with an additive bias"
     base = replace(problem, emit_lse=False, use_additive_bias=False, use_alibi=False)
     ok, why = supports_native_unified_attention(base, arch=arch)
     if ok and (problem.use_additive_bias or problem.emit_lse or problem.use_alibi):

@@ -6478,16 +6478,18 @@ def run_unified_attention_torch(
         raise NotImplementedError("gfx1250 unified attention does not support ALiBi")
     if tuning_spec is not None:
         _require_explicit_tuning_spec(tuning_spec)
-        # The spec's kernel declares the bias params iff its use_additive_bias is
-        # set; the launcher packs them iff problem.use_additive_bias is. Kernargs
-        # are packed by position, so a mismatch either drops the bias or leaves
-        # the kernel reading bias args that were never passed.
-        spec_bias = bool(getattr(tuning_spec.kernel_spec, "use_additive_bias", False))
-        if spec_bias != problem.use_additive_bias:
-            raise ValueError(
-                f"tuning spec use_additive_bias={spec_bias} disagrees with "
-                f"problem.use_additive_bias={problem.use_additive_bias}"
-            )
+        # The spec decides what the kernel computes; the launcher packs from the
+        # problem. The bias params exist only in a spec with use_additive_bias,
+        # so a bias mismatch shifts the positional kernargs. The ALiBi slope
+        # pointer is always declared, so a use_alibi mismatch would run and
+        # silently drop the ALiBi term or add one the problem did not ask for.
+        for flag in ("use_additive_bias", "use_alibi"):
+            spec_flag = bool(getattr(tuning_spec.kernel_spec, flag, False))
+            if spec_flag != getattr(problem, flag):
+                raise ValueError(
+                    f"tuning spec {flag}={spec_flag} disagrees with "
+                    f"problem.{flag}={getattr(problem, flag)}"
+                )
         if tuning_spec.arch != _launch_arch:
             raise ValueError(
                 f"tuning spec targets {tuning_spec.arch}, running on {_launch_arch}"

@@ -348,9 +348,9 @@ def test_gfx942_16x16_variants_that_keep_the_per_score_add(over):
 class _FakeSlopes:
     """The tensor attributes ``check_alibi_slopes`` reads."""
 
-    def __init__(self, shape, dtype="torch.float32", contiguous=True):
+    def __init__(self, shape, dtype="torch.float32", contiguous=True, is_cuda=True):
         self.shape, self.dtype, self._contiguous = shape, dtype, contiguous
-        self.is_cuda = True
+        self.is_cuda = is_cuda
 
     def stride(self, dim):
         return 1 if self._contiguous else 2
@@ -389,6 +389,7 @@ def _problem(**kw):
         ({"use_alibi": True}, _FakeSlopes((8,), dtype="torch.float16"), "float32"),
         ({"use_alibi": True}, _FakeSlopes((8,), contiguous=False), "contiguous"),
         ({"use_alibi": True}, _TorchFreeSlopes((8,), stride=2), "contiguous"),
+        ({"use_alibi": True}, _FakeSlopes((8,), is_cuda=False), "CUDA tensor"),
     ],
 )
 def test_unified_runner_checks_slopes_against_problem(problem_kw, slopes, match):
@@ -406,6 +407,26 @@ def test_unified_runner_checks_slopes_against_problem(problem_kw, slopes, match)
             block_table=None,
             softcap=0.0,
             alibi_slopes=slopes,
+        )
+
+
+def test_unified_runner_refuses_alibi_on_gfx1250(monkeypatch):
+    # Refused before any tensor is touched, so None inputs suffice.
+    from kernels.common import attention_unified as au
+
+    monkeypatch.setattr(au, "_resolve_attention_arch", lambda *a, **k: "gfx1250")
+    with pytest.raises(NotImplementedError, match="gfx1250 .* does not support ALiBi"):
+        run_unified_attention_torch(
+            problem=_problem(use_alibi=True),
+            q=None,
+            k=None,
+            v=None,
+            out=None,
+            cu_seqlens_q=None,
+            seqused_k=None,
+            softmax_scale=1.0,
+            block_table=None,
+            softcap=0.0,
         )
 
 

@@ -269,8 +269,9 @@ _CASES: tuple[dict, ...] = (
         block_size=16,
         num_kv_blocks=512,
     ),
-    # ALiBi: each excluded mode on its own (the emit_lse reject reads a subclass
-    # field, so its cases are hook cases).
+    # ALiBi: each excluded mode on its own.
+    dict(use_alibi=True, causal_bottom_right=True, emit_lse=True),
+    dict(use_alibi=True, emit_lse=True),  # top-left causal: accepted
     dict(use_alibi=True, use_sinks=True),  # top-left causal: accepted
     dict(use_alibi=True, use_sinks=True, sliding_window=128),  # accepted
     dict(use_alibi=True, use_sinks=True, causal=False),
@@ -531,7 +532,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         # Auto-decode boundaries (review, 10-29).
         dict(seqlen_q=512, seqlen_kv=512, sliding_window=512, persistent=True),
         dict(causal_bottom_right=True, seqlen_q=256, seqlen_kv=1024),
-        # ALiBi reads the class's emit_lse: rejected with bottom-right only.
+        # ALiBi with LSE: rejected with bottom-right only.
         dict(
             use_alibi=True,
             causal_bottom_right=True,
@@ -539,8 +540,6 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
             seqlen_kv=1024,
             emit_lse=True,
         ),
-        dict(use_alibi=True, causal_bottom_right=True, emit_lse=True),
-        dict(use_alibi=True, emit_lse=True),
         # Sinks + ALiBi need right bound 0 (a lookahead moves the anchor).
         dict(use_alibi=True, use_sinks=True, right_bound=64),
         dict(use_alibi=True, use_sinks=True, sliding_window=128),
@@ -723,10 +722,6 @@ def _record_hook_case(spec) -> dict:
         "spec": {name: getattr(spec, name) for name in _field_names()},
         "lookahead": _lookahead(spec),
     }
-    if spec.use_alibi and spec._emits_lse():
-        # The ALiBi check reads the _emits_lse hook (the C struct's emit_lse); no
-        # other answer depends on it, so only ALiBi cases record it.
-        case["spec"]["emit_lse"] = True
     if expect["valid"]:
         case["name_parts"] = _name_parts(spec)
     case["expect"] = expect
@@ -1023,7 +1018,6 @@ def test_cases_reach_every_reject_site():
     try:
         for c in _load()["cases"]:
             _evaluate(c["spec"])
-        # Rejects that read a subclass field (emit_lse) are reached by hook cases.
         for cls, table in _HOOK_CASES.items():
             for overrides in table:
                 _expect(_hook_spec(cls, overrides))

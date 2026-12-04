@@ -41,7 +41,7 @@ in ``cpp/instances/common/_attention_alibi.cpp``.
 
 from __future__ import annotations
 
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Collection, NamedTuple, Optional
 
 from rocke.core.ir import F32, I32, IRBuilder, Value
 from rocke.helpers.attention_fwd_ext import LOG2E
@@ -95,15 +95,18 @@ def check_alibi_mode(
     score_bias_kinds: str,
     non_transposed_32x32: bool,
     transposed_mask_limit: bool,
+    modes: Collection[str] = ALIBI_MODES,
 ) -> None:
-    """Spec check of a tiled 2D ``alibi_mode``. ``score_bias_kinds`` names the
-    path's score biases in the message ("QQ", "QQ or additive"). Mirrored by
-    ``rocke_attn_alibi_check_mode``."""
+    """Spec check of an ``alibi_mode``: ``modes`` are the ones the kernel
+    implements, the flags name the tiled 2D paths a fused mode cannot run on.
+    ``score_bias_kinds`` names the path's score biases in the message ("QQ",
+    "QQ or additive"). Mirrored by ``rocke_attn_alibi_check_mode`` (tiled 2D
+    only: the dense C++ spec has no ``alibi_mode``)."""
     if mode == "auto":
         return
-    if mode not in ALIBI_MODES:
+    if mode not in modes:
         raise ValueError(
-            f"alibi_mode must be 'auto' or one of {sorted(ALIBI_MODES)} (got {mode!r})"
+            f"alibi_mode must be 'auto' or one of {sorted(modes)} (got {mode!r})"
         )
     if not use_alibi:
         raise ValueError("alibi_mode requires use_alibi")

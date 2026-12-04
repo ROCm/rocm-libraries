@@ -31,8 +31,6 @@
  *     spec sees keys ahead of its diagonal (gfx950: right_bound != 0), false for
  *     the base class and gfx942. It is an argument, not a traits field, so a
  *     caller cannot set it once for a type and get it wrong per spec.
- *   - The ALiBi check consults _emits_lse (false in the base class, emit_lse in
- *     each arch spec): the struct's emit_lse, set by the concrete spec.
  *   - kernel_name() consults the _*_name_parts methods:
  *     rocke_attention_dense_name_parts_t, which the concrete spec fills.
  *   - check_dense_spec_preflight re-runs the concrete type's validators: the
@@ -113,9 +111,9 @@ extern const rocke_dense_tile_geometry_t
 #define ROCKE_ATTENTION_DENSE_REASON_CAP 512
 #define ROCKE_ATTENTION_DENSE_NAME_CAP 512
 
-/* AttentionDenseSpec, field for field in Python declaration order (then
- * emit_lse, see SUBCLASS HOOKS). dtype,
- * persist_decode, and nonpersist_decode are caller-owned strings (not copied). */
+/* AttentionDenseSpec, field for field in Python declaration order (alibi_mode
+ * is not mirrored). dtype, persist_decode, and nonpersist_decode are
+ * caller-owned strings (not copied). */
 typedef struct rocke_attention_dense_spec
 {
     /* Problem shape and semantics. */
@@ -151,10 +149,7 @@ typedef struct rocke_attention_dense_spec
     const char* nonpersist_decode; /* "auto" */
     int chiplet_num_xcds; /* 8 */
     bool use_alibi; /* False (kw_only) */
-
-    /* Not an AttentionDenseSpec field: the arch specs' field behind the
-     * _emits_lse hook (SUBCLASS HOOKS). The concrete spec sets it. */
-    bool emit_lse; /* False */
+    bool emit_lse; /* False (kw_only) */
 } rocke_attention_dense_spec_t;
 
 /* The dataclass defaults. The six shape fields have no Python default and are
