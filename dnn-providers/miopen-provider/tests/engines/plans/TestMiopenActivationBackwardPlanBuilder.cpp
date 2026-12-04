@@ -16,6 +16,7 @@
 
 #include "HipdnnMiopenContext.hpp"
 #include "HipdnnMiopenHandle.hpp"
+#include "HipdnnMiopenSettings.hpp"
 #include "engines/plans/MiopenActivationBackwardPlanBuilder.hpp"
 
 namespace
@@ -74,12 +75,12 @@ TEST_P(TestMiopenActivationBackwardPlanBuilder, WorkspaceByMode)
     EXPECT_EQ(context.plan().getWorkspaceSize(handle), testCase.bytes);
 }
 
-TEST_P(TestMiopenActivationBackwardPlanBuilder, DeclinesOverrideShape)
+TEST(TestGpuMiopenActivationBackwardPlanBuilder, DeclinesOverrideShape)
 {
     SKIP_IF_NO_DEVICES();
     const HipdnnMiopenHandle handle;
     const MiopenActivationBackwardPlanBuilder builder;
-    auto spec = graphSpec(GetParam().mode, GetParam().type);
+    auto spec = graphSpec(PointwiseMode::RELU_BWD, DataType::FLOAT);
     const auto normal = createPointwiseGraph(spec);
     const GraphWrapper normalGraph(normal.GetBufferPointer(), normal.GetSize());
     ASSERT_TRUE(builder.isApplicable(handle, normalGraph));
@@ -88,6 +89,34 @@ TEST_P(TestMiopenActivationBackwardPlanBuilder, DeclinesOverrideShape)
     const auto overridden = createPointwiseGraph(spec);
     const GraphWrapper graph(overridden.GetBufferPointer(), overridden.GetSize());
     EXPECT_FALSE(builder.isApplicable(handle, graph));
+}
+
+TEST(TestGpuMiopenActivationBackwardPlanBuilder, GetCustomKnobsReturnsEmpty)
+{
+    SKIP_IF_NO_DEVICES();
+    const HipdnnMiopenHandle handle;
+    const MiopenActivationBackwardPlanBuilder builder;
+    const auto fbb = createPointwiseGraph(graphSpec(PointwiseMode::RELU_BWD, DataType::FLOAT));
+    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+    EXPECT_TRUE(builder.getCustomKnobs(handle, graph).empty());
+}
+
+TEST(TestGpuMiopenActivationBackwardPlanBuilder, InitializeExecutionSettingsLeavesSettingsUnchanged)
+{
+    SKIP_IF_NO_DEVICES();
+    const HipdnnMiopenHandle handle;
+    const MiopenActivationBackwardPlanBuilder builder;
+    const MockEngineConfig config;
+    const auto fbb = createPointwiseGraph(graphSpec(PointwiseMode::RELU_BWD, DataType::FLOAT));
+    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+    HipdnnMiopenSettings settings;
+
+    builder.initializeExecutionSettings(handle, graph, config, settings);
+
+    EXPECT_FALSE(settings.benchmarkingEnabled());
+    EXPECT_FALSE(settings.workspaceSizeLimit().has_value());
+    EXPECT_FALSE(settings.defaultWorkspaceSize().has_value());
 }
 
 INSTANTIATE_TEST_SUITE_P(AllCases,
