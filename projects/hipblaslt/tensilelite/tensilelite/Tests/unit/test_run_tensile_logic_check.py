@@ -223,7 +223,8 @@ def _reexport_sources(package, module_path, name, seen=None):
                 target = submodule or source
                 if target:
                     yield target
-                    if target.name == "__init__.py":
+                    # A star import binds what that module star-imports too.
+                    if alias.name == "*" or target.name == "__init__.py":
                         yield from _reexport_sources(package, target, "*", seen)
                 continue
             if alias.name == "*":
@@ -340,6 +341,20 @@ def test_import_scan_follows_package_star_imports(tmp_path):
         for p in _tensilelite_imports(package, probe, "from ..Sub import *\n")
     }
     assert found == {"Sub/__init__.py", "Sub/A.py", "Sub/B.py"}
+
+
+def test_import_scan_follows_nested_star_imports(tmp_path):
+    package = tmp_path / "pkg"
+    (package / "Sub").mkdir(parents=True)
+    (package / "Sub" / "__init__.py").write_text("from .A import *\n")
+    (package / "Sub" / "A.py").write_text("from .Leaf import *\n")
+    (package / "Sub" / "Leaf.py").write_text("def deep():\n    pass\n")
+    probe = package / "logic" / "probe.py"
+    found = {
+        p.relative_to(package).as_posix()
+        for p in _tensilelite_imports(package, probe, "from ..Sub import *\n")
+    }
+    assert found == {"Sub/__init__.py", "Sub/A.py", "Sub/Leaf.py"}
 
 
 def test_import_scan_follows_reexported_imports_and_other_init_forms(tmp_path):
