@@ -64,6 +64,10 @@ def test_therock_adhocbuild_warns_and_leaves_the_wheel_unstamped(tmp_path):
     assert "ADHOCBUILD" in result.stderr, result.stderr
 
 
-@pytest.mark.parametrize("package_version", [None, "7.12.0"])
+def test_therock_leaves_other_invalid_versions_for_metadata_validation(tmp_path):
+    assert _resolve_version(tmp_path, package_version="7.12.0foo") == "7.12.0foo"
+
+
+@pytest.mark.parametrize("package_version", [None, "7.12.0", "ADHOCBUILD"])
 def test_standalone_builds_never_stamp_an_identity(tmp_path, package_version):
     assert _resolve_version(tmp_path, therock=False, package_version=package_version) == ""
