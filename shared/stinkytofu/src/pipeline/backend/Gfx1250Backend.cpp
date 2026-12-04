@@ -219,6 +219,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     moduleOptions.WaitAluHoldFirstWaitOnly;
                 passFeatureConfig.dagFeatures.waitAluHoldWideWindows =
                     moduleOptions.WaitAluHoldWideWindows;
+                passFeatureConfig.dagFeatures.waitAluHoldWindows =
+                    std::max(0, moduleOptions.WaitAluHoldWindows);
                 passFeatureConfig.dagFeatures.dsOneWaitAluPerWindow =
                     moduleOptions.DsOneWaitAluPerWindow;
                 passFeatureConfig.dagFeatures.waitAluScoreboard = moduleOptions.EnableESM2;

@@ -143,6 +143,7 @@
     X(EvenSpreadFillers, bool, true)                                                               \
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WaitAluHoldFirstWaitOnly, bool, false) /* move a free strict filler to after its barrier */ \
+    X(WaitAluHoldWindows, int, 0)          /* >0: WMMA windows before the wait a held filler is released */ \
     X(WaitAluHoldWideWindows, bool, false) /* strict-filler hold spans 6 WMMA windows, not 2 */  \
     X(DsOneWaitAluPerWindow, bool, false) /* one s_wait_alu ds_load per WMMA window */         \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \

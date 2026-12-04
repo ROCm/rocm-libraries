@@ -205,6 +205,10 @@ struct PassFeatureConfig {
         /// Mirrors ModuleOptions::WaitAluHoldWideWindows. false = a held strict filler is
         /// released two WMMA windows before the s_barrier_wait it is held for; true = six.
         bool waitAluHoldWideWindows = false;
+        /// Mirrors ModuleOptions::WaitAluHoldWindows: how many WMMA windows before the
+        /// s_barrier_wait a held strict filler is released. > 0 wins over
+        /// waitAluHoldWideWindows; 0 = unset (waitAluHoldWideWindows ? 6 : 2).
+        int waitAluHoldWindows = 0;
         /// Mirrors ModuleOptions::DsOneWaitAluPerWindow. One WMMA window issues at most
         /// one ds_load that InsertWaitAlu would put an s_wait_alu before. A later ds_load
         /// that would also need one waits for the next WMMA. false = off.

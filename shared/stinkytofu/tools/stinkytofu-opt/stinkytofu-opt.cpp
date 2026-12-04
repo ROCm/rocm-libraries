@@ -219,6 +219,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--enable-esm2-track-valu-vsrc" ||
                 arg.starts_with("--wait-alu-hold-strict-count=") ||
                 arg == "--wait-alu-hold-first-wait-only" || arg == "--wait-alu-hold-wide-windows" ||
+                arg.starts_with("--wait-alu-hold-windows=") ||
                 arg == "--ds-one-wait-alu-per-window" ||
                 arg == "--wait-alu-scoreboard" || arg.starts_with("--prefetch-lead-wmmas=") ||
                 arg.starts_with("--prefetch-lead-min-stage-wmmas=") ||
@@ -668,6 +669,9 @@ int main(int argc, char** argv) {
             passFeatureConfig.dagFeatures.waitAluHoldStrictCount = std::stoi(a.substr(29));
         } else if (a == "--wait-alu-hold-first-wait-only") {
             passFeatureConfig.dagFeatures.waitAluHoldFirstWaitOnly = true;
+        } else if (a.starts_with("--wait-alu-hold-windows=")) {
+            passFeatureConfig.dagFeatures.waitAluHoldWindows =
+                std::stoi(a.substr(std::string("--wait-alu-hold-windows=").size()));
         } else if (a == "--wait-alu-hold-wide-windows") {
             passFeatureConfig.dagFeatures.waitAluHoldWideWindows = true;
         } else if (a == "--ds-one-wait-alu-per-window") {

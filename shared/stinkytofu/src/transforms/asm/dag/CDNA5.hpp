@@ -1016,7 +1016,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
     std::unique_ptr<WaitAluTracker> waitAlu_;
     // A filler InsertWaitAlu would put a strict s_wait_alu before (count <=
     // waitAluHoldStrictCount; in multi-stage loops any vm_vsrc count) is held until the
-    // holdWindows (waitAluHoldWideWindows ? 6 : 2) WMMA windows before the next s_barrier_wait,
+    // holdWindows (waitAluHoldWindows if set, else waitAluHoldWideWindows ? 6 : 2) WMMA windows before the next s_barrier_wait,
     // where the wave stalls anyway. With waitAluHoldFirstWaitOnly that wait is the first one after
     // the filler became ready, and a filler with no dependency path to it is held until the wait
     // has issued, so it lands after the barrier instead of in those windows. A filler the wait
@@ -1061,8 +1061,11 @@ class CDNA5ReadyQueue : public ReadyQueue {
         // waitAluHoldFirstWaitOnly the first one after it became ready.
         const bool firstWaitOnly =
             getPassContext().getPassFeatureConfig().dagFeatures.waitAluHoldFirstWaitOnly;
+        const auto& dagFeatures = getPassContext().getPassFeatureConfig().dagFeatures;
         const int holdWindows =
-            getPassContext().getPassFeatureConfig().dagFeatures.waitAluHoldWideWindows ? 6 : 2;
+            dagFeatures.waitAluHoldWindows > 0 ? dagFeatures.waitAluHoldWindows
+            : dagFeatures.waitAluHoldWideWindows ? 6
+                                                 : 2;
         int since = wmmaIssuedCountThisRegion_;
         if (firstWaitOnly) {
             auto ready = readyWmmaCount_.find(node->inst);
