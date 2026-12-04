@@ -842,6 +842,29 @@ TEST_F(RegisterAllocationPassTest, AutoNamesBothRefusalsWhenNeitherColours) {
               "allocated\n  hold: refused\n  allocate: refused");
 }
 
+TEST_F(RegisterAllocationPassTest, ARefusalInsideAnotherIsIndentedUnderIt) {
+    // Each allocator of the chain refuses under both treatments of the
+    // unbankable operand, so its refusal has lines of its own, which sit one
+    // step under its name.
+    AllocatorRegistry::registerAllocator("test-always-refuses",
+                                         [] { return std::make_unique<AlwaysRefuses>(); });
+    inReachScaleOperand(*func, block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options;
+    options.allocate = RegClassSet::only(RegType::V);
+    options.allocator = "test-always-refuses+test-always-refuses";
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text,
+                         "every allocator in test-always-refuses+test-always-refuses refused\n"
+                         "  always-refuses: refused whether the operands that cannot name a bank "
+                         "are held or allocated\n"
+                         "    hold: refused\n"
+                         "    allocate: refused\n"
+                         "  always-refuses: "))
+        << text;
+}
+
 TEST_F(RegisterAllocationPassTest, EachAttemptWritesItsOwnPlacementTable) {
     inReachScaleOperand(*func, block("entry"));
     ASSERT_TRUE(liftForAllocation(*func));
@@ -1371,6 +1394,43 @@ TEST_F(RegisterAllocationPassTest, TheReportSaysWhenAPeakOutsideTheLoopBlocksThe
                          "), 1 wave, 2 waves at 512 VGPRs: fits here, but the kernel "
                          "peaks at 520 elsewhere"))
         << report;
+}
+
+TEST_F(RegisterAllocationPassTest, AHeaderWithTwoLatchesHasOneLineInTheReport) {
+    // detectLoops finds a loop per back edge, so ^loop heads two. The report
+    // names loops by header: one pressure line, over both bodies, and one msb
+    // entry.
+    BasicBlock* entry = block("entry");
+    BasicBlock* loop = block("loop");
+    BasicBlock* left = block("left");
+    BasicBlock* right = block("right");
+    BasicBlock* exit = block("exit");
+    func->addEdge(entry, loop);
+    func->addEdge(loop, left);
+    func->addEdge(loop, right);
+    func->addEdge(left, loop);
+    func->addEdge(right, loop);
+    func->addEdge(loop, exit);
+    createWmmaScale16(left, /*dst=*/0, /*a=*/256, /*b=*/512, /*scaleA=*/10, /*scaleB=*/12);
+    createWmmaScale16(right, /*dst=*/16, /*a=*/264, /*b=*/768, /*scaleA=*/10, /*scaleB=*/12);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = legacyApply();
+    options.applyToOperands = false;
+    options.report = true;
+    options.caps.vgprMsbMode = VgprMsbMode::Msb16;
+    LegacyIdentityAllocator allocator;
+    std::string report;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options, &report).hasValue());
+    size_t lines = 0;
+    for (size_t at = report.find("pressure[loop]"); at != std::string::npos;
+         at = report.find("pressure[loop]", at + 1))
+        ++lines;
+    EXPECT_EQ(lines, 1u) << report;
+    const size_t msb = report.find(" msb[");
+    ASSERT_NE(msb, std::string::npos) << report;
+    const std::string entries = report.substr(msb, report.find(']', msb) - msb);
+    EXPECT_EQ(entries, " msb[loop=2->2") << report;
 }
 
 TEST_F(RegisterAllocationPassTest, TheReportHasNoPressureLineWithoutALoop) {

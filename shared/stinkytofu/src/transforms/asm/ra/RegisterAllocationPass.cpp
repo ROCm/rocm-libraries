@@ -215,6 +215,40 @@ std::string nested(const std::string& message) {
     return text;
 }
 
+/// The refusals of attempts named \p names, \p function's, as one: a single
+/// refusal as it is, several under \p header, each on a line of its own after
+/// its attempt's name, with its own lines indented one step further.
+std::string refusedEach(const Function& function, const std::string& header,
+                        const std::vector<std::string>& names,
+                        const std::vector<std::string>& refusals) {
+    if (refusals.size() == 1) return refusals.front();
+    std::string message = "@" + function.getName() + ": " + header;
+    for (size_t i = 0; i < refusals.size(); ++i)
+        message += "\n  " + names[i] + ": " + nested(withoutFunctionName(function, refusals[i]));
+    return message;
+}
+
+/// \p loops with those that share a header made one, whose body is all of
+/// theirs, in the order the headers first appear. detectLoops finds a loop
+/// per back edge, so a header with two latches heads two, and a report that
+/// names loops by header would name it twice.
+std::vector<Loop> loopsByHeader(const std::vector<Loop>& loops) {
+    std::vector<Loop> merged;
+    for (const Loop& loop : loops) {
+        const auto same = std::find_if(merged.begin(), merged.end(), [&loop](const Loop& m) {
+            return m.headerBB == loop.headerBB;
+        });
+        if (same == merged.end()) {
+            merged.push_back(loop);
+            continue;
+        }
+        for (BasicBlock* bb : loop.bodyBBs) {
+            if (!same->contains(bb)) same->bodyBBs.push_back(bb);
+        }
+    }
+    return merged;
+}
+
 /// "n/a" for a loop whose count could not be predicted, the count otherwise.
 std::string switchCountText(const std::optional<uint32_t>& switches) {
     return switches.has_value() ? std::to_string(*switches) : "n/a";
@@ -285,8 +319,10 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
                          const AllocationConstraints& constraints, const AllocationScope& scope,
                          const AllocationRules& rules, const AsmTargetRegisters& target,
                          const UnbankableChoice& unbankable, const char* allocator,
-                         const std::vector<Loop>& loops, const AsmCapsConfig& caps,
+                         const std::vector<Loop>& backEdgeLoops, const AsmCapsConfig& caps,
                          const MatrixNote& matrix, const PlanOutcome& plan) {
+    // A line or entry per loop, named by its header.
+    const std::vector<Loop> loops = loopsByHeader(backEdgeLoops);
     const AllocationResult producer = createLegacyColoring(function);
     const std::array<int, 3>& isa = function.getGemmTileConfig().arch;
     const GfxArchID arch =
@@ -991,15 +1027,11 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
         return allocated;
     }
 
-    if (refusals.size() == 1) return Expected<AllocationResult>::Error(refusals.front());
-    std::string message = "@" + function.getName() +
-                          ": refused whether the operands that cannot name a bank are held or "
-                          "allocated";
-    for (size_t i = 0; i < refusals.size(); ++i) {
-        message += "\n  " + std::string(unbankableOperandsName(attempts[i])) + ": " +
-                   withoutFunctionName(function, refusals[i]);
-    }
-    return Expected<AllocationResult>::Error(message);
+    std::vector<std::string> names;
+    for (const Unbankable attempt : attempts) names.push_back(unbankableOperandsName(attempt));
+    return Expected<AllocationResult>::Error(refusedEach(
+        function, "refused whether the operands that cannot name a bank are held or allocated",
+        names, refusals));
 }
 
 /// The colouring that was applied, and who made it.
@@ -1024,14 +1056,10 @@ struct Colouring {
 std::string chainRefusal(const Function& function, const RegisterAllocationOptions& options,
                          std::span<RegisterAllocator* const> chain,
                          const std::vector<std::string>& refusals) {
-    if (refusals.size() == 1) return refusals.front();
-    std::string message =
-        "@" + function.getName() + ": every allocator in " + options.allocator + " refused";
-    for (size_t i = 0; i < refusals.size(); ++i) {
-        message += "\n  " + std::string(chain[i]->name()) + ": " +
-                   withoutFunctionName(function, refusals[i]);
-    }
-    return message;
+    std::vector<std::string> names;
+    for (size_t i = 0; i < refusals.size(); ++i) names.push_back(chain[i]->name());
+    return refusedEach(function, "every allocator in " + options.allocator + " refused", names,
+                       refusals);
 }
 
 /// The waves per SIMD \p vgprs VGPRs allow on \p function's target, or the
@@ -1203,17 +1231,11 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
             placementRefusals.push_back(chainRefusal(function, options, chain, refusals));
         }
 
-        if (placementRefusals.size() == 1) {
-            bankRefusals.push_back(placementRefusals.front());
-            continue;
-        }
-        std::string message = "@" + function.getName() +
-                              ": refused whether the matrix operands are placed by shape or pinned";
-        for (size_t i = 0; i < placementRefusals.size(); ++i) {
-            message += "\n  " + std::string(matrixPlacementName(placements[i])) + ": " +
-                       nested(withoutFunctionName(function, placementRefusals[i]));
-        }
-        bankRefusals.push_back(message);
+        std::vector<std::string> names;
+        for (const Matrix placement : placements) names.push_back(matrixPlacementName(placement));
+        bankRefusals.push_back(refusedEach(
+            function, "refused whether the matrix operands are placed by shape or pinned", names,
+            placementRefusals));
     }
 
     // Every attempt refused, so the advice is planned, each under the rules it
@@ -1230,14 +1252,11 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
         notes->plans = onePlanPerBlock(std::move(notes->plans));
     }
 
-    if (bankRefusals.size() == 1) return Expected<Colouring>::Error(bankRefusals.front());
-    std::string message =
-        "@" + function.getName() + ": refused under every bank choice quadrant=auto tries";
-    for (size_t i = 0; i < bankRefusals.size(); ++i) {
-        message += "\n  quadrant=" + std::string(quadrantName(banks[i])) + ": " +
-                   nested(withoutFunctionName(function, bankRefusals[i]));
-    }
-    return Expected<Colouring>::Error(message);
+    std::vector<std::string> names;
+    for (const Quadrant bank : banks)
+        names.push_back(std::string("quadrant=") + quadrantName(bank));
+    return Expected<Colouring>::Error(refusedEach(
+        function, "refused under every bank choice quadrant=auto tries", names, bankRefusals));
 }
 
 /// The options \p function's SSA was lifted with, so that lifting it again

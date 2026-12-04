@@ -670,19 +670,21 @@ Expected<LiftAttachedSSAResult> Lifter::run() {
         return counts();
     }
 
+    indexInstructions();
+    if (!checkReachability()) return Result::Error(error_);
+
     // A destination an instruction also reads is one of its sources, as the
     // lowerings leave it. Raw asm and .stir input need not list it, and lifted
     // without it the value the instruction keeps would have no reader, so an
-    // allocator could give its register away.
+    // allocator could give its register away. After the check that needs no
+    // operand, so a function with an unreachable block is left as it came; one
+    // refused below keeps the sources added, which the emitter does not print.
     for (BasicBlock& bb : function_) {
         for (IRBase& ir : bb) {
             if (auto* instruction = dyn_cast<StinkyInstruction>(&ir))
                 legalizeReadWriteSources(instruction);
         }
     }
-
-    indexInstructions();
-    if (!checkReachability()) return Result::Error(error_);
     if (!gatherBlockFacts()) return Result::Error(error_);
 
     computeLiveness();
