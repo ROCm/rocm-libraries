@@ -155,7 +155,7 @@ public:
         const size_t tailBytes = _buffered < detail::SHA256_BLOCK_BYTES - 8
                                      ? detail::SHA256_BLOCK_BYTES
                                      : 2 * detail::SHA256_BLOCK_BYTES;
-        const uint64_t bitLength = static_cast<uint64_t>(_length) * 8;
+        const uint64_t bitLength = _length * 8;
         for(size_t i = 0; i < 8; ++i)
         {
             tail[tailBytes - 1 - i] = static_cast<uint8_t>(bitLength >> (i * 8));
