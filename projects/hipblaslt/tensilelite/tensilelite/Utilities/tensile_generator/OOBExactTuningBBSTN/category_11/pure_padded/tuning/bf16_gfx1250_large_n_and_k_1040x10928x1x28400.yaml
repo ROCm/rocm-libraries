@@ -70,7 +70,7 @@ BenchmarkProblems:
     - TDMInst: [3]
     - TDMIterateMode: [-1]
     - PrefetchGL2: [2]
-    - ClusterDim: [[1, 4]]
+    - ClusterDim: [[1, 1]]
     - ClusterLocalRead: [0]
     - HalfPLR: [2]
     - LDSSegmentInterleave: [0]
@@ -104,6 +104,7 @@ BenchmarkProblems:
     - GlobalSplitUAlgorithm: [MultipleBuffer]
     - GlobalSplitUCoalesced: [false]
     - StreamKFixupTreeReduction: [0]
+    - TDMStoreInst: [true]
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null

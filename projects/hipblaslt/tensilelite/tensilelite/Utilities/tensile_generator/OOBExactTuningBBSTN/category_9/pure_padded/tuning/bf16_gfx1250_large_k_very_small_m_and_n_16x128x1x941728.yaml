@@ -102,6 +102,7 @@ BenchmarkProblems:
     - GlobalSplitU: [-1]
     - GlobalSplitUAlgorithm: [MultipleBuffer]
     - GlobalSplitUCoalesced: [true]
+    - TDMStoreInst: [true]
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null
