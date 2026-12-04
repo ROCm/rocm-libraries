@@ -156,22 +156,6 @@ def runUnitTestDeviceCommand (platform, project, String dirmode = "release")
 }
 
 
-// Bad-argument tests of the public API (rocsparse-unit-test-bad-args). They link only
-// librocsparse. A few of them allocate device memory, so this needs a GPU.
-def runUnitTestBadArgsCommand (platform, project, String dirmode = "release")
-{
-    def command = """#!/usr/bin/env bash
-                set -ex
-                cd ${project.paths.project_build_prefix}/build/${dirmode}
-                export LD_LIBRARY_PATH=/opt/rocm/lib/
-                cmake --build . --target rocsparse-unit-test-bad-args
-                GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-bad-args --gtest_output=xml:test_detail_unit_bad_args.xml --gtest_color=yes
-            """
-
-    platform.runCommand(this, command)
-}
-
-
 def runHipDebugTestCommand (platform, project, gfilter, String dirmode = "release")
 {
     def hmmTestCommand= """GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./rocsparse-test --test-hip-debug --test-hip-debug-full  --gtest_output=xml --gtest_color=yes --gtest_filter=${gfilter}-*known_bug*"""
@@ -215,6 +199,7 @@ def runCoverageCommand (platform, project, gfilter, String dirmode = "release")
                 cmake --build . --target rocsparse-unit-test rocsparse-unit-test-device rocsparse-unit-test-bad-args
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test --gtest_output=xml:test_detail_unit.xml --gtest_color=yes
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-device --gtest_output=xml:test_detail_unit_device.xml --gtest_color=yes
+                GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-bad-args --gtest_output=xml:test_detail_unit_bad_args.xml --gtest_color=yes
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG make coverage_cleanup coverage GTEST_FILTER=${gfilter}-*known_bug*
                 # A failed coverage_split must not leave a unit report behind for the merge.
                 if ! make coverage_split; then
