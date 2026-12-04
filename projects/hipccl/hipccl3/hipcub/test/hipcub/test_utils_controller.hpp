@@ -441,9 +441,10 @@ private:
         std::filesystem::path control_path;
 
         // If the env var is set, read the control file path from it.
-        if (env::get_control_file_path_from_env(control_path) && env::should_print_extra_info())
+        if (env::get_control_file_path_from_env(control_path))
         {
-            std::cout << "HIPCUB_TEST_CONTROL_FILE is set." << std::endl;
+            if (env::should_print_extra_info())
+                std::cout << "HIPCUB_TEST_CONTROL_FILE is set." << std::endl;
         }
         // Otherwise, fall back on search for it in expected locations.
         else
