@@ -399,8 +399,7 @@ if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     # The sample's half and bf16 variants have fp32 scale and bias, which the MIOpen provider
     # declines, and its NHWC variant is not row-major, so it runs the fp32 NCHW forward only.
     add_hipdnn_cudnn_v8_sample_test(layernorm_v8 1 "layer norm forward training fp32 [NCHW]")
-    # Floor 0: the MIOpen provider serves no variant. Matmul needs hipBLASLt and resample needs
-    # hip-kernel-provider.
+    # Floor 0: matmul needs hipBLASLt, so the MIOpen provider serves no variant.
     add_hipdnn_cudnn_v8_sample_test(matmul_bias_act_v8 0)
     add_hipdnn_cudnn_v8_sample_test(resample_v8 0)
     # The sample writes y in fp32, and the MIOpen provider needs x and y in one data type, so it
