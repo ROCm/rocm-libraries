@@ -205,6 +205,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--wmma-gap-max-msb-switches=") ||
                 arg.starts_with("--wmma-refill-mode=") || arg.starts_with("--wmma-batch-size=") ||
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
+                arg == "--ds-read-credit-lifetime-b32-as-b64" ||
                 arg.starts_with("--ds-catch-up-skip-wmma=") ||
                 arg.starts_with("--barrier-half-slack=") ||
                 arg.starts_with("--wmma-barrier-cover-cycles=") ||
@@ -632,6 +633,8 @@ int main(int argc, char** argv) {
             passFeatureConfig.dagFeatures.dsSpread = true;
         } else if (a == "--no-ds-spread") {
             passFeatureConfig.dagFeatures.dsSpread = false;
+        } else if (a == "--ds-read-credit-lifetime-b32-as-b64") {
+            passFeatureConfig.dagFeatures.dsReadCreditLifetimeB32AsB64 = true;
         } else if (a.starts_with("--ds-batch-wmmas=")) {
             passFeatureConfig.dagFeatures.dsBatchWmmas =
                 std::stoi(a.substr(std::string("--ds-batch-wmmas=").size()));

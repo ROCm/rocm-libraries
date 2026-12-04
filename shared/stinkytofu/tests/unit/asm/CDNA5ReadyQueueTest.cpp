@@ -166,7 +166,8 @@ struct CDNA5ReadyQueueTestPeer {
     static constexpr uint8_t kBlocked = CDNA5ReadyQueue::kBlockedSlot;
 };
 
-PassContext makeQueueCtx(int cover, int dsReadCreditLifetimeB64 = 0) {
+PassContext makeQueueCtx(int cover, int dsReadCreditLifetimeB64 = 0,
+                         bool dsReadCreditLifetimeB32AsB64 = false) {
     PassContext ctx;
     GemmTileConfig config;
     config.arch = {12, 5, 0};
@@ -174,6 +175,7 @@ PassContext makeQueueCtx(int cover, int dsReadCreditLifetimeB64 = 0) {
     PassFeatureConfig pfc;
     pfc.dagFeatures.wmmaQueueCoverCycles = cover;
     pfc.dagFeatures.dsReadCreditLifetimeB64 = dsReadCreditLifetimeB64;
+    pfc.dagFeatures.dsReadCreditLifetimeB32AsB64 = dsReadCreditLifetimeB32AsB64;
     ctx.setPassFeatureConfig(pfc);
     return ctx;
 }
@@ -208,8 +210,32 @@ TEST_F(CDNA5ReadyQueueTest, DsReadCreditLifetimeUsesDestinationBitWidthWhenEnabl
     StinkyInstruction* b128 =
         builder.create(getMCIDByUOp(GFX::ds_load_b128, GfxArchID::Gfx1250));
 
+    StinkyInstruction* b32 =
+        builder.create(getMCIDByUOp(GFX::ds_load_b32, GfxArchID::Gfx1250));
+
+    // b32 keeps the shared lifetime unless DsReadCreditLifetimeB32AsB64 is set.
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *b32), 72);
     EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *b64), 64);
     EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *b128), 72);
+}
+
+TEST_F(CDNA5ReadyQueueTest, DsReadCreditLifetimeB32AsB64GivesB32TheB64Lifetime) {
+    PassContext ctx = makeQueueCtx(/*cover=*/0, /*dsReadCreditLifetimeB64=*/64,
+                                   /*dsReadCreditLifetimeB32AsB64=*/true);
+    CDNA5ReadyQueue queue(ctx);
+    AsmIRBuilder builder(*bb, GfxArchID::Gfx1250);
+    auto make = [&](GFX op) { return builder.create(getMCIDByUOp(op, GfxArchID::Gfx1250)); };
+
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b32)), 64);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b64)), 64);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b96)), 72);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b128)), 72);
+
+    // Without a b64 lifetime the option does nothing.
+    PassContext off = makeQueueCtx(/*cover=*/0, /*dsReadCreditLifetimeB64=*/0,
+                                   /*dsReadCreditLifetimeB32AsB64=*/true);
+    CDNA5ReadyQueue offQueue(off);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(offQueue, *make(GFX::ds_load_b32)), 72);
 }
 
 TEST_F(CDNA5ReadyQueueTest, OpenSccChainWithOnlyBarriersReadyAborts) {

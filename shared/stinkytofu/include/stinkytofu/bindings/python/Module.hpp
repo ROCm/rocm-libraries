@@ -159,6 +159,7 @@
     X(WmmaGapMaxInsts, int, 6)            /* instruction cap of WmmaGapMsbBudget; -1 = none */     \
     X(WmmaGapMaxMsbSwitches, int, 3)      /* MSB-switch cap of WmmaGapMsbBudget; -1 = none */      \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
+    X(DsReadCreditLifetimeB32AsB64, bool, false) /* b32 ds_read uses the b64 credit lifetime */ \
     X(DsReadCreditLifetimeB64, int, 0)    /* b64 ds_read credit lifetime; 0 = shared lifetime */   \
     X(DsReadBarrierDelayWmmas, int, 0) /* shift dscnt-to-tensor barrier window by N WMMAs */      \
     X(ClusterBarrierRule3SignalLeadCycles, int, -1)                                                \

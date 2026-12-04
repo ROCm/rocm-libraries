@@ -210,6 +210,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     moduleOptions.DsReadCyclesPerLoad;
                 passFeatureConfig.dagFeatures.dsReadCreditLifetimeB64 =
                     moduleOptions.DsReadCreditLifetimeB64;
+                passFeatureConfig.dagFeatures.dsReadCreditLifetimeB32AsB64 =
+                    moduleOptions.DsReadCreditLifetimeB32AsB64;
                 passFeatureConfig.dagFeatures.dsReadBarrierDelayWmmas =
                     std::max(0, moduleOptions.DsReadBarrierDelayWmmas);
                 // The hold mirrors InsertWaitAlu, which only runs with ESM2.

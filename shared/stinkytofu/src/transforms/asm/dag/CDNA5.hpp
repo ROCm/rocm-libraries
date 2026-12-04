@@ -500,10 +500,15 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // load on the shared lifetime, which is the behavior before per-width
     // lifetimes. A positive value is the lifetime of a ds_read whose destination
     // payload is exactly 64 bits; every other width keeps the shared lifetime.
+    // DsReadCreditLifetimeB32AsB64 also gives a 32-bit destination (ds_load_b32,
+    // including the MX scale loads) that same lifetime.
     int dsReadCreditLifetime(const StinkyInstruction& inst) const {
-        const int b64 =
-            getPassContext().getPassFeatureConfig().dagFeatures.dsReadCreditLifetimeB64;
-        if (b64 > 0 && dsReadDestWidthBits(inst) == 64) return b64;
+        const auto& dagFeatures = getPassContext().getPassFeatureConfig().dagFeatures;
+        const int b64 = dagFeatures.dsReadCreditLifetimeB64;
+        const int widthBits = dsReadDestWidthBits(inst);
+        if (b64 > 0 && (widthBits == 64 || (dagFeatures.dsReadCreditLifetimeB32AsB64 &&
+                                            widthBits == 32)))
+            return b64;
         return dsReadCreditLifetime();
     }
     // Effective ds issue cost for one wave. The ISA number is single-wave; the

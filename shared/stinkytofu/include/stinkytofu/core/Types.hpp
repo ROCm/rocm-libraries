@@ -146,6 +146,10 @@ struct PassFeatureConfig {
         /// per-width lifetimes). A positive value is that b64 lifetime; gfx1250's
         /// experimental measurement is HWModel::lds.readCreditLifetimeB64 (64).
         int dsReadCreditLifetimeB64 = 0;
+        /// A ds_read whose destination payload is 32 bits (ds_load_b32, including the MX
+        /// scale loads) takes the dsReadCreditLifetimeB64 lifetime too. No effect while
+        /// dsReadCreditLifetimeB64 is 0. false = only 64-bit destinations take it.
+        bool dsReadCreditLifetimeB32AsB64 = false;
         /// Number of WMMA windows to shift an exclusive ds_read-drain barrier
         /// and its following tensor-side barrier. Both ends move together so
         /// their WMMA spacing is preserved; 0 keeps the estimator's placement.
