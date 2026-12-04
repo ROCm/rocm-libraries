@@ -198,6 +198,7 @@ add_library(
     miopen_plugin_impl OBJECT
     engines/MiopenEngine.cpp
     engines/plans/MiopenActivationBackwardChecks.cpp
+    engines/plans/MiopenActivationBackwardPlan.cpp
     engines/plans/MiopenBatchnormApplicabilityChecks.cpp
     engines/plans/MiopenBatchnormBwdPlan.cpp
     engines/plans/MiopenBatchnormFwdInferencePlan.cpp
