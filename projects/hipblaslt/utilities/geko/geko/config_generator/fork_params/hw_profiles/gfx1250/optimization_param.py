@@ -566,10 +566,6 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
     #     return self._make_param("TDMStoreInst", [False, True])
 
     @param
-    def wave_tile_contiguous_a(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("WaveTileContiguousA", [False, True])
-
-    @param
     def mx_scale_vgpr_interleave_extra_vgpr(self, ctx: SizeContext) -> Optional[ForkParameter]:
         if not self._mx_block():
             return None
