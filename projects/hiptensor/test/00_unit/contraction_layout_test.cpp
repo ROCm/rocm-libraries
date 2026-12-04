@@ -731,6 +731,12 @@ namespace
     {
     };
 
+    // The padded tensor of a trinary contraction: 0 to 4 for A, B, C, D, E.
+    class ContractionTrinaryPaddedTest : public ContractionTestBase,
+                                         public ::testing::WithParamInterface<int>
+    {
+    };
+
     // The checks on a contraction: what hipTensor must refuse, and what it must still accept.
     class ContractionCheckTest : public ContractionTestBase
     {
@@ -765,6 +771,12 @@ namespace
     std::string paddedCaseName(::testing::TestParamInfo<int> const& info)
     {
         constexpr char const* names[] = {"A", "B", "C", "D"};
+        return names[info.param];
+    }
+
+    std::string trinaryPaddedCaseName(::testing::TestParamInfo<int> const& info)
+    {
+        constexpr char const* names[] = {"A", "B", "C", "D", "E"};
         return names[info.param];
     }
 } // namespace
@@ -895,6 +907,16 @@ TEST_P(ContractionPaddedTest, Bilinear)
                   ext,
                   bilinear(ext, l[0], l[1], l[2], l[3]),
                   bilinear(ext, kCanonical, kCanonical, kCanonical, kCanonical));
+}
+
+// One padded tensor: its strides leave gaps, so no kernel of either step may treat it as packed.
+TEST_P(ContractionTrinaryPaddedTest, Bilinear)
+{
+    auto const ext = extents(false);
+    expectCorrect(mHandle,
+                  ext,
+                  trinary(ext, trinaryLayouts(GetParam(), kPadded)),
+                  trinary(ext, kTrinaryCanonical));
 }
 
 TEST_P(ContractionTrinaryLayoutTest, Bilinear)
@@ -1273,3 +1295,8 @@ INSTANTIATE_TEST_SUITE_P(Layouts,
                          trinaryLayoutCaseName);
 
 INSTANTIATE_TEST_SUITE_P(Padded, ContractionPaddedTest, ::testing::Range(0, 4), paddedCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Padded,
+                         ContractionTrinaryPaddedTest,
+                         ::testing::Range(0, 5),
+                         trinaryPaddedCaseName);
