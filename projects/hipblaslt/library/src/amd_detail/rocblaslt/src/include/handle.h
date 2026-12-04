@@ -110,12 +110,10 @@ struct _rocblaslt_handle
     // destructor
     ~_rocblaslt_handle();
 
-    // Drains the check-numerics window once and frees its device buffer and, with
-    // STOP_ON_FIRST, its pinned host mirror. Returns hipErrorStreamCaptureUnsupported
-    // if HIP refused either free because a stream capture is in progress, and then
-    // keeps every buffer that didn't free for a later call. Otherwise returns the
-    // first other error, with both buffers released.
-    hipError_t releaseCheckNumerics();
+    // Drains check-numerics and frees its buffers and the adaptive SM probe.
+    // A capture refusal takes precedence over other errors and retains every
+    // buffer still allocated so the caller can retry destruction.
+    hipError_t releaseAuxiliaryBuffers();
 
     // The teardown report for matmul calls the check-numerics scanner skipped.
     void reportCheckNumericsTail(uint32_t call_id_snapshot, uint32_t every, uint32_t first_nan);

@@ -152,8 +152,21 @@ namespace rocblaslt
 
         Controller::~Controller()
         {
-            if(m_probeHost)
-                static_cast<void>(hipHostFree(m_probeHost));
+            static_cast<void>(releaseProbeBuffer(false));
+        }
+
+        hipError_t Controller::releaseProbeBuffer(bool keepOnFailure)
+        {
+            if(!m_probeHost)
+                return hipSuccess;
+            const auto status = hipHostFree(m_probeHost);
+            if(status == hipSuccess
+               || (!keepOnFailure && status != hipErrorStreamCaptureUnsupported))
+            {
+                m_probeHost = nullptr;
+                m_probeDev  = nullptr;
+            }
+            return status;
         }
 
         Launch Controller::begin(hipStream_t stream, int slot, bool tiny)

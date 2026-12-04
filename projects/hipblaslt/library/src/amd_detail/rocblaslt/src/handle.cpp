@@ -245,16 +245,16 @@ _rocblaslt_handle::~_rocblaslt_handle()
 {
     try
     {
-        static_cast<void>(releaseCheckNumerics());
+        static_cast<void>(releaseAuxiliaryBuffers());
     }
     catch(...)
     {
     }
 }
 
-hipError_t _rocblaslt_handle::releaseCheckNumerics()
+hipError_t _rocblaslt_handle::releaseAuxiliaryBuffers()
 {
-    if(!check_numerics_flag && !check_numerics_flag_host)
+    if(!check_numerics_flag && !check_numerics_flag_host && !adaptive_sm)
         return hipSuccess;
 
     // Pin the thread to this handle's device: drain runs hipDeviceSynchronize
@@ -300,21 +300,33 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
         check_numerics_drained = read == hipSuccess;
     }
 
-    // Free while this handle's device is current. The flag is device memory and
-    // the STOP_ON_FIRST mirror is pinned host memory. As in hipblasLtDestroy, a
-    // capture refusal on either keeps every buffer that didn't free for a later
-    // call, and without one the buffers are released whether or not they freed.
+    // A capture refusal keeps the handle and the buffers whose frees failed.
     hipError_t refused = hipSuccess;
     hipError_t failed  = hipSuccess;
-    auto       note    = [&](hipError_t e) {
+    auto       note    = [&](hipError_t e, const char* call) {
+        if(e == hipSuccess)
+            return true;
+        try
+        {
+            log_error("hipblasLtDestroy", call, hipGetErrorString(e), "hipError", int(e));
+        }
+        catch(...)
+        {
+        }
         if(e == hipErrorStreamCaptureUnsupported)
             refused = e;
-        else if(e != hipSuccess && failed == hipSuccess)
+        else if(failed == hipSuccess)
             failed = e;
-        return e == hipSuccess;
+        return false;
     };
-    const bool hostFreed = !check_numerics_flag_host || note(hipHostFree(check_numerics_flag_host));
-    const bool deviceFreed = !check_numerics_flag || note(hipFree(check_numerics_flag));
+    const bool hostFreed
+        = !check_numerics_flag_host
+          || note(hipHostFree(check_numerics_flag_host), "hipHostFree(CheckNumericsMirror)");
+    const bool deviceFreed
+        = !check_numerics_flag || note(hipFree(check_numerics_flag), "hipFree(CheckNumericsFlag)");
+    if(adaptive_sm)
+        note(adaptive_sm->releaseProbeBuffer(refused != hipSuccess),
+             "hipHostFree(AdaptiveSmProbe)");
     if(hostFreed || refused == hipSuccess)
     {
         check_numerics_flag_host     = nullptr;
@@ -322,6 +334,8 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
     }
     if(deviceFreed || refused == hipSuccess)
         check_numerics_flag = nullptr;
+    if(refused == hipSuccess)
+        adaptive_sm.reset();
     if(prev_device != -1 && prev_device != device)
         static_cast<void>(hipSetDevice(prev_device));
     return refused != hipSuccess ? refused : failed;

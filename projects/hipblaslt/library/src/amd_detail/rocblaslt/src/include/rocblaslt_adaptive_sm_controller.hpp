@@ -68,6 +68,10 @@ namespace rocblaslt
 
             ~Controller();
 
+            // HipBLASLt can retry destruction after a capture refusal. If an
+            // earlier free was refused, keep the probe after any failure too.
+            hipError_t releaseProbeBuffer(bool keepOnFailure);
+
             // First phase of a C API launch on `stream`, in stream slot `slot`
             // (-1: none): its hint, and the probe target when it should probe.
             // A tiny launch never probes; a launch finding the slot's lock held
