@@ -175,11 +175,15 @@ static int cluster_splits(const fmha_fwd_splitkv_args& a)
     const int max_cluster = std::min<int>(ck_tile::get_max_cluster_size(), k_::kMaxClusterSplits);
     if(a.num_splits <= max_cluster)
         return a.num_splits;
-    return a.split_counters_ptr != nullptr && max_cluster == k_::kMaxClusterSplits &&
-                   a.num_splits % max_cluster == 0 &&
-                   a.num_splits / max_cluster <= k_::kMaxClusterSplits
-               ? max_cluster
-               : 0;
+    if(a.split_counters_ptr == nullptr)
+        return 0;
+    // Several clusters a tile: the largest cluster that divides num_splits. CombineClusters
+    // shares a tile's rows among more than half of kMaxClusterSplits workgroups, and combines
+    // kMaxClusterSplits clusters at most.
+    for(int cluster = max_cluster; k_::kMaxClusterSplits < 2 * cluster; --cluster)
+        if(a.num_splits % cluster == 0 && a.num_splits / cluster <= k_::kMaxClusterSplits)
+            return cluster;
+    return 0;
 #else
     (void)a;
     return 0;
@@ -396,12 +400,32 @@ FMHA_FWD_SPLITKV_API = """
 template<typename fmha_fwd_splitkv_traits_, typename fmha_fwd_splitkv_combine_traits_, typename Arch>
 float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
 {{
+    // The workspace has room for a.num_splits splits. A count the split kernel cannot combine
+    // itself (see cluster_splits) drops to one it can, within an eighth of the count: whole
+    // clusters of kMaxClusterWorkgroups first, else the nearest count below.
+    if(fmha_fwd_splitkv_cluster_splits_<fmha_fwd_splitkv_traits_, Arch>(a) == 0)
+    {{
+        const auto combines = [&](int num_splits) {{
+            auto fewer       = a;
+            fewer.num_splits = num_splits;
+            return 0 < num_splits && a.num_splits - num_splits < a.num_splits / 8 &&
+                   0 < fmha_fwd_splitkv_cluster_splits_<fmha_fwd_splitkv_traits_, Arch>(fewer);
+        }};
+        int num_splits = a.num_splits - a.num_splits % ck_tile::kMaxClusterWorkgroups;
+        if(!combines(num_splits))
+            for(num_splits = a.num_splits - 1; 0 < num_splits && !combines(num_splits);)
+                --num_splits;
+        if(0 < num_splits)
+            a.num_splits = num_splits;
+    }}
     if(s.log_level_ > 0)
         std::cout
             << ", " << fmha_fwd_splitkv_get_name_<fmha_fwd_splitkv_traits_, Arch>()
             << ", " << fmha_fwd_splitkv_combine_get_name_<fmha_fwd_splitkv_combine_traits_, Arch>()
-            // the splits a workgroup cluster combines in the split kernel; 0: the combine kernel runs
+            // the splits a workgroup cluster combines in the split kernel (0: the combine kernel
+            // runs), of the splits the launch takes
             << ", cluster_splits:" << fmha_fwd_splitkv_cluster_splits_<fmha_fwd_splitkv_traits_, Arch>(a)
+            << " of " << a.num_splits
             << std::flush;
 
     // the split kernel writes the output itself

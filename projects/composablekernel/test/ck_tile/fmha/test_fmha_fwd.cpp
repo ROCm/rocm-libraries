@@ -3958,6 +3958,12 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
                  c.rerun          = 2;
              }),
         With(VectorizedKV("ctx33000_ns128_causal", 1, 1, {33000}, 128, causal), clusters(16)),
+        // a count that is no multiple of the cluster size takes smaller clusters (2 x 12), and
+        // one that no cluster size divides takes whole clusters below it (16, 2 x 16)
+        With(VectorizedKV("ctx20000_ns24_causal", 1, 1, {20000}, 24, causal), clusters(12)),
+        With(VectorizedKV("ctx9000_ns17_causal", 1, 1, {9000}, 17, causal), clusters(16)),
+        With(VectorizedKV("b2_ctx20000_ns34_causal", 2, 1, {20000, 9000}, 34, causal),
+             clusters(16)),
         With(VectorizedKV("b2_gqa32_ns64_causal", 2, 1, {20000, 9000}, 64, causal),
              [](auto& c) {
                  c.cluster_splits = 16;

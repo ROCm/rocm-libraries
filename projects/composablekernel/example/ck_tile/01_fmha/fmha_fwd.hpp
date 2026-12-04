@@ -493,6 +493,7 @@ struct fmha_fwd_splitkv_args
     ck_tile::index_t hdim_v;
     ck_tile::index_t nhead_q;
     ck_tile::index_t nhead_k;
+    // the splits the workspace has room for; a launch may take fewer (see fmha_fwd_splitkv_)
     ck_tile::index_t num_splits;
 
     float scale_s;
