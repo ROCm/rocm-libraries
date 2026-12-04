@@ -2593,7 +2593,7 @@
     {
       "name": "alibi_causal_lm",
       "source": "BLOOM-176B (112 heads, head_dim 128) and MPT-7B (32 heads, head_dim 128), causal language models with ALiBi positions, the forward of the bloom-176b and mpt-7b model_spec graphs of dnn-benchmarking's SDPA OOTB run (2026-11-24, rocm-libraries aa791ab77)",
-      "note": "causal prefill with ALiBi (form alibi). No decode: hipDNN takes ALiBi only with top-left causal masking (as cuDNN does), where one query against 2048 keys sees key 0 alone, not the cache a BLOOM or MPT decode reads. No forward engine takes ALiBi today (FlyDSL, ASM SDPA, HIP Flash2 and rocKE all decline alibi_mask), so an engine-backed run reports this archetype never admitted: that warning is the coverage gap. 3 of its 6 points fit the default --max-bytes of 256 MiB in fp16.",
+      "note": "causal prefill with ALiBi (form alibi). No decode: hipDNN takes ALiBi only with top-left causal masking (as cuDNN does), where one query against 2048 keys sees key 0 alone, not the cache a BLOOM or MPT decode reads. No forward engine takes ALiBi today (FlyDSL, ASM SDPA, HIP Flash2 and rocKE all decline alibi_mask), so an engine-backed run reports this archetype never admitted; its points that fit --max-bytes are declined by the engine, which is the coverage gap, and the rest are over the ceiling (2 declined and 14 over of 16 kept refusals on gfx950 with FlyDSL's CDNA engine, 2026-12-04). 3 of its 6 points fit the default --max-bytes of 256 MiB in fp16.",
       "values": {
         "batch": [
           1,

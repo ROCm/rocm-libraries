@@ -2295,7 +2295,7 @@
     {
       "name": "alibi_causal_lm",
       "source": "BLOOM-176B (112 heads, head_dim 128) and MPT-7B (32 heads, head_dim 128), causal language models with ALiBi positions; the bloom-176b and mpt-7b model_spec backward graphs of dnn-benchmarking's SDPA OOTB run (2026-11-24, rocm-libraries aa791ab77), which no engine served",
-      "note": "causal self-attention with ALiBi (form alibi) at its trained sizes. No backward engine takes ALiBi today (FlyDSL declines it, MW-12, as do ASM SDPA and rocKE), so an engine-backed run reports this archetype never admitted, declined by the engine: that warning is the coverage gap. 3 of its 12 points fit the default --max-bytes of 256 MiB in fp16, all 12 fit 4 GiB.",
+      "note": "causal self-attention with ALiBi (form alibi) at its trained sizes. No backward engine takes ALiBi today (FlyDSL declines it, MW-12, as do ASM SDPA and rocKE), so an engine-backed run reports this archetype never admitted; its points that fit --max-bytes are declined by the engine, which is the coverage gap, and the rest are over the ceiling (5 declined and 11 over of 16 kept refusals on gfx942 with FlyDSL's split engine, 2026-12-04). 3 of its 12 points fit the default --max-bytes of 256 MiB in fp16, all 12 fit 4 GiB.",
       "values": {
         "batch": [
           1,

@@ -83,15 +83,23 @@ left them out): the kept combinations can exclude every one the archetype fits, 
 `--keep q.value_head_dim=same` does the MLA archetypes. Report the warning when the reason is
 the engine declining an archetype it is meant to serve.
 
-Some SDPA archetypes anchor graphs no CDNA engine served in the 2026-11-24 OOTB run, so a
-`declined by the engine` warning on them is the coverage gap itself, not a corpus fault:
+Some SDPA archetypes anchor graphs no CDNA engine served in the 2026-11-24 OOTB run:
 `alibi_causal_lm` (both directions, ALiBi), `paged_kv_decode` (`sdpa_fwd`, paged KV),
-`sdpa_bwd`'s `padded_head_dim` (head dims off the multiples of 8), `swin_window_relative_bias`
-(a dBias row pitch off 16 bytes), `mla_absorbed_decode` (head dim 576) and
-`shared_kv_head_dim_512` (past FlyDSL's 32-bit offsets at 128 heads and 16384 tokens, and past
-the default `--max-bytes`). Report the gap against the engine, and keep the warning in the
-set's notes: it is the only place a declined graph is named, since corpus_gen writes only the
-graphs the engine admits.
+`padded_head_dim` (head dims off the multiples of 8), `swin_window_relative_bias` (a dBias row
+pitch off 16 bytes), `mla_absorbed_decode` (head dim 576) and `sdpa_bwd`'s
+`shared_kv_head_dim_512` (past FlyDSL's 32-bit offsets at 128 heads and 16384 tokens). Their
+warnings mix two reasons, and only one is the engine. Engine-backed smoke runs at the default
+256 MiB `--max-bytes` (2026-12-04: `sdpa_fwd` on gfx950 with `hipkernel:flydsl_sdpa_cdna`,
+`sdpa_bwd` on gfx942 with `hipkernel:flydsl_sdpa_bwd_split`) kept 16 refused points of each, of
+which the engine declined all of the forward `padded_head_dim`, 12 of `paged_kv_decode` and of
+the backward `padded_head_dim`, and 9 of `swin_window_relative_bias`, while most of
+`alibi_causal_lm` (14 forward, 11 backward) and `mla_absorbed_decode` (12) and all of
+`shared_kv_head_dim_512` were over `--max-bytes` and never reached the engine (none of
+`shared_kv_head_dim_512`'s backward points fits 256 MiB; 8 of its 16 fit 4 GiB). The warning's
+`declined by the engine` count is the coverage gap: report it against the engine. Its
+`over --max-bytes` count is the size ceiling, as above; a run with a larger `--max-bytes` puts
+those points to the engine. Keep the warning in the set's notes: it is the only place a
+declined graph is named, since corpus_gen writes only the graphs the engine admits.
 
 ## Silent failures: green runs with useless results
 
