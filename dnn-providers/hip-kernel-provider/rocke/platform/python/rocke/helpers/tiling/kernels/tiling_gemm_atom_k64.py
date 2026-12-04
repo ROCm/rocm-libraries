@@ -23,9 +23,10 @@ from __future__ import annotations
 from rocke.tiling.budget import checked_budget
 from rocke.tiling.swizzle import XorSwizzle
 from rocke.tiling.lds_tile import LdsTile, make_lds_tile
-from rocke.tiling.sync import barrier, fence as sched_fence
+from rocke.tiling.sync import barrier
 from rocke.tiling.copy import MmaOperandReader, RegStagedTileCopy
 from rocke.tiling.mma_atom import KPack, MmaAtom
+from rocke.tiling.pipeline import Placement, SlabPipeline
 
 
 @checked_budget
@@ -43,14 +44,13 @@ def build_atom_k64(
     xcds: int = 8,
     split: int = 0,
     dsw_at: int = 2,
-    barrier2_at: int = 0,
     fence: bool = True,
-    ablate: str = "",
     ld_span: float = 0.0,
     epilogue: str = "lds",
     depth: int = 1,
     tile_k: int = 64,
     f8: bool = False,
+    placement: Placement | None = None,
 ):
     """Single-buffer `tile_k=64` kernel. A global row segment is 128 B, one cache line.
 
@@ -207,32 +207,18 @@ def build_atom_k64(
             thunks.append(run)
         return thunks
 
+    pipe = SlabPipeline(
+        b,
+        placement
+        or Placement(ld_span=ld_span, dsw_at=dsw_at, split=split, fence=fence),
+    )
+
     # One 16-byte read feeds two 8-byte MFMA operands.
     kpack = KPack(16, atom.operand_bytes)
     piece = atom.operand_type()
 
     def halves(v):
         return kpack.split(b, v, piece)
-
-    def fence_():
-        if fence:
-            sched_fence(b)
-
-    def spread(mfmas, others, first, last):
-        slots = {}
-        if others:
-            step = max(1, (last - first) // len(others))
-            for j, o in enumerate(others):
-                slots.setdefault(min(first + j * step, len(mfmas) - 1), []).append(o)
-        for n, m in enumerate(mfmas):
-            m()
-            for o in slots.get(n, []):
-                fence_()
-                o()
-                fence_()
-        if not mfmas:
-            for o in others:
-                o()
 
     n_tiles = K_LEN // tile_k
     zero = c(0)
@@ -265,20 +251,13 @@ def build_atom_k64(
         carried_pf = list(
             state[n_acc + m_sub + n_sub :]
         )  # depth 2: slab s+1 loaded one trip ago
-        kb_next = (
-            zero if "kfix" in ablate else b.smin(b.add(kiv, c(depth * tile_k)), last_k)
-        )
-        pf = []
-        ld_thunks = []
-        if "noldg" in ablate:
-            pf = [b.zero_vec(F16, 8) for _ in range(n_pf)]
-        elif "mfmaonly" in ablate or "nodsw" in ablate:
-            pass
-        elif ld_span:
+        kb_next = b.smin(b.add(kiv, c(depth * tile_k)), last_k)
+        pf, ld_thunks = [], []
+        if pipe.placement.ld_span:
             ld_thunks = global_load_thunks(kb_next, pf)
         else:
             pf = global_load(kb_next)
-        fence_()
+        pipe.fence()
 
         def stream(fa, fb):
             ha = [halves(v) for v in fa]
@@ -289,70 +268,27 @@ def build_atom_k64(
                     for nj in range(n_sub):
 
                         def run(sub=sub, mi=mi, nj=nj):
-                            if "nomfma" in ablate and mi > 0:
-                                return
                             i = mi * n_sub + nj
                             accs[i] = atom(b, ha[mi][sub], hb[nj][sub], accs[i])
 
                         out.append(run)
             return out
 
-        ablate_reads = "mfmaonly" in ablate or "nords" in ablate
         cur = (fa0, fb0)
         n_a = nh - 1  # phase A streams: K halves 0 .. nh-2
-        per_stream = -(-len(ld_thunks) // n_a) if ld_thunks else 0
-        for h in range(n_a):
+        for h, my_loads in enumerate(pipe.split_loads(ld_thunks, n_a)):
             s_h = stream(*cur)
             nxt_a, nxt_b = [None] * m_sub, [None] * n_sub
-            reads_h = [] if ablate_reads else read_thunks(h + 1, nxt_a, nxt_b)
-            if ablate_reads:
-                nxt_a, nxt_b = list(fa0), list(fb0)
-            my_loads = (
-                ld_thunks[h * per_stream : (h + 1) * per_stream] if ld_thunks else []
-            )
-            slots = {}
-            span = 0
-            if my_loads:
-                # Loads spread over the first `ld_span` of the stream; reads after them.
-                span = max(len(my_loads), int(len(s_h) * ld_span))
-                step = max(1, span // len(my_loads))
-                for j, t in enumerate(my_loads):
-                    slots.setdefault(min(j * step, len(s_h) - 1), []).append(t)
-            first = span // 2 + 1 if my_loads else 1
-            rstep = max(1, (len(s_h) - 8 - first + 1) // max(1, len(reads_h)))
-            for j, t in enumerate(reads_h):
-                slots.setdefault(min(first + j * rstep, len(s_h) - 1), []).append(t)
-            for n, m in enumerate(s_h):
-                m()
-                for o in slots.get(n, []):
-                    fence_()
-                    o()
-                    fence_()
+            reads_h = read_thunks(h + 1, nxt_a, nxt_b)
+            pipe.phase_a(s_h, my_loads, reads_h)
             cur = (nxt_a, nxt_b)
-        fence_()
-        if "nobar1" not in ablate:
-            barrier(b)  # barrier 1: slab s fully read
-        fence_()
+        pipe.barrier()  # barrier 1: slab s fully read
         s1 = stream(*cur)
-        split_at = split or (len(s1) * 5 // 8)
-        stores = (
-            []
-            if ("mfmaonly" in ablate or "nodsw" in ablate)
-            else store_thunks(carried_pf if depth == 2 else pf)
-        )
-        spread(
-            s1[:split_at], stores, dsw_at, max(dsw_at + 1, split_at * 3 // 4)
-        )  # phase B1
-        fence_()
-        if "nobar2" not in ablate:
-            barrier(b)  # barrier 2: slab s+1 in LDS
-        fence_()
+        stores = store_thunks(carried_pf if depth == 2 else pf)
+        rest = pipe.phase_b1(s1, stores)
+        pipe.barrier()  # barrier 2: slab s+1 in LDS
         fa0n, fb0n = [None] * m_sub, [None] * n_sub
-        reads0 = read_thunks(0, fa0n, fb0n)
-        if "mfmaonly" in ablate or "nords" in ablate:
-            fa0n, fb0n, reads0 = list(fa0), list(fb0), []
-        rest = s1[split_at:]
-        spread(rest, reads0, 0, max(1, len(rest) - 4))  # phase B2
+        pipe.phase_b2(rest, read_thunks(0, fa0n, fb0n))
         b.scf_yield(*accs, *fa0n, *fb0n, *(pf if depth == 2 else []))
 
     res = list(outer.results)
@@ -368,32 +304,25 @@ def build_atom_k64(
             p0 = ps * pn
             rows_p = min(pn, tile_n - p0)
             barrier(b)  # the previous reads of LDS are done
-            if "nostore" not in ablate or n_pass == 1:
-                for mi in range(m_sub):
-                    for nj in range(n_sub):
+            for mi in range(m_sub):
+                for nj in range(n_sub):
 
-                        def write(mi=mi, nj=nj):
-                            row = b.add(
-                                b.add(b.mul(wn, c(warp_n)), c(nj * 16 - p0)), r16
-                            )
-                            col = b.add(
-                                b.add(b.mul(wm, c(warp_m)), b.mul(g, c(4))), c(mi * 16)
-                            )
-                            v = b.vec_cast_f32_to(res[mi * n_sub + nj], F16)
-                            b.smem_store_vN(
-                                lds, [b.add(b.mul(row, c(pitch)), col)], v, 4
-                            )
+                    def write(mi=mi, nj=nj):
+                        row = b.add(b.add(b.mul(wn, c(warp_n)), c(nj * 16 - p0)), r16)
+                        col = b.add(
+                            b.add(b.mul(wm, c(warp_m)), b.mul(g, c(4))), c(mi * 16)
+                        )
+                        v = b.vec_cast_f32_to(res[mi * n_sub + nj], F16)
+                        b.smem_store_vN(lds, [b.add(b.mul(row, c(pitch)), col)], v, 4)
 
-                        if n_pass == 1:
+                    if n_pass == 1:
+                        write()
+                        continue
+                    base_n = b.add(b.mul(wn, c(warp_n)), c(nj * 16))
+                    with b.scf_if(b.cmp_ge(base_n, c(p0))):
+                        with b.scf_if(b.cmp_lt(base_n, c(p0 + rows_p))):
                             write()
-                            continue
-                        base_n = b.add(b.mul(wn, c(warp_n)), c(nj * 16))
-                        with b.scf_if(b.cmp_ge(base_n, c(p0))):
-                            with b.scf_if(b.cmp_lt(base_n, c(p0 + rows_p))):
-                                write()
             barrier(b)
-            if "nostore" in ablate:
-                continue
             total = rows_p * chunks  # 16-byte pieces in this pass
             for it in range(-(-total // n_thr)):
                 flat = b.add(tid, c(it * n_thr))
@@ -445,10 +374,6 @@ def build_atom_k64(
                     c_ptr, b.add(base, c(nj * 16 * M_LEN + mi * 16)), v, 4, align=8
                 )
 
-            if "nostore" in ablate:
-                with b.scf_if(b.cmp_eq(k_param, c(-1))):
-                    store()
-                continue
             if not ragged:
                 store()
                 continue

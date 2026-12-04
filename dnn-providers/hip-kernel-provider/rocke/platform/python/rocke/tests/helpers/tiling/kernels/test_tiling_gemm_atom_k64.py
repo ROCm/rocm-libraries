@@ -26,6 +26,20 @@ CONFIGS = [
     (2048, dict(tile_m=128, tile_n=112, waves_m=4, waves_n=1, tile_k=128)),
     (1024, dict(tile_m=64, tile_n=64, waves_m=2, waves_n=2, group_m=0)),
     (4096, dict(tile_m=256, tile_n=256, waves_m=4, waves_n=2, f8=True)),
+    (4096, dict(tile_m=256, tile_n=224, waves_m=4, waves_n=2, ld_span=0.9)),
+    (
+        4096,
+        dict(
+            tile_m=256,
+            tile_n=256,
+            waves_m=4,
+            waves_n=2,
+            ld_span=0.5,
+            dsw_at=4,
+            split=20,
+        ),
+    ),
+    (1024, dict(tile_m=64, tile_n=64, waves_m=2, waves_n=2, group_m=0, fence=False)),
 ]
 
 
@@ -100,6 +114,22 @@ def _gpu_arch():
             dict(tile_m=192, tile_n=192, waves_m=4, waves_n=2, depth=2),
         ),
         ((1008, 1008, 1024), dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2)),
+        (
+            (2048, 2048, 1024),
+            dict(tile_m=256, tile_n=224, waves_m=4, waves_n=2, ld_span=0.9),
+        ),
+        (
+            (2048, 2048, 1024),
+            dict(
+                tile_m=256,
+                tile_n=256,
+                waves_m=4,
+                waves_n=2,
+                ld_span=0.5,
+                dsw_at=4,
+                split=20,
+            ),
+        ),
     ],
 )
 def test_atom_k64_is_bit_exact(shape, cfg):
