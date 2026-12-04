@@ -697,13 +697,8 @@ bool data_set_t::is_dimensionally_consistent_with(const data_set_t& other) const
 }
 
 std::optional<data_set_t>
-    data_set_t::get_other_inplace_data_set_for(io_data_label         other_io,
-                                               rocfft_transform_type fft_type,
-                                               bool other_innermost_length_is_odd) const
+    data_set_t::get_other_inplace_data_set_for(bool other_innermost_length_is_odd) const
 {
-    if(other_io != io_data_label::INPUT && other_io != io_data_label::OUTPUT)
-        throw std::invalid_argument("Unknown I/O data label given to " + ROCFFT_CURRENT_FUNCTION);
-
     if(is_empty())
         throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " queried on an empty data set");
 
@@ -715,37 +710,21 @@ std::optional<data_set_t>
             + " is assuming full length axes, non-zero lower bounds are rejected for length axes.");
     }
 
-    const bool complex_fft = fft_type == rocfft_transform_type_complex_forward
-                             || fft_type == rocfft_transform_type_complex_inverse;
-    if(!complex_fft && fft_type != rocfft_transform_type_real_forward
-       && fft_type != rocfft_transform_type_real_inverse)
+    if(!has_array_type() || array_type == rocfft_array_type_hermitian_planar)
     {
-        throw std::invalid_argument("Unknown type of transform given to "
-                                    + ROCFFT_CURRENT_FUNCTION);
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
+                               + " requires a set, non-Hermitian-planar array type.");
     }
 
-    // a set array type must match this data set's side of the transform
-    const auto io = other(other_io);
-    if(has_array_type()
-       && !(complex_fft ? array_type_is_complex_but_not_hermitian(array_type)
-            : is_real_domain(fft_type, io)
-                ? (array_type == rocfft_array_type_real)
-                : (array_type == rocfft_array_type_hermitian_interleaved)))
+    if(array_type_is_complex_but_not_hermitian(array_type))
     {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " found array type "
-                               + PrintArrayType(array_type)
-                               + " on the wrong side of the transform.");
-    }
-
-    if(complex_fft)
-    {
-        // simple copy
         return std::make_optional<data_set_t>(*this);
     }
 
+    const auto innermost_length = (*this)[0].logical_span();
+    const bool from_hermitian   = array_type == rocfft_array_type_hermitian_interleaved;
     // a Hermitian innermost length of 1 can only come from a real innermost length of 1
-    if(is_real_domain(fft_type, other_io) && (*this)[0].logical_span() == 1
-       && !other_innermost_length_is_odd)
+    if(from_hermitian && innermost_length == 1 && !other_innermost_length_is_odd)
     {
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                     + " requires an odd real innermost length for a Hermitian"
@@ -753,9 +732,9 @@ std::optional<data_set_t>
     }
 
     // real transform: unit stride is required along the innermost axis
-    if((*this)[0].logical_span() > 1 && (*this)[0].inbuffer_stride != 1)
+    if(innermost_length > 1 && (*this)[0].inbuffer_stride != 1)
         return std::nullopt;
-    if(is_hermitian_domain(fft_type, other_io))
+    if(!from_hermitian)
     {
         bool strides_are_consistent = true;
         for(size_t dim = 1; strides_are_consistent && dim < get_full_rank(); dim++)
@@ -764,26 +743,21 @@ std::optional<data_set_t>
                 continue;
             strides_are_consistent
                 &= (*this)[dim].inbuffer_stride % 2 == 0
-                   && (*this)[dim].inbuffer_stride >= 2 * ((*this)[0].logical_span() / 2 + 1);
+                   && (*this)[dim].inbuffer_stride >= 2 * (innermost_length / 2 + 1);
         }
         if(!strides_are_consistent)
             return std::nullopt;
     }
     // copy data set and modify what needs be
     auto ret = std::make_optional<data_set_t>(*this);
-    if(has_array_type())
-        ret->array_type = is_real_domain(fft_type, other_io)
-                              ? rocfft_array_type_real
-                              : rocfft_array_type_hermitian_interleaved;
-    (*ret)[0].upper
-        = is_real_domain(fft_type, other_io)
-              ? 2 * ((*this)[0].logical_span() - 1) + (other_innermost_length_is_odd ? 1 : 0)
-              : (*this)[0].logical_span() / 2 + 1;
+    ret->array_type
+        = from_hermitian ? rocfft_array_type_real : rocfft_array_type_hermitian_interleaved;
+    (*ret)[0].upper = from_hermitian ? 2 * (innermost_length - 1) + other_innermost_length_is_odd
+                                     : innermost_length / 2 + 1;
     for(size_t dim = 1; dim < ret->get_full_rank(); dim++)
     {
-        (*ret)[dim].inbuffer_stride = is_real_domain(fft_type, other_io)
-                                          ? 2 * (*this)[dim].inbuffer_stride
-                                          : (*this)[dim].inbuffer_stride / 2;
+        (*ret)[dim].inbuffer_stride
+            = from_hermitian ? 2 * (*this)[dim].inbuffer_stride : (*this)[dim].inbuffer_stride / 2;
     }
     return ret;
 }

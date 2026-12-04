@@ -709,7 +709,7 @@ NodeMetaData
                                                       ? root_plan.input_buffer
                                                       : root_plan.output_buffer;
                 auto  tmp = root_plan_io_layout->get_other_inplace_data_set_for(
-                    other(io), transformType, desc.innermost_length_is_odd(other(io)));
+                    desc.innermost_length_is_odd(other(io)));
                 // If tmp has a value set, in-place operations can be done using that layout
                 // - if the plan was configured in-place by the user
                 // - or if the execution plan can operate entirely in the user's (undistributed)
@@ -1306,7 +1306,7 @@ rocfft_status
             const auto& in_layout           = undistributed_layout_for(io_data_label::INPUT);
             const auto& out_layout          = undistributed_layout_for(io_data_label::OUTPUT);
             const auto  expected_out_layout = in_layout.get_other_inplace_data_set_for(
-                io_data_label::OUTPUT, dft_type, innermost_length_is_odd(io_data_label::OUTPUT));
+                innermost_length_is_odd(io_data_label::OUTPUT));
             if(!expected_out_layout)
                 throw std::runtime_error(
                     "Undistributed input layout is incompatible with in-place operations.");
@@ -2063,8 +2063,8 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
         if(placement == rocfft_placement_inplace)
         {
             const bool innermost_output_length_is_odd = obrick.layout.lengths()[0] % 2 == 1;
-            const auto tmp = ibrick.layout.get_other_inplace_data_set_for(
-                io_data_label::OUTPUT, fft_type, innermost_output_length_is_odd);
+            const auto tmp
+                = ibrick.layout.get_other_inplace_data_set_for(innermost_output_length_is_odd);
             if(!tmp || *tmp != obrick.layout)
             {
                 throw std::invalid_argument("Inconsistent I/O layouts for in-place operation "
@@ -3419,34 +3419,23 @@ rocfft_plan_t::embarrassingly_parallel_fft
     // If one of the fft length dimensions is the plan's innermost length dimensions,
     // the type of transform must match the plan's. Otherwise, sub-dimensional transforms
     // are always complex.
-    const auto fft_type         = fft_len_dims.contains(0) ? transformType
-                                                           : (dft_is_forward(transformType)
-                                                                  ? rocfft_transform_type_complex_forward
-                                                                  : rocfft_transform_type_complex_inverse);
-    const auto other_array_type = dft_is_complex(fft_type)
-                                      ? rocfft_array_type_complex_interleaved
-                                      : (is_real_domain(fft_type, other(user_field_io_label))
-                                             ? rocfft_array_type_real
-                                             : rocfft_array_type_hermitian_interleaved);
+    const auto fft_type = fft_len_dims.contains(0) ? transformType
+                                                   : (dft_is_forward(transformType)
+                                                          ? rocfft_transform_type_complex_forward
+                                                          : rocfft_transform_type_complex_inverse);
 
     rocfft_result_placement placement_of_operations
         = prefer_in_place_if_possible ? rocfft_placement_inplace : rocfft_placement_notinplace;
     auto other_embedded_io_field
         = embedded_io_field_view.field.get_other_embarrassingly_parallel_io_field(
-            other(user_field_io_label),
-            fft_type,
-            placement_of_operations,
-            desc.innermost_length_is_odd(other(user_field_io_label)));
+            placement_of_operations, desc.innermost_length_is_odd(other(user_field_io_label)));
     if(!other_embedded_io_field && placement_of_operations == rocfft_placement_inplace)
     {
         // in-place cannot be done
         placement_of_operations = rocfft_placement_notinplace;
         other_embedded_io_field
             = embedded_io_field_view.field.get_other_embarrassingly_parallel_io_field(
-                other(user_field_io_label),
-                fft_type,
-                placement_of_operations,
-                desc.innermost_length_is_odd(other(user_field_io_label)));
+                placement_of_operations, desc.innermost_length_is_odd(other(user_field_io_label)));
     }
     if(!other_embedded_io_field)
     {
@@ -3454,6 +3443,7 @@ rocfft_plan_t::embarrassingly_parallel_fft
             "Unexpected error (even with tentative out-of-place configuration) encountered in "
             + ROCFFT_CURRENT_FUNCTION);
     }
+    const auto             other_array_type = other_embedded_io_field->get_array_type();
     std::vector<BufferPtr> other_buffers;
     if(placement_of_operations == rocfft_placement_inplace)
         other_buffers = embedded_io_field_view.buffers;

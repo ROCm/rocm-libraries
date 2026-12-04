@@ -402,30 +402,16 @@ struct data_set_t
     std::vector<size_t> length_axes_by_increasing_strides() const;
 
     /**
-     * @brief Verifies whether this object's layout is consistent as input
-     * (resp. output) for specific types of in-place Discrete Fourier Transforms
-     * and, if so, returns the corresponding output (resp. input) data set. This
-     * object must have full data range representation for all length axes (all
-     * lower bounds equal to zero).
-     * 
-     * @param[in] other_io I/O label for the data set to be returned. Explicitly,
-     * the calling object is considered an input (resp. output) data set
-     * if the argument value is `io_data_label::OUTPUT` (resp. `io_data_label::INPUT`)
-     * @param[in] fft_type intended type of (in-place) Fourier Transform
-     * @param[in] other_innermost_length_is_odd flag indicating whether the
-     * logical span of the innermost length axis in the corresponding data set is
-     * odd (if `true`) or not (if `false`). This is ignored (and can be safely
-     * omitted in calls) *unless* the data set to be returned corresponds to
-     * the input of a real forward transform or the output of a real inverse
-     * transform.
-     * 
-     * @return An `std::optional<data_set_t>` object which has a value set
-     * iff a corresponding data set for in-place operation does actually exist. Its
-     * precision is this object's. For complex transforms, its array type is this
-     * object's; for real transforms, it is `rocfft_array_type_real` (resp.
-     * `rocfft_array_type_hermitian_interleaved`) if the returned data set is in real
-     * (resp. Hermitian) domain, unless this object's array type is unset, in which
-     * case it remains unset.
+     * @brief Returns the corresponding input or output layout for an in-place
+     * Fourier transform, inferred from this object's array type. All length axes
+     * must have zero lower bounds.
+     *
+     * @param[in] other_innermost_length_is_odd Whether the returned layout's
+     * innermost length is odd. Only used when converting Hermitian interleaved
+     * to real.
+     * @return The counterpart layout, or `std::nullopt` if the strides prevent
+     * an in-place transform. Complex layouts are copied unchanged. Real and
+     * Hermitian interleaved layouts convert to each other and retain precision.
      * 
      * @note This function does not verify if either data set is self-aliasing and
      * ignores offsets as `data_set_t` objects do not capture them.
@@ -433,20 +419,12 @@ struct data_set_t
      * @warning Should not be used for distributed data sets, unless length axes are
      * all undistributed.
      * 
-     * @throw An `std::logic_error` is thrown if the current object is an empty
-     * data set, has any non-zero lower bound for a length axis, or has a set array
-     * type that does not match its side of the transform (complex interleaved or
-     * planar for complex transforms; real or Hermitian interleaved for real ones,
-     * since in-place real transforms do not support planar data).
-     * An `std::invalid_argument` is thrown if `fft_type` is not an expected value
-     * or if `other_io` is not an expected value, or if a real data set is to be returned
-     * for a Hermitian innermost length of 1 with `other_innermost_length_is_odd` set
-     * to `false` (would result in a real innermost length of 0).
-     * 
+     * @throw std::logic_error if the data set is empty, has a nonzero length-axis
+     * lower bound, or has an unset or Hermitian planar array type.
+     * @throw std::invalid_argument if an even real innermost length is requested
+     * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
-    std::optional<data_set_t> get_other_inplace_data_set_for(io_data_label         other_io,
-                                                             rocfft_transform_type fft_type,
-                                                             bool other_innermost_length_is_odd
+    std::optional<data_set_t> get_other_inplace_data_set_for(bool other_innermost_length_is_odd
                                                              = false) const;
 
     /**

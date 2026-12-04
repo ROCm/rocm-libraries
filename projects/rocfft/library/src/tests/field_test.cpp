@@ -114,7 +114,7 @@ namespace
     {
         Y, // accepted
         I, // invalid argument
-        N // real <-> complex conversion not implemented
+        N // other logic error
     };
     constexpr outcome reinterpret_outcomes[6][6] = {
         // unset CI CP R  HI HP
@@ -489,50 +489,58 @@ TEST_F(field_test, axis_changes_preserve_types)
 
 TEST_F(field_test, counterpart_field_types)
 {
+    constexpr auto U  = rocfft_array_type_unset;
     constexpr auto CI = rocfft_array_type_complex_interleaved;
     constexpr auto CP = rocfft_array_type_complex_planar;
     constexpr auto R  = rocfft_array_type_real;
     constexpr auto HI = rocfft_array_type_hermitian_interleaved;
-    const struct
-    {
-        rocfft_transform_type fft;
-        rocfft_array_type     input, output;
-    } cases[] = {{rocfft_transform_type_complex_forward, CI, CI},
-                 {rocfft_transform_type_complex_inverse, CP, CP},
-                 {rocfft_transform_type_real_forward, R, HI},
-                 {rocfft_transform_type_real_inverse, HI, R}};
+    constexpr auto HP = rocfft_array_type_hermitian_planar;
+    const std::pair<rocfft_array_type, rocfft_array_type> cases[]
+        = {{U, U}, {CI, CI}, {CP, CP}, {R, HI}, {HI, R}, {HP, HP}};
 
     for(size_t i = 0; i < num_random_cases; i++)
     {
-        const auto lengths   = random_lengths();
+        auto lengths = random_lengths();
+        if(i == 0)
+            lengths.front() = 1; // Exercise the Hermitian span-one parity rule.
         const auto precision = random_precision();
         auto       hermitian = lengths;
         hermitian.front()    = lengths.front() / 2 + 1;
-        for(const auto& [fft, input, output] : cases)
-            for(auto other_io : {io_data_label::INPUT, io_data_label::OUTPUT})
+        const bool odd       = lengths.front() % 2 != 0;
+        for(const auto& [source, target] : cases)
+        {
+            const auto bricks
+                = random_bricks(source == HI || source == HP ? hermitian : lengths,
+                                1,
+                                false,
+                                source == R ? brick_layout::padded_real : brick_layout::packed);
+            const auto field = source == U ? field_test_access::unfinalized(bricks)
+                                           : rocfft_field_t(bricks, source, precision);
+            ASSERT_TRUE(field.has_undistributed_length_axes());
+            for(auto placement : {rocfft_placement_inplace, rocfft_placement_notinplace})
             {
-                const auto source = other_io == io_data_label::INPUT ? output : input;
-                const auto target = other_io == io_data_label::INPUT ? input : output;
-                const auto bricks
-                    = random_bricks(source == HI ? hermitian : lengths,
-                                    1,
-                                    false,
-                                    source == R ? brick_layout::padded_real : brick_layout::packed);
-                const rocfft_field_t field(bricks, source, precision);
-                ASSERT_TRUE(field.has_undistributed_length_axes());
-                for(auto placement : {rocfft_placement_inplace, rocfft_placement_notinplace})
+                SCOPED_TRACE(testing::Message() << "case " << i << ", source " << source
+                                                << ", placement " << placement);
+                if(source == U || source == HP)
                 {
-                    SCOPED_TRACE(testing::Message()
-                                 << "case " << i << ", transform " << fft << ", source " << source
-                                 << ", placement " << placement);
-                    const auto counterpart = field.get_other_embarrassingly_parallel_io_field(
-                        other_io, fft, placement, lengths.front() % 2 != 0);
-                    ASSERT_TRUE(counterpart);
-                    EXPECT_EQ(counterpart->num_bricks(), bricks.size());
-                    EXPECT_EQ(counterpart->get_global_data_range().lengths(),
-                              target == HI ? hermitian : lengths);
-                    expect_types(*counterpart, target, precision);
+                    EXPECT_EQ(outcome_of([&] {
+                                  field.get_other_embarrassingly_parallel_io_field(placement, odd);
+                              }),
+                              N);
+                    continue;
                 }
+                if(source == HI && hermitian.front() == 1)
+                    EXPECT_THROW(field.get_other_embarrassingly_parallel_io_field(placement, false),
+                                 std::invalid_argument);
+
+                const auto counterpart
+                    = field.get_other_embarrassingly_parallel_io_field(placement, odd);
+                ASSERT_TRUE(counterpart);
+                EXPECT_EQ(counterpart->num_bricks(), bricks.size());
+                EXPECT_EQ(counterpart->get_global_data_range().lengths(),
+                          target == HI ? hermitian : lengths);
+                expect_types(*counterpart, target, precision);
             }
+        }
     }
 }

@@ -218,10 +218,7 @@ void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
 }
 
 std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_io_field(
-    io_data_label           other_io,
-    rocfft_transform_type   fft_type,
-    rocfft_result_placement placement,
-    bool                    other_innermost_length_is_odd) const
+    rocfft_result_placement placement, bool other_innermost_length_is_odd) const
 {
     if(bricks.empty())
     {
@@ -233,6 +230,21 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
         throw std::logic_error(ROCFFT_CURRENT_FUNCTION
                                + " requires all bricks in the field to have undistributed lengths");
     }
+
+    const auto array_type = get_array_type();
+    if(array_type == rocfft_array_type_unset || array_type == rocfft_array_type_hermitian_planar)
+    {
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
+                               + " requires a set, non-Hermitian-planar array type");
+    }
+    if(array_type == rocfft_array_type_hermitian_interleaved
+       && bricks[0].layout[0].logical_span() == 1 && !other_innermost_length_is_odd)
+    {
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                    + " requires an odd real innermost length for a Hermitian"
+                                      " innermost length of 1.");
+    }
+
     // copy bricks
     std::vector<rocfft_brick_t> ret_bricks = bricks;
     // modify/set brick layouts as needed
@@ -241,32 +253,33 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
         const auto& brick = bricks[brick_idx];
         if(placement == rocfft_placement_inplace)
         {
-            const auto tmp = brick.layout.get_other_inplace_data_set_for(
-                other_io, fft_type, other_innermost_length_is_odd);
+            auto tmp = brick.layout.get_other_inplace_data_set_for(other_innermost_length_is_odd);
             if(!tmp)
                 return std::nullopt; // in-place cannot be done on that brick
-            ret_bricks[brick_idx].layout = *tmp;
+            ret_bricks[brick_idx].layout = std::move(*tmp);
         }
         else
         {
             // use default, packed contiguous layout for the other I/O
-            if(is_hermitian_domain(fft_type, other_io))
+            auto& layout = ret_bricks[brick_idx].layout;
+            switch(array_type)
             {
-                ret_bricks[brick_idx].layout[0].upper   = brick.layout[0].upper / 2 + 1;
-                ret_bricks[brick_idx].layout.array_type = rocfft_array_type_hermitian_interleaved;
+            case rocfft_array_type_real:
+                layout[0].upper   = layout[0].upper / 2 + 1;
+                layout.array_type = rocfft_array_type_hermitian_interleaved;
+                break;
+            case rocfft_array_type_hermitian_interleaved:
+                layout[0].upper   = 2 * (layout[0].upper - 1) + other_innermost_length_is_odd;
+                layout.array_type = rocfft_array_type_real;
+                break;
+            default:
+                break; // complex array types are unchanged
             }
-            else if(is_real_domain(fft_type, other_io))
+            layout[0].inbuffer_stride = 1;
+            for(size_t dim = 1; dim < layout.get_full_rank(); dim++)
             {
-                ret_bricks[brick_idx].layout[0].upper
-                    = 2 * (brick.layout[0].upper - 1) + (other_innermost_length_is_odd ? 1 : 0);
-                ret_bricks[brick_idx].layout.array_type = rocfft_array_type_real;
-            }
-            ret_bricks[brick_idx].layout[0].inbuffer_stride = 1;
-            for(size_t dim = 1; dim < brick.layout.get_full_rank(); dim++)
-            {
-                ret_bricks[brick_idx].layout[dim].inbuffer_stride
-                    = ret_bricks[brick_idx].layout[dim - 1].inbuffer_stride
-                      * ret_bricks[brick_idx].layout[dim - 1].logical_span();
+                layout[dim].inbuffer_stride
+                    = layout[dim - 1].inbuffer_stride * layout[dim - 1].logical_span();
             }
         }
     }

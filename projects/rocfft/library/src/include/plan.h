@@ -162,45 +162,29 @@ struct rocfft_field_t
     rocfft_field_t reinterpret_as(rocfft_array_type new_array_type) const;
 
     /**
-     * @brief Verifies whether this field is consistent as input (resp. output)
-     * for embarrassingly-parallel computations of specific types of Fourier
-     * Transforms and, if so, returns the corresponding output (resp. input)
-     * field. All of this object's length axes must be undistributed (see
-     * `has_undistributed_length_axes()`).
-     * 
-     * @param[in] other_io I/O label for the field to be returned. Explicitly,
-     * the calling object's layout is considered an input (resp. output) layout
-     * if the argument value is `io_data_label::OUTPUT` (resp. `io_data_label::INPUT`)
-     * @param[in] fft_type intended type of Fourier Transform
-     * @param[in] placement intended placement of each brick's results for the
-     * desired transform. For out-of-place operations, each brick in the
-     * returned field is given a default, contiguous data layout. The returned
-     * bricks have this object's precision; their array type is this object's for
-     * complex transforms, and `rocfft_array_type_real` (resp.
-     * `rocfft_array_type_hermitian_interleaved`) in real (resp. hermitian) domain
-     * for real transforms.
-     * @param[in] other_innermost_length_is_odd flag indicating whether the
-     * logical span of the innermost length axis in the corresponding field's
-     * full data range is odd (if `true`) or not (if `false`). This is ignored
-     * (and can be safely omitted in calls) *unless* the field to be returned
-     * corresponds to the input of a real forward transform or the output of a
-     * real inverse transform.
+     * @brief Returns the corresponding input or output field for an
+     * embarrassingly-parallel Fourier transform. All length axes must be
+     * undistributed. Complex fields retain their array type; real and Hermitian
+     * interleaved fields convert to each other.
+     *
+     * @param[in] placement Intended placement of each brick's results. For
+     * out-of-place transforms, the returned bricks have contiguous layouts.
+     * @param[in] other_innermost_length_is_odd Whether the returned field's
+     * innermost length is odd. Only used when converting Hermitian interleaved
+     * to real.
      * @return An `std::optional<rocfft_field_t>` object which has a value set
      * iff a corresponding field for the desired operation does actually exist.
      * The returned value may have no value set for in-place operations. When a
      * value is set, the returned field has as many bricks as the current object
      * (sharing the same locations, brick-wise).
      * 
-     * @throw An `std::logic_error` is thrown if the current object has no brick,
-     * or if any of its length axes is distributed (see
-     * `has_undistributed_length_axes()`).
+     * @throw std::logic_error if the field is empty, has a distributed length
+     * axis, or has an unset or Hermitian planar array type.
+     * @throw std::invalid_argument if an even real innermost length is requested
+     * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
-    std::optional<rocfft_field_t>
-        get_other_embarrassingly_parallel_io_field(io_data_label           other_io,
-                                                   rocfft_transform_type   fft_type,
-                                                   rocfft_result_placement placement,
-                                                   bool other_innermost_length_is_odd
-                                                   = false) const;
+    std::optional<rocfft_field_t> get_other_embarrassingly_parallel_io_field(
+        rocfft_result_placement placement, bool other_innermost_length_is_odd = false) const;
 
     inline bool operator==(const rocfft_field_t& other) const
     {
