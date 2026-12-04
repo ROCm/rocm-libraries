@@ -655,6 +655,32 @@ TEST(TestFlydslSdpaBwdMergedGraph, DeclinesAForwardGraphWithoutAnalysingIt)
     EXPECT_FALSE(graphMatch(spec).has_value());
 }
 
+TEST(TestFlydslSdpaBwdMergedGraph, SK0ServesASinkWithoutDsinkAndDeclinesADsink)
+{
+    // The merged kernels read the caller's sink-inclusive LSE: a sink alone changes nothing.
+    EXPECT_TRUE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                    addSink(g, DataType::HALF);
+                })).has_value());
+    EXPECT_FALSE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                     addSink(g, DataType::HALF);
+                     addDsink(g, DataType::HALF);
+                 })).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, RN1DeclinesAGraphWithAnRngDump)
+{
+    EXPECT_FALSE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                     g.attributes.rngDumpUid = sdpa_bwd_uid::RNG_DUMP;
+                 })).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, DE1ServesADeterministicGraph)
+{
+    EXPECT_TRUE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                    g.attributes.isDeterministicAlgorithm = true;
+                })).has_value());
+}
+
 TEST(TestFlydslSdpaBwdMergedGraph, EN1DeclinesAHeadSizeNoMergedObjectCovers)
 {
     const auto atDim = [](int64_t qk, int64_t v) {
@@ -1956,7 +1982,7 @@ TEST(TestFlydslSdpaBwdMergedReduce, RefusesABroadcastDbiasOnAnObjectWithoutARedu
 {
     auto unnamed = biasRow();
     unnamed.reduceSymbol = "";
-    auto absent = biasRow();
+    const auto absent = biasRow();
     const auto spec = withBias(baseSpec(), true, {1, 8, 16, 16});
     expectBadParam([&] { static_cast<void>(dumpOf(spec, unnamed, WORKSPACE)); });
 
@@ -2380,6 +2406,7 @@ TEST_F(TestGpuFlydslSdpaBwdSplitRepeatLaunchBfp16, HeadDim64IsBitwiseStable)
 }
 
 #define FLYDSL_SDPA_BWD_REPEAT_LAUNCH_SWEEP(SUITE, BASE, ENGINE, DTYPE)                        \
+    /* NOLINTNEXTLINE(bugprone-macro-parentheses) class and base names, not expressions */     \
     class SUITE : public BASE, public ::testing::WithParamInterface<int>                       \
     {                                                                                          \
     };                                                                                         \
