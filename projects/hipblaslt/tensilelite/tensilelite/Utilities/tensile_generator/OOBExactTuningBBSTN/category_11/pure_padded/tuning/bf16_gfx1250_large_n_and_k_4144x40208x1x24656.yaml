@@ -71,7 +71,7 @@ BenchmarkProblems:
     - TDMIterateMode: [-1]
     - PrefetchGL2: [2]
     - ClusterDim: [[1, 1]]
-    - ClusterLocalRead: [1]
+    - ClusterLocalRead: [0]
     - HalfPLR: [1]
     - LDSSegmentInterleave: [0]
     - TransposeLDS: [-1]
@@ -103,6 +103,7 @@ BenchmarkProblems:
     - GlobalSplitU: [1]
     - GlobalSplitUAlgorithm: [MultipleBuffer]
     - GlobalSplitUCoalesced: [false]
+    - TDMStoreInst: [true]
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null

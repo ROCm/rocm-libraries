@@ -70,8 +70,8 @@ BenchmarkProblems:
     - TDMInst: [3]
     - TDMIterateMode: [-1]
     - PrefetchGL2: [0]
-    - ClusterDim: [[1, 1]]
-    - ClusterLocalRead: [1]
+    - ClusterDim: [[4, 4]]
+    - ClusterLocalRead: [0]
     - HalfPLR: [3]
     - LDSSegmentInterleave: [0]
     - TransposeLDS: [-1]
@@ -89,7 +89,7 @@ BenchmarkProblems:
     - GlobalReadVectorWidthA: [-1]
     - GlobalReadVectorWidthB: [-1]
     - VectorWidthA: [-1]
-    - VectorWidthB: [4]
+    - VectorWidthB: [-1]
     - LocalReadVectorWidth: [-1]
     - StoreVectorWidth: [-1]
     - SourceSwap: [true]
@@ -102,7 +102,8 @@ BenchmarkProblems:
     - AssertFree0ElementMultiple: [8]
     - GlobalSplitU: [1]
     - GlobalSplitUAlgorithm: [MultipleBuffer]
-    - GlobalSplitUCoalesced: [false]
+    - GlobalSplitUCoalesced: [true]
+    - TDMStoreInst: [true]
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null
