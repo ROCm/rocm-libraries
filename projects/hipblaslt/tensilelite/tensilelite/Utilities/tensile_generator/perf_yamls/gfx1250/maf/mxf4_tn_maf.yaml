@@ -28,6 +28,8 @@ GlobalParameters:
   KeepBuildTmp: True
   PrintLevel: 2
   SkipSlowSolutionRatio: 0.0
+  StinkyTofuDebugLevel: 3
+  StinkyTofuDebugPass: "StinkyDAGSchedulerPass"
 
 BenchmarkProblems:
   -
@@ -58,11 +60,13 @@ BenchmarkProblems:
         - ForceDisableShadowInit: [True]
         - MatrixInstruction:
           #- [16, 16, 128, 1,  1,  8, 8,  2, 2]
-          - [32, 16, 128, 1,  1,  8, 4,  2, 2]
+          #- [32, 16, 128, 1,  1,  8, 4,  2, 2] # 256x256x512
+          - [32, 16, 128, 1,  1,  10, 4,  2, 2] # 320x256x512
+          #- [32, 16, 128, 1,  1,  8, 5,  2, 2] # 256x320x512
         - DepthU: [512]
         - TDMInst: [3]
         - TDMPlusLdsBuf: [-1]
-        - HalfPLR: [1]
+        - HalfPLR: [0] #[1]
         - TDMIterateMode: [-1]
         - TDMSplit: [False]
         - PrefetchGL2: [2]
@@ -86,7 +90,6 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
         - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
         - SourceSwap: [True]
@@ -94,13 +97,29 @@ BenchmarkProblems:
         - ClusterAIDMapping: [-2]
         - InitCIterWmma: [1]
         - LDSSegmentInterleave: [1]
-        - LDSSegmentBRotate: [0, 1]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [False]
         - CompactLoopStore: [False]
         - PreloadKernArgs: [True]
+        - PrefetchGL2SAddr: [True]
+        - StinkyTofuRegisterAllocation: ["3,classes=s"]
+        - LDSSegmentBRotate: [1] #[0, 1]
+        - VectorWidthB: [2] #[-1]
+        - WaveTileContiguousA: [True]
+        - ClusterLocalRead: [0]
+        - StinkyTofuParameters:
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldFirstWaitOnly: true}
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36, PrefetchLeadWmmas: 32, DsReadBarrierDelayWmmas: 2}
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36, PrefetchLeadWmmas: 45, WmmaGapMsbBudget: true, DsCatchUpSkipWmma: true, DsReadBarrierDelayWmmas: 1, ClusterBarrierRule3SignalLeadCycles: 250, WarGateWmmas: 6}
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36, PrefetchLeadWmmas: 45, WmmaGapMsbBudget: true, DsReadBarrierBorrowWmmas: 8, DsBatchWmmas: 6, WarGateWmmas: 5, ClusterBarrierRule3SignalLeadCycles: 350, DsCatchUpSkipWmma: 2, DsTensorSideBarrierDefaultPacing: true, DsReadCreditLifetimeB32AsB64: true, WmmaGapMaxMsbSwitches: 2, WmmaGapMaxInsts: -1, TensorBarrierPullWmmas: 4, DsSpreadProportional: true} #, ClusterBarrierSignalCleanWindow: true, WarGateWmmas: 6, WaitAluHoldWindows: 8, DsSpreadProportional: true, DsSpreadMergeTailBatch: true
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36, PrefetchLeadWmmas: 45, TensorLoadWmmaSpace: 2, DsReadDrainLatency: 96}
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36}
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36, PrefetchLeadWmmas: 37, PrefetchLeadSpacingWmmas: 1}
+          #- {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, PrefetchLeadWmmas: 37, PrefetchLeadSpacingWmmas: 1, DsCatchUpSkipWmma: true}
+          - {ClusterBarrierSignalCmpLead: true, WaitAluHoldWideWindows: true, DsReadCreditLifetimeB64: 36, PrefetchLeadWmmas: 45, WmmaGapMsbBudget: true, DsReadBarrierBorrowWmmas: 8, DsBatchWmmas: 4, WarGateWmmas: 6, ClusterBarrierRule3SignalLeadCycles: 350, DsCatchUpSkipWmma: 2, DsTensorSideBarrierDefaultPacing: false, DsReadCreditLifetimeB32AsB64: true, WmmaGapMaxMsbSwitches: 2, WmmaGapMaxInsts: -1, TensorBarrierPullWmmas: 2, DsSpreadProportional: true, DsMaxLoadsPerGap: 5, DsCatchUpSkipPastEnd: true, DsBorrowAsDeadline: true, WarGateStrictFirst: true, DsPlanIgnoresTensorBarrierPull: true, DsTensorSideBatchWmmas: 2}
+        - TDMStoreInst: [True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
