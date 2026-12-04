@@ -412,4 +412,147 @@ TEST(TestReferenceComputePolicy, QuantizedComputeRunsInFloatByDefaultAndIsDeclin
     EXPECT_FALSE(graphExecutor.isApplicable(buffer.data(), buffer.size()));
 }
 
+// A buffer that holds no valid graph is left to the executor's own validation: the policy path
+// must not read it.
+TEST(TestReferenceComputePolicy, ApplyReturnsNulloptForABufferThatIsNoGraph)
+{
+    const auto graph = pointwiseGraph({DataType::HALF});
+    const auto valid = bytesOf(graph);
+    auto truncated = valid;
+    truncated.resize(valid.size() / 2);
+    ASSERT_TRUE(verifies(valid));
+    ASSERT_FALSE(verifies(truncated));
+    const std::vector<uint8_t> garbage(64, 0xFF);
+    const std::vector<uint8_t> tiny = {1, 2, 3};
+
+    constexpr auto POLICY = ReferenceComputePolicy::AT_LEAST_FLOAT;
+    EXPECT_FALSE(applyReferenceComputePolicy(nullptr, 0, POLICY).has_value());
+    EXPECT_FALSE(applyReferenceComputePolicy(nullptr, valid.size(), POLICY).has_value());
+    EXPECT_FALSE(applyReferenceComputePolicy(valid.data(), 0, POLICY).has_value());
+    EXPECT_FALSE(
+        applyReferenceComputePolicy(truncated.data(), truncated.size(), POLICY).has_value());
+    EXPECT_FALSE(applyReferenceComputePolicy(garbage.data(), garbage.size(), POLICY).has_value());
+    EXPECT_FALSE(applyReferenceComputePolicy(tiny.data(), tiny.size(), POLICY).has_value());
+}
+
+// The policy must not change how the executor reports a buffer that is no graph: both policies
+// throw std::invalid_argument, from isApplicable and from execute.
+TEST(TestReferenceComputePolicy, ExecutorReportsABufferThatIsNoGraphUnderBothPolicies)
+{
+    const auto graph = pointwiseGraph({DataType::HALF});
+    auto truncated = bytesOf(graph);
+    truncated.resize(truncated.size() / 2);
+    std::vector<uint8_t> garbage(64, 0xFF);
+
+    for(const auto policy : {ReferenceComputePolicy::AT_LEAST_FLOAT, ReferenceComputePolicy::GRAPH})
+    {
+        CpuReferenceGraphExecutor executor(policy);
+        const std::unordered_map<int64_t, void*> noVariants;
+        const std::string label(toString(policy));
+
+        EXPECT_THROW(executor.isApplicable(nullptr, 0), std::invalid_argument) << label;
+        EXPECT_THROW(executor.execute(nullptr, 0, noVariants), std::invalid_argument) << label;
+        EXPECT_THROW(executor.isApplicable(truncated.data(), truncated.size()),
+                     std::invalid_argument)
+            << label;
+        EXPECT_THROW(executor.execute(truncated.data(), truncated.size(), noVariants),
+                     std::invalid_argument)
+            << label;
+        EXPECT_THROW(executor.isApplicable(garbage.data(), garbage.size()), std::invalid_argument)
+            << label;
+        EXPECT_THROW(executor.execute(garbage.data(), garbage.size(), noVariants),
+                     std::invalid_argument)
+            << label;
+    }
+}
+
+#ifdef HIPDNN_ENABLE_SDPA
+namespace
+{
+
+namespace ragged = hipdnn_test_sdk::utilities::ragged_densify_test;
+
+struct RaggedSdpaResult
+{
+    std::vector<half> o;
+    std::vector<float> lse;
+};
+
+// A one-node ragged forward SDPA graph over HALF tensors whose node asks for HALF compute. No
+// native ragged plan takes HALF, so the executor runs it as its dense padded equivalent.
+std::vector<uint8_t> raggedHalfSdpaWithHalfCompute()
+{
+    return ragged::editGraph(
+        ragged::raggedGraph(false, false, true, DataType::HALF),
+        [](GraphT& graph) { graph.nodes.front()->compute_data_type = DataType::HALF; });
+}
+
+std::vector<half> toHalf(const std::vector<float>& values)
+{
+    std::vector<half> out;
+    out.reserve(values.size());
+    for(const auto value : values)
+    {
+        out.push_back(static_cast<half>(value));
+    }
+    return out;
+}
+
+RaggedSdpaResult runRaggedSdpa(CpuReferenceGraphExecutor& executor, std::vector<uint8_t> graph)
+{
+    auto q = toHalf(ragged::packedValues(10, ragged::H * ragged::D, 11));
+    auto k = toHalf(ragged::packedValues(13, ragged::H * ragged::D, 12));
+    auto v = toHalf(ragged::packedValues(13, ragged::H * ragged::D, 13));
+    auto qOffsets = ragged::Q_TOKENS;
+    auto kvOffsets = ragged::KV_TOKENS;
+    RaggedSdpaResult result{std::vector<half>(10 * ragged::H * ragged::D, static_cast<half>(-7.0F)),
+                            std::vector<float>(10 * ragged::H, -7.0F)};
+
+    executor.execute(graph.data(),
+                     graph.size(),
+                     {{ragged::Q, q.data()},
+                      {ragged::K, k.data()},
+                      {ragged::V, v.data()},
+                      {ragged::O, result.o.data()},
+                      {ragged::STATS, result.lse.data()},
+                      {ragged::Q_OFFSETS, qOffsets.data()},
+                      {ragged::KV_OFFSETS, kvOffsets.data()}});
+    return result;
+}
+
+} // namespace
+
+// The policy output is a bare graph copy even when the input is a graph-and-plan container, and
+// the dense rewrite of a ragged SDPA graph reads a bare graph. A ragged graph with a narrow node
+// compute type therefore runs from a container only because the executor hands the rewritten copy
+// to the dense rewrite: dropping the copy on that path leaves the rewrite a container it declines.
+TEST(TestReferenceComputePolicy, RaggedSdpaInAContainerRunsAsDenseUnderTheDefaultPolicy)
+{
+    const auto bare = raggedHalfSdpaWithHalfCompute();
+    const auto container = hipdnn_flatbuffers_sdk::flatbuffer_utilities::buildGraphAndPlanContainer(
+        bare.data(), bare.size(), nullptr, 0);
+    const std::vector<uint8_t> wrapped(container.data(), container.data() + container.size());
+
+    CpuReferenceGraphExecutor executor;
+    auto bareCopy = bare;
+    auto wrappedCopy = wrapped;
+    ASSERT_TRUE(executor.isApplicable(bareCopy.data(), bareCopy.size()));
+    EXPECT_TRUE(executor.isApplicable(wrappedCopy.data(), wrappedCopy.size()));
+
+    const auto fromBare = runRaggedSdpa(executor, bare);
+    RaggedSdpaResult fromWrapped;
+    ASSERT_NO_THROW(fromWrapped = runRaggedSdpa(executor, wrapped));
+
+    // Every live token is written, so no -7 sentinel is left in O.
+    for(const auto value : fromBare.o)
+    {
+        EXPECT_NE(static_cast<float>(value), -7.0F);
+    }
+    ASSERT_EQ(fromWrapped.o.size(), fromBare.o.size());
+    EXPECT_EQ(
+        std::memcmp(fromWrapped.o.data(), fromBare.o.data(), fromBare.o.size() * sizeof(half)), 0);
+    EXPECT_EQ(fromWrapped.lse, fromBare.lse);
+}
+#endif
+
 // NOLINTEND(readability-identifier-naming)
