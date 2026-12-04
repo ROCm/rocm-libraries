@@ -261,7 +261,7 @@ def test_emit_asm_recovers_after_error():
     )
 
 
-@pytest.mark.parametrize("mnemonic", ["s_delay_alu", "buffer_load_b128"])
+@pytest.mark.parametrize("mnemonic", ["s_delay_alu", "buffer_load_b96"])
 def test_emit_asm_rejects_unverified_typed_instruction_without_abort(mnemonic):
     with pytest.raises(ValueError, match="unsupported by the T01 typed bridge allowlist"):
         _emit( [{"kind": "instruction", "mnemonic": mnemonic}])
@@ -294,6 +294,60 @@ def test_emit_asm_supports_audited_negated_vfma_src0():
         ],
     )
     assert "v_fma_f32 v0, -v1, v2, v3" in assembly
+
+
+def test_emit_asm_supports_fmha_bwd_signed_scalar_integer_forms():
+    assembly = emit_asm(
+        "gfx1250",
+        32,
+        [
+            {"kind": "instruction", "mnemonic": "s_add_i32", "dst": [sgpr(0)],
+             "src": [sgpr(1), Register(-4)]},
+            {"kind": "instruction", "mnemonic": "s_sub_i32", "dst": [sgpr(2)],
+             "src": [sgpr(3), Register(5)]},
+            {"kind": "instruction", "mnemonic": "s_cmp_eq_i32",
+             "src": [sgpr(92), Register(0)]},
+            {"kind": "instruction", "mnemonic": "s_cmp_ge_i32",
+             "src": [sgpr(4), Register(-1)]},
+            {"kind": "instruction", "mnemonic": "s_cmp_le_i32",
+             "src": [Register(-2), sgpr(5)]},
+            {"kind": "instruction", "form": "gfx1250::v_cmp_gt_i32::vop3",
+             "mnemonic": "v_cmp_gt_i32", "dst": [sgpr(4)],
+             "src": [vgpr(1), Register(3)]},
+        ],
+    )
+
+    assert "s_add_i32 s0, s1, -4" in assembly
+    assert "s_sub_i32 s2, s3, 5" in assembly
+    assert "s_cmp_eq_i32 s92, 0" in assembly
+    assert "s_cmp_ge_i32 s4, -1" in assembly
+    assert "s_cmp_le_i32 -2, s5" in assembly
+    assert "v_cmp_gt_i32_e64 s4, v1, 3" in assembly
+
+
+_SCC = Register("SCC", 0, 1)
+
+
+# The emitter treats every SCC source as implicit and does not print it, so an explicit SCC
+# operand would emit a line with too few operands (e.g. "s_cmp_ge_i32 0" or "v_mov_b32 v0").
+# Scalar fields reject it as a non-scalar register; every other field rejects SCC itself.
+_EXPLICIT_SCC_CASES = [
+    ("s_cmp_ge_i32", [], [_SCC, Register(0)], "field requires a scalar register"),
+    ("s_cmp_eq_u32", [], [sgpr(1), _SCC], "field requires a scalar register"),
+    ("s_add_i32", [sgpr(0)], [_SCC, sgpr(1)], "field requires a scalar register"),
+    ("s_add_u32", [sgpr(0)], [sgpr(1), _SCC], "field requires a scalar register"),
+    ("s_cselect_b32", [sgpr(0)], [_SCC, sgpr(1)], "field requires a scalar register"),
+    ("s_mov_b32", [sgpr(0)], [_SCC], "field requires a scalar register"),
+    ("v_mov_b32", [vgpr(0)], [_SCC], "explicit SCC operand is not supported"),
+    ("v_add_nc_u32", [vgpr(0)], [_SCC, vgpr(1)], "explicit SCC operand is not supported"),
+]
+
+
+@pytest.mark.parametrize("mnemonic, dst, src, message", _EXPLICIT_SCC_CASES)
+def test_emit_asm_rejects_explicit_scc_operand(mnemonic, dst, src, message):
+    item = {"kind": "instruction", "mnemonic": mnemonic, "dst": dst, "src": src}
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
 
 
 def test_emit_asm_supports_t00_descriptor_aliases_and_scalar_vcc_forms():
@@ -469,6 +523,234 @@ def test_emit_asm_supports_fmha_bwd_dq_buffer_atomic_add(target):
 _DQ_MUBUF = {"mubuf": {"offen": True, "offset": 512, "scope": "SCOPE_DEV"}}
 
 
+def _mubuf(mnemonic, vdata, offset=0, soffset=None, scope=None, modifiers=...):
+    # Loads write vdata; stores read it. vaddr=v1, rsrc=s[8:11] throughout.
+    if modifiers is ...:
+        modifiers = {"mubuf": {"offen": True, "offset": offset}}
+        if scope is not None:
+            modifiers["mubuf"]["scope"] = scope
+    operands = [vgpr(1), sgpr(8, 4), Register(0) if soffset is None else soffset]
+    item = {"kind": "instruction", "mnemonic": mnemonic}
+    if mnemonic.startswith("buffer_load_"):
+        item.update(dst=[vdata], src=operands)
+    else:
+        item.update(src=[vdata, *operands])
+    if modifiers is not None:
+        item["modifiers"] = modifiers
+    return item
+
+
+_FMHA_BWD_MUBUF_AND_VALU = [
+    (
+        _mubuf("buffer_load_b32", vgpr(2)),
+        "buffer_load_b32 v2, v1, s[8:11], null offen offset:0",
+    ),
+    (
+        _mubuf("buffer_load_b128", vgpr(4, 4), offset=64),
+        "buffer_load_b128 v[4:7], v1, s[8:11], null offen offset:64",
+    ),
+    (
+        _mubuf("buffer_store_b32", vgpr(2)),
+        "buffer_store_b32 v2, v1, s[8:11], null offen offset:0",
+    ),
+    (
+        _mubuf(
+            "buffer_store_b64",
+            vgpr(2, 2),
+            offset=16,
+            soffset=sgpr(4),
+            scope="SCOPE_DEV",
+        ),
+        "buffer_store_b64 v[2:3], v1, s[8:11], s4 offen offset:16 scope:SCOPE_DEV",
+    ),
+    (
+        _mubuf("buffer_store_b128", vgpr(4, 4), offset=8388607),
+        "buffer_store_b128 v[4:7], v1, s[8:11], null offen offset:8388607",
+    ),
+    (
+        {
+            "kind": "instruction",
+            "mnemonic": "v_cvt_f32_bf16",
+            "dst": [vgpr(10)],
+            "src": [vgpr(11)],
+        },
+        "v_cvt_f32_bf16 v10, v11",
+    ),
+    (
+        {
+            "kind": "instruction",
+            "mnemonic": "v_cvt_f32_i32",
+            "dst": [vgpr(12)],
+            "src": [sgpr(3)],
+        },
+        "v_cvt_f32_i32 v12, s3",
+    ),
+    (
+        {
+            "kind": "instruction",
+            "mnemonic": "v_max_i32",
+            "dst": [vgpr(13)],
+            "src": [Register(-1), vgpr(14)],
+        },
+        "v_max_i32 v13, -1, v14",
+    ),
+    (
+        {
+            "kind": "instruction",
+            "mnemonic": "v_max_i32",
+            "dst": [vgpr(15)],
+            "src": [sgpr(5), vgpr(16)],
+        },
+        "v_max_i32 v15, s5, v16",
+    ),
+]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_fmha_bwd_mubuf_load_store_and_valu_forms(target):
+    # FMHA backward bias / deterministic-dQ paths: per-tile fp32 dQ partials stored with
+    # buffer_store_*, D/LSE/O/dO read with buffer_load_*, BF16->F32 and alibi |i - j|.
+    # The expected lines were checked against llvm-mc -mcpu=gfx1250.
+    _skip_unbuilt(target)
+    assembly = emit_asm(target, 32, [item for item, _ in _FMHA_BWD_MUBUF_AND_VALU])
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [expected for _, expected in _FMHA_BWD_MUBUF_AND_VALU]
+    # Loads and stores are not atomics: no return/temporal-hint token is printed.
+    assert "th:" not in assembly
+
+
+def test_emit_asm_fmha_bwd_mubuf_and_valu_forms_assemble():
+    import stinkytofu
+
+    arch = [12, 5, 0]
+    if not (
+        stinkytofu.hasComgrSupport()
+        and stinkytofu.tryAssemble("v_mov_b32 v0, v1", arch)
+    ):
+        pytest.skip("no comgr assembler with gfx1250 support")
+    for _, expected in _FMHA_BWD_MUBUF_AND_VALU:
+        assert stinkytofu.tryAssemble(expected, arch), expected
+
+
+@pytest.mark.parametrize(
+    "mnemonic, vdata",
+    [
+        ("buffer_load_b32", vgpr(2)),
+        ("buffer_load_b128", vgpr(4, 4)),
+        ("buffer_store_b32", vgpr(2)),
+        ("buffer_store_b64", vgpr(2, 2)),
+        ("buffer_store_b128", vgpr(4, 4)),
+    ],
+)
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"modifiers": None}, "MUBUF instruction '.*' requires modifier 'mubuf'"),
+        ({"modifiers": {}}, "MUBUF instruction '.*' requires modifier 'mubuf'"),
+        ({"modifiers": {"global": {"offset": 0}}}, "requires modifier 'mubuf'"),
+        ({"modifiers": {"mubuf": {"offset": 0}}}, "'offen' must be True"),
+        ({"modifiers": {"mubuf": {"offen": False}}}, "'offen' must be True"),
+        ({"offset": 8388608}, r"\[0, 8388607\]"),
+        ({"offset": -4}, r"\[0, 8388607\]"),
+        ({"scope": "SCOPE_GPU"}, "unknown MUBUF scope"),
+    ],
+)
+def test_emit_asm_rejects_invalid_mubuf_load_store_modifiers(
+    mnemonic, vdata, overrides, message
+):
+    with pytest.raises(ValueError, match=message):
+        _emit([_mubuf(mnemonic, vdata, **overrides)])
+
+
+@pytest.mark.parametrize(
+    "item, message",
+    [
+        (
+            {
+                **_mubuf("buffer_load_b32", vgpr(2)),
+                "form": "gfx1250::buffer_load_b32::noret",
+            },
+            "does not select instruction",
+        ),
+        (
+            {
+                **_mubuf("buffer_store_b32", vgpr(2)),
+                "form": "gfx1250::buffer_store_b32::noret",
+            },
+            "does not select instruction",
+        ),
+        (
+            {**_mubuf("buffer_load_b128", vgpr(4, 4)), "dst": [vgpr(4, 2)]},
+            "register width 2",
+        ),
+        (
+            {
+                **_mubuf("buffer_store_b64", vgpr(2, 2)),
+                "src": [vgpr(2), vgpr(1), sgpr(8, 4), Register(0)],
+            },
+            "register width 1",
+        ),
+        ({**_mubuf("buffer_store_b32", vgpr(2)), "dst": [vgpr(2)]}, "expects 0 dst"),
+        (
+            {
+                "kind": "instruction",
+                "mnemonic": "v_max_i32",
+                "dst": [vgpr(0)],
+                "src": [vgpr(1), vgpr(2)],
+                "modifiers": _DQ_MUBUF,
+            },
+            "only valid on MUBUF instructions",
+        ),
+    ],
+)
+def test_emit_asm_rejects_invalid_mubuf_load_store_shapes(item, message):
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
+
+
+@pytest.mark.parametrize("form", ["gfx1250::v_cvt_f32_bf16", "gfx1250::v_cvt_f32_bf16::vop3"])
+def test_emit_asm_rejects_v_cvt_f32_bf16_high_half_select(form):
+    # Only the low 16 bits of the source are supported; op_sel (high half) is rejected.
+    item = {
+        "kind": "instruction",
+        "form": form,
+        "mnemonic": "v_cvt_f32_bf16",
+        "dst": [vgpr(10)],
+        "src": [vgpr(11)],
+        "modifiers": {"vop3p": {"op_sel": [1, 0, 0]}},
+    }
+    with pytest.raises(ValueError, match="only valid on VOP3P instructions"):
+        _emit([item])
+
+
+@pytest.mark.parametrize(
+    "src1, message",
+    [(sgpr(2), "requires a VGPR"), (Register(5), "requires a physical register")],
+    ids=["sgpr", "inline"],
+)
+def test_emit_asm_rejects_non_vgpr_v_max_i32_vop2_src1(src1, message):
+    # The VOP2 encoding takes src1 from a VGPR only.
+    item = {
+        "kind": "instruction",
+        "mnemonic": "v_max_i32",
+        "dst": [vgpr(0)],
+        "src": [vgpr(1), src1],
+    }
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
+
+
+@pytest.mark.parametrize(
+    "mnemonic, src",
+    [("v_cvt_f32_i32", [_SCC]), ("v_max_i32", [_SCC, vgpr(1)])],
+)
+def test_emit_asm_rejects_explicit_scc_operand_in_new_valu_forms(mnemonic, src):
+    # Same rule as test_emit_asm_rejects_explicit_scc_operand, for the VALU forms added here.
+    item = {"kind": "instruction", "mnemonic": mnemonic, "dst": [vgpr(0)], "src": src}
+    with pytest.raises(ValueError, match="explicit SCC operand is not supported"):
+        _emit([item])
+
+
 @pytest.mark.parametrize(
     "item, message",
     [
@@ -499,7 +781,7 @@ _DQ_MUBUF = {"mubuf": {"offen": True, "offset": 512, "scope": "SCOPE_DEV"}}
                     {"mubuf": {"offen": True, "scope": "SCOPE_GPU"}}), "unknown MUBUF scope"),
         ({"kind": "instruction", "mnemonic": "flat_load_b32", "dst": [vgpr(0)],
           "src": [vgpr(2, 2), Register("off")], "modifiers": _DQ_MUBUF},
-         "only valid on buffer_atomic_add_f32"),
+         "only valid on MUBUF instructions"),
         ({"kind": "instruction", "mnemonic": "v_mad_co_u64_u32", "dst": [vgpr(0), Register("null")],
           "src": [vgpr(2), vgpr(3), Register(0)]}, "register width 1, expected 2"),
         ({"kind": "instruction", "mnemonic": "v_mad_co_u64_u32",
