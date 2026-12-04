@@ -44,3 +44,24 @@ TEST(TestEngineSelection, NothingToAddLeavesTheValueUnchangedSoNoReloadIsNeeded)
     EXPECT_EQ(disabledEngines(LOADED, {"hipkernel:flydsl_sdpa_rdna"}, callers), callers);
     EXPECT_EQ(disabledEngines({"HIP_MLOPS"}, {"HIP_MLOPS"}, ""), "");
 }
+
+TEST(TestEngineSelection, AnEngineTheCallerListsByIdIsNotAddedByName)
+{
+    // As the descriptor loader reads the list: the engine name's 64-bit id in hex (any case)
+    // or in decimal names the engine, so the list already disables it and nothing is added.
+    const std::vector<std::string> loaded{"hipkernel:flydsl_sdpa_rdna", "ASM_SDPA_ENGINE"};
+    const std::vector<std::string> asked{"hipkernel:flydsl_sdpa_rdna"};
+    for(const std::string callers : {"0x416BD1881C4A0CA4",
+                                     " 0x416bd1881c4a0ca4 ",
+                                     "4714091817493728420",
+                                     "other:engine,0x416BD1881C4A0CA4"})
+    {
+        EXPECT_EQ(disabledEngines(loaded, asked, callers), callers) << callers;
+    }
+    // Ids are matched to the engine they hash from, not to any engine: HIP_MLOPS's own id
+    // leaves ASM_SDPA_ENGINE to be added, and a hex prefix is not the id.
+    EXPECT_EQ(disabledEngines(loaded, asked, "0x3242D4EFFD14DC02"),
+              "0x3242D4EFFD14DC02,ASM_SDPA_ENGINE");
+    EXPECT_EQ(disabledEngines(loaded, asked, "0x416BD1881C4A0CA"),
+              "0x416BD1881C4A0CA,ASM_SDPA_ENGINE");
+}

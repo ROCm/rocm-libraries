@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <hipdnn_data_sdk/utilities/EngineNames.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -20,22 +22,19 @@
 namespace hipdnn_corpus_gen
 {
 
-/// @brief The `HIPDNN_DISABLE_ENGINES` value for a run that asks only @p asked.
-///
-/// @p existing (the caller's own value) is kept as written, followed by every engine of
-/// @p loaded that is neither asked nor already listed, comma-separated. Returns @p existing
-/// unchanged when nothing is added, so the caller can tell whether a reload buys anything.
-/// Entries the ingestor does not register (engines a plugin implements in code) are harmless:
-/// the variable ignores names that match nothing.
-inline std::string disabledEngines(const std::vector<std::string>& loaded,
-                                   const std::vector<std::string>& asked,
-                                   const std::string& existing)
+namespace detail
 {
-    std::set<std::string, std::less<>> listed;
-    for(size_t begin = 0; begin <= existing.size();)
+/// @brief The non-empty, whitespace-trimmed entries of a `HIPDNN_DISABLE_ENGINES` value.
+///
+/// Mirrors the split in the descriptor loader's `isEngineDisabled` (DescriptorLoader.hpp),
+/// which is a plugin SDK internal, so that corpus_gen reads the list as the loader does.
+inline std::vector<std::string_view> disabledEntries(std::string_view list)
+{
+    std::vector<std::string_view> entries;
+    for(size_t begin = 0; begin <= list.size();)
     {
-        const auto comma = std::min(existing.find(',', begin), existing.size());
-        auto entry = std::string_view{existing}.substr(begin, comma - begin);
+        const auto comma = std::min(list.find(',', begin), list.size());
+        auto entry = list.substr(begin, comma - begin);
         begin = comma + 1;
         while(!entry.empty() && std::isspace(static_cast<unsigned char>(entry.front())) != 0)
         {
@@ -47,15 +46,54 @@ inline std::string disabledEngines(const std::vector<std::string>& loaded,
         }
         if(!entry.empty())
         {
-            listed.emplace(entry);
+            entries.push_back(entry);
         }
     }
+    return entries;
+}
 
+/// @brief Whether one of @p entries names the engine @p name, as `isEngineDisabled` matches
+/// it: the name itself, or the 64-bit id it hashes to in decimal or (any case) `0x` hex.
+///
+/// The loader also matches the engine's UED UUID, which a loaded engine does not report; an
+/// engine the caller lists by UUID alone is then listed again by name, which disables nothing
+/// more.
+inline bool namesEngine(const std::vector<std::string_view>& entries, const std::string& name)
+{
+    const auto id = hipdnn_data_sdk::utilities::engineNameToId(name);
+    const auto decimal = std::to_string(id);
+    const auto hex = hipdnn_data_sdk::utilities::formatEngineIdHex(id);
+    const auto isHex = [&hex](std::string_view entry) {
+        return entry.size() == hex.size()
+               && std::equal(entry.begin(), entry.end(), hex.begin(), [](char a, char b) {
+                      return std::tolower(static_cast<unsigned char>(a))
+                             == std::tolower(static_cast<unsigned char>(b));
+                  });
+    };
+    return std::any_of(entries.begin(), entries.end(), [&](std::string_view entry) {
+        return entry == name || entry == decimal || isHex(entry);
+    });
+}
+} // namespace detail
+
+/// @brief The `HIPDNN_DISABLE_ENGINES` value for a run that asks only @p asked.
+///
+/// @p existing (the caller's own value) is kept as written, followed by every engine of
+/// @p loaded that is neither asked nor already listed (by name or id, as the loader reads the
+/// list), comma-separated. Returns @p existing unchanged when nothing is added, so the caller
+/// can tell whether a reload buys anything. Entries the ingestor does not register (engines a
+/// plugin implements in code) are harmless: the variable ignores names that match nothing.
+inline std::string disabledEngines(const std::vector<std::string>& loaded,
+                                   const std::vector<std::string>& asked,
+                                   const std::string& existing)
+{
+    const auto listed = detail::disabledEntries(existing);
+    std::set<std::string, std::less<>> added;
     std::string result = existing;
     for(const auto& name : loaded)
     {
         if(name.empty() || std::find(asked.begin(), asked.end(), name) != asked.end()
-           || !listed.insert(name).second)
+           || detail::namesEngine(listed, name) || !added.insert(name).second)
         {
             continue;
         }
