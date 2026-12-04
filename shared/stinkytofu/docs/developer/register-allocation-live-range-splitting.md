@@ -235,7 +235,7 @@ What each line says:
 | `coloured <n> value(s) with <allocator>, SGPRs alone, since colouring both classes was refused` | under `classes=auto`: the VGPRs were refused and splitting did not rescue them, so only the SGPRs moved | validate and time the kernel |
 | `did not split <plan>; <why>` | a plan was not made (section 3.6) | read the reason |
 
-The subject names the refused block by its first value and its size, `%704 (8 units)`, with `, capped at v255` when its ceiling refused it.
+The subject names the refused block by its first value and its size, `%704 (8 units)`, with `, capped at v255` when it has a ceiling. That holds whichever phase refused it: the weight orders place a capped block ahead of the queue, while `greedy-compact-freedom` leaves it in the queue, where a refusal reads as pressure.
 
 ### 2.5. When a kernel refuses
 
@@ -323,8 +323,7 @@ struct SplitAdvice {
     RegType regClass;
     std::vector<std::pair<SSAValueID, uint32_t>> members;  // the refused block, each at its offset
     uint32_t width = 0;
-    std::optional<uint32_t> ceiling;  // the tightest index a member may occupy
-    bool capped = false;              // refused under its ceiling, before the queue
+    std::optional<uint32_t> ceiling;  // the tightest index a member may occupy; set, it is capped
     std::vector<Base> bases;          // every base values only occupy, closest first
 };
 ```
@@ -386,8 +385,11 @@ A merge split moves the refused block's own input, so it is tried against every 
 | the copy point does not directly follow an `s_getpc_b64` | `a copy there would separate an s_getpc_b64 from the instruction after it` |
 | every unit has the producer's register recorded | `%N has no register recorded` |
 | every unit has arrived: its definition is not a memory read that completes later (`isDSAccess`, `isGlobalMemLoad`, `isGlobalMemAtomic`, `isReturningAtomic`, `isVmemTex`), unless a read of it comes first in the block or in a block that dominates it | `%N may still be arriving from memory (ds_load_b32) at the end of ^B` |
+| no unit is live into another successor of the predecessor, other than through a merge | `%N is live into ^S too, where its copy would still be tied to the merge` |
 
 Waits were placed before allocation, for the program's own reads, so nothing would wait for a copy. A copy of a value still arriving would copy whatever the register held. The test `allocation_split_merge_refused_test.stir` shows this rule refusing a copy of a `ds_load_b32`.
+
+The last rule is there because the lift that follows the copy replaces its unit on every edge out of the predecessor, not only the one into the merge. Where a unit is also read in another successor, such as the exit of a loop whose latch is the predecessor, the copy meets there every value the unit met, and the merge it feeds keeps it in the web, so the base the planner counted as freed may not be. A finer test would check the blockers in those successors too; refusing is the conservative answer.
 
 When no merge split exists, the reason gets a note:
 
@@ -417,7 +419,7 @@ The middle piece of `x` takes another base, the copy after it may bring `x` back
    - the blocker, when it lives before or after the meeting and is not pinned, so its piece through the meeting moves;
    - otherwise the block, every member at once, when another base is free of the block's blockers over the meeting, so its piece has somewhere to go. The advice lists every base the block could reach, so a base missing from it is not one;
    - otherwise the base is out of reach.
-4. **Place the copies:** one just before the instruction where the meeting starts, when the cut value lives before it, and one just after the meeting's last read, before the next instruction, when it lives after it.
+4. **Place the copies:** one just before the instruction where the meeting starts, when the cut value lives before it, and one just after the meeting's last read, before the next instruction, when it lives after it. A point where none of the values it would copy is live makes no copy, so the rules below do not look at it. That happens when a rule's widening, such as a matrix source read late, makes a value outlive the meeting by a slot no instruction reads it at.
 5. **Copy whole tuples.** A copy takes every value a tuple run ties the copied one to and that is live there. A unit copied alone would be held next to the others where it is.
 6. **Price it** as a merge split is: `cost = copies × 10^depth(block)`.
 
