@@ -140,8 +140,10 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
         (Problem::BlockGemmShape::BlockWarps::at(number<1>{}) *
          Problem::BlockGemmShape::WarpTile::at(number<1>{})) *
         kMxScaleWordsPerK;
+    // (kMxScaleLds: whole 64-bit groups; a thread's words end with one 64-bit read when they
+    // are not a multiple of four, e.g. seven N iterations of two words)
     static constexpr bool kMxScaleLdsActive =
-        Policy::kMxScaleLds && kMxScaleThreadWordsA % 4 == 0 && kMxScaleThreadWordsB % 4 == 0;
+        Policy::kMxScaleLds && kMxScaleThreadWordsA % 2 == 0 && kMxScaleThreadWordsB % 2 == 0;
     // Policy::kMxScaleWide (when kMxScaleLds is not active): the same tiles, global path, 128-bit
     // loads of the swizzled layout. kMxScaleSwizzled: the host must lay the scales out for either.
     static constexpr bool kMxScaleWideActive = Policy::kMxScaleWide && !kMxScaleLdsActive &&
@@ -404,8 +406,9 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             static constexpr index_t kStageWords = kWordsA + kWordsB;
             static constexpr index_t kThreadA    = AScaleTile::get_thread_buffer_size();
             static constexpr index_t kThreadB    = BScaleTile::get_thread_buffer_size();
-            static_assert(kThreadA % 4 == 0 && kThreadB % 4 == 0,
-                          "kMxScaleLds reads the scale words 128 bits at a time");
+            static_assert(kThreadA % 2 == 0 && kThreadB % 2 == 0,
+                          "kMxScaleLds reads the scale words 128 bits at a time, the last two "
+                          "64 bits when they are not a multiple of four");
 
             // The scale words of the K tile the next fill loads (A, B). Every wave calls filled()
             // once per fill and the fills alternate between the two stages, so one running pointer
@@ -490,6 +493,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             bit_cast<T>(v[j.value]);
                     });
                 });
+                if constexpr(kN % 4 != 0)
+                {
+                    constexpr index_t w = kN / 4 * 4;
+                    const int32x2_t v   = *static_cast<const CK_TILE_LDS_ADDR int32x2_t*>(
+                        static_cast<const CK_TILE_LDS_ADDR void*>(src + w));
+                    t.get_thread_buffer()(number<w>{})     = bit_cast<T>(v[0]);
+                    t.get_thread_buffer()(number<w + 1>{}) = bit_cast<T>(v[1]);
+                }
             }
             // tile 0's scales, from global memory (src: the operand's words of tile 0)
             template <typename Tile, index_t kN>
@@ -504,6 +515,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             bit_cast<T>(v[j.value]);
                     });
                 });
+                if constexpr(kN % 4 != 0)
+                {
+                    constexpr index_t w = kN / 4 * 4;
+                    int32x2_t v;
+                    __builtin_memcpy(&v, src + w, sizeof(v));
+                    t.get_thread_buffer()(number<w>{})     = bit_cast<T>(v[0]);
+                    t.get_thread_buffer()(number<w + 1>{}) = bit_cast<T>(v[1]);
+                }
             }
             CK_TILE_DEVICE void load_first(const int32_t* a_src, const int32_t* b_src)
             {
