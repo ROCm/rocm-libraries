@@ -1337,11 +1337,19 @@ struct MxGemmKernel
                     static_for<0, kV, 1>{}([&](auto j) { acc[j] = type_convert<float>(v[j]); });
                     first = 1;
                 }
-                for(index_t sl = first; sl < o; ++sl)
-                {
-                    const VecE v = lds16(slots + (sl * kR + rr) * kN + q * kV);
-                    static_for<0, kV, 1>{}([&](auto j) { acc[j] += type_convert<float>(v[j]); });
-                }
+                if(own_in_lds) // kB - 1 loaded pieces: unrolled, the slot reads all in flight
+                    static_for<0, kB - 1, 1>{}([&](auto sl) {
+                        const VecE v = lds16(slots + (sl.value * kR + rr) * kN + q * kV);
+                        static_for<0, kV, 1>{}(
+                            [&](auto j) { acc[j] += type_convert<float>(v[j]); });
+                    });
+                else
+                    static_for<1, kB, 1>{}([&](auto sl) {
+                        const VecE v = lds16(slots + (sl.value * kR + rr) * kN + q * kV);
+                        static_for<0, kV, 1>{}(
+                            [&](auto j) { acc[j] += type_convert<float>(v[j]); });
+                    });
+                ignore = first;
                 VecE out;
                 static_for<0, kV, 1>{}([&](auto j) { out[j] = type_convert<EDataType>(acc[j]); });
                 *static_cast<int32x4_t*>(__builtin_assume_aligned(
