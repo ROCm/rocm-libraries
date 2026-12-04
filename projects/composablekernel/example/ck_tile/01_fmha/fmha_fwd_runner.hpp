@@ -3054,6 +3054,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
         constexpr bool supports_qscale = std::is_same_v<DataTypeConfig, FmhaFwdFp8> ||
                                          std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>;
+        // MX fp8 shares the derived accuracy check below (fp4 keeps the stock tolerance).
+        constexpr bool derived_check = supports_qscale ||
+                                       std::is_same_v<DataTypeConfig, FmhaFwdMxFp8> ||
+                                       std::is_same_v<DataTypeConfig, FmhaFwdMxFp8Bf16>;
 
         float scale_s_host = scale_s;
         float scale_o_host = 1.0f;
@@ -3293,6 +3297,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 });
                 return t;
             };
+            // Absolute floor for weights whose quantized P is at or near zero (MX only).
+            ck_tile::HostTensor<OaccDataType> absfloor_ref(o_host_ref.get_lengths());
+            bool have_absfloor = false;
 
             if constexpr(is_mx)
             {
@@ -3766,6 +3773,44 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ck_tile::identity{},
                     ck_tile::identity{},
                     oacc_element_func);
+                if(!(p_drop > 0))
+                {
+                    auto v_abs = v_host_ref2;
+                    v_abs.ForEach([&](auto& self, auto i) { self(i) = std::abs(self(i)); });
+                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                    OaccDataType,
+                                                    OaccDataType,
+                                                    OaccDataType>(
+                        p_host_ref_f32, v_abs, absmag_ref);
+                    have_absmag = true;
+                    // Subnormal fp8 P errs ~100%, which u_p*c misses when the dominant V is ~0.
+                    ck_tile::HostTensor<SMPLComputeDataType> p_tiny(p_host_ref_f32.get_lengths());
+                    for(ck_tile::index_t h = 0; h < nhead; ++h)
+                    {
+                        for(ck_tile::index_t i = 0; i < real_seqlen_q; ++i)
+                        {
+                            SMPLComputeDataType p_max = 0;
+                            for(ck_tile::index_t j = 0; j < real_seqlen_k; ++j)
+                                p_max = std::max(p_max, p_host_ref_f32(h, i, j));
+                            for(ck_tile::index_t j = 0; j < real_seqlen_k; ++j)
+                            {
+                                const bool tiny = !std::isinf(masked_s_host_ref(h, i, j)) &&
+                                                  p_host_ref_f32(h, i, j) < 0x1p-13f * p_max;
+                                p_tiny(h, i, j) = tiny ? p_max : SMPLComputeDataType{0};
+                            }
+                        }
+                    }
+                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                    OaccDataType,
+                                                    OaccDataType,
+                                                    OaccDataType>(p_tiny,
+                                                                  v_abs,
+                                                                  absfloor_ref,
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::scales{0x1p-16f});
+                    have_absfloor = true;
+                }
             }
             else if(qscale.type == quant_scale_enum::blockscale)
             {
@@ -3960,7 +4005,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                           atol);
             };
             bool cur_pass = true;
-            if constexpr(supports_qscale)
+            if constexpr(derived_check)
             {
                 if(!have_absmag)
                 {
@@ -3972,22 +4017,33 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     // group scale and that scale is itself rounded, so P carries two
                     // roundings. The reference keeps P in fp32, so all of that error lands
                     // here. u_o likewise, since out and ref are both rounded to ODataType.
-                    const double u_p = std::pow(2.0, -ck_tile::numeric_traits<PDataType>::mant);
+                    const double u_p = std::pow(
+                        2.0, -ck_tile::numeric_traits<typename TypeConfig::PDataType>::mant);
                     const double u_o = std::pow(2.0, -ck_tile::numeric_traits<ODataType>::mant);
                     // u_o * |r| is the ULP only while r is normal; subnormal spacing is fixed.
                     const double u_o_floor = u_o * static_cast<double>(ck_tile::type_convert<float>(
                                                        ck_tile::numeric<ODataType>::min()));
 
+                    // Residual risk: the per-head alpha dilutes errors confined to a few rows.
+                    // Residual risk: the magnitude-scaled bound widens for large |V|.
+                    // Residual risk: shape and mask paths no test runs are not covered at all.
                     const ck_tile::index_t n_head = o_host_result.get_lengths()[0];
                     std::vector<double> num(n_head, 0.0), den(n_head, 0.0);
                     int over     = 0;
+                    int nonfin_o = 0;
+                    int nonfin_r = 0;
                     double worst = 0;
                     o_host_result.ForEach([&](auto& self, auto idx) {
-                        const double o   = ck_tile::type_convert<float>(self(idx));
-                        const double r   = ck_tile::type_convert<float>(o_host_ref(idx));
-                        const double c   = std::abs(ck_tile::type_convert<float>(absmag_ref(idx)));
-                        const double lim = u_p * c + std::max(u_o * std::abs(r), u_o_floor);
+                        const double o = ck_tile::type_convert<float>(self(idx));
+                        const double r = ck_tile::type_convert<float>(o_host_ref(idx));
+                        const double c = std::abs(ck_tile::type_convert<float>(absmag_ref(idx)));
+                        double lim     = u_p * c + std::max(u_o * std::abs(r), u_o_floor);
+                        if(have_absfloor)
+                            lim += ck_tile::type_convert<float>(absfloor_ref(idx));
                         const double err = std::abs(o - r);
+                        // NaN/Inf need explicit checks, so non-finite values fail on their own.
+                        nonfin_o += !std::isfinite(o);
+                        nonfin_r += !std::isfinite(r);
                         if(lim > 0 && err / lim > worst)
                             worst = err / lim;
                         // Negated so that a NaN, which compares false either way, is caught.
@@ -4015,7 +4071,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_tol =
                         alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows) +
                                             u_o * u_o / (12 * alpha_rows * hdim_v));
-                    cur_pass = (over == 0) && (std::abs(worst_alpha) <= alpha_tol);
+                    cur_pass = (over == 0) && (nonfin_o == 0) && (nonfin_r == 0) &&
+                               (std::abs(worst_alpha) <= alpha_tol);
+                    if(nonfin_o != 0 || nonfin_r != 0)
+                        std::cerr << "OUT non-finite: " << nonfin_o << " in out, " << nonfin_r
+                                  << " in ref" << std::endl;
                     if(over != 0)
                         std::cerr << "OUT accuracy bound: " << over << " elements over, worst "
                                   << worst << "x" << std::endl;
