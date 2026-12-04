@@ -17,8 +17,10 @@ run only in a rocKE-enabled build, where a missing requirement (the rocKE source
 PyYAML and Jinja2, clang-format) fails rather than skips.
 """
 
+import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -88,6 +90,62 @@ def test_corpus_subset_is_current(rocke_sources, arch):
         "--check",
     )
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_alternates_are_current(rocke_sources, arch):
+    r = _run("general_bwd_alternates.py", "--arch", arch, "--check")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_alternates_shape(arch):
+    """Alternates join the corpus on id, only for accepted entries, never repeat the pick,
+    and every row is either an alternate or declined, never both."""
+    lines = (
+        (FIXTURES / f"alternates_{arch}.jsonl").read_text(encoding="utf-8").splitlines()
+    )
+    meta = json.loads(lines[0])["meta"]
+    records = [json.loads(x) for x in lines[1:]]
+    _corpus_meta, entries = _corpus(arch)
+    accepted = {e["id"]: e for e in entries if e["expect"]["code"] == "OK"}
+    assert meta["arch"] == arch and meta["accepted_entries"] == len(accepted)
+    assert len(records) == meta["entries_with_alternates"]
+    assert sum(len(r["alternates"]) for r in records) == meta["alternates"]
+    assert sum(len(r["declined"]) for r in records) == meta["declined"]
+    assert meta["alternates"] > 0 and meta["declined"] > 0
+    ids = [r["id"] for r in records]
+    assert len(ids) == len(set(ids)) and set(ids) <= set(accepted)
+    for record in records:
+        pick_main = accepted[record["id"]]["expect"]["tokens"]
+        pick = (
+            pick_main["attention_general_bwd.main.tuning_key"],
+            pick_main["attention_general_bwd.main.head_pack"],
+        )
+        keys = [(a["tuning_key"], a["head_pack"]) for a in record["alternates"]]
+        keys += [(d["tuning_key"], d["head_pack"]) for d in record["declined"]]
+        assert len(keys) == len(set(keys)) and pick not in keys, record["id"]
+        assert record["alternates"] or record["declined"]
+        for alternate in record["alternates"]:
+            main = [
+                x
+                for x in accepted[record["id"]]["expect"]["launches"]
+                if x["slot"] == "main"
+            ]
+            assert [x["launch"] for x in alternate["launches"]] == [
+                x["launch"] for x in main
+            ]
+            for got, want in zip(alternate["launches"], main):
+                assert len(got["values"]) == len(want["kernargs"])
+        for refused in record["declined"]:
+            assert refused["reason"] in (
+                "thd_pick_only",
+                "tuned_class",
+                "head_pack_group",
+            )
+        # A THD graph keeps the engine's own pick (no trained ranker has seen THD).
+        if pick_main["attention_general_bwd.main.seq_mode"] == 1:
+            assert not record["alternates"], record["id"]
 
 
 def test_constants_headers_are_current(rocke_sources):
@@ -443,3 +501,188 @@ def test_corpus_plans_select_one_kernel_per_slot(hydrated, arch):
             )
         served += 1
     assert served > 0
+
+
+# The main slot's int knobs restate the KMD's bool and string choices (a slot knob must be
+# an int). The engine plans from the string fields while a ranker and a knob pin read the
+# ints, so the shipped kernels must keep the two in step.
+
+
+def _knob_mismatches(metadata, tuning_ids, static_scales):
+    """What differs between one main kernel's int knobs and the fields they restate."""
+    want = {
+        "head_pack_on": int(metadata["head_pack"]),
+        "lb_mirror_on": int(metadata["lb_mirror"]),
+        "lb_interleave_on": int(metadata["lb_interleave"]),
+        "worklist_on": int(metadata["main_worklist"]),
+        "tuning_key_id": tuning_ids[metadata["tuning_key"]],
+        "static_scale_id": static_scales.index(metadata["main_static_scale"]),
+    }
+    return [
+        f"{knob}={metadata.get(knob)!r}, its source field says {value!r}"
+        for knob, value in want.items()
+        if metadata.get(knob) != value
+    ]
+
+
+def _shipped_main_kernels(arch):
+    _require_artifacts()
+    out = []
+    for path in sorted((BUNDLE / "artifacts").glob(f"*main*_{arch}.kdp.json")):
+        out += [(path.name, k) for k in _json(path)["kernelDescriptors"]]
+    assert out, f"no main KDP for {arch}"
+    return out
+
+
+@pytest.fixture(scope="module")
+def knob_sources(rocke_sources):
+    sys.path.insert(0, str(TOOLS))
+    try:
+        import general_bwd_constants as constants
+    finally:
+        sys.path.remove(str(TOOLS))
+    return constants
+
+
+def _tuning_ids(constants, arch):
+    ids = {"": 0}
+    ids.update({text: key_id for key_id, _key, text in constants.H.tuned_keys(arch)})
+    return ids
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_shipped_knob_ints_match_the_fields_they_restate(knob_sources, arch):
+    """Every shipped main kernel's int knobs equal the KMD field each restates, and no two
+    kernels of one class share a knob tuple (the bench keys a candidate by it)."""
+    ids = _tuning_ids(knob_sources, arch)
+    scales = list(knob_sources.STATIC_SCALES)
+    seen = {}
+    for pack, kernel in _shipped_main_kernels(arch):
+        meta = kernel["metadata"]
+        assert not _knob_mismatches(meta, ids, scales), (
+            pack,
+            kernel["name"],
+            _knob_mismatches(meta, ids, scales),
+        )
+        tuple_ = tuple(meta[k] for k in knob_sources.H.MAIN_KNOBS)
+        cls = (pack, *(meta[f] for f in knob_sources.H.MAIN_PINNED_FIELDS))
+        assert (cls, tuple_) not in seen, (kernel["name"], seen[(cls, tuple_)])
+        seen[(cls, tuple_)] = kernel["name"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "head_pack_on",
+        "lb_mirror_on",
+        "lb_interleave_on",
+        "worklist_on",
+        "tuning_key_id",
+        "static_scale_id",
+    ],
+)
+def test_knob_check_fires_on_a_disagreeing_int(knob_sources, field):
+    """The consistency check can fail: break one int of a shipped kernel in memory."""
+    arch = "gfx950"
+    ids = _tuning_ids(knob_sources, arch)
+    scales = list(knob_sources.STATIC_SCALES)
+    # Moving the int away from the field it restates is what the check must catch.
+    _pack, kernel = _shipped_main_kernels(arch)[0]
+    meta = dict(kernel["metadata"])
+    assert not _knob_mismatches(meta, ids, scales)
+    meta[field] = meta[field] + 1
+    problems = _knob_mismatches(meta, ids, scales)
+    assert len(problems) == 1 and problems[0].startswith(field), problems
+
+
+def _generated_strings(name):
+    """The strings of one `std::array<std::string_view, N> NAME` the engine reads."""
+    text = (PACKS / "AttentionGeneralBwdConstants.generated.hpp").read_text(
+        encoding="utf-8"
+    )
+    body = re.search(rf"\b{name} = \{{\{{(.*?)\}}\}};", text, re.S)
+    assert body, f"{name} is not in the generated header"
+    return tuple(re.findall(r'"([^"]*)"', body.group(1)))
+
+
+def _import_tool(module):
+    sys.path.insert(0, str(TOOLS))
+    try:
+        return importlib.import_module(module)
+    finally:
+        sys.path.remove(str(TOOLS))
+        assert str(TOOLS) not in sys.path, (
+            f"{module} left tools/ on sys.path: spawned pack workers would import "
+            "tools/hkp_pack.py as the hkp_pack package"
+        )
+
+
+def test_the_pinned_class_and_knobs_have_one_source(knob_sources, rocke_sources):
+    """rocKE's hipDNN adapter owns the pinned fields and the knob list; the generated
+    header the engine compiles, the alternates tool and the catalog all read them, so a
+    field added to the class cannot reach one home and miss another."""
+    H = knob_sources.H
+    assert _generated_strings("MAIN_TOKENS") == H.MAIN_TOKENS
+    assert _generated_strings("MAIN_PINNED_FIELDS") == H.MAIN_PINNED_FIELDS
+    assert _generated_strings("MAIN_KNOBS") == H.MAIN_KNOBS
+    assert _import_tool("general_bwd_alternates").PINNED is H.MAIN_PINNED_FIELDS
+    catalog = _import_tool("general_bwd_catalog")
+    assert catalog.MAIN_KNOBS is H.MAIN_KNOBS
+    assert tuple(name for name, _kind, _spec in catalog.MAIN_FIELDS) == H.MAIN_TOKENS
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_every_shipped_main_kernel_states_each_token_and_knob(knob_sources, arch):
+    """The KMD of every shipped main kernel carries every token and knob the engine and
+    the rankers read, so a field added to the generated lists cannot ship unstated."""
+    H = knob_sources.H
+    for pack, kernel in _shipped_main_kernels(arch):
+        missing = [
+            k for k in (*H.MAIN_TOKENS, *H.MAIN_KNOBS) if k not in kernel["metadata"]
+        ]
+        assert not missing, (pack, kernel["name"], missing)
+
+
+@pytest.mark.parametrize(
+    "text, fails",
+    [
+        ("sort_kernel_catalog: {}\ntrained_catalog_sha256: {}\n", False),
+        (
+            "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
+            "trained_catalog_sha256:\n  gfx942: " + "a" * 64 + "\n",
+            False,
+        ),
+        (
+            "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
+            "trained_catalog_sha256: {}\n",
+            True,
+        ),
+        (
+            "sort_kernel_catalog: {}\ntrained_catalog_sha256:\n  gfx942: "
+            + "a" * 64
+            + "\n",
+            True,
+        ),
+        (
+            "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
+            "trained_catalog_sha256:\n  gfx950: " + "a" * 64 + "\n",
+            True,
+        ),
+    ],
+    ids=["empty", "bound-and-gated", "no-fingerprint", "no-binding", "arch-mismatch"],
+)
+def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
+    generator_deps, tmp_path, text, fails
+):
+    sys.path.insert(0, str(TOOLS))
+    try:
+        import general_bwd_catalog as catalog
+    finally:
+        sys.path.remove(str(TOOLS))
+    path = tmp_path / "trained.yaml"
+    path.write_text(text, encoding="utf-8")
+    if fails:
+        with pytest.raises(catalog.CatalogError):
+            catalog.trained_rankers(path)
+    else:
+        assert bool(catalog.trained_rankers(path)) == ("gfx942" in text)

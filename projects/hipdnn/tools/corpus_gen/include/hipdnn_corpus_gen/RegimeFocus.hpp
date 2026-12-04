@@ -149,8 +149,8 @@ inline void foldEqualities(const OperationMetadata& metadata,
     const auto reference = [](const nlohmann::json& operand) {
         return operand.is_string() ? queryReference(operand.get<std::string>()) : std::string();
     };
-    auto left = reference(operands[0]);
-    auto right = reference(operands[1]);
+    const auto left = reference(operands[0]);
+    const auto right = reference(operands[1]);
     if(left.empty() && right.empty())
     {
         return;
@@ -389,6 +389,14 @@ struct RegimeSearchResult
     /// A combination stopped at the budget limit while still finding points. More exist.
     bool searchCapped = false;
 
+    /// Engine queries made: candidates that reached @p admits.
+    int64_t queries = 0;
+
+    /// The search stopped because ExplorationRequest::focusQueryLimit was spent. Like
+    /// @ref searchCapped this is no proof of saturation, but unlike it this says nothing of
+    /// whether the walk was still finding points.
+    bool queryLimitReached = false;
+
     /// Candidates proposed and labelled, and how many landed in the regime. A low ratio means
     /// the focus compiled too little of the declaration.
     int64_t proposed = 0;
@@ -454,15 +462,18 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
     }
 
     size_t totalCombinations = 0;
+    size_t constraintEmpty = 0;
     std::vector<ProblemPoint> combinations;
     for(auto& combination : detail::categoricalCombinations(
             metadata.parameters,
             request.maxCombinations,
+            request.seed,
             totalCombinations,
             [&metadata](const ProblemPoint& candidate) {
                 return !detail::excludedByCategoricals(metadata, candidate);
             },
-            request.keep))
+            request.keep,
+            &constraintEmpty))
     {
         bool matches = true;
         for(const auto& [name, value] : focus.categoricalPins)
@@ -497,6 +508,9 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
     }
     if(served.empty())
     {
+        // Past the bound the sample holds only combinations that can hold a problem, so a keep
+        // the declared constraints empty entirely leaves no lane: that is a proof too.
+        outcome.saturated = totalCombinations > 0 && constraintEmpty == totalCombinations;
         return outcome;
     }
 
@@ -536,6 +550,12 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
         return shape;
     };
 
+    // A limit of 0 never runs out. Once spent, the engine is not asked again: candidates are
+    // refused unmemoized, and every probe, run and doubling still to come is skipped.
+    const auto spent = [&]() {
+        return request.focusQueryLimit > 0 && outcome.queries >= request.focusQueryLimit;
+    };
+
     std::set<std::string> taken;
     if(free.empty())
     {
@@ -547,14 +567,25 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             if(detail::focusedLabel(metadata, focus, point) == focus.label)
             {
                 ++outcome.inRegime;
-                if(detail::satisfiesConstraints(metadata, point) && admits(point)
-                   && !(held && held(point)) && taken.insert(detail::describe(point)).second)
+                if(!detail::satisfiesConstraints(metadata, point))
+                {
+                    continue;
+                }
+                if(spent())
+                {
+                    outcome.queryLimitReached = true;
+                    break;
+                }
+                ++outcome.queries;
+                if(admits(point) && !(held && held(point))
+                   && taken.insert(detail::describe(point)).second)
                 {
                     outcome.problems.push_back(point);
                 }
             }
         }
-        outcome.saturated = static_cast<int64_t>(outcome.problems.size()) < wanted;
+        outcome.saturated
+            = static_cast<int64_t>(outcome.problems.size()) < wanted && !outcome.queryLimitReached;
         return outcome;
     }
 
@@ -631,6 +662,13 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             {
                 return known->second;
             }
+            // Refused without labelling or memoizing: the engine was not asked, and the walk
+            // spends the rest of its budget on calls that cost nothing.
+            if(spent())
+            {
+                outcome.queryLimitReached = true;
+                return false;
+            }
             const auto point = complete(lane.categorical, shape);
             ++outcome.proposed;
             bool verdict = false;
@@ -640,6 +678,7 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                 if(detail::satisfiesConstraints(metadata, point))
                 {
                     ++outcome.admissible;
+                    ++outcome.queries;
                     verdict = admits(point);
                 }
             }
@@ -686,7 +725,8 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             lane.search.targetCount = 1;
             lane.reached = run(lane);
             lane.search.oracleBudget = request.budgetPerCombination;
-            if(lane.cells == 0)
+            // A probe the query limit cut short shows nothing about the lane.
+            if(lane.cells == 0 && !outcome.queryLimitReached)
             {
                 lane.saturated = true;
             }
@@ -726,6 +766,10 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
     {
         for(auto& lane : lanes)
         {
+            if(outcome.queryLimitReached)
+            {
+                break;
+            }
             if(!lane.saturated)
             {
                 probe(lane);
@@ -751,12 +795,12 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                 openKeys.push_back(tieKeys[i]);
             }
         }
-        if(need <= 0 || open.empty())
+        if(need <= 0 || open.empty() || outcome.queryLimitReached)
         {
             break;
         }
         const auto shares = detail::splitNeed(need, weighted, openSizes, openKeys);
-        for(size_t slot = 0; slot < open.size(); ++slot)
+        for(size_t slot = 0; slot < open.size() && !outcome.queryLimitReached; ++slot)
         {
             auto* lane = open[slot];
             const auto share = shares[slot];
@@ -767,7 +811,7 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             if(!lane->probed)
             {
                 probe(*lane);
-                if(lane->saturated)
+                if(lane->saturated || outcome.queryLimitReached)
                 {
                     continue;
                 }
@@ -777,7 +821,7 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             // Run at the current budget first (a larger target re-tessellates existing
             // observations), then double while new points keep appearing.
             lane->reached = run(*lane);
-            while(static_cast<int64_t>(lane->fresh.size()) < target)
+            while(!outcome.queryLimitReached && static_cast<int64_t>(lane->fresh.size()) < target)
             {
                 if(lane->cells < lane->reached)
                 {
@@ -792,7 +836,7 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                     lane->search.targetCount
                         = std::min(cellsBefore + extra, lane->reached) - lane->held;
                     lane->reached = run(*lane);
-                    if(lane->cells > cellsBefore)
+                    if(lane->cells > cellsBefore || outcome.queryLimitReached)
                     {
                         continue;
                     }
@@ -807,6 +851,11 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                 lane->search.oracleBudget *= 2;
                 lane->search.stepsPerStart *= 2;
                 lane->reached = run(*lane);
+                // A doubling the query limit cut short shows nothing about the lane.
+                if(outcome.queryLimitReached)
+                {
+                    break;
+                }
                 if(lane->reached <= before)
                 {
                     lane->saturated = true;
@@ -832,8 +881,8 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
     const bool shown
         = std::all_of(lanes.begin(), lanes.end(), [](const Lane& lane) { return lane.excluded; })
           || (outcome.inRegime > 0 && outcome.admissible == 0);
-    outcome.saturated
-        = static_cast<int64_t>(outcome.problems.size()) < wanted && !outcome.searchCapped && shown;
+    outcome.saturated = static_cast<int64_t>(outcome.problems.size()) < wanted
+                        && !outcome.searchCapped && !outcome.queryLimitReached && shown;
     return outcome;
 }
 
