@@ -1644,13 +1644,13 @@ version = 1
 [conv_wrw_tolerance.half.gfx90a]
 lambda = 40.0
 
-[conv_wrw_tolerance.half.gfx90]
+[conv_wrw_tolerance.half."sramecc+"]
 lambda = 30.0
 
 [conv_wrw_tolerance.bfloat16.gfx90a]
 lambda = 4.0
 
-[conv_dgrad_tolerance.half.gfx90]
+[conv_dgrad_tolerance.half."sramecc+"]
 lambda = 3.0
 )");
     const TestSettings settings(file.path());
@@ -1664,10 +1664,12 @@ lambda = 3.0
     {
         const std::string message = e.what();
         EXPECT_NE(message.find("conv_wrw_tolerance.half.gfx90a]"), std::string::npos) << message;
-        EXPECT_NE(message.find("conv_wrw_tolerance.half.gfx90]"), std::string::npos) << message;
+        EXPECT_NE(message.find("conv_wrw_tolerance.half.sramecc+]"), std::string::npos) << message;
     }
     // Only the device both match is an error: a device one of them matches, an output type with
     // one matching table, and another direction are not.
+    EXPECT_NO_THROW(static_cast<void>(
+        settings.convToleranceCoefficients(ConvToleranceDirection::WRW, "half", "gfx90a:xnack-")));
     EXPECT_NO_THROW(static_cast<void>(
         settings.convToleranceCoefficients(ConvToleranceDirection::WRW, "half", GFX942)));
     EXPECT_NO_THROW(static_cast<void>(

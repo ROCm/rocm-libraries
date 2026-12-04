@@ -145,11 +145,15 @@ struct ValidatorOverride
 // for the devices whose raw gcnArchName contains that name (the match of 'archs' in
 // [[test_skips]]: "gfx90a" matches "gfx90a:sramecc+:xnack-"). It replaces the coefficients of
 // the output type's table whole: a key it leaves unset is the SDK's value, not the output
-// type's. A device that no arch table matches takes the output type's table. A device that two
-// arch tables of one output type match is an error naming both, raised when the tolerance is
-// looked up, since the device is not known before. No table nests under an arch table. The name
-// is matched as a case-sensitive substring and is not checked against any list: a misspelt one
-// loads without error and never matches, so the output type's table applies.
+// type's. A device that no arch table matches takes the output type's table. Two arch tables of
+// one output type whose names are one inside the other (gfx9 and gfx90a) are an error naming both,
+// raised when the file loads: every device that matches the longer name matches the shorter one
+// too, so the pair is certain to collide. Two arch tables whose names are not one inside the
+// other (gfx90a and sramecc+) can still both match one device: that is an error naming both,
+// raised when the tolerance is looked up, since the device is not known before. No table nests
+// under an arch table. The name is matched as a case-sensitive substring and is not checked
+// against any list: a misspelt one loads without error and never matches, so the output type's
+// table applies.
 // An output type other than float, half or bfloat16, a key other than these three that is not an
 // arch table, a key of the wrong type or value, 'summation_order' outside the float sub-table,
 // and 'lambda_per_quartic_root_k' without 'lambda' are load errors. A matching
@@ -366,8 +370,8 @@ public:
     // (e.g. "gfx942:sramecc+:xnack-") that this engine's file sets; every one unset, which keeps
     // the default of the harness, for another type or when it sets none. The table of an
     // architecture that `arch` contains replaces the output type's own table whole. Throws when
-    // two arch tables of the output type both match `arch`: a file cannot be checked for that
-    // before the device is known.
+    // two arch tables of the output type both match `arch`: names that are not one inside the
+    // other cannot be checked for that before the device is known (the load rejects the others).
     hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients convToleranceCoefficients(
         ConvToleranceDirection direction, std::string_view outputType, std::string_view arch) const
     {
@@ -741,14 +745,39 @@ private:
             std::vector<std::pair<std::string, const toml::table*>> archTables;
             ConvToleranceTable parsed;
             parsed.coefficients = parseConvCoefficients(*typeTable, where, isFloat, &archTables);
+            std::string typePath(tableName);
+            typePath.append(".").append(typeName.str());
+            const auto archTableName = [&typePath](const std::string& arch) {
+                std::string name = "[";
+                name.append(typePath).append(".").append(arch).append("]");
+                return name;
+            };
             for(const auto& [arch, archTable] : archTables)
             {
                 parsed.archTables.emplace_back(
                     arch,
-                    parseConvCoefficients(*archTable,
-                                          where.substr(0, where.size() - 1) + "." + arch + "]",
-                                          isFloat,
-                                          nullptr));
+                    parseConvCoefficients(
+                        *archTable, "TestSettings: " + archTableName(arch), isFloat, nullptr));
+            }
+            // Every device that matches the longer of two names where one contains the other
+            // matches the shorter too: the pair collides on each of them.
+            for(const auto& shorter : parsed.archTables)
+            {
+                for(const auto& longer : parsed.archTables)
+                {
+                    if(shorter.first.size() < longer.first.size()
+                       && longer.first.find(shorter.first) != std::string::npos)
+                    {
+                        std::string message = "TestSettings: ";
+                        message.append(archTableName(shorter.first))
+                            .append(" and ")
+                            .append(archTableName(longer.first))
+                            .append(" both match every device whose arch contains '")
+                            .append(longer.first)
+                            .append("'; make the arch names exclusive");
+                        throw std::runtime_error(message);
+                    }
+                }
             }
             _convTolerance[static_cast<size_t>(direction)]
                           [static_cast<size_t>(typeIt - K_CONV_TOLERANCE_TYPES.begin())]
