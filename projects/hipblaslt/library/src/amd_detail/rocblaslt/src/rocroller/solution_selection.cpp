@@ -4,6 +4,7 @@
 #include "solution_selection.hpp"
 #include "analytical_utils.hpp"
 #include "kernel_type.hpp"
+#include "mx_f6_incorrect_tile.hpp"
 #include "utility.hpp"
 
 #include "origami/origami.hpp"
@@ -426,6 +427,18 @@ std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
             || kernelType.typeB == HIP_R_6F_E3M2)
             && (!std::has_single_bit(static_cast<unsigned int>(wgt.m))
                 || !std::has_single_bit(static_cast<unsigned int>(wgt.n))))
+            continue;
+
+        // These tiles return a wrong D on gfx950, some of them a different
+        // wrong D every run. Drop the tile so neither the generator nor the
+        // checked-in walk can hand it out. Other tiles of the same types stay.
+        if(rocRollerMxF6TileIsWrong(kernelType.typeA,
+                                    kernelType.typeB,
+                                    kernelType.transA,
+                                    kernelType.transB,
+                                    wgt.m,
+                                    wgt.n,
+                                    wgt.k))
             continue;
 
         // check if this size is valid for pre-swizzled data
