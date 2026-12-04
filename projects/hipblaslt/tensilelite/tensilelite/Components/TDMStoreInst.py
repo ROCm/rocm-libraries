@@ -59,12 +59,12 @@ compute type's elements, and tdmStoreLdsBytes reserves the larger of the two sta
 StreamK kernel, thread-linear slots, have their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement,
 emitTDMStorePartialsFlush). Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason and
 tdmStoreWorkspaceVectorBypassReason let the block take the workspace writes; elsewhere they keep buffer_store and
-TDMStoreInst stores only D. The staged workspace tile shares the LDS region of the D tile, which tdmStoreLdsBytes
-sizes for the larger of the two, so the kernel degrades in steps: where the workspace tile does not fit even unpadded,
-Solution leaves the workspace writes on buffer_store and stages D alone, and only a D tile that does not fit rejects the
-kernel. Registers are not a bypass: the workspace descriptor takes SGPRs as the D store's does, so a kernel that runs
-out of SGPRs or VGPRs fails to generate, as with D alone. The MultipleBufferSingleKernel slots and every other
-workspace write keep buffer_store.
+TDMStoreInst stores only D. The kernel degrades in steps, and a workspace never rejects it: the staged workspace tile
+shares the LDS region of the D tile, which tdmStoreLdsBytes sizes for the larger of the two, so where the workspace tile
+does not fit even unpadded, or lowers the workgroups the LDS lets a CU hold, Solution leaves the workspace writes on
+buffer_store and stages D alone; where the registers the TDM block of a workspace store takes do not fit when the
+kernel writer reaches that store (tdmStoreWorkspaceFits), the store keeps buffer_store. Only a D tile that does not fit
+rejects the kernel. The MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
 
 TDMStoreInst covers every store of the final D, so the PostGSU kernel of the solution, which writes D after the
 GlobalSplitU slices of a workspace or after a StreamK parallel reduction, stores D with tensor_store_from_lds as well
@@ -83,6 +83,7 @@ from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SAnd
 
 from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore, isLdsNoopAtomicIsa, ldsNoopAtomic, stinkyTofuSchedules
 from ..Common import persistentSpatialCluster
+from ..Common.RegisterPool import tmpGprListFits
 from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
 from ..SolutionStructs.Problem import isFusedA2A
 from .NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
@@ -121,13 +122,11 @@ def tdmStoreRejectReason(state):
   data may be kept from one persistent tile to the next. A StreamKAtomic
   kernel adds its tiles to D with atomics, so none of its blocks would store through the TDM block.
   A static GlobalSplitU > 1 MultipleBuffer kernel shares its code with GlobalSplitU=-1: the GSU>1 pass it runs stores
-  the workspace slices, which the PostGSU kernel reduces into D, and its GSU == 1 path, which runs when a split-K
-  setting overrides the GSU to 1, stores D. TDMStoreInst takes it because its workspace slices go through the TDM block
-  (_TDMStoreWorkspace), so it passes here, and only what the block cannot do is rejected: a static GlobalSplitU > 1
-  SingleBuffer or AtomicDest kernel adds its slices atomically, with nothing for the block to store in the pass it runs.
-  Where the workspace falls back to buffer_store (a mode bypass, the LDS degradation or the vector check), only D is
-  left on the block, so once the workspace decision is final Solution judges the kernel by the criteria of TDMStoreInst
-  with D alone, which reject a static GlobalSplitU > 1 with the reason below.
+  the workspace slices, which the PostGSU kernel reduces into D and stores with tensor_store_from_lds, and its GSU == 1
+  path, which runs when a split-K setting overrides the GSU to 1, stores D through the block. TDMStoreInst takes it
+  whether or not its workspace slices go through the block (_TDMStoreWorkspace): where they keep buffer_store, D still
+  goes through it, as at GlobalSplitU=-1. Only what the block cannot do is rejected: a static GlobalSplitU > 1
+  SingleBuffer or AtomicDest kernel adds its slices atomically, and the TDM has no atomic store.
   TDMStoreInst does not support PrefetchAcrossPersistent. PrefetchAcrossPersistent issues the next tile's loads
   before the epilogue; with TDM loads they are tensor_load_to_lds, and a wave's TENSORcnt completes in issue order,
   so the s_wait_tensorcnt 0 of the C load and of the store would also wait for that prefetch and leave it nothing
@@ -186,7 +185,8 @@ def tdmStoreRejectReason(state):
            "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
   if not isPersistent(state) and state["GlobalSplitU"] not in (1, -1) \
      and state["GlobalSplitUAlgorithm"] not in ("MultipleBuffer", "MultipleBufferSingleKernel"):
-    return "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"
+    return "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1: the kernel adds the " \
+           "GSU slices atomically, and the TDM has no atomic store" % state["GlobalSplitUAlgorithm"]
   if state["AdaptiveGemm"] and not hasEpilogueSideEffects(pt):
     return "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
            "stores each beta through one TDM block, with no store-width cascade for AdaptiveGemm=1 to extend"
@@ -235,8 +235,8 @@ def tdmStoreWorkspaceBypassReason(state):
   workgroup on another CU is still to be confirmed by a cross-CU stress test.
 
   Wherever the block cannot take the workspace writes they keep buffer_store, exactly as in a kernel without a
-  workspace, and D still goes through the block: a workspace never makes TDMStoreInst reject a solution. The cases and
-  their technical reasons:
+  workspace, and D still goes through the block: a workspace never makes TDMStoreInst reject a solution, a static
+  GlobalSplitU > 1 MultipleBuffer one included. The cases and their technical reasons:
 
   - No workspace: a GlobalSplitU=1 or DataParallel kernel writes none, so only D goes through the block.
   - SingleBuffer and AtomicDest add the GSU slices atomically, and the TDM has no atomic store (its instructions are
@@ -260,9 +260,9 @@ def tdmStoreWorkspaceBypassReason(state):
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
   tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
-  does not fit in LDS even unpadded, which leaves D staged alone, so only a D tile that does not fit rejects the
-  kernel. Registers are not a bypass: a kernel the workspace stores do not fit in SGPRs or VGPRs fails to generate, as
-  with D alone.
+  does not fit in LDS even unpadded, or lowers the workgroups the LDS lets a CU hold, which leaves D staged alone, so
+  only a D tile that does not fit rejects the kernel. The kernel writer keeps a workspace store on buffer_store where
+  the registers its TDM block takes do not fit when it reaches the store (tdmStoreWorkspaceFits).
   """
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
@@ -510,7 +510,7 @@ def storesWorkspace(kernel, atomic):
   return not atomic and kernel["_GlobalAccumulation"] == "MultipleBuffer"
 
 
-def tdmStoreBlocks(kernel, edge, atomic, vectorWidths):
+def tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspaceFits=True):
   """Return the vector widths of the store blocks of one beta that store through the TDM block.
 
   vectorWidths are the store blocks generateBetaModules builds, the store-width cascade: the widest,
@@ -524,21 +524,22 @@ def tdmStoreBlocks(kernel, edge, atomic, vectorWidths):
   masks and vector width of their block; any other one reaches generateBetaModules without edge, as the one
   block of the store vector width (tdmStoreSinglePath). Only a block that storesFinalD uses it, not a GSU or
   StreamK partial-tile store, except that the blocks of the workspace store of a _TDMStoreWorkspace kernel, a GSU
-  MultipleBuffer slice (storesWorkspace), are picked the same way.
+  MultipleBuffer slice (storesWorkspace), are picked the same way unless workspaceFits says that the registers of its
+  TDM block do not fit (tdmStoreWorkspaceFits).
   """
-  if not _storesThroughTDM(kernel, atomic):
+  if not _storesThroughTDM(kernel, atomic, workspaceFits):
     return set()
   return set(vectorWidths) if edge else {max(vectorWidths)}
 
 
-def _storesThroughTDM(kernel, atomic):
+def _storesThroughTDM(kernel, atomic, workspaceFits=True):
   """Whether the blocks of a store go through the TDM block: with TDMStoreInst a final-D store, and the workspace store
-  of a _TDMStoreWorkspace kernel."""
-  return kernel["TDMStoreInst"] and (storesFinalD(kernel, atomic)
-                                     or (kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic)))
+  of a _TDMStoreWorkspace kernel where the registers of its TDM block fit (workspaceFits)."""
+  return kernel["TDMStoreInst"] and (storesFinalD(kernel, atomic) or (
+    workspaceFits and kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic)))
 
 
-def tdmStoreSinglePath(kernel, edge, atomic):
+def tdmStoreSinglePath(kernel, edge, atomic, workspaceFits=True):
   """Whether a store with edge blocks goes to generateBetaModules as one TDM block in place of its store-width
   cascade.
 
@@ -548,10 +549,10 @@ def tdmStoreSinglePath(kernel, edge, atomic):
   globalWriteElements passes such a store without edge and with the widest vector width only, and each beta
   gets that block alone: no edge check, no EdgeN or EdgeM block and none of their labels. A store without edge
   blocks, such as the OptNLL store, is one block already. A kernel with such outputs keeps the cascade, whose
-  edge blocks need their masks. The workspace store of a _TDMStoreWorkspace kernel goes the same way: tensor_dim
-  bounds its GSU slice, which has the shape of D.
+  edge blocks need their masks. The workspace store of a _TDMStoreWorkspace kernel goes the same way where the registers
+  of its TDM block fit (workspaceFits): tensor_dim bounds its GSU slice, which has the shape of D.
   """
-  return edge and _storesThroughTDM(kernel, atomic) and not hasEpilogueSideEffects(kernel["ProblemType"])
+  return edge and _storesThroughTDM(kernel, atomic, workspaceFits) and not hasEpilogueSideEffects(kernel["ProblemType"])
 
 
 def storeRemapVectorWidth(kernel, tdmStoreLdsBase):
@@ -942,6 +943,26 @@ def tdmStorePersistentFlush(kernel):
   staged tile is fenced (tdmStorePersistentFence). globalWriteElements records them for the StreamK parallel-reduction
   copy before it generates the copy as a static-grid MultipleBuffer, which shows neither."""
   return _storeWaitNeeded(kernel), tdmStorePersistentFence(kernel)
+
+
+# The temporary SGPRs a TDM store flush (emitTDMStoreFlush, emitTDMStorePartialsFlush) checks out and holds together, as
+# (count, alignment) in the order it checks them out: the descriptor's group1 and group0, then two scratch SGPRs. The
+# flush checks out no temporary VGPR.
+TDM_STORE_FLUSH_SGPRS = ((8, 4), (4, 4), (2, None))
+TDM_STORE_FLUSH_VGPRS = ()
+
+
+def tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
+  """Whether the TDM block of a workspace store fits the registers left when the kernel writer reaches the store. The
+  writer generates the block where it does, and the store with buffer_store, as without TDMStoreInst, where it does not.
+
+  The block's store batch checks out batchSgprs SGPRs, pair-aligned, and holds them while the flush checks out
+  TDM_STORE_FLUSH_SGPRS, all under MaxSgpr. The block checks out the VGPRs of vgprs, (count, alignment) pairs, before its
+  batch is sized, and the flush TDM_STORE_FLUSH_VGPRS, all under MaxVgpr. A temporary the flush takes goes into those two
+  lists, so this check counts it. The final-D store does not ask it."""
+  sgprs = ((batchSgprs, 2),) if batchSgprs else ()
+  return tmpGprListFits(writer.sgprPool, sgprs + TDM_STORE_FLUSH_SGPRS, writer.states.regCaps["MaxSgpr"]) \
+    and tmpGprListFits(writer.vgprPool, tuple(vgprs) + TDM_STORE_FLUSH_VGPRS, writer.states.regCaps["MaxVgpr"])
 
 
 def emitTDMStoreFlush(gwb) -> Module:
