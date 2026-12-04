@@ -20,6 +20,9 @@ _WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), (
                  ("tdm_store_beta_gfx1250.yaml", 3)}
 # A buffer_store of a MultipleBufferSingleKernel workspace slot, which TDMStoreInst keeps.
 _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
+# The groups of a static GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store, which TDMStoreInst takes
+# for the final-D store of its GSU == 1 path and of its PostGSU kernel.
+_WORKSPACE_ON_BUFFER_STORE_GROUPS = {("tdm_store_gfx1250.yaml", 22)}
 
 
 @pytest.mark.parametrize("config, index", _GROUPS, ids=["%s:%u" % group for group in _GROUPS])
@@ -30,12 +33,18 @@ def test_every_tdm_store_configuration_generates(config, index):
   of the group gives a TDMStoreInst solution that no other configuration gives, and every kernel generates without the
   error code of such a drop and stores D with tensor_store_from_lds. The store vector widths of a group that lists one
   MatrixInstruction per vector width are 1, 2, 4 and 8. A MultipleBufferSingleKernel kernel keeps the buffer_store of
-  its workspace slots, the performance workaround, and takes no other workspace store through the TDM block."""
+  its workspace slots, the performance workaround, and takes no other workspace store through the TDM block. A static
+  GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store stores the workspace slices of its GSU>1 pass,
+  MB, with its buffer_store cascade, stores D through the block in both betas of its GSU == 1 path, and has a PostGSU
+  kernel of the TDMStoreInst name that stores D with tensor_store_from_lds."""
+  from test_TDMStoreInst import _stores
   from tensilelite.BenchmarkProblems import _generateForkedSolutions
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
   from tensilelite.Common.Types import DebugConfig, makeDebugConfig
   from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+  from tensilelite.KernelHelperNaming import initConversionKernelObjects
   from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+  from tensilelite.KernelWriterConversion import TDM_STORE_INST_SUFFIX
 
   assembler, iim = config_harness._toolchain_for("gfx1250")
   path = _DIR / config
@@ -56,8 +65,20 @@ def test_every_tdm_store_configuration_generates(config, index):
     kernels = generateKernelObjectsFromSolutions(solutions)
     results = config_harness._ch.emit_prepared_kernels(KernelWriterAssembly(assembler, DebugConfig()), kernels,
                                                        splitGSU=False, canonical=False)
+    workspaceOnBufferStore = (config, index) in _WORKSPACE_ON_BUFFER_STORE_GROUPS
+    postGSU = [writer for solution in solutions for writer in initConversionKernelObjects(solution, iim)] \
+      if workspaceOnBufferStore else []
+    postGSU = [(writer.getKernelName(), writer.getSourceFileString()[1]) for writer in postGSU]
   assert kernels and len(results) == len(kernels)
   for kernel, (name, source, error) in zip(kernels, results):
     assert error == 0 and "tensor_store_from_lds" in source, (config, index, name, error)
     if kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
       assert _SLOT_STORE.search(source) and not kernel.get("_TDMStoreWorkspace"), (config, index, name)
+    if workspaceOnBufferStore:
+      stores = _stores(source)
+      assert kernel["GlobalSplitU"] > 1 and not kernel.get("_TDMStoreWorkspace"), (config, index, name)
+      assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], (config, index, name, stores[("MB", "0")])
+      assert all(stores[("GSU1", beta)]["tdm"] for beta in "01"), (config, index, name)
+  assert not workspaceOnBufferStore or postGSU
+  for name, source in postGSU:
+    assert name.endswith(TDM_STORE_INST_SUFFIX) and "tensor_store_from_lds" in source, (config, index, name)
