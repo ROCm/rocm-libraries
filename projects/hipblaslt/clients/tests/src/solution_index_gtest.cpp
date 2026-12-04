@@ -10,7 +10,8 @@
 //                                       whitespace; an index the library lacks fails.
 //   HIPBLASLT_SOLUTION_INDEX_RANGE=B:E  every index of the library in [B, E).
 // HIPBLASLT_TENSILE_LIBPATH names the directory that holds the device's lazy
-// library. An invalid selection or setup error fails the single test
+// library. Range selection requires every mapped metadata shard to load.
+// An invalid selection or setup error fails the single test
 // Library/SolutionIndexTest.matmul/Setup. A solution the client cannot express,
 // or whose hardware predicate rejects the device, is skipped with the reason.
 // HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS=N also skips each case whose GEMMs
@@ -79,6 +80,8 @@ namespace
         *out << "solution index " << c.index << ", kernel " << c.kernel;
         if(auto const* unsupported = std::get_if<UnsupportedSolution>(&c.plan))
             *out << " (" << unsupported->reason << ")";
+        else if(auto const* failure = std::get_if<CaseFailure>(&c.plan))
+            *out << " (" << failure->reason << ")";
     }
 
     std::vector<SolutionCase> setupFailure(std::string reason)
@@ -130,6 +133,15 @@ namespace
 
         // Parses every shard's records; no code object is loaded.
         library.materializeAllSolutions();
+        for(auto const& entry : library.libraryMapping)
+        {
+            auto const& prefix = entry.second;
+            if(library.loadedFiles.find(prefix) == library.loadedFiles.end())
+                return "cannot load mapped metadata shard: "
+                       + (std::filesystem::path(library.libraryDirectory)
+                          / (prefix + library.suffix))
+                             .string();
+        }
         std::vector<int> indices;
         for(auto it = library.solutions.lower_bound(*begin);
             it != library.solutions.end() && it->first < *end;
