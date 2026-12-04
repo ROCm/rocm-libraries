@@ -3,8 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "stinkytofu/bindings/python/Module.hpp"
@@ -112,7 +116,7 @@ TEST(RegisterAllocationConfigTest, EveryKeyReachesTheOptions) {
     EXPECT_EQ(options.pinRegisters[0].end, 3u);
     EXPECT_EQ(options.pinRegisters[1].regClass, RegType::V);
     EXPECT_EQ(options.pinRegisters[1].start, 5u);
-    EXPECT_EQ(options.regionEnd, "^loop");
+    EXPECT_EQ(options.regionEnd, "loop");
     EXPECT_FALSE(options.verify);
     EXPECT_TRUE(parsed("rules=all").options.rules.activateAll);
 }
@@ -380,6 +384,81 @@ TEST(RegisterAllocationConfigTest, CanonicalSpellingParsesBackToItself) {
         const std::string once = canonical(text);
         EXPECT_EQ(canonical(once), once) << text;
     }
+}
+
+namespace {
+
+/// Every setting a kernel's configuration can carry, with lists sorted and the
+/// held registers as the set they hold, so two configurations that mean the
+/// same compare equal.
+std::string meaningOf(const RegisterAllocationConfig& config) {
+    const RegisterAllocationOptions& options = config.options;
+    std::vector<std::string> activate = options.rules.activate;
+    std::vector<std::string> disable = options.rules.disable;
+    std::sort(activate.begin(), activate.end());
+    std::sort(disable.begin(), disable.end());
+    std::set<std::pair<std::string, uint32_t>> held;
+    for (const AllocationScope::HeldRange& range : options.pinRegisters) {
+        for (uint32_t index = range.start; index <= range.end; ++index)
+            held.emplace(regTypeToString(range.regClass), index);
+    }
+    std::ostringstream text;
+    text << static_cast<int>(config.mode) << ' ' << options.allocate.contains(RegType::V)
+         << options.allocate.contains(RegType::S) << options.scalarsAlone << ' '
+         << options.allocator << ' ' << unbankableOperandsName(options.unbankableOperands) << ' '
+         << matrixPlacementName(options.matrix) << ' ' << quadrantName(options.quadrant) << ' '
+         << occupancyName(options.occupancy) << ' ' << splitName(options.split) << ' '
+         << options.splitRounds << ' ' << options.splitCopies << ' ' << options.splitLoopCopies
+         << ' ' << options.rules.activateAll << options.rules.disableAll << options.rules.auditAll;
+    for (const std::string& name : activate) text << " +" << name;
+    for (const std::string& name : disable) text << " -" << name;
+    for (const auto& [regClass, index] : held) text << ' ' << regClass << index;
+    text << " end=" << options.regionEnd << ' ' << options.verify;
+    return text.str();
+}
+
+}  // namespace
+
+TEST(RegisterAllocationConfigTest, CanonicalSpellingMeansWhatItWasWrittenFrom) {
+    for (const char* text :
+         {"apply", "shadow,classes=vs", "force,unbankable=allocate,noVerify",
+          "2,quadrant=prefer,pinReg=s4+s0:1,regionEnd=^loop", "2,pinReg=s0:3+s2:5+s6+v1+v3",
+          "2,split=merges,splitRounds=0002,splitCopies=16",
+          "3,classes=s,occupancy=best,splitLoopCopies=0,matrix=shape",
+          "1,allocator=greedy-compact-freedom+greedy,rules=all,ruleAudit",
+          "2,rules=B+A,noRule=C,noRules", "3,classes=auto,matrix=auto,quadrant=auto,split=all"}) {
+        const RegisterAllocationConfig written = parsed(text);
+        const RegisterAllocationConfig back = parsed(canonicalRegisterAllocationConfig(written));
+        EXPECT_EQ(meaningOf(back), meaningOf(written)) << text;
+    }
+}
+
+TEST(RegisterAllocationConfigTest, CanonicalSpellingWritesHeldRangesThatTouchAsOne) {
+    EXPECT_EQ(canonical("2,pinReg=s0:3+s2:5+s6+v1+v3"), "2,pinReg=s0:6+v1+v3");
+    EXPECT_EQ(canonical("2,pinReg=v4:7+v0:3"), "2,pinReg=v0:7");
+}
+
+TEST(RegisterAllocationConfigTest, ARegionEndIsItsLabelWithOrWithoutTheCaret) {
+    EXPECT_EQ(parsed("2,regionEnd=^loop").options.regionEnd, "loop");
+    EXPECT_EQ(canonical("2,regionEnd=^loop"), "2,regionEnd=loop");
+    EXPECT_EQ(canonical("2,regionEnd=loop"), "2,regionEnd=loop");
+    EXPECT_NE(errorOf("2,regionEnd=^").find("takes a block label"), std::string::npos);
+}
+
+TEST(RegisterAllocationConfigTest, LeadingZerosDoNotCountTowardsTheNineDigits) {
+    EXPECT_EQ(parsed("3,splitRounds=0000000004").options.splitRounds, 4u);
+    EXPECT_EQ(canonical("3,splitRounds=0000000004"), "3,splitRounds=4");
+    EXPECT_EQ(parsed("3,splitLoopCopies=0000000000").options.splitLoopCopies, 0u);
+    EXPECT_NE(errorOf("3,splitRounds=1000000000").find("a whole number from 1"), std::string::npos);
+}
+
+TEST(RegisterAllocationConfigTest, WhatThePassWouldRefuseIsRefusedWhereTheListIsRead) {
+    // Accepted here, the pass would refuse the kernel's configuration and the
+    // kernel would keep the producer's registers.
+    EXPECT_NE(errorOf("3,noRule=all").find("noRules turns every rule off"), std::string::npos);
+    EXPECT_NE(errorOf("3,rules=A+B,noRule=B").find("rules= and noRule= both name B"),
+              std::string::npos);
+    EXPECT_NE(errorOf("off,noRule=all", Dialect::Tool).find("noRules"), std::string::npos);
 }
 
 TEST(RegisterAllocationConfigTest, AKernelTakesItsModeFromTheNumber) {
