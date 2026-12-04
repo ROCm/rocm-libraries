@@ -174,13 +174,16 @@ TEST_F(TestGpuMiopenRMSNormFwdPlan, ExecuteThrowsForEpsilonOutsideFloatRange)
     spec.epsilon.bakedValue.reset();
     spec.epsilon.isRuntimePassByValue = true;
     const PlanUnderTest p(spec);
-    double epsilon = 1e300;
-    EXPECT_TRUE(throwsStatus(
-        [&] {
-            execute(p.plan(),
-                    {{1, at(0)}, {2, at(2 * XY_BYTES)}, {4, at(XY_BYTES)}, {3, &epsilon}});
-        },
-        HIPDNN_PLUGIN_STATUS_BAD_PARAM));
+    for(double epsilon : {1e300, -1e300})
+    {
+        SCOPED_TRACE(epsilon);
+        EXPECT_TRUE(throwsStatus(
+            [&] {
+                execute(p.plan(),
+                        {{1, at(0)}, {2, at(2 * XY_BYTES)}, {4, at(XY_BYTES)}, {3, &epsilon}});
+            },
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM));
+    }
 }
 TEST_F(TestGpuMiopenRMSNormFwdPlan, ExecuteThrowsForNullRequiredDeviceBuffer)
 {
