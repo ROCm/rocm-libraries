@@ -68,6 +68,7 @@
 #include <Tensile/Debug.hpp>
 #include <Tensile/EmbeddedLibrary.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
+#include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/PlaceholderLibrary.hpp>
