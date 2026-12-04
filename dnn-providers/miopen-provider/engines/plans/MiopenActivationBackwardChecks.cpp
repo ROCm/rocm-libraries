@@ -123,7 +123,7 @@ void validate(const IGraph& graph)
     switch(attrs.operation())
     {
     case PointwiseMode::RELU_BWD:
-        pointwise_applicability::checkReluParamsSupported(attrs);
+        pointwise_applicability::checkReluParamsSupported(attrs, OP_NAME);
         for(const auto param :
             {attrs.relu_lower_clip(), attrs.relu_upper_clip(), attrs.relu_lower_clip_slope()})
         {

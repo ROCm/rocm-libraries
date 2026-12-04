@@ -335,7 +335,7 @@ bool isSupported(const IGraph& opGraph)
         {
         case PointwiseMode::RELU_FWD:
             opName = "Relu";
-            pointwise_applicability::checkReluParamsSupported(attrs);
+            pointwise_applicability::checkReluParamsSupported(attrs, opName);
             break;
         case PointwiseMode::SIGMOID_FWD:
             opName = "Sigmoid";

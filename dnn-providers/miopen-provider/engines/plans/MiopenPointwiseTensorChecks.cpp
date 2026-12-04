@@ -80,7 +80,8 @@ void validatePointwiseIoTensors(
 // combination that the mapping cannot represent, MIOpen may silently execute the op as a
 // standard ReLU, leading to incorrect results.
 void checkReluParamsSupported(
-    const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& attrs)
+    const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& attrs,
+    const std::string& opName)
 {
     const auto lowerClip = attrs.relu_lower_clip();
     const auto upperClip = attrs.relu_upper_clip();
@@ -95,8 +96,7 @@ void checkReluParamsSupported(
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Relu plan builder: clamp with a non-zero relu_lower_clip_slope is not "
-                "supported");
+                opName + ": clamp with a non-zero relu_lower_clip_slope is not supported");
         }
         return; // Clamp
     }
@@ -107,8 +107,7 @@ void checkReluParamsSupported(
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Relu plan builder: clipped relu with a non-zero relu_lower_clip_slope is not "
-                "supported");
+                opName + ": clipped relu with a non-zero relu_lower_clip_slope is not supported");
         }
         return; // Clipped ReLU
     }
@@ -122,8 +121,9 @@ void checkReluParamsSupported(
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Relu plan builder: leaky relu (relu_lower_clip_slope) with a non-zero "
-                "lower_clip is not supported");
+                opName
+                    + ": leaky relu (relu_lower_clip_slope) with a non-zero lower_clip is not "
+                      "supported");
         }
         return; // Leaky ReLU
     }

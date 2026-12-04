@@ -27,6 +27,7 @@ void validatePointwiseIoTensors(
     const std::string& opName);
 
 void checkReluParamsSupported(
-    const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& attrs);
+    const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& attrs,
+    const std::string& opName);
 
 } // namespace miopen_plugin::pointwise_applicability
