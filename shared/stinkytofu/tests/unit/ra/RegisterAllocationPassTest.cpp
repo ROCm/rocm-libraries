@@ -1148,6 +1148,26 @@ TEST_F(RegisterAllocationPassTest, ClassesAutoColoursTheScalarsAloneWhenBothClas
     EXPECT_FALSE(contains(ir, "s40")) << ir;
 }
 
+TEST_F(RegisterAllocationPassTest, AShadowColouringOfTheScalarsAloneGivesBackTheLiftItWasHanded) {
+    // The shadow run lifts the SGPRs alone to colour them, applies nothing, and
+    // lifts the function again as it came: both classes, unverified here.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    LiftAsmRegistersToSSAOptions unverified;
+    unverified.verify = false;
+    ASSERT_TRUE(liftAsmRegistersToAttachedSSA(*func, unverified).hasValue());
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.applyToOperands = false;
+    options.scalarsAlone = true;
+    RefusesVectors allocator;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options);
+    ASSERT_TRUE(result.hasValue()) << result.getError();
+    ASSERT_TRUE(func->hasAttachedSSA());
+    EXPECT_TRUE(func->ssaArena().liftedClasses().contains(RegType::V));
+    EXPECT_TRUE(func->ssaArena().liftedClasses().contains(RegType::S));
+    EXPECT_FALSE(func->ssaArena().liftSettings().verify);
+}
+
 TEST_F(RegisterAllocationPassTest, WithoutClassesAutoAVectorRefusalLeavesTheScalarsAsWritten) {
     buildVectorsReadIntoHighScalars(block("entry"));
     const std::string before = physicalIR(*func);

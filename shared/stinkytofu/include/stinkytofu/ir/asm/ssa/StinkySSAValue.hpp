@@ -220,6 +220,21 @@ class SSAArena {
         liftedClasses_ = classes;
     }
 
+    /// What the lift that built this arena did besides choosing classes, so
+    /// that lifting the function again builds the same SSA.
+    struct LiftSettings {
+        /// The lift verified the SSA it built.
+        bool verify = true;
+        /// A read with no reaching definition became a function live-in.
+        bool allowInferredLiveIns = true;
+    };
+    const LiftSettings& liftSettings() const {
+        return liftSettings_;
+    }
+    void setLiftSettings(const LiftSettings& settings) {
+        liftSettings_ = settings;
+    }
+
     void clear();
 
    private:
@@ -230,6 +245,7 @@ class SSAArena {
     std::vector<StinkySSAValue*> byId_;
     uint64_t shape_ = kUnstampedShape;
     RegClassSet liftedClasses_ = RegClassSet::all();
+    LiftSettings liftSettings_;
 };
 
 }  // namespace stinkytofu
