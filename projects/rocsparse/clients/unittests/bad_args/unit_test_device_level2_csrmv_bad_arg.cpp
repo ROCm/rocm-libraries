@@ -300,10 +300,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -317,18 +317,18 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
     TYPED_TEST_P(CsrmvBadArg, clear_invalid_argument)
     {
-        EXPECT_EQ(rocsparse_csrmv_clear(nullptr, this->local_info),
+        ASSERT_EQ(rocsparse_csrmv_clear(nullptr, this->local_info),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(rocsparse_csrmv_clear(this->local_handle, nullptr),
+        ASSERT_EQ(rocsparse_csrmv_clear(this->local_handle, nullptr),
                   rocsparse_status_invalid_pointer);
     }
 
@@ -339,8 +339,8 @@ namespace
     {
         ASSERT_EQ(rocsparse_set_mat_type(this->local_descr, rocsparse_matrix_type_hermitian),
                   rocsparse_status_success);
-        EXPECT_EQ(this->valid_analysis.call(), rocsparse_status_not_implemented);
-        EXPECT_EQ(this->valid_compute.call(), rocsparse_status_not_implemented);
+        ASSERT_EQ(this->valid_analysis.call(), rocsparse_status_not_implemented);
+        ASSERT_EQ(this->valid_compute.call(), rocsparse_status_not_implemented);
     }
 
     TYPED_TEST_P(CsrmvBadArg, analysis_and_compute_require_sorted_storage)
@@ -348,8 +348,8 @@ namespace
         ASSERT_EQ(
             rocsparse_set_mat_storage_mode(this->local_descr, rocsparse_storage_mode_unsorted),
             rocsparse_status_success);
-        EXPECT_EQ(this->valid_analysis.call(), rocsparse_status_requires_sorted_storage);
-        EXPECT_EQ(this->valid_compute.call(), rocsparse_status_requires_sorted_storage);
+        ASSERT_EQ(this->valid_analysis.call(), rocsparse_status_requires_sorted_storage);
+        ASSERT_EQ(this->valid_compute.call(), rocsparse_status_requires_sorted_storage);
     }
 
     // ----- symmetric and triangular matrices must be square --------------------
@@ -377,10 +377,10 @@ namespace
                     args.n                              = size[1];
                     bad_arg_ut::bad_arg_recorder recorder;
                     const rocsparse_status       status = args.call();
-                    EXPECT_EQ(status, rocsparse_status_invalid_size)
+                    ASSERT_EQ(status, rocsparse_status_invalid_size)
                         << "analysis returned " << rocsparse_get_status_name(status);
-                    EXPECT_EQ(recorder.name(), "descr");
-                    EXPECT_EQ(recorder.index(), 5);
+                    ASSERT_EQ(recorder.name(), "descr");
+                    ASSERT_EQ(recorder.index(), 5);
                 }
 
                 // The shape does not depend on whether the matrix is transposed.
@@ -393,11 +393,11 @@ namespace
                     args.n                             = size[1];
                     bad_arg_ut::bad_arg_recorder recorder;
                     const rocsparse_status       status = args.call();
-                    EXPECT_EQ(status, rocsparse_status_invalid_size)
+                    ASSERT_EQ(status, rocsparse_status_invalid_size)
                         << "product returned " << rocsparse_get_status_name(status)
                         << " for trans = " << static_cast<int>(trans);
-                    EXPECT_EQ(recorder.name(), "descr");
-                    EXPECT_EQ(recorder.index(), 6);
+                    ASSERT_EQ(recorder.name(), "descr");
+                    ASSERT_EQ(recorder.index(), 6);
                 }
             }
         }
@@ -426,7 +426,7 @@ namespace
             args.nnz                                    = 0;
             args.x                                      = nullptr;
             args.y                                      = d_y;
-            EXPECT_EQ(args.call(), rocsparse_status_success)
+            ASSERT_EQ(args.call(), rocsparse_status_success)
                 << "x was required although it has n = 0 entries";
         }
 
@@ -440,10 +440,10 @@ namespace
             args.x                             = nullptr;
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, rocsparse_status_invalid_pointer)
+            ASSERT_EQ(status, rocsparse_status_invalid_pointer)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "x");
-            EXPECT_EQ(recorder.index(), 11);
+            ASSERT_EQ(recorder.name(), "x");
+            ASSERT_EQ(recorder.index(), 11);
         }
     }
 
@@ -456,6 +456,7 @@ namespace
                                 analysis_and_compute_require_square_symmetric_or_triangular,
                                 compute_x_size_follows_operation);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin, CsrmvBadArg, precisions, precision_name);
 }

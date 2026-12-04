@@ -187,14 +187,15 @@ namespace
             // The library rejects the batches deep inside the routine, without naming an
             // argument: only the status is checked.
             const rocsparse_status status = this->valid_spmm.call();
-            EXPECT_EQ(status, rocsparse_status_invalid_value)
+            ASSERT_EQ(status, rocsparse_status_invalid_value)
                 << "returned " << rocsparse_get_status_name(status);
         }
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SpmmBatchedCooBadArg, invalid_batch_count);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SpmmBatchedCooBadArg,
                                    bad_arg_ut::all_index_value_types,

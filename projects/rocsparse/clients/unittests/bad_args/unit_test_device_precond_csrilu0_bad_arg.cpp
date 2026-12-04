@@ -357,10 +357,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -374,10 +374,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -391,10 +391,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -408,9 +408,9 @@ namespace
         {
             SCOPED_TRACE(::testing::Message() << "matrix type " << static_cast<int>(type));
             ASSERT_EQ(rocsparse_set_mat_type(this->local_descr, type), rocsparse_status_success);
-            EXPECT_EQ(this->valid_csrilu0_buffer_size.call(), rocsparse_status_not_implemented);
-            EXPECT_EQ(this->valid_csrilu0_analysis.call(), rocsparse_status_not_implemented);
-            EXPECT_EQ(this->valid_csrilu0.call(), rocsparse_status_not_implemented);
+            ASSERT_EQ(this->valid_csrilu0_buffer_size.call(), rocsparse_status_not_implemented);
+            ASSERT_EQ(this->valid_csrilu0_analysis.call(), rocsparse_status_not_implemented);
+            ASSERT_EQ(this->valid_csrilu0.call(), rocsparse_status_not_implemented);
         }
     }
 
@@ -418,11 +418,11 @@ namespace
     TYPED_TEST_P(Csrilu0BadArg, zero_pivot_invalid_argument)
     {
         rocsparse_int position;
-        EXPECT_EQ(rocsparse_csrilu0_zero_pivot(nullptr, this->local_info, &position),
+        ASSERT_EQ(rocsparse_csrilu0_zero_pivot(nullptr, this->local_info, &position),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(rocsparse_csrilu0_zero_pivot(this->local_handle, nullptr, &position),
+        ASSERT_EQ(rocsparse_csrilu0_zero_pivot(this->local_handle, nullptr, &position),
                   rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_csrilu0_zero_pivot(this->local_handle, this->local_info, nullptr),
+        ASSERT_EQ(rocsparse_csrilu0_zero_pivot(this->local_handle, this->local_info, nullptr),
                   rocsparse_status_invalid_pointer);
     }
 
@@ -430,20 +430,20 @@ namespace
     TYPED_TEST_P(Csrilu0BadArg, singular_pivot_invalid_argument)
     {
         rocsparse_int position;
-        EXPECT_EQ(rocsparse_csrilu0_singular_pivot(nullptr, this->local_info, &position),
+        ASSERT_EQ(rocsparse_csrilu0_singular_pivot(nullptr, this->local_info, &position),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(rocsparse_csrilu0_singular_pivot(this->local_handle, nullptr, &position),
+        ASSERT_EQ(rocsparse_csrilu0_singular_pivot(this->local_handle, nullptr, &position),
                   rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_csrilu0_singular_pivot(this->local_handle, this->local_info, nullptr),
+        ASSERT_EQ(rocsparse_csrilu0_singular_pivot(this->local_handle, this->local_info, nullptr),
                   rocsparse_status_invalid_pointer);
     }
 
     // rocsparse_csrilu0_clear needs a handle and an info.
     TYPED_TEST_P(Csrilu0BadArg, clear_invalid_argument)
     {
-        EXPECT_EQ(rocsparse_csrilu0_clear(nullptr, this->local_info),
+        ASSERT_EQ(rocsparse_csrilu0_clear(nullptr, this->local_info),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(rocsparse_csrilu0_clear(this->local_handle, nullptr),
+        ASSERT_EQ(rocsparse_csrilu0_clear(this->local_handle, nullptr),
                   rocsparse_status_invalid_pointer);
     }
 
@@ -454,19 +454,19 @@ namespace
             auto args        = this->valid_csrilu0_buffer_size;
             args.csr_val     = nullptr;
             args.csr_col_ind = nullptr;
-            EXPECT_EQ(args.call(), rocsparse_status_invalid_pointer);
+            ASSERT_EQ(args.call(), rocsparse_status_invalid_pointer);
         }
         {
             auto args        = this->valid_csrilu0_analysis;
             args.csr_val     = nullptr;
             args.csr_col_ind = nullptr;
-            EXPECT_EQ(args.call(), rocsparse_status_invalid_pointer);
+            ASSERT_EQ(args.call(), rocsparse_status_invalid_pointer);
         }
         {
             auto args        = this->valid_csrilu0;
             args.csr_val     = nullptr;
             args.csr_col_ind = nullptr;
-            EXPECT_EQ(args.call(), rocsparse_status_invalid_pointer);
+            ASSERT_EQ(args.call(), rocsparse_status_invalid_pointer);
         }
     }
 
@@ -477,15 +477,15 @@ namespace
         T                  boost_val = static_cast<T>(1);
         floating_data_t<T> boost_tol = 1;
         const auto*        tol       = &boost_tol;
-        EXPECT_EQ(rocsparse_csrilu0_numeric_boost<T>(nullptr, this->local_info, 1, tol, &boost_val),
+        ASSERT_EQ(rocsparse_csrilu0_numeric_boost<T>(nullptr, this->local_info, 1, tol, &boost_val),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(
+        ASSERT_EQ(
             rocsparse_csrilu0_numeric_boost<T>(this->local_handle, nullptr, 1, tol, &boost_val),
             rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_csrilu0_numeric_boost<T>(
+        ASSERT_EQ(rocsparse_csrilu0_numeric_boost<T>(
                       this->local_handle, this->local_info, 1, nullptr, &boost_val),
                   rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_csrilu0_numeric_boost<T>(
+        ASSERT_EQ(rocsparse_csrilu0_numeric_boost<T>(
                       this->local_handle, this->local_info, 1, tol, nullptr),
                   rocsparse_status_invalid_pointer);
     }
@@ -496,9 +496,9 @@ namespace
         ASSERT_EQ(
             rocsparse_set_mat_storage_mode(this->local_descr, rocsparse_storage_mode_unsorted),
             rocsparse_status_success);
-        EXPECT_EQ(this->valid_csrilu0_buffer_size.call(), rocsparse_status_requires_sorted_storage);
-        EXPECT_EQ(this->valid_csrilu0_analysis.call(), rocsparse_status_requires_sorted_storage);
-        EXPECT_EQ(this->valid_csrilu0.call(), rocsparse_status_requires_sorted_storage);
+        ASSERT_EQ(this->valid_csrilu0_buffer_size.call(), rocsparse_status_requires_sorted_storage);
+        ASSERT_EQ(this->valid_csrilu0_analysis.call(), rocsparse_status_requires_sorted_storage);
+        ASSERT_EQ(this->valid_csrilu0.call(), rocsparse_status_requires_sorted_storage);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(Csrilu0BadArg,
@@ -513,7 +513,8 @@ namespace
                                 numeric_boost_invalid_argument,
                                 require_sorted_storage);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    Csrilu0BadArg,
                                    bad_arg_ut::all_precisions,

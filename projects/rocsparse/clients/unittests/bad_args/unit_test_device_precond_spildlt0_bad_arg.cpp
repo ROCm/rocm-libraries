@@ -268,10 +268,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -285,10 +285,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -302,10 +302,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -319,19 +319,17 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
     // The size of an input must be the size of its value.
     TYPED_TEST_P(Spildlt0BadArg, set_input_rejects_wrong_sizes)
     {
-        rocsparse_spildlt0_descr descr;
-        ASSERT_EQ(rocsparse_spildlt0_descr_create(this->local_handle, &descr, nullptr),
-                  rocsparse_status_success);
+        bad_arg_ut::local_spildlt0_descr descr(this->local_handle);
         for(const rocsparse_spildlt0_input input : {rocsparse_spildlt0_input_alg,
                                                     rocsparse_spildlt0_input_analysis_policy,
                                                     rocsparse_spildlt0_input_compute_datatype,
@@ -343,20 +341,18 @@ namespace
         {
             SCOPED_TRACE(::testing::Message() << "input " << static_cast<int>(input));
             // Every input has a size: 0 is never right.
-            EXPECT_EQ(rocsparse_spildlt0_set_input(
+            ASSERT_EQ(rocsparse_spildlt0_set_input(
                           this->local_handle, descr, input, fake_pointer(), 0, nullptr),
                       rocsparse_status_invalid_value);
         }
         // The singularity tolerance is a double.
-        EXPECT_EQ(rocsparse_spildlt0_set_input(this->local_handle,
+        ASSERT_EQ(rocsparse_spildlt0_set_input(this->local_handle,
                                                descr,
                                                rocsparse_spildlt0_input_singularity_tolerance,
                                                fake_pointer(),
                                                sizeof(float),
                                                nullptr),
                   rocsparse_status_invalid_value);
-        EXPECT_EQ(rocsparse_spildlt0_descr_destroy(this->local_handle, descr, nullptr),
-                  rocsparse_status_success);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(Spildlt0BadArg,
@@ -366,7 +362,8 @@ namespace
                                 compute_invalid_argument,
                                 set_input_rejects_wrong_sizes);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    Spildlt0BadArg,
                                    bad_arg_ut::all_index_pair_value_types,

@@ -44,17 +44,13 @@
 
 #include <vector>
 
+// ROCSPARSE_WITH_TRSM_REFACTORING gates these routines in the library headers and sources.
+#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
+
 namespace
 {
     using bad_arg_ut::bad_arg_case;
     using bad_arg_ut::fake_pointer;
-
-    // Declared in no installed header.
-    extern "C" rocsparse_status rocsparse_dnmat_transpose(rocsparse_handle            handle,
-                                                          rocsparse_const_dnvec_descr alpha,
-                                                          rocsparse_const_dnmat_descr source,
-                                                          rocsparse_dnmat_descr       target,
-                                                          rocsparse_error*            p_error);
 
     // The arguments of rocsparse_dnmat_transpose, in API order.
     struct call_args
@@ -129,10 +125,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -141,21 +137,9 @@ namespace
     {
         using T                 = typename TestFixture::T;
         rocsparse_handle handle = this->local_handle;
+        void* const      p      = bad_arg_ut::fake_pointer();
         const int64_t    rows = 3, cols = 2;
         const int64_t    trows = 2, tcols = 3;
-        auto make = [&](int64_t m, int64_t n, rocsparse_datatype ttype, rocsparse_order order) {
-            return rocsparse_local_dnmat(m,
-                                         n,
-                                         order == rocsparse_order_column ? m : n,
-                                         bad_arg_ut::fake_pointer(),
-                                         ttype,
-                                         order);
-        };
-        auto call = [&](rocsparse_const_dnvec_descr alpha,
-                        rocsparse_const_dnmat_descr source,
-                        rocsparse_dnmat_descr       target) {
-            return rocsparse_dnmat_transpose(handle, alpha, source, target, nullptr);
-        };
 
         for(const rocsparse_order t_order : {rocsparse_order_row, rocsparse_order_column})
             for(const rocsparse_order s_order : {rocsparse_order_row, rocsparse_order_column})
@@ -163,8 +147,11 @@ namespace
                 SCOPED_TRACE(::testing::Message()
                              << "source order " << static_cast<int>(s_order) << ", target order "
                              << static_cast<int>(t_order));
-                rocsparse_local_dnvec local_alpha{
-                    1, bad_arg_ut::fake_pointer(), rocsparse_ut::dt_of<T>()};
+                const bool            s_col = s_order == rocsparse_order_column;
+                const bool            t_col = t_order == rocsparse_order_column;
+                const int64_t         ld    = s_col ? rows : cols;
+                const int64_t         tld   = t_col ? trows : tcols;
+                rocsparse_local_dnvec local_alpha{1, p, rocsparse_ut::dt_of<T>()};
                 // The alpha descriptor is optional.
                 for(const rocsparse_const_dnvec_descr alpha :
                     {static_cast<rocsparse_const_dnvec_descr>(nullptr),
@@ -175,80 +162,93 @@ namespace
 
                     // The descriptors of the arguments are rejected whether alpha is set or not.
                     {
-                        rocsparse_local_dnmat source = make(rows, cols, ttype, s_order);
-                        rocsparse_local_dnmat target = make(trows, tcols, ttype, t_order);
-                        EXPECT_EQ(call(alpha, nullptr, target), rocsparse_status_invalid_pointer);
-                        EXPECT_EQ(call(alpha, source, nullptr), rocsparse_status_invalid_pointer);
-                        EXPECT_EQ(
+                        rocsparse_local_dnmat source(rows, cols, ld, p, ttype, s_order);
+                        rocsparse_local_dnmat target(trows, tcols, tld, p, ttype, t_order);
+                        ASSERT_EQ(
+                            rocsparse_dnmat_transpose(handle, alpha, nullptr, target, nullptr),
+                            rocsparse_status_invalid_pointer);
+                        ASSERT_EQ(
+                            rocsparse_dnmat_transpose(handle, alpha, source, nullptr, nullptr),
+                            rocsparse_status_invalid_pointer);
+                        ASSERT_EQ(
                             rocsparse_dnmat_transpose(nullptr, alpha, source, target, nullptr),
                             rocsparse_status_invalid_handle);
                     }
 
                     // Mixed data types of the matrices.
                     {
-                        rocsparse_local_dnmat source
-                            = make(rows, cols, rocsparse_datatype_f32_r, s_order);
-                        rocsparse_local_dnmat target
-                            = make(trows, tcols, rocsparse_datatype_f64_r, t_order);
-                        EXPECT_EQ(call(alpha, source, target), rocsparse_status_not_implemented);
+                        rocsparse_local_dnmat source(
+                            rows, cols, ld, p, rocsparse_datatype_f32_r, s_order);
+                        rocsparse_local_dnmat target(
+                            trows, tcols, tld, p, rocsparse_datatype_f64_r, t_order);
+                        ASSERT_EQ(rocsparse_dnmat_transpose(handle, alpha, source, target, nullptr),
+                                  rocsparse_status_not_implemented);
                     }
 
                     // The dimensions of the target must be those of the result.
                     {
-                        rocsparse_local_dnmat source     = make(rows, cols, ttype, s_order);
-                        rocsparse_local_dnmat wrong_rows = make(4, 2, ttype, t_order);
-                        rocsparse_local_dnmat wrong_cols = make(3, 4, ttype, t_order);
-                        EXPECT_EQ(call(alpha, source, wrong_rows), rocsparse_status_invalid_value);
-                        EXPECT_EQ(call(alpha, source, wrong_cols), rocsparse_status_invalid_value);
+                        rocsparse_local_dnmat source(rows, cols, ld, p, ttype, s_order);
+                        rocsparse_local_dnmat wrong_rows(4, 2, t_col ? 4 : 2, p, ttype, t_order);
+                        rocsparse_local_dnmat wrong_cols(3, 4, t_col ? 3 : 4, p, ttype, t_order);
+                        ASSERT_EQ(
+                            rocsparse_dnmat_transpose(handle, alpha, source, wrong_rows, nullptr),
+                            rocsparse_status_invalid_value);
+                        ASSERT_EQ(
+                            rocsparse_dnmat_transpose(handle, alpha, source, wrong_cols, nullptr),
+                            rocsparse_status_invalid_value);
                     }
 
                     // Batch counts of the source and the target differ.
                     {
-                        rocsparse_local_dnmat source = make(rows, cols, ttype, s_order);
-                        rocsparse_local_dnmat target = make(trows, tcols, ttype, t_order);
+                        rocsparse_local_dnmat source(rows, cols, ld, p, ttype, s_order);
+                        rocsparse_local_dnmat target(trows, tcols, tld, p, ttype, t_order);
                         ASSERT_EQ(rocsparse_dnmat_set_strided_batch(source, 1, 6),
                                   rocsparse_status_success);
                         ASSERT_EQ(rocsparse_dnmat_set_strided_batch(target, 2, 6),
                                   rocsparse_status_success);
-                        EXPECT_EQ(call(alpha, source, target), rocsparse_status_invalid_value);
+                        ASSERT_EQ(rocsparse_dnmat_transpose(handle, alpha, source, target, nullptr),
+                                  rocsparse_status_invalid_value);
                     }
                 }
 
                 // A scalar of another data type than the matrices.
                 {
-                    rocsparse_local_dnvec falpha{
-                        1, bad_arg_ut::fake_pointer(), rocsparse_datatype_f32_r};
-                    rocsparse_local_dnmat source
-                        = make(rows, cols, rocsparse_datatype_f64_r, s_order);
-                    rocsparse_local_dnmat target
-                        = make(trows, tcols, rocsparse_datatype_f64_r, t_order);
-                    EXPECT_EQ(call(falpha, source, target), rocsparse_status_not_implemented);
+                    rocsparse_local_dnvec falpha{1, p, rocsparse_datatype_f32_r};
+                    rocsparse_local_dnmat source(
+                        rows, cols, ld, p, rocsparse_datatype_f64_r, s_order);
+                    rocsparse_local_dnmat target(
+                        trows, tcols, tld, p, rocsparse_datatype_f64_r, t_order);
+                    ASSERT_EQ(rocsparse_dnmat_transpose(handle, falpha, source, target, nullptr),
+                              rocsparse_status_not_implemented);
                 }
 
                 // The batch count of alpha differs from those of the matrices.
                 {
-                    rocsparse_local_dnvec balpha{
-                        1, bad_arg_ut::fake_pointer(), rocsparse_ut::dt_of<T>()};
-                    rocsparse_local_dnmat source
-                        = make(rows, cols, rocsparse_ut::dt_of<T>(), s_order);
-                    rocsparse_local_dnmat target
-                        = make(trows, tcols, rocsparse_ut::dt_of<T>(), t_order);
+                    rocsparse_local_dnvec balpha{1, p, rocsparse_ut::dt_of<T>()};
+                    rocsparse_local_dnmat source(
+                        rows, cols, ld, p, rocsparse_ut::dt_of<T>(), s_order);
+                    rocsparse_local_dnmat target(
+                        trows, tcols, tld, p, rocsparse_ut::dt_of<T>(), t_order);
                     ASSERT_EQ(rocsparse_dnvec_set_strided_batch(balpha, 12, 6),
                               rocsparse_status_success);
                     ASSERT_EQ(rocsparse_dnmat_set_strided_batch(source, 2, 6),
                               rocsparse_status_success);
                     ASSERT_EQ(rocsparse_dnmat_set_strided_batch(target, 2, 6),
                               rocsparse_status_success);
-                    EXPECT_EQ(call(balpha, source, target), rocsparse_status_invalid_value);
+                    ASSERT_EQ(rocsparse_dnmat_transpose(handle, balpha, source, target, nullptr),
+                              rocsparse_status_invalid_value);
                 }
             }
     }
 
     REGISTER_TYPED_TEST_SUITE_P(DnmatTransposeBadArg, invalid_argument, invalid_combinations);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    DnmatTransposeBadArg,
                                    bad_arg_ut::all_precisions,
                                    bad_arg_ut::precision_name);
 }
+
+#endif // ROCSPARSE_WITH_TRSM_REFACTORING

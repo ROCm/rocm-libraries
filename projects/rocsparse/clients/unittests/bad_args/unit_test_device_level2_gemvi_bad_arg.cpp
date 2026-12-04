@@ -270,10 +270,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -287,10 +287,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -305,12 +305,12 @@ namespace
             {
                 auto args  = this->valid_buffer_size;
                 args.trans = op;
-                EXPECT_EQ(args.call(), rocsparse_status_not_implemented);
+                ASSERT_EQ(args.call(), rocsparse_status_not_implemented);
             }
             {
                 auto args  = this->valid_compute;
                 args.trans = op;
-                EXPECT_EQ(args.call(), rocsparse_status_not_implemented);
+                ASSERT_EQ(args.call(), rocsparse_status_not_implemented);
             }
         }
     }
@@ -322,9 +322,9 @@ namespace
         args.nnz  = args.n + 1;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_invalid_size);
-        EXPECT_EQ(recorder.name(), "nnz");
-        EXPECT_EQ(recorder.index(), 7);
+        ASSERT_EQ(status, rocsparse_status_invalid_size);
+        ASSERT_EQ(recorder.name(), "nnz");
+        ASSERT_EQ(recorder.index(), 7);
     }
 
     // The leading dimension must be at least m.
@@ -334,9 +334,9 @@ namespace
         args.lda  = args.m - 1;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_invalid_size);
-        EXPECT_EQ(recorder.name(), "lda");
-        EXPECT_EQ(recorder.index(), 6);
+        ASSERT_EQ(status, rocsparse_status_invalid_size);
+        ASSERT_EQ(recorder.name(), "lda");
+        ASSERT_EQ(recorder.index(), 6);
     }
 
     // A product that needs a workspace requires a temp_buffer.
@@ -350,9 +350,9 @@ namespace
         args.temp_buffer = nullptr;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_invalid_pointer);
-        EXPECT_EQ(recorder.name(), "temp_buffer");
-        EXPECT_EQ(recorder.index(), 13);
+        ASSERT_EQ(status, rocsparse_status_invalid_pointer);
+        ASSERT_EQ(recorder.name(), "temp_buffer");
+        ASSERT_EQ(recorder.index(), 13);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(GemviBadArg,
@@ -363,7 +363,8 @@ namespace
                                 reject_lda_smaller_than_m,
                                 require_temp_buffer_for_workspace);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    GemviBadArg,
                                    bad_arg_ut::all_precisions,

@@ -44,6 +44,9 @@
 
 #include <vector>
 
+// ROCSPARSE_WITH_SPSORT gates these routines in the library headers and sources.
+#ifdef ROCSPARSE_WITH_SPSORT
+
 namespace
 {
     using bad_arg_ut::bad_arg_case;
@@ -56,8 +59,14 @@ namespace
         X* ptr = nullptr;
         explicit device_array(size_t n)
         {
-            if(hipMalloc(reinterpret_cast<void**>(&ptr), sizeof(X) * n) == hipSuccess)
-                (void)hipMemset(ptr, 0, sizeof(X) * n);
+            bad_arg_ut::hip_check(hipMalloc(reinterpret_cast<void**>(&ptr), sizeof(X) * n),
+                                  "hipMalloc");
+            const hipError_t status = hipMemset(ptr, 0, sizeof(X) * n);
+            if(status != hipSuccess)
+            {
+                (void)hipFree(ptr);
+            }
+            bad_arg_ut::hip_check(status, "hipMemset");
         }
         ~device_array()
         {
@@ -241,10 +250,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -258,10 +267,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -275,10 +284,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -287,13 +296,13 @@ namespace
     {
         rocsparse_handle       handle = this->local_handle;
         rocsparse_spsort_descr descr{};
-        EXPECT_EQ(rocsparse_spsort_descr_create(nullptr, &descr, nullptr),
+        ASSERT_EQ(rocsparse_spsort_descr_create(nullptr, &descr, nullptr),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(rocsparse_spsort_descr_create(handle, nullptr, nullptr),
+        ASSERT_EQ(rocsparse_spsort_descr_create(handle, nullptr, nullptr),
                   rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_spsort_descr_destroy(nullptr, nullptr, nullptr),
+        ASSERT_EQ(rocsparse_spsort_descr_destroy(nullptr, nullptr, nullptr),
                   rocsparse_status_invalid_handle);
-        EXPECT_EQ(rocsparse_spsort_descr_destroy(handle, nullptr, nullptr),
+        ASSERT_EQ(rocsparse_spsort_descr_destroy(handle, nullptr, nullptr),
                   rocsparse_status_success);
     }
 
@@ -306,56 +315,29 @@ namespace
         rocsparse_handle           handle    = this->local_handle;
         const rocsparse_spsort_alg alg       = rocsparse_spsort_alg_default;
         const rocsparse_direction  dir       = rocsparse_direction_row;
+        const rocsparse_indextype  itype     = bad_arg_ut::index_type_of<I>();
+        const rocsparse_datatype   ttype     = rocsparse_ut::dt_of<T>();
         device_array<I>            row_ind(safe_size);
         device_array<I>            col_ind(safe_size);
         device_array<T>            values(safe_size);
-        auto                       make_mat = [&](int64_t              m,
-                            int64_t              n,
-                            int64_t              nnz,
-                            rocsparse_indextype  itype,
-                            rocsparse_index_base base,
-                            rocsparse_datatype   ttype) {
-            return rocsparse_local_spmat(
-                m, n, nnz, row_ind.get(), col_ind.get(), values.get(), itype, base, ttype);
-        };
-        const rocsparse_indextype itype = bad_arg_ut::index_type_of<I>();
-        const rocsparse_datatype  ttype = rocsparse_ut::dt_of<T>();
+        size_t                     buffer_size = 0;
 
-        auto buffer_size_of = [&](rocsparse_spsort_descr      d,
-                                  rocsparse_const_spmat_descr a,
-                                  rocsparse_spmat_descr       b,
-                                  rocsparse_spsort_stage      st) {
-            size_t size = 0;
-            return rocsparse_spsort_buffer_size(this->local_handle, d, a, b, st, &size, nullptr);
-        };
-        auto sort_of = [&](rocsparse_spsort_descr      d,
-                           rocsparse_const_spmat_descr a,
-                           rocsparse_spmat_descr       b) {
-            return rocsparse_spsort(
-                this->local_handle, d, a, b, rocsparse_spsort_stage_analysis, 0, nullptr, nullptr);
-        };
-        auto new_descr = [&](rocsparse_spsort_descr* d) {
-            ASSERT_EQ(rocsparse_spsort_descr_create(this->local_handle, d, nullptr),
-                      rocsparse_status_success);
-            const rocsparse_spsort_alg alg = rocsparse_spsort_alg_default;
-            ASSERT_EQ(
-                rocsparse_spsort_set_input(
-                    this->local_handle, *d, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
-                rocsparse_status_success);
-            const rocsparse_direction dir = rocsparse_direction_row;
-            ASSERT_EQ(rocsparse_spsort_set_input(this->local_handle,
-                                                 *d,
-                                                 rocsparse_spsort_input_direction,
-                                                 &dir,
-                                                 sizeof(dir),
-                                                 nullptr),
-                      rocsparse_status_success);
-        };
-
-        rocsparse_local_spmat mat
-            = make_mat(safe_size, safe_size, safe_size, itype, rocsparse_index_base_zero, ttype);
-        rocsparse_spsort_descr descr;
-        new_descr(&descr);
+        rocsparse_local_spmat          mat(safe_size,
+                                  safe_size,
+                                  safe_size,
+                                  row_ind.get(),
+                                  col_ind.get(),
+                                  values.get(),
+                                  itype,
+                                  rocsparse_index_base_zero,
+                                  ttype);
+        bad_arg_ut::local_spsort_descr descr(handle);
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_direction, &dir, sizeof(dir), nullptr),
+                  rocsparse_status_success);
 
         // The output matrix must match the input matrix.
         const rocsparse_indextype other_itype = (itype == rocsparse_indextype_i32)
@@ -385,9 +367,32 @@ namespace
         // clang-format on
         for(const mismatch& c : mismatches)
         {
-            rocsparse_local_spmat mat_B = make_mat(c.m, c.n, c.nnz, c.itype, c.base, c.ttype);
-            EXPECT_EQ(buffer_size_of(descr, mat, mat_B, rocsparse_spsort_stage_analysis), c.status);
-            EXPECT_EQ(sort_of(descr, mat, mat_B), c.status);
+            rocsparse_local_spmat mat_B(c.m,
+                                        c.n,
+                                        c.nnz,
+                                        row_ind.get(),
+                                        col_ind.get(),
+                                        values.get(),
+                                        c.itype,
+                                        c.base,
+                                        c.ttype);
+            ASSERT_EQ(rocsparse_spsort_buffer_size(handle,
+                                                   descr,
+                                                   mat,
+                                                   mat_B,
+                                                   rocsparse_spsort_stage_analysis,
+                                                   &buffer_size,
+                                                   nullptr),
+                      c.status);
+            ASSERT_EQ(rocsparse_spsort(handle,
+                                       descr,
+                                       mat,
+                                       mat_B,
+                                       rocsparse_spsort_stage_analysis,
+                                       0,
+                                       nullptr,
+                                       nullptr),
+                      c.status);
         }
 
         // Unsupported data types.
@@ -395,13 +400,41 @@ namespace
             {rocsparse_datatype_u8_r, rocsparse_datatype_i32_r, rocsparse_datatype_u32_r})
         {
             SCOPED_TRACE(::testing::Message() << "data type " << static_cast<int>(unsupported));
-            rocsparse_local_spmat mat_A = make_mat(
-                safe_size, safe_size, safe_size, itype, rocsparse_index_base_zero, unsupported);
-            rocsparse_local_spmat mat_B = make_mat(
-                safe_size, safe_size, safe_size, itype, rocsparse_index_base_zero, unsupported);
-            EXPECT_EQ(buffer_size_of(descr, mat_A, mat_B, rocsparse_spsort_stage_analysis),
+            rocsparse_local_spmat mat_A(safe_size,
+                                        safe_size,
+                                        safe_size,
+                                        row_ind.get(),
+                                        col_ind.get(),
+                                        values.get(),
+                                        itype,
+                                        rocsparse_index_base_zero,
+                                        unsupported);
+            rocsparse_local_spmat mat_B(safe_size,
+                                        safe_size,
+                                        safe_size,
+                                        row_ind.get(),
+                                        col_ind.get(),
+                                        values.get(),
+                                        itype,
+                                        rocsparse_index_base_zero,
+                                        unsupported);
+            ASSERT_EQ(rocsparse_spsort_buffer_size(handle,
+                                                   descr,
+                                                   mat_A,
+                                                   mat_B,
+                                                   rocsparse_spsort_stage_analysis,
+                                                   &buffer_size,
+                                                   nullptr),
                       rocsparse_status_invalid_value);
-            EXPECT_EQ(sort_of(descr, mat_A, mat_B), rocsparse_status_invalid_value);
+            ASSERT_EQ(rocsparse_spsort(handle,
+                                       descr,
+                                       mat_A,
+                                       mat_B,
+                                       rocsparse_spsort_stage_analysis,
+                                       0,
+                                       nullptr,
+                                       nullptr),
+                      rocsparse_status_invalid_value);
         }
 
         // A CSR matrix is not a COO matrix.
@@ -416,7 +449,13 @@ namespace
                                             itype,
                                             rocsparse_index_base_zero,
                                             ttype);
-            EXPECT_EQ(buffer_size_of(descr, mat, mat_B_csr, rocsparse_spsort_stage_analysis),
+            ASSERT_EQ(rocsparse_spsort_buffer_size(handle,
+                                                   descr,
+                                                   mat,
+                                                   mat_B_csr,
+                                                   rocsparse_spsort_stage_analysis,
+                                                   &buffer_size,
+                                                   nullptr),
                       rocsparse_status_invalid_value);
         }
 
@@ -430,11 +469,24 @@ namespace
                                           itype,
                                           rocsparse_index_base_zero,
                                           ttype);
-            EXPECT_EQ(buffer_size_of(descr, mat_aos, mat_aos, rocsparse_spsort_stage_analysis),
+            ASSERT_EQ(rocsparse_spsort_buffer_size(handle,
+                                                   descr,
+                                                   mat_aos,
+                                                   mat_aos,
+                                                   rocsparse_spsort_stage_analysis,
+                                                   &buffer_size,
+                                                   nullptr),
                       rocsparse_status_not_implemented);
-            EXPECT_EQ(sort_of(descr, mat_aos, mat_aos), rocsparse_status_not_implemented);
+            ASSERT_EQ(rocsparse_spsort(handle,
+                                       descr,
+                                       mat_aos,
+                                       mat_aos,
+                                       rocsparse_spsort_stage_analysis,
+                                       0,
+                                       nullptr,
+                                       nullptr),
+                      rocsparse_status_not_implemented);
         }
-        EXPECT_EQ(rocsparse_spsort_descr_destroy(handle, descr, nullptr), rocsparse_status_success);
     }
 
     // The batches of the matrices must combine.
@@ -446,51 +498,12 @@ namespace
         rocsparse_handle           handle    = this->local_handle;
         const rocsparse_spsort_alg alg       = rocsparse_spsort_alg_default;
         const rocsparse_direction  dir       = rocsparse_direction_row;
+        const rocsparse_indextype  itype     = bad_arg_ut::index_type_of<I>();
+        const rocsparse_datatype   ttype     = rocsparse_ut::dt_of<T>();
         device_array<I>            row_ind(safe_size);
         device_array<I>            col_ind(safe_size);
         device_array<T>            values(safe_size);
-        auto                       make_mat = [&](int64_t              m,
-                            int64_t              n,
-                            int64_t              nnz,
-                            rocsparse_indextype  itype,
-                            rocsparse_index_base base,
-                            rocsparse_datatype   ttype) {
-            return rocsparse_local_spmat(
-                m, n, nnz, row_ind.get(), col_ind.get(), values.get(), itype, base, ttype);
-        };
-        const rocsparse_indextype itype = bad_arg_ut::index_type_of<I>();
-        const rocsparse_datatype  ttype = rocsparse_ut::dt_of<T>();
-
-        auto buffer_size_of = [&](rocsparse_spsort_descr      d,
-                                  rocsparse_const_spmat_descr a,
-                                  rocsparse_spmat_descr       b,
-                                  rocsparse_spsort_stage      st) {
-            size_t size = 0;
-            return rocsparse_spsort_buffer_size(this->local_handle, d, a, b, st, &size, nullptr);
-        };
-        auto sort_of = [&](rocsparse_spsort_descr      d,
-                           rocsparse_const_spmat_descr a,
-                           rocsparse_spmat_descr       b) {
-            return rocsparse_spsort(
-                this->local_handle, d, a, b, rocsparse_spsort_stage_analysis, 0, nullptr, nullptr);
-        };
-        auto new_descr = [&](rocsparse_spsort_descr* d) {
-            ASSERT_EQ(rocsparse_spsort_descr_create(this->local_handle, d, nullptr),
-                      rocsparse_status_success);
-            const rocsparse_spsort_alg alg = rocsparse_spsort_alg_default;
-            ASSERT_EQ(
-                rocsparse_spsort_set_input(
-                    this->local_handle, *d, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
-                rocsparse_status_success);
-            const rocsparse_direction dir = rocsparse_direction_row;
-            ASSERT_EQ(rocsparse_spsort_set_input(this->local_handle,
-                                                 *d,
-                                                 rocsparse_spsort_input_direction,
-                                                 &dir,
-                                                 sizeof(dir),
-                                                 nullptr),
-                      rocsparse_status_success);
-        };
+        size_t                     buffer_size = 0;
 
         struct batch_case
         {
@@ -516,22 +529,54 @@ namespace
         {
             SCOPED_TRACE(::testing::Message() << "A: " << c.count_A << ", " << c.stride_A
                                               << " B: " << c.count_B << ", " << c.stride_B);
-            rocsparse_local_spmat mat_A
-                = make_mat(n, n, n, itype, rocsparse_index_base_zero, ttype);
-            rocsparse_local_spmat mat_B
-                = make_mat(n, n, n, itype, rocsparse_index_base_zero, ttype);
+            rocsparse_local_spmat mat_A(n,
+                                        n,
+                                        n,
+                                        row_ind.get(),
+                                        col_ind.get(),
+                                        values.get(),
+                                        itype,
+                                        rocsparse_index_base_zero,
+                                        ttype);
+            rocsparse_local_spmat mat_B(n,
+                                        n,
+                                        n,
+                                        row_ind.get(),
+                                        col_ind.get(),
+                                        values.get(),
+                                        itype,
+                                        rocsparse_index_base_zero,
+                                        ttype);
             ASSERT_EQ(rocsparse_coo_set_strided_batch(mat_A, c.count_A, c.stride_A),
                       rocsparse_status_success);
             ASSERT_EQ(rocsparse_coo_set_strided_batch(mat_B, c.count_B, c.stride_B),
                       rocsparse_status_success);
             // A successful analysis records the stage, so every case uses its own descriptor.
-            rocsparse_spsort_descr descr;
-            new_descr(&descr);
-            EXPECT_EQ(buffer_size_of(descr, mat_A, mat_B, rocsparse_spsort_stage_analysis),
-                      c.status);
-            EXPECT_EQ(sort_of(descr, mat_A, mat_B), c.status);
-            EXPECT_EQ(rocsparse_spsort_descr_destroy(handle, descr, nullptr),
+            bad_arg_ut::local_spsort_descr descr(handle);
+            ASSERT_EQ(rocsparse_spsort_set_input(
+                          handle, descr, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
                       rocsparse_status_success);
+            ASSERT_EQ(
+                rocsparse_spsort_set_input(
+                    handle, descr, rocsparse_spsort_input_direction, &dir, sizeof(dir), nullptr),
+                rocsparse_status_success);
+            ASSERT_EQ(rocsparse_spsort_buffer_size(handle,
+                                                   descr,
+                                                   mat_A,
+                                                   mat_B,
+                                                   rocsparse_spsort_stage_analysis,
+                                                   &buffer_size,
+                                                   nullptr),
+                      c.status);
+            ASSERT_EQ(rocsparse_spsort(handle,
+                                       descr,
+                                       mat_A,
+                                       mat_B,
+                                       rocsparse_spsort_stage_analysis,
+                                       0,
+                                       nullptr,
+                                       nullptr),
+                      c.status);
         }
     }
 
@@ -547,103 +592,88 @@ namespace
         device_array<I>            row_ind(safe_size);
         device_array<I>            col_ind(safe_size);
         device_array<T>            values(safe_size);
-        auto                       make_mat = [&](int64_t              m,
-                            int64_t              n,
-                            int64_t              nnz,
-                            rocsparse_indextype  itype,
-                            rocsparse_index_base base,
-                            rocsparse_datatype   ttype) {
-            return rocsparse_local_spmat(
-                m, n, nnz, row_ind.get(), col_ind.get(), values.get(), itype, base, ttype);
-        };
-        const rocsparse_indextype itype = bad_arg_ut::index_type_of<I>();
-        const rocsparse_datatype  ttype = rocsparse_ut::dt_of<T>();
+        size_t                     buffer_size = 0;
 
-        auto buffer_size_of = [&](rocsparse_spsort_descr      d,
-                                  rocsparse_const_spmat_descr a,
-                                  rocsparse_spmat_descr       b,
-                                  rocsparse_spsort_stage      st) {
-            size_t size = 0;
-            return rocsparse_spsort_buffer_size(this->local_handle, d, a, b, st, &size, nullptr);
-        };
-        auto sort_of = [&](rocsparse_spsort_descr      d,
-                           rocsparse_const_spmat_descr a,
-                           rocsparse_spmat_descr       b) {
-            return rocsparse_spsort(
-                this->local_handle, d, a, b, rocsparse_spsort_stage_analysis, 0, nullptr, nullptr);
-        };
-        auto new_descr = [&](rocsparse_spsort_descr* d) {
-            ASSERT_EQ(rocsparse_spsort_descr_create(this->local_handle, d, nullptr),
-                      rocsparse_status_success);
-            const rocsparse_spsort_alg alg = rocsparse_spsort_alg_default;
-            ASSERT_EQ(
-                rocsparse_spsort_set_input(
-                    this->local_handle, *d, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
-                rocsparse_status_success);
-            const rocsparse_direction dir = rocsparse_direction_row;
-            ASSERT_EQ(rocsparse_spsort_set_input(this->local_handle,
-                                                 *d,
-                                                 rocsparse_spsort_input_direction,
-                                                 &dir,
-                                                 sizeof(dir),
-                                                 nullptr),
-                      rocsparse_status_success);
-        };
-
-        rocsparse_local_spmat mat
-            = make_mat(safe_size, safe_size, safe_size, itype, rocsparse_index_base_zero, ttype);
-        rocsparse_spsort_descr descr;
-        size_t                 buffer_size = 0;
-        auto                   fresh       = [&]() {
-            if(descr != nullptr)
-                ASSERT_EQ(rocsparse_spsort_descr_destroy(handle, descr, nullptr),
-                          rocsparse_status_success);
-            ASSERT_EQ(rocsparse_spsort_descr_create(handle, &descr, nullptr),
-                      rocsparse_status_success);
-        };
-        auto set = [&](rocsparse_spsort_input input, const void* data, size_t size) {
-            return rocsparse_spsort_set_input(handle, descr, input, data, size, nullptr);
-        };
-        descr = nullptr;
-        fresh();
+        rocsparse_local_spmat          mat(safe_size,
+                                  safe_size,
+                                  safe_size,
+                                  row_ind.get(),
+                                  col_ind.get(),
+                                  values.get(),
+                                  bad_arg_ut::index_type_of<I>(),
+                                  rocsparse_index_base_zero,
+                                  rocsparse_ut::dt_of<T>());
+        bad_arg_ut::local_spsort_descr descr(handle);
 
         // Wrong input sizes.
-        EXPECT_EQ(set(rocsparse_spsort_input_alg, &alg, sizeof(alg) + 1),
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_alg, &alg, sizeof(alg) + 1, nullptr),
                   rocsparse_status_invalid_size);
-        EXPECT_EQ(set(rocsparse_spsort_input_direction, &dir, sizeof(dir) + 1),
-                  rocsparse_status_invalid_size);
+        ASSERT_EQ(
+            rocsparse_spsort_set_input(
+                handle, descr, rocsparse_spsort_input_direction, &dir, sizeof(dir) + 1, nullptr),
+            rocsparse_status_invalid_size);
 
         // The algorithm has not been set yet.
-        EXPECT_EQ(buffer_size_of(descr, mat, mat, rocsparse_spsort_stage_analysis),
-                  rocsparse_status_invalid_value);
-        EXPECT_EQ(sort_of(descr, mat, mat), rocsparse_status_invalid_value);
+        ASSERT_EQ(
+            rocsparse_spsort_buffer_size(
+                handle, descr, mat, mat, rocsparse_spsort_stage_analysis, &buffer_size, nullptr),
+            rocsparse_status_invalid_value);
+        ASSERT_EQ(
+            rocsparse_spsort(
+                handle, descr, mat, mat, rocsparse_spsort_stage_analysis, 0, nullptr, nullptr),
+            rocsparse_status_invalid_value);
 
         // Invalid algorithm value, which is only rejected once the descriptor is used.
         const rocsparse_spsort_alg invalid_alg = static_cast<rocsparse_spsort_alg>(-1);
-        ASSERT_EQ(set(rocsparse_spsort_input_alg, &invalid_alg, sizeof(invalid_alg)),
+        ASSERT_EQ(rocsparse_spsort_set_input(handle,
+                                             descr,
+                                             rocsparse_spsort_input_alg,
+                                             &invalid_alg,
+                                             sizeof(invalid_alg),
+                                             nullptr),
                   rocsparse_status_success);
-        ASSERT_EQ(set(rocsparse_spsort_input_direction, &dir, sizeof(dir)),
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_direction, &dir, sizeof(dir), nullptr),
                   rocsparse_status_success);
-        EXPECT_EQ(buffer_size_of(descr, mat, mat, rocsparse_spsort_stage_analysis),
-                  rocsparse_status_invalid_value);
-        EXPECT_EQ(sort_of(descr, mat, mat), rocsparse_status_invalid_value);
+        ASSERT_EQ(
+            rocsparse_spsort_buffer_size(
+                handle, descr, mat, mat, rocsparse_spsort_stage_analysis, &buffer_size, nullptr),
+            rocsparse_status_invalid_value);
+        ASSERT_EQ(
+            rocsparse_spsort(
+                handle, descr, mat, mat, rocsparse_spsort_stage_analysis, 0, nullptr, nullptr),
+            rocsparse_status_invalid_value);
 
         // The direction has not been set yet.
-        fresh();
-        ASSERT_EQ(set(rocsparse_spsort_input_alg, &alg, sizeof(alg)), rocsparse_status_success);
-        EXPECT_EQ(buffer_size_of(descr, mat, mat, rocsparse_spsort_stage_analysis),
-                  rocsparse_status_invalid_value);
-        EXPECT_EQ(sort_of(descr, mat, mat), rocsparse_status_invalid_value);
+        descr.reset();
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spsort_buffer_size(
+                handle, descr, mat, mat, rocsparse_spsort_stage_analysis, &buffer_size, nullptr),
+            rocsparse_status_invalid_value);
+        ASSERT_EQ(
+            rocsparse_spsort(
+                handle, descr, mat, mat, rocsparse_spsort_stage_analysis, 0, nullptr, nullptr),
+            rocsparse_status_invalid_value);
 
         // Invalid direction value.
         const rocsparse_direction invalid_dir = static_cast<rocsparse_direction>(-1);
-        EXPECT_EQ(set(rocsparse_spsort_input_direction, &invalid_dir, sizeof(invalid_dir)),
+        ASSERT_EQ(rocsparse_spsort_set_input(handle,
+                                             descr,
+                                             rocsparse_spsort_input_direction,
+                                             &invalid_dir,
+                                             sizeof(invalid_dir),
+                                             nullptr),
                   rocsparse_status_invalid_value);
-        ASSERT_EQ(set(rocsparse_spsort_input_direction, &dir, sizeof(dir)),
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_direction, &dir, sizeof(dir), nullptr),
                   rocsparse_status_success);
 
         // Compute cannot be executed before analysis.
-        EXPECT_EQ(rocsparse_spsort(
+        ASSERT_EQ(rocsparse_spsort(
                       handle, descr, mat, mat, rocsparse_spsort_stage_compute, 0, nullptr, nullptr),
                   rocsparse_status_invalid_value);
 
@@ -651,54 +681,53 @@ namespace
             rocsparse_spsort_buffer_size(
                 handle, descr, mat, mat, rocsparse_spsort_stage_analysis, &buffer_size, nullptr),
             rocsparse_status_success);
-        void* dbuffer = nullptr;
-        ASSERT_EQ(hipMalloc(&dbuffer, buffer_size), hipSuccess);
-        ASSERT_EQ(rocsparse_spsort(handle,
-                                   descr,
-                                   mat,
-                                   mat,
-                                   rocsparse_spsort_stage_analysis,
-                                   buffer_size,
-                                   dbuffer,
-                                   nullptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(hipFree(dbuffer), hipSuccess);
+        {
+            device_array<char> analysis_buffer(buffer_size);
+            ASSERT_EQ(rocsparse_spsort(handle,
+                                       descr,
+                                       mat,
+                                       mat,
+                                       rocsparse_spsort_stage_analysis,
+                                       buffer_size,
+                                       analysis_buffer.get(),
+                                       nullptr),
+                      rocsparse_status_success);
+        }
 
         // The buffer is smaller than the size returned by the buffer size query.
         ASSERT_EQ(
             rocsparse_spsort_buffer_size(
                 handle, descr, mat, mat, rocsparse_spsort_stage_compute, &buffer_size, nullptr),
             rocsparse_status_success);
-        ASSERT_EQ(hipMalloc(&dbuffer, buffer_size), hipSuccess);
-        EXPECT_EQ(rocsparse_spsort(handle,
+        device_array<char> compute_buffer(buffer_size);
+        ASSERT_EQ(rocsparse_spsort(handle,
                                    descr,
                                    mat,
                                    mat,
                                    rocsparse_spsort_stage_compute,
                                    buffer_size - 1,
-                                   dbuffer,
+                                   compute_buffer.get(),
                                    nullptr),
                   rocsparse_status_invalid_size);
 
         // Analysis cannot be executed twice.
-        EXPECT_EQ(rocsparse_spsort(handle,
+        ASSERT_EQ(rocsparse_spsort(handle,
                                    descr,
                                    mat,
                                    mat,
                                    rocsparse_spsort_stage_analysis,
                                    buffer_size,
-                                   dbuffer,
+                                   compute_buffer.get(),
                                    nullptr),
                   rocsparse_status_invalid_value);
 
         // Neither the algorithm nor the direction can be changed after analysis.
-        EXPECT_EQ(set(rocsparse_spsort_input_alg, &alg, sizeof(alg)),
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
                   rocsparse_status_invalid_value);
-        EXPECT_EQ(set(rocsparse_spsort_input_direction, &dir, sizeof(dir)),
+        ASSERT_EQ(rocsparse_spsort_set_input(
+                      handle, descr, rocsparse_spsort_input_direction, &dir, sizeof(dir), nullptr),
                   rocsparse_status_invalid_value);
-
-        ASSERT_EQ(hipFree(dbuffer), hipSuccess);
-        EXPECT_EQ(rocsparse_spsort_descr_destroy(handle, descr, nullptr), rocsparse_status_success);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SpsortCooBadArg,
@@ -710,9 +739,12 @@ namespace
                                 batches,
                                 descriptor_inputs_and_stages);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SpsortCooBadArg,
                                    bad_arg_ut::all_index_value_types,
                                    bad_arg_ut::index_value_name);
 }
+
+#endif // ROCSPARSE_WITH_SPSORT

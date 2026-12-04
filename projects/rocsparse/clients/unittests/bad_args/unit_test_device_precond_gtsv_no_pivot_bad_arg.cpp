@@ -238,10 +238,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -255,10 +255,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -271,10 +271,10 @@ namespace
         args.temp_buffer = nullptr;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_invalid_pointer)
+        ASSERT_EQ(status, rocsparse_status_invalid_pointer)
             << "returned " << rocsparse_get_status_name(status);
-        EXPECT_EQ(recorder.name(), "temp_buffer");
-        EXPECT_EQ(recorder.index(), 8);
+        ASSERT_EQ(recorder.name(), "temp_buffer");
+        ASSERT_EQ(recorder.index(), 8);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(GtsvNoPivotBadArg,
@@ -282,7 +282,8 @@ namespace
                                 gtsv_no_pivot_invalid_argument,
                                 require_temp_buffer_above_1024);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    GtsvNoPivotBadArg,
                                    bad_arg_ut::all_precisions,

@@ -243,10 +243,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -260,10 +260,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -277,10 +277,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -288,8 +288,7 @@ namespace
     // 0 is never right.
     TYPED_TEST_P(SptrsmCscBadArg, set_input_rejects_empty_data)
     {
-        rocsparse_sptrsm_descr descr;
-        ASSERT_EQ(rocsparse_create_sptrsm_descr(&descr), rocsparse_status_success);
+        bad_arg_ut::local_sptrsm_descr descr;
         for(const rocsparse_sptrsm_input input : {rocsparse_sptrsm_input_alg,
                                                   rocsparse_sptrsm_input_operation_A,
                                                   rocsparse_sptrsm_input_operation_X,
@@ -304,12 +303,11 @@ namespace
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = rocsparse_sptrsm_set_input(
                 this->local_handle, descr, input, fake_pointer(), 0, nullptr);
-            EXPECT_EQ(status, rocsparse_status_invalid_size)
+            ASSERT_EQ(status, rocsparse_status_invalid_size)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "data_size_in_bytes");
-            EXPECT_EQ(recorder.index(), 4);
+            ASSERT_EQ(recorder.name(), "data_size_in_bytes");
+            ASSERT_EQ(recorder.index(), 4);
         }
-        EXPECT_EQ(rocsparse_destroy_sptrsm_descr(descr), rocsparse_status_success);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SptrsmCscBadArg,
@@ -318,7 +316,8 @@ namespace
                                 set_input_invalid_argument,
                                 set_input_rejects_empty_data);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SptrsmCscBadArg,
                                    bad_arg_ut::all_index_pair_value_types,

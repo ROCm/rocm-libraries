@@ -122,6 +122,22 @@ namespace
             (void)rocsparse_destroy_dnvec_descr(created);
         }
 
+        // Checks the status of a create call that wrote to created, and destroys
+        // the descriptor if the call made one.
+        void check_create(const char* what, rocsparse_status status, rocsparse_status expected)
+        {
+            rocsparse_status destroy_status = rocsparse_status_success;
+            if(status == rocsparse_status_success)
+            {
+                destroy_status = rocsparse_destroy_dnvec_descr(created);
+            }
+            // The descriptor is gone: forget it, so that a failed check below does not
+            // make TearDown destroy it a second time.
+            created = nullptr;
+            ASSERT_EQ(status, expected) << what;
+            ASSERT_EQ(destroy_status, rocsparse_status_success) << what;
+        }
+
         // Every argument of rocsparse_create_dnvec_descr, in API order.
         static std::vector<bad_arg_case<create_args>> create_cases()
         {
@@ -164,10 +180,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -181,10 +197,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -197,19 +213,12 @@ namespace
         (void)n;
         (void)p;
         auto& created = this->created;
-        auto  check   = [&](const char* what, rocsparse_status status, rocsparse_status expected) {
-            EXPECT_EQ(status, expected) << what;
-            if(status == rocsparse_status_success)
-            {
-                EXPECT_EQ(rocsparse_destroy_dnvec_descr(created), rocsparse_status_success) << what;
-            }
-            created = nullptr;
-        };
         // A descriptor must be given.
-        EXPECT_EQ(rocsparse_destroy_dnvec_descr(nullptr), rocsparse_status_invalid_pointer);
-        check("empty",
-              rocsparse_create_dnvec_descr(&created, 0, nullptr, rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
+        ASSERT_EQ(rocsparse_destroy_dnvec_descr(nullptr), rocsparse_status_invalid_pointer);
+        ASSERT_NO_FATAL_FAILURE(this->check_create(
+            "empty",
+            rocsparse_create_dnvec_descr(&created, 0, nullptr, rocsparse_ut::dt_of<T>()),
+            rocsparse_status_success));
     }
 
     REGISTER_TYPED_TEST_SUITE_P(DnvecDescrBadArg,
@@ -217,7 +226,8 @@ namespace
                                 get_invalid_argument,
                                 sizes_and_valid_descriptors);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    DnvecDescrBadArg,
                                    bad_arg_ut::all_precisions,

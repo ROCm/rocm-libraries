@@ -285,9 +285,9 @@ namespace
                 // Created before the call so the library records which argument it rejects.
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
-                EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status);
-                EXPECT_EQ(recorder.name(), "mat_C");
-                EXPECT_EQ(recorder.index(), 7);
+                ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status);
+                ASSERT_EQ(recorder.name(), "mat_C");
+                ASSERT_EQ(recorder.index(), 7);
             }
             {
                 auto args = this->valid_preprocess;
@@ -295,9 +295,9 @@ namespace
                 // Created before the call so the library records which argument it rejects.
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
-                EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status);
-                EXPECT_EQ(recorder.name(), "mat_C");
-                EXPECT_EQ(recorder.index(), 7);
+                ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status);
+                ASSERT_EQ(recorder.name(), "mat_C");
+                ASSERT_EQ(recorder.index(), 7);
             }
             {
                 auto args = this->valid_compute;
@@ -305,16 +305,17 @@ namespace
                 // Created before the call so the library records which argument it rejects.
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
-                EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status);
-                EXPECT_EQ(recorder.name(), "mat_C");
-                EXPECT_EQ(recorder.index(), 7);
+                ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status);
+                ASSERT_EQ(recorder.name(), "mat_C");
+                ASSERT_EQ(recorder.index(), 7);
             }
         }
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SddmmBatchedCsrBadArg, invalid_batch_count);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SddmmBatchedCsrBadArg,
                                    bad_arg_ut::all_index_pair_value_types,

@@ -197,12 +197,12 @@ namespace
                         // Created before the call so the library records which argument it rejects.
                         bad_arg_ut::bad_arg_recorder recorder;
                         const rocsparse_status       status = args.call();
-                        EXPECT_EQ(status, c.expected)
+                        ASSERT_EQ(status, c.expected)
                             << "returned " << rocsparse_get_status_name(status) << ", expected "
                             << rocsparse_get_status_name(c.expected);
-                        EXPECT_EQ(recorder.name(), c.name)
+                        ASSERT_EQ(recorder.name(), c.name)
                             << "the library blamed a different argument";
-                        EXPECT_EQ(recorder.index(), c.index)
+                        ASSERT_EQ(recorder.index(), c.index)
                             << "the library reported a different position";
                     }
                 }
@@ -219,10 +219,10 @@ namespace
         args.temp_buffer = nullptr;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_invalid_pointer)
+        ASSERT_EQ(status, rocsparse_status_invalid_pointer)
             << "returned " << rocsparse_get_status_name(status);
-        EXPECT_EQ(recorder.name(), "buffer_size");
-        EXPECT_EQ(recorder.index(), 10);
+        ASSERT_EQ(recorder.name(), "buffer_size");
+        ASSERT_EQ(recorder.index(), 10);
     }
 
     // The routine does not support batched matrices.
@@ -235,10 +235,10 @@ namespace
         {
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = this->valid_spsm.call();
-            EXPECT_EQ(status, rocsparse_status_not_implemented)
+            ASSERT_EQ(status, rocsparse_status_not_implemented)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "matA");
-            EXPECT_EQ(recorder.index(), 4);
+            ASSERT_EQ(recorder.name(), "matA");
+            ASSERT_EQ(recorder.index(), 4);
         }
         ASSERT_EQ(rocsparse_csr_set_strided_batch(this->local_mat, 1, 0, 0),
                   rocsparse_status_success);
@@ -247,10 +247,10 @@ namespace
         {
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = this->valid_spsm.call();
-            EXPECT_EQ(status, rocsparse_status_not_implemented)
+            ASSERT_EQ(status, rocsparse_status_not_implemented)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "matB");
-            EXPECT_EQ(recorder.index(), 5);
+            ASSERT_EQ(recorder.name(), "matB");
+            ASSERT_EQ(recorder.index(), 5);
         }
         ASSERT_EQ(rocsparse_dnmat_set_strided_batch(this->local_B, 1, 0), rocsparse_status_success);
         ASSERT_EQ(rocsparse_dnmat_set_strided_batch(this->local_C, 2, size * size),
@@ -258,10 +258,10 @@ namespace
         {
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = this->valid_spsm.call();
-            EXPECT_EQ(status, rocsparse_status_not_implemented)
+            ASSERT_EQ(status, rocsparse_status_not_implemented)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "matC");
-            EXPECT_EQ(recorder.index(), 6);
+            ASSERT_EQ(recorder.name(), "matC");
+            ASSERT_EQ(recorder.index(), 6);
         }
     }
 
@@ -275,10 +275,10 @@ namespace
                   : rocsparse_datatype_f32_r;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_not_implemented)
+        ASSERT_EQ(status, rocsparse_status_not_implemented)
             << "returned " << rocsparse_get_status_name(status);
-        EXPECT_EQ(recorder.name(), "compute_type");
-        EXPECT_EQ(recorder.index(), 7);
+        ASSERT_EQ(recorder.name(), "compute_type");
+        ASSERT_EQ(recorder.index(), 7);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SpsmCsrBadArg,
@@ -287,7 +287,8 @@ namespace
                                 reject_batches,
                                 reject_mismatching_compute_type);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SpsmCsrBadArg,
                                    bad_arg_ut::all_index_pair_value_types,

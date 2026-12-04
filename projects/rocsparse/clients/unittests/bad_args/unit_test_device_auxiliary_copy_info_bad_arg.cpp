@@ -79,8 +79,15 @@ namespace
         X* ptr = nullptr;
         explicit device_copy(const std::vector<X>& host)
         {
-            if(hipMalloc(reinterpret_cast<void**>(&ptr), sizeof(X) * host.size()) == hipSuccess)
-                (void)hipMemcpy(ptr, host.data(), sizeof(X) * host.size(), hipMemcpyHostToDevice);
+            bad_arg_ut::hip_check(
+                hipMalloc(reinterpret_cast<void**>(&ptr), sizeof(X) * host.size()), "hipMalloc");
+            const hipError_t status
+                = hipMemcpy(ptr, host.data(), sizeof(X) * host.size(), hipMemcpyHostToDevice);
+            if(status != hipSuccess)
+            {
+                (void)hipFree(ptr);
+            }
+            bad_arg_ut::hip_check(status, "hipMemcpy");
         }
         ~device_copy()
         {
@@ -142,9 +149,9 @@ namespace
         rocsparse_local_mat_info dest;
 
         // A source or a destination is missing.
-        EXPECT_EQ(rocsparse_copy_mat_info(nullptr, src), rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_copy_mat_info(dest, nullptr), rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_copy_mat_info(nullptr, nullptr), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_mat_info(nullptr, src), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_mat_info(dest, nullptr), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_mat_info(nullptr, nullptr), rocsparse_status_invalid_pointer);
 
         // Both hold the analysis of a matrix, of different sparsity patterns.
         diagonal_matrix<T> A1(8);
@@ -167,7 +174,7 @@ namespace
                            A2.ind.ptr,
                            dest),
                   rocsparse_status_success);
-        EXPECT_EQ(rocsparse_copy_mat_info(dest, src), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_mat_info(dest, src), rocsparse_status_invalid_pointer);
     }
 
     TYPED_TEST_P(CopyInfoBadArg, copy_hyb_mat)
@@ -177,9 +184,9 @@ namespace
         rocsparse_local_hyb_mat dest;
 
         // A source or a destination is missing.
-        EXPECT_EQ(rocsparse_copy_hyb_mat(nullptr, src), rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_copy_hyb_mat(dest, nullptr), rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_copy_hyb_mat(nullptr, nullptr), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_hyb_mat(nullptr, src), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_hyb_mat(dest, nullptr), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_hyb_mat(nullptr, nullptr), rocsparse_status_invalid_pointer);
 
         // Both hold the conversion of a matrix, of different sparsity patterns.
         diagonal_matrix<T> A1(8);
@@ -200,12 +207,13 @@ namespace
                          A2.ind.ptr,
                          dest),
                   rocsparse_status_success);
-        EXPECT_EQ(rocsparse_copy_hyb_mat(dest, src), rocsparse_status_invalid_pointer);
+        ASSERT_EQ(rocsparse_copy_hyb_mat(dest, src), rocsparse_status_invalid_pointer);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(CopyInfoBadArg, copy_mat_info, copy_hyb_mat);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    CopyInfoBadArg,
                                    bad_arg_ut::all_precisions,

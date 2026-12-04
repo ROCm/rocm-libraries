@@ -227,10 +227,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -244,7 +244,7 @@ namespace
         {
             SCOPED_TRACE(::testing::Message() << "matrix type " << static_cast<int>(type));
             ASSERT_EQ(rocsparse_set_mat_type(this->local_descr, type), rocsparse_status_success);
-            EXPECT_EQ(this->valid_compute.call(), rocsparse_status_not_implemented);
+            ASSERT_EQ(this->valid_compute.call(), rocsparse_status_not_implemented);
         }
     }
 
@@ -254,7 +254,7 @@ namespace
         ASSERT_EQ(
             rocsparse_set_mat_storage_mode(this->local_descr, rocsparse_storage_mode_unsorted),
             rocsparse_status_success);
-        EXPECT_EQ(this->valid_compute.call(), rocsparse_status_requires_sorted_storage);
+        ASSERT_EQ(this->valid_compute.call(), rocsparse_status_requires_sorted_storage);
     }
 
     // Only the non transposed product is implemented.
@@ -268,7 +268,7 @@ namespace
             {
                 auto args  = this->valid_compute;
                 args.trans = op;
-                EXPECT_EQ(args.call(), rocsparse_status_not_implemented);
+                ASSERT_EQ(args.call(), rocsparse_status_not_implemented);
             }
         }
     }
@@ -281,20 +281,20 @@ namespace
             args.row_block_dim = 0;
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, rocsparse_status_invalid_size)
+            ASSERT_EQ(status, rocsparse_status_invalid_size)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "row_block_dim");
-            EXPECT_EQ(recorder.index(), 11);
+            ASSERT_EQ(recorder.name(), "row_block_dim");
+            ASSERT_EQ(recorder.index(), 11);
         }
         {
             auto args          = this->valid_compute;
             args.col_block_dim = 0;
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, rocsparse_status_invalid_size)
+            ASSERT_EQ(status, rocsparse_status_invalid_size)
                 << "returned " << rocsparse_get_status_name(status);
-            EXPECT_EQ(recorder.name(), "col_block_dim");
-            EXPECT_EQ(recorder.index(), 12);
+            ASSERT_EQ(recorder.name(), "col_block_dim");
+            ASSERT_EQ(recorder.index(), 12);
         }
     }
 
@@ -305,7 +305,8 @@ namespace
                                 reject_unsupported_operation,
                                 reject_zero_block_dim);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    GebsrmvBadArg,
                                    bad_arg_ut::all_precisions,

@@ -1255,6 +1255,22 @@ namespace
             (void)rocsparse_destroy_spmat_descr(created);
         }
 
+        // Checks the status of a create call that wrote to created, and destroys
+        // the descriptor if the call made one.
+        void check_create(const char* what, rocsparse_status status, rocsparse_status expected)
+        {
+            rocsparse_status destroy_status = rocsparse_status_success;
+            if(status == rocsparse_status_success)
+            {
+                destroy_status = rocsparse_destroy_spmat_descr(created);
+            }
+            // The descriptor is gone: forget it, so that a failed check below does not
+            // make TearDown destroy it a second time.
+            created = nullptr;
+            ASSERT_EQ(status, expected) << what;
+            ASSERT_EQ(destroy_status, rocsparse_status_success) << what;
+        }
+
         // Every argument of rocsparse_create_const_coo_descr, in API order.
         static std::vector<bad_arg_case<create_coo_args>> create_coo_cases()
         {
@@ -1911,10 +1927,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -1928,10 +1944,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -1945,10 +1961,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -1962,10 +1978,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -1979,10 +1995,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -1996,10 +2012,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2013,10 +2029,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2030,10 +2046,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2047,10 +2063,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2064,10 +2080,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2081,10 +2097,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2098,10 +2114,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2115,10 +2131,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2132,10 +2148,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2149,10 +2165,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2166,10 +2182,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2183,10 +2199,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2200,10 +2216,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2217,10 +2233,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2234,10 +2250,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2251,10 +2267,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2268,10 +2284,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2285,10 +2301,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2302,10 +2318,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2319,10 +2335,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2336,10 +2352,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2353,10 +2369,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2370,10 +2386,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2387,10 +2403,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2404,10 +2420,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2421,10 +2437,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2438,10 +2454,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2455,10 +2471,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2472,10 +2488,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2489,10 +2505,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2506,10 +2522,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2523,10 +2539,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2540,10 +2556,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2557,10 +2573,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2574,10 +2590,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2591,10 +2607,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2608,10 +2624,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -2626,340 +2642,356 @@ namespace
         (void)n;
         (void)p;
         auto& created = this->created;
-        auto  check   = [&](const char* what, rocsparse_status status, rocsparse_status expected) {
-            EXPECT_EQ(status, expected) << what;
-            if(status == rocsparse_status_success)
-            {
-                EXPECT_EQ(rocsparse_destroy_spmat_descr(created), rocsparse_status_success) << what;
-            }
-            created = nullptr;
-        };
         // A descriptor must be given.
-        EXPECT_EQ(rocsparse_destroy_spmat_descr(nullptr), rocsparse_status_invalid_pointer);
-        check("coo: nnz > rows * cols",
-              rocsparse_create_const_coo_descr(&created,
-                                               n,
-                                               n,
-                                               n * n + 1,
-                                               p,
-                                               p,
-                                               p,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("csr: nnz > rows * cols",
-              rocsparse_create_const_csr_descr(&created,
-                                               n,
-                                               n,
-                                               n * n + 1,
-                                               p,
-                                               p,
-                                               p,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("csc: nnz > rows * cols",
-              rocsparse_create_const_csc_descr(&created,
-                                               n,
-                                               n,
-                                               n * n + 1,
-                                               p,
-                                               p,
-                                               p,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("bell: block_dim = 0",
-              rocsparse_create_const_bell_descr(&created,
-                                                n,
-                                                n,
-                                                rocsparse_direction_row,
-                                                0,
-                                                n,
-                                                p,
-                                                p,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("bell: ell_cols > cols",
-              rocsparse_create_const_bell_descr(&created,
-                                                n,
-                                                n,
-                                                rocsparse_direction_row,
-                                                n,
-                                                n + 1,
-                                                p,
-                                                p,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("sell: slice_size = 0",
-              rocsparse_create_const_sell_descr(&created,
-                                                n,
-                                                n,
-                                                n,
-                                                0,
-                                                n,
-                                                p,
-                                                p,
-                                                p,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                bad_arg_ut::index_type_of<J>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("sell: slice_size > rows",
-              rocsparse_create_const_sell_descr(&created,
-                                                n,
-                                                n,
-                                                n,
-                                                n + 1,
-                                                n,
-                                                p,
-                                                p,
-                                                p,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                bad_arg_ut::index_type_of<J>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("sell: nnz > colval_size",
-              rocsparse_create_const_sell_descr(&created,
-                                                n,
-                                                n,
-                                                n + 1,
-                                                n,
-                                                n,
-                                                p,
-                                                p,
-                                                p,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                bad_arg_ut::index_type_of<J>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("bsr: bnnz > brows * bcols",
-              rocsparse_create_const_bsr_descr(&created,
-                                               n,
-                                               n,
-                                               n * n + 1,
-                                               rocsparse_direction_row,
-                                               n,
-                                               p,
-                                               p,
-                                               p,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("bsr: block_dim = 0",
-              rocsparse_create_const_bsr_descr(&created,
-                                               n,
-                                               n,
-                                               n,
-                                               rocsparse_direction_row,
-                                               0,
-                                               p,
-                                               p,
-                                               p,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_invalid_size);
-        check("coo: no rows",
-              rocsparse_create_const_coo_descr(&created,
-                                               0,
-                                               n,
-                                               0,
-                                               nullptr,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("coo: no columns",
-              rocsparse_create_const_coo_descr(&created,
-                                               n,
-                                               0,
-                                               0,
-                                               nullptr,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("coo: no entries",
-              rocsparse_create_const_coo_descr(&created,
-                                               n,
-                                               n,
-                                               0,
-                                               nullptr,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("csr: no rows",
-              rocsparse_create_const_csr_descr(&created,
-                                               0,
-                                               n,
-                                               0,
-                                               nullptr,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("csr: no columns",
-              rocsparse_create_const_csr_descr(&created,
-                                               n,
-                                               0,
-                                               0,
-                                               p,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("csr: no entries",
-              rocsparse_create_const_csr_descr(&created,
-                                               n,
-                                               n,
-                                               0,
-                                               p,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("csc: no columns",
-              rocsparse_create_const_csc_descr(&created,
-                                               n,
-                                               0,
-                                               0,
-                                               nullptr,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("csc: no rows",
-              rocsparse_create_const_csc_descr(&created,
-                                               0,
-                                               n,
-                                               0,
-                                               p,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("csc: no entries",
-              rocsparse_create_const_csc_descr(&created,
-                                               n,
-                                               n,
-                                               0,
-                                               p,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("bsr: no rows",
-              rocsparse_create_const_bsr_descr(&created,
-                                               0,
-                                               n,
-                                               0,
-                                               rocsparse_direction_row,
-                                               n,
-                                               nullptr,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("bsr: no columns",
-              rocsparse_create_const_bsr_descr(&created,
-                                               n,
-                                               0,
-                                               0,
-                                               rocsparse_direction_row,
-                                               n,
-                                               p,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("bsr: no entries",
-              rocsparse_create_const_bsr_descr(&created,
-                                               n,
-                                               n,
-                                               0,
-                                               rocsparse_direction_row,
-                                               n,
-                                               p,
-                                               nullptr,
-                                               nullptr,
-                                               bad_arg_ut::index_type_of<I>(),
-                                               bad_arg_ut::index_type_of<J>(),
-                                               rocsparse_index_base_zero,
-                                               rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("bell: no columns",
-              rocsparse_create_const_bell_descr(&created,
-                                                n,
-                                                0,
-                                                rocsparse_direction_row,
-                                                n,
-                                                0,
-                                                nullptr,
-                                                nullptr,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
-        check("bell: no blocks",
-              rocsparse_create_const_bell_descr(&created,
-                                                n,
-                                                n,
-                                                rocsparse_direction_row,
-                                                n,
-                                                0,
-                                                nullptr,
-                                                nullptr,
-                                                bad_arg_ut::index_type_of<I>(),
-                                                rocsparse_index_base_zero,
-                                                rocsparse_ut::dt_of<T>()),
-              rocsparse_status_success);
+        ASSERT_EQ(rocsparse_destroy_spmat_descr(nullptr), rocsparse_status_invalid_pointer);
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("coo: nnz > rows * cols",
+                               rocsparse_create_const_coo_descr(&created,
+                                                                n,
+                                                                n,
+                                                                n * n + 1,
+                                                                p,
+                                                                p,
+                                                                p,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csr: nnz > rows * cols",
+                               rocsparse_create_const_csr_descr(&created,
+                                                                n,
+                                                                n,
+                                                                n * n + 1,
+                                                                p,
+                                                                p,
+                                                                p,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csc: nnz > rows * cols",
+                               rocsparse_create_const_csc_descr(&created,
+                                                                n,
+                                                                n,
+                                                                n * n + 1,
+                                                                p,
+                                                                p,
+                                                                p,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bell: block_dim = 0",
+                               rocsparse_create_const_bell_descr(&created,
+                                                                 n,
+                                                                 n,
+                                                                 rocsparse_direction_row,
+                                                                 0,
+                                                                 n,
+                                                                 p,
+                                                                 p,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bell: ell_cols > cols",
+                               rocsparse_create_const_bell_descr(&created,
+                                                                 n,
+                                                                 n,
+                                                                 rocsparse_direction_row,
+                                                                 n,
+                                                                 n + 1,
+                                                                 p,
+                                                                 p,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("sell: slice_size = 0",
+                               rocsparse_create_const_sell_descr(&created,
+                                                                 n,
+                                                                 n,
+                                                                 n,
+                                                                 0,
+                                                                 n,
+                                                                 p,
+                                                                 p,
+                                                                 p,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 bad_arg_ut::index_type_of<J>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("sell: slice_size > rows",
+                               rocsparse_create_const_sell_descr(&created,
+                                                                 n,
+                                                                 n,
+                                                                 n,
+                                                                 n + 1,
+                                                                 n,
+                                                                 p,
+                                                                 p,
+                                                                 p,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 bad_arg_ut::index_type_of<J>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("sell: nnz > colval_size",
+                               rocsparse_create_const_sell_descr(&created,
+                                                                 n,
+                                                                 n,
+                                                                 n + 1,
+                                                                 n,
+                                                                 n,
+                                                                 p,
+                                                                 p,
+                                                                 p,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 bad_arg_ut::index_type_of<J>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bsr: bnnz > brows * bcols",
+                               rocsparse_create_const_bsr_descr(&created,
+                                                                n,
+                                                                n,
+                                                                n * n + 1,
+                                                                rocsparse_direction_row,
+                                                                n,
+                                                                p,
+                                                                p,
+                                                                p,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bsr: block_dim = 0",
+                               rocsparse_create_const_bsr_descr(&created,
+                                                                n,
+                                                                n,
+                                                                n,
+                                                                rocsparse_direction_row,
+                                                                0,
+                                                                p,
+                                                                p,
+                                                                p,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_invalid_size));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("coo: no rows",
+                               rocsparse_create_const_coo_descr(&created,
+                                                                0,
+                                                                n,
+                                                                0,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("coo: no columns",
+                               rocsparse_create_const_coo_descr(&created,
+                                                                n,
+                                                                0,
+                                                                0,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("coo: no entries",
+                               rocsparse_create_const_coo_descr(&created,
+                                                                n,
+                                                                n,
+                                                                0,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csr: no rows",
+                               rocsparse_create_const_csr_descr(&created,
+                                                                0,
+                                                                n,
+                                                                0,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csr: no columns",
+                               rocsparse_create_const_csr_descr(&created,
+                                                                n,
+                                                                0,
+                                                                0,
+                                                                p,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csr: no entries",
+                               rocsparse_create_const_csr_descr(&created,
+                                                                n,
+                                                                n,
+                                                                0,
+                                                                p,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csc: no columns",
+                               rocsparse_create_const_csc_descr(&created,
+                                                                n,
+                                                                0,
+                                                                0,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csc: no rows",
+                               rocsparse_create_const_csc_descr(&created,
+                                                                0,
+                                                                n,
+                                                                0,
+                                                                p,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("csc: no entries",
+                               rocsparse_create_const_csc_descr(&created,
+                                                                n,
+                                                                n,
+                                                                0,
+                                                                p,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bsr: no rows",
+                               rocsparse_create_const_bsr_descr(&created,
+                                                                0,
+                                                                n,
+                                                                0,
+                                                                rocsparse_direction_row,
+                                                                n,
+                                                                nullptr,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bsr: no columns",
+                               rocsparse_create_const_bsr_descr(&created,
+                                                                n,
+                                                                0,
+                                                                0,
+                                                                rocsparse_direction_row,
+                                                                n,
+                                                                p,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bsr: no entries",
+                               rocsparse_create_const_bsr_descr(&created,
+                                                                n,
+                                                                n,
+                                                                0,
+                                                                rocsparse_direction_row,
+                                                                n,
+                                                                p,
+                                                                nullptr,
+                                                                nullptr,
+                                                                bad_arg_ut::index_type_of<I>(),
+                                                                bad_arg_ut::index_type_of<J>(),
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bell: no columns",
+                               rocsparse_create_const_bell_descr(&created,
+                                                                 n,
+                                                                 0,
+                                                                 rocsparse_direction_row,
+                                                                 n,
+                                                                 0,
+                                                                 nullptr,
+                                                                 nullptr,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
+        ASSERT_NO_FATAL_FAILURE(
+            this->check_create("bell: no blocks",
+                               rocsparse_create_const_bell_descr(&created,
+                                                                 n,
+                                                                 n,
+                                                                 rocsparse_direction_row,
+                                                                 n,
+                                                                 0,
+                                                                 nullptr,
+                                                                 nullptr,
+                                                                 bad_arg_ut::index_type_of<I>(),
+                                                                 rocsparse_index_base_zero,
+                                                                 rocsparse_ut::dt_of<T>()),
+                               rocsparse_status_success));
     }
 
     REGISTER_TYPED_TEST_SUITE_P(ConstSpmatDescrBadArg,
@@ -3007,7 +3039,8 @@ namespace
                                 spmat_get_strided_batch_bell_invalid_argument,
                                 sizes_and_valid_descriptors);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    ConstSpmatDescrBadArg,
                                    bad_arg_ut::all_index_pair_value_types,

@@ -143,10 +143,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -170,7 +170,7 @@ namespace
                                       rocsparse_ut::dt_of<T>()};
             auto                  args = this->valid_spmat_scale;
             args.target                = coo;
-            EXPECT_EQ(args.call(), rocsparse_status_not_implemented);
+            ASSERT_EQ(args.call(), rocsparse_status_not_implemented);
         }
         {
             // Dimension mismatch: the target has a different number of rows.
@@ -186,7 +186,7 @@ namespace
                                        rocsparse_ut::dt_of<T>()};
             auto                  args = this->valid_spmat_scale;
             args.target                = rows;
-            EXPECT_EQ(args.call(), rocsparse_status_invalid_size);
+            ASSERT_EQ(args.call(), rocsparse_status_invalid_size);
         }
         {
             // Data type mismatch between the source and the target.
@@ -205,7 +205,7 @@ namespace
                      : rocsparse_datatype_f32_r)};
             auto args   = this->valid_spmat_scale;
             args.target = other;
-            EXPECT_EQ(args.call(), rocsparse_status_type_mismatch);
+            ASSERT_EQ(args.call(), rocsparse_status_type_mismatch);
         }
         {
             // Data type mismatch between alpha and the matrices.
@@ -217,13 +217,14 @@ namespace
                      : rocsparse_datatype_f32_r)};
             auto args  = this->valid_spmat_scale;
             args.alpha = other_alpha;
-            EXPECT_EQ(args.call(), rocsparse_status_type_mismatch);
+            ASSERT_EQ(args.call(), rocsparse_status_type_mismatch);
         }
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SpmatScaleBadArg, invalid_argument, reject_mismatching_target);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SpmatScaleBadArg,
                                    bad_arg_ut::all_index_pair_value_types,

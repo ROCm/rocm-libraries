@@ -301,10 +301,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -318,10 +318,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -335,10 +335,10 @@ namespace
             // Created before the call so the library records which argument it rejects.
             bad_arg_ut::bad_arg_recorder recorder;
             const rocsparse_status       status = args.call();
-            EXPECT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
+            ASSERT_EQ(status, c.expected) << "returned " << rocsparse_get_status_name(status)
                                           << ", expected " << rocsparse_get_status_name(c.expected);
-            EXPECT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
-            EXPECT_EQ(recorder.index(), c.index) << "the library reported a different position";
+            ASSERT_EQ(recorder.name(), c.name) << "the library blamed a different argument";
+            ASSERT_EQ(recorder.index(), c.index) << "the library reported a different position";
         }
     }
 
@@ -355,30 +355,30 @@ namespace
                 (is_A ? args.trans_A : args.trans_B) = rocsparse_operation_conjugate_transpose;
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
-                EXPECT_EQ(status, rocsparse_status_not_implemented)
+                ASSERT_EQ(status, rocsparse_status_not_implemented)
                     << "returned " << rocsparse_get_status_name(status);
-                EXPECT_EQ(recorder.name(), member);
-                EXPECT_EQ(recorder.index(), index);
+                ASSERT_EQ(recorder.name(), member);
+                ASSERT_EQ(recorder.index(), index);
             }
             {
                 auto args                            = this->valid_preprocess;
                 (is_A ? args.trans_A : args.trans_B) = rocsparse_operation_conjugate_transpose;
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
-                EXPECT_EQ(status, rocsparse_status_not_implemented)
+                ASSERT_EQ(status, rocsparse_status_not_implemented)
                     << "returned " << rocsparse_get_status_name(status);
-                EXPECT_EQ(recorder.name(), member);
-                EXPECT_EQ(recorder.index(), index);
+                ASSERT_EQ(recorder.name(), member);
+                ASSERT_EQ(recorder.index(), index);
             }
             {
                 auto args                            = this->valid_compute;
                 (is_A ? args.trans_A : args.trans_B) = rocsparse_operation_conjugate_transpose;
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
-                EXPECT_EQ(status, rocsparse_status_not_implemented)
+                ASSERT_EQ(status, rocsparse_status_not_implemented)
                     << "returned " << rocsparse_get_status_name(status);
-                EXPECT_EQ(recorder.name(), member);
-                EXPECT_EQ(recorder.index(), index);
+                ASSERT_EQ(recorder.name(), member);
+                ASSERT_EQ(recorder.index(), index);
             }
         }
     }
@@ -391,10 +391,10 @@ namespace
         args.temp_buffer = nullptr;
         bad_arg_ut::bad_arg_recorder recorder;
         const rocsparse_status       status = args.call();
-        EXPECT_EQ(status, rocsparse_status_invalid_pointer)
+        ASSERT_EQ(status, rocsparse_status_invalid_pointer)
             << "returned " << rocsparse_get_status_name(status);
-        EXPECT_EQ(recorder.name(), "temp_buffer");
-        EXPECT_EQ(recorder.index(), 10);
+        ASSERT_EQ(recorder.name(), "temp_buffer");
+        ASSERT_EQ(recorder.index(), 10);
     }
 
     REGISTER_TYPED_TEST_SUITE_P(SddmmCooBadArg,
@@ -404,7 +404,8 @@ namespace
                                 reject_conjugate_transpose,
                                 dense_algorithm_requires_temp_buffer);
 
-    // The pre_checkin prefix lets --gtest_filter=*pre_checkin* select these tests.
+    // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
+    // so existing --gtest_filter=*pre_checkin* patterns still select them.
     INSTANTIATE_TYPED_TEST_SUITE_P(pre_checkin,
                                    SddmmCooBadArg,
                                    bad_arg_ut::all_index_value_types,
