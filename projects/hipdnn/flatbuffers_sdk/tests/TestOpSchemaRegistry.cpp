@@ -16,7 +16,7 @@
 #include <vector>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
-using namespace hipdnn_flatbuffers_sdk::data_objects::op_schema;
+using namespace hipdnn_flatbuffers_sdk::data_objects::detail::op_schema;
 
 namespace
 {

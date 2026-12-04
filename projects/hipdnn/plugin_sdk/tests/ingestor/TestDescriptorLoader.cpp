@@ -2457,7 +2457,8 @@ TEST(TestDescriptorLoader, LoadsAnEngineWhoseGraphMatchIsADeclarativePattern)
     ASSERT_NE(pattern, nullptr);
     EXPECT_TRUE(sets.front().set.engine.graphMatchNativeSymbol.empty());
     EXPECT_EQ(pattern->nodeCount(), 1u);
-    EXPECT_EQ(pattern->rootOpcodes(), std::vector<std::string>{"pointwise"});
+    EXPECT_EQ(detail::CompiledGraphPatternAccess::rootOpcodes(*pattern),
+              std::vector<std::string>{"pointwise"});
 
     ASSERT_NE(sets.front().stateManager, nullptr);
     const auto& served = sets.front().stateManager->sharedState()->graphMatch();

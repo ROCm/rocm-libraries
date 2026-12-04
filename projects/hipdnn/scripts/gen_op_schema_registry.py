@@ -372,7 +372,7 @@ HEADER_PROLOGUE = Template(
 // '${output}', and '${name}' schema annotations. Static tables
 // read the caller's buffer in place: no allocation, no reflection.
 //
-// Introduced in hipdnn_flatbuffers_sdk 0.3.0.
+// Internal to hipDNN (detail namespace); not part of the public SDK API.
 
 #pragma once
 
@@ -387,7 +387,7 @@ HEADER_PROLOGUE = Template(
 
 #include <${namespace}/data_objects/graph_generated.h>
 
-namespace ${namespace}::data_objects::op_schema
+namespace ${namespace}::data_objects::detail::op_schema
 {
 
 /// How a scalar attribute's value is represented in a ScalarValue.
@@ -469,7 +469,7 @@ struct OpSchema
     SchemaSpan<EdgeListSchema> resultLists; ///< Declaration order.
 };
 
-namespace detail
+namespace impl
 {
 
 template <typename Accessor>
@@ -576,23 +576,23 @@ constexpr SchemaSpan<T> spanOf(const std::array<T, N>& entries) noexcept
 # Everything after the op table: the lookups.
 HEADER_EPILOGUE = Template(
     """\
-} // namespace detail
+} // namespace impl
 
 /// Every op, sorted by opcode.
 constexpr SchemaSpan<OpSchema> allOpSchemas() noexcept
 {
-    return detail::spanOf(detail::OP_SCHEMAS);
+    return impl::spanOf(impl::OP_SCHEMAS);
 }
 
 /// The op named @p opcode, or nullptr when no op declares it.
 constexpr const OpSchema* findOpSchema(std::string_view opcode) noexcept
 {
     size_t low  = 0;
-    size_t high = detail::OP_SCHEMAS.size();
+    size_t high = impl::OP_SCHEMAS.size();
     while(low < high)
     {
         const size_t middle = low + ((high - low) / 2);
-        if(detail::OP_SCHEMAS[middle].opcode < opcode)
+        if(impl::OP_SCHEMAS[middle].opcode < opcode)
         {
             low = middle + 1;
         }
@@ -601,9 +601,9 @@ constexpr const OpSchema* findOpSchema(std::string_view opcode) noexcept
             high = middle;
         }
     }
-    if(low < detail::OP_SCHEMAS.size() && detail::OP_SCHEMAS[low].opcode == opcode)
+    if(low < impl::OP_SCHEMAS.size() && impl::OP_SCHEMAS[low].opcode == opcode)
     {
-        return &detail::OP_SCHEMAS[low];
+        return &impl::OP_SCHEMAS[low];
     }
     return nullptr;
 }
@@ -612,7 +612,7 @@ constexpr const OpSchema* findOpSchema(std::string_view opcode) noexcept
 /// value no op declares.
 constexpr const OpSchema* findOpSchema(NodeAttributes attributesType) noexcept
 {
-    for(const auto& op : detail::OP_SCHEMAS)
+    for(const auto& op : impl::OP_SCHEMAS)
     {
         if(op.attributesType == attributesType)
         {
@@ -622,7 +622,7 @@ constexpr const OpSchema* findOpSchema(NodeAttributes attributesType) noexcept
     return nullptr;
 }
 
-} // namespace ${namespace}::data_objects::op_schema
+} // namespace ${namespace}::data_objects::detail::op_schema
 """
 )
 

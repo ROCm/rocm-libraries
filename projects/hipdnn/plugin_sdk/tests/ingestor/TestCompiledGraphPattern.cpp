@@ -52,7 +52,8 @@ TEST(TestCompiledGraphPattern, RootOpcodesAreTheChainEntry)
         {"kind": "op", "id": "act", "op": "pointwise",
          "operands": {"in_0": "$add_out"}, "results": {"out_0": "$y"}}
     ])");
-    EXPECT_EQ(pattern->rootOpcodes(), std::vector<std::string>{"convolution"});
+    EXPECT_EQ(detail::CompiledGraphPatternAccess::rootOpcodes(*pattern),
+              std::vector<std::string>{"convolution"});
 }
 
 TEST(TestCompiledGraphPattern, RootOpcodesUnionEveryIndependentEntry)
@@ -66,7 +67,7 @@ TEST(TestCompiledGraphPattern, RootOpcodesUnionEveryIndependentEntry)
         {"kind": "op", "id": "scale", "op": {"one_of": ["rmsnorm", "layernorm"]},
          "operands": {"x": "$z"}, "results": {"y": "$scaled"}}
     ])");
-    EXPECT_EQ(pattern->rootOpcodes(),
+    EXPECT_EQ(detail::CompiledGraphPatternAccess::rootOpcodes(*pattern),
               (std::vector<std::string>{"convolution", "layernorm", "rmsnorm"}));
 }
 
@@ -81,7 +82,8 @@ TEST(TestCompiledGraphPattern, MatchOrderPutsProducersFirst)
         {"kind": "op", "id": "conv", "op": "convolution",
          "operands": {"x": "$x", "w": "$w"}, "results": {"y": "$conv_out"}}
     ])");
-    EXPECT_EQ(pattern->matchOrder(), (std::vector<size_t>{2, 3, 1, 0}));
+    EXPECT_EQ(detail::CompiledGraphPatternAccess::matchOrder(*pattern),
+              (std::vector<size_t>{2, 3, 1, 0}));
 }
 
 /// The reader that sits downstream of the cycle is authored first, so the search for a cycle

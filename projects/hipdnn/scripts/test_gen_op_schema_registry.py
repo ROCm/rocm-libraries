@@ -13,7 +13,15 @@ describe faithfully fails the run.
 import json
 import unittest
 
-from gen_op_schema_registry import BOOL, ENUM_NAME, FLOAT, INT, Registry, emit_json
+from gen_op_schema_registry import (
+    BOOL,
+    ENUM_NAME,
+    FLOAT,
+    INT,
+    Registry,
+    emit_header,
+    emit_json,
+)
 
 NS = "test_ns"
 NODE = f"{NS}.Node"
@@ -193,6 +201,17 @@ class TestRegistryEntry(unittest.TestCase):
         )
         self.assertEqual(
             list(json.loads(emit_json(registry))["ops"]), ["a_op", "b_op", "c_op"]
+        )
+
+    def test_emitted_header_lives_in_detail_namespace(self):
+        header = emit_header(build([pointwise_like()]))
+        self.assertIn(
+            "namespace hipdnn_flatbuffers_sdk::data_objects::detail::op_schema",
+            header,
+        )
+        self.assertIn(
+            "} // namespace hipdnn_flatbuffers_sdk::data_objects::detail::op_schema",
+            header,
         )
 
 

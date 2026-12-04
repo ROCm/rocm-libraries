@@ -42,7 +42,7 @@
 /// Before the search, the matcher declines a graph that has a root node whose opcode no
 /// pattern root carries. A root node reads no tensor another node produces.
 ///
-/// The search is deterministic. It visits pattern nodes in CompiledGraphPattern::matchOrder()
+/// The search is deterministic. It visits pattern nodes in detail::CompiledGraphPatternAccess::matchOrder()
 /// and graph nodes in graph order, and the first complete assignment wins. It reads the raw
 /// flatbuffer graph, not IGraph's lazily built wrappers, because those are not safe to build
 /// from two threads at once.
@@ -62,7 +62,7 @@ namespace detail
 struct PatternGraphIndex
 {
     std::vector<const hipdnn_flatbuffers_sdk::data_objects::Node*> nodes;
-    std::vector<const hipdnn_flatbuffers_sdk::data_objects::op_schema::OpSchema*> schemas;
+    std::vector<const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::OpSchema*> schemas;
     std::unordered_map<int64_t, const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>
         tensors;
     std::unordered_map<int64_t, size_t> producers;
@@ -76,7 +76,7 @@ struct PatternGraphIndex
 inline std::optional<PatternGraphIndex>
     indexPatternGraph(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph)
 {
-    namespace op_schema = hipdnn_flatbuffers_sdk::data_objects::op_schema;
+    namespace op_schema = hipdnn_flatbuffers_sdk::data_objects::detail::op_schema;
     const auto* nodes = graph.nodes();
     const auto* tensors = graph.tensors();
     if(nodes == nullptr || tensors == nullptr)
@@ -157,7 +157,7 @@ inline std::optional<PatternGraphIndex>
 /// maps to a pattern root, and a graph root with no matching pattern root rules out a match.
 inline bool rootOpcodesAdmit(const CompiledGraphPattern& pattern, const PatternGraphIndex& graph)
 {
-    const auto& rootOpcodes = pattern.rootOpcodes();
+    const auto& rootOpcodes = CompiledGraphPatternAccess::rootOpcodes(pattern);
     for(size_t nodeIndex = 0; nodeIndex < graph.nodes.size(); ++nodeIndex)
     {
         const auto* schema = graph.schemas[nodeIndex];
@@ -211,8 +211,8 @@ public:
         , _graphNodeUsed(graph.nodes.size(), false)
         , _assignedGraphNode(pattern.nodeCount(), 0)
         , _assignedCandidate(pattern.nodeCount(), 0)
-        , _state(pattern.variables().size(), VariableState::UNSET)
-        , _uid(pattern.variables().size(), 0)
+        , _state(CompiledGraphPatternAccess::variables(pattern).size(), VariableState::UNSET)
+        , _uid(CompiledGraphPatternAccess::variables(pattern).size(), 0)
     {
     }
 
@@ -244,12 +244,12 @@ public:
 private:
     Outcome search(size_t depth)
     {
-        if(depth == _pattern.matchOrder().size())
+        if(depth == CompiledGraphPatternAccess::matchOrder(_pattern).size())
         {
             return Outcome::FOUND;
         }
-        const auto patternNode = _pattern.matchOrder()[depth];
-        const auto& compiled = _pattern.nodes()[patternNode];
+        const auto patternNode = CompiledGraphPatternAccess::matchOrder(_pattern)[depth];
+        const auto& compiled = CompiledGraphPatternAccess::nodes(_pattern)[patternNode];
 
         // An operand whose variable is already bound limits the candidates to that uid's
         // consumers. Consumer lists are in graph order, so the search order is unchanged.
@@ -305,7 +305,7 @@ private:
         {
             return Outcome::BUDGET_EXHAUSTED;
         }
-        const auto& compiled = _pattern.nodes()[patternNode];
+        const auto& compiled = CompiledGraphPatternAccess::nodes(_pattern)[patternNode];
         const auto type = _graph.schemas[graphNode]->attributesType;
         for(size_t candidate = 0; candidate < compiled.candidates.size(); ++candidate)
         {
@@ -363,7 +363,7 @@ private:
 
     bool bindEdge(size_t variable, std::optional<int64_t> uid)
     {
-        const auto& declared = _pattern.variables()[variable];
+        const auto& declared = CompiledGraphPatternAccess::variables(_pattern)[variable];
         if(!uid.has_value())
         {
             // Only a `?` graph input may be absent. parsePatternNodes() gives it exactly one
@@ -425,10 +425,10 @@ private:
 inline bool publishPatternAttribute(
     BoundTokens& bound,
     const CompiledPatternAttribute& attribute,
-    const hipdnn_flatbuffers_sdk::data_objects::op_schema::AttributeSchema& schema,
+    const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::AttributeSchema& schema,
     const hipdnn_flatbuffers_sdk::data_objects::Node& node)
 {
-    using hipdnn_flatbuffers_sdk::data_objects::op_schema::ValueKind;
+    using hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::ValueKind;
     const auto value = schema.read(node);
     if(!value.has_value())
     {
@@ -502,7 +502,7 @@ inline std::optional<BoundTokens> matchGraphPatternOrThrow(const CompiledGraphPa
 
     BoundTokens bound;
     publishGraph(bound, context.graph);
-    const auto& variables = pattern.variables();
+    const auto& variables = CompiledGraphPatternAccess::variables(pattern);
     for(size_t variable = 0; variable < variables.size(); ++variable)
     {
         if(search.state(variable) == PatternSearch::VariableState::BOUND
@@ -514,7 +514,7 @@ inline std::optional<BoundTokens> matchGraphPatternOrThrow(const CompiledGraphPa
     }
     for(size_t patternNode = 0; patternNode < pattern.nodeCount(); ++patternNode)
     {
-        const auto& compiled = pattern.nodes()[patternNode];
+        const auto& compiled = CompiledGraphPatternAccess::nodes(pattern)[patternNode];
         const auto& candidate = compiled.candidates[search.assignedCandidate(patternNode)];
         const auto& node = *index->nodes[search.assignedGraphNode(patternNode)];
         for(size_t i = 0; i < compiled.attributes.size(); ++i)
