@@ -14,6 +14,8 @@ State:
 | 2b  | swizzle formula and LDS index math: `LdsTile` (`rocke.tiling.lds_tile`) |
 | 4   | barriers and scheduling fences: `barrier`, `fence` (`rocke.tiling.sync`). The kernel has no |
 |     | hand-written `s_waitcnt`: its loads write registers, so LLVM inserts the waits.            |
+| 3   | global loads, LDS writes and reads, the K split of a read, the MFMA call: `RegStagedTileCopy`, |
+|     | `MmaOperandReader` (`rocke.tiling.copy`), `KPack`, `MmaAtom` (`rocke.tiling.mma_atom`)       |
 """
 
 from __future__ import annotations
@@ -22,8 +24,8 @@ from rocke.tiling.budget import checked_budget
 from rocke.tiling.swizzle import XorSwizzle
 from rocke.tiling.lds_tile import LdsTile, make_lds_tile
 from rocke.tiling.sync import barrier, fence as sched_fence
-
-from .tiling_gemm_gfx942 import _atom_operand_type, _make_mma
+from rocke.tiling.copy import MmaOperandReader, RegStagedTileCopy
+from rocke.tiling.mma_atom import KPack, MmaAtom
 
 
 @checked_budget
@@ -61,7 +63,7 @@ def build_atom_k64(
         barrier 2: slab s+1 is in LDS
         phase B2 : MFMA K-half 1 (rest)                | read K-half-0 fragments of slab s+1
     """
-    from rocke.core.ir import F16, F32, I32, IRBuilder, PtrType, VectorType, I64
+    from rocke.core.ir import F16, F32, FP8E4M3, I32, IRBuilder, PtrType
 
     if tile_k not in (64, 128):
         raise ValueError(f"tile_k must be 64 or 128 -- {tile_k}")
@@ -90,7 +92,15 @@ def build_atom_k64(
         raise ValueError("LDS slab exceeds 64 KiB")
     m_sub, n_sub = warp_m // 16, warp_n // 16
 
-    mma, op = _make_mma(warp_m, warp_n, arch, f8)
+    atom = MmaAtom(
+        arch,
+        FP8E4M3 if f8 else F16,
+        FP8E4M3 if f8 else F16,
+        F32,
+        (16, 16, 32 if f8 else 16),
+        (warp_m, warp_n),
+    )
+    mma = atom.tile_mma
     b = IRBuilder(f"tiling_atom_k64_{tile_m}x{tile_n}_w{waves_m}x{waves_n}_{arch}")
     b.kernel.attrs["max_workgroup_size"] = n_thr
     a_ptr = b.param("A", PtrType(F16, "global"), noalias=True, readonly=True, align=16)
@@ -140,72 +150,42 @@ def build_atom_k64(
     tile_a = make_lds_tile(tile_m, tile_k, F16, swizzle)
     tile_b = make_lds_tile(tile_n, tile_k, F16, swizzle)
 
-    lrow = b.div(tid, c(cpr))
-    c8 = b.mod(tid, c(cpr))
+    # Global -> LDS: one register-staged mover per operand (G2R + R2L). The mover owns the lane
+    # layout, the address split, the idle lanes of a partial pass and the swizzled LDS index.
+    copy_a = RegStagedTileCopy(tile_a, K_LEN, n_thr, arch)
+    copy_b = RegStagedTileCopy(tile_b, K_LEN, n_thr, arch)
+    lanes = copy_a.lane_coords(b, tid)
     rsrc_a = b.buffer_rsrc(a_ptr, c(M_LEN * K_LEN * 2))
     rsrc_b = b.buffer_rsrc(b_ptr, c(N_LEN * K_LEN * 2))
-    st_lane = tile_a.index(b, lrow, c8)
-    ld_plan = []  # (rsrc, voff, which, pass, store_index)
-    big = c(0x7FFFF000)  # out-of-bounds buffer offset: the load returns zeros
-    for rsrc, macro, n_ld, rows_tile, which in (
-        (rsrc_a, m_macro, n_ld_a, tile_m, 0),
-        (rsrc_b, n_macro, n_ld_b, tile_n, 1),
-    ):
-        base = b.add(b.mul(b.add(macro, lrow), c(K_LEN * 2)), b.mul(c8, c(16)))
-        for p in range(n_ld):
-            voff = b.add(base, c(p * rows_per_pass * K_LEN * 2))
-            idx = b.add(st_lane, c(tile_a.row_offset(p * rows_per_pass)))
-            rem = rows_tile - p * rows_per_pass
-            if rem < rows_per_pass:
-                active = b.cmp_lt(lrow, c(rem))
-                voff = b.select(active, voff, big)
-                scratch = b.add(b.mul(b.sub(lrow, c(rem)), c(tile_k)), b.mul(c8, c(8)))
-                idx = b.select(active, idx, b.add(scratch, c(rows_tile * tile_k)))
-            ld_plan.append((rsrc, voff, which, p, idx))
-
-    def global_load(kb):
-        soffset = b.mul(kb, c(2))
-        return [
-            b.buffer_load_vN(r, voff, soffset, F16, 8)
-            for r, voff, _w, _p, _i in ld_plan
-        ]
+    st_lane = tile_a.index(b, *lanes)
+    bound_a = copy_a.bind(b, lanes, rsrc_a, m_macro, lds, lds_index=st_lane)
+    bound_b = copy_b.bind(b, lanes, rsrc_b, n_macro, lds, b_base, lds_index=st_lane)
+    n_pf = n_ld_a + n_ld_b
 
     def global_load_thunks(kb, out):
-        soffset = b.mul(kb, c(2))
-        thunks = []
-        for j, (r, voff, _w, _p, _i) in enumerate(ld_plan):
-            out.append(None)
+        return bound_a.load_ops(b, kb, out) + bound_b.load_ops(b, kb, out, n_ld_a)
 
-            def run(j=j, r=r, voff=voff):
-                out[j] = b.buffer_load_vN(r, voff, soffset, F16, 8)
-
-            thunks.append(run)
-        return thunks
-
-    def store_thunks(vals):
+    def global_load(kb):
         out = []
-        for (_r, _v, which, _p, idx), v in zip(ld_plan, vals):
-
-            def run(which=which, idx=idx, v=v):
-                b.smem_store_vN(
-                    lds, [idx if which == 0 else b.add(idx, c(b_base))], v, 8
-                )
-
-            out.append(run)
+        for run in global_load_thunks(kb, out):
+            run()
         return out
 
-    # Read plan: lane l reads row l % 16, chunk 4 * half + l // 16 of every 16-row block.
-    r16 = b.mod(lane, c(16))
+    def store_thunks(vals):
+        return bound_a.store_ops(b, vals[:n_ld_a]) + bound_b.store_ops(b, vals[n_ld_a:])
+
+    # LDS -> registers: lane l reads row l % 16, chunk 4 * part + l // 16 of every 16-row block.
+    r16 = b.mod(lane, c(16))  # the epilogue (WP6) still uses the lane row and K group
     g = b.div(lane, c(16))
-    rd = []
-    for half in range(nh):
-        lane_off = tile_a.index(b, r16, b.add(g, c(4 * half)))
-        rd.append(
-            (
-                b.add(lane_off, b.mul(b.mul(wm, c(warp_m)), c(tile_k))),
-                b.add(lane_off, b.mul(b.mul(wn, c(warp_n)), c(tile_k))),
-            )
+    reader_a, reader_b = MmaOperandReader(tile_a), MmaOperandReader(tile_b)
+    lane_offs = reader_a.lane_offsets(b, lane)
+    rd = [
+        (
+            reader_a.base(b, off, b.mul(wm, c(warp_m))),
+            reader_b.base(b, off, b.mul(wn, c(warp_n))),
         )
+        for off in lane_offs
+    ]
 
     def read_thunks(half, out_a, out_b):
         """Thunks that fill `out_a` / `out_b` with the K-half fragments, ordered by first use."""
@@ -220,31 +200,19 @@ def build_atom_k64(
 
             def run(kind=kind, i=i):
                 if kind == "a":
-                    out_a[i] = b.smem_load_vN(
-                        lds_a,
-                        b.add(rd[half][0], c(tile_a.row_offset(i * 16))),
-                        dtype=F16,
-                        n=8,
-                    )
+                    out_a[i] = reader_a.read(b, lds, rd[half][0], i)
                 else:
-                    out_b[i] = b.smem_load_vN(
-                        lds,
-                        b.add(rd[half][1], c(b_base + tile_b.row_offset(i * 16))),
-                        dtype=F16,
-                        n=8,
-                    )
+                    out_b[i] = reader_b.read(b, lds, rd[half][1], i, b_base)
 
             thunks.append(run)
         return thunks
 
-    v4 = _atom_operand_type(f8)
-    v2x64 = VectorType(I64, 2)
+    # One 16-byte read feeds two 8-byte MFMA operands.
+    kpack = KPack(16, atom.operand_bytes)
+    piece = atom.operand_type()
 
     def halves(v):
-        w = b.vec_bitcast(v, v2x64)
-        return b.vec_bitcast(b.vec_extract(w, 0), v4), b.vec_bitcast(
-            b.vec_extract(w, 1), v4
-        )
+        return kpack.split(b, v, piece)
 
     def fence_():
         if fence:
@@ -269,7 +237,7 @@ def build_atom_k64(
     n_tiles = K_LEN // tile_k
     zero = c(0)
     last_k = c(K_LEN - tile_k)
-    zero_acc = b.zero_vec(F32, 4)
+    zero_acc = atom.zero(b)
     acc_init = [(f"acc{i}", zero_acc) for i in range(m_sub * n_sub)]
     n_acc = m_sub * n_sub
     tk_c = c(tile_k)
@@ -303,7 +271,7 @@ def build_atom_k64(
         pf = []
         ld_thunks = []
         if "noldg" in ablate:
-            pf = [b.zero_vec(F16, 8) for _ in ld_plan]
+            pf = [b.zero_vec(F16, 8) for _ in range(n_pf)]
         elif "mfmaonly" in ablate or "nodsw" in ablate:
             pass
         elif ld_span:
@@ -324,7 +292,7 @@ def build_atom_k64(
                             if "nomfma" in ablate and mi > 0:
                                 return
                             i = mi * n_sub + nj
-                            accs[i] = b.mma(op, ha[mi][sub], hb[nj][sub], accs[i])
+                            accs[i] = atom(b, ha[mi][sub], hb[nj][sub], accs[i])
 
                         out.append(run)
             return out

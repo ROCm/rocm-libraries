@@ -4,12 +4,13 @@
 """`atom_k64` (AICK-3607, WP2b): the K64 kernel with its swizzle and LDS index math from `LdsTile`.
 
 Two checks. The build check compiles the control (`build_gfx942_gemm_k64`) and `atom_k64` for gfx942
-and gfx950 and compares their instructions: they must be equal, so the atoms add no VALU instruction.
+and gfx950. The hot loops must be the same instruction list, and the kernels the same instructions.
 The GPU check runs `atom_k64` on integer data on a gfx942 or gfx950 device: the result must be bit-exact.
 """
 
 from __future__ import annotations
 
+import collections
 import re
 
 import pytest
@@ -24,44 +25,52 @@ CONFIGS = [
     (4608, dict(tile_m=192, tile_n=192, waves_m=4, waves_n=2, depth=2)),
     (2048, dict(tile_m=128, tile_n=112, waves_m=4, waves_n=1, tile_k=128)),
     (1024, dict(tile_m=64, tile_n=64, waves_m=2, waves_n=2, group_m=0)),
+    (4096, dict(tile_m=256, tile_n=256, waves_m=4, waves_n=2, f8=True)),
 ]
 
 
-def _instructions(builder, size, arch, cfg):
-    from rocke.analysis.hot_loop import _objdump_text
+def _code_object(builder, size, arch, cfg, tmp_path, name):
     from rocke.helpers.compile import compile_kernel
 
-    kernel, _ = builder(size, size, 4096, arch=arch, **cfg)
+    kernel, _ = builder(
+        size, size, 4096 if not cfg.get("f8") else 2048, arch=arch, **cfg
+    )
     art = compile_kernel(kernel, arch=arch)
-    path = art.hsaco if not isinstance(art.hsaco, bytes) else None
-    if path is None:
-        import tempfile
+    data = art.hsaco if isinstance(art.hsaco, bytes) else open(art.hsaco, "rb").read()
+    path = tmp_path / f"{name}.hsaco"
+    path.write_bytes(data)
+    return path
 
-        with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
-            fh.write(art.hsaco)
-            fh.flush()
-            text = _objdump_text(fh.name)
-    else:
-        text = _objdump_text(path)
-    out = []
-    for line in text.splitlines():
+
+def _mnemonics(path):
+    from rocke.analysis.hot_loop import _objdump_text
+
+    out = collections.Counter()
+    for line in _objdump_text(path).splitlines():
         if "file format" in line or re.match(r"^[0-9a-f]+ <", line) or "\t" not in line:
             continue
-        out.append(re.sub(r"//.*$", "", line).strip())
+        text = re.sub(r"//.*$", "", line).strip()
+        if text:
+            out[text.split()[0]] += 1
     return out
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 @pytest.mark.parametrize("size,cfg", CONFIGS, ids=lambda v: str(v)[:40])
-def test_atom_k64_has_the_instructions_of_the_control(arch, size, cfg):
+def test_atom_k64_keeps_the_hot_loop_of_the_control(arch, size, cfg, tmp_path):
+    """The hot loop is the same instruction list; the whole kernel has the same instructions (the
+    address setup before the loop may differ in register numbers and order)."""
+    from rocke.analysis.hot_loop import hot_loop_of_hsaco
+
     try:
-        control = _instructions(build_gfx942_gemm_k64, size, arch, cfg)
-        atom = _instructions(build_atom_k64, size, arch, cfg)
+        control = _code_object(build_gfx942_gemm_k64, size, arch, cfg, tmp_path, "ctl")
+        atom = _code_object(build_atom_k64, size, arch, cfg, tmp_path, "atom")
+        loop_c, loop_a = hot_loop_of_hsaco(control), hot_loop_of_hsaco(atom)
     except FileNotFoundError as exc:  # no llvm-objdump on this host
         pytest.skip(str(exc))
-    control = [re.sub(r"tiling_gemm_gfx942_k64\w*", "K", s) for s in control]
-    atom = [re.sub(r"tiling_atom_k64\w*", "K", s) for s in atom]
-    assert atom == control
+    assert loop_c is not None and loop_a is not None
+    assert loop_a.lines == loop_c.lines
+    assert _mnemonics(atom) == _mnemonics(control)
 
 
 def _gpu_arch():
