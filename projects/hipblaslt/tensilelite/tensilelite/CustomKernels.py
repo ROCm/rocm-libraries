@@ -97,6 +97,7 @@ _METADATA_NAME_TO_SEMANTIC = {
     "SKGrid":                                    "SKGrid",
     "skTiles":                                   "SKTilesAndSplit",
     "ESMRuntimeSupported":                       "ESMRuntimeSupported",
+    "aidc":                                      "AIDPlacementBit",
     "TotalItems":                                "TotalItems",
     "SKTiles":                                   "SKTiles",
     "SKSplit":                                   "SKSplit",
