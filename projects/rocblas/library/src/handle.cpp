@@ -176,10 +176,14 @@ _rocblas_handle::_rocblas_handle()
     // hipBLASLt's tuning modes validate the tuned solution on the matmul descriptor during heuristic
     // selection, which can leave state on it: with tuning requested, every call gets a fresh descriptor.
     {
-        const char* tuningMode     = read_env("HIPBLASLT_TUNING_MODE");
-        const char* tuningOverride = read_env("HIPBLASLT_TUNING_OVERRIDE_FILE");
-        hipblasltMatmulDescCacheEnabled
-            = !((tuningMode && *tuningMode) || (tuningOverride && *tuningOverride));
+        // read_env() returns a buffer it reuses on Windows: test each value before the next lookup
+        auto env_is_set = [](const char* name) {
+            const char* value = read_env(name);
+            return value && *value;
+        };
+        const bool tuningMode     = env_is_set("HIPBLASLT_TUNING_MODE");
+        const bool tuningOverride = env_is_set("HIPBLASLT_TUNING_OVERRIDE_FILE");
+        hipblasltMatmulDescCacheEnabled = !(tuningMode || tuningOverride);
     }
 
     if(isHipBLASLtEnabled())
