@@ -138,10 +138,14 @@ struct ExplorationRequest
     bool anchorScaling = false;
 
     /// Told where the search has got to, on the thread that called it, never on a search
-    /// thread: about once a second while the first pass or a growth round runs, and after each
-    /// lane search of a focused regime (exploreRegime). When to say anything is the callee's
-    /// choice; nothing it does changes the result. Empty: no reports.
+    /// thread: once every @ref progressTick while the first pass, a growth round or a lane
+    /// search of a focused regime (exploreRegime) runs, and after each such lane search. When
+    /// to say anything is the callee's choice; nothing it does changes the result. Empty: no
+    /// reports. An exception it throws stops the search and is rethrown to the caller.
     std::function<void(const SearchProgress&)> progress;
+
+    /// How often @ref progress is told.
+    std::chrono::milliseconds progressTick{1000};
 };
 
 /// One categorical assignment and what the numeric search found under it.
@@ -1418,76 +1422,225 @@ inline std::vector<int64_t> splitNeed(int64_t need,
     return std::vector<int64_t>(sizes.size(), parts == 0 ? 0 : (need + parts - 1) / parts);
 }
 
-/// How often the thread that called a search, waiting on its search threads, hands its
-/// progress to ExplorationRequest::progress.
-constexpr std::chrono::seconds PROGRESS_TICK{1};
-
-/// Runs @p body(thread, item) for every item in [0, @p count) on @p threads threads of its own,
-/// starting the items in order. The calling thread only waits: so that a caller reports
-/// progress from one thread however many search, it hands @p tick which items have finished
-/// about once every PROGRESS_TICK, holding the threads' lock, so what a finished item wrote is
-/// in view. The first exception a body throws stops new items from starting and is rethrown
-/// once every thread has stopped.
-inline void forEachOnThreads(size_t count,
-                             size_t threads,
-                             const std::function<void(size_t, size_t)>& body,
-                             const std::function<void(const std::vector<char>&)>& tick)
+/// Tells ExplorationRequest::progress where a search has got to on a fixed schedule: a report
+/// is due once every ExplorationRequest::progressTick from when the reporter was made, however
+/// often its caller wakes, so a stream of quick wake-ups cannot put one off.
+class ProgressReporter
 {
+public:
+    explicit ProgressReporter(const ExplorationRequest& request)
+        : _progress(request.progress)
+        , _tick(std::max(request.progressTick, std::chrono::milliseconds{1}))
+        , _next(std::chrono::steady_clock::now() + _tick)
+    {
+    }
+
+    /// Whether there is anyone to tell.
+    bool active() const
+    {
+        return static_cast<bool>(_progress);
+    }
+
+    /// When the next report is due.
+    std::chrono::steady_clock::time_point next() const
+    {
+        return _next;
+    }
+
+    /// Whether a report is due now. If so, the next is due a tick later, or a tick from now
+    /// when the caller has fallen more than a tick behind.
+    bool due()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if(!active() || now < _next)
+        {
+            return false;
+        }
+        _next += _tick;
+        if(_next <= now)
+        {
+            _next = now + _tick;
+        }
+        return true;
+    }
+
+    /// Hands @p progress to ExplorationRequest::progress, when it is set.
+    void tell(const SearchProgress& progress) const
+    {
+        if(active())
+        {
+            _progress(progress);
+        }
+    }
+
+private:
+    const std::function<void(const SearchProgress&)>& _progress;
+    std::chrono::steady_clock::duration _tick;
+    std::chrono::steady_clock::time_point _next;
+};
+
+/// A search's own threads, each running the work given to start() with its index, guarded by
+/// @ref mutex and woken through @ref changed. The first exception a thread throws is kept and
+/// stops the others (stopping()), and finish() rethrows it once every thread has returned.
+/// Every started thread is joined on every path: should the calling thread unwind (a thread
+/// that would not start, a progress report that threw), the destructor stops and joins them.
+class SearchThreads
+{
+public:
     std::mutex mutex;
-    std::condition_variable finishedOne;
+    std::condition_variable changed;
+
+    SearchThreads() = default;
+    SearchThreads(const SearchThreads&) = delete;
+    SearchThreads& operator=(const SearchThreads&) = delete;
+
+    ~SearchThreads()
+    {
+        stopAndJoin();
+    }
+
+    /// Starts @p count threads running @p work(thread). Called once.
+    void start(size_t count, std::function<void(size_t)> work)
+    {
+        _work = std::move(work);
+        _threads.reserve(count);
+        for(size_t thread = 0; thread < count; ++thread)
+        {
+            _threads.emplace_back(&SearchThreads::run, this, thread);
+        }
+    }
+
+    /// Whether a thread failed or the search is over, so the threads should return; read under
+    /// @ref mutex.
+    bool stopping() const
+    {
+        return _stopping;
+    }
+
+    /// Waits, holding @p lock on @ref mutex, until @p ready() or stopping(). Whenever @p reporter
+    /// is due meanwhile, it tells what @p snapshot() says: taken under the lock, so what a
+    /// thread wrote is in view, and told outside it, so a slow report never holds up a thread.
+    template <typename Ready, typename Snapshot>
+    void wait(std::unique_lock<std::mutex>& lock,
+              ProgressReporter& reporter,
+              const Ready& ready,
+              const Snapshot& snapshot)
+    {
+        const auto over = [&]() { return _stopping || ready(); };
+        if(!reporter.active())
+        {
+            changed.wait(lock, over);
+            return;
+        }
+        for(;;)
+        {
+            changed.wait_until(lock, reporter.next(), over);
+            if(reporter.due())
+            {
+                const SearchProgress progress = snapshot();
+                lock.unlock();
+                reporter.tell(progress);
+                lock.lock();
+            }
+            if(over())
+            {
+                return;
+            }
+        }
+    }
+
+    /// Stops and joins every thread, then rethrows the first exception one threw. Called
+    /// without holding @ref mutex.
+    void finish()
+    {
+        stopAndJoin();
+        if(_failure)
+        {
+            std::rethrow_exception(_failure);
+        }
+    }
+
+private:
+    void run(size_t thread)
+    {
+        try
+        {
+            _work(thread);
+        }
+        catch(...)
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            if(!_failure)
+            {
+                _failure = std::current_exception();
+            }
+            _stopping = true;
+        }
+        changed.notify_all();
+    }
+
+    void stopAndJoin()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            _stopping = true;
+        }
+        changed.notify_all();
+        for(auto& thread : _threads)
+        {
+            if(thread.joinable())
+            {
+                thread.join();
+            }
+        }
+    }
+
+    std::function<void(size_t)> _work;
+    std::vector<std::thread> _threads;
+    std::exception_ptr _failure;
+    bool _stopping = false;
+};
+
+/// Runs @p body(thread, item) for every item in [0, @p count) on @p threads SearchThreads,
+/// starting the items in order. The calling thread only waits, telling @p reporter what
+/// @p snapshot makes of which items have finished whenever a report is due. The first
+/// exception a body throws stops new items from starting and is rethrown once every thread
+/// has stopped.
+inline void
+    forEachOnThreads(size_t count,
+                     size_t threads,
+                     const std::function<void(size_t, size_t)>& body,
+                     ProgressReporter& reporter,
+                     const std::function<SearchProgress(const std::vector<char>&)>& snapshot)
+{
     // char, not bool: vector<bool> packs its flags into shared words.
     std::vector<char> finished(count, 0);
     size_t started = 0;
     size_t finishedCount = 0;
-    std::exception_ptr failure;
-    const auto work = [&](size_t thread) {
-        std::unique_lock<std::mutex> lock(mutex);
-        while(started < count && !failure)
+    // Last, so it joins its threads before what they touch goes.
+    SearchThreads group;
+    group.start(std::min(threads, count), [&](size_t thread) {
+        std::unique_lock<std::mutex> lock(group.mutex);
+        while(started < count && !group.stopping())
         {
             const auto item = started++;
             lock.unlock();
-            std::exception_ptr thrown;
-            try
-            {
-                body(thread, item);
-            }
-            catch(...)
-            {
-                thrown = std::current_exception();
-            }
+            body(thread, item);
             lock.lock();
-            if(thrown && !failure)
-            {
-                failure = thrown;
-            }
             finished[item] = 1;
             ++finishedCount;
-            finishedOne.notify_one();
+            group.changed.notify_all();
         }
-    };
-
-    std::vector<std::thread> pool;
-    pool.reserve(std::min(threads, count));
-    for(size_t thread = 0; thread < std::min(threads, count); ++thread)
+    });
     {
-        pool.emplace_back(work, thread);
+        std::unique_lock<std::mutex> lock(group.mutex);
+        group.wait(
+            lock,
+            reporter,
+            [&]() { return finishedCount == count; },
+            [&]() { return snapshot(finished); });
     }
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        const auto over = [&]() { return failure || finishedCount == count; };
-        while(!finishedOne.wait_for(lock, PROGRESS_TICK, over))
-        {
-            tick(finished);
-        }
-    }
-    for(auto& thread : pool)
-    {
-        thread.join();
-    }
-    if(failure)
-    {
-        std::rethrow_exception(failure);
-    }
+    group.finish();
 }
 
 } // namespace detail
@@ -2082,21 +2235,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         corpus.combinations.push_back(std::move(run.result));
     };
 
-    const auto report
-        = [&request](
-              std::string stage, size_t done, size_t total, const char* unit, int64_t queries) {
-              if(!request.progress)
-              {
-                  return;
-              }
-              SearchProgress progress;
-              progress.stage = std::move(stage);
-              progress.done = static_cast<int64_t>(done);
-              progress.total = static_cast<int64_t>(total);
-              progress.unit = unit;
-              progress.queries = queries;
-              request.progress(progress);
-          };
+    // One schedule for the whole search, so a report falls due on time across its stages.
+    detail::ProgressReporter reporter(request);
 
     // The first pass, on one search thread per oracle, speculating over a sliding window: the
     // threads run the combinations nearest past the commit point under the floor key current
@@ -2125,11 +2265,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         // The floor key each combination's latest run started under: a finished run is
         // committed only while that is still the key.
         std::vector<std::vector<int64_t>> startedUnder(count);
-        std::mutex mutex;
-        std::condition_variable changed;
         size_t committed = 0;
         auto current = floorKey();
-        std::exception_ptr failure;
 
         const auto discard = [&](size_t index) {
             auto& run = *finished[index];
@@ -2137,13 +2274,15 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             finished[index].reset();
             state[index] = State::PENDING;
         };
+        // After everything its threads touch, so it joins them before any of that goes.
+        detail::SearchThreads group;
         const auto work = [&](size_t thread) {
-            std::unique_lock<std::mutex> lock(mutex);
+            std::unique_lock<std::mutex> lock(group.mutex);
             for(;;)
             {
                 size_t pick = count;
-                changed.wait(lock, [&]() {
-                    if(failure || committed == count)
+                group.changed.wait(lock, [&]() {
+                    if(group.stopping() || committed == count)
                     {
                         return true;
                     }
@@ -2169,55 +2308,33 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 const auto& key = startedUnder[pick];
                 const Earlier* before = earlier[pick].has_value() ? &*earlier[pick] : nullptr;
                 lock.unlock();
-                std::optional<FirstRun> run;
-                std::exception_ptr thrown;
-                try
-                {
-                    run = runFirst(pick, key, oracles[thread], before);
-                }
-                catch(...)
-                {
-                    thrown = std::current_exception();
-                }
+                auto run = runFirst(pick, key, oracles[thread], before);
                 lock.lock();
-                if(thrown)
+                finished[pick] = std::move(run);
+                state[pick] = State::DONE;
+                if(startedUnder[pick] != current)
                 {
-                    failure = failure ? failure : thrown;
+                    discard(pick);
                 }
-                else
-                {
-                    finished[pick] = std::move(run);
-                    state[pick] = State::DONE;
-                    if(startedUnder[pick] != current)
-                    {
-                        discard(pick);
-                    }
-                }
-                changed.notify_all();
+                group.changed.notify_all();
             }
         };
 
-        std::vector<std::thread> pool;
-        pool.reserve(threads);
-        for(size_t thread = 0; thread < threads; ++thread)
+        group.start(threads, work);
         {
-            pool.emplace_back(work, thread);
-        }
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            const auto nextFinished = [&]() { return failure || state[committed] == State::DONE; };
-            while(committed < count && !failure)
+            std::unique_lock<std::mutex> lock(group.mutex);
+            const auto nextFinished = [&]() { return state[committed] == State::DONE; };
+            const auto snapshot = [&]() {
+                return SearchProgress{"first pass",
+                                      static_cast<int64_t>(committed),
+                                      static_cast<int64_t>(count),
+                                      "combinations",
+                                      corpus.constraintAdmissions};
+            };
+            while(committed < count)
             {
-                if(!changed.wait_for(lock, detail::PROGRESS_TICK, nextFinished))
-                {
-                    // Told outside the lock, so a slow report never holds up a search thread.
-                    const auto done = committed;
-                    lock.unlock();
-                    report("first pass", done, count, "combinations", corpus.constraintAdmissions);
-                    lock.lock();
-                    continue;
-                }
-                if(failure)
+                group.wait(lock, reporter, nextFinished, snapshot);
+                if(group.stopping())
                 {
                     break;
                 }
@@ -2239,17 +2356,10 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                         }
                     }
                 }
-                changed.notify_all();
+                group.changed.notify_all();
             }
         }
-        for(auto& thread : pool)
-        {
-            thread.join();
-        }
-        if(failure)
-        {
-            std::rethrow_exception(failure);
-        }
+        group.finish();
     }
     if(archetypeQuotaZero > 0)
     {
@@ -2445,8 +2555,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                                    std::make_move_iterator(selection.fresh.begin()),
                                    std::make_move_iterator(selection.fresh.end()));
         };
-        const auto tick = [&](const std::vector<char>& finished) {
-            size_t done = 0;
+        const auto snapshot = [&](const std::vector<char>& finished) {
+            int64_t done = 0;
             auto queries = corpus.constraintAdmissions;
             for(size_t item = 0; item < finished.size(); ++item)
             {
@@ -2456,17 +2566,16 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                     queries += slotCounters[item].admissions;
                 }
             }
-            report("growth round " + std::to_string(round),
-                   done,
-                   slots.size(),
-                   "combinations",
-                   queries);
+            return SearchProgress{"growth round " + std::to_string(round),
+                                  done,
+                                  static_cast<int64_t>(slots.size()),
+                                  "combinations",
+                                  queries};
         };
-        detail::forEachOnThreads(slots.size(), oracles.size(), growOne, tick);
+        detail::forEachOnThreads(slots.size(), oracles.size(), growOne, reporter, snapshot);
         for(const auto& counted : slotCounters)
         {
-            corpus.constraintRejections += counted.rejections;
-            corpus.constraintAdmissions += counted.admissions;
+            counted.addTo(corpus);
         }
 
         // Only the combinations that got a share were searched, and a small need leaves most

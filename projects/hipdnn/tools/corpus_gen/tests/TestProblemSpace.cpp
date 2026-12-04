@@ -17,12 +17,17 @@
 
 #include "OperationsDir.hpp"
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hipdnn_corpus_gen
@@ -2460,6 +2465,49 @@ OperationMetadata twentyFourModes()
     })");
 }
 
+/// @p count combinations (the values of `mode`) over one numeric extent, with no archetype.
+OperationMetadata modes(size_t count)
+{
+    auto declaration = nlohmann::json::parse(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": { "M": { "type": "int64" } },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "f", "source": "x.hpp", "arguments": [] }
+    })");
+    auto values = nlohmann::json::array();
+    for(size_t value = 0; value < count; ++value)
+    {
+        values.push_back("m" + std::to_string(value));
+    }
+    declaration["parameters"]["mode"] = {{"type", "enum"}, {"values", values}};
+    return metadataFor(declaration.dump());
+}
+
+/// Serves everything, taking about a millisecond over each combination's first query.
+class AMillisecondACombination
+{
+public:
+    bool operator()(const ProblemPoint& point)
+    {
+        bool first = false;
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            first = _asked.insert(std::get<std::string>(point.at("mode"))).second;
+        }
+        if(first)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return true;
+    }
+
+private:
+    std::mutex _mutex;
+    std::set<std::string> _asked;
+};
+
 } // namespace
 
 TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
@@ -2506,6 +2554,63 @@ TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
         EXPECT_TRUE(spread == alone) << threads << " threads: " << spread.problems().size()
                                      << " problems against " << alone.problems().size();
     }
+}
+
+TEST(TestProblemSpace, TheFirstPassReportsOnScheduleThoughCombinationsFinishFasterThanTheTick)
+{
+    // A combination finishes about every millisecond, a fifth of the tick, so the calling
+    // thread is woken to commit one well within every tick; the reports still come each tick.
+    constexpr size_t COMBINATIONS = 64;
+    const auto metadata = modes(COMBINATIONS);
+    ExplorationRequest request;
+    request.pointsPerCombination = 1;
+    request.budgetPerCombination = 8;
+    request.progressTick = std::chrono::milliseconds{5};
+    for(const size_t threads : {1U, 3U})
+    {
+        AMillisecondACombination slow;
+        const std::vector<ProblemOracle> oracles(
+            threads, [&slow](const ProblemPoint& point) { return slow(point); });
+        const auto caller = std::this_thread::get_id();
+        bool onCaller = true;
+        std::vector<SearchProgress> reports;
+        request.progress = [&](const SearchProgress& progress) {
+            onCaller = onCaller && std::this_thread::get_id() == caller;
+            reports.push_back(progress);
+        };
+        const auto corpus = exploreProblemSpace(metadata, request, oracles);
+        ASSERT_EQ(corpus.combinations.size(), COMBINATIONS);
+        EXPECT_TRUE(onCaller);
+        ASSERT_GE(reports.size(), 2U) << threads << " threads";
+        for(size_t report = 0; report < reports.size(); ++report)
+        {
+            const auto& progress = reports[report];
+            EXPECT_EQ(progress.stage, "first pass");
+            EXPECT_EQ(progress.unit, "combinations");
+            EXPECT_EQ(progress.total, static_cast<int64_t>(COMBINATIONS));
+            EXPECT_LE(progress.done, progress.total);
+            if(report > 0)
+            {
+                EXPECT_GE(progress.done, reports[report - 1].done) << "report " << report;
+                EXPECT_GE(progress.queries, reports[report - 1].queries) << "report " << report;
+            }
+        }
+    }
+}
+
+TEST(TestProblemSpace, AProgressReportThatThrowsStopsTheSearchAndReachesTheCaller)
+{
+    // The report runs on the calling thread while the search threads run: they must be
+    // stopped and joined, and the exception handed on, not the process ended.
+    ExplorationRequest request;
+    request.pointsPerCombination = 1;
+    request.budgetPerCombination = 8;
+    request.progressTick = std::chrono::milliseconds{1};
+    request.progress = [](const SearchProgress&) { throw std::runtime_error("report failed"); };
+    AMillisecondACombination slow;
+    const std::vector<ProblemOracle> oracles(
+        3, [&slow](const ProblemPoint& point) { return slow(point); });
+    EXPECT_THROW(exploreProblemSpace(modes(64), request, oracles), std::runtime_error);
 }
 
 } // namespace hipdnn_corpus_gen

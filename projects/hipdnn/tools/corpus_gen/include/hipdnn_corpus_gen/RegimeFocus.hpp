@@ -664,25 +664,26 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
         return sum;
     };
 
+    // Told after each lane search and, while one runs, whenever a report falls due.
+    detail::ProgressReporter reporter(request);
     const auto report = [&]() {
-        if(!request.progress)
-        {
-            return;
-        }
-        SearchProgress progress;
         // Named as the quota it fills is keyed.
-        progress.stage = "focus ";
-        progress.stage
-            += focus.formAxis.empty() ? focus.label : formQuotaKey(focus.formAxis, focus.label);
-        progress.done = total();
-        progress.total = wanted;
-        progress.unit = "problems";
-        progress.queries = outcome.queries;
-        request.progress(progress);
+        reporter.tell(SearchProgress{"focus "
+                                         + (focus.formAxis.empty()
+                                                ? focus.label
+                                                : formQuotaKey(focus.formAxis, focus.label)),
+                                     total(),
+                                     wanted,
+                                     "problems",
+                                     outcome.queries});
     };
 
     const auto run = [&](Lane& lane) {
         const ShapeOracle oracle = [&](const Shape& shape) {
+            if(reporter.due())
+            {
+                report();
+            }
             const auto known = lane.memo.find(shape);
             if(known != lane.memo.end())
             {
