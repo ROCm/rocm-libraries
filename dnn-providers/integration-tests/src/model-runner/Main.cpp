@@ -632,10 +632,10 @@ public:
               dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))
     {
         const auto envelope = mr::loadEnvelope(model, dir, options.executor.engine);
-        if(auto rules = mr::claimRules(envelope, gpuArch()))
+        if(auto rules = mr::claimRules(envelope, gpuArch(), _platform))
         {
             _envelopeRules = std::move(*rules);
-            _envelopeLimits = mr::envelopeLimits(envelope, gpuArch());
+            _envelopeLimits = mr::envelopeLimits(envelope, gpuArch(), _platform);
             _envelopeFile = mr::envelopePath(dir, options.executor.engine).filename().string();
         }
     }
@@ -934,9 +934,9 @@ int runFuzz(const Options& options)
     return runner.anyFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
-// The model with the rules of the engine's envelope for the device's GPU added. Removes the pins
-// outside the envelope. Throws std::runtime_error when there is no envelope for the GPU or the
-// base is outside it.
+// The model with the rules of the engine's envelope for the device's GPU and platform added.
+// Removes the pins outside the envelope. Throws std::runtime_error when there is no envelope for
+// the GPU and platform or the base is outside it.
 mr::Model narrowedModel(const Options& options,
                         const mr::Model& model,
                         const std::filesystem::path& dir,
@@ -944,16 +944,17 @@ mr::Model narrowedModel(const Options& options,
                         std::vector<mr::Pin>& pins)
 {
     const std::string gpu = mr::currentGpuArch();
+    const std::string platform = hipdnn_integration_tests::currentPlatform();
     const std::string& engine = options.executor.engine;
     const auto envelope = mr::loadEnvelope(model, dir, engine);
-    const auto found = mr::envelopeRules(envelope, gpu);
+    const auto found = mr::envelopeRules(envelope, gpu, platform);
     if(!found)
     {
         throw std::runtime_error("--narrow: no envelope for " + engine + " on " + gpu + " ("
                                  + mr::envelopePath(dir, engine).string() + ")");
     }
     const std::vector<mr::ForbidRule>& rules = *found;
-    const std::vector<mr::NumericLimit> limits = mr::envelopeLimits(envelope, gpu);
+    const std::vector<mr::NumericLimit> limits = mr::envelopeLimits(envelope, gpu, platform);
     mr::Model narrowed;
     try
     {

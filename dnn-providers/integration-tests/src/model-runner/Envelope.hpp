@@ -44,10 +44,15 @@ struct Envelope
     EnvelopeUse use = EnvelopeUse::NarrowAndClaim;
     // The GPUs that the envelope covers. On another GPU the engine has no envelope.
     std::vector<std::string> gpus;
+    // The platforms that the envelope covers. Empty means every platform.
+    std::vector<std::string> platforms;
     std::vector<EnvelopeRule> rules;
     std::vector<EnvelopeLimit> limits;
 
     bool covers(const std::string& gpu) const;
+
+    // True when `platform` is one of `platforms`, or `platforms` is empty.
+    bool coversPlatform(const std::string& platform) const;
 
     // The rules that apply on `gpu`.
     std::vector<ForbidRule> rulesFor(const std::string& gpu) const;
@@ -67,26 +72,30 @@ std::optional<Envelope> loadEnvelope(const Model& model,
                                      const std::string& engine);
 
 // Parses envelope YAML text: `engine`, an optional `use` (narrow_and_claim, the default, or
-// narrow_only), `gpus` (a non-empty list) and `rules`. A rule takes the model rule forms, `only`
-// and a `requires` without `when`, and an optional `gpus` list that is a subset of the
-// envelope's GPUs. A rule can instead hold `limit: {expression, max}`: the expression reads model
-// variables, and a case is outside when its value is above max. `where` names the source in
-// error messages.
+// narrow_only), `gpus` (a non-empty list), an optional `platforms` list and `rules`. A rule takes
+// the model rule forms, `only` and a `requires` without `when`, and an optional `gpus` list that
+// is a subset of the envelope's GPUs. A rule can instead hold `limit: {expression, max}`: the
+// expression reads model variables, and a case is outside when its value is above max. `where`
+// names the source in error messages.
 Envelope parseEnvelope(const Model& model, const std::string& text, const std::string& where);
 
-// The rules that apply on `gpu`. std::nullopt when there is no envelope or it does not cover
-// `gpu`: the engine then has no envelope on that GPU.
+// The rules that apply on `gpu` and `platform`. std::nullopt when there is no envelope or it does
+// not cover `gpu` or `platform`: the engine then has no envelope there.
 std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelope>& envelope,
-                                                     const std::string& gpu);
+                                                     const std::string& gpu,
+                                                     const std::string& platform);
 
-// The rules that the verdict holds the engine to on `gpu`: as envelopeRules, but std::nullopt
-// when the envelope's use is narrow_only.
+// The rules that the verdict holds the engine to on `gpu` and `platform`: as envelopeRules, but
+// std::nullopt when the envelope's use is narrow_only.
 std::optional<std::vector<ForbidRule>> claimRules(const std::optional<Envelope>& envelope,
-                                                  const std::string& gpu);
+                                                  const std::string& gpu,
+                                                  const std::string& platform);
 
-// The limits that apply on `gpu`. Empty when there is no envelope or it does not cover `gpu`.
+// The limits that apply on `gpu` and `platform`. Empty when there is no envelope or it does not
+// cover `gpu` or `platform`.
 std::vector<NumericLimit> envelopeLimits(const std::optional<Envelope>& envelope,
-                                         const std::string& gpu);
+                                         const std::string& gpu,
+                                         const std::string& platform);
 
 // True when the case breaks none of the rules.
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c);

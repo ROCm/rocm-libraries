@@ -102,6 +102,17 @@ shape_tiers:
   - {id: L, values: {S_many: "32"}}
 )MODEL";
 
+const char* const PLATFORM_ENVELOPE = R"YAML(
+engine: "unit:Engine"
+gpus: [gfx942, gfx950]
+platforms: [linux]
+rules:
+  - id: E-NO-SBHD
+    forbid: {layout: sbhd}
+  - id: E-HEADS
+    limit: {expression: "H", max: 1}
+)YAML";
+
 const char* const SHAPE_ENVELOPE = R"YAML(
 engine: "unit:Engine"
 gpus: [gfx942]
@@ -277,6 +288,13 @@ TEST(TestModelRunnerEnvelope, MalformedEnvelopesAreRefused)
                                       "envelope");
                 }),
                 HasSubstr("is not in the envelope's gpus"));
+    EXPECT_THAT(errorOf([&] {
+                    mr::parseEnvelope(model,
+                                      "engine: e\ngpus: [gfx942]\nplatforms: [linux]\nrules:\n"
+                                      "  - id: X\n    gpus: [gfx950]\n    forbid: {layout: sbhd}\n",
+                                      "envelope");
+                }),
+                HasSubstr("is not in the envelope's gpus"));
     EXPECT_THAT(errorOf([&] { mr::parseEnvelope(model, "engine: e\ngpus: []\nrules: []\n", "e"); }),
                 HasSubstr("gpus must be a non-empty list"));
     EXPECT_THAT(errorOf([&] {
@@ -438,9 +456,9 @@ TEST(TestModelRunnerEnvelope, LimitRuleLoadsAndRejectsBadOnes)
     EXPECT_EQ(envelope.rules.size(), 1u);
     EXPECT_TRUE(envelope.limitsFor("gfx942").empty());
     EXPECT_EQ(envelope.limitsFor("gfx950").size(), 1u);
-    EXPECT_EQ(mr::envelopeLimits(envelope, "gfx950").size(), 1u);
-    EXPECT_TRUE(mr::envelopeLimits(envelope, "gfx90a").empty());
-    EXPECT_TRUE(mr::envelopeLimits(std::nullopt, "gfx950").empty());
+    EXPECT_EQ(mr::envelopeLimits(envelope, "gfx950", "linux").size(), 1u);
+    EXPECT_TRUE(mr::envelopeLimits(envelope, "gfx90a", "linux").empty());
+    EXPECT_TRUE(mr::envelopeLimits(std::nullopt, "gfx950", "linux").empty());
 
     const auto errorWith = [&](const std::string& text) {
         return errorOf([&] { mr::parseEnvelope(model, text, "e"); });
@@ -510,9 +528,9 @@ TEST(TestModelRunnerEnvelope, AnEnvelopeThatDoesNotListTheGpuGivesNoRules)
 {
     const mr::Model model = mr::parseModel(unitModel(), "unit");
     const mr::Envelope envelope = mr::parseEnvelope(model, ENVELOPE, "envelope");
-    EXPECT_FALSE(mr::envelopeRules(std::nullopt, "gfx942").has_value());
-    EXPECT_FALSE(mr::envelopeRules(envelope, "gfx90a").has_value());
-    const auto gfx942 = mr::envelopeRules(envelope, "gfx942");
+    EXPECT_FALSE(mr::envelopeRules(std::nullopt, "gfx942", "linux").has_value());
+    EXPECT_FALSE(mr::envelopeRules(envelope, "gfx90a", "linux").has_value());
+    const auto gfx942 = mr::envelopeRules(envelope, "gfx942", "linux");
     ASSERT_TRUE(gfx942.has_value());
     EXPECT_EQ(gfx942->size(), envelope.rulesFor("gfx942").size());
 }
@@ -540,7 +558,7 @@ TEST(TestModelRunnerEnvelope, NarrowOnlyEnvelopeNarrowsGenerationButClaimsNoCase
     const mr::Model model = mr::parseModel(unitModel(), "unit");
     const std::optional<mr::Envelope> envelope
         = mr::parseEnvelope(model, std::string("use: narrow_only") + ENVELOPE, "envelope");
-    const auto narrowRules = mr::envelopeRules(envelope, "gfx950");
+    const auto narrowRules = mr::envelopeRules(envelope, "gfx950", "linux");
     ASSERT_TRUE(narrowRules.has_value());
     const mr::Model narrowed = mr::narrowModel(model, *narrowRules, model.baseCase());
     for(const char* name : GENERATORS)
@@ -554,7 +572,7 @@ TEST(TestModelRunnerEnvelope, NarrowOnlyEnvelopeNarrowsGenerationButClaimsNoCase
         }
     }
 
-    const auto claimed = mr::claimRules(envelope, "gfx950");
+    const auto claimed = mr::claimRules(envelope, "gfx950", "linux");
     EXPECT_FALSE(claimed.has_value());
     const mr::Case inside = model.baseCase();
     ASSERT_TRUE(mr::insideEnvelope(*narrowRules, inside));
@@ -580,14 +598,63 @@ TEST(TestModelRunnerEnvelope, NarrowAndClaimEnvelopeHoldsTheVerdictToItsRules)
         {std::string(ENVELOPE), std::string("use: narrow_and_claim") + ENVELOPE})
     {
         const std::optional<mr::Envelope> envelope = mr::parseEnvelope(model, text, "envelope");
-        const auto claimed = mr::claimRules(envelope, "gfx950");
+        const auto claimed = mr::claimRules(envelope, "gfx950", "linux");
         ASSERT_TRUE(claimed.has_value());
         EXPECT_EQ(claimed->size(), envelope->rulesFor("gfx950").size());
-        EXPECT_FALSE(mr::claimRules(envelope, "gfx90a").has_value());
+        EXPECT_FALSE(mr::claimRules(envelope, "gfx90a", "linux").has_value());
         const mr::VerdictResult decline
             = mr::verdictOf(declinedOutcome(), verdictContext(claimed, model.baseCase()));
         EXPECT_EQ(decline.verdict, "FAIL");
         EXPECT_EQ(decline.cause, "envelope_declined");
     }
-    EXPECT_FALSE(mr::claimRules(std::nullopt, "gfx942").has_value());
+    EXPECT_FALSE(mr::claimRules(std::nullopt, "gfx942", "linux").has_value());
+}
+
+TEST(TestModelRunnerEnvelope, NoPlatformsKeyMeansEveryPlatformCoversByteIdentically)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, ENVELOPE, "envelope");
+    EXPECT_TRUE(envelope.platforms.empty());
+    EXPECT_TRUE(envelope.coversPlatform("linux"));
+    EXPECT_TRUE(envelope.coversPlatform("windows"));
+    const auto onLinux = mr::envelopeRules(envelope, "gfx942", "linux");
+    const auto onWindows = mr::envelopeRules(envelope, "gfx942", "windows");
+    ASSERT_TRUE(onLinux.has_value());
+    ASSERT_TRUE(onWindows.has_value());
+    EXPECT_EQ(onLinux->size(), onWindows->size());
+    EXPECT_EQ(onLinux->size(), envelope.rulesFor("gfx942").size());
+    const auto claimedOnLinux = mr::claimRules(envelope, "gfx950", "linux");
+    const auto claimedOnWindows = mr::claimRules(envelope, "gfx950", "windows");
+    ASSERT_TRUE(claimedOnLinux.has_value());
+    ASSERT_TRUE(claimedOnWindows.has_value());
+    EXPECT_EQ(claimedOnLinux->size(), claimedOnWindows->size());
+}
+
+TEST(TestModelRunnerEnvelope, PlatformsKeyRestrictsCoverageToListedPlatforms)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, PLATFORM_ENVELOPE, "envelope");
+    EXPECT_THAT(envelope.platforms, ::testing::ElementsAre("linux"));
+    EXPECT_TRUE(envelope.coversPlatform("linux"));
+    EXPECT_FALSE(envelope.coversPlatform("windows"));
+    // A platform name is never checked against an allow-list: an unrecognized entry parses, it
+    // simply never matches at runtime, same as an unrecognized defect_skips platform.
+    const mr::Envelope typo = mr::parseEnvelope(
+        model, std::string("platforms: [not_a_real_platform]\n") + ENVELOPE, "envelope");
+    EXPECT_FALSE(typo.coversPlatform("linux"));
+    EXPECT_FALSE(typo.coversPlatform("windows"));
+}
+
+TEST(TestModelRunnerEnvelope, RuntimeCoverageRequiresBothTheGpuAndThePlatform)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const std::optional<mr::Envelope> envelope
+        = mr::parseEnvelope(model, PLATFORM_ENVELOPE, "envelope");
+    EXPECT_TRUE(mr::envelopeRules(envelope, "gfx942", "linux").has_value());
+    EXPECT_FALSE(mr::envelopeRules(envelope, "gfx942", "windows").has_value());
+    EXPECT_FALSE(mr::envelopeRules(envelope, "gfx90a", "linux").has_value());
+    EXPECT_EQ(mr::envelopeLimits(envelope, "gfx942", "linux").size(), 1u);
+    EXPECT_TRUE(mr::envelopeLimits(envelope, "gfx942", "windows").empty());
+    EXPECT_TRUE(mr::claimRules(envelope, "gfx942", "linux").has_value());
+    EXPECT_FALSE(mr::claimRules(envelope, "gfx942", "windows").has_value());
 }

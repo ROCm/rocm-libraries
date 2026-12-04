@@ -42,6 +42,20 @@ bool listed(const std::vector<std::string>& gpus, const std::string& gpu)
     return std::find(gpus.begin(), gpus.end(), gpu) != gpus.end();
 }
 
+std::vector<std::string> readPlatforms(const YamlNode& node, const std::string& where)
+{
+    if(!node.isSeq())
+    {
+        throw std::runtime_error(where + " must be a list");
+    }
+    std::vector<std::string> platforms;
+    for(const YamlNode& item : node.seq)
+    {
+        platforms.push_back(item.asScalar(where));
+    }
+    return platforms;
+}
+
 NumericLimit readLimit(const Model& model, const YamlNode& entry, const std::string& where)
 {
     const std::string id = entry.at("id", where).asScalar(where + ".id");
@@ -94,6 +108,11 @@ NumericLimit readLimit(const Model& model, const YamlNode& entry, const std::str
 bool Envelope::covers(const std::string& gpu) const
 {
     return listed(gpus, gpu);
+}
+
+bool Envelope::coversPlatform(const std::string& platform) const
+{
+    return platforms.empty() || listed(platforms, platform);
 }
 
 std::vector<ForbidRule> Envelope::rulesFor(const std::string& gpu) const
@@ -166,6 +185,10 @@ Envelope parseEnvelope(const Model& model, const std::string& text, const std::s
         }
     }
     envelope.gpus = readGpus(root.at("gpus", where), where + ": gpus");
+    if(const YamlNode* platforms = root.find("platforms"); platforms != nullptr)
+    {
+        envelope.platforms = readPlatforms(*platforms, where + ": platforms");
+    }
     const YamlNode& rules = root.at("rules", where);
     if(!rules.isSeq())
     {
@@ -211,9 +234,10 @@ Envelope parseEnvelope(const Model& model, const std::string& text, const std::s
 }
 
 std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelope>& envelope,
-                                                     const std::string& gpu)
+                                                     const std::string& gpu,
+                                                     const std::string& platform)
 {
-    if(!envelope || !envelope->covers(gpu))
+    if(!envelope || !envelope->covers(gpu) || !envelope->coversPlatform(platform))
     {
         return std::nullopt;
     }
@@ -221,9 +245,10 @@ std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelop
 }
 
 std::vector<NumericLimit> envelopeLimits(const std::optional<Envelope>& envelope,
-                                         const std::string& gpu)
+                                         const std::string& gpu,
+                                         const std::string& platform)
 {
-    if(!envelope || !envelope->covers(gpu))
+    if(!envelope || !envelope->covers(gpu) || !envelope->coversPlatform(platform))
     {
         return {};
     }
@@ -231,13 +256,14 @@ std::vector<NumericLimit> envelopeLimits(const std::optional<Envelope>& envelope
 }
 
 std::optional<std::vector<ForbidRule>> claimRules(const std::optional<Envelope>& envelope,
-                                                  const std::string& gpu)
+                                                  const std::string& gpu,
+                                                  const std::string& platform)
 {
     if(envelope && envelope->use == EnvelopeUse::NarrowOnly)
     {
         return std::nullopt;
     }
-    return envelopeRules(envelope, gpu);
+    return envelopeRules(envelope, gpu, platform);
 }
 
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c)

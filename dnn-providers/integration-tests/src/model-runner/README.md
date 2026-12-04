@@ -36,7 +36,8 @@ repeating it.
   that must accept the case. An entry can restrict that requirement to specific GPUs and/or
   platforms; an absent list means every GPU, or every platform.
 - **Envelope** — `models/<op>/envelopes/<engine>.yaml`: the cases one engine claims to accept, per
-  GPU. `--narrow` uses it to generate only cases inside the claim; for most envelopes it also
+  GPU and, with an optional `platforms:` list (absent means every platform), per platform.
+  `--narrow` uses it to generate only cases inside the claim; for most envelopes it also
   changes how a decline is graded (see [Verdicts](../../docs/model-runner.md#verdicts) in the
   reference doc) — not for an envelope whose `use` is `narrow_only`, which only drives `--narrow`.
 - **Tier** — `quick`, `standard`, `comprehensive` or `full`. One `model.yaml` per op holds a
