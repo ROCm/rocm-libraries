@@ -868,8 +868,9 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * thread started a stream capture, the library keeps the memory and retries the
  * free at the start of the next hipblasLtCreate() call, or hipblasLtDestroy()
  * call with a handle that is not NULL. The library keeps up to 32 such buffers
- * at a time. Beyond that it can't record the buffer, so it logs the failure,
- * and the buffer leaks.
+ * at a time. If all 32 slots are occupied or temporarily claimed by concurrent
+ * retries, the library can't record another buffer; it attempts to log the
+ * failure, and the buffer leaks.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);

@@ -37,6 +37,7 @@
 #include "status.h"
 
 #include <atomic>
+#include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
@@ -734,10 +735,15 @@ namespace
     static_assert(std::atomic<void*>::is_always_lock_free);
     std::atomic<void*> pendingRollbackFrees[c_pendingRollbackSlots] = {};
 
-    // Marks a slot whose buffer a retry is freeing. hipMalloc can't return the
-    // address of this object.
-    char        retryingMarker;
-    void* const retrying = &retryingMarker;
+    // Marks a slot whose buffer a retry is freeing. hipMalloc returns memory
+    // aligned for any type, so it can't return this odd value. A host object's
+    // address wouldn't do: on Windows, device addresses come from a GPU address
+    // space that need not be the process's CPU address space. It's a function
+    // rather than a constant so that it has its value during static initialization.
+    void* retrying() noexcept
+    {
+        return reinterpret_cast<void*>(std::uintptr_t{1});
+    }
 
     // Called from the rollback deleter, which can run during unwinding. Returns
     // false when every slot is in use, and the buffer can't be kept.
@@ -762,8 +768,8 @@ namespace
         for(auto& slot : pendingRollbackFrees)
         {
             void* buffer = slot.load();
-            if(buffer == nullptr || buffer == retrying
-               || !slot.compare_exchange_strong(buffer, retrying))
+            if(buffer == nullptr || buffer == retrying()
+               || !slot.compare_exchange_strong(buffer, retrying()))
                 continue;
             const hipError_t e = hipFree(buffer);
             slot.store(e == hipErrorStreamCaptureUnsupported ? buffer : nullptr);
