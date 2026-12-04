@@ -1,0 +1,83 @@
+# A gfx1250 global write that loads its epilogue vectors from LDS and has activation copies long
+# enough for long branches: the production Equality solution 0 of
+# Cijk_Alik_Bljk_S_B_BiasS_HAS_SAV_UserArgs (MT128x512, four waves), converted with
+# TensileLibLogicToYaml --keep-epilogues. An fp32 TN GEMM with bias, scaleAlphaVec and the hipBLASLt
+# activations; with UserArgs it writes the external epilogue struct's vectors to LDS, and every
+# activation copy reads them back. Read by test_activation_long_branch_barrier.py.
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  PrintLevel: 0
+  Architecture: gfx1250
+
+BenchmarkProblems:
+  -
+    - OperationType: GEMM
+      DataType: s
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: False
+      TransposeA: True
+      TransposeB: False
+      Batched: True
+      UseBias: 1
+      UseScaleAlphaVec: 1
+      Activation: True
+      ActivationType: hipblaslt_all
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - ActivationFuncCall: [False]
+        - ClusterDim: [[4, 2]]
+        - DepthU: [32]
+        - DirectToLdsMetadata: [0]
+        - DtlPlusLdsBuf: [0]
+        - ExpandPointerSwap: [False]
+        - GlobalReadVectorWidthA: [1]
+        - GlobalReadVectorWidthB: [1]
+        - GlobalSplitU: [-1]
+        - InitCIterWmma: [1]
+        - LDSTrInst: [True]
+        - LdsBlockSizePerPadA: [512]
+        - LdsBlockSizePerPadB: [512]
+        - LdsBlockSizePerPadMXSA: [0]
+        - LdsBlockSizePerPadMXSB: [0]
+        - LdsBlockSizePerPadMetadata: [0]
+        - LdsPadA: [4]
+        - LdsPadB: [4]
+        - LdsPadMXSA: [0]
+        - LdsPadMXSB: [0]
+        - LocalReadVectorWidthA: [4]
+        - LocalReadVectorWidthB: [4]
+        - MXLoadInst: ["TDM"]
+        - MXScaleFormat: ["InMemorySwizzle"]
+        - MaxLDS: [327680]
+        - MbskPrefetchMethod: [0]
+        - MinGRIncPerMfma: [1]
+        - PostLoopStoreInNll: [False]
+        - PrefetchGlobalRead: [2]
+        - ScheduleGROverBarrier: [0]
+        - ScheduleIterAlg: [4]
+        - SourceSwap: [True]
+        - StaggerU: [0]
+        - StaggerUStride: [0]
+        - StoreVectorWidth: [4]
+        - SwInstructionPrefetch: [-1]
+        - TDMInst: [3]
+        - ThreadTile: [[1, 1]]
+        - TransposeLDS: [1]
+        - UseCustomMainLoopSchedule: [0]
+        - VectorWidthA: [4]
+        - VectorWidthB: [4]
+        - WavefrontSize: [32]
+        - WorkGroupMapping: [-16]
+        - WorkGroupMappingXCC: [2]
+        - Groups:
+          - - MatrixInstruction: [16, 16, 4, 1, 1, 4, 16, 2, 2]
+              WorkGroup: [32, 4, 1]
+              MIArchVgpr: True
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 4096, 1, 8192]
+        - BiasTypeArgs: ['s']
