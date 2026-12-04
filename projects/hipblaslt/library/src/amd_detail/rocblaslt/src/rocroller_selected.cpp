@@ -8,7 +8,9 @@
 
 #include "solution_selection.hpp"
 
-rocblaslt_status rankRocRollerSelectedTiles(const RocblasltContractionProblem& prob,
+rocblaslt_status rankRocRollerSelectedTiles(const RocblasltContractionProblem&  prob,
+                                            int                                 deviceId,
+                                            const hipDeviceProp_t&              deviceProp,
                                             std::vector<RocRollerSelectedTile>& tiles)
 {
     tiles.clear();
@@ -34,7 +36,7 @@ rocblaslt_status rankRocRollerSelectedTiles(const RocblasltContractionProblem& p
     const bool hasPreTile
         = kernelType.scaleTypeA.preTile.size() == 2 && kernelType.scaleTypeB.preTile.size() == 2;
 
-    const auto ranked = chooseSolutionIndexParameters(kernelType, prob, -1);
+    const auto ranked = chooseSolutionIndexParameters(kernelType, prob, -1, deviceId, deviceProp);
     tiles.reserve(ranked.size());
     for(const SolutionIndexParameters& params : ranked)
     {
