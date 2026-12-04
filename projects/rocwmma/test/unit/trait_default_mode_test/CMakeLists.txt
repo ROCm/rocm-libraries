@@ -31,44 +31,69 @@ get_directory_property(_trait_default_defs COMPILE_DEFINITIONS)
 list(REMOVE_ITEM _trait_default_defs ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=0)
 set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "${_trait_default_defs}")
 
-# The legacy specializations should be on by default exactly when this
-# toolchain's standard library accepts them.
+# Apply this before creating targets so the shared support objects receive it too.
+# Intentional legacy queries suppress the diagnostic locally in the test sources.
+add_compile_options(-Werror=deprecated-declarations)
+
+# Probe independently of rocWMMA's default-selection logic. Compile without
+# linking an executable, and distinguish a broken probe environment from an STL
+# that rejects specialization. Keep the try-compile setting local to this probe.
 include(CheckCXXSourceCompiles)
-check_cxx_source_compiles([=[
+function(rocwmma_check_legacy_std_traits)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+  check_cxx_source_compiles([=[
 #include <type_traits>
+static_assert(std::is_signed<float>::value, "standard traits are available");
+]=] ROCWMMA_STL_TRAIT_PROBE_COMPILES)
+  if(NOT ROCWMMA_STL_TRAIT_PROBE_COMPILES)
+    message(FATAL_ERROR "Cannot compile the standard type-trait probe; see the CMake configure log")
+  endif()
+
+  check_cxx_source_compiles([=[
+#include <type_traits>
+#if defined(__clang__)
+#if __has_warning("-Winvalid-specialization")
+// Do not let an application workaround such as -Wno-invalid-specialization
+// change the expected default: rocWMMA still disables legacy traits on this STL.
+#pragma clang diagnostic error "-Winvalid-specialization"
+#endif
+#endif
 struct rocwmma_trait_probe {};
-namespace std { template <> struct is_signed<rocwmma_trait_probe> : true_type {}; }
-int main() { return 0; }
-]=] ROCWMMA_STL_ACCEPTS_STD_TRAIT_SPECIALIZATIONS)
-if(ROCWMMA_STL_ACCEPTS_STD_TRAIT_SPECIALIZATIONS)
-  set(_expected_legacy_default 1)
-else()
-  set(_expected_legacy_default 0)
-endif()
+namespace std {
+template <> struct is_arithmetic<rocwmma_trait_probe> : true_type {};
+template <> struct is_floating_point<rocwmma_trait_probe> : true_type {};
+template <> struct is_signed<rocwmma_trait_probe> : true_type {};
+}
+]=] ROCWMMA_STL_ACCEPTS_LEGACY_STD_TRAITS)
+  if(ROCWMMA_STL_ACCEPTS_LEGACY_STD_TRAITS)
+    set(_expected_legacy_default 1 PARENT_SCOPE)
+  else()
+    set(_expected_legacy_default 0 PARENT_SCOPE)
+  endif()
+endfunction()
+rocwmma_check_legacy_std_traits()
 
 set(ROCWMMA_TEST_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-                              ${CMAKE_CURRENT_SOURCE_DIR}/../contamination_test
+                              ${CMAKE_CURRENT_SOURCE_DIR}/../fill_fragment_test
                               ${ROCWMMA_TEST_INCLUDE_DIRS})
 
 # Host-side trait answers. float8.cpp mocks part of the configuration before
-# including float8.hpp, so these sources stay in their own executable.
-add_rocwmma_unit_test(float_test_default_mode ${UnitCommonSources}
+# including float8.hpp, so these sources stay in their own executable. Use the
+# Google Test main so these host tests run without device discovery, including
+# when the installed smoke/regression entries pass --emulation.
+add_rocwmma_unit_test(float_test_default_mode
                       ${CMAKE_CURRENT_SOURCE_DIR}/../float_test/test/float8.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/../float_test/test/xf32.cpp)
+target_link_libraries(float_test_default_mode GTest::gtest_main)
 
-# Expected default, and device code for the affected types.
-set(_contamination_dir ${CMAKE_CURRENT_SOURCE_DIR}/../contamination_test/test)
+# Exercise the public header and a regular device test in the shipped mode.
+# Fill-fragment tests belong to the standard tier. Include real smoke/regression
+# cases so the corresponding installed entries do not run empty GTest filters.
+set(_fill_fragment_dir ${CMAKE_CURRENT_SOURCE_DIR}/../fill_fragment_test/test)
 add_rocwmma_unit_test(trait_default_mode_test ${UnitCommonSources}
                       ${CMAKE_CURRENT_SOURCE_DIR}/test/trait_default_mode.cpp
-                      ${_contamination_dir}/load_contamination_a_32_f8.cpp
-                      ${_contamination_dir}/load_contamination_a_32_bf8.cpp
-                      ${_contamination_dir}/load_contamination_a_32_f8_fnuz.cpp
-                      ${_contamination_dir}/load_contamination_a_32_bf8_fnuz.cpp
-                      ${_contamination_dir}/load_contamination_a_32_xf32.cpp)
+                      ${_fill_fragment_dir}/fill_fragment_a_32.cpp
+                      ${_fill_fragment_dir}/emulation/smoketest-fill_fragment_b_32.cpp
+                      ${_fill_fragment_dir}/emulation/regressiontest-fill_fragment_a_32.cpp)
 target_compile_definitions(trait_default_mode_test PRIVATE
                            ROCWMMA_EXPECTED_LEGACY_STD_TRAIT_SPECIALIZATIONS=${_expected_legacy_default})
-
-# Library headers must not use the deprecated specializations themselves.
-foreach(_target float_test_default_mode trait_default_mode_test)
-  target_compile_options(${_target} PRIVATE -Werror=deprecated-declarations)
-endforeach()
