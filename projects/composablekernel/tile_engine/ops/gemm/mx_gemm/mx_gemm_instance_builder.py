@@ -31,16 +31,21 @@ GEMM_MX_PIPELINES_BY_ARCH = _validation_utils.GEMM_MX_PIPELINES_BY_ARCH
 mx_pipeline_extension = _validation_utils.mx_pipeline_extension
 #: The pipelines that take a section of "pipeline_tuning_config".
 TUNED_PIPELINES = tuple(_validation_utils.load_mx_pipeline_extensions().EXTENSIONS)
+#: The pipeline a flat "tuning_config" tunes.
+FLAT_TUNING_PIPELINE = "comp_tdm_scheduled"
 
 
 def pipeline_tuning_config(config):
-    """The sweep's "pipeline_tuning_config": {pipeline: {"key": {"values": [...]}}}, one
-    section per pipeline in TUNED_PIPELINES."""
+    """The sweep's tuning sections by pipeline, {pipeline: {"key": {"values": [...]}}}: its
+    "pipeline_tuning_config" (one section per pipeline in TUNED_PIPELINES, fitted per problem
+    by the sweep driver's --shape-specialize), or its flat "tuning_config" (FLAT_TUNING_PIPELINE's
+    section, built as configured). A sweep sets one or neither."""
     if "tuning_config" in config:
-        raise ValueError(
-            '"tuning_config" is now "pipeline_tuning_config": '
-            f"{{<pipeline>: {{...}}}} for one of {list(TUNED_PIPELINES)}"
-        )
+        if "pipeline_tuning_config" in config:
+            raise ValueError(
+                'a sweep sets "tuning_config" or "pipeline_tuning_config", not both'
+            )
+        return {FLAT_TUNING_PIPELINE: config["tuning_config"] or {}}
     sections = config.get("pipeline_tuning_config") or {}
     if not isinstance(sections, dict):
         raise ValueError('"pipeline_tuning_config" must map pipelines to sections')
@@ -93,8 +98,8 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
         ]
 
     # A pipeline with an extension (mx_pipeline_extensions.py) carries a tuning besides its tile
-    # and traits, from its optional "pipeline_tuning_config" section (the product of its values;
-    # the defaults when absent), and its own rules, name suffix and C++ instance. Other pipelines
+    # and traits, from its optional section of the sweep's tuning (pipeline_tuning_config(): the
+    # product of its values; the defaults when absent), and its own rules, name suffix and C++ instance. Other pipelines
     # take no tuning.
 
     def _pipeline_reject_reason(self, extension, tile_config, tuning):

@@ -9,7 +9,7 @@ the pipeline's shape rules (MxGemmPipelineAgBgCrCompTDMScheduled::GetUnsupported
 must agree.
 
 The tuning knobs (TUNING_DEFAULTS) are the policy's template parameters and the cluster, which
-tile_engine's ``pipeline_tuning_config.comp_tdm_scheduled`` section and the dispatcher's config
+tile_engine's ``tuning_config`` (or ``pipeline_tuning_config.comp_tdm_scheduled``) section and the dispatcher's config
 carry; the rest comes from the
 tile config and the data types.
 """
@@ -719,8 +719,8 @@ def schedule_tunings() -> List[Dict[str, object]]:
 
 
 def expand_tuning_config(tuning_config: Optional[Dict]) -> List[Dict[str, object]]:
-    """The product of a ``pipeline_tuning_config.comp_tdm_scheduled`` section
-    ({"key": {"values": [...]}}), normalized."""
+    """The product of a sweep's comp_tdm_scheduled tuning section (``tuning_config`` or
+    ``pipeline_tuning_config.comp_tdm_scheduled``: {"key": {"values": [...]}}), normalized."""
     tuning_config = tuning_config or {}
     keys = sorted(tuning_config)
     values = []
@@ -729,7 +729,7 @@ def expand_tuning_config(tuning_config: Optional[Dict]) -> List[Dict[str, object
         vals = entry.get("values") if isinstance(entry, dict) else entry
         if not isinstance(vals, list) or not vals:
             raise ValueError(
-                f"pipeline_tuning_config.comp_tdm_scheduled.{key} must be "
+                f"comp_tdm_scheduled tuning {key} must be "
                 "{'values': [...]} with a value"
             )
         values.append(vals)

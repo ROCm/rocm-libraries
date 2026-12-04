@@ -6,11 +6,16 @@ Dispatcher bridge.
 
 Same three phases as gemm_full_benchmark.py, whose multi-GPU Phase 3 runner it
 reuses:
-  Phase 1: Expand the Tile Engine MX sweep JSON, fit the configs whose pipeline
-           has shape traits to each problem's shape (--no-shape-specialize: as
-           configured), and compile every kernel to a .so (parallel, no GPU)
-  Phase 2: Load problems (M, N, K shapes; read in Phase 1 to fit those configs)
+  Phase 1: Expand the Tile Engine MX sweep JSON, with --shape-specialize fit the
+           configs whose pipeline has shape traits to each problem's shape, and
+           compile every kernel to a .so (parallel, no GPU)
+  Phase 2: Load problems (M, N, K shapes; read in Phase 1 when fitting)
   Phase 3: Benchmark via subprocess isolation across all visible GPUs
+
+A sweep JSON's "tuning_config" (comp_tdm_scheduled's knobs and shape traits) is
+built as configured, and every kernel runs on every problem. A
+"pipeline_tuning_config" ({pipeline: section}, no shape traits) is fitted per
+problem and needs --shape-specialize, which a tuning_config sweep cannot take.
 
 The sweep JSON is the one the Old-TE mx_gemm CMake build reads
 (mx_gemm/configs/, tile_config/trait_config schema). The kernel list comes from
@@ -45,6 +50,7 @@ from mx_gemm_shape_fit import (  # noqa: E402
     has_shape_traits,
     specialize_configs,
     sweep_shape_keys,
+    sweep_tuning_format,
 )
 from mx_gemm_utils import (  # noqa: E402
     _get_arch,
@@ -158,24 +164,38 @@ def main():
         help="Run Phase 1 only (compile all kernels, skip benchmarking)",
     )
     parser.add_argument(
-        "--no-shape-specialize",
+        "--shape-specialize",
         action="store_true",
-        help="Run every kernel on every problem with its configured shape traits "
-        "(default: fit the shape traits of each config whose pipeline has them to "
-        "each problem, and skip the configs that cannot run it)",
+        help="Fit the shape traits of each config whose pipeline has them to each "
+        "problem, and skip the configs that cannot run it. Needs the sweep's tuning "
+        "in pipeline_tuning_config (default: run every kernel on every problem as "
+        "configured)",
     )
     args = parser.parse_args()
 
     arch = normalize_arch(args.arch) if args.arch else _get_arch()
     config_paths = resolve_configs(args.configs, arch)
-    if not args.no_shape_specialize:
-        for cfg_path in config_paths:
-            keys = sweep_shape_keys(cfg_path)
-            if keys:
-                parser.error(
-                    f"{cfg_path}: {', '.join(keys)} are set per problem by fitting; "
-                    "remove them or pass --no-shape-specialize"
-                )
+    for cfg_path in config_paths:
+        try:
+            tuning_format = sweep_tuning_format(cfg_path)
+        except ValueError as e:
+            parser.error(str(e))
+        if args.shape_specialize and tuning_format == "tuning_config":
+            parser.error(
+                f"{cfg_path}: --shape-specialize fits pipeline_tuning_config sections; "
+                "this file uses tuning_config, so convert it or drop --shape-specialize"
+            )
+        if not args.shape_specialize and tuning_format == "pipeline_tuning_config":
+            parser.error(
+                f"{cfg_path}: pipeline_tuning_config is fitted per problem; "
+                "pass --shape-specialize (or use tuning_config)"
+            )
+        keys = sweep_shape_keys(cfg_path)
+        if keys:
+            parser.error(
+                f"{cfg_path}: {', '.join(keys)} are set per problem by fitting; "
+                "remove them"
+            )
     devices = gfb.resolve_devices(args.devices)
     if not args.compile_only and not devices:
         parser.error("No GPUs detected; set --devices explicitly or use --compile-only")
@@ -209,7 +229,7 @@ def main():
         return 1
 
     shaped_configs = [c for c in all_configs if has_shape_traits(c)]
-    specialize = bool(shaped_configs) and not args.no_shape_specialize
+    specialize = bool(shaped_configs) and args.shape_specialize
     problems = None
     build_configs = all_configs
     if specialize:

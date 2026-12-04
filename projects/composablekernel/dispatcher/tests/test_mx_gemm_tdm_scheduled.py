@@ -330,35 +330,42 @@ class TestShapeTuning(unittest.TestCase):
         )
 
     def test_sweep_shape_keys(self):
-        config = json.loads(
-            (_MX / "configs" / "comp_tdm_scheduled_maf_gfx1250.json").read_text()
-        )
+        config = _maf_sweep(nested=True, shape_keys=False)
         config["pipeline_tuning_config"]["comp_tdm_scheduled"].update(
-            {"edge_m": {"values": [True]}, "tail_steps": {"values": [0]}}
+            {"edge_m": {"values": [True]}, "wide": {"values": [False]}}
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sweep.json"
             path.write_text(json.dumps(config))
             self.assertEqual(
                 shape_fit.sweep_shape_keys(path),
-                ["comp_tdm_scheduled.edge_m", "comp_tdm_scheduled.tail_steps"],
+                ["comp_tdm_scheduled.edge_m", "comp_tdm_scheduled.wide"],
             )
-            # The sweep driver rejects them before the build, unless fitting is off.
-            run = subprocess.run(
-                [
-                    sys.executable,
-                    str(_GEMM / "mx_gemm_full_benchmark.py"),
-                    str(path),
-                    "--arch",
-                    "gfx1250",
-                    "--compile-only",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            self.assertEqual(run.returncode, 2, run.stderr)
-            self.assertIn("set per problem by fitting", run.stderr)
+        # The sweep driver rejects them before the build.
+        run = _run_sweep_driver(config, "--shape-specialize")
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("set per problem by fitting; remove them", run.stderr)
+
+    def test_sweep_format_and_flag(self):
+        # A tuning_config sweep is built as configured, a pipeline_tuning_config sweep is
+        # fitted: either one with the other mode stops before the build.
+        for config, flags, error in (
+            (
+                _maf_sweep(),
+                ("--shape-specialize",),
+                "convert it or drop --shape-specialize",
+            ),
+            (
+                _maf_sweep(nested=True, shape_keys=False),
+                (),
+                "pass --shape-specialize (or use tuning_config)",
+            ),
+            ({**_maf_sweep(), "pipeline_tuning_config": {}}, (), "not both"),
+        ):
+            with self.subTest(error=error):
+                run = _run_sweep_driver(config, *flags)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(error, run.stderr)
 
 
 class TestParity(unittest.TestCase):
@@ -573,6 +580,41 @@ def _kernel_config(**extra):
     )
 
 
+def _maf_sweep(nested=False, shape_keys=True):
+    """The in-tree maf sweep (a flat tuning_config, as on develop); nested, its section under
+    pipeline_tuning_config, without the shape keys unless shape_keys."""
+    config = json.loads(
+        (_MX / "configs" / "comp_tdm_scheduled_maf_gfx1250.json").read_text()
+    )
+    if not nested:
+        return config
+    section = config.pop("tuning_config")
+    if not shape_keys:
+        section = {k: v for k, v in section.items() if k not in EXT.shape_keys}
+    return {**config, "pipeline_tuning_config": {"comp_tdm_scheduled": section}}
+
+
+def _run_sweep_driver(config, *flags):
+    """The sweep driver on a config dict, with --compile-only and no GPU."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sweep.json"
+        path.write_text(json.dumps(config))
+        return subprocess.run(
+            [
+                sys.executable,
+                str(_GEMM / "mx_gemm_full_benchmark.py"),
+                str(path),
+                "--arch",
+                "gfx1250",
+                "--compile-only",
+                *flags,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+
 class TestDispatcher(unittest.TestCase):
     def test_names(self):
         base = "mx_gemm_fp4_rcr_comp_tdm_scheduled_tdm_intrawave_False_False_False_False_256x256x512_2x2x1_32x16x128"
@@ -664,15 +706,16 @@ class TestDispatcher(unittest.TestCase):
 
     def test_tuning_config(self):
         path = _MX / "configs" / "comp_tdm_scheduled_tuning_gfx1250.json"
-        sections = json.loads(path.read_text())["pipeline_tuning_config"]
-        self.assertEqual(set(sections), {"comp_tdm_scheduled"})
-        # Every tuning knob; the shape traits are fitted per problem.
+        tuning_config = json.loads(path.read_text())["tuning_config"]
+        # Every tuning knob and the earlier shape keys; built as configured.
         self.assertEqual(
-            set(sections["comp_tdm_scheduled"]), set(sched.TUNING_DEFAULTS)
+            set(tuning_config), {*sched.TUNING_DEFAULTS, "edge", "tail_steps", "wide"}
         )
         for case in ("tuning", "maf", "medium", "mab"):
             path_of_case = _MX / "configs" / f"comp_tdm_scheduled_{case}_gfx1250.json"
-            self.assertEqual(shape_fit.sweep_shape_keys(path_of_case), [], case)
+            self.assertEqual(
+                shape_fit.sweep_tuning_format(path_of_case), "tuning_config", case
+            )
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp4")
         self.assertTrue(cfgs)
         self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
@@ -685,40 +728,70 @@ class TestDispatcher(unittest.TestCase):
         self.assertTrue(problems)
         for p in problems:
             self.assertEqual(set(p), {"M", "N", "K"})
+        # Its _pipeline_tuning_config, renamed as its _comment says, is a fitted sweep of the
+        # same knobs: the same kernels before fitting, as tuning_config's shape keys are the
+        # defaults.
+        config = json.loads(path.read_text())
+        config["pipeline_tuning_config"] = config.pop("_pipeline_tuning_config")
+        del config["tuning_config"]
+        with tempfile.TemporaryDirectory() as tmp:
+            fitted_path = Path(tmp) / "sweep.json"
+            fitted_path.write_text(json.dumps(config))
+            self.assertEqual(
+                shape_fit.sweep_tuning_format(fitted_path), "pipeline_tuning_config"
+            )
+            self.assertEqual(shape_fit.sweep_shape_keys(fitted_path), [])
+            self.assertEqual(
+                [c.name for c in mx.expand_mx_sweep(fitted_path, "gfx1250", "fp4")],
+                names,
+            )
 
     def test_pipeline_tuning_config_sections(self):
-        config = json.loads(
-            (_MX / "configs" / "comp_tdm_scheduled_maf_gfx1250.json").read_text()
-        )
-        sections = config.pop("pipeline_tuning_config")
-        for bad, error in (
-            (
-                {**config, "tuning_config": sections["comp_tdm_scheduled"]},
-                '"tuning_config" is now "pipeline_tuning_config"',
-            ),
-            (
-                {
-                    **config,
-                    "pipeline_tuning_config": {
-                        **sections,
-                        "comp_async_eight_waves": {},
+        flat = _maf_sweep()
+        section = flat["tuning_config"]
+        nested = _maf_sweep(nested=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            # Both formats build the same kernels from the same section.
+            names = {}
+            for label, config in (("flat", flat), ("nested", nested)):
+                path = Path(tmp) / f"{label}.json"
+                path.write_text(json.dumps(config))
+                names[label] = [
+                    c.name for c in mx.expand_mx_sweep(path, "gfx1250", "fp4")
+                ]
+            self.assertEqual(names["flat"], names["nested"])
+            self.assertTrue(names["flat"][0].endswith("_noedge"), names["flat"])
+            self.assertEqual(
+                shape_fit.sweep_tuning_format(path), "pipeline_tuning_config"
+            )
+            for bad, error in (
+                ({**nested, "tuning_config": section}, "not both"),
+                (
+                    {
+                        **nested,
+                        "pipeline_tuning_config": {
+                            **nested["pipeline_tuning_config"],
+                            "comp_async_eight_waves": {},
+                        },
                     },
-                },
-                "take no tuning",
-            ),
-        ):
-            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "sweep.json"
-                path.write_text(json.dumps(bad))
-                with self.assertRaisesRegex(ValueError, error):
-                    mx.expand_mx_sweep(path, "gfx1250", "fp4")
+                    "take no tuning",
+                ),
+            ):
+                with self.subTest(error=error):
+                    path = Path(tmp) / "bad.json"
+                    path.write_text(json.dumps(bad))
+                    with self.assertRaisesRegex(ValueError, error):
+                        mx.expand_mx_sweep(path, "gfx1250", "fp4")
+                    if error == "not both":
+                        with self.assertRaisesRegex(ValueError, error):
+                            shape_fit.sweep_tuning_format(path)
 
     def test_tuned_instance_configs(self):
         # Example 56's maf, medium and mab256.
         expect = {
-            "maf": "256x256x512_2x2x1_32x16x128_c4x4_hplrnone",
-            "medium": "128x128x1024_2x2x1_16x16x128_c4x4_hplrnone",
-            "mab": "256x16x512_4x1x1_16x16x128_c1x4_pf0_lp0_hplrnone",
+            "maf": "256x256x512_2x2x1_32x16x128_c4x4_hplrnone_noedge",
+            "medium": "128x128x1024_2x2x1_16x16x128_c4x4_hplrnone_noedge",
+            "mab": "256x16x512_4x1x1_16x16x128_c1x4_pf0_lp0_hplrnone_noedge",
         }
         for case, suffix in expect.items():
             with self.subTest(case=case):
