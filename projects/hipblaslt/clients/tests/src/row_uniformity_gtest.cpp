@@ -10,8 +10,11 @@
 // D is purely an artifact of the reduction order the kernel used. Rows are
 // compared bit for bit, never with a tolerance, and a case only claims the
 // guarantee for an algorithm shown, in that same run, to produce differing rows
-// with the mode off; otherwise it skips with a
-// diagnostic rather than reporting a green result it did not earn.
+// with the mode off; otherwise it skips with a diagnostic rather than reporting
+// a green result it did not earn. The split dynamic StreamK cases are the
+// exception: the mode leaves their split and its part order unchanged, so there
+// is no mode-off control, and each instead confirms from the launch arguments
+// that its run split the tiles.
 //
 // The suite name carries the "pre_checkin" token on purpose:
 // clients/tests/test_categories.yaml selects by loose substring on the category
@@ -128,6 +131,8 @@ namespace
     // than refused by the launch gate.
     constexpr size_t kMaxHeuristicCandidates = 4;
     constexpr size_t kMaxSweepCandidates     = 30;
+    // Split dynamic StreamK solutions run per case.
+    constexpr size_t kMaxDynamicSplitCandidates = 8;
 
     bool gpuAvailable()
     {
@@ -266,6 +271,14 @@ namespace
         return hardware;
     }
 
+    // The CU count library logic is selected by, or 0 when the device cannot
+    // be described.
+    int currentCUCount()
+    {
+        const auto* gpu = dynamic_cast<const TensileLite::AMDGPU*>(currentHardware().get());
+        return gpu != nullptr ? gpu->computeUnitCount : 0;
+    }
+
     // The solution record behind an enumerated algorithm, or null with a
     // populated reason. This is metadata only: getSolutionByIndex pulls in a
     // placeholder's .dat on demand and never touches the code objects.
@@ -291,6 +304,83 @@ namespace
             reason = "solution index " + std::to_string(index)
                      + " is enumerable but absent from the loaded library";
         return solution;
+    }
+
+    // The dynamic StreamK split the GEMM kernel of this launch is passed, read
+    // from the kernel arguments solve() packs: SKTiles with the Hybrid slot bits
+    // masked off, and SKSplit.
+    struct LaunchedSplit
+    {
+        uint32_t tiles = 0;
+        uint32_t split = 0;
+    };
+
+    bool launchedDynamicSplit(TensileLite::ContractionSolution&          solution,
+                              const TensileLite::ContractionProblemGemm& tensile,
+                              const TensileLite::Hardware&               hardware,
+                              LaunchedSplit&                             out,
+                              std::string&                               reason)
+    {
+        // Name the arguments for this solve() alone; the library's solution is
+        // not copyable, so restore its flag afterwards.
+        struct NamedArguments
+        {
+            TensileLite::ContractionSolution& solution;
+            const bool                        previous = solution.kernelArgsLog;
+            ~NamedArguments()
+            {
+                solution.kernelArgsLog = previous;
+            }
+        } named{solution};
+        solution.kernelArgsLog = true;
+
+        // Dummy addresses: solve() only stores pointers into the kernel argument
+        // block, it never dereferences them.
+        void* const                    fake = reinterpret_cast<void*>(0x1000);
+        TensileLite::ContractionInputs inputs;
+        inputs.a             = fake;
+        inputs.b             = fake;
+        inputs.c             = fake;
+        inputs.d             = fake;
+        inputs.ws            = fake;
+        inputs.Synchronizer  = fake;
+        inputs.alpha         = static_cast<float>(1);
+        inputs.beta          = static_cast<float>(0);
+        inputs.workspaceSize = tensile.workspaceSize();
+
+        std::vector<TensileLite::KernelInvocation> invocations;
+        try
+        {
+            invocations = solution.solve(tensile, inputs, hardware);
+        }
+        catch(const std::exception& e)
+        {
+            reason = std::string("solve() threw: ") + e.what();
+            return false;
+        }
+        if(invocations.empty())
+        {
+            reason = "solve() returned no kernel";
+            return false;
+        }
+
+        const auto& args = invocations.front().args;
+        auto        word = [&args](const char* name, uint32_t& value) {
+            TensileLite::KernelArguments::const_iterator it(args, name);
+            if(it == args.end() || it->second != sizeof(value))
+                return false;
+            std::memcpy(&value, it->first, sizeof(value));
+            return true;
+        };
+        uint32_t packed = 0;
+        if(!(word("SKTiles|ModeBit", packed) || word("SKTiles", packed))
+           || !word("SKSplit", out.split))
+        {
+            reason = "the launch carries no dynamic StreamK split arguments";
+            return false;
+        }
+        out.tiles = packed & ~TensileLite::StreamK::Slot2Bits::TileReservedMask;
+        return true;
     }
 
     bool staggerMetadata(const hipblasLtMatmulHeuristicResult_t& candidate,
@@ -360,6 +450,9 @@ namespace
         // in A's type. HIP_R_8F_E4M3 for abType runs an MXFP8 GEMM with
         // pre-swizzled E8M0 block scales and takes a 16-bit dType.
         hipDataType dType = HIP_R_32F;
+        // HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT; -1 leaves the
+        // attribute unset.
+        int32_t streamKTileScheduling = -1;
     };
 
     size_t elementSizeOf(hipDataType type)
@@ -531,6 +624,17 @@ namespace
                       != HIPBLAS_STATUS_SUCCESS)
             {
                 ADD_FAILURE() << "Setting SM_COUNT_TARGET must succeed";
+                return false;
+            }
+
+            if(m_problem.streamKTileScheduling >= 0
+               && hipblasLtMatmulDescSetAttribute(m_desc,
+                                                  HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT,
+                                                  &m_problem.streamKTileScheduling,
+                                                  sizeof(m_problem.streamKTileScheduling))
+                      != HIPBLAS_STATUS_SUCCESS)
+            {
+                ADD_FAILURE() << "Setting STREAMK_TILE_SCHEDULING_EXT must succeed";
                 return false;
             }
 
@@ -732,6 +836,35 @@ namespace
                         return row;
             }
             return -1;
+        }
+
+        // The runnable algorithms of the whole enumeration that keep accepts,
+        // at most budget of them, in solution-index order.
+        std::vector<hipblasLtMatmulHeuristicResult_t> enumeratedAlgos(
+            const std::function<bool(const hipblasLtMatmulHeuristicResult_t&)>& keep, size_t budget)
+        {
+            std::vector<hipblasLtMatmulHeuristicResult_t> enumerated;
+            hipblaslt_ext::getAllAlgos(m_handle,
+                                       hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                       m_problem.transA,
+                                       HIPBLAS_OP_N,
+                                       m_problem.abType,
+                                       m_problem.abType,
+                                       m_problem.dType,
+                                       m_problem.dType,
+                                       HIPBLAS_COMPUTE_32F,
+                                       enumerated);
+
+            std::vector<hipblasLtMatmulHeuristicResult_t> kept;
+            std::string                                   unused;
+            for(auto& result : enumerated)
+            {
+                if(kept.size() >= budget)
+                    break;
+                if(keep(result) && runnable(result, unused))
+                    kept.push_back(result);
+            }
+            return kept;
         }
 
     private:
@@ -987,16 +1120,19 @@ namespace
         std::vector<uint8_t>    m_hostD;
     };
 
+    TensileLite::ContractionProblemGemm tensileProblemFor(const Problem& problem,
+                                                          size_t         workspaceBytes);
+
     // A fixture rather than bare TEST() only so the shared drivers can reach
     // RecordProperty, which gtest exposes to Test subclasses alone.
     class RowUniformity_pre_checkin : public ::testing::Test
     {
     protected:
         // Brings the harness up, or skips (no GPU, no memory) or fails (setUp
-        // error, degenerate fill). Callers must stop on IsSkipped/HasFailure:
-        // a skip or an ADD_FAILURE inside a helper does not return for them,
-        // and the harness is not usable afterwards.
-        void prepare(RowUniformityHarness& harness)
+        // error, degenerate fill when requireOrderSensitiveFill). Callers must
+        // stop on IsSkipped/HasFailure: a skip or an ADD_FAILURE inside a helper
+        // does not return for them, and the harness is not usable afterwards.
+        void prepare(RowUniformityHarness& harness, bool requireOrderSensitiveFill = true)
         {
             if(!gpuAvailable())
                 GTEST_SKIP() << "No GPU available";
@@ -1008,6 +1144,9 @@ namespace
                     return;
                 GTEST_SKIP() << skipReason;
             }
+
+            if(!requireOrderSensitiveFill)
+                return;
 
             ASSERT_TRUE(harness.referenceOrderMatters())
                 << "Forward and reverse fp32 reference dot products are bitwise equal, so the "
@@ -1286,6 +1425,136 @@ namespace
                     << " and smCountTarget=" << problem.smCountTarget;
             }
         }
+
+        // Whether the launch of candidate split its tiles; adds a failure saying
+        // how it did not.
+        bool launchSplit(const hipblasLtMatmulHeuristicResult_t&    candidate,
+                         const std::string&                         name,
+                         const TensileLite::ContractionProblemGemm& tensile,
+                         const TensileLite::Hardware&               hardware,
+                         size_t                                     queriedWorkspace,
+                         const Problem&                             problem)
+        {
+            std::string   reason;
+            LaunchedSplit launched;
+            auto          solution = solutionForAlgo(candidate, reason);
+            if(!solution || !launchedDynamicSplit(*solution, tensile, hardware, launched, reason))
+            {
+                ADD_FAILURE() << name << ": " << reason;
+                return false;
+            }
+            const size_t parts = size_t{launched.tiles} * launched.split;
+            if(launched.tiles == 0 || launched.split < 2)
+            {
+                ADD_FAILURE() << name << " launched " << launched.tiles << " tiles in "
+                              << launched.split << " parts, not the split predicted for it";
+                return false;
+            }
+            if(queriedWorkspace != solution->partialTileSize(parts))
+            {
+                ADD_FAILURE() << "hipBLASLt asked " << queriedWorkspace << " workspace bytes for "
+                              << name << ", not the " << solution->partialTileSize(parts) << " its "
+                              << parts << " launched parts need";
+                return false;
+            }
+            if(problem.smCountTarget > 0 && parts > static_cast<size_t>(problem.smCountTarget))
+            {
+                ADD_FAILURE() << name << " launched " << launched.tiles << " tiles in "
+                              << launched.split << " parts under a " << problem.smCountTarget
+                              << "-CU hint";
+                return false;
+            }
+            return true;
+        }
+
+        // Runs, with the mode on, the enumerated solutions whose dynamic StreamK
+        // decomposition (StreamK::Dynamic::computeSplit, as the library resolves
+        // it for this problem) splits tiles, and requires D row-uniform.
+        // Each runs with the whole workspace, so the launch resolves the split
+        // predicted here; a run counts as honored only once its kernel arguments
+        // carry a split, the workspace hipBLASLt asked for holds exactly its
+        // parts, and, under a CU-count hint (smCountTarget), the parts fit the
+        // hint. A clean refusal is allowed, but on a 256-CU gfx950 at least one
+        // split solution must be honored; elsewhere none is a skip.
+        void checkDynamicSplitUniform(const Problem& problem)
+        {
+            RowUniformityHarness harness(problem);
+            // These cases check that a split launch is honored and its rows stay
+            // uniform. The CPU forward/reverse probe does not reflect the GPU's
+            // summation order and depends on the standard library's distributions.
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
+            if(IsSkipped() || HasFailure())
+                return;
+
+            std::string libraryReason;
+            if(!masterLibrary(libraryReason))
+                GTEST_SKIP() << libraryReason;
+            auto hardware = currentHardware();
+            if(!hardware)
+                GTEST_SKIP() << "could not describe the current device to TensileLite";
+
+            auto tensile = tensileProblemFor(problem, kWorkspaceBytes);
+            if(problem.streamKTileScheduling >= 0)
+                tensile.setParams().setStreamKTileSchedulingMode(problem.streamKTileScheduling);
+
+            auto splitsTiles = [&](const hipblasLtMatmulHeuristicResult_t& candidate) {
+                std::string unused;
+                auto        solution = solutionForAlgo(candidate, unused);
+                if(!solution || !solution->sizeMapping.isStreamK())
+                    return false;
+                const auto& sizeMapping = solution->sizeMapping;
+                const bool  dynamicQueue
+                    = sizeMapping.hasDynamicAssignment()
+                      || (sizeMapping.hasHybridAssignment()
+                          && solution->streamK5EffectiveDynamic(tensile, *hardware));
+                if(!dynamicQueue)
+                    return false;
+                const size_t tiles = tensile.getNumTiles(sizeMapping, 1);
+                return solution->streamKDynamicDecomposition(tensile, *hardware, tiles).tiles > 0;
+            };
+            const auto candidates
+                = harness.enumeratedAlgos(splitsTiles, kMaxDynamicSplitCandidates);
+
+            int honored = 0;
+            for(auto candidate : candidates)
+            {
+                // What hipBLASLt's own workspace query asked for this algorithm.
+                const size_t queriedWorkspace = candidate.workspaceSize;
+                candidate.workspaceSize       = kWorkspaceBytes;
+                const std::string name        = harness.solutionName(candidate);
+                const auto        status      = harness.run(candidate, /*uniformMode=*/true);
+                if(status == HIPBLAS_STATUS_INVALID_VALUE)
+                    continue;
+                ASSERT_EQ(status, HIPBLAS_STATUS_SUCCESS)
+                    << "Uniform summation order must either honor " << name
+                    << " or reject it with HIPBLAS_STATUS_INVALID_VALUE";
+
+                const int64_t bad = harness.firstNonUniformRowOfLastRun();
+                EXPECT_EQ(bad, -1)
+                    << "Row " << bad << " of D differs bitwise from row 0 for " << name
+                    << ", a split dynamic StreamK launch, with uniform "
+                       "summation order enabled";
+                if(bad < 0
+                   && launchSplit(candidate, name, tensile, *hardware, queriedWorkspace, problem))
+                    ++honored;
+            }
+
+            RecordProperty("split_candidates", static_cast<int>(candidates.size()));
+            RecordProperty("honored", honored);
+
+            if(honored == 0)
+            {
+                const bool gfx950 = gpuArchName().rfind("gfx950", 0) == 0;
+                if(gfx950 && currentCUCount() == 256)
+                    ADD_FAILURE() << "No split dynamic StreamK solution was honored for "
+                                  << problem.m << "x" << problem.n << "x" << problem.k
+                                  << " (split_candidates=" << candidates.size()
+                                  << "), so this case no longer covers the split";
+                else
+                    GTEST_SKIP() << "No split dynamic StreamK solution was honored on "
+                                 << gpuArchName();
+            }
+        }
     };
 
     // A CU budget makes the heuristic pick the dynamic work-queue sub-mode of
@@ -1298,6 +1567,23 @@ namespace
     TEST_F(RowUniformity_pre_checkin, HybridDynamicMultiTile_1536x1536x2048_SmCount160)
     {
         checkDefaultPicksUniform({1536, 1536, 2048, HIP_R_32F, 160});
+    }
+
+    // Few tiles and a long K with Hybrid's dynamic mode requested: the host
+    // cuts every tile into the same parts and the last part to arrive folds
+    // them in part order. gfx950: MT128x128 kernels give 81 tiles in 3 parts.
+    TEST_F(RowUniformity_pre_checkin, HybridDynamicSplit_1152x1152x16384)
+    {
+        checkDynamicSplitUniform(
+            {1152, 1152, 16384, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1});
+    }
+
+    // A 128-CU hint: the split follows static StreamK's grid for 128 CUs, so
+    // the launched parts fit the hint. gfx950: MT128x128 kernels give 42 tiles.
+    TEST_F(RowUniformity_pre_checkin, HybridDynamicSplit_896x768x16384_SmCount128)
+    {
+        checkDynamicSplitUniform(
+            {896, 768, 16384, HIP_R_32F, 128, false, HIPBLAS_OP_N, HIP_R_32F, 1});
     }
 
     // Shapes the logic files route to the gfx950 skinny TN custom kernels, which
@@ -2672,7 +2958,7 @@ namespace
         auto solution                            = std::make_shared<TensileLite::ContractionSolution>();
         solution->kernelName                     = "row_uniformity_probe_kernel";
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution->sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+        solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
         solution->sizeMapping.streamKAtomic      = 0;
 
         solution->sizeMapping.macroTile          = TensileLite::dim3(128, 128, 1);
@@ -3057,7 +3343,7 @@ namespace
         const auto hardware           = probeHardware();
         auto       solution           = probeSolution();
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution->sizeMapping.workAssignment = TensileLite::WorkAssignment::DynamicWorkQueue;
+        solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::DynamicWorkQueue;
         auto problem                  = probeProblem();
 
         ASSERT_EQ(hardware.persistentDynamicGrid, 0);
@@ -3087,7 +3373,7 @@ namespace
         hardware.persistentFixedGrid          = 4096;
         auto solution                 = probeSolution();
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution->sizeMapping.workAssignment = TensileLite::WorkAssignment::DynamicWorkQueue;
+        solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::DynamicWorkQueue;
 
         auto problem = TensileLite::ContractionProblemGemm::GEMM(
             false, false, 1280, 1280, 1024, 1280, 1280, 1280, 0.0, false, 1);
@@ -3123,7 +3409,7 @@ namespace
         const auto hardware           = probeHardware();
         auto       solution           = probeSolution();
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution->sizeMapping.workAssignment = TensileLite::WorkAssignment::DynamicWorkQueue;
+        solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::DynamicWorkQueue;
         auto problemOn                = probeProblem();
         auto problemOff               = probeProblem();
         problemOff.setParams().setUniformSummationOrder(0);
@@ -3373,11 +3659,11 @@ namespace
             return out;
         }
 
-        const bool effectiveDynamic = solution.sizeMapping.workAssignment == TensileLite::WorkAssignment::Hybrid
+        const bool effectiveDynamic = solution.sizeMapping.workAssignment == TensileLite::StreamK::WorkAssignment::Hybrid
                                           ? solution.streamK5EffectiveDynamic(tensile, hardware)
                                           : false;
-        out.staticPacking           = solution.sizeMapping.workAssignment == TensileLite::WorkAssignment::StaticGrid
-                                      || (solution.sizeMapping.workAssignment == TensileLite::WorkAssignment::Hybrid && !effectiveDynamic);
+        out.staticPacking           = solution.sizeMapping.workAssignment == TensileLite::StreamK::WorkAssignment::StaticGrid
+                                      || (solution.sizeMapping.workAssignment == TensileLite::StreamK::WorkAssignment::Hybrid && !effectiveDynamic);
 
         const origami::reduction_t reduction
             = effectiveDynamic ? origami::reduction_t::tree
@@ -3923,18 +4209,18 @@ namespace
     // dynamic-queue path is never reached, so a default bench sweep reports "no change"
     // and validates nothing here.
     //
-    // Pinned: resolveStreamKSettings() must charge the workspace nothing beyond
-    // partialTileSize(grid). The per-XCD queue counters live at the base of
-    // AddressFlags, not AddressWS, so charging for them makes a workspace that exactly
-    // meets requiredWorkspaceSize() look short, fires the workspace-DP fallback
-    // (reduction = tree, grid = tiles) and inflates the launch grid to the full tile
-    // count -- measured at up to 7.8x on 62 of 207 Stream-K problems with uniform
-    // summation order never enabled.
+    // Pinned: on the dynamic-queue path the workspace holds only the partials of
+    // split tiles, so a launch that splits no tile needs none and never takes the
+    // workspace-DP fallback (reduction = tree, grid = tiles). The per-XCD queue
+    // counters live at the base of AddressFlags, not AddressWS, so charging for
+    // them makes a workspace that exactly meets requiredWorkspaceSize() look short
+    // and inflates the launch grid to the full tile count -- measured at up to 7.8x
+    // on 62 of 207 Stream-K problems with uniform summation order never enabled.
     //
     // The test allocates EXACTLY requiredWorkspaceSize() and pins grid and tile count
-    // as distinct literals, so any reintroduced term surfaces as the tile count. The
-    // -1 case must still fall back, or the test would also pass with the threshold
-    // removed outright.
+    // as distinct literals, so any reintroduced term surfaces as the tile count. A
+    // workspace one byte short of the static grid rule's partialTileSize(grid) must
+    // keep the grid too, or that rule is back on the dynamic path.
     //
     // solve() is the instrument because resolveStreamKSettings() is private and
     // computeStreamKDecisions() mirrors the threshold independently and never carried
@@ -3945,7 +4231,7 @@ namespace
         // SK5 hybrid: the only mode whose sub-mode streamK5EffectiveDynamic()
         // resolves, and therefore the only one tile scheduling can steer.
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution->sizeMapping.workAssignment = TensileLite::WorkAssignment::Hybrid;
+        solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::Hybrid;
 
         auto device = uniformitySteeringDevice();
         // No override knobs: the grid must come from the CU-bounded analytical
@@ -3976,18 +4262,16 @@ namespace
         // 256-CU / 8-XCD gfx950 device, from before the per-tile split mapping.
         ASSERT_EQ(tiles, 1248u);
         ASSERT_EQ(selectedGrid, 256u);
-        // Under tree reduction the workspace guard in resolveStreamKSettings() runs
-        // only when the grid leaves partial tiles. Without this the fallback is
-        // unreachable and the test is vacuous.
+        // The grid leaves partial tiles, so the static grid rule would reserve
+        // partialTileSize(grid) here. Without this the case below is vacuous.
         ASSERT_NE(tiles % selectedGrid, 0u);
 
-        // Allocate EXACTLY what the library asks for -- the allocation a phantom
-        // workspace term turns into a fallback.
-        const size_t requested = solution->partialTileSize(selectedGrid);
+        // Every work item is a whole tile, which writes no partial. Allocate EXACTLY
+        // what the library asks for -- the allocation a phantom workspace term turns
+        // into a fallback.
+        const size_t requested = solution->requiredWorkspaceSize(problem, device);
+        ASSERT_EQ(requested, 0u) << "a launch that splits no tile must reserve no partials";
         problem.setWorkspaceSize(requested);
-        ASSERT_EQ(solution->requiredWorkspaceSize(problem, device), requested)
-            << "the workspace query must report the partial-tile bytes it can satisfy; "
-               "if it reports 0 the query itself thinks this allocation is short";
 
         // Dummy addresses: solve() only stores pointers into the kernel argument
         // block, it never dereferences them.
@@ -4024,20 +4308,17 @@ namespace
         EXPECT_EQ(main.numWorkItems.y, main.workGroupSize.y);
         EXPECT_EQ(main.numWorkItems.z, main.workGroupSize.z);
 
-        // One more byte of workspace must not change anything: the threshold is
-        // an inequality against the partial-tile bytes and nothing else.
-        problem.setWorkspaceSize(requested + 1);
-        auto slack = solution->solve(problem, inputs, device);
-        ASSERT_FALSE(slack.empty());
-        EXPECT_EQ(slack.front().numWorkGroups.x, selectedGrid);
-
-        // One byte short must still fall back, or the guard is gone rather than
-        // merely correctly sized.
-        problem.setWorkspaceSize(requested - 1);
-        auto starved = solution->solve(problem, inputs, device);
-        ASSERT_FALSE(starved.empty());
-        EXPECT_EQ(starved.front().numWorkGroups.x, tiles)
-            << "a genuinely insufficient workspace must still take the DP fallback";
+        // Short of the static grid rule's partials, the dynamic launch must still
+        // keep its grid: it has no partials for that workspace to fall short of.
+        const size_t gridRuleBytes = solution->partialTileSize(selectedGrid);
+        ASSERT_GT(gridRuleBytes, 0u);
+        problem.setWorkspaceSize(gridRuleBytes - 1);
+        inputs.workspaceSize = gridRuleBytes - 1;
+        auto belowGridRule   = solution->solve(problem, inputs, device);
+        ASSERT_FALSE(belowGridRule.empty());
+        EXPECT_EQ(belowGridRule.front().numWorkGroups.x, selectedGrid)
+            << "a workspace that holds every partial the launch writes must not take "
+               "the DP fallback";
     }
 
     // MinItersPerCU (ContractionSolution.cpp, mirrors origami::streamk) is the

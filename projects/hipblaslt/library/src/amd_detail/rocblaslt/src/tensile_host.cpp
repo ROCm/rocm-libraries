@@ -117,10 +117,6 @@
 
 #define HIPBLASLT_LIB_PATH "/opt/rocm/lib"
 
-#ifdef ENABLE_ROCTX
-#include <roctracer/roctx.h>
-#endif
-
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
@@ -286,41 +282,8 @@ RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     
     , uniform_summation_order(uniform_summation_order)
 {
     if(this->bias_type == HIPBLASLT_DATATYPE_INVALID)
-    {
-        // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
-        if(this->compute_type == rocblaslt_compute_i32)
-        {
-            this->bias_type = HIP_R_32I;
-        }
-        else if(this->compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            this->bias_type = HIP_R_32F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3_FNUZ || this->a_type == HIP_R_8F_E5M2_FNUZ)
-                && (this->b_type == HIP_R_8F_E4M3_FNUZ || this->b_type == HIP_R_8F_E5M2_FNUZ))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else if((this->a_type == HIP_R_8F_E4M3 || this->a_type == HIP_R_8F_E5M2)
-                && (this->b_type == HIP_R_8F_E4M3 || this->b_type == HIP_R_8F_E5M2))
-        {
-            if(this->d_type == HIP_R_32F || this->d_type == HIP_R_16BF)
-                this->bias_type = HIP_R_16BF;
-            else if(this->d_type == HIP_R_16F)
-                this->bias_type = HIP_R_16F;
-            else //more default cases once support C != D
-                this->bias_type = HIP_R_16F;
-        }
-        else
-        {
-            this->bias_type = this->d_type;
-        }
-    }
+        this->bias_type
+            = defaultBiasType(this->a_type, this->b_type, this->d_type, this->compute_type);
 
     if(this->aux_type == HIPBLASLT_DATATYPE_INVALID)
     {
@@ -3775,6 +3738,52 @@ namespace
 
 } // namespace
 
+hipDataType RocblasltContractionProblem::defaultBiasType(hipDataType            a_type,
+                                                         hipDataType            b_type,
+                                                         hipDataType            d_type,
+                                                         rocblaslt_compute_type compute_type)
+{
+    // FIXME: Currently the default bias_type is set to match the yamls' configuration, should add the default type when the yamls are fixed.
+    if(compute_type == rocblaslt_compute_i32)
+    {
+        return HIP_R_32I;
+    }
+    else if(compute_type == rocblaslt_compute_f32_fast_xf32)
+    {
+        return HIP_R_32F;
+    }
+    else if((a_type == HIP_R_8F_E4M3_FNUZ || a_type == HIP_R_8F_E5M2_FNUZ)
+            && (b_type == HIP_R_8F_E4M3_FNUZ || b_type == HIP_R_8F_E5M2_FNUZ))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else if((a_type == HIP_R_8F_E4M3 || a_type == HIP_R_8F_E5M2)
+            && (b_type == HIP_R_8F_E4M3 || b_type == HIP_R_8F_E5M2))
+    {
+        if(d_type == HIP_R_32F || d_type == HIP_R_16BF)
+            return HIP_R_16BF;
+        else if(d_type == HIP_R_16F)
+            return HIP_R_16F;
+        else //more default cases once support C != D
+            return HIP_R_16F;
+    }
+    else
+    {
+        return d_type;
+    }
+}
+
+size_t RocblasltContractionProblem::scaleVectorElementBytes(rocblaslt_compute_type compute_type)
+{
+    // The f16 fallback, as for the compute type passed to setScaleAlphaVec and setScaleA/B.
+    return TensileLite::DataTypeInfo::Get(roc2TensileType(compute_type)).elementSize;
+}
+
 bool mxScaleTensorPadsFreeDim()
 {
     return mxScaleTensorNeedsPaddingFreeDim();
@@ -7016,7 +7025,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                 static_cast<void>(adapter->initKernels(kernelNames));
                             }
                             else
-                                static_cast<void>(adapter->initKernel(kernels[i].kernelName));
+                                static_cast<void>(adapter->initKernel(kernels[i].kernelName,
+                                                                      kernels[i].codeObjectFile,
+                                                                      kernels[i].isHelperKernel));
                         }
                     }
                 }
