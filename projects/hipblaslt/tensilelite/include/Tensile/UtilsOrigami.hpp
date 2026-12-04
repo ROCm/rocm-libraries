@@ -159,9 +159,10 @@ namespace TensileLite
                 .prefetch_local_read         = sm.PrefetchLocalRead,
                 .half_plr                    = sm.HalfPLR,
                 .multicast                   = sm.Multicast != 0,
+                .cluster_aid_mapping         = sm.ClusterAIDMapping,
+                .persistent                  = sm.isPersistent(),
                 .adaptive_gemm               = sm.adaptiveGemm,
             },
         };
     }
 } // namespace TensileLite
-

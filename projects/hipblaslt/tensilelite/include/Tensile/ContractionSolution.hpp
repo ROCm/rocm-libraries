@@ -486,6 +486,7 @@ namespace TensileLite
         int                     MathClocksUnrolledLoop = 0;
         std::array<int, 4>      matrixInstruction{};
         int                     Multicast                  = 0;
+        int                     ClusterAIDMapping          = -1;
         int                     nonTemporalA               = 0;
         int                     nonTemporalB               = 0;
         int                     NonTemporalD               = 0;

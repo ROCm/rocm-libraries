@@ -257,6 +257,7 @@ namespace TensileLite
                 iot::mapOptional(io, "PrefetchGL2", s.PrefetchGL2);
                 iot::mapOptional(io, "TDMInst", s.TDMInst);
                 iot::mapOptional(io, "Multicast", s.Multicast);
+                iot::mapOptional(io, "ClusterAIDMapping", s.ClusterAIDMapping);
                 iot::mapOptional(io, "a2aSubRounds", s.a2aSubRounds);
             }
 

@@ -2960,6 +2960,40 @@ TEST_CASE("GEMM: static StreamK clusters launch whole clusters over padded block
   REQUIRE(sf3 == 1);
 }
 
+TEST_CASE("GEMM: ClusterAIDMapping remaps non-persistent cluster kernels only",
+          "[gemm][gfx1250][cluster]") {
+  const auto hw      = gfx1250_hardware();
+  const auto problem = make_problem(4096, 4096, 4096);
+  // 16 x 16 tiles in 2x2 clusters: 64 clusters, a multiple of the 8 XCDs, so the kernel remaps.
+  auto base                         = gfx1250_config(256, 256, 64, 0);
+  base.cluster_dim                  = {2, 2, 1};
+  base.tensile().cluster_aid_mapping = -1;
+  auto remapped                      = base;
+  remapped.tensile().cluster_aid_mapping = -2;
+  auto persistent_remapped          = remapped;
+  persistent_remapped.tensile().persistent = true;
+
+  auto hits = [&](const origami::config_t& c) {
+    origami::gemm::context_t ctx(problem, hw, c);
+    return origami::gemm::estimate_l2_hit_cdna5(problem, hw, c, ctx);
+  };
+  const auto off = hits(base);
+  const auto on  = hits(remapped);
+  const auto pers = hits(persistent_remapped);
+
+  // A persistent kernel rereads its rank from the hardware id: the mapping has no effect.
+  REQUIRE(std::get<0>(pers) == std::get<0>(off));
+  REQUIRE(std::get<1>(pers) == std::get<1>(off));
+  // A non-persistent kernel changes which tiles share an L2 domain.
+  REQUIRE((std::get<0>(on) != std::get<0>(off) || std::get<1>(on) != std::get<1>(off)));
+
+  // Persistence and the mapping take part in the config's identity.
+  REQUIRE_FALSE(remapped == base);
+  REQUIRE_FALSE(persistent_remapped == remapped);
+  REQUIRE(remapped.hash() != base.hash());
+  REQUIRE(persistent_remapped.hash() != remapped.hash());
+}
+
 TEST_CASE("GEMM: the cluster barrier hides behind long iterations", "[gemm][gfx1250][cluster]") {
   const auto hw      = gfx1250_hardware();
   const auto problem = make_problem(4096, 4096, 16384);

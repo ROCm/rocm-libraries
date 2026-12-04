@@ -1062,31 +1062,79 @@ cache_hit_rates_t estimate_l2_hit_cdna5(const problem_t& problem,
   double requests = static_cast<double>(wave / period * on + in_tail);
   if (!(requests > 0.0)) return {};
 
-  // A slab row (an A row; a B column for column-major slabs) is `width` consecutive tiles in
-  // every slab the wave reaches, and a slab column one tile per slab row of a single slab;
-  // K splits interleave each tile's ids.
-  const bool col_major  = wgm < 0;
-  const dim4_t unique   = count_unique_range(grid, wgm, 0, wave);
-  const size_t g_rows   = col_major ? grid.n : grid.m;
-  const size_t g_cols   = col_major ? grid.m : grid.n;
-  const size_t width    = std::min<size_t>(std::abs(wgm), g_cols);
-  const size_t mn_tiles = math::safe_ceil_div(wave, grid.k);
-  const size_t slab_rows =
-      std::min(std::max<size_t>(math::safe_ceil_div(mn_tiles, width), 1), g_rows);
-  const size_t slabs =
-      std::min(math::safe_ceil_div(mn_tiles, g_rows * width), math::safe_ceil_div(g_cols, width));
-  const double row_share = domain_key_share(
-      std::min(width, mn_tiles), grid.k, slabs, g_rows * width * grid.k, on, period);
-  const double col_share = domain_key_share(slab_rows, width * grid.k, 1, 0, on, period);
-  const double planes    = static_cast<double>(unique.k * unique.b);
-  const double a_share   = col_major ? col_share : row_share;
-  const double b_share   = col_major ? row_share : col_share;
-  double a_unique = std::min(planes * static_cast<double>(unique.m) * a_share, requests);
-  double b_unique = std::min(planes * static_cast<double>(unique.n) * b_share, requests);
-  // A cluster workgroup covers several tiles.
-  requests *= rows_per_wg * cols_per_wg;
-  a_unique *= rows_per_wg;
-  b_unique *= cols_per_wg;
+  double a_unique = 0.0;
+  double b_unique = 0.0;
+
+  // ClusterAIDMapping permutes the cluster ids of a non-persistent kernel (persistent kernels
+  // reread their rank from the hardware id, so the remap does not apply) so that each L2
+  // domain gets one contiguous part of the cluster grid.  The kernel only remaps a whole-
+  // cluster grid of one K split whose cluster count per batch is a multiple of the XCD count,
+  // and splits the grid along its even axis.  Domain 0's clusters are then enumerated one by one
+  // with the kernel's own placement: the XCC it reads from the hardware (-2), or its guess
+  // (c + start) % NUM_XCD, which matches the dispatch for start = NUM_XCD - 1.
+  bool remapped = false;
+  if (cs * ck > 1) {
+    const int caid         = tparams(config).cluster_aid_mapping;
+    const size_t cx_n      = math::safe_ceil_div(grid_m, cs);
+    const size_t cy_n      = math::safe_ceil_div(grid_n, ck);
+    const size_t per_batch = cx_n * cy_n;
+    const size_t num_xcd   = period;
+    const size_t per_domain = std::max<size_t>(hardware.xcd_per_l2_domain(), 1);
+    const size_t num_domains = std::max<size_t>(num_xcd / per_domain, 1);
+    remapped = caid != -1 && !tparams(config).persistent && config.stream_k == 0 && (cs & (cs - 1)) == 0 &&
+               (ck & (ck - 1)) == 0 && grid_m % cs == 0 && grid_n % ck == 0 &&
+               per_batch % num_xcd == 0 && splits == 1 && (cy_n % 2 == 0 || cx_n % 2 == 0);
+    if (remapped) {
+      std::vector<char> a_seen(grid_m * batch, 0), b_seen(grid_n * batch, 0);
+      auto touch = [](std::vector<char>& seen, size_t i, double& count) {
+        if (!seen[i]) seen[i] = 1, count += 1.0;
+      };
+      requests = 0.0;
+      for (size_t c = 0; c < wave; ++c) {
+        if (hardware.dispatch_xcd(c) / per_domain != 0) continue;
+        const size_t b  = c / per_batch;
+        const size_t cl = c % per_batch;
+        const size_t xcd = (caid == -2) ? hardware.dispatch_xcd(c)
+                                        : (cl + static_cast<size_t>(caid)) % num_xcd;
+        const size_t l   = (xcd / per_domain) * (per_batch / num_domains) +
+                         (cl / num_xcd) * per_domain + xcd % per_domain;
+        const size_t cx  = (cy_n % 2 == 0) ? l % cx_n : l / cy_n;
+        const size_t cy  = (cy_n % 2 == 0) ? l / cx_n : l % cy_n;
+        for (size_t r = 0; r < cs; ++r) touch(a_seen, b * grid_m + cx * cs + r, a_unique);
+        for (size_t q = 0; q < ck; ++q) touch(b_seen, b * grid_n + cy * ck + q, b_unique);
+        requests += static_cast<double>(cs * ck);
+      }
+      if (!(requests > 0.0)) return {};
+    }
+  }
+
+  if (!remapped) {
+    // A slab row (an A row; a B column for column-major slabs) is `width` consecutive tiles in
+    // every slab the wave reaches, and a slab column one tile per slab row of a single slab;
+    // K splits interleave each tile's ids.
+    const bool col_major  = wgm < 0;
+    const dim4_t unique   = count_unique_range(grid, wgm, 0, wave);
+    const size_t g_rows   = col_major ? grid.n : grid.m;
+    const size_t g_cols   = col_major ? grid.m : grid.n;
+    const size_t width    = std::min<size_t>(std::abs(wgm), g_cols);
+    const size_t mn_tiles = math::safe_ceil_div(wave, grid.k);
+    const size_t slab_rows =
+        std::min(std::max<size_t>(math::safe_ceil_div(mn_tiles, width), 1), g_rows);
+    const size_t slabs =
+        std::min(math::safe_ceil_div(mn_tiles, g_rows * width), math::safe_ceil_div(g_cols, width));
+    const double row_share = domain_key_share(
+        std::min(width, mn_tiles), grid.k, slabs, g_rows * width * grid.k, on, period);
+    const double col_share = domain_key_share(slab_rows, width * grid.k, 1, 0, on, period);
+    const double planes    = static_cast<double>(unique.k * unique.b);
+    const double a_share   = col_major ? col_share : row_share;
+    const double b_share   = col_major ? row_share : col_share;
+    a_unique = std::min(planes * static_cast<double>(unique.m) * a_share, requests);
+    b_unique = std::min(planes * static_cast<double>(unique.n) * b_share, requests);
+    // A cluster workgroup covers several tiles.
+    requests *= rows_per_wg * cols_per_wg;
+    a_unique *= rows_per_wg;
+    b_unique *= cols_per_wg;
+  }
 
   // A request hits when another workgroup of the domain already brought its tile, and the
   // domain keeps the share of the footprint that fits its L2.
@@ -1865,9 +1913,11 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
   //    (context.wgm, from predict_workgroup_mapping) orders the ids into slabs.  WGMXCC is not
   //    modeled: persistent kernels reread their rank from the hardware id, so it has no effect
   //    there, but non-persistent kernels apply it and are priced as if it were 1.  A cluster c
-  //    is dispatched whole onto XCD dispatch_xcd(c), two shader engines per XCD, bypassing WGM.
-  //    A load hits when another tile on the domain already brought that A row / B column (same
-  //    K split and batch); estimate_l2_hit_cdna5 estimates how many distinct ones there are.
+  //    is dispatched whole onto XCD dispatch_xcd(c), two shader engines per XCD, bypassing WGM;
+  //    ClusterAIDMapping (non-persistent kernels only) can hand each domain one contiguous part
+  //    of the cluster grid.  A load hits when another tile on the domain already brought that
+  //    A row / B column (same K split and batch); estimate_l2_hit_cdna5 estimates how many
+  //    distinct ones there are.
   const operand_traffic_t& traffic = context.traffic;
   const double l2_cap              = static_cast<double>(hardware.l2_domain_capacity());
   double load                      = 0.0;
