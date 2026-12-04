@@ -3,7 +3,9 @@
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -13,12 +15,17 @@
 
 using hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+using hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase;
 using hipdnn_flatbuffers_sdk::data_objects::PaddingMode;
 using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
 using hipdnn_flatbuffers_sdk::data_objects::ResampleMode;
+using hipdnn_flatbuffers_sdk::data_objects::TensorValue;
+using hipdnn_test_sdk::utilities::createLayernormFwdGraph;
 using hipdnn_test_sdk::utilities::createReductionGraph;
 using hipdnn_test_sdk::utilities::createResampleFwdGraph;
 using hipdnn_test_sdk::utilities::createValidMxMatmulGraph;
+using hipdnn_test_sdk::utilities::LayernormFwdGraphSpec;
+using hipdnn_test_sdk::utilities::LayernormTensorSpec;
 using hipdnn_test_sdk::utilities::ReductionGraphSpec;
 using hipdnn_test_sdk::utilities::ResampleFwdGraphSpec;
 
@@ -43,6 +50,19 @@ std::vector<int64_t> tensorStrides(const flatbuffers::FlatBufferBuilder& builder
     }
     ADD_FAILURE() << "no tensor named " << name;
     return {};
+}
+
+const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
+    findTensor(const hipdnn_flatbuffers_sdk::data_objects::Graph* graph, const std::string& name)
+{
+    for(const auto* tensor : *graph->tensors())
+    {
+        if(tensor->name()->str() == name)
+        {
+            return tensor;
+        }
+    }
+    return nullptr;
 }
 
 // Builds the default MX matmul graph (scale A {32, 4}, scale B {4, 32}) with the given
@@ -339,4 +359,139 @@ TEST(TestCreateResampleFwdGraph, WritesNodeCountAndOverrideShapeFlag)
 
     EXPECT_EQ(graph->nodes()->size(), 2u);
     EXPECT_TRUE(graph->is_override_shape_enabled());
+}
+
+// ============================================================================
+// LayernormFwdGraphSpec and createLayernormFwdGraph
+// ============================================================================
+
+TEST(TestCreateLayernormFwdGraph, DerivesDefaultShapesStridesAndNodeAttributes)
+{
+    LayernormFwdGraphSpec spec;
+    spec.x.strides = std::vector<int64_t>{64, 16, 4, 1};
+    spec.phase = NormFwdPhase::TRAINING;
+    spec.mean = LayernormTensorSpec{6, DataType::FLOAT, {}};
+    spec.invVariance = LayernormTensorSpec{7, DataType::FLOAT, {}};
+
+    const auto builder = createLayernormFwdGraph(spec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 7u);
+    ASSERT_EQ(graph->nodes()->size(), 1u);
+    EXPECT_FALSE(graph->is_override_shape_enabled());
+
+    const auto* scale = findTensor(graph, "scale");
+    ASSERT_NE(scale, nullptr);
+    EXPECT_EQ(toVector(*scale->dims()), (std::vector<int64_t>{1, 3, 4, 4}));
+    EXPECT_EQ(toVector(*scale->strides()), (std::vector<int64_t>{48, 16, 4, 1}));
+
+    const auto* y = findTensor(graph, "y");
+    ASSERT_NE(y, nullptr);
+    EXPECT_EQ(toVector(*y->dims()), spec.x.dims);
+    // Empty y.dims with unset y.strides inherits x's explicit strides.
+    EXPECT_EQ(toVector(*y->strides()), *spec.x.strides);
+
+    const auto* mean = findTensor(graph, "mean");
+    ASSERT_NE(mean, nullptr);
+    EXPECT_EQ(toVector(*mean->dims()), (std::vector<int64_t>{2, 1, 1, 1}));
+    EXPECT_EQ(toVector(*mean->strides()), (std::vector<int64_t>{1, 1, 1, 1}));
+
+    const auto* epsilon = findTensor(graph, "epsilon");
+    ASSERT_NE(epsilon, nullptr);
+    EXPECT_EQ(epsilon->value_type(), TensorValue::Float32Value);
+
+    const auto* attributes = graph->nodes()->Get(0)->attributes_as_LayernormAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(attributes->x_tensor_uid(), 1);
+    EXPECT_EQ(attributes->scale_tensor_uid(), 2);
+    EXPECT_EQ(attributes->bias_tensor_uid(), 3);
+    EXPECT_EQ(attributes->epsilon_tensor_uid(), 4);
+    EXPECT_EQ(attributes->y_tensor_uid(), 5);
+    EXPECT_EQ(attributes->normalized_dim_count(), 3);
+    ASSERT_TRUE(attributes->mean_tensor_uid().has_value());
+    EXPECT_EQ(attributes->mean_tensor_uid().value(), 6);
+    ASSERT_TRUE(attributes->inv_variance_tensor_uid().has_value());
+    EXPECT_EQ(attributes->inv_variance_tensor_uid().value(), 7);
+    EXPECT_EQ(attributes->forward_phase(), NormFwdPhase::TRAINING);
+}
+
+TEST(TestCreateLayernormFwdGraph, HandlesMalformedAndOptionalTensorFlags)
+{
+    LayernormFwdGraphSpec spec;
+    spec.x.omitStrides = true;
+    spec.x.raggedOffsetTensorUid = 99;
+    spec.scale.omitDims = true;
+    spec.bias.inGraph = false;
+    spec.y.isVirtual = true;
+    spec.epsilon.bakedValue.reset();
+    spec.epsilon.isRuntimePassByValue = true;
+    spec.overrideShape = true;
+    spec.addSecondNode = true;
+
+    const auto builder = createLayernormFwdGraph(spec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 4u);
+    EXPECT_EQ(findTensor(graph, "bias"), nullptr);
+    EXPECT_EQ(graph->nodes()->size(), 2u);
+    EXPECT_TRUE(graph->is_override_shape_enabled());
+
+    const auto* x = findTensor(graph, "x");
+    ASSERT_NE(x, nullptr);
+    EXPECT_EQ(x->strides(), nullptr);
+    ASSERT_TRUE(x->ragged_offset_tensor_uid().has_value());
+    EXPECT_EQ(x->ragged_offset_tensor_uid().value(), 99);
+
+    const auto* scale = findTensor(graph, "scale");
+    ASSERT_NE(scale, nullptr);
+    EXPECT_EQ(scale->dims(), nullptr);
+
+    const auto* y = findTensor(graph, "y");
+    ASSERT_NE(y, nullptr);
+    EXPECT_TRUE(y->virtual_());
+
+    const auto* epsilon = findTensor(graph, "epsilon");
+    ASSERT_NE(epsilon, nullptr);
+    EXPECT_EQ(epsilon->value_type(), TensorValue::NONE);
+    EXPECT_TRUE(epsilon->is_runtime_pass_by_value());
+
+    const auto* attributes = graph->nodes()->Get(0)->attributes_as_LayernormAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(attributes->bias_tensor_uid(), 3);
+    EXPECT_FALSE(attributes->mean_tensor_uid().has_value());
+    EXPECT_FALSE(attributes->inv_variance_tensor_uid().has_value());
+}
+
+TEST(TestCreateLayernormFwdGraph, EncodesBakedScalarUnionTypesAndRejectsInvalidFixtureSpecs)
+{
+    for(const auto& [type, forceDouble, expectedValueType] :
+        {std::tuple{DataType::FLOAT, false, TensorValue::Float32Value},
+         std::tuple{DataType::DOUBLE, false, TensorValue::Float64Value},
+         std::tuple{DataType::HALF, false, TensorValue::Float16Value},
+         std::tuple{DataType::BFLOAT16, false, TensorValue::BFloat16Value},
+         std::tuple{DataType::FLOAT, true, TensorValue::Float64Value}})
+    {
+        LayernormFwdGraphSpec spec;
+        spec.epsilon.dataType = type;
+        spec.epsilon.bakedValue = 0.25;
+        spec.epsilon.bakedValueAsDouble = forceDouble;
+
+        const auto builder = createLayernormFwdGraph(spec);
+        const auto* epsilon = findTensor(GetGraph(builder.GetBufferPointer()), "epsilon");
+        ASSERT_NE(epsilon, nullptr);
+        EXPECT_EQ(epsilon->value_type(), expectedValueType);
+    }
+
+    {
+        LayernormFwdGraphSpec spec;
+        spec.epsilon.dataType = DataType::INT32;
+        spec.epsilon.bakedValue = 1.0;
+        EXPECT_THROW(createLayernormFwdGraph(spec), std::invalid_argument);
+    }
+
+    {
+        LayernormFwdGraphSpec spec;
+        spec.x.dims = {2, 0, 4, 4};
+        EXPECT_THROW(createLayernormFwdGraph(spec), std::invalid_argument);
+    }
 }
