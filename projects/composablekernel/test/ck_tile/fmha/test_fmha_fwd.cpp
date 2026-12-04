@@ -3958,6 +3958,8 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
                  c.rerun          = 2;
              }),
         With(VectorizedKV("ctx9000_ns128_causal", 1, 1, {9000}, 128, causal), clusters(16)),
+        // one q head a kv head is a head group of one row, combined in the kernel as well
+        With(VectorizedKV("hk16_ns16_causal", 2, 16, {3000, 700}, 16, causal), clusters(16)),
         // 25 splits: no cluster size divides them, so the launch takes 24, as 2 x 12
         With(VectorizedKV("ctx9000_ns25_causal", 1, 1, {9000}, 25, causal), clusters(12)),
         With(VectorizedKV("b2_gqa32_ns64_causal", 2, 1, {5000, 3000}, 64, causal),

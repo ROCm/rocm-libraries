@@ -251,8 +251,12 @@ void run_instance(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a) {{
     if constexpr ({F_bias} == ck_tile::BlockAttentionBiasEnum::NO_BIAS && (!{F_sink} || {F_merge_sink})
                   && (std::is_same_v<{F_mask}, ck_tile::SimplifiedGenericAttentionMask<false>>
                       || std::is_same_v<{F_mask}, FmhaMasks::NoMask> || {F_merge_masked})) {{
-        if (a.max_seqlen_q == 1 && a.nhead_k < a.nhead_q) {{
-            instance<kHasUnevenSplits, /*kMergeNumHeadGroupsSeqLenQ=*/true>::run(s, a);
+        // The instances that combine in the kernel also take one q head a kv head as a head
+        // group (of one row).
+        using merged_ = instance<kHasUnevenSplits, /*kMergeNumHeadGroupsSeqLenQ=*/true>;
+        if (a.max_seqlen_q == 1 && (a.nhead_k < a.nhead_q ||
+                                    (a.nhead_k == a.nhead_q && merged_::fmha_kernel::kClusterCombine))) {{
+            merged_::run(s, a);
         }} else {{
             instance<kHasUnevenSplits>::run(s, a);
         }}
@@ -264,13 +268,17 @@ void run_instance(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a) {{
 
 namespace {{
 // cluster_splits() of the instance run_instance launches
-template <typename = void>
+// (a template, and the instance named through its parameter: an instance that cannot merge its
+// heads must not instantiate the merged kernel)
+template <bool kMerged = true>
 int instance_cluster_splits(const fmha_fwd_splitkv_args& a) {{
     if constexpr ({F_bias} == ck_tile::BlockAttentionBiasEnum::NO_BIAS && (!{F_sink} || {F_merge_sink})
                   && (std::is_same_v<{F_mask}, ck_tile::SimplifiedGenericAttentionMask<false>>
                       || std::is_same_v<{F_mask}, FmhaMasks::NoMask> || {F_merge_masked})) {{
-        if (a.max_seqlen_q == 1 && a.nhead_k < a.nhead_q)
-            return instance</*kHasUnevenSplits=*/true, /*kMergeNumHeadGroupsSeqLenQ=*/true>::cluster_splits(a);
+        using merged_ = instance</*kHasUnevenSplits=*/true, /*kMergeNumHeadGroupsSeqLenQ=*/kMerged>;
+        if (a.max_seqlen_q == 1 && (a.nhead_k < a.nhead_q ||
+                                    (a.nhead_k == a.nhead_q && merged_::fmha_kernel::kClusterCombine)))
+            return merged_::cluster_splits(a);
     }}
     return 0;
 }}

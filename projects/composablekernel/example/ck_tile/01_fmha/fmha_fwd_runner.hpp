@@ -1143,7 +1143,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
         const bool has_sink = mask.sink > 0 || init_sink_value != 0;
         const bool merges_heads =
             mask.type == mask_enum::no_mask ? (!has_sink || tdm) : (tdm && !has_sink);
-        if(bias.type == bias_enum::no_bias && merges_heads && max_seqlen_q == 1 && nhead_k < nhead)
+        // one query token of q heads that merge into a head group, of one head too
+        const bool merged_decode =
+            bias.type == bias_enum::no_bias && merges_heads && max_seqlen_q == 1;
+        if(merged_decode && nhead_k < nhead)
         {
             nhead_merged        = nhead_k;
             max_seqlen_q_merged = max_seqlen_q * (nhead / nhead_k);
@@ -1197,7 +1200,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         const int max_cluster = ck_tile::get_max_cluster_size();
         if(tdm && data_type == "fp8bf16" && hdim_q == 128 && hdim_v == 128 &&
            mode == mode_enum::batch && (qscale.type == quant_scale_enum::pertensor || dynamic_q) &&
-           nhead_merged < nhead && p_drop == 0.0f && 1 < max_cluster)
+           merged_decode && p_drop == 0.0f && 1 < max_cluster)
         {
             constexpr int kN0                = 64;
             constexpr int kMaxWorkgroup      = 512;
