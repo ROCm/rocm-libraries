@@ -211,6 +211,21 @@ void getPc(BasicBlock* bb) {
     getpc->addDestReg(StinkyRegister("s", 16, 2));
 }
 
+/// `s_clause <count>`: the next count + 1 instructions issue as one clause.
+void clause(BasicBlock* bb, int count) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_clause, kRaTestArch));
+    inst->addSrcReg(StinkyRegister(count));
+}
+
+/// `s_branch <label>`.
+const StinkyInstruction* branchTo(BasicBlock* bb, const std::string& label) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* branch = builder.create(getMCIDByUOp(GFX::s_branch, kRaTestArch));
+    branch->addSrcReg(StinkyRegister(label));
+    return branch;
+}
+
 class LiveRangeSplitTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -422,6 +437,49 @@ TEST_F(LiveRangeSplitTest, AReadBeforeTheCopyMeansTheLoadHasArrived) {
     ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
     EXPECT_EQ(*split.kind, SplitKind::Merge);
     EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
+}
+
+TEST_F(LiveRangeSplitTest, AReadInABlockEveryPathPassesThroughMeansTheLoadHasArrived) {
+    // x is loaded in the entry and copied at the end of the block before the
+    // loop, past a diamond. A read in the entry waited on every path there; a
+    // read on one arm waited only on that path, so the copy may still read
+    // the register before the load is back.
+    for (const bool dominating : {true, false}) {
+        func = std::make_unique<Function>("kernel");
+        setFunctionArch(*func, kRaTestArch);
+        BasicBlock* entry = block("entry");
+        BasicBlock* left = block("left");
+        BasicBlock* right = block("right");
+        BasicBlock* before = block("before");
+        BasicBlock* loop = block("loop");
+        BasicBlock* exit = block("exit");
+        func->addEdge(entry, left);
+        func->addEdge(entry, right);
+        func->addEdge(left, before);
+        func->addEdge(right, before);
+        func->addEdge(before, loop);
+        func->addEdge(loop, loop);
+        func->addEdge(loop, exit);
+        dsLoad(entry, /*dest=*/2, /*addr=*/0);
+        readLane(dominating ? entry : left, 7, 2);
+        vMov(before, 1);
+        readLane(before, 4, 1);
+        vMov(loop, 0);
+        readLane(loop, 5, 0);
+        createVAddInBlock(loop, kRaTestArch, 2, 2, 2);
+        readLane(exit, 6, 2);
+        const SplitPlan split = plan(AllocationRules({pinBelow(2)}));
+
+        ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+        EXPECT_EQ(*split.kind, SplitKind::Merge);
+        EXPECT_EQ(split.ready(), dominating) << describeSplitPlan(split);
+        if (!dominating) {
+            EXPECT_TRUE(contains(split.refusal,
+                                 "may still be arriving from memory (ds_load_b32) at the end "
+                                 "of ^before"))
+                << split.refusal;
+        }
+    }
 }
 
 TEST_F(LiveRangeSplitTest, AMergeSplitInsideALoopIsRefused) {
@@ -684,6 +742,35 @@ TEST_F(LiveRangeSplitTest, ALocalSplitCopiesABlockerAroundTheFailedValue) {
     EXPECT_EQ(split.points[0].before, x);
     EXPECT_EQ(split.points[1].before, body[3]);
     EXPECT_DOUBLE_EQ(split.cost, 2.0);
+}
+
+TEST_F(LiveRangeSplitTest, ACopyAfterTheLastReadOfABlockGoesLastOrBeforeItsBranch) {
+    // y is read only in the next block, so it outlives x's last read, which
+    // nothing in the block comes after but a branch. The copy that ends the
+    // meeting goes last in a block that falls through, and before the branch
+    // of one that jumps.
+    for (const bool jumps : {false, true}) {
+        func = std::make_unique<Function>("kernel");
+        setFunctionArch(*func, kRaTestArch);
+        BasicBlock* entry = block("entry");
+        BasicBlock* exit = block("exit");
+        func->addEdge(entry, exit);
+        const StinkyInstruction* y = vMov(entry, 3);
+        const StinkyInstruction* x = vMov(entry, 2);
+        readLane(entry, 4, 2);
+        const StinkyInstruction* branch = jumps ? branchTo(entry, "exit") : nullptr;
+        readLane(exit, 5, 3);
+        ASSERT_TRUE(liftForAllocation(*func));
+        AllocationSetup setup(*func);
+        const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+        ASSERT_TRUE(split.ready()) << describeSplitPlan(split);
+        EXPECT_EQ(split.where, entry);
+        ASSERT_EQ(split.points.size(), 2u) << describeSplitPlan(split);
+        EXPECT_EQ(split.points[0].before, x);
+        EXPECT_EQ(split.points[1].before, branch);
+        EXPECT_EQ(split.points[1].block, entry);
+    }
 }
 
 TEST_F(LiveRangeSplitTest, ALocalSplitMovesAWholeTuple) {
@@ -989,6 +1076,53 @@ TEST_F(LiveRangeSplitTest, AMergeSplitDoesNotSeparateAnSGetpcFromTheInstructionA
     EXPECT_TRUE(contains(split.refusal,
                          "a merge split of v2 at the end of ^entry is refused: a copy there would "
                          "separate an s_getpc_b64 from the instruction after it"))
+        << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, ALocalCopyIsNotPlacedInsideAnSClause) {
+    // The copy of y goes just before x. An s_clause 1 covers the two
+    // instructions after it, x among them, so the copy would break the clause;
+    // an s_clause 0 covers only the one before x, and the copy follows it.
+    for (const int count : {1, 0}) {
+        func = std::make_unique<Function>("kernel");
+        setFunctionArch(*func, kRaTestArch);
+        BasicBlock* entry = block("entry");
+        const StinkyInstruction* y = vMov(entry, 3);
+        clause(entry, count);
+        vMov(entry, 8);
+        const StinkyInstruction* x = vMov(entry, 2);
+        readLane(entry, 4, 2);
+        readLane(entry, 5, 3);
+        ASSERT_TRUE(liftForAllocation(*func));
+        AllocationSetup setup(*func);
+        const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+        if (count == 1) {
+            EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
+            EXPECT_TRUE(contains(split.refusal, "a copy in ^entry would be inside an s_clause"))
+                << split.refusal;
+        } else {
+            ASSERT_TRUE(split.ready()) << describeSplitPlan(split);
+            EXPECT_EQ(split.points.front().before, x);
+        }
+    }
+}
+
+TEST_F(LiveRangeSplitTest, AMergeSplitIsNotPlacedInsideAnSClause) {
+    // The tie of AMergeSplitFreesTheRegisterATieTakesAway, with an s_clause
+    // last in the entry. It covers the first instructions of the loop the
+    // entry falls through to, so the copy that goes last in the entry would
+    // be inside it.
+    buildLoopAfterEntry();
+    clause(func->getEntryBlock(), 1);
+    const SplitPlan split = plan(AllocationRules({pinBelow(2)}));
+
+    ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_FALSE(split.ready());
+    EXPECT_TRUE(split.mergeRefused);
+    EXPECT_TRUE(contains(split.refusal,
+                         "a merge split of v2 at the end of ^entry is refused: the end of ^entry "
+                         "is inside an s_clause"))
         << split.refusal;
 }
 
@@ -1399,6 +1533,44 @@ TEST_F(LiveRangeSplitTest, AMergeSplitColoursTheTie) {
     const std::string ir = physicalIR(*func);
     EXPECT_TRUE(contains(ir, "v1 = \"st.v_mov_b32\"(v0)")) << ir;
     EXPECT_EQ(registerMoves(*func), 1u) << ir;
+    EXPECT_FALSE(hasSplitCopies(*func));
+}
+
+TEST_F(LiveRangeSplitTest, TwoTiesAreSplitOneRoundEach) {
+    // The tie of AMergeSplitColoursTheTie twice, one loop after the other. A
+    // refusal names the one block it stopped at, so the first round splits
+    // one tie, its colouring stops at the other, and the second round splits
+    // that one and colours.
+    ScopedArchRules rules(fileOf(2));
+    BasicBlock* entry = block("entry");
+    BasicBlock* first = block("first");
+    BasicBlock* middle = block("middle");
+    BasicBlock* second = block("second");
+    BasicBlock* exit = block("exit");
+    func->addEdge(entry, first);
+    func->addEdge(first, first);
+    func->addEdge(first, middle);
+    func->addEdge(middle, second);
+    func->addEdge(second, second);
+    func->addEdge(second, exit);
+    buildTieAcrossTheEdge(entry, first);
+    readLane(middle, 6, 2);
+    buildTieAcrossTheEdge(middle, second);
+    readLane(exit, 6, 2);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    CompactingGreedyAllocator allocator;
+    RegisterAllocationOptions options = splitting();
+    options.report = true;
+    std::string report;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options, &report);
+    ASSERT_TRUE(result.hasValue()) << result.getError();
+    EXPECT_TRUE(contains(report, "\nsplit[rounds=2 copies=2 kept=2 merge=2]")) << report;
+    EXPECT_TRUE(contains(report, "\n  round 1: ")) << report;
+    EXPECT_TRUE(contains(report, "\n  round 2: ")) << report;
+    EXPECT_TRUE(contains(report, "at the end of ^entry")) << report;
+    EXPECT_TRUE(contains(report, "at the end of ^middle")) << report;
+    EXPECT_EQ(registerMoves(*func), 2u) << physicalIR(*func);
     EXPECT_FALSE(hasSplitCopies(*func));
 }
 
