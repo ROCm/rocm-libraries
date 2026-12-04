@@ -67,10 +67,11 @@ Tests:
   gpu_arch: '950'
 
 # Both builds. The checked-in walk runs rocRoller's own pick,
-# taken from the checked-in kernels, or nothing. On gfx950 the host-unit test
-# smoke_RoutedProblemRanks128x128x128 pins that first tile. No such kernel is
-# checked in, so neither API may offer another kernel instead. A kernel for
-# that tile makes this count stop being 0.
+# taken from the checked-in kernels, or nothing. On gfx950 the first ranked
+# tile is 128x128x128 and is in the unbuildable record, so the walk passes
+# over it and stops at the first tile that is not recorded and has no kernel.
+# Neither API may offer an algorithm. A kernel for that stopping tile makes
+# this count stop being 0.
 - name: rocroller_pick_without_kernel_no_solution
   category: pre_checkin
   function:
