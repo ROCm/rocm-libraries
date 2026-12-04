@@ -42,13 +42,17 @@ namespace ck_tile {
 namespace detail {
 
 // Pipelines that take several query tiles per workgroup (RunQTiles, kQTilesPerBlock)
+template <typename Pipeline, typename = void>
+struct is_q_tile_loop : std::false_type
+{
+};
 template <typename Pipeline>
-inline constexpr bool is_q_tile_loop_v = [] {
-    if constexpr(requires { Pipeline::kQTileLoop; })
-        return Pipeline::kQTileLoop;
-    else
-        return false;
-}();
+struct is_q_tile_loop<Pipeline, std::void_t<decltype(Pipeline::kQTileLoop)>>
+    : std::bool_constant<Pipeline::kQTileLoop>
+{
+};
+template <typename Pipeline>
+inline constexpr bool is_q_tile_loop_v = is_q_tile_loop<Pipeline>::value;
 
 // Persistent pipelines: a grid of a few workgroups a CU, each running RunItems over the
 // (batch, head) items first, first + grid size, ...
