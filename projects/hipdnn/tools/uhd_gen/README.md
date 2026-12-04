@@ -890,11 +890,14 @@ retrained; its estimates may not hold for this build. `--reason` is required. It
 overrides an input error (a model that is not L1 for the selector axis, no recorded selector
 revision, documents of another engine or UED, a `--selector-before` at another revision, a
 backwards semantics target, unreadable files), and it refuses, writing nothing, when the
-stamped model would still not load:
+stamped model would still not load or its engine withdrew a dial:
 
 - the selector axis's after document is a UED engine's, and the model's `trained_against`,
   at the new selector revision, fails the loader's provenance check against that document's
   UED, KMD(s) and UMDs (a breaking descriptor revision);
+- the after document lacks a knob the before document has, engine-wide or in a slot of the
+  same name (a knob removed or renamed is breaking, RFC 0019 §8.1, whether or not the UED
+  revision was bumped); an added knob is additive and does not block;
 - the model's `features_signature` (and `categorical_encoding`) does not hash to its
   `features_hash` under the build's evaluator (`--feature-evaluator`, found as for `train`
   otherwise; force is refused when none is found).

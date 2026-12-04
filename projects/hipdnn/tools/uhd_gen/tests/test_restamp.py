@@ -656,6 +656,51 @@ def test_force_never_stamps_a_model_whose_descriptors_broke(tmp_path):
     assert model.read_bytes() == original
 
 
+def test_force_never_stamps_over_a_withdrawn_knob(tmp_path):
+    """Removing or renaming a knob is breaking even when no descriptor revision says so."""
+    before = _described()
+    before["knobs"] = ["block_m", "tile_k"]
+    renamed = copy.deepcopy(before)
+    renamed["knobs"] = ["block_m", "tile_kk"]
+    model = _described_model(tmp_path, before)
+    original = model.read_bytes()
+
+    report = _run(tmp_path, model, before, renamed, force=True, reason="try")
+
+    assert not report["passed"] and not report["written"]
+    [problem] = report["breaks"]
+    assert "removed or renamed knob(s) 'tile_k' (engine)" in problem
+    assert model.read_bytes() == original
+
+
+def test_force_never_stamps_over_a_knob_a_slot_withdrew(tmp_path):
+    before = _slotted()
+    before["slots"][1]["knobs"] = ["split"]
+    after = copy.deepcopy(before)
+    after["slots"][1]["knobs"] = []
+    model = _model(tmp_path, generic_revision(before))
+
+    report = _run(tmp_path, model, before, after, force=True, reason="try")
+
+    assert not report["passed"] and not report["written"]
+    assert any("'split' (slot 'main')" in item for item in report["breaks"])
+
+
+def test_force_restamps_an_added_knob(tmp_path):
+    before = _described()
+    before["knobs"] = ["block_m"]
+    after = copy.deepcopy(before)
+    after["knobs"] = ["block_m", "tile_k"]
+    model = _described_model(tmp_path, before)
+
+    report = _run(tmp_path, model, before, after, force=True, reason="additive knob")
+
+    assert report["passed"] and report["forced"] and report["written"]
+    assert not report["breaks"]
+    trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
+    assert trained["selector_revision"] == generic_revision(after)
+
+
 @pytest.mark.parametrize("reason", [None, "", "  "])
 def test_force_without_a_reason_is_refused(tmp_path, reason):
     before = _generic()

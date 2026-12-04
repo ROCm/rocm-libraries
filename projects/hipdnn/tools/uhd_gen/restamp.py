@@ -1097,8 +1097,9 @@ class _Axis:
     member: str
     entry: dict
     unproven: list[str]
-    #: The after selector document (selector axis only), for the provenance check.
+    #: The selector documents (selector axis only), for the provenance and knob checks.
     after: Dump | None = None
+    before: Dump | None = None
 
 
 def _restamp(
@@ -1323,7 +1324,7 @@ def _judge_selector(
     }
     if report["parity"] is not None:
         entry["parity"] = report["parity"]
-    return _Axis(SELECTOR_MEMBER, entry, unproven, after)
+    return _Axis(SELECTOR_MEMBER, entry, unproven, after, before)
 
 
 def _judge_semantics(
@@ -1356,10 +1357,41 @@ def _judge_semantics(
     return _Axis(FEATURE_SEMANTICS_REVISION, entry, list(sub["problems"]))
 
 
+def _withdrawn_knobs(before: dict, after: dict) -> list[str]:
+    """Knobs `before` exposes that `after` does not, engine-wide and per slot (by name).
+
+    A knob removed or renamed withdraws a dial a caller could set: a breaking UED change
+    (RFC 0019 §8.1). Selector revisions hash the knobs, so the change is always in the diff;
+    this names it so `--force` can refuse it whether or not the UED revision was bumped.
+    """
+    withdrawn = [
+        f"{knob!r} (engine)"
+        for knob in before.get("knobs", [])
+        if knob not in after.get("knobs", [])
+    ]
+    after_slots = {slot.get("name"): slot for slot in after.get("slots", [])}
+    for slot in before.get("slots", []):
+        kept = after_slots.get(slot.get("name"), {}).get("knobs", [])
+        withdrawn += [
+            f"{knob!r} (slot {slot.get('name')!r})"
+            for knob in slot.get("knobs", [])
+            if knob not in kept
+        ]
+    return withdrawn
+
+
 def _breaks(model: dict, forced: list[_Axis], feature_evaluator) -> list[str]:
-    """Why a forced re-stamp would still leave a model the loader refuses: never forceable."""
+    """Why a forced re-stamp would still leave a model the loader refuses, or one whose engine
+    withdrew a knob: never forceable."""
     breaks = []
     for axis in forced:
+        if axis.before is not None and axis.after is not None:
+            withdrawn = _withdrawn_knobs(axis.before.selector, axis.after.selector)
+            if withdrawn:
+                breaks.append(
+                    f"the engine removed or renamed knob(s) {', '.join(withdrawn)}: a "
+                    "withdrawn knob is a breaking change, so the model must be retrained"
+                )
         if axis.after is None or not isinstance(axis.after.selector.get("ued"), dict):
             continue
         document = axis.after.selector
