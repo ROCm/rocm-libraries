@@ -85,6 +85,9 @@ struct ForwardCase
     // A packed call that leaves has_sink false while sink_ptr and sink_pack_seqlen_q are set: the
     // pingpong nsink slot calls the sink twin, so the per-row sinks still apply.
     bool sink_flag_off = false;
+    // has_sink = true with finite per-head sink logits on a dense sched input: the sched sink
+    // instance merges real sink values, checked against the FP32 reference.
+    bool finite_sink   = false;
     int layout_padding = 0; // bit0: row pitch; bit1: head gap; bit2: batch gap
 };
 
@@ -1063,19 +1066,49 @@ constexpr std::array<ForwardCase, 4> kSchedM128MultiTileCases{{
 }};
 
 // has_sink = true with a null sink_ptr on the dense sched inputs: the sink twin, batch and group.
+// The last four reach the D64 N128 tiles (batch, group wide, M128xN128) and the D128 M128xN128
+// tile.
 constexpr auto kSinkTwinCases = [] {
-    std::array<ForwardCase, 6> cases{
-        kCases[0], kCases[4], kCases[8], kCases[9], kAdditionalCases[0], kAdditionalCases[1]};
-    constexpr std::array<const char*, 6> names{"D64SchedSinkTwin",
-                                               "D128SchedSinkTwin",
-                                               "D192N64SchedSinkTwin",
-                                               "D192N128SchedSinkTwin",
-                                               "D64GroupSchedSinkTwin",
-                                               "D128GroupSchedSinkTwin"};
+    std::array<ForwardCase, 10> cases{kCases[0],
+                                      kCases[4],
+                                      kCases[8],
+                                      kCases[9],
+                                      kAdditionalCases[0],
+                                      kAdditionalCases[1],
+                                      kD64WideTileCases[0],
+                                      kD64ExpandedCases[5],
+                                      kSchedM128GridCases[0],
+                                      kSchedM128GridCases[2]};
+    constexpr std::array<const char*, 10> names{"D64SchedSinkTwin",
+                                                "D128SchedSinkTwin",
+                                                "D192N64SchedSinkTwin",
+                                                "D192N128SchedSinkTwin",
+                                                "D64GroupSchedSinkTwin",
+                                                "D128GroupSchedSinkTwin",
+                                                "D64WideTileSchedSinkTwin",
+                                                "D64GroupWideSchedSinkTwin",
+                                                "D64GroupM128SchedSinkTwin",
+                                                "D128GroupM128SchedSinkTwin"};
     for(std::size_t i = 0; i < cases.size(); ++i)
     {
         cases[i].name      = names[i];
         cases[i].sink_twin = true;
+    }
+    return cases;
+}();
+
+// has_sink = true with finite per-head sink logits on the same four new-tile shapes.
+constexpr auto kFiniteSinkCases = [] {
+    std::array<ForwardCase, 4> cases{
+        kD64WideTileCases[0], kD64ExpandedCases[5], kSchedM128GridCases[0], kSchedM128GridCases[2]};
+    constexpr std::array<const char*, 4> names{"D64WideTileSchedFiniteSink",
+                                               "D64GroupWideSchedFiniteSink",
+                                               "D64GroupM128SchedFiniteSink",
+                                               "D128GroupM128SchedFiniteSink"};
+    for(std::size_t i = 0; i < cases.size(); ++i)
+    {
+        cases[i].name        = names[i];
+        cases[i].finite_sink = true;
     }
     return cases;
 }();
@@ -1133,7 +1166,7 @@ constexpr int kCaseCount = static_cast<int>(
     kCases.size() + kAdditionalCases.size() + kVirtualSinkCases.size() + kSelectorCases.size() +
     kPartialQueryCases.size() + kD64WideTileCases.size() + kD64ExpandedCases.size() +
     kSchedM128GridCases.size() + kSchedM128MultiTileCases.size() + kSinkTwinCases.size() +
-    kPingpongCases.size());
+    kFiniteSinkCases.size() + kPingpongCases.size());
 
 const ForwardCase& GetCase(int index)
 {
@@ -1166,7 +1199,10 @@ const ForwardCase& GetCase(int index)
     index -= static_cast<int>(kSchedM128MultiTileCases.size());
     if(index < static_cast<int>(kSinkTwinCases.size()))
         return kSinkTwinCases[index];
-    return kPingpongCases[index - kSinkTwinCases.size()];
+    index -= static_cast<int>(kSinkTwinCases.size());
+    if(index < static_cast<int>(kFiniteSinkCases.size()))
+        return kFiniteSinkCases[index];
+    return kPingpongCases[index - kFiniteSinkCases.size()];
 }
 
 // Packed GQA folds R = query_heads / kv_heads logical heads into one dispatched head.
@@ -1401,7 +1437,7 @@ std::string ExpectedKernel(const ForwardCase& c,
     // twin.
     if(!use_scheduled && c.mask == mask_enum::no_mask)
         return name + "_sink";
-    return name + (c.sink_twin ? "_sink" : "_nsink");
+    return name + (c.sink_twin || c.finite_sink ? "_sink" : "_nsink");
 }
 
 // The pingpong tile is chosen by the dispatched query rows (<= 16: M16); the check is on the name
@@ -1532,9 +1568,12 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     for(int head = 0; head < c.query_heads; ++head)
         // Keep the V=0 term large enough that omitting it fails even without LSE. Packed heads get
         // distinct logits comparable to the scores: a row that reads another head's sink fails.
-        sink_logits[head] = c.packed_sink ? 0.5f + 0.45f * head : head % 2 == 0 ? 8.0f : 10.0f;
+        // Finite-sink cases use the same logits, so the merge weights the sink against the scores.
+        sink_logits[head] = c.packed_sink || c.finite_sink ? 0.5f + 0.45f * head
+                            : head % 2 == 0                ? 8.0f
+                                                           : 10.0f;
     std::optional<ck_tile::DeviceMem> sink_device;
-    if(c.virtual_sink || c.packed_sink)
+    if(c.virtual_sink || c.packed_sink || c.finite_sink)
     {
         sink_device.emplace(sink_logits.size() * sizeof(float));
         sink_device->ToDevice(sink_logits.data());
@@ -1713,10 +1752,12 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     // A finite sink_ptr with has_sink == false is a runtime V=0 sink and requests no compile-time
     // sink tokens. The sink twin (has_sink with a null pointer) and packed sinks do request the
     // sink kernel.
-    traits.has_sink = (c.sink_twin || c.packed_sink) && !c.sink_flag_off;
+    traits.has_sink = (c.sink_twin || c.packed_sink || c.finite_sink) && !c.sink_flag_off;
     ASSERT_FALSE(c.sink_twin && c.virtual_sink);
-    ASSERT_EQ(args.sink_ptr != nullptr, c.virtual_sink || c.packed_sink);
-    ASSERT_TRUE(!c.sink_twin || c.mask == mask_enum::no_mask);
+    ASSERT_FALSE(c.sink_twin && c.finite_sink);
+    ASSERT_FALSE(c.finite_sink && c.virtual_sink);
+    ASSERT_EQ(args.sink_ptr != nullptr, c.virtual_sink || c.packed_sink || c.finite_sink);
+    ASSERT_TRUE(!(c.sink_twin || c.finite_sink) || c.mask == mask_enum::no_mask);
     const ck_tile::stream_config stream{nullptr, false, 1, 0, 1};
     const float result = fmha_fwd(traits, args, stream);
     std::cout << '\n'
@@ -1765,7 +1806,7 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
         input.query_dimension = c.dimension;
         input.value_dimension = value_dimension;
         input.score_scale     = args.scale_s;
-        if(c.virtual_sink || c.packed_sink)
+        if(c.virtual_sink || c.packed_sink || c.finite_sink)
             input.sink_logits = sink_logits;
         if(c.mask != mask_enum::no_mask)
         {
