@@ -407,10 +407,10 @@ private:
     std::thread             m_thread;
     std::mutex              m_mutex;
     std::condition_variable m_cv;
-    bool                    m_active   = false;
-    bool                    m_exit     = false;
-    uint64_t                m_run      = 0;
-    hipEvent_t              m_anchor   = nullptr; // the run's start(stream) event, under m_mutex
+    bool                    m_active = false;
+    bool                    m_exit   = false;
+    uint64_t                m_run    = 0;
+    hipEvent_t              m_anchor = nullptr; // the run's start(stream) event, under m_mutex
 
     std::map<int, hipEvent_t> m_anchors; // one start(stream) event per HIP device
 
