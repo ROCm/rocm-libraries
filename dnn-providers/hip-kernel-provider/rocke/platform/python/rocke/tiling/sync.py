@@ -206,6 +206,18 @@ class SyncLedger:
                 t for t in self._pending if t.counter is not counter or t in keep
             ]
 
+    # -- wave programs ----------------------------------------------------------------------------
+    def fork(self, inherit: bool = True) -> "SyncLedger":
+        """A ledger for another wave program that branches off here (for example, one of two wave
+        groups). `inherit=False`: that program issued none of the groups in flight, so it starts
+        empty. The serial numbers continue, so tokens of the two ledgers never collide.
+        """
+        new = SyncLedger(self.target)
+        new._serial = self._serial
+        if inherit:
+            new._pending = list(self._pending)
+        return new
+
     # -- loops ------------------------------------------------------------------------------------
     def _shape(self) -> List[_Shape]:
         return [_Shape(t.counter, t.ring, t.ops, t.ordered) for t in self._pending]

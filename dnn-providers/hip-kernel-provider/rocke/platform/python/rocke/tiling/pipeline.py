@@ -13,6 +13,7 @@ This module covers three loop forms. They share the atoms (copy, reader, `MmaAto
 - `SlabPipeline`: the single-buffered K slab of the gfx942 K64 kernel. One trip:
 - `RingPipeline`: a ring of `stages` LDS-DMA slots, barrier at the top of the trip (gfx950).
 - `MidBarrierRing`: two LDS-DMA slots, barrier inside the trip, K group 0 carried in registers (gfx950).
+- `PingPongRing`: a ring of LDS-DMA slots shared by two wave groups half a trip apart (gfx950).
 
     top      : issue the global loads of slab s+1
     phase A  : MFMA of K halves 0 .. n-2       | read K halves 1 .. n-1 of slab s (and the loads)
@@ -478,3 +479,185 @@ class MidBarrierRing:
 
 
 __all__ += ["MidBarrierRing"]
+
+
+# -- two wave groups, half a trip apart -----------------------------------------------------------
+@dataclass(frozen=True)
+class PingPongPlacement:
+    """Tuning knob of `PingPongRing`. The default is the author tier.
+
+    **dma_first**: the lead group issues the DMA of the slab ahead before its LDS reads (else after).
+    """
+
+    dma_first: bool = True
+
+
+class PingPongRing:
+    """A ring of `stages` LDS-DMA slots shared by two wave groups that run half a trip apart.
+
+    The lead group reads slab `t` while the lag group runs the MFMAs of slab `t - 1`, then they swap.
+    Every SIMD then always has one wave with MFMA work. Both groups pass two barriers per slab:
+
+        lead, trip t: DMA of slab t + stages - 1 | read slab t | barrier | MFMA slab t
+                      | wait for slab t + 1 | barrier
+        lag, head   : DMA of slab stages - 1 | barrier | read slab 0 | wait for slab 1 | barrier
+        lag, trip t : DMA of slab t + stages - 1 | MFMA slab t - 1 | barrier | read slab t
+                      | wait for slab t + 1 | barrier
+        lag, tail   : MFMA of the last slab
+
+    Each group is its own wave program, so each has its own `SyncLedger` (forked after the prologue).
+
+    **ops_per_slab** is the number of DMA operations one issuing wave puts in flight per slab.
+    **lag_issues**: the lag waves issue DMA too (else only the lead waves do).
+    **role_test** emits the IR bool `wave < dma_waves` when only some waves issue DMA, else `None`.
+    **prio** is the wave priority around the MFMAs (0: no `s_setprio`).
+    """
+
+    def __init__(
+        self,
+        b: Any,
+        target: Any,
+        stages: int,
+        ops_per_slab: int,
+        lag_issues: bool = True,
+        placement: PingPongPlacement | None = None,
+        role_test: Callable[[], Any] | None = None,
+        prio: int = 0,
+    ):
+        from .sync import Counter, SyncLedger
+
+        if stages < 2:
+            raise ValueError(f"a ring needs at least 2 stages, got {stages}")
+        self.b, self.stages, self.ops_per_slab = b, stages, ops_per_slab
+        self.ahead = stages - 1
+        self.lag_issues = lag_issues
+        self.placement = placement or PingPongPlacement()
+        self.role_test = role_test
+        self.prio = prio
+        self._vm = Counter.VM
+        self.ledger = SyncLedger(target)  # the shared prologue
+        self.lead = self.lag = None
+
+    # -- helpers ----------------------------------------------------------------------------------
+    def _issue(self, ledger: Any, thunks: Sequence[Thunk]) -> None:
+        ledger.issue(self._vm, self.ops_per_slab, ring="slab")
+        if self.role_test is None:
+            for t in thunks:
+                t()
+            return
+        with self.b.scf_if(self.role_test()):
+            for t in thunks:
+                t()
+
+    def _wait_barrier(self, ledger: Any) -> None:
+        if ledger.pending(self._vm, "slab"):
+            ledger.wait(self.b, ledger.oldest("slab"))
+        ledger.barrier(self.b)
+
+    def _mfma(self, thunks: Sequence[Thunk]) -> None:
+        from .sync import priority
+
+        if self.prio:
+            priority(self.b, self.prio)
+        for m in thunks:
+            m()
+        if self.prio:
+            priority(self.b, 0)
+
+    def slot(self, kiv: Any, step: Any) -> Any:
+        """Ring slot of the slab at K offset `kiv`."""
+        b = self.b
+        return b.mod(b.div(kiv, step), b.const_i32(self.stages))
+
+    def ahead_slab(self, kiv: Any, step: int, last_k: Any) -> Tuple[Any, Any]:
+        """`(slot, K offset)` of slab `t + stages - 1` (K clamped to the last slab). It goes into the
+        slot of slab `t - 1`."""
+        b = self.b
+        ki = b.div(kiv, b.const_i32(step))
+        slot = b.mod(b.add(ki, b.const_i32(self.ahead)), b.const_i32(self.stages))
+        return slot, b.smin(b.add(kiv, b.const_i32(self.ahead * step)), last_k)
+
+    # -- prologue ---------------------------------------------------------------------------------
+    def prologue(self, slab_ops: Callable[[int], Sequence[Thunk]]) -> None:
+        """Issue slabs 0 .. stages-2 (every DMA wave), wait for slab 0, barrier. Then fork one
+        ledger per group."""
+        for slab in range(self.ahead):
+            self._issue(self.ledger, slab_ops(slab))
+        self._wait_barrier(self.ledger)
+        self.lead = self.ledger.fork()
+        self.lag = self.ledger.fork(inherit=self.lag_issues)
+
+    def steady(self, group: str):
+        """Context of a group's loop body: checks that a trip leaves that group's ring as it found it."""
+        return (self.lead if group == "lead" else self.lag).loop()
+
+    # -- lead group -------------------------------------------------------------------------------
+    def lead_trip(
+        self,
+        accs: List[Any],
+        read: Callable[[], Any],
+        mfma_stream: Callable[[Any], Callable[[List[Any]], List[Thunk]]],
+        dma: Callable[[], Sequence[Thunk]],
+    ) -> List[Any]:
+        """One lead trip. `read()` reads this trip's slab and returns the operands;
+        `mfma_stream(operands)(acc_list)` returns MFMA thunks; `dma()` builds the DMA thunks of the
+        slab ahead, where they are issued (the IR order of the address math follows the control).
+        """
+        if self.placement.dma_first:
+            self._issue(self.lead, dma())
+            ops = read()
+        else:
+            ops = read()
+            self._issue(self.lead, dma())
+        self.lead.barrier(self.b)
+        self._mfma(mfma_stream(ops)(accs))
+        self._wait_barrier(self.lead)
+        return accs
+
+    # -- lag group --------------------------------------------------------------------------------
+    def lag_head(
+        self, read: Callable[[], Any], dma: Callable[[], Sequence[Thunk]]
+    ) -> Any:
+        """Before the lag loop: the DMA of slab `stages - 1`, barrier, read slab 0, wait, barrier."""
+        if self.lag_issues:
+            self._issue(self.lag, dma())
+        self.lag.barrier(self.b)
+        ops = read()
+        self._wait_barrier(self.lag)
+        return ops
+
+    def lag_trip(
+        self,
+        accs: List[Any],
+        carried: Any,
+        read: Callable[[], Any],
+        mfma_stream: Callable[[Any], Callable[[List[Any]], List[Thunk]]],
+        dma: Callable[[], Sequence[Thunk]],
+    ) -> Tuple[List[Any], Any]:
+        """One lag trip: MFMA of the carried slab `t - 1`, then read slab `t`. Returns
+        `(accs, operands of slab t)`."""
+        if self.lag_issues:
+            self._issue(self.lag, dma())
+        self._mfma(mfma_stream(carried)(accs))
+        self.lag.barrier(self.b)
+        ops = read()
+        self._wait_barrier(self.lag)
+        return accs, ops
+
+    def lag_tail(
+        self,
+        accs: List[Any],
+        carried: Any,
+        mfma_stream: Callable[[Any], Callable[[List[Any]], List[Thunk]]],
+    ) -> List[Any]:
+        """After the lag loop: the MFMAs of the last slab."""
+        self._mfma(mfma_stream(carried)(accs))
+        return accs
+
+    def drain(self, group: str) -> None:
+        """Wait for every slab the group has in flight (emits nothing when none is)."""
+        ledger = self.lead if group == "lead" else self.lag
+        ledger.drain(self.b, self._vm)
+
+
+__all__ += ["PingPongPlacement", "PingPongRing"]

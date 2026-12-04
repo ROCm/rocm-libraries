@@ -4,24 +4,25 @@
 """`atom_dma`: the gfx950 f16 LDS-DMA GEMM written with atoms (AICK-3607, WP7 part 2).
 
 The control is `build_dma_gemm` (`tiling_gemm_general`), unchanged. This file expresses two of its
-loop forms with atoms only. These two forms cover every `select_config` shape.
+loop forms with atoms only. The first two cover every `select_config` shape.
 
 | Loop form (`schedule=`) | Pipeline         | Control path                                    |
 |-------------------------|------------------|-------------------------------------------------|
 | `""` (ring)             | `RingPipeline`   | default path (`pace` "", "mix", "end")          |
 | `"plr2"`                | `MidBarrierRing` | `schedule="plr2"` (with and without `peel`)     |
+| `"pingpong"`            | `PingPongRing`   | `pingpong=True` (`pp_order`, `pp_dma`)          |
 
 | Part                         | Atom                                                         |
 |------------------------------|--------------------------------------------------------------|
 | tile order, wave layout      | `BlockMap`, `WaveGrid` (`rocke.tiling.grid`)                 |
 | LDS slot and its swizzle     | `LdsTile`, `XorSwizzle` (`rocke.tiling.lds_tile`, `swizzle`) |
 | global -> LDS                | `AsyncLdsTileCopy` (G2L mover `async_lds`, `rocke.tiling.copy`) |
-| ring, waits, barrier         | `RingPipeline` / `MidBarrierRing` + `SyncLedger`             |
+| ring, waits, barrier         | `RingPipeline` / `MidBarrierRing` / `PingPongRing` + `SyncLedger` |
 | LDS -> registers             | `MmaOperandReader` (`rocke.tiling.copy`)                     |
 | MFMA                         | `MmaAtom` (f16 16x16x32, `rocke.tiling.mma_atom`)            |
 | epilogue                     | `PermlaneWideStore` (`rocke.tiling.epilogue`); else `store_fragment` |
 
-Not ported from the control: `pingpong`, `plr`, `staging="reg"`, `warp_m_dma`, the `pace` values
+Not ported from the control: `plr`, `staging="reg"`, `warp_m_dma`, the `pace` values
 "late", "even" and "half", `order`, other MFMA atoms, and the probes (`ablate`, `timing_probe`).
 """
 
@@ -34,7 +35,13 @@ from rocke.tiling.epilogue import AccLayout, PermlaneWideStore
 from rocke.tiling.grid import BlockMap, WaveGrid
 from rocke.tiling.lds_tile import make_lds_tile
 from rocke.tiling.mma_atom import MmaAtom
-from rocke.tiling.pipeline import MidBarrierRing, RingPipeline, RingPlacement
+from rocke.tiling.pipeline import (
+    MidBarrierRing,
+    PingPongPlacement,
+    PingPongRing,
+    RingPipeline,
+    RingPlacement,
+)
 from rocke.tiling.swizzle import XorSwizzle
 from rocke.tiling.sync import priority
 
@@ -70,13 +77,17 @@ def build_atom_dma(
     dma_spread: float = 0.0,
     waves_per_eu: int | None = None,
     strategy: str | None = None,
-    placement: RingPlacement | None = None,
+    pp_order: str = "dma_first",
+    placement: RingPlacement | PingPongPlacement | None = None,
 ):
     """Direct-to-LDS f16 GEMM from atoms. K must be a multiple of `tile_k` (32 or 64). M and N
     may be ragged (the `frag` epilogue clips). Returns `(kernel, mma)`. Kernel convention as in
     `build_dma_gemm`.
 
     **dma_pos** defaults to `pre` for the ring and to `mix` for `plr2` (the control's placements).
+    **pp_order** (`pingpong` only): `dma_first` or `read_first`, the lead group's DMA before or after
+    its LDS reads. With `pingpong`, `dma_waves` is all waves (both groups issue DMA) or half of them
+    (only the lead group issues DMA; the control's `pp_dma` other than `both`).
     **epilogue** defaults to `wide` (the control defaults to `frag`; `select_config` always passes
     `wide`). `wide` falls back to `frag` when the grid has partial tiles.
     """
@@ -87,8 +98,8 @@ def build_atom_dma(
         raise ValueError("build_atom_dma needs device=DeviceProfile(...)")
     if epilogue not in ("wide", "wide_nt", "frag"):
         raise ValueError(f"epilogue must be wide, wide_nt or frag -- {epilogue!r}")
-    if schedule not in ("", "plr2"):
-        raise ValueError(f"schedule must be '' or 'plr2' -- {schedule!r}")
+    if schedule not in ("", "plr2", "pingpong"):
+        raise ValueError(f"schedule must be '', 'plr2' or 'pingpong' -- {schedule!r}")
     if tile_k not in _SWIZZLE:
         raise ValueError(f"tile_k must be 32 or 64 -- tile_k={tile_k}")
     if K_LEN % tile_k:
@@ -97,14 +108,32 @@ def build_atom_dma(
         )
     if M_LEN * K_LEN * 2 >= 2**31 or N_LEN * K_LEN * 2 >= 2**31:
         raise ValueError("operand larger than 2 GiB")
-    if placement is not None and (dma_pos, dma_spread) != ("", 0.0):
-        raise ValueError(
-            "pass the DMA placement either as placement= or as dma_pos/dma_spread"
-        )
-    if placement is None:
-        placement = RingPlacement(
-            dma_pos or ("mix" if schedule == "plr2" else "pre"), dma_spread
-        )
+    if schedule == "pingpong":
+        if (dma_pos, dma_spread) != ("", 0.0):
+            raise ValueError("pingpong takes pp_order, not dma_pos/dma_spread")
+        if pp_order not in ("dma_first", "read_first"):
+            raise ValueError(
+                f"pp_order must be dma_first or read_first -- {pp_order!r}"
+            )
+        if placement is not None and (
+            not isinstance(placement, PingPongPlacement) or pp_order != "dma_first"
+        ):
+            raise ValueError("pingpong takes a PingPongPlacement or pp_order, not both")
+        placement = placement or PingPongPlacement(pp_order == "dma_first")
+    else:
+        if pp_order != "dma_first":
+            raise ValueError("pp_order applies to schedule='pingpong' only")
+        if placement is not None and (
+            not isinstance(placement, RingPlacement)
+            or (dma_pos, dma_spread) != ("", 0.0)
+        ):
+            raise ValueError(
+                "pass a RingPlacement either as placement= or as dma_pos/dma_spread"
+            )
+        if placement is None:
+            placement = RingPlacement(
+                dma_pos or ("mix" if schedule == "plr2" else "pre"), dma_spread
+            )
     if peel and schedule != "plr2":
         raise ValueError("peel applies to schedule='plr2' only")
     n_waves = waves_m * waves_n
@@ -128,6 +157,14 @@ def build_atom_dma(
             )
         if n_tiles < 2:
             raise ValueError("schedule='plr2' needs >= 2 K slabs")
+    if schedule == "pingpong":
+        # Wave w runs on SIMD w % 4: with 8 waves each SIMD holds one wave of each group.
+        if n_waves % 8 or n_tiles < 2:
+            raise ValueError("schedule='pingpong' needs 8k waves and >= 2 K slabs")
+        if dma_waves not in (n_waves, n_waves // 2):
+            raise ValueError(
+                f"pingpong needs dma_waves = {n_waves} (both groups) or {n_waves // 2} (lead)"
+            )
 
     swizzle = XorSwizzle(tile_k * 2, *_SWIZZLE[tile_k])
     tile_a = make_lds_tile(tile_m, tile_k, F16, swizzle)
@@ -175,9 +212,8 @@ def build_atom_dma(
     lds_a = b.smem_alloc(F16, [copy_a.ring_bytes // 2], name_hint="lds_a")
     lds_b = b.smem_alloc(F16, [copy_b.ring_bytes // 2], name_hint="lds_b")
     a_base, b_base = b.smem_addr_of(lds_a), b.smem_addr_of(lds_b)
-    lanes = copy_a.lane_coords(
-        b, lane
-    )  # A and B slots share the swizzle and the row size
+    # A and B slots share the swizzle and the row size, so they share the lane coordinates.
+    lanes = copy_a.lane_coords(b, lane)
     wave_u = b.readfirstlane(wave)
     bound_a = copy_a.bind(
         b, lanes, b.buffer_rsrc(a_ptr, c(M_LEN * K_LEN * 2)), m_macro, wave, a_base
@@ -244,6 +280,91 @@ def build_atom_dma(
     acc_init = [(f"acc{i}", atom.zero(b)) for i in range(m_sub * n_sub)]
     n_acc = m_sub * n_sub
 
+    def store(res):
+        m0 = b.add(m_macro, b.mul(wm, c(warp_m)))
+        n0 = b.add(n_macro, b.mul(wn, c(warp_n)))
+        if wide:
+            PermlaneWideStore(
+                AccLayout(m_sub, n_sub), M_LEN, F16, streaming=epilogue == "wide_nt"
+            ).emit(b, c_ptr, res, m0, n0, lane)
+        else:
+            c_td = make_tensor_desc((N_LEN, M_LEN), (M_LEN, 1), F16).permute([1, 0])
+            frag = make_fragment(atom.tile_mma.c_desc, F32, _concat_all(b, res))
+            store_fragment(b, c_ptr, make_window(c_td, (m0, n0)), frag, tid)
+
+    if schedule == "pingpong":
+        half = n_waves // 2
+        ring = PingPongRing(
+            b,
+            arch,
+            stages,
+            ops_per_slab,
+            lag_issues=dma_waves == n_waves,
+            placement=placement,
+            role_test=role,
+            prio=mac_prio,
+        )
+        ring.prologue(
+            lambda slab: slab_ops(c(slab), c(min(slab, n_tiles - 1) * tile_k))
+        )
+        n_ops = k_sub * (m_sub + n_sub)
+
+        def read_slab(kiv):
+            slot = ring.slot(kiv, c(tile_k))
+            return [v for kk in range(k_sub) for v in read_group(slot, kk)]
+
+        def groups_of(flat):
+            per = m_sub + n_sub
+            return [flat[kk * per : (kk + 1) * per] for kk in range(k_sub)]
+
+        all_groups = lambda flat: mfma_stream(groups_of(flat))  # noqa: E731
+
+        def dma_ahead(kiv):
+            slot, k = ring.ahead_slab(kiv, tile_k, last_k)
+            return slab_ops(slot, k)
+
+        with b.scf_if_else(b.cmp_lt(wave_u, c(half))) as (lead_ctx, lag_ctx):
+            with lead_ctx:
+                loop = b.scf_for_iter(
+                    c(0), c(K_LEN), c(tile_k), acc_init, iv_name="kp0"
+                )
+                with loop as (kiv, acc_vals), ring.steady("lead"):
+                    accs = ring.lead_trip(
+                        list(acc_vals),
+                        lambda kiv=kiv: read_slab(kiv),
+                        all_groups,
+                        lambda kiv=kiv: dma_ahead(kiv),
+                    )
+                    b.scf_yield(*accs)
+                ring.drain("lead")
+                store(list(loop.results))
+            with lag_ctx:
+                first = ring.lag_head(lambda: read_slab(c(0)), lambda: dma_ahead(c(0)))
+                loop = b.scf_for_iter(
+                    c(tile_k),
+                    c(K_LEN),
+                    c(tile_k),
+                    acc_init + [(f"op{j}", v) for j, v in enumerate(first)],
+                    iv_name="kp1",
+                )
+                with loop as (kiv, state), ring.steady("lag"):
+                    accs, ops = ring.lag_trip(
+                        list(state[:n_acc]),
+                        list(state[n_acc:]),
+                        lambda kiv=kiv: read_slab(kiv),
+                        all_groups,
+                        lambda kiv=kiv: dma_ahead(kiv),
+                    )
+                    b.scf_yield(*accs, *ops)
+                res = list(loop.results)
+                accs = ring.lag_tail(
+                    res[:n_acc], res[n_acc : n_acc + n_ops], all_groups
+                )
+                ring.drain("lag")
+                store(accs)
+        b.ret()
+        return b.kernel, atom.tile_mma
+
     if schedule == "plr2":
         ring = MidBarrierRing(b, arch, ops_per_slab, placement, role, mac_prio)
         first = ring.prologue(lambda s: slab_ops(c(s), c(s * tile_k)), read_group)
@@ -307,15 +428,6 @@ def build_atom_dma(
         ring.drain()
         res = list(outer.results)[:n_acc]
 
-    m0 = b.add(m_macro, b.mul(wm, c(warp_m)))
-    n0 = b.add(n_macro, b.mul(wn, c(warp_n)))
-    if wide:
-        PermlaneWideStore(
-            AccLayout(m_sub, n_sub), M_LEN, F16, streaming=epilogue == "wide_nt"
-        ).emit(b, c_ptr, res, m0, n0, lane)
-    else:
-        c_td = make_tensor_desc((N_LEN, M_LEN), (M_LEN, 1), F16).permute([1, 0])
-        frag = make_fragment(atom.tile_mma.c_desc, F32, _concat_all(b, res))
-        store_fragment(b, c_ptr, make_window(c_td, (m0, n0)), frag, tid)
+    store(res)
     b.ret()
     return b.kernel, atom.tile_mma

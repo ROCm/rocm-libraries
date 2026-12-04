@@ -127,3 +127,88 @@ def test_atom_dma_is_bit_exact(shape, cfg):
 
     result = run_general(*shape, verify=True, bench=False, atom_dma=True, **cfg)
     assert result["max_abs_diff"] == 0.0
+
+
+# -- pingpong: two wave groups, two loops ----------------------------------------------------------
+PP = dict(tile_m=256, tile_n=256, waves_m=4, waves_n=2, group_m=8, epilogue="wide")
+PP_CONFIGS = [
+    ((4096, 4096, 4096), dict(PP)),
+    ((4096, 4096, 4096), dict(PP, mac_prio=1, pp_order="read_first")),
+    ((4096, 4096, 4096), dict(PP, tile_n=128, stages=3)),
+]
+
+
+def _matrix_loops(path):
+    """Every innermost loop with matrix instructions, in address order (lead and lag group)."""
+    from rocke.analysis.hot_loop import _matrix_count, _objdump_text, _symbols
+
+    insts = next(iter(_symbols(_objdump_text(path)).values()))
+    latest = {}
+    for last, inst in enumerate(insts):
+        if inst.target is not None and inst.target <= inst.address:
+            first = next(
+                (k for k, j in enumerate(insts) if j.address >= inst.target), None
+            )
+            if first is not None:
+                latest[first] = max(latest.get(first, -1), last)
+    cand = [
+        (f, la) for f, la in sorted(latest.items()) if _matrix_count(insts[f : la + 1])
+    ]
+    inner = [
+        (f, la)
+        for f, la in cand
+        if not any((g, lb) != (f, la) and f <= g and lb <= la for g, lb in cand)
+    ]
+    return [[i.text for i in insts[f : la + 1]] for f, la in inner]
+
+
+@pytest.mark.parametrize("shape,cfg", PP_CONFIGS, ids=lambda v: str(v)[:48])
+def test_atom_dma_pingpong_keeps_both_loops(shape, cfg, tmp_path):
+    from rocke.helpers.compile import compile_kernel
+
+    M, N, K = shape
+    loops = []
+    for name, builder, extra in (
+        ("ctl", build_dma_gemm, dict(pingpong=True)),
+        (
+            "atom",
+            build_atom_dma,
+            dict(schedule="pingpong", device=DeviceProfile(256, 8)),
+        ),
+    ):
+        kernel, _ = builder(N, M, K, arch="gfx950", **cfg, **extra)
+        art = compile_kernel(kernel, arch="gfx950")
+        data = (
+            art.hsaco if isinstance(art.hsaco, bytes) else open(art.hsaco, "rb").read()
+        )
+        path = tmp_path / f"{name}.hsaco"
+        path.write_bytes(data)
+        try:
+            loops.append(_matrix_loops(path))
+        except FileNotFoundError as exc:  # no llvm-objdump on this host
+            pytest.skip(str(exc))
+    ctl, atom = loops
+    assert len(ctl) == len(atom) == 2
+    for c_loop, a_loop in zip(ctl, atom):
+        assert _canon(a_loop) == _canon(c_loop)
+
+
+@pytest.mark.parametrize(
+    "shape,cfg",
+    [
+        ((4096, 4096, 2048), dict(PP, mac_prio=1, pp_order="read_first")),
+        ((4096, 4096, 2048), dict(PP, dma_waves=4)),
+        ((2000, 1936, 1024), dict(PP, epilogue="frag")),
+        ((1024, 1024, 128), dict(PP, tile_m=128, tile_n=128, stages=4)),
+    ],
+    ids=lambda v: str(v)[:48],
+)
+def test_atom_dma_pingpong_is_bit_exact(shape, cfg):
+    if _gpu_arch() != "gfx950":
+        pytest.skip("needs a gfx950 device (LDS-DMA)")
+    from rocke.helpers.tiling.kernels.tiling_gemm_general import run_general
+
+    result = run_general(
+        *shape, verify=True, bench=False, atom_dma=True, schedule="pingpong", **cfg
+    )
+    assert result["max_abs_diff"] == 0.0

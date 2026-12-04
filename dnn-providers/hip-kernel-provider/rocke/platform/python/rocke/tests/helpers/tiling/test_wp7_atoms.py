@@ -447,4 +447,87 @@ def test_atom_dma_f16_guards():
     with pytest.raises(ValueError, match="dma_waves"):
         build_atom_dma(1024, 1024, 1024, device=dev, dma_waves=8)
     with pytest.raises(ValueError, match="schedule"):
+        build_atom_dma(1024, 1024, 1024, device=dev, schedule="pp")
+
+
+# -- PingPongRing (the pingpong loop form of the f16 DMA kernel) -----------------------------------
+def _pp(stages=2, lag_issues=True, dma_first=True, n_dma=2):
+    from rocke.tiling.pipeline import PingPongPlacement, PingPongRing
+
+    b = MidRec()
+    ring = PingPongRing(
+        b, "gfx950", stages, n_dma, lag_issues, PingPongPlacement(dma_first)
+    )
+    read = lambda: (b.log.append("read"), ["ops"])[1]  # noqa: E731
+    stream = lambda ops: lambda accs: [lambda: b.log.append("M")]  # noqa: E731
+    dma = lambda: [lambda: b.log.append("D")]  # noqa: E731
+    return b, ring, read, stream, dma
+
+
+@pytest.mark.parametrize("stages", [2, 3, 4])
+def test_pingpong_lead_and_lag_waits(stages):
+    b, ring, read, stream, dma = _pp(stages)
+    ring.prologue(lambda s: [lambda: b.log.append("P")])
+    keep = (stages - 2) * 2
+    assert b.log == ["P"] * (stages - 1) + [("wait", keep, -1), "barrier"]
+    b.log.clear()
+    with ring.steady("lead"):
+        ring.lead_trip(["acc"], read, stream, dma)
+    assert b.log == ["D", "read", "barrier", "M", ("wait", keep, -1), "barrier"]
+    b.log.clear()
+    ring.lag_head(read, dma)
+    with ring.steady("lag"):
+        ring.lag_trip(["acc"], ["ops"], read, stream, dma)
+    ring.lag_tail(["acc"], ["ops"], stream)
+    ring.drain("lag")
+    assert b.log == [
+        "D", "barrier", "read", ("wait", keep, -1), "barrier",  # head
+        "D", "M", "barrier", "read", ("wait", keep, -1), "barrier",  # trip
+        "M",  # tail
+    ] + ([("wait", 0, -1)] if stages > 2 else [])  # fmt: skip
+    # stages=2: the trip's wait already drained the ring, so the drain emits nothing.
+
+
+def test_pingpong_read_first_and_lead_only_dma():
+    b, ring, read, stream, dma = _pp(stages=3, lag_issues=False, dma_first=False)
+    ring.prologue(lambda s: [])
+    b.log.clear()
+    ring.lead_trip(["acc"], read, stream, dma)
+    assert b.log[:2] == ["read", "D"]
+    b.log.clear()
+    # The lag waves issued no DMA: their ledger is empty and they wait for nothing.
+    ring.lag_head(read, dma)
+    ring.lag_trip(["acc"], ["ops"], read, stream, dma)
+    ring.drain("lag")
+    assert "D" not in b.log
+    assert not [x for x in b.log if isinstance(x, tuple) and x[0] == "wait"]
+
+
+def test_ledger_fork_keeps_serials_apart():
+    from rocke.tiling.sync import Counter, SyncLedger
+
+    led = SyncLedger("gfx950")
+    t0 = led.issue(Counter.VM, 4, ring="slab")
+    a, b = led.fork(), led.fork(inherit=False)
+    assert a.pending(Counter.VM) == [t0] and b.pending(Counter.VM) == []
+    ta, tb = a.issue(Counter.VM, 1), b.issue(Counter.VM, 1)
+    assert ta.serial == tb.serial == t0.serial + 1
+    assert led.pending(Counter.VM) == [t0]  # the parent is unchanged
+
+
+def test_atom_dma_pingpong_guards():
+    from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma import build_atom_dma
+    from rocke.tiling.device import DeviceProfile
+
+    dev = DeviceProfile(256, 8)
+    with pytest.raises(ValueError, match="8k waves"):
         build_atom_dma(1024, 1024, 1024, device=dev, schedule="pingpong")
+    pp = dict(device=dev, schedule="pingpong", waves_m=4, waves_n=2)
+    with pytest.raises(ValueError, match="dma_waves"):
+        build_atom_dma(1024, 1024, 1024, dma_waves=2, **pp)
+    with pytest.raises(ValueError, match="pp_order"):
+        build_atom_dma(1024, 1024, 1024, pp_order="late", **pp)
+    with pytest.raises(ValueError, match="pp_order"):
+        build_atom_dma(1024, 1024, 1024, device=dev, pp_order="read_first")
+    with pytest.raises(ValueError, match="dma_pos"):
+        build_atom_dma(1024, 1024, 1024, dma_pos="mix", **pp)
