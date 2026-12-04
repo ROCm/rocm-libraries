@@ -1153,6 +1153,7 @@ struct MxGemmKernel
         auto acc = c_block_tile;
         EpiloguePipeline{}.cast_lds_tile(acc, in_lds);
         block_sync_lds();
+        CK_EXP_STAMP(2); // partial tile staged in LDS
         const auto g_view = make_naive_tensor_view<address_space_enum::global>(
             ws + t.piece * slice, make_tuple(M, N), make_tuple(N, 1), number<1>{}, number<1>{});
         const TDMConfig cfg{};
@@ -1204,7 +1205,15 @@ struct MxGemmKernel
         else
             store_bands(number<0>{});
         __builtin_amdgcn_s_wait_tensorcnt(0); // landed before the arrive
+        CK_EXP_STAMP(3);                      // other pieces' bands stored
 
+#if defined(CK_TILE_EXP_COOP_CLUSTER) // SCRATCH: the tile's splits share a cluster (z): one
+                                      // cluster barrier orders the exchange, no counter
+        ignore = counters;
+        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "cluster"); // every reader is in the cluster
+        cluster_barrier();
+        return 0;
+#else
         const index_t tiles_n = integer_divide_ceil(N, kN);
         const index_t tile    = (t.i_m / kM) * tiles_n + t.i_n / kN;
         __shared__ int32_t s_target;
@@ -1217,7 +1226,9 @@ struct MxGemmKernel
             s_target = (ticket / t.pieces + 1) * t.pieces;
         }
         block_sync_lds();
+        CK_EXP_STAMP(4); // arrived
         return s_target;
+#endif
     }
 
     // Waits until every piece of the tile has arrived (the count reaches target), then sums this
@@ -1250,14 +1261,25 @@ struct MxGemmKernel
 
         const index_t tiles_n = integer_divide_ceil(N, kN);
         const index_t tile    = (t.i_m / kM) * tiles_n + t.i_n / kN;
+#if !defined(CK_TILE_EXP_COOP_CLUSTER)
         if(get_thread_id() == 0)
         {
             while(__scoped_atomic_load_n(&counters[tile], __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) <
                   target)
                 __builtin_amdgcn_s_sleep(2);
         }
+#else
+        ignore = counters;
+        ignore = tile;
+        ignore = target;
+#endif
         block_sync_lds();
+#if defined(CK_TILE_EXP_COOP_CLUSTER)
+        __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "cluster");
+#else
         __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+#endif
+        CK_EXP_STAMP(5);               // every piece arrived
 #if defined(CK_TILE_EXP_COOP_NOREDUCE) // SCRATCH diagnostic
         if(target > 0)
             return;
@@ -1315,6 +1337,7 @@ struct MxGemmKernel
                 ++o;
             });
             s_wait_tensorcnt_barrier<0>();
+            CK_EXP_STAMP(6); // peer bands loaded
             constexpr index_t kIters = integer_divide_ceil(kR * kQ, kBlock);
             static_for<0, kIters, 1>{}([&](auto it) {
                 const index_t i  = static_cast<index_t>(get_thread_id() + it.value * kBlock);
@@ -1355,6 +1378,7 @@ struct MxGemmKernel
                 *static_cast<int32x4_t*>(__builtin_assume_aligned(
                     c + static_cast<long_index_t>(m) * N + n, 16)) = bit_cast<int32x4_t>(out);
             });
+            CK_EXP_STAMP(7); // reduced rows stored (issued)
         };
         constexpr bool kFastFits = 2 * kM * kN * sizeof(EDataType) <= GetSmemSize();
         if constexpr(kFastFits)
