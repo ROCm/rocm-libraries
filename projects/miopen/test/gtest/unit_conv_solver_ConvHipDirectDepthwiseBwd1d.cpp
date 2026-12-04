@@ -71,6 +71,7 @@ using GPU_UnitTestConvSolverHipDirectDepthwiseBwd1d_BFP16 = GPU_UnitTestConvSolv
 
 using CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dDevApplicabilityBwd_NONE =
     CPU_UnitTestConvSolverDevApplicabilityBwd_NONE;
+using CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dBounds_NONE = testing::TestWithParam<int>;
 
 TEST_P(GPU_UnitTestConvSolverHipDirectDepthwiseBwd1d_FP32, ConvHipDirectDepthwiseBwd1d)
 {
@@ -94,7 +95,7 @@ TEST_P(CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dDevApplicabilityBwd_NONE,
 };
 
 // Both sides of each bound, on mocked devices so the result does not depend on the host GPU.
-TEST(CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dBounds_NONE, ConvHipDirectDepthwiseBwd1d)
+TEST_P(CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dBounds_NONE, ConvHipDirectDepthwiseBwd1d)
 {
     auto gfx1151 = MockHandle{DevDescription{"gfx1151", 20, 32}, true};
     auto gfx1030 = MockHandle{DevDescription{"gfx1030", 40, 32}, true};
@@ -131,27 +132,31 @@ TEST(CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dBounds_NONE, ConvHipDirectDept
         IsApplicableFor(ctx942, {1, 64, 1, 4096}, {64, 1, 1, 12}, {0, 0}, {1, 2}, {1, 1}, 64));
 }
 
-// Smoke tests
-INSTANTIATE_TEST_SUITE_P(Smoke,
+// Quick tests
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipDirectDepthwiseBwd1d_FP32,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoDirect),
                                           testing::ValuesIn(GetConvTestCases(miopenFloat))));
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipDirectDepthwiseBwd1d_FP16,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoDirect),
                                           testing::ValuesIn(GetConvTestCases(miopenHalf))));
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipDirectDepthwiseBwd1d_BFP16,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoDirect),
                                           testing::ValuesIn(GetConvTestCases(miopenBFloat16))));
 
 // Device applicability test
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dDevApplicabilityBwd_NONE,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(GetConvTestCases(miopenFloat)[0])));
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         CPU_UnitTestConvSolverHipDirectDepthwiseBwd1dBounds_NONE,
+                         testing::Values(0));
