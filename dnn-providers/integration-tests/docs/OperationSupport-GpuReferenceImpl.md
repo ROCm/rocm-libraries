@@ -41,7 +41,7 @@ graph" and moves on to the next oracle.
 | `--verification-mode gpu` (`HIPDNN_TEST_VERIFICATION_MODE`) | Verify bundles on the GPU reference only; **FAIL** if it cannot run the op |
 | `--verification-mode auto` (default) | golden, then GPU reference, then CPU reference |
 | `--reference-executor gpu\|cpu` | Selects the reference for C++ graph tests |
-| `--reference-compute float\|graph` (`HIPDNN_TEST_REFERENCE_COMPUTE`) | Selects the precision of nodes with FP16 or BFP16 compute, for both references; see [Compute precision](#compute-precision) |
+| `--reference-compute float\|graph` (`HIPDNN_TEST_REFERENCE_COMPUTE`) | Selects the precision of nodes whose compute type is a floating-point type narrower than FP32 (FP16, BFP16, FP8, FP6, FP4), for both references; see [Compute precision](#compute-precision) |
 | `--validator auto\|cpu\|gpu` | Selects where the comparison runs. `auto` follows the reference, so GPU-reference output is compared on the device |
 
 See the [integration test README](../README.md#verification-modes) for the full description.

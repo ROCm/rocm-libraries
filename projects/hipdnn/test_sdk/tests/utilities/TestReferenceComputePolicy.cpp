@@ -7,6 +7,7 @@
 #include <cstring>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -18,6 +19,9 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/SerializedGraphContainer.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
+#ifdef HIPDNN_ENABLE_SDPA
+#include <hipdnn_test_sdk/utilities/RaggedSdpaDensifyTestGraphs.hpp>
+#endif
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using hipdnn_data_sdk::types::bfloat16;

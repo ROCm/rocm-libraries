@@ -51,17 +51,13 @@ const std::vector<DataType>& wideComputeTypes()
     return s_types;
 }
 
-std::vector<DataType> allDataTypes()
-{
-    const auto& values = EnumValuesDataType();
-    return {std::begin(values), std::end(values)};
-}
-
 // The tuples of `mode` the rule accepts. A tensor a mode does not take is only probed as UNSET
 // (a unary mode ignores in1 and in2, a binary one in2: see TheRuleIgnoresTensorsAMode...).
 std::set<Tuple> acceptedTuples(PointwiseMode mode)
 {
-    const auto types = allDataTypes();
+    // The arity ternaries below need one container type for both branches.
+    const auto& values = EnumValuesDataType();
+    const std::vector<DataType> types(std::begin(values), std::end(values));
     const int arity = pointwiseArity(mode);
     const std::vector<DataType> unused = {NONE};
     const auto& in1Types = arity >= 2 ? types : unused;

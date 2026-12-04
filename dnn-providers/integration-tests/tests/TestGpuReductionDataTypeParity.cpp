@@ -22,23 +22,6 @@ using hipdnn_test_sdk::utilities::reference_rules::acceptsReduction;
 namespace
 {
 
-// A sample of the storage and compute types a graph can name that a reference could plausibly
-// be asked about: the float types, an integer type, two fp8 types (OCP and FNUZ), BOOLEAN and
-// UNSET. The rule test covers every enumerator.
-const std::vector<DataType>& probedTypes()
-{
-    static const std::vector<DataType> s_types = {DataType::UNSET,
-                                                  DataType::FLOAT,
-                                                  DataType::HALF,
-                                                  DataType::BFLOAT16,
-                                                  DataType::DOUBLE,
-                                                  DataType::INT8,
-                                                  DataType::FP8_E4M3,
-                                                  DataType::FP8_E5M2_FNUZ,
-                                                  DataType::BOOLEAN};
-    return s_types;
-}
-
 // x {2, 3, 4, 5} reduced over H and W into y {2, 3, 1, 1}: 20 elements per output.
 flatbuffers::FlatBufferBuilder reductionGraph(DataType xType,
                                               DataType yType,
@@ -58,7 +41,7 @@ flatbuffers::FlatBufferBuilder reductionGraph(DataType xType,
 TEST(TestGpuReductionDataTypeParity, BothExecutorsFollowRule)
 {
     const auto accepted = expectExecutorsFollowRule(
-        {probedTypes(), probedTypes(), probedTypes()},
+        {commonProbedTypes(), commonProbedTypes(), commonProbedTypes()},
         [](const TypeCombo& combo) { return reductionGraph(combo[0], combo[1], combo[2]); },
         [](const TypeCombo& combo) { return acceptsReduction({combo[0], combo[1], combo[2]}); });
 

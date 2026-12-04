@@ -412,6 +412,21 @@ AgreementOptions agreementOptions(const Types& storageTypes, DataType compute)
 
 // One forward graph on both executors from the same random operands; y and the inverse RMS must
 // agree within the tolerance for their types and compute type.
+void expectFwdExecutorsAgreeWithInvRms(DataType x,
+                                       DataType scale,
+                                       DataType bias,
+                                       DataType y,
+                                       DataType invRms,
+                                       DataType compute,
+                                       const TensorLayout& layout = TensorLayout::NCHW)
+{
+    SCOPED_TRACE(describe({x, scale, bias, y, invRms, compute}));
+    const auto graph = rmsNormFwdGraph(x, scale, bias, y, invRms, compute, layout);
+    expectExecutorsAgree(
+        graph, {Y_UID, INV_RMS_UID}, agreementOptions({x, scale, bias, y, invRms}, compute));
+}
+
+// The same with the inverse RMS in the compute type.
 void expectFwdExecutorsAgree(DataType x,
                              DataType scale,
                              DataType bias,
@@ -419,16 +434,28 @@ void expectFwdExecutorsAgree(DataType x,
                              DataType compute,
                              const TensorLayout& layout = TensorLayout::NCHW)
 {
-    // The inverse RMS is of the compute type
-    const auto invRms = compute;
-    SCOPED_TRACE(describe({x, scale, bias, y, invRms, compute}));
-    const auto graph = rmsNormFwdGraph(x, scale, bias, y, invRms, compute, layout);
-    expectExecutorsAgree(
-        graph, {Y_UID, INV_RMS_UID}, agreementOptions({x, scale, bias, y, invRms}, compute));
+    expectFwdExecutorsAgreeWithInvRms(x, scale, bias, y, compute, compute, layout);
 }
 
 // One backward graph on both executors from the same random operands; dx, dscale and dbias must
-// agree within the tolerance for their types and compute type.
+// agree within the tolerance for their types and compute type. dscale and dbias are of the
+// scale's type.
+void expectBwdExecutorsAgreeWithInvRms(DataType dy,
+                                       DataType x,
+                                       DataType scale,
+                                       DataType invRms,
+                                       DataType dx,
+                                       DataType compute,
+                                       const TensorLayout& layout = TensorLayout::NCHW)
+{
+    SCOPED_TRACE(describe({dy, x, scale, invRms, dx, compute}));
+    const auto graph = rmsNormBwdGraph(dy, x, scale, invRms, dx, scale, scale, compute, layout);
+    expectExecutorsAgree(graph,
+                         {DX_UID, DSCALE_UID, DBIAS_UID},
+                         agreementOptions({dy, x, scale, invRms, dx}, compute));
+}
+
+// The same with the inverse RMS in the compute type.
 void expectBwdExecutorsAgree(DataType dy,
                              DataType x,
                              DataType scale,
@@ -436,13 +463,7 @@ void expectBwdExecutorsAgree(DataType dy,
                              DataType compute,
                              const TensorLayout& layout = TensorLayout::NCHW)
 {
-    // The inverse RMS is of the compute type; dscale and dbias are of the scale's type
-    const auto invRms = compute;
-    SCOPED_TRACE(describe({dy, x, scale, invRms, dx, compute}));
-    const auto graph = rmsNormBwdGraph(dy, x, scale, invRms, dx, scale, scale, compute, layout);
-    expectExecutorsAgree(graph,
-                         {DX_UID, DSCALE_UID, DBIAS_UID},
-                         agreementOptions({dy, x, scale, invRms, dx}, compute));
+    expectBwdExecutorsAgreeWithInvRms(dy, x, scale, compute, dx, compute, layout);
 }
 
 } // namespace
@@ -472,6 +493,29 @@ TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdNarrowComputeType)
 {
     expectFwdExecutorsAgree(
         DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
+    expectFwdExecutorsAgree(DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16);
+}
+
+// The inverse RMS is a tensor of its own type, whatever the compute type: the kernels read and
+// write it in that type.
+TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdInverseRmsTypeDifferentFromComputeType)
+{
+    expectFwdExecutorsAgreeWithInvRms(DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::FLOAT,
+                                      DataType::HALF);
+    expectFwdExecutorsAgreeWithInvRms(DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::FLOAT);
 }
 
 TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdQuantizedOperands)
@@ -502,6 +546,28 @@ TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdNarrowComputeType)
 {
     expectBwdExecutorsAgree(
         DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
+    expectBwdExecutorsAgree(DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16);
+}
+
+// As in the forward case: the inverse RMS input is read in its own type, not the compute type.
+TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdInverseRmsTypeDifferentFromComputeType)
+{
+    expectBwdExecutorsAgreeWithInvRms(DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::FLOAT,
+                                      DataType::HALF,
+                                      DataType::HALF);
+    expectBwdExecutorsAgreeWithInvRms(DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::HALF,
+                                      DataType::FLOAT);
 }
 
 TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdQuantizedOperands)

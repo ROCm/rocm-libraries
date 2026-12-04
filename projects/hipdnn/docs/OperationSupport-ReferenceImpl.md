@@ -83,8 +83,9 @@ Terms used below:
 - **Float storage types**: FP32, FP16, BFP16 and the four FP8 formats (`FP8_E4M3`, `FP8_E5M2`,
   `FP8_E4M3_FNUZ`, `FP8_E5M2_FNUZ`).
 - **Compute types**: FP32, FP64, FP16 and BFP16, unless a row says otherwise. FP16 and BFP16 compute rounds
-  after every operation on the CPU. By default the executors raise FP16 and BFP16 compute to FP32 before
-  the rules see it; see [Compute precision](#compute-precision).
+  after every operation on the CPU. By default the executors raise every floating-point compute type
+  narrower than FP32 (FP16, BFP16, FP8, FP6, FP4) to FP32 before the rules see it; see
+  [Compute precision](#compute-precision).
 - "Independent" means the roles may each take any accepted type; "A = B" is a tie that the node must
   satisfy.
 

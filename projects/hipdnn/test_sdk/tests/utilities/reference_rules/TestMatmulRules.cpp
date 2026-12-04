@@ -50,16 +50,6 @@ const std::vector<DataType>& routingProbeTypes()
     return s_types;
 }
 
-std::vector<DataType> allDataTypes()
-{
-    std::vector<DataType> types;
-    for(const auto type : EnumValuesDataType())
-    {
-        types.push_back(type);
-    }
-    return types;
-}
-
 const std::vector<int64_t> TENSOR_DIMS = {2, 2};
 const std::vector<int64_t> TENSOR_STRIDES = {2, 1};
 
@@ -196,13 +186,13 @@ using MatmulTuple = std::tuple<DataType, DataType, DataType, DataType>;
 TEST(TestMatmulRules, AcceptsExactlyTheReferenceSet)
 {
     std::set<MatmulTuple> accepted;
-    for(const auto a : allDataTypes())
+    for(const auto a : EnumValuesDataType())
     {
-        for(const auto b : allDataTypes())
+        for(const auto b : EnumValuesDataType())
         {
-            for(const auto c : allDataTypes())
+            for(const auto c : EnumValuesDataType())
             {
-                for(const auto compute : allDataTypes())
+                for(const auto compute : EnumValuesDataType())
                 {
                     if(acceptsMatmul({a, b, c, compute}))
                     {
@@ -284,13 +274,13 @@ using MoeTuple = std::tuple<DataType, DataType, DataType, DataType>;
 TEST(TestMatmulRules, MoeGroupedMatmulAcceptsExactlyTheReferenceSet)
 {
     std::set<MoeTuple> accepted;
-    for(const auto token : allDataTypes())
+    for(const auto token : EnumValuesDataType())
     {
-        for(const auto weight : allDataTypes())
+        for(const auto weight : EnumValuesDataType())
         {
-            for(const auto output : allDataTypes())
+            for(const auto output : EnumValuesDataType())
             {
-                for(const auto compute : allDataTypes())
+                for(const auto compute : EnumValuesDataType())
                 {
                     if(acceptsMoeGroupedMatmul({token,
                                                 weight,
@@ -431,13 +421,13 @@ TEST(TestMatmulRules, MoeGroupedMatmulDataTypesReadsEveryRole)
 TEST(TestMatmulRules, MoeGroupedMatmulBwdAcceptsExactlyTheReferenceSet)
 {
     std::set<MoeTuple> accepted;
-    for(const auto doutput : allDataTypes())
+    for(const auto doutput : EnumValuesDataType())
     {
-        for(const auto token : allDataTypes())
+        for(const auto token : EnumValuesDataType())
         {
-            for(const auto dweight : allDataTypes())
+            for(const auto dweight : EnumValuesDataType())
             {
-                for(const auto compute : allDataTypes())
+                for(const auto compute : EnumValuesDataType())
                 {
                     if(acceptsMoeGroupedMatmulBwd(
                            {doutput, token, DataType::INT32, dweight, compute}))

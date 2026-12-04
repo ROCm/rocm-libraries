@@ -3,6 +3,8 @@
 
 // Ragged SDPA graphs that no native ragged plan accepts (backward, or a forward with a bias) run
 // through the ragged-as-dense rewrite in both executors; the GPU result must equal the CPU one.
+// The registry and executor routing between the dense, native ragged and rewritten paths is
+// checked here too.
 
 #include <gtest/gtest.h>
 
@@ -12,15 +14,25 @@
 #include <cstring>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/FloatOperandTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLayoutTestSupport.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedSdpaDensifyTestGraphs.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
+#include "SdpaFwdGraphTestUtils.hpp"
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
+#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
+#include "harness/gpu-graph-executor/detail/GpuSdpaFwdPlan.hpp"
+#include "harness/gpu-graph-executor/detail/GpuSdpaRaggedFwdPlan.hpp"
 
 using namespace hipdnn_test_sdk::utilities::ragged_densify_test;
 using hipdnn_test_sdk::utilities::ragged_layout_test::stridedAuxBuffer;

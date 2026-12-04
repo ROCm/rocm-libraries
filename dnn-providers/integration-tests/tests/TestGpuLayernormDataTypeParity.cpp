@@ -492,11 +492,23 @@ TEST(TestGpuLayernormDataTypeAgreementDevice, FwdWideComputeType)
 }
 
 // HALF and BFLOAT16 compute round in that type on both sides, as the node asks. The CPU used to
-// compute these in FLOAT whatever the node said.
+// compute these in FLOAT whatever the node said. The last case has no statistics and float scale
+// and bias.
 TEST(TestGpuLayernormDataTypeAgreementDevice, FwdNarrowComputeType)
 {
     expectFwdExecutorsAgree(
         DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
+    expectFwdExecutorsAgree(DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16);
+    expectFwdExecutorsAgree(DataType::BFLOAT16,
+                            DataType::FLOAT,
+                            DataType::UNSET,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            TensorLayout::NHWC);
 }
 
 TEST(TestGpuLayernormDataTypeAgreementDevice, FwdQuantizedOperands)
@@ -549,6 +561,8 @@ TEST(TestGpuLayernormDataTypeAgreementDevice, BwdGradientTypeDifferentFromInputT
                             DataType::FLOAT);
 }
 
+// The statistics of the first backward case come with the node; the others are recomputed from x
+// in the compute type, which runs the kernel's reciprocal square root.
 TEST(TestGpuLayernormDataTypeAgreementDevice, BwdNarrowComputeType)
 {
     expectBwdExecutorsAgree(DataType::HALF,
@@ -557,6 +571,25 @@ TEST(TestGpuLayernormDataTypeAgreementDevice, BwdNarrowComputeType)
                             DataType::HALF,
                             DataType::HALF,
                             DataType::HALF);
+    expectBwdExecutorsAgree(DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16);
+    expectBwdExecutorsAgree(DataType::HALF,
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::UNSET,
+                            DataType::HALF);
+    expectBwdExecutorsAgree(DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::UNSET,
+                            DataType::BFLOAT16,
+                            TensorLayout::NHWC);
 }
 
 TEST(TestGpuLayernormDataTypeAgreementDevice, BwdQuantizedOperands)

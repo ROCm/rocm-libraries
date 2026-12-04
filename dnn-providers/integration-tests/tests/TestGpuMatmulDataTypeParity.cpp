@@ -31,23 +31,6 @@ constexpr int64_t A_UID = 10;
 constexpr int64_t B_UID = 11;
 constexpr int64_t C_UID = 12;
 
-// A sample of the storage and compute types a graph can name that a reference could plausibly
-// be asked about: the float types, an integer type, two fp8 types (OCP and FNUZ), BOOLEAN and
-// UNSET. The rule test covers every enumerator.
-const std::vector<DataType>& probedTypes()
-{
-    static const std::vector<DataType> s_types = {DataType::UNSET,
-                                                  DataType::FLOAT,
-                                                  DataType::HALF,
-                                                  DataType::BFLOAT16,
-                                                  DataType::DOUBLE,
-                                                  DataType::INT8,
-                                                  DataType::FP8_E4M3,
-                                                  DataType::FP8_E5M2_FNUZ,
-                                                  DataType::BOOLEAN};
-    return s_types;
-}
-
 // The types a routing tensor could be given: absent, the accepted one, and a wider integer.
 const std::vector<DataType>& probedRoutingTypes()
 {
@@ -177,7 +160,7 @@ bool noGpuMoePlan(const TypeCombo& /*combo*/)
 TEST(TestGpuMatmulDataTypeParity, MatmulBothExecutorsFollowRule)
 {
     const auto accepted = expectExecutorsFollowRule(
-        {probedTypes(), probedTypes(), probedTypes(), probedTypes()},
+        {commonProbedTypes(), commonProbedTypes(), commonProbedTypes(), commonProbedTypes()},
         [](const TypeCombo& combo) { return matmulGraph(combo[0], combo[1], combo[2], combo[3]); },
         [](const TypeCombo& combo) {
             return acceptsMatmul({combo[0], combo[1], combo[2], combo[3]});
@@ -194,7 +177,11 @@ TEST(TestGpuMatmulDataTypeParity, MatmulBothExecutorsFollowRule)
 TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuOnlyFollowsRule)
 {
     const auto accepted = expectExecutorsFollowRule(
-        {probedTypes(), probedTypes(), probedTypes(), probedRoutingTypes(), probedTypes()},
+        {commonProbedTypes(),
+         commonProbedTypes(),
+         commonProbedTypes(),
+         probedRoutingTypes(),
+         commonProbedTypes()},
         [](const TypeCombo& combo) {
             return moeGraph(combo[0], combo[1], combo[2], combo[3], combo[4]);
         },
@@ -218,7 +205,11 @@ TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulCpuOnlyFollowsRule)
 TEST(TestGpuMatmulDataTypeParity, MoeGroupedMatmulBwdCpuOnlyFollowsRule)
 {
     const auto accepted = expectExecutorsFollowRule(
-        {probedTypes(), probedTypes(), probedTypes(), probedRoutingTypes(), probedTypes()},
+        {commonProbedTypes(),
+         commonProbedTypes(),
+         commonProbedTypes(),
+         probedRoutingTypes(),
+         commonProbedTypes()},
         [](const TypeCombo& combo) {
             return moeBwdGraph(combo[0], combo[1], combo[2], combo[3], combo[4]);
         },

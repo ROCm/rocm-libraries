@@ -14,6 +14,7 @@
 
 #include <flatbuffers/flatbuffers.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/SerializedGraphContainer.hpp>
 
 namespace hipdnn_test_sdk::utilities
@@ -125,9 +126,13 @@ inline std::vector<uint8_t> repackGraphWithComputePolicy(const std::vector<uint8
 /// a buffer whose compute type field is absent is unpacked, changed and packed again.
 ///
 /// Returns nullopt when the policy changes nothing (GRAPH, or no node with a compute type the
-/// policy raises), so a caller keeps working on its own buffer and pays no copy. The copy is a bare
-/// graph buffer: a serialized graph-and-plan container is unwrapped to its graph. Only node compute
-/// types are read by the reference plans, so graph-level compute types are left as they are.
+/// policy raises), so a caller keeps working on its own buffer and pays no copy. It also returns
+/// nullopt for a buffer that holds no valid graph (null, empty, truncated or corrupt): the caller's
+/// own validation of the buffer then reports it, exactly as it does under GRAPH. A graph-and-plan
+/// container that fails verification throws std::invalid_argument, as it does there. The copy is a
+/// bare graph buffer: a serialized graph-and-plan container is unwrapped to its graph. Only node
+/// compute types are read by the reference plans, so graph-level compute types are left as they
+/// are.
 inline std::optional<std::vector<uint8_t>>
     applyReferenceComputePolicy(const void* graphBuffer, size_t size, ReferenceComputePolicy policy)
 {
@@ -136,8 +141,15 @@ inline std::optional<std::vector<uint8_t>>
         return std::nullopt;
     }
 
-    const auto blob
-        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::extractGraphBlob(graphBuffer, size);
+    // The same verification GraphWrapper applies; the buffer is not read before it passes.
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            graphBuffer, size);
+    if(!wrapper.isValid())
+    {
+        return std::nullopt;
+    }
+    const auto blob = wrapper.bytes();
     const auto* nodes = hipdnn_flatbuffers_sdk::data_objects::GetGraph(blob.data)->nodes();
     if(nodes == nullptr || std::none_of(nodes->begin(), nodes->end(), [policy](const auto* node) {
            return effectiveComputeType(node->compute_data_type(), policy)

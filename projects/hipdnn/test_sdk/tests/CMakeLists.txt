@@ -74,6 +74,7 @@ add_executable(
     utilities/cpu_graph_executor/TestBatchnormFwdInferencePlan.cpp
     utilities/cpu_graph_executor/TestBatchnormFwdInferenceWithVariancePlan.cpp
     utilities/cpu_graph_executor/TestBatchnormTrainPlan.cpp
+    utilities/cpu_graph_executor/TestComputeTypeTensor.cpp
     utilities/cpu_graph_executor/TestConvolutionBwdPlan.cpp
     utilities/cpu_graph_executor/TestConvolutionWrwPlan.cpp
     utilities/cpu_graph_executor/TestConvolutionFwdPlan.cpp

@@ -5,6 +5,7 @@
 
 #include "ConvolutionGraphUtils.hpp"
 #include "ConvolutionTensorBundles.hpp"
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceConvolution.hpp>
@@ -17,6 +18,7 @@ using namespace hipdnn_test_sdk::utilities;
 using namespace hipdnn_test_sdk::detail;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_data_sdk::utilities;
+using namespace hipdnn_data_sdk::types;
 using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 using namespace ::testing;
 using namespace hipdnn_sdk_test_utils;
@@ -24,10 +26,11 @@ using namespace hipdnn_sdk_test_utils;
 class TestConvolutionFwdPlan : public ::testing::Test
 {
 protected:
+    template <typename T>
     static void
         initTensorValues(hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensorAttr,
                          DataType dataType,
-                         const Tensor<float>& tensor,
+                         const Tensor<T>& tensor,
                          int64_t uid)
     {
         tensorAttr.data_type = dataType;
@@ -83,6 +86,53 @@ TEST_F(TestConvolutionFwdPlan, ExecutePlan)
 
     EXPECT_TRUE(
         cpuRefOutputValidation.allClose(directTensorBundle.yTensor, planTensorBundle.yTensor));
+}
+
+// The plan follows the node's compute type: HALF compute accumulates in half. The channel sum
+// 2048 + 1 + 1 is 2050 in float, but 2048 in half (2049 is a tie that rounds to even), so a
+// float accumulation in either the plan or the uniform-padding fprop shows up in the value.
+TEST_F(TestConvolutionFwdPlan, ExecutePlanFollowsNodeComputeType)
+{
+    const std::vector<int64_t> xDims = {1, 3, 1, 1};
+    const std::vector<int64_t> wDims = {1, 3, 1, 1};
+    const std::vector<int64_t> yDims = {1, 1, 1, 1};
+    const std::vector<int64_t> strides = {1, 1};
+    const std::vector<int64_t> dilation = {1, 1};
+    const std::vector<int64_t> padding = {0, 0};
+    const std::vector<int64_t> firstIndex = {0, 0, 0, 0};
+
+    Tensor<half> x(xDims);
+    Tensor<half> w(wDims);
+    Tensor<half> planY(yDims);
+    Tensor<half> directY(yDims);
+    x.fillWithValue(static_cast<half>(1.0f));
+    w.fillWithValue(static_cast<half>(1.0f));
+    w.setHostValue(static_cast<half>(2048.0f), firstIndex);
+
+    ConvolutionFwdParams params;
+    initTensorValues(params.xTensor, DataType::HALF, x, 1);
+    initTensorValues(params.wTensor, DataType::HALF, w, 2);
+    initTensorValues(params.yTensor, DataType::HALF, planY, 3);
+    params.stride = strides;
+    params.dilation = dilation;
+    params.prePadding = padding;
+    params.postPadding = padding;
+    params.computeType = DataType::HALF;
+
+    ConvolutionFwdPlan patient(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[1] = x.memory().hostData();
+    variantPack[2] = w.memory().hostData();
+    variantPack[3] = planY.memory().hostData();
+
+    CpuFpReferenceConvolution::fprop<half, half, half, half>(
+        x, w, directY, strides, dilation, padding);
+
+    patient.execute(variantPack);
+
+    EXPECT_EQ(static_cast<float>(planY.getHostValue(firstIndex)), 2048.0f);
+    EXPECT_EQ(static_cast<float>(directY.getHostValue(firstIndex)), 2048.0f);
 }
 
 TEST(TestConvolutionFwdPlanBuilder, PlanConstruction)

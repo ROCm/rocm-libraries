@@ -166,6 +166,22 @@ StorageType storeAs(const ComputeType& value)
     }
 }
 
+/// The number of elements a buffer must hold to address a tensor of `dims` by `strides`: one past
+/// the offset of the last element (padding gaps included), 0 when any extent is 0.
+inline size_t elementSpace(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
+{
+    int64_t space = 1;
+    for(size_t axis = 0; axis < dims.size(); ++axis)
+    {
+        if(dims[axis] == 0)
+        {
+            return 0;
+        }
+        space += (dims[axis] - 1) * strides[axis];
+    }
+    return static_cast<size_t>(space);
+}
+
 /// A compute-type view of one operand, laid out like the operand (same dims and strides). An
 /// operand already stored in the compute type is used in place; any other is converted into a
 /// copy at load and back at store.
@@ -177,8 +193,8 @@ public:
     ComputeTypeTensor& operator=(const ComputeTypeTensor&) = delete;
     ComputeTypeTensor(ComputeTypeTensor&&) = default;
 
-    /// An input. A copy converts every element of the operand's element space, so it can be
-    /// addressed with the operand's strides.
+    /// An input. A copy converts the logical elements (not padding) of the operand, so it can be
+    /// addressed with the operand's strides; its padding slots stay value-initialized.
     static ComputeTypeTensor
         load(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& attributes,
              const void* data)
@@ -193,11 +209,19 @@ public:
             using StorageType = decltype(tag);
             const auto* source = static_cast<const StorageType*>(data);
             auto* target = copy._values.data();
-            parallelForRange(copy._values.size(), [&](size_t begin, size_t end) {
-                for(size_t i = begin; i < end; ++i)
-                {
-                    target[i] = loadAs<ComputeType>(source[i]);
-                }
+            if(copy._view.isPacked())
+            {
+                // Every offset of a packed element space is a logical element.
+                parallelForRange(copy._values.size(), [&](size_t begin, size_t end) {
+                    for(size_t i = begin; i < end; ++i)
+                    {
+                        target[i] = loadAs<ComputeType>(source[i]);
+                    }
+                });
+                return;
+            }
+            forEachOffset(attributes.dims, attributes.strides, [&](int64_t offset) {
+                target[offset] = loadAs<ComputeType>(source[offset]);
             });
         });
         return copy;
@@ -291,21 +315,6 @@ private:
         : _view(data, attributes.dims, attributes.strides)
         , _borrowed(true)
     {
-    }
-
-    static size_t elementSpace(const std::vector<int64_t>& dims,
-                               const std::vector<int64_t>& strides)
-    {
-        int64_t space = 1;
-        for(size_t axis = 0; axis < dims.size(); ++axis)
-        {
-            if(dims[axis] == 0)
-            {
-                return 0;
-            }
-            space += (dims[axis] - 1) * strides[axis];
-        }
-        return static_cast<size_t>(space);
     }
 
     template <typename F>

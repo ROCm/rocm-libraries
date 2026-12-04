@@ -368,9 +368,10 @@ public:
         return _referenceExecutorType.value_or(ReferenceExecutorType::CPU);
     }
 
-    // The precision the reference executors compute in for nodes whose compute type is HALF or
-    // BFLOAT16. Value is resolved once at init time: CLI flag (--reference-compute) >
-    // HIPDNN_TEST_REFERENCE_COMPUTE env var > AT_LEAST_FLOAT default.
+    // The precision the reference executors compute in for nodes whose compute type is a
+    // floating-point type narrower than FLOAT (HALF, BFLOAT16, fp8, fp6, fp4). Value is resolved
+    // once at init time: CLI flag (--reference-compute) > HIPDNN_TEST_REFERENCE_COMPUTE env var >
+    // AT_LEAST_FLOAT default.
     hipdnn_test_sdk::utilities::ReferenceComputePolicy getReferenceComputePolicy() const
     {
         throwIfNotInitialized();

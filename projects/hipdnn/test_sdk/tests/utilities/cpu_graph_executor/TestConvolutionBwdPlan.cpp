@@ -162,6 +162,53 @@ TEST_F(TestConvolutionBwdPlan, ExecutePlanConvertsStorageToComputeType)
     expectBitIdentical(directTensorBundle.dxTensor, planTensorBundle.dxTensor);
 }
 
+// The plan follows the node's compute type: HALF compute accumulates in half. The output-channel
+// sum 2048 + 1 + 1 is 2050 in float, but 2048 in half (2049 is a tie that rounds to even), so a
+// float accumulation in either the plan or the uniform-padding dgrad shows up in the value.
+TEST_F(TestConvolutionBwdPlan, ExecutePlanFollowsNodeComputeType)
+{
+    const std::vector<int64_t> dxDims = {1, 1, 1, 1};
+    const std::vector<int64_t> wDims = {3, 1, 1, 1};
+    const std::vector<int64_t> dyDims = {1, 3, 1, 1};
+    const std::vector<int64_t> strides = {1, 1};
+    const std::vector<int64_t> dilation = {1, 1};
+    const std::vector<int64_t> padding = {0, 0};
+    const std::vector<int64_t> firstIndex = {0, 0, 0, 0};
+
+    Tensor<half> planDx(dxDims);
+    Tensor<half> directDx(dxDims);
+    Tensor<half> w(wDims);
+    Tensor<half> dy(dyDims);
+    w.fillWithValue(static_cast<half>(1.0f));
+    dy.fillWithValue(static_cast<half>(1.0f));
+    dy.setHostValue(static_cast<half>(2048.0f), firstIndex);
+
+    ConvolutionBwdParams params;
+    initTensorValues(params.dxTensor, DataType::HALF, planDx, 1);
+    initTensorValues(params.wTensor, DataType::HALF, w, 2);
+    initTensorValues(params.dyTensor, DataType::HALF, dy, 3);
+    params.stride = strides;
+    params.dilation = dilation;
+    params.prePadding = padding;
+    params.postPadding = padding;
+    params.computeType = DataType::HALF;
+
+    ConvolutionBwdPlan patient(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[1] = planDx.memory().hostData();
+    variantPack[2] = w.memory().hostData();
+    variantPack[3] = dy.memory().hostData();
+
+    CpuFpReferenceConvolution::dgrad<half, half, half, half>(
+        directDx, w, dy, strides, dilation, padding);
+
+    patient.execute(variantPack);
+
+    EXPECT_EQ(static_cast<float>(planDx.getHostValue(firstIndex)), 2048.0f);
+    EXPECT_EQ(static_cast<float>(directDx.getHostValue(firstIndex)), 2048.0f);
+}
+
 TEST(TestConvolutionBwdPlanBuilder, PlanConstruction)
 {
     const std::vector<int64_t> dxDims = {1, 1, 2, 2};

@@ -11,7 +11,10 @@
 //                                reads the node's own compute type, so both executors run with
 //                                ReferenceComputePolicy::GRAPH, which does not raise it
 //   expectExecutorsAgree()       device: one graph run on both executors from the same random
-//                                inputs, every output compared element-wise within a tolerance
+//                                inputs, every output compared element-wise within a tolerance.
+//                                The executors run with ReferenceComputePolicy::GRAPH unless a
+//                                test asks otherwise, so a HALF or BFLOAT16 compute type runs in
+//                                that type on both sides
 //
 // A test that needs a device belongs to a suite whose name ends in "Device" (standard tier); the
 // rule checks need none and stay in quick.
@@ -35,6 +38,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 
 #include "harness/CpuReferenceGraphExecutorAdapter.hpp"
@@ -122,6 +126,23 @@ inline size_t expectExecutorsFollowRule(const std::vector<std::vector<data::Data
     }
 }
 
+/// A sample of the storage and compute types a graph can name that a reference could plausibly
+/// be asked about: the float types, an integer type, two fp8 types (OCP and FNUZ), BOOLEAN and
+/// UNSET. The rule tests cover every enumerator.
+inline const std::vector<data::DataType>& commonProbedTypes()
+{
+    static const std::vector<data::DataType> s_types = {data::DataType::UNSET,
+                                                        data::DataType::FLOAT,
+                                                        data::DataType::HALF,
+                                                        data::DataType::BFLOAT16,
+                                                        data::DataType::DOUBLE,
+                                                        data::DataType::INT8,
+                                                        data::DataType::FP8_E4M3,
+                                                        data::DataType::FP8_E5M2_FNUZ,
+                                                        data::DataType::BOOLEAN};
+    return s_types;
+}
+
 inline size_t elementBytes(data::DataType type)
 {
     size_t bytes = 0;
@@ -129,18 +150,12 @@ inline size_t elementBytes(data::DataType type)
     return bytes;
 }
 
+/// Elements a buffer must hold for `tensor`, strides included; 0 when a dimension is empty.
 inline int64_t elementSpace(const data::TensorAttributes& tensor)
 {
-    int64_t space = 1;
-    for(flatbuffers::uoffset_t axis = 0; axis < tensor.dims()->size(); ++axis)
-    {
-        if(tensor.dims()->Get(axis) == 0)
-        {
-            return 0;
-        }
-        space += (tensor.dims()->Get(axis) - 1) * tensor.strides()->Get(axis);
-    }
-    return space;
+    const std::vector<int64_t> dims(tensor.dims()->begin(), tensor.dims()->end());
+    const std::vector<int64_t> strides(tensor.strides()->begin(), tensor.strides()->end());
+    return static_cast<int64_t>(hipdnn_test_sdk::detail::elementSpace(dims, strides));
 }
 
 /// `count` random values of `type`: uniform on [low, high) for floating-point types, integers in
@@ -201,6 +216,10 @@ struct AgreementOptions
     double atol = 1e-3;
     double rtol = 1e-3;
     uint32_t seed = 1234;
+    /// GRAPH runs every node in the compute type the graph names; the default of the executors
+    /// would raise HALF and BFLOAT16 to FLOAT and leave the narrow kernels unexercised.
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy
+        = hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH;
 };
 
 /// Runs `graph` on both executors from the same random inputs and compares every tensor in
@@ -214,8 +233,8 @@ inline void expectExecutorsAgree(const flatbuffers::FlatBufferBuilder& graph,
     const size_t size = graph.GetSize();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(buffer, size);
 
-    CpuReferenceGraphExecutorAdapter cpuExecutor;
-    gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor;
+    CpuReferenceGraphExecutorAdapter cpuExecutor(options.policy);
+    gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor(options.policy);
     ASSERT_TRUE(cpuExecutor.isApplicable(buffer, size));
     ASSERT_TRUE(gpuExecutor.isApplicable(buffer, size));
     int deviceCount = 0;
