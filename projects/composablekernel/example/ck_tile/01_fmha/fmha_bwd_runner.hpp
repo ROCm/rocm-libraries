@@ -1150,8 +1150,8 @@ bwd_result fmha_bwd_run(mode_enum mode,
                 // ds_hp_host_ref omits the 1/(1-p_drop) factor (applied to dQ/dK via
                 // scales(scale * rp_undrop) below); dBias = dS needs it explicitly.
                 dbias_host_ref.ForEach([&](auto& self, const auto& idx) {
-                    self(idx) = ck_tile::type_convert<BiasGradDataType>(ds_hp_host_ref(idx) *
-                                                                        rp_undrop);
+                    self(idx) =
+                        ck_tile::type_convert<BiasGradDataType>(ds_hp_host_ref(idx) * rp_undrop);
                 });
             }
 
