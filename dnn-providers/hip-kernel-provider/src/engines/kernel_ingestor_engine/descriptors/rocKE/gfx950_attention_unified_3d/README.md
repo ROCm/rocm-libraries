@@ -57,7 +57,29 @@ agree.
   catalog they were trained on (`engine.trained_catalog_sha256`). `tests/test_trained_rankers.py` in the IngestorGenerator fails
   when the shipped KDP no longer matches: any kernel added, removed, renamed or changed needs a
   retrain (the skill's `generate.md`), then the new ids and
-  `tools/catalog_fingerprint.py <this bundle>/artifacts/<pack>.kdp.json` in both configs.
+  `tools/catalog_fingerprint.py <this bundle>/artifacts/<pack>.kdp.json` in both configs, and
+  then the L1 below, retrained on a build of the new catalog.
+
+## Engine estimate (L1)
+
+The UED also binds `predict_engine` for gfx950: the trained `tflops` model
+`c5333bbf-3b94-457d-9942-9a6e7c1766fb`, under
+`heuristics/14daee8f-98ca-491f-9497-c8ad4e7eefac/predict_engine/gfx950/tflops/`
+(`heuristic.uhd.json` in git, `model.bin` in DVC, `model.bin.dvc`). It estimates the engine's
+TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine
+with the others; both configs bind it (`engine.heuristics.predict_engine`).
+
+It records the selector revision of the build it was trained on, and that revision digests
+the rankers and the code identity of every rocKE kernel packed at build time. So whenever the
+L2, the KDP or the kernels' code changes, retrain it on a build of the new source, after the
+L2, with hipDNN's UHD tooling: `python -m uhd_gen generate` with `--role
+predict_engine --arch gfx950`, then `python -m uhd_gen promote --role predict_engine --arch
+gfx950` into this bundle (`projects/hipdnn/tools/uhd_gen/README.md`, "Regenerating a shipped
+model"; the `hipdnn-uhd` skill under `projects/hipdnn/tools/ai/skills` walks the same steps).
+Until then the runtime refuses it (the engine reports no estimate) and the
+`TestShippedEnginePredictors` census fails. A compiler bump within one LLVM flavor only
+rebuilds the code objects, which moves its codegen revision instead: the runtime still binds
+it and logs a warning.
 
 ## Files
 

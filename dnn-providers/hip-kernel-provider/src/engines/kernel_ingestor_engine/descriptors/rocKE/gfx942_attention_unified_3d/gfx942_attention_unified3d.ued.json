@@ -17,5 +17,10 @@
     "block_size",
     "num_segments"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx942": [
+      "19bd6436-5991-494a-a802-ded84ec14c7e"
+    ]
+  }
 }

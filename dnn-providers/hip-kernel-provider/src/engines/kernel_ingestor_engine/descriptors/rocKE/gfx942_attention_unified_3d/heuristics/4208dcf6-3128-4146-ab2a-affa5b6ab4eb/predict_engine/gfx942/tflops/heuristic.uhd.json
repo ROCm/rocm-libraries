@@ -1,0 +1,80 @@
+{
+  "version": "1.2",
+  "id": "19bd6436-5991-494a-a802-ded84ec14c7e",
+  "name": "hipkernel:Gfx942AttentionUnified3d (gfx942, 56 contribution(s))",
+  "adapter": "tree_data",
+  "features_signature": [
+    "$graph.arithmetic_intensity",
+    "$graph.flops",
+    "$graph.flops_by_type.SdpaAttributes",
+    "$graph.logical_bytes",
+    "$graph.nodes[0].diagonal_alignment",
+    "$graph.nodes[0].flops",
+    "$graph.nodes[0].k.data_type",
+    "$graph.nodes[0].k.dims[0]",
+    "$graph.nodes[0].k.dims[1]",
+    "$graph.nodes[0].k.dims[2]",
+    "$graph.nodes[0].k.dims[3]",
+    "$graph.nodes[0].k.strides[0]",
+    "$graph.nodes[0].k.strides[1]",
+    "$graph.nodes[0].k.strides[2]",
+    "$graph.nodes[0].o.data_type",
+    "$graph.nodes[0].o.dims[0]",
+    "$graph.nodes[0].o.dims[1]",
+    "$graph.nodes[0].o.dims[3]",
+    "$graph.nodes[0].o.strides[0]",
+    "$graph.nodes[0].o.strides[1]",
+    "$graph.nodes[0].o.strides[2]",
+    "$graph.nodes[0].q.data_type",
+    "$graph.nodes[0].q.dims[0]",
+    "$graph.nodes[0].q.dims[1]",
+    "$graph.nodes[0].q.dims[3]",
+    "$graph.nodes[0].q.strides[0]",
+    "$graph.nodes[0].q.strides[1]",
+    "$graph.nodes[0].q.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].right_bound",
+        -1
+      ]
+    },
+    "$graph.nodes[0].v.data_type",
+    "$graph.nodes[0].v.dims[0]",
+    "$graph.nodes[0].v.dims[1]",
+    "$graph.nodes[0].v.dims[2]",
+    "$graph.nodes[0].v.dims[3]",
+    "$graph.nodes[0].v.strides[0]",
+    "$graph.nodes[0].v.strides[1]",
+    "$graph.nodes[0].v.strides[2]"
+  ],
+  "features_hash": "sha256:a726eaec6beb8f98",
+  "trained_against": {
+    "ued": {
+      "id": "4208dcf6-3128-4146-ab2a-affa5b6ab4eb",
+      "revision": "1.0"
+    },
+    "kmd": {
+      "id": "fa42fab2-67a1-4154-b45f-55b25c1f5265",
+      "revision": "1.0"
+    },
+    "umd": [
+      {
+        "id": "557a7c3d-3470-40c2-a8b4-aff02f775898",
+        "revision": "1.0"
+      }
+    ],
+    "selector_revision": "generic-untuned-v1/2d72d606863425223437e3ce77fc4bde65e44423260ecc3e72f883da9d1a9ff9",
+    "codegen_revision": "generic-codegen-v1/56d9d4f680916dbe9c51517b184ed259f048cec659d88544433cb0362a030d94",
+    "feature_semantics_revision": 1
+  },
+  "objective": "max",
+  "score": {
+    "metric": "tflops",
+    "calibrated": true,
+    "transform": "log"
+  },
+  "tree_data": {
+    "artifact": "model.bin",
+    "hash": "f4d29d10734c6afca977c27c7e96e764c41278eb445b9820c9c58d8173d79e20"
+  }
+}

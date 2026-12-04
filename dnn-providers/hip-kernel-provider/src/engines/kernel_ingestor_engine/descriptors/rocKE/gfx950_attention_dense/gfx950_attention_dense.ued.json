@@ -21,5 +21,10 @@
   "behavior_notes": [
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx950": [
+      "b759b1b8-6771-4978-996f-d1955ca5bb6a"
+    ]
+  }
 }
