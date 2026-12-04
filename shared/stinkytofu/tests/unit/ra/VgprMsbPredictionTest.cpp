@@ -18,6 +18,7 @@
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
+#include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/ssa/StinkySSAValue.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/support/LoopDetection.hpp"
@@ -142,10 +143,11 @@ class VgprMsbPredictionTest : public ::testing::Test {
 
     /// The prediction for the function's one loop, headed by "loop".
     std::optional<uint32_t> predicted(const AllocationResult& colouring,
-                                      VgprMsbPolicy policy = VgprMsbPolicy::ExactWord) {
+                                      VgprMsbPolicy policy = VgprMsbPolicy::ExactWord,
+                                      SplitCopyCount copies = SplitCopyCount::Every) {
         const std::vector<Loop> loops = detectLoops(*func);
         const std::vector<LoopVgprMsbSwitches> found =
-            predictLoopVgprMsbSwitches(*func, colouring, loops, kEncodableVgprs, policy);
+            predictLoopVgprMsbSwitches(*func, colouring, loops, kEncodableVgprs, policy, copies);
         if (found.size() != 1) {
             ADD_FAILURE() << "expected one loop, found " << found.size();
             return std::nullopt;
@@ -226,6 +228,30 @@ TEST_F(VgprMsbPredictionTest, TheColouringDecidesTheBank) {
     const AllocationResult producer = createLegacyColoring(*func);
     EXPECT_EQ(predicted(producer), 2u);
     EXPECT_EQ(predicted(withSourceAt(producer, *third, /*operand=*/1, /*base=*/600)), 1u);
+}
+
+TEST_F(VgprMsbPredictionTest, ASplitCopyCountsOnlyWhereTheColouringKeepsIt) {
+    // A split copy between two instructions of one word needs a word of its
+    // own. The producer's program had no copy, and a copy whose two sides
+    // share a register is erased, so it counts only where the colouring
+    // moves its destination.
+    selfLoop();
+    wmma(loop, /*dst=*/0, /*a=*/256, /*b=*/512, /*c=*/0);
+    StinkyInstruction* copy =
+        AsmIRBuilder(*loop, kRaTestArch).create(getMCIDByUOp(GFX::v_mov_b32, kRaTestArch));
+    copy->addDestReg(StinkyRegister("v", 300, 1));
+    copy->addSrcReg(StinkyRegister("v", 300, 1));
+    copy->addModifier<SplitCopyData>(SplitCopyData{/*round=*/1, /*plan=*/0, /*kind=*/0});
+    wmma(loop, /*dst=*/8, /*a=*/264, /*b=*/520, /*c=*/8);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const AllocationResult producer = createLegacyColoring(*func);
+    EXPECT_EQ(predicted(producer), 3u);
+    EXPECT_EQ(predicted(producer, VgprMsbPolicy::ExactWord, SplitCopyCount::None), 1u);
+    EXPECT_EQ(predicted(producer, VgprMsbPolicy::ExactWord, SplitCopyCount::Kept), 1u);
+    AllocationResult moved = producer;
+    moved.assign(ssaDefinedValue(*copy)->valueId(), RegKey{RegType::V, 301, RegHalf::NONE});
+    EXPECT_EQ(predicted(moved, VgprMsbPolicy::ExactWord, SplitCopyCount::Kept), 3u);
 }
 
 TEST_F(VgprMsbPredictionTest, AnOperandPastTheFileLeavesTheLoopUnpredicted) {

@@ -226,16 +226,26 @@ std::string switchCountText(const std::optional<uint32_t>& switches) {
 ///
 /// No colouring goes below a loop's peak, so the kinds say which values a lower
 /// register count would have to lose; see
-/// docs/developer/register-allocation.md section 12.1.
+/// docs/developer/register-allocation.md section 12.1. They are measured on
+/// the program's own \p intervals. The rules can widen ranges past that peak,
+/// so how far it is from a wave more is measured on \p ruleIntervals, and the
+/// line names the widened peak where it is higher.
 std::string loopPressureLines(const Function& function, const SSALiveIntervals& intervals,
-                              const std::vector<Loop>& loops, GfxArchID arch, uint32_t vgprs) {
+                              const SSALiveIntervals& ruleIntervals, const std::vector<Loop>& loops,
+                              GfxArchID arch, uint32_t vgprs) {
     const int waves = getWavesPerSimd(arch, static_cast<int>(vgprs));
     const bool occupancy = waves != std::numeric_limits<int>::max();
     const std::optional<int> next =
         occupancy ? getMaxVgprsForWaves(arch, waves + 1) : std::optional<int>();
-    const uint32_t kernelPeak = intervals.peakPressure(RegType::V);
+    const uint32_t kernelPeak = ruleIntervals.peakPressure(RegType::V);
+    const std::vector<LoopPressure> program = measureLoopPressure(function, intervals, loops);
+    const std::vector<LoopPressure> widened =
+        &ruleIntervals == &intervals ? program
+                                     : measureLoopPressure(function, ruleIntervals, loops);
     std::string text;
-    for (const LoopPressure& loop : measureLoopPressure(function, intervals, loops)) {
+    for (size_t index = 0; index < program.size(); ++index) {
+        const LoopPressure& loop = program[index];
+        const uint32_t peak = std::max(loop.peak, widened[index].peak);
         // Named as msb[...] names a loop, without the caret, so the line cannot
         // pass for the block's label in a test that looks for one.
         text += "\n  pressure[" + loop.loop->headerBB->getLabel() + "]: peak " +
@@ -246,6 +256,7 @@ std::string loopPressureLines(const Function& function, const SSALiveIntervals& 
                     std::to_string(loop.byKind[kind]);
         }
         text += ")";
+        if (peak > loop.peak) text += ", " + std::to_string(peak) + " as the rules widen it";
         if (!occupancy) continue;
         text += ", " + std::to_string(waves) + (waves == 1 ? " wave" : " waves");
         if (!next.has_value()) {
@@ -256,8 +267,8 @@ std::string loopPressureLines(const Function& function, const SSALiveIntervals& 
         text +=
             ", " + std::to_string(waves + 1) + " waves at " + std::to_string(limit) + " VGPRs: ";
         // A peak above this loop's is outside it, and blocks the wave as well.
-        if (loop.peak > limit)
-            text += std::to_string(loop.peak - limit) + " over";
+        if (peak > limit)
+            text += std::to_string(peak - limit) + " over";
         else if (kernelPeak > limit)
             text +=
                 "fits here, but the kernel peaks at " + std::to_string(kernelPeak) + " elsewhere";
@@ -270,7 +281,7 @@ std::string loopPressureLines(const Function& function, const SSALiveIntervals& 
 /// One line per kernel comparing a colouring against the producer's: what it
 /// would cost, next to the pressure floor it could not go below.
 std::string shadowReport(const Function& function, const AllocationResult& coloured,
-                         const SSALiveIntervals& intervals,
+                         const SSALiveIntervals& intervals, const SSALiveIntervals& ruleIntervals,
                          const AllocationConstraints& constraints, const AllocationScope& scope,
                          const AllocationRules& rules, const AsmTargetRegisters& target,
                          const UnbankableChoice& unbankable, const char* allocator,
@@ -308,10 +319,12 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
     if (caps.vgprMsbMode != VgprMsbMode::None && !loops.empty()) {
         const uint32_t vgprs = target.indexCount(RegType::V);
         const VgprMsbPolicy policy = vgprMsbPolicyOf(caps);
-        const std::vector<LoopVgprMsbSwitches> before =
-            predictLoopVgprMsbSwitches(function, producer, loops, vgprs, policy);
-        const std::vector<LoopVgprMsbSwitches> after =
-            predictLoopVgprMsbSwitches(function, coloured, loops, vgprs, policy);
+        // The producer wrote no split copy, and destruction erases the ones
+        // the colouring gives one register.
+        const std::vector<LoopVgprMsbSwitches> before = predictLoopVgprMsbSwitches(
+            function, producer, loops, vgprs, policy, SplitCopyCount::None);
+        const std::vector<LoopVgprMsbSwitches> after = predictLoopVgprMsbSwitches(
+            function, coloured, loops, vgprs, policy, SplitCopyCount::Kept);
         std::string entries;
         for (size_t index = 0; index < loops.size(); ++index) {
             const std::optional<uint32_t>& was = before[index].switches;
@@ -454,7 +467,7 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
         text += "\n  coloured without the bank plan, which was refused: " + plan.dropped;
     // Last, so every line above reads as it did before.
     if (function.ssaArena().liftedClasses().contains(RegType::V))
-        text += loopPressureLines(function, intervals, loops, arch,
+        text += loopPressureLines(function, intervals, ruleIntervals, loops, arch,
                                   highestIndex(coloured, RegType::V) + 1);
     return text;
 }
@@ -709,8 +722,10 @@ struct ProgramFacts {
 /// What colouring takes under one table of rules: the constraints they add to
 /// the program, and the scope every attempt under them starts from.
 struct RuleRun {
-    RuleRun(const ProgramFacts& programFacts, AllocationRules resolved)
+    RuleRun(const ProgramFacts& programFacts, AllocationRules resolved,
+            RegisterAllocationOptions::Matrix matrix)
         : facts(programFacts),
+          placement(matrix),
           rules(std::move(resolved)),
           constraints(AllocationConstraints::build(facts.function, facts.target, rules)),
           ruleIntervals(applyEarlyClobber(facts.function, facts.intervals, rules)),
@@ -718,6 +733,8 @@ struct RuleRun {
               regionScopeOf(constraints, ruleIntervals, facts.options.allocate, facts.regionEnd)) {}
 
     const ProgramFacts& facts;
+    /// How these rules place matrix operands.
+    const RegisterAllocationOptions::Matrix placement;
     const AllocationRules rules;
     const AllocationConstraints constraints;
     /// The ranges with early-clobber and read-late widening, which the
@@ -925,9 +942,14 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
         context.planOutcome = &plan;
         SplitAdvice advice;
         if (notes != nullptr) context.splitAdvice = &advice;
+        // Named by what varies between the attempts, so none writes over
+        // another's table.
         if (!options.blockDumpPrefix.empty()) {
-            context.blockDumpPath = options.blockDumpPrefix + allocator.name() + "." +
-                                    unbankableOperandsName(attempt) + ".tsv";
+            std::string path = options.blockDumpPrefix + allocator.name();
+            if (options.quadrant == Quadrant::Auto) path += std::string(".") + quadrantName(bank);
+            if (options.matrix == RegisterAllocationOptions::Matrix::Auto)
+                path += std::string(".") + matrixPlacementName(run.placement);
+            context.blockDumpPath = path + "." + unbankableOperandsName(attempt) + ".tsv";
         }
 
         Expected<AllocationResult> allocated = allocator.allocate(context);
@@ -956,9 +978,10 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
             UnbankableChoice choice{held, automatic, {}};
             if (!refusals.empty())
                 choice.holdRefusal = withoutFunctionName(function, refusals.front());
-            report->comparison = shadowReport(
-                function, *allocated, facts.intervals, run.constraints, scope, run.rules,
-                facts.target, choice, allocator.name(), facts.loops, options.caps, matrix, plan);
+            report->comparison =
+                shadowReport(function, *allocated, facts.intervals, run.ruleIntervals,
+                             run.constraints, scope, run.rules, facts.target, choice,
+                             allocator.name(), facts.loops, options.caps, matrix, plan);
         }
         if (options.applyToOperands) {
             if (std::optional<std::string> problem = applyColouring(
@@ -1070,8 +1093,8 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
         for (size_t index = 0; index < placements.size(); ++index) {
             const Matrix placement = placements[index];
             if (runs[index] == nullptr) {
-                runs[index] = std::make_unique<const RuleRun>(*request->facts,
-                                                              placedBy(request->rules, placement));
+                runs[index] = std::make_unique<const RuleRun>(
+                    *request->facts, placedBy(request->rules, placement), placement);
             }
             MatrixNote note;
             // A run that colours no VGPR places no matrix operand.
@@ -1096,13 +1119,14 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                     refusals.push_back(result.getError());
                     continue;
                 }
-                if (notes != nullptr) notes->advice.clear();
                 RegisterAllocator* winner = allocator;
                 Quadrant winnerBank = bank;
                 std::string occupancyNote;
                 if (compare) {
-                    const auto [firstWaves, peakWaves] =
-                        vgprWaves(function, request->facts->intervals, *result);
+                    // The widened ranges are the floor no colouring under these
+                    // rules goes below.
+                    const SSALiveIntervals& floor = runs[index]->ruleIntervals;
+                    const auto [firstWaves, peakWaves] = vgprWaves(function, floor, *result);
                     int bestWaves = firstWaves;
                     // A near miss: what refused before this colouring would refuse
                     // again, so only the rest of the chain and the later banks are
@@ -1115,32 +1139,40 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                             Expected<AllocationResult> other = colourWith(
                                 *runs[index], *chain[a], banks[b], note, nullptr, nullptr, false);
                             if (other.hasError()) continue;
-                            const int waves =
-                                vgprWaves(function, request->facts->intervals, *other).first;
+                            const int waves = vgprWaves(function, floor, *other).first;
                             if (waves <= bestWaves) continue;
                             bestWaves = waves;
                             winner = chain[a];
                             winnerBank = banks[b];
                         }
                     }
+                    // The bank is named only when it is what changed.
+                    const auto under = [&](Quadrant choice) {
+                        return winnerBank != bank
+                                   ? std::string(" under quadrant=") + quadrantName(choice)
+                                   : std::string();
+                    };
                     if (winner != allocator || winnerBank != bank) {
-                        // The bank is named only when it is what changed.
-                        const auto under = [&](Quadrant choice) {
-                            return winnerBank != bank
-                                       ? std::string(" under quadrant=") + quadrantName(choice)
-                                       : std::string();
-                        };
                         occupancyNote = "for " + std::to_string(bestWaves) + " waves" +
                                         under(winnerBank) + ", since " + allocator->name() +
                                         under(bank) + " ran " + std::to_string(firstWaves);
                     }
-                    result = colourWith(*runs[index], *winner, winnerBank, note, report, nullptr);
+                    // Shape was refused under this bank, which says nothing of
+                    // another.
+                    MatrixNote winnerNote = note;
+                    if (winnerBank != bank) winnerNote.shapeRefusal.clear();
+                    result =
+                        colourWith(*runs[index], *winner, winnerBank, winnerNote, report, nullptr);
                     // The winner coloured as a trial, so only applying it can
-                    // refuse here; the first colouring is then kept instead.
+                    // refuse here; the first colouring is then kept instead,
+                    // and the summary says what it gave up.
                     if (result.hasError() && (winner != allocator || winnerBank != bank)) {
+                        occupancyNote = "not the colouring for " + std::to_string(bestWaves) +
+                                        " waves " + winner->name() + under(winnerBank) +
+                                        " made, since applying it was refused: " +
+                                        nested(withoutFunctionName(function, result.getError()));
                         winner = allocator;
                         winnerBank = bank;
-                        occupancyNote.clear();
                         result = colourWith(*runs[index], *allocator, bank, note, report, nullptr);
                     }
                     // As under occupancy=first, a colouring that cannot be
@@ -1152,6 +1184,8 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                         continue;
                     }
                 }
+                // Taken, so the refusals before it plan nothing.
+                if (notes != nullptr) notes->advice.clear();
                 Colouring colouring{
                     std::move(*result), winner,
                     winner == allocator ? std::move(refusals) : std::vector<std::string>{}};
@@ -1345,8 +1379,12 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
             stopped = "the split program does not lift: " + lifted.getError();
             break;
         }
+        // Placement tables of its own, so the round before keeps its.
+        RegisterAllocationOptions inRound = options;
+        if (!inRound.blockDumpPrefix.empty())
+            inRound.blockDumpPrefix += "round" + std::to_string(round) + ".";
         RefusalNotes refused;
-        Expected<Colouring> next = colourOnce(function, options, chain, report, &refused);
+        Expected<Colouring> next = colourOnce(function, inRound, chain, report, &refused);
         split.plans = std::move(refused.plans);
         if (next.hasValue()) {
             if (options.report && report != nullptr) {
@@ -1444,6 +1482,7 @@ Expected<Colouring> colourFunction(Function& function, const RegisterAllocationO
     RegisterAllocationOptions scalars = options;
     scalars.allocate = RegClassSet::only(RegType::S);
     scalars.split = RegisterAllocationOptions::Split::Off;
+    if (!scalars.blockDumpPrefix.empty()) scalars.blockDumpPrefix += "sgprs.";
     Expected<Colouring> alone =
         lifted.hasError()
             ? Expected<Colouring>::Error("@" + function.getName() +

@@ -187,8 +187,13 @@ struct RegisterAllocationOptions {
 
     /// When non-empty, every attempt writes the allocator's placement table --
     /// one row per block with its width, live span, placement rank and base --
-    /// to `<blockDumpPrefix><allocator>.<unbankable>.tsv`. Only allocators built
-    /// on the greedy engine write one. A debugging aid; it changes no colouring.
+    /// to `<blockDumpPrefix><allocator>.<unbankable>.tsv`. Each setting that
+    /// tries several things names its attempt as well, so no table writes over
+    /// another: `.<quadrant>` after the allocator under quadrant=auto,
+    /// `.<placement>` under matrix=auto, `round<r>.` after the prefix for split
+    /// round r, and `sgprs.` for the SGPRs coloured alone under classes=auto.
+    /// Only allocators built on the greedy engine write one. A debugging aid;
+    /// it changes no colouring.
     std::string blockDumpPrefix;
 
     /// Module capabilities, which parameterize an architecture's allocation
