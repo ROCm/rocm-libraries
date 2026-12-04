@@ -865,8 +865,8 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * \p *handle must not be passed to hipblasLtDestroy(). A failed HIP call
  * leaves \p *handle NULL, and the call passes any device memory it allocated
  * to hipFree() before it returns. If HIP refuses that hipFree() because another
- * thread started a stream capture, the memory stays allocated, since there is
- * no handle left to free it later.
+ * thread started a stream capture, the library keeps the memory and retries the
+ * free at the start of the next hipblasLtCreate() or hipblasLtDestroy() call.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);

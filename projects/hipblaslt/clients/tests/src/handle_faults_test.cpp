@@ -57,6 +57,7 @@ namespace
         std::vector<void*>         allocated;
         std::vector<void*>         live;
         std::vector<void*>         host;
+        std::vector<void*>         freed;
     };
     State&                state      = *new State;
     const std::thread::id testThread = std::this_thread::get_id();
@@ -133,7 +134,11 @@ extern "C" hipError_t hipFree(void* ptr)
         return e;
     const hipError_t e = next(ptr);
     if(e == hipSuccess && ptr != nullptr && onTestThread())
+    {
         state.live.erase(std::remove(state.live.begin(), state.live.end(), ptr), state.live.end());
+        if(scope.counts())
+            state.freed.push_back(ptr);
+    }
     return e;
 }
 
@@ -209,6 +214,7 @@ namespace
         state.faults   = {first, second};
         state.injected = 0;
         state.calls.clear();
+        state.freed.clear();
     }
 
     // Frees what an unfixed library leaked, so one failing case can't run the
@@ -337,16 +343,69 @@ namespace
                                      {"hipGetDeviceProperties", 1, hipSuccess, true},
                                      {},
                                      HIPBLAS_STATUS_ALLOC_FAILED,
-                                     0},
-                          // A capture that another thread starts can make the cleanup free fail
-                          // too. There is no handle left to retry with, so that buffer stays
-                          // allocated and the original error is returned.
-                          CreateCase{"CleanupFreeRefused",
-                                     {"hipMalloc", 2, hipErrorMemoryAllocation},
-                                     {"hipFree", 1, hipErrorStreamCaptureUnsupported},
-                                     HIPBLAS_STATUS_ALLOC_FAILED,
-                                     1}),
+                                     0}),
         [](const ::testing::TestParamInfo<CreateCase>& info) { return info.param.name; });
+
+    // A capture that another thread starts mid-create can make the rollback free of
+    // the Synchronizer fail too. Create still returns its error and leaves the
+    // handle NULL, but the library keeps the buffer instead of dropping it. Returns
+    // that buffer, still allocated, or NULL after recording a failure.
+    void* refuseRollbackFree()
+    {
+        arm({"hipMalloc", 2, hipErrorMemoryAllocation},
+            {"hipFree", 1, hipErrorStreamCaptureUnsupported});
+        const std::vector<void*> before = state.live;
+        state.active                    = true;
+        hipblasLtHandle_t handle        = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_ALLOC_FAILED);
+        EXPECT_EQ(handle, nullptr);
+        EXPECT_EQ(state.injected, 2);
+        std::vector<void*> added;
+        for(void* p : state.live)
+            if(std::count(before.begin(), before.end(), p) == 0)
+                added.push_back(p);
+        EXPECT_EQ(added.size(), 1u) << "the refused rollback buffer should still be allocated";
+        return added.size() == 1 ? added[0] : nullptr;
+    }
+
+    // The next hipblasLtCreate frees the kept buffer before it allocates its own.
+    // HIP can hand the same address to the new allocation, so the case checks the
+    // frees the library made rather than which addresses are live.
+    TEST(HandleFaults_CreateRollback, RefusedFreeRetriedByNextCreate)
+    {
+        state            = State{};
+        void* const kept = refuseRollbackFree();
+        if(kept == nullptr)
+            return;
+        arm();
+        hipblasLtHandle_t handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.freed, std::vector<void*>{kept})
+            << "the next create should free the refused rollback buffer, and nothing else";
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // The next hipblasLtDestroy of another handle frees it too.
+    TEST(HandleFaults_CreateRollback, RefusedFreeRetriedByNextDestroy)
+    {
+        hipblasLtHandle_t handle = createTracked();
+        if(handle == nullptr)
+            return;
+        void* const kept = refuseRollbackFree();
+        if(kept == nullptr)
+        {
+            static_cast<void>(hipblasLtDestroy(handle));
+            return;
+        }
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), kept), 1)
+            << "the next destroy should free the refused rollback buffer";
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) left";
+        releaseLive();
+    }
 
     TEST(HandleFaults_Destroy, NoFaultFreesEverything)
     {

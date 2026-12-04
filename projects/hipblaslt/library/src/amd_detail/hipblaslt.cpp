@@ -39,6 +39,7 @@
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <rocblaslt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -720,6 +721,85 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
 }
 #endif
 
+namespace
+{
+    // Device buffers whose rollback hipFree in hipblasLtCreate HIP refused because
+    // a stream capture was in progress. HIP accepts the same free once the capture
+    // ends, so the next hipblasLtCreate or hipblasLtDestroy retries them. The list
+    // is reached through a pointer that is never deleted: nothing may call hipFree
+    // at unload, when HIP may already be shut down.
+    struct PendingRollbackFrees
+    {
+        std::mutex         mutex;
+        std::vector<void*> buffers;
+    };
+
+    PendingRollbackFrees& pendingRollbackFrees()
+    {
+        static PendingRollbackFrees* pending = new PendingRollbackFrees;
+        return *pending;
+    }
+
+    // Called from the rollback deleter, which can run during unwinding.
+    void keepRefusedRollbackFree(void* buffer) noexcept
+    {
+        try
+        {
+            auto&                       pending = pendingRollbackFrees();
+            std::lock_guard<std::mutex> lock(pending.mutex);
+            pending.buffers.push_back(buffer);
+        }
+        catch(...)
+        {
+        }
+    }
+
+    // Best-effort: it never changes the caller's status, and it frees without
+    // holding the lock. A buffer HIP refuses again stays for a later call; any
+    // other error drops it, so a bad pointer can't stay on the list forever.
+    void retryPendingRollbackFrees() noexcept
+    {
+        try
+        {
+            auto&              pending = pendingRollbackFrees();
+            std::vector<void*> buffers;
+            {
+                std::lock_guard<std::mutex> lock(pending.mutex);
+                buffers.swap(pending.buffers);
+            }
+            std::vector<void*> refused;
+            for(void* buffer : buffers)
+            {
+                const hipError_t e = hipFree(buffer);
+                if(e == hipErrorStreamCaptureUnsupported)
+                    refused.push_back(buffer);
+                else if(e != hipSuccess)
+                {
+                    try
+                    {
+                        log_error("hipblasLt",
+                                  "hipFree(refused rollback buffer)",
+                                  hipGetErrorString(e),
+                                  "hipError",
+                                  int(e));
+                    }
+                    catch(...)
+                    {
+                    }
+                }
+            }
+            if(!refused.empty())
+            {
+                std::lock_guard<std::mutex> lock(pending.mutex);
+                pending.buffers.insert(pending.buffers.end(), refused.begin(), refused.end());
+            }
+        }
+        catch(...)
+        {
+        }
+    }
+} // namespace
+
 extern "C" {
 
 #define RETURN_IF_HIPBLASLT_ERROR(INPUT_STATUS_FOR_CHECK)              \
@@ -768,15 +848,19 @@ try
         return HIPBLAS_STATUS_INVALID_VALUE;
     }
     *handle = nullptr;
+    retryPendingRollbackFrees();
 
     // Two flag regions with different shapes: GSU reduction keeps the large
     // per-problem buffer it has always had, Stream-K gets a small one that can
     // afford a private region per stream. Both are allocated here so that no
     // matmul path allocates device memory, which would break hipGraph capture.
-    // The deleter can run while an exception unwinds, so it must not throw.
+    // The deleter can run while an exception unwinds, so it must not throw. A free
+    // HIP refuses because a capture started meanwhile is kept for a later call.
     auto freeDevice = [](void* p) {
         if(hipError_t e = hipFree(p); e != hipSuccess)
         {
+            if(e == hipErrorStreamCaptureUnsupported)
+                keepRefusedRollbackFree(p);
             try
             {
                 log_error("hipblasLtCreate",
@@ -855,6 +939,7 @@ try
     };
     if(handle != nullptr)
     {
+        retryPendingRollbackFrees();
         auto h = (rocblaslt_handle)handle;
         for(auto [buffer, call] : {std::pair{&h->Synchronizer, "hipFree(Synchronizer)"},
                                    std::pair{&h->StreamKFlags, "hipFree(StreamKFlags)"}})
