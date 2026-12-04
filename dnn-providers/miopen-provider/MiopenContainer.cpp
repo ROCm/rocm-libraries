@@ -10,6 +10,7 @@
 #include "engines/plans/MiopenConvFwdBiasActivPlanBuilder.hpp"
 #include "engines/plans/MiopenConvPlanBuilder.hpp"
 #include "engines/plans/MiopenReductionPlanBuilder.hpp"
+#include "engines/plans/MiopenResampleFwdPlanBuilder.hpp"
 #include "engines/plans/MiopenUnaryActivationPlanBuilder.hpp"
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -40,6 +41,8 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
 {
     using namespace hipdnn_data_sdk::utilities;
 
+    // Every plan builder must decline override-shape graphs (see MiopenPluginPublic.cpp).
+    // Cover the decline in each builder's applicability tests.
     static const std::vector<EngineDefinition> s_engineDefinitions = {
         // MIOPEN_ENGINE (non-deterministic, default)
         {MIOPEN_ENGINE_ID,
@@ -56,6 +59,7 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
              engine->addPlanBuilder(std::make_unique<MiopenActivationBackwardPlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenBinaryPointwisePlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenReductionPlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenResampleFwdPlanBuilder>());
 
              return engine;
          }},
@@ -74,6 +78,7 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
              engine->addPlanBuilder(std::make_unique<MiopenUnaryActivationPlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenActivationBackwardPlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenBinaryPointwisePlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenResampleFwdPlanBuilder>());
              return engine;
          }}
 
@@ -89,7 +94,7 @@ uint32_t
     MiopenContainer::copyEngineIds(int64_t* engineIds, uint32_t maxEngines, uint32_t& numEngines)
 {
     const auto& engineDefinitions = getEngineDefinitions();
-    auto totalEngines = static_cast<uint32_t>(engineDefinitions.size());
+    const auto totalEngines = static_cast<uint32_t>(engineDefinitions.size());
 
     if(maxEngines == 0)
     {
@@ -98,7 +103,7 @@ uint32_t
         return totalEngines;
     }
 
-    auto enginesToCopy = std::min(maxEngines, totalEngines);
+    const auto enginesToCopy = std::min(maxEngines, totalEngines);
     for(uint32_t i = 0; i < enginesToCopy; ++i)
     {
         engineIds[i] = engineDefinitions[i].id;
