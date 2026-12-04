@@ -67,6 +67,13 @@ Definitions:
     # padded leading dimensions, smaller A for side R
     - { M: 100, N:  40, lda: 103, ldb: 105 }
 
+  # trsm_conj_transpose_complex_diag_batched: with batch_count >= 16 and N <= 32 the block
+  # substitution kernels are also used for N <= 32 (side L, M < 512)
+  - &conj_transpose_complex_diag_batched_size_range
+    - { M: 300, N:  20, lda: 300, ldb: 300 }
+    - { M:  40, N: 100, lda: 100, ldb:  40 }
+    - { M: 100, N:  40, lda: 103, ldb: 105 }
+
   - &medium_matrix_size_extra
     - { M:   256, N:   14848, lda:   256, ldb:   256 }
 
@@ -346,7 +353,7 @@ Tests:
 
 # left and right, upper and lower, all transA, non-unit and unit with a complex diagonal
 - name: trsm_conj_transpose_complex_diag
-  category: quick
+  category: pre_checkin
   function: trsm_conj_transpose_complex_diag
   precision: *single_double_precisions_complex
   side: [ L, R ]
@@ -355,6 +362,20 @@ Tests:
   diag: [ N, U ]
   matrix_size: *conj_transpose_complex_diag_size_range
   alpha_beta: *complex_alpha_range
+
+# same, with rocblas_ctrsm_batched / rocblas_ztrsm_batched. batch_count 16 selects the
+# substitution kernels for N <= 32, batch_count 3 does not
+- name: trsm_conj_transpose_complex_diag_batched
+  category: pre_checkin
+  function: trsm_conj_transpose_complex_diag_batched
+  precision: *single_double_precisions_complex
+  side: [ L, R ]
+  uplo: [ U, L ]
+  transA: [ N, T, C ]
+  diag: [ N, U ]
+  matrix_size: *conj_transpose_complex_diag_batched_size_range
+  alpha_beta: *complex_alpha_range
+  batch_count: [ 3, 16 ]
 
 - name: trsm_batched_small
   category: quick

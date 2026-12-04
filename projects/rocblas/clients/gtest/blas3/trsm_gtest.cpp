@@ -232,6 +232,10 @@ namespace
     // conj(A[i,i]) (transA=C) gives very different results. For diag=U the stored diagonal must be
     // ignored (treated as 1).
     // side, uplo, transA, diag, M, N, lda, ldb and alpha come from the yaml.
+    // With function trsm_conj_transpose_complex_diag_batched, batch_count different matrices A and B
+    // are solved with rocblas_ctrsm_batched / rocblas_ztrsm_batched. These also reach the block
+    // substitution kernels when N <= 32, batch_count >= 16 and M < 512 (side L), which the
+    // non-batched sizes above do not.
     // For side=L the sizes reach rocblas_trsm_block_forward_substitution (op(A) lower triangular:
     // transA=N with uplo=L, transA=T/C with uplo=U) or rocblas_trsm_block_backward_substitution
     // (rocblas_trsm_kernels.hpp) when 32 < M <= 340, 32 < N <= 128 and not (M <= 64 && N <= 64).
@@ -271,63 +275,81 @@ namespace
             ASSERT_GE(lda, k);
             ASSERT_GE(ldb, M);
 
-            // A is k x k triangular (the other triangle is zero)
-            std::vector<Z> hA(lda * k, Z(0)), hB(ldb * N), hX(ldb * N);
-            for(int64_t j = 0; j < k; ++j)
-                for(int64_t i = upper ? 0 : j; i <= (upper ? j : k - 1); ++i)
-                    hA[i + j * lda] = i == j ? Z(R(i + 1), R(i + 1))
-                                             : Z(R(double((i * 7 + j * 3) % 11 - 5) * 1e-3),
-                                                 R(double((i * 5 + j * 2) % 13 - 6) * 1e-3));
-            for(int64_t j = 0; j < N; ++j)
-                for(int64_t i = 0; i < M; ++i)
-                    hB[i + j * ldb]
-                        = Z(R(double((i * 3 + j) % 17 - 8) * 0.25), R(double((i + j * 5) % 7 - 3)));
+            const bool batched = !strcmp(arg.function, "trsm_conj_transpose_complex_diag_batched");
+            const int64_t nb   = batched ? arg.batch_count : 1;
+            ASSERT_GT(nb, 0);
+            const int64_t sizeA = lda * k, sizeB = ldb * N;
+
+            // batch b of A is k x k triangular (the other triangle is zero), the batches differ
+            std::vector<Z> hA(sizeA * nb, Z(0)), hB(sizeB * nb), hX(sizeB * nb);
+            for(int64_t b = 0; b < nb; ++b)
+            {
+                Z* A = hA.data() + b * sizeA;
+                Z* B = hB.data() + b * sizeB;
+                for(int64_t j = 0; j < k; ++j)
+                    for(int64_t i = upper ? 0 : j; i <= (upper ? j : k - 1); ++i)
+                        A[i + j * lda] = i == j ? Z(R(i + 1 + b), R(i + 1 + b))
+                                                : Z(R(double((i * 7 + j * 3 + b) % 11 - 5) * 1e-3),
+                                                    R(double((i * 5 + j * 2 + b) % 13 - 6) * 1e-3));
+                for(int64_t j = 0; j < N; ++j)
+                    for(int64_t i = 0; i < M; ++i)
+                        B[i + j * ldb] = Z(R(double((i * 3 + j + b) % 17 - 8) * 0.25),
+                                           R(double((i + j * 5 + b) % 7 - 3)));
+            }
 
             const T  alpha = arg.get_alpha<T>();
             const ZD alpha_ref(double(R(arg.alpha)), double(R(arg.alphai)));
 
-            // reference (in double): op(A)[i][j], op(A) = A, A^T or A^H
-            auto opA = [&](int64_t i, int64_t j) -> ZD {
-                if(trans == 'N')
-                    return ZD(hA[i + j * lda]);
-                const ZD v = ZD(hA[j + i * lda]);
-                return trans == 'C' ? std::conj(v) : v;
-            };
-            // diagonal of op(A): the stored diagonal is not referenced if diag=U
-            auto opA_diag = [&](int64_t i) -> ZD { return unit ? ZD(1) : opA(i, i); };
             // op(A) is lower triangular for (L, N) and (U, T/C), upper for (U, N) and (L, T/C)
             const bool T_lower = (uplo == 'L') == (trans == 'N');
 
-            std::vector<ZD> ref(ldb * N);
-            if(left)
+            std::vector<ZD> ref(sizeB * nb);
+            for(int64_t b = 0; b < nb; ++b)
             {
-                // op(A) X = alpha B, one column of B at a time
-                for(int64_t c = 0; c < N; ++c)
-                    for(int64_t step = 0; step < M; ++step)
-                    {
-                        const int64_t i   = T_lower ? step : M - 1 - step;
-                        const int64_t j0  = T_lower ? 0 : i + 1;
-                        const int64_t j1  = T_lower ? i : M;
-                        ZD            sum = alpha_ref * ZD(hB[i + c * ldb]);
-                        for(int64_t j = j0; j < j1; ++j)
-                            sum -= opA(i, j) * ref[j + c * ldb];
-                        ref[i + c * ldb] = sum / opA_diag(i);
-                    }
-            }
-            else
-            {
-                // X op(A) = alpha B, one row of B at a time
-                for(int64_t r = 0; r < M; ++r)
-                    for(int64_t step = 0; step < N; ++step)
-                    {
-                        const int64_t c   = T_lower ? N - 1 - step : step;
-                        const int64_t j0  = T_lower ? c + 1 : 0;
-                        const int64_t j1  = T_lower ? N : c;
-                        ZD            sum = alpha_ref * ZD(hB[r + c * ldb]);
-                        for(int64_t j = j0; j < j1; ++j)
-                            sum -= ref[r + j * ldb] * opA(j, c);
-                        ref[r + c * ldb] = sum / opA_diag(c);
-                    }
+                const Z* hAb = hA.data() + b * sizeA;
+                const Z* hBb = hB.data() + b * sizeB;
+                ZD*      X   = ref.data() + b * sizeB;
+
+                // reference (in double): op(A)[i][j], op(A) = A, A^T or A^H
+                auto opA = [&](int64_t i, int64_t j) -> ZD {
+                    if(trans == 'N')
+                        return ZD(hAb[i + j * lda]);
+                    const ZD v = ZD(hAb[j + i * lda]);
+                    return trans == 'C' ? std::conj(v) : v;
+                };
+                // diagonal of op(A): the stored diagonal is not referenced if diag=U
+                auto opA_diag = [&](int64_t i) -> ZD { return unit ? ZD(1) : opA(i, i); };
+
+                if(left)
+                {
+                    // op(A) X = alpha B, one column of B at a time
+                    for(int64_t c = 0; c < N; ++c)
+                        for(int64_t step = 0; step < M; ++step)
+                        {
+                            const int64_t i   = T_lower ? step : M - 1 - step;
+                            const int64_t j0  = T_lower ? 0 : i + 1;
+                            const int64_t j1  = T_lower ? i : M;
+                            ZD            sum = alpha_ref * ZD(hBb[i + c * ldb]);
+                            for(int64_t j = j0; j < j1; ++j)
+                                sum -= opA(i, j) * X[j + c * ldb];
+                            X[i + c * ldb] = sum / opA_diag(i);
+                        }
+                }
+                else
+                {
+                    // X op(A) = alpha B, one row of B at a time
+                    for(int64_t r = 0; r < M; ++r)
+                        for(int64_t step = 0; step < N; ++step)
+                        {
+                            const int64_t c   = T_lower ? N - 1 - step : step;
+                            const int64_t j0  = T_lower ? c + 1 : 0;
+                            const int64_t j1  = T_lower ? N : c;
+                            ZD            sum = alpha_ref * ZD(hBb[r + c * ldb]);
+                            for(int64_t j = j0; j < j1; ++j)
+                                sum -= X[r + j * ldb] * opA(j, c);
+                            X[r + c * ldb] = sum / opA_diag(c);
+                        }
+                }
             }
 
             rocblas_handle handle;
@@ -340,6 +362,24 @@ namespace
             ASSERT_EQ(hipMemcpy(dB, hB.data(), sizeof(Z) * hB.size(), hipMemcpyHostToDevice),
                       hipSuccess);
 
+            // pointer arrays for the batched API
+            T **dAarr = nullptr, **dBarr = nullptr;
+            if(batched)
+            {
+                std::vector<T*> pA(nb), pB(nb);
+                for(int64_t b = 0; b < nb; ++b)
+                {
+                    pA[b] = dA + b * sizeA;
+                    pB[b] = dB + b * sizeB;
+                }
+                ASSERT_EQ(hipMalloc(&dAarr, sizeof(T*) * nb), hipSuccess);
+                ASSERT_EQ(hipMalloc(&dBarr, sizeof(T*) * nb), hipSuccess);
+                ASSERT_EQ(hipMemcpy(dAarr, pA.data(), sizeof(T*) * nb, hipMemcpyHostToDevice),
+                          hipSuccess);
+                ASSERT_EQ(hipMemcpy(dBarr, pB.data(), sizeof(T*) * nb, hipMemcpyHostToDevice),
+                          hipSuccess);
+            }
+
             const rocblas_side      rocblas_side_arg  = char2rocblas_side(side);
             const rocblas_fill      rocblas_fill_arg  = char2rocblas_fill(uplo);
             const rocblas_operation rocblas_trans_arg = char2rocblas_operation(trans);
@@ -347,47 +387,76 @@ namespace
 
             rocblas_status status;
             if constexpr(std::is_same_v<T, rocblas_float_complex>)
-                status = rocblas_ctrsm(handle,
-                                       rocblas_side_arg,
-                                       rocblas_fill_arg,
-                                       rocblas_trans_arg,
-                                       rocblas_diag_arg,
-                                       M,
-                                       N,
-                                       &alpha,
-                                       dA,
-                                       lda,
-                                       dB,
-                                       ldb);
+                status = batched ? rocblas_ctrsm_batched(handle,
+                                                         rocblas_side_arg,
+                                                         rocblas_fill_arg,
+                                                         rocblas_trans_arg,
+                                                         rocblas_diag_arg,
+                                                         M,
+                                                         N,
+                                                         &alpha,
+                                                         dAarr,
+                                                         lda,
+                                                         dBarr,
+                                                         ldb,
+                                                         nb)
+                                 : rocblas_ctrsm(handle,
+                                                 rocblas_side_arg,
+                                                 rocblas_fill_arg,
+                                                 rocblas_trans_arg,
+                                                 rocblas_diag_arg,
+                                                 M,
+                                                 N,
+                                                 &alpha,
+                                                 dA,
+                                                 lda,
+                                                 dB,
+                                                 ldb);
             else
-                status = rocblas_ztrsm(handle,
-                                       rocblas_side_arg,
-                                       rocblas_fill_arg,
-                                       rocblas_trans_arg,
-                                       rocblas_diag_arg,
-                                       M,
-                                       N,
-                                       &alpha,
-                                       dA,
-                                       lda,
-                                       dB,
-                                       ldb);
+                status = batched ? rocblas_ztrsm_batched(handle,
+                                                         rocblas_side_arg,
+                                                         rocblas_fill_arg,
+                                                         rocblas_trans_arg,
+                                                         rocblas_diag_arg,
+                                                         M,
+                                                         N,
+                                                         &alpha,
+                                                         dAarr,
+                                                         lda,
+                                                         dBarr,
+                                                         ldb,
+                                                         nb)
+                                 : rocblas_ztrsm(handle,
+                                                 rocblas_side_arg,
+                                                 rocblas_fill_arg,
+                                                 rocblas_trans_arg,
+                                                 rocblas_diag_arg,
+                                                 M,
+                                                 N,
+                                                 &alpha,
+                                                 dA,
+                                                 lda,
+                                                 dB,
+                                                 ldb);
             ASSERT_EQ(status, rocblas_status_success);
             ASSERT_EQ(hipMemcpy(hX.data(), dB, sizeof(Z) * hX.size(), hipMemcpyDeviceToHost),
                       hipSuccess);
             (void)hipFree(dA);
             (void)hipFree(dB);
+            (void)hipFree(dAarr);
+            (void)hipFree(dBarr);
             (void)rocblas_destroy_handle(handle);
 
-            // compare the M x N part (the padding rows are untouched)
+            // compare the M x N part of every batch (the padding rows are untouched)
             double max_ref = 0, max_err = 0;
-            for(int64_t c = 0; c < N; ++c)
-                for(int64_t i = 0; i < M; ++i)
-                {
-                    const size_t idx = i + c * ldb;
-                    max_ref          = std::max(max_ref, std::abs(ref[idx]));
-                    max_err          = std::max(max_err, std::abs(ZD(hX[idx]) - ref[idx]));
-                }
+            for(int64_t b = 0; b < nb; ++b)
+                for(int64_t c = 0; c < N; ++c)
+                    for(int64_t i = 0; i < M; ++i)
+                    {
+                        const size_t idx = b * sizeB + i + c * ldb;
+                        max_ref          = std::max(max_ref, std::abs(ref[idx]));
+                        max_err          = std::max(max_err, std::abs(ZD(hX[idx]) - ref[idx]));
+                    }
             const double tol = std::is_same_v<R, float> ? 1e-5 : 1e-10;
             EXPECT_LE(max_err, tol * max_ref);
         }
@@ -403,7 +472,8 @@ namespace
 
         static bool function_filter(const Arguments& arg)
         {
-            return !strcmp(arg.function, "trsm_conj_transpose_complex_diag");
+            return !strcmp(arg.function, "trsm_conj_transpose_complex_diag")
+                   || !strcmp(arg.function, "trsm_conj_transpose_complex_diag_batched");
         }
 
         static std::string name_suffix(const Arguments& arg)
@@ -414,6 +484,9 @@ namespace
                  << (char)std::toupper(arg.uplo) << (char)std::toupper(arg.transA)
                  << (char)std::toupper(arg.diag) << '_' << arg.M << '_' << arg.N << '_' << arg.lda
                  << '_' << arg.ldb << '_' << arg.alpha << '_' << arg.alphai;
+
+            if(!strcmp(arg.function, "trsm_conj_transpose_complex_diag_batched"))
+                name << '_' << arg.batch_count;
 
             return std::move(name);
         }
