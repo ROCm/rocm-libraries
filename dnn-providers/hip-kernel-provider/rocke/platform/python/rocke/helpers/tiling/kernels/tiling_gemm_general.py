@@ -1861,7 +1861,9 @@ def run_general(
     tile_m, tile_n = cfg.get("tile_m", 128), cfg.get("tile_n", 128)
     waves_m, waves_n = cfg.get("waves_m", 2), cfg.get("waves_n", 2)
     # kernel M = original N, kernel N = original M (operands swapped).
-    if cfg.pop("k64", False):
+    if cfg.pop("atom_k64", False):
+        from .tiling_gemm_atom_k64 import build_atom_k64 as builder
+    elif cfg.pop("k64", False):
         from .tiling_gemm_gfx942 import build_gfx942_gemm_k64 as builder
     elif cfg.pop("gfx942", False):
         from .tiling_gemm_gfx942 import build_gfx942_gemm as builder

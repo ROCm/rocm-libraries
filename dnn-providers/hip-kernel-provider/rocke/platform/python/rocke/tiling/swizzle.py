@@ -49,12 +49,16 @@ class XorSwizzle:
     """`chunk' = chunk ^ (((row >> shift) << left) & (chunks - 1))` for rows of `row_bytes` bytes.
 
     `left == log2(chunks)` makes `f` always 0: the identity swizzle.
+
+    `limit` caps the XOR value range: `f(r)` is masked with `limit - 1` instead of `chunks - 1`. The
+    default 0 means `limit = chunks`. The gfx942 K128 kernel uses `limit = 8` on 16 chunks.
     """
 
     row_bytes: int
     shift: int
     left: int = 0
     chunk_bytes: int = CHUNK_BYTES
+    limit: int = 0
 
     def __post_init__(self) -> None:
         chunks = self.row_bytes // self.chunk_bytes
@@ -71,10 +75,21 @@ class XorSwizzle:
             raise ValueError(f"shift must be >= 0, got {self.shift}")
         if not 0 <= self.left <= _log2(chunks):
             raise ValueError(f"left must be in [0, {_log2(chunks)}], got {self.left}")
+        if self.limit and (
+            self.limit & (self.limit - 1) or not 2 <= self.limit <= chunks
+        ):
+            raise ValueError(
+                f"limit must be 0 or a power of two in [2, {chunks}], got {self.limit}"
+            )
 
     @property
     def chunks(self) -> int:
         return self.row_bytes // self.chunk_bytes
+
+    @property
+    def span(self) -> int:
+        """The XOR value range: `f(r)` is below `span`."""
+        return self.limit or self.chunks
 
     @property
     def values(self) -> int:
@@ -82,18 +97,18 @@ class XorSwizzle:
         return len({self.xor_value(r) for r in range(self.chunks << (self.shift + 1))})
 
     def xor_value(self, row: int) -> int:
-        return ((row >> self.shift) << self.left) & (self.chunks - 1)
+        return ((row >> self.shift) << self.left) & (self.span - 1)
 
     def physical_chunk(self, row: int, chunk: int) -> int:
         return chunk ^ self.xor_value(row)
 
     def formula(self) -> str:
         r = f"(r >> {self.shift})" if self.shift else "r"
-        if self.left >= _log2(self.chunks):
+        if self.left >= _log2(self.span):
             return "0"
         if self.left:
-            return f"(({r} << {self.left}) & {self.chunks - 1})"
-        return f"({r} & {self.chunks - 1})"
+            return f"(({r} << {self.left}) & {self.span - 1})"
+        return f"({r} & {self.span - 1})"
 
     # -- coordinate graph ------------------------------------------------------------------------
     def graph(self, rows: int):
@@ -114,7 +129,7 @@ class XorSwizzle:
 
         chunks = self.chunks
         used = (
-            chunks >> self.left
+            self.span >> self.left
         )  # distinct values of (row >> shift) that reach the xor
         if used <= 1:
             return make_transform_graph(
@@ -156,7 +171,7 @@ class XorSwizzle:
                 f"elem_bytes {elem_bytes} does not divide the {self.chunk_bytes}-byte chunk"
             )
         chunk_elems = self.chunk_bytes // elem_bytes
-        used = self.chunks >> self.left
+        used = self.span >> self.left
         shift_row, left_total = self.shift, self.left + _log2(chunk_elems)
 
         def swizzle(b, positions):

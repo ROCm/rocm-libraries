@@ -1,0 +1,147 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""An LDS tile that carries its swizzle: the descriptor owns the index math (AICK-3607, WP2b).
+
+A kernel that stages a K-contiguous tile through LDS needs the same index three times: the cooperative
+write, the operand read, and the constant offset between two blocks of rows. Without this module each
+kernel writes the XOR formula and the row arithmetic by hand, and the write and the read must agree.
+
+`LdsTile` holds the tile shape, the element type, and the `XorSwizzle`. It answers one question,
+"where is element `(row, chunk)`?", in three forms:
+
+| Method          | Result                                                  | IR emitted            |
+|-----------------|---------------------------------------------------------|-----------------------|
+| `index`         | element index of chunk `chunk` of row `row`              | lane-dependent math   |
+| `row_offset`    | constant element offset of `rows` more rows              | none (a Python int)   |
+| `physical_chunk`| host-side value, for tests and the conflict model         | none                  |
+
+`row_offset` is a constant only when the swizzle does not change between the two rows, that is, when
+`rows` is a multiple of the swizzle period. It raises `ValueError` otherwise. The check replaces the
+unwritten rule "the block offset is a multiple of 8 rows".
+
+The emitted operations for one `index` call match the hand-written form: `div` (only when `shift > 0`),
+`mod`, `shl` (only when `left > 0`), `xor`, `mul`, `add`. The tests compare the IR of a kernel written
+with `LdsTile` against the hand-written kernel.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .descriptors import TensorDesc, make_tensor_desc
+from .swizzle import CHUNK_BYTES, XorSwizzle
+
+__all__ = ["LdsTile", "make_lds_tile"]
+
+
+def _log2(n: int) -> int:
+    return n.bit_length() - 1
+
+
+@dataclass(frozen=True)
+class LdsTile:
+    """A `(rows, cols)` row-major LDS tile with an XOR swizzle on its 16-byte chunks.
+
+    **desc** is the unswizzled layout: strides `(cols, 1)`.
+    **swizzle** is the `XorSwizzle`. Its `row_bytes` must equal the tile row size in bytes.
+    """
+
+    desc: TensorDesc
+    swizzle: XorSwizzle
+
+    def __post_init__(self) -> None:
+        from ..core.ir import type_bytes
+
+        if self.desc.rank != 2 or self.desc.strides[1] != 1:
+            raise ValueError(
+                f"LdsTile needs a rank-2 row-major descriptor, got strides {self.desc.strides}"
+            )
+        row_bytes = self.desc.strides[0] * type_bytes(self.desc.dtype)
+        if self.desc.lengths[1] != self.desc.strides[0]:
+            raise ValueError(
+                f"LdsTile rows are not padded: length {self.desc.lengths[1]} != stride "
+                f"{self.desc.strides[0]}"
+            )
+        if row_bytes != self.swizzle.row_bytes:
+            raise ValueError(
+                f"the swizzle is for {self.swizzle.row_bytes}-byte rows, the tile has {row_bytes}-byte rows"
+            )
+        if CHUNK_BYTES % type_bytes(self.desc.dtype):
+            raise ValueError(f"{self.desc.dtype.name} does not divide a 16-byte chunk")
+
+    # -- shape ------------------------------------------------------------------------------------
+    @property
+    def rows(self) -> int:
+        return self.desc.lengths[0]
+
+    @property
+    def cols(self) -> int:
+        return self.desc.lengths[1]
+
+    @property
+    def chunk_elems(self) -> int:
+        from ..core.ir import type_bytes
+
+        return CHUNK_BYTES // type_bytes(self.desc.dtype)
+
+    @property
+    def element_span(self) -> int:
+        """Elements an LDS buffer for the tile must hold. The swizzle moves chunks inside a row."""
+        return self.desc.element_span
+
+    @property
+    def period_rows(self) -> int:
+        """Rows after which `f(row)` repeats."""
+        used = self.swizzle.span >> self.swizzle.left
+        return used << self.swizzle.shift if used > 1 else 1
+
+    # -- host side --------------------------------------------------------------------------------
+    def physical_chunk(self, row: int, chunk: int) -> int:
+        return self.swizzle.physical_chunk(row, chunk)
+
+    def element(self, row: int, chunk: int) -> int:
+        """Element index of the first element of `(row, chunk)`, as a Python int."""
+        return row * self.cols + self.physical_chunk(row, chunk) * self.chunk_elems
+
+    # -- IR side ----------------------------------------------------------------------------------
+    def xor_value(self, b: Any, row: Any) -> Any | None:
+        """The XOR value `f(row)` as an IR value, or `None` for the identity swizzle."""
+        sw = self.swizzle
+        used = sw.span >> sw.left
+        if used <= 1:
+            return None
+        v = b.div(row, b.const_i32(1 << sw.shift)) if sw.shift else row
+        v = b.mod(v, b.const_i32(used))
+        return b.shl(v, b.const_i32(sw.left)) if sw.left else v
+
+    def index(self, b: Any, row: Any, chunk: Any) -> Any:
+        """Element index of chunk `chunk` of row `row`. `row` and `chunk` are IR values."""
+        f = self.xor_value(b, row)
+        phys = chunk if f is None else b.xor(chunk, f)
+        return b.add(
+            b.mul(row, b.const_i32(self.cols)),
+            b.mul(phys, b.const_i32(self.chunk_elems)),
+        )
+
+    def row_offset(self, rows: int) -> int:
+        """Constant element offset of `rows` more rows. Valid for every `row` of the tile."""
+        if rows % self.period_rows:
+            raise ValueError(
+                f"a block of {rows} rows moves the swizzle {self.swizzle.formula()}: the period is "
+                f"{self.period_rows} rows"
+            )
+        return rows * self.cols
+
+
+def make_lds_tile(
+    rows: int, cols: int, dtype: Any, swizzle: XorSwizzle | None = None
+) -> LdsTile:
+    """A `(rows, cols)` LDS tile. Without `swizzle` it takes the identity swizzle."""
+    from ..core.ir import type_bytes
+
+    row_bytes = cols * type_bytes(dtype)
+    if swizzle is None:
+        swizzle = XorSwizzle(row_bytes, 0, _log2(row_bytes // CHUNK_BYTES))
+    return LdsTile(make_tensor_desc((rows, cols), (cols, 1), dtype), swizzle)
