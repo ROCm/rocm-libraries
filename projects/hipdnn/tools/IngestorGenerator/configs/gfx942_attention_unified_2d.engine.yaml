@@ -35,6 +35,10 @@
 # shapes (D64/D128, bf16/fp16, GQA ratios 1..16, seqlen 256..4096 and a 512 -> 4096
 # cross-length). A geometry that does not fit the 64 KiB LDS at a head size lists only the
 # other head size's cells. The shipped selection is variant_reduce's cut of this space.
+# The 1-warp narrow geometry (16 rows, 16x16 MFMA) joins at every KV tile that fits the LDS
+# (the 8x tile exceeds it at D128): a gfx942 sweep of every LDS-legal registry geometry over
+# short (seqlen_q <= 64), mid and long prefill found it the fastest kernel for most
+# short-prefill graphs of every cell, which no geometry above served.
 #
 # Production stacks: rocKE's own spec for these cells is not a geometry in that sweep space.
 # `_spec_gfx942_fp16_flash` and `_spec_gfx942_bf16_flash` (builders/common/attention_spec_builder.py)
@@ -44,11 +48,12 @@
 # No registry sweep spec combines those, so three `enumerate.also` sections pin them with
 # `spec_overrides`, each on the geometry rocKE selects: D64 (both dtypes in one section) and
 # fp16 D128 at 4 warps x 32 rows with a 64-token tile (fp16 D128 with a depth-2 ring), and
-# bf16 D128 at 2 warps x 32 rows with a single K buffer. The reduction kept no bf16 D128
-# production kernel. rocKE routes short prefill (seqlen_q <= 768) to a light narrow geometry
-# (16x16x16, 1 or 2 warps, 16 rows per warp, 64-token tile, register PV); this space has no
-# such geometry at D128. After the reduction, D64 and fp16 D128 keep a narrow kernel only in
-# their ratio-1 cells, and bf16 D128 keeps narrow kernels at ratios 1, 2, 4 and 8. The five
+# bf16 D128 at 2 warps x 32 rows with a single K buffer. The reduction keeps the production
+# stack in every cell. rocKE routes short prefill (seqlen_q <= 768) to a light narrow geometry
+# (16x16x16, 1 or 2 warps, 16 rows per warp, 64-token tile, register PV); the 1-warp narrow
+# sections below cover it at both head sizes. After the reduction every cell keeps at least
+# one 1-warp narrow kernel, and every D128 cell keeps the 2-warp x 16-row narrow at a
+# 16-token tile. The five
 # stack fields that tell a production kernel from a geometry's default kernel are KMD fields,
 # knobs and `reduction.fields.performance`, so the sweep ranks them and the catalog key never
 # collides; the rest are fixed by the stack and recorded in the kernel spec.
@@ -76,16 +81,20 @@ engine:
   - use_transposed_mask_limit
   - use_transposed_invariant_hoist
   heuristic: native
-  # Trained sort_kernel_catalog models (tflops, time) for gfx942, beside the native
-  # default, and the catalog they were trained on; retrain when it changes
-  # (tests/test_trained_rankers.py, README "Shipping a trained model").
+  # Trained sort_kernel_catalog model (tflops) for gfx942, beside the native
+  # default, and the catalog and kernel code it was trained on; retrain when
+  # either changes (tests/test_trained_rankers.py, README "Shipping a trained
+  # model").
   heuristics:
     sort_kernel_catalog:
       gfx942:
-      - 7e201ad5-f100-46fe-9033-5062b9ba91a1
-      - 64bae438-d9c4-4f52-9ed5-57994d246532
+      - a1332ef3-1a18-4777-91d6-0f4ddc5c9e7b
   trained_catalog_sha256:
-    gfx942: c59206083da1e33bca819697f653508bb6cbfc2c8ed70e80eab170ca3d645471
+    gfx942: 9885ca1a3195b820f6b58433a8acabe247cc62d80c269c52f2e3e4c0a6046862
+  trained_codegen:
+    gfx942:
+      llvm_flavor: llvm24
+      sha256: 59755a7655053ed5d19d7a50667da6b2261861a6b153b73003e06c673aee9832
 kmd_fields:
 - name: dtype
   type: string
@@ -151,11 +160,6 @@ kmd_fields:
 - name: use_transposed_invariant_hoist
   type: int
   default_value: 0
-# 1 for the additive-bias kernel, which adds an fp32 attn_mask [B|1, Hq|1, Sq|1, Skv] to
-# the scaled scores (four extra kernel arguments). A record without it reads as 0.
-- name: use_additive_bias
-  type: int
-  default_value: 0
 specialization:
   metadata_fields:
   - dtype
@@ -174,7 +178,6 @@ specialization:
   - use_conflict_free_v_store
   - use_transposed_mask_limit
   - use_transposed_invariant_hoist
-  - use_additive_bias
   matcher_only_fields: []
   vocabulary:
     dtype:
@@ -213,8 +216,6 @@ specialization:
       field: use_transposed_mask_limit
     use_transposed_invariant_hoist:
       field: use_transposed_invariant_hoist
-    use_additive_bias:
-      field: use_additive_bias
 kernel_source_kind: rocke
 workspace_policy: derived
 
@@ -333,6 +334,43 @@ enumerate:
       cells: *d128_cells
       spec_fields: *spec_fields
       neutral_fields: *neutral
+    # The 1-warp narrow geometry (16x16 MFMA, 16 rows per warp) at every KV tile that fits
+    # the LDS: 1x to 8x at D64, 1x to 4x at D128 (see the header).
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t8xb_llvm}
+      fixed: *fixed
+      cells: *d64_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t1xb_llvm}
+      fixed: *fixed
+      cells: *d128_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t2xb_llvm}
+      fixed: *fixed
+      cells: *d128_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
+    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw1_mw16_t4xb_llvm}
+      fixed: *fixed
+      cells: *d128_cells
+      spec_fields: *spec_fields
+      neutral_fields: *neutral
     # rocKE's production stacks (see the header). Each section's spec_overrides are the
     # fields rocKE's builder sets beyond the pinned geometry's default spec for that
     # (dtype, head size) at prefill; tests/test_registry_regeneration.py::test_g9 holds them
@@ -408,34 +446,11 @@ enumerate:
       spec_fields: *production_spec_fields
       neutral_fields: *neutral
 
-    # The additive-bias kernel of each cell, for SDPA graphs with an FP32 attn_mask: rocKE
-    # adds the bias on the narrow 16x16 path only, so each head size's bias kernel is its
-    # default's tile, warps and rows on the 16x16 atom, with every codegen stack flag off.
-    # One per cell (`space: slice`): no bias choice for a ranker to make. The overrides keep
-    # the pinned spec on the narrow path, the only one rocKE adds the bias on.
-    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw4_mw32_t4xb_llvm}
-      fixed: *fixed
-      cells: *d64_cells
-      space: slice
-      spec_fields: *spec_fields
-      neutral_fields: *neutral
-      hold_fields: []
-      spec_overrides: {use_additive_bias: true, use_mfma_32x32x8: false, use_register_pv: false}
-      kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_addb.gfx942
-    - pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_narrow_nw2_mw32_t2xb_llvm}
-      fixed: *fixed
-      cells: *d128_cells
-      space: slice
-      spec_fields: *spec_fields
-      neutral_fields: *neutral
-      hold_fields: []
-      spec_overrides: {use_additive_bias: true, use_mfma_32x32x8: false, use_register_pv: false}
-      kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_addb.gfx942
 reduction:
   fields:
     # Spec fields and the ratio property the cells are keyed by. The mask is constant
     # (bottom-right causal) until the gfx942 body gains other bands.
-    feature: [dtype, head_size, num_queries_per_kv, sliding_window, block_size, use_additive_bias]
+    feature: [dtype, head_size, num_queries_per_kv, sliding_window, block_size]
     # The geometry: constant within a section, so variant reduction compares sections.
     performance:
       - {name: tile_size}
@@ -499,7 +514,7 @@ launch_surface:
   - name: matcher
     python_source: kernels/gfx942/attention_tiled_2d.py:supports_tiled_2d
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified2DNative.cpp
-    kmd_fields: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, use_additive_bias]
+    kmd_fields: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
     guard: >
       kernelMatches() returns false (no panic) if dtype, head_size, the GQA ratio,
       mask_type or sliding_window disagrees with the graph, Skv is not a multiple of
@@ -507,7 +522,8 @@ launch_surface:
       without one of the five codegen stack fields, or with a value outside 0/1, is
       declined too. graph_match leaves the single-token decode cells the split-KV gfx942
       engine serves to it. score() follows rocKE's route: where rocKE builds its light
-      narrow geometry (1 < seqlen_q <= 768, bf16 at every ratio, fp16 GQA) and the cell
+      narrow geometry (bf16 at every ratio, fp16 GQA), within the engine's tighter
+      1 < seqlen_q <= 64 bound (rocKE's own is 768), and the cell
       ships narrow kernels, the one nearest that geometry ranks first; otherwise rocKE's
       production stack for the cell, then the cell's default geometry, then ascending
       (tile_size, num_warps, block_m_per_warp, the MFMA flags, the codegen stack).

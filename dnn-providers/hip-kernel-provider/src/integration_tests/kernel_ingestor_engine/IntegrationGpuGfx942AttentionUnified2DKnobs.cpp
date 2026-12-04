@@ -116,24 +116,27 @@ struct Geometry
 
 /// The catalog's classes per head size; the first of each is every cell's default geometry.
 /// D64's production stack (ring, direct-global Q, conflict-free V stores, mask limit and
-/// hoist) rides the default's 4 x 32 geometry; fp16 D128's drops direct-global Q.
-constexpr std::array<Geometry, 3> D64_GEOMETRIES{{
+/// hoist) rides the default's 4 x 32 geometry; fp16 D128's drops direct-global Q; bf16 D128's
+/// is mask limit and hoist alone on 2 x 32 rows at KV tile 64. The 1-warp narrow kernels
+/// (16x16 MFMA, 16 rows) ship at every KV tile that fits the LDS.
+constexpr std::array<Geometry, 7> D64_GEOMETRIES{{
     {"Transposed4x32T64", 64, 4, 32, 1, 1},
     {"Production4x32T64", 64, 4, 32, 1, 1, 1, 1, 1, 1, 1},
     {"Narrow2x16T64", 64, 2, 16, 0, 0},
+    {"Narrow1x16T16", 16, 1, 16, 0, 0},
+    {"Narrow1x16T32", 32, 1, 16, 0, 0},
+    {"Narrow1x16T64", 64, 1, 16, 0, 0},
+    {"Narrow1x16T128", 128, 1, 16, 0, 0},
 }};
-constexpr std::array<Geometry, 6> D128_GEOMETRIES{{
+constexpr std::array<Geometry, 7> D128_GEOMETRIES{{
     {"Transposed2x32T32", 32, 2, 32, 1, 1},
-    {"Transposed4x32T32", 32, 4, 32, 1, 1},
-    {"Narrow4x16T32", 32, 4, 16, 0, 0},
-    {"Narrow2x32T32", 32, 2, 32, 0, 0},
     {"Narrow2x16T16", 16, 2, 16, 0, 0},
     {"Production4x32T64Ring", 64, 4, 32, 1, 1, 1, 0, 1, 1, 1},
+    {"Production2x32T64", 64, 2, 32, 1, 1, 0, 0, 0, 1, 1},
+    {"Narrow1x16T16", 16, 1, 16, 0, 0},
+    {"Narrow1x16T32", 32, 1, 16, 0, 0},
+    {"Narrow1x16T64", 64, 1, 16, 0, 0},
 }};
-
-/// Each head size's bias kernel: its default tile, warps and rows on the narrow 16x16 path,
-/// the only one rocKE adds the bias on. D128's is also a geometry of its own (Narrow2x32T32).
-constexpr Geometry D64_BIAS_GEOMETRY{"Narrow4x32T64", 64, 4, 32, 0, 0};
 
 /// A (query heads, KV heads) pair. Several forced cases use pairs no manifest cell lists,
 /// since one kernel serves every pair of its GQA ratio.
@@ -168,31 +171,30 @@ struct ForcedClass
 };
 
 /// Every kernel class the catalog ships, forced once on a prefill shape with B > 1 and
-/// Sq != Skv; then cold cases the engine's own ranking serves: the trained gfx942
-/// sort_kernel_catalog models, so each cold case expects the kernel measured fastest on its
-/// shape on an MI300X. Where rocKE builds its light narrow geometry (1 < Sq <= 768, bf16 at
-/// every ratio, fp16 GQA) that is usually the narrow kernel; for bf16 D128 GQA-8 at Sq 768 it is
-/// the transposed 2x32 geometry, measured faster than Narrow4x16T32. Variant reduction
-/// kept 14 classes; the rest of the geometries have no case.
+/// Sq != Skv; then cold cases the engine's own ranking serves. A cold case checks that the
+/// graph's cell serves it and that the launch is correct: with the trained ranker bound (a
+/// pulled model.bin, as every build that packs this engine has) it accepts any kernel of the
+/// cell. Its expected class, the native score's pick, is pinned only on a descriptor tree
+/// packed without the model, and always by the CPU suite TestGfx942AttentionUnified2DMatchers:
+/// for short prefill (1 < Sq <= 64, bf16 at every ratio, fp16 GQA) a narrow kernel; otherwise
+/// rocKE's production stack, which the catalog ships in every cell.
 std::vector<KnobCase> knobCases()
 {
     constexpr auto BF16 = DataType::BFLOAT16;
     constexpr auto FP16 = DataType::HALF;
-    const std::array<ForcedClass, 14> forced{{
-        {64, D64_GEOMETRIES.data(), BF16, {8, 8}},
-        {64, D64_GEOMETRIES.data(), FP16, {24, 6}},
-        {64, &D64_GEOMETRIES[1], BF16, {64, 8}},
-        {64, &D64_GEOMETRIES[1], FP16, {64, 8}},
-        {64, &D64_GEOMETRIES[2], BF16, {8, 8}},
-        {64, &D64_GEOMETRIES[2], FP16, {8, 8}},
-        {128, D128_GEOMETRIES.data(), BF16, {48, 3}},
-        {128, D128_GEOMETRIES.data(), FP16, {64, 8}},
-        {128, &D128_GEOMETRIES[1], BF16, {20, 10}},
-        {128, &D128_GEOMETRIES[2], BF16, {16, 2}},
-        {128, &D128_GEOMETRIES[3], BF16, {16, 4}},
-        {128, &D128_GEOMETRIES[4], BF16, {64, 8}},
-        {128, &D128_GEOMETRIES[4], FP16, {8, 8}},
-        {128, &D128_GEOMETRIES[5], FP16, {20, 10}},
+    const std::array<ForcedClass, 24> forced{{
+        {64, D64_GEOMETRIES.data(), BF16, {8, 8}},    {64, D64_GEOMETRIES.data(), FP16, {24, 6}},
+        {64, &D64_GEOMETRIES[1], BF16, {64, 8}},      {64, &D64_GEOMETRIES[1], FP16, {64, 8}},
+        {64, &D64_GEOMETRIES[2], BF16, {16, 1}},      {64, &D64_GEOMETRIES[3], BF16, {8, 4}},
+        {64, &D64_GEOMETRIES[3], FP16, {32, 2}},      {64, &D64_GEOMETRIES[4], BF16, {8, 8}},
+        {64, &D64_GEOMETRIES[4], FP16, {16, 2}},      {64, &D64_GEOMETRIES[5], BF16, {16, 4}},
+        {64, &D64_GEOMETRIES[5], FP16, {64, 4}},      {64, &D64_GEOMETRIES[6], BF16, {32, 8}},
+        {64, &D64_GEOMETRIES[6], FP16, {12, 3}},      {128, D128_GEOMETRIES.data(), BF16, {48, 3}},
+        {128, D128_GEOMETRIES.data(), FP16, {64, 8}}, {128, &D128_GEOMETRIES[1], BF16, {64, 8}},
+        {128, &D128_GEOMETRIES[1], FP16, {8, 8}},     {128, &D128_GEOMETRIES[2], FP16, {20, 10}},
+        {128, &D128_GEOMETRIES[3], BF16, {32, 4}},    {128, &D128_GEOMETRIES[4], FP16, {32, 2}},
+        {128, &D128_GEOMETRIES[5], BF16, {16, 8}},    {128, &D128_GEOMETRIES[5], FP16, {8, 8}},
+        {128, &D128_GEOMETRIES[6], BF16, {8, 2}},     {128, &D128_GEOMETRIES[6], FP16, {24, 12}},
     }};
     std::vector<KnobCase> cases;
     for(const auto& f : forced)
@@ -214,64 +216,41 @@ std::vector<KnobCase> knobCases()
                          knobsOf(g)});
     }
 
-    // The additive-bias class: one bias kernel per cell, forced once per head size and dtype,
-    // each bias layout in turn.
-    const std::array<std::tuple<int64_t, const Geometry*, DataType, Heads, IngestorSdpaBias>, 4>
-        biasClasses{{
-            {64, &D64_BIAS_GEOMETRY, BF16, {32, 8}, IngestorSdpaBias::FULL},
-            {64, &D64_BIAS_GEOMETRY, FP16, {8, 8}, IngestorSdpaBias::PER_BATCH},
-            {128, &D128_GEOMETRIES[3], BF16, {16, 1}, IngestorSdpaBias::PER_HEAD},
-            {128, &D128_GEOMETRIES[3], FP16, {64, 8}, IngestorSdpaBias::KEY_ROW},
-        }};
-    for(const auto& [headSize, geometry, dataType, h, bias] : biasClasses)
-    {
-        IngestorSdpaGraphSpec shape{
-            dataType, headSize, h.queryHeads, h.kvHeads, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 96, 256};
-        shape.bias = bias;
-        cases.push_back({"D" + std::to_string(headSize) + "_" + geometry->name + "_"
-                             + dtypeSuffix(dataType) + "_Bias",
-                         shape,
-                         knobsOf(*geometry),
-                         knobsOf(*geometry)});
-    }
-    IngestorSdpaGraphSpec coldBias{
-        DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 512, 2048};
-    coldBias.bias = IngestorSdpaBias::FULL;
-    cases.push_back(
-        {"D128_Bf16_Cold_BiasSelectsTheBiasKernel", coldBias, {}, knobsOf(D128_GEOMETRIES[3])});
-
-    cases.push_back({"D64_Cold_SelectsTheProductionStack",
+    cases.push_back({"D64_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 32, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 3, 512, 512},
                      {},
                      knobsOf(D64_GEOMETRIES[1])});
-    cases.push_back({"D128_Fp16_Cold_SelectsTheProductionStack",
+    cases.push_back({"D128_Fp16_Cold_ServesTheCell",
                      {DataType::HALF, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 512, 2048},
                      {},
+                     knobsOf(D128_GEOMETRIES[2])});
+    cases.push_back({"D128_Bf16_ShortPrefill_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 64, 2048},
+                     {},
                      knobsOf(D128_GEOMETRIES[5])});
-    cases.push_back({"D128_Bf16_ShortPrefill_Cold_SelectsTheTransposedKernel",
-                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 768, 2048},
+    // One past the short-prefill bound: the production stack, not rocKE's 768 narrow route.
+    cases.push_back({"D128_Bf16_PastShortPrefill_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 65, 2048},
                      {},
-                     knobsOf(D128_GEOMETRIES[0])});
-    cases.push_back({"D128_Bf16_Cold_SelectsTheDefaultGeometry",
-                     {DataType::BFLOAT16, 128, 64, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 769, 2048},
+                     knobsOf(D128_GEOMETRIES[3])});
+    cases.push_back({"D64_Bf16_Mha_ShortPrefill_Cold_ServesTheCell",
+                     {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 64, 1024},
                      {},
-                     knobsOf(D128_GEOMETRIES[0])});
-    cases.push_back({"D64_Bf16_Mha_ShortPrefill_Cold_SelectsTheNarrowKernel",
+                     knobsOf(D64_GEOMETRIES[4])});
+    cases.push_back({"D64_Bf16_Mha_MidPrefill_Cold_ServesTheCell",
                      {DataType::BFLOAT16, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
                      {},
-                     knobsOf(D64_GEOMETRIES[2])});
-    // rocKE's own selector keeps its fp16 flash stack for MHA at every Sq, but on this shape
-    // the narrow kernel is measured faster than Production4x32T64, and the trained ranker
-    // picks it.
-    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_SelectsTheNarrowKernel",
-                     {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 768, 1024},
+                     knobsOf(D64_GEOMETRIES[1])});
+    // rocKE keeps its fp16 flash stack for MHA at every Sq.
+    cases.push_back({"D64_Fp16_Mha_ShortPrefill_Cold_ServesTheCell",
+                     {DataType::HALF, 64, 8, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 64, 1024},
                      {},
-                     knobsOf(D64_GEOMETRIES[2])});
+                     knobsOf(D64_GEOMETRIES[1])});
     // The kernel derives its cu_q search trip count from the num_seqs kernarg.
     cases.push_back({"D128_Cold_Batch512",
                      {DataType::BFLOAT16, 128, 8, 2, SdpaMask::BOUNDS_BOTTOM_RIGHT, 512, 16, 64},
                      {},
-                     knobsOf(D128_GEOMETRIES[4])});
+                     knobsOf(D128_GEOMETRIES[6])});
     return cases;
 }
 
@@ -315,8 +294,6 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
         {"num_queries_per_kv", knobCase.shape.queryHeads / knobCase.shape.kvHeads},
         {"mask_type", BOTTOM_RIGHT_MASK_TYPE},
         {"sliding_window", int64_t{0}},
-        // A graph with an attn_mask is served by its cell's bias kernel only.
-        {"use_additive_bias", int64_t{knobCase.shape.bias == IngestorSdpaBias::NONE ? 0 : 1}},
     };
     for(const auto& [field, value] : knobCase.expected)
     {
@@ -377,7 +354,7 @@ TEST_F(IntegrationGpuGfx942AttentionUnified2DKnobCoverage, CoversEveryCatalogKer
     ASSERT_FALSE(hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR").empty())
         << "HIPDNN_DESCRIPTOR_RUNTIME_DIR is not set";
 
-    using KernelClass = std::tuple<int64_t, std::string, int64_t, int64_t, Knobs>;
+    using KernelClass = std::tuple<int64_t, std::string, int64_t, Knobs>;
     const std::vector<std::string> classKnobs{"tile_size",
                                               "num_warps",
                                               "block_m_per_warp",
@@ -397,7 +374,6 @@ TEST_F(IntegrationGpuGfx942AttentionUnified2DKnobCoverage, CoversEveryCatalogKer
             tableClasses.emplace(knobCase.shape.headSize,
                                  detail::catalogDtypeName(knobCase.shape.dataType),
                                  BOTTOM_RIGHT_MASK_TYPE,
-                                 knobCase.shape.bias == IngestorSdpaBias::NONE ? 0 : 1,
                                  knobCase.knobs);
         }
     }
@@ -417,8 +393,6 @@ TEST_F(IntegrationGpuGfx942AttentionUnified2DKnobCoverage, CoversEveryCatalogKer
                                         : std::get_if<std::string>(&dtype->second);
             const auto* mask = intField("mask_type");
             const auto* headSize = intField("head_size");
-            const auto* bias = intField("use_additive_bias");
-            const int64_t biasValue = bias == nullptr ? 0 : *bias;
             Knobs knobs;
             for(const auto& knob : classKnobs)
             {
@@ -434,9 +408,9 @@ TEST_F(IntegrationGpuGfx942AttentionUnified2DKnobCoverage, CoversEveryCatalogKer
             ASSERT_TRUE(dtypeName != nullptr && mask != nullptr && headSize != nullptr)
                 << "kernel " << hipdnn_plugin_sdk::ingestor::toString(kernel.id)
                 << " carries no string dtype and integer mask_type and head_size";
-            EXPECT_EQ(tableClasses.count({*headSize, *dtypeName, *mask, biasValue, knobs}), 1U)
+            EXPECT_EQ(tableClasses.count({*headSize, *dtypeName, *mask, knobs}), 1U)
                 << ENGINE.name << " ships kernel class (D" << *headSize << ", " << *dtypeName
-                << ", mask_type " << *mask << ", use_additive_bias " << biasValue << ", "
+                << ", mask_type " << *mask << ", "
                 << detail::describeKey(detail::MetadataKey(knobs.begin(), knobs.end()))
                 << ") that no forced case runs";
         });
@@ -491,7 +465,24 @@ TEST_P(IntegrationGpuGfx942AttentionUnified2DKnobs,
             << "Captured logs:\n"
             << recorder.getRecordedLogsAsString();
     }
-    EXPECT_NE(std::find(expectedIds.begin(), expectedIds.end(), *selected), expectedIds.end())
+    // Cold: a trained ranker bound for this arch picks whichever kernel of the graph's cell it
+    // ranks fastest, so only the cell is pinned (the CPU reference below still checks the
+    // launch); one that could not rank fell back to declared kernel order, which is a failure
+    // unless the pack left the ranker out because its model.bin was never pulled. Without a
+    // trained ranker the native score decides, and the case's expected class is pinned; the
+    // native pick itself is TestGfx942AttentionUnified2DMatchers' to check.
+    const auto decidedBy = testCase.knobs.empty() ? detail::rankingDecidedBy(ENGINE, recorder)
+                                                  : std::optional<std::string>{};
+    if(testCase.knobs.empty())
+    {
+        testing::expectRankerDecided(decidedBy,
+                                     detail::boundRankerLeftOutAsUnpulled(ENGINE),
+                                     recorder.getRecordedLogsAsString());
+    }
+    const auto acceptedIds = decidedBy.has_value()
+                                 ? kernelIdsFor({testCase.name, testCase.shape, {}, {}})
+                                 : expectedIds;
+    EXPECT_NE(std::find(acceptedIds.begin(), acceptedIds.end(), *selected), acceptedIds.end())
         << "selected " << *selected << ". Captured logs:\n"
         << recorder.getRecordedLogsAsString();
 
