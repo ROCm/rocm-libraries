@@ -170,6 +170,8 @@ def test_disabled_is_not_validated():
 _OUTPUT = "TDMStoreInst supports fp32 D, fp64, complex float and complex double D from accumulators of their type, " \
   "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
 _STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
+_STATIC_ATOMIC_GSU = "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1: the kernel " \
+  "adds the GSU slices atomically, and the TDM has no atomic store"
 _TILE = "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"
 _ADAPTIVE = "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
   "stores each beta through one TDM block, with no store-width cascade for AdaptiveGemm=1 to extend"
@@ -191,10 +193,8 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"DestDataType": DataType("d")}, _OUTPUT),
   ({"DestDataType": DataType("c")}, _OUTPUT),
   ({"DestDataType": DataType("z")}, _OUTPUT),
-  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer"},
-   "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
-  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "AtomicDest"},
-   "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer"}, _STATIC_ATOMIC_GSU % "SingleBuffer"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "AtomicDest"}, _STATIC_ATOMIC_GSU % "AtomicDest"),
   ({"UseSubtileImpl": True}, "TDMStoreInst does not support UseSubtileImpl"),
   ({"FusedA2A": "GemmA2A"}, "TDMStoreInst does not support FusedA2A"),
   ({"OutputPeerD": True}, "TDMStoreInst does not support OutputPeerD"),
@@ -1933,7 +1933,7 @@ def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, g
 def test_solution_rejects_with_the_reason(gp_gfx1250, gfx1250_iim, assembler, capsys):
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="SingleBuffer")
   assert not sol.get("Valid") and asm is None
-  assert "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel" in capsys.readouterr().out
+  assert _STATIC_ATOMIC_GSU % "SingleBuffer" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("sourceSwap", [False, True])

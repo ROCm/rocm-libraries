@@ -3956,7 +3956,8 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason, tdmStoreReject)
       return
     # With TDMStoreInst the TDM block also stores the workspace writes it can take; the others keep buffer_store, so
-    # a workspace write never rejects a solution (Components/TDMStoreInst.py). Only such kernels carry the flag.
+    # a workspace write never rejects a solution, a static GlobalSplitU > 1 MultipleBuffer one included
+    # (Components/TDMStoreInst.py). Only such kernels carry the flag.
     state.pop("_TDMStoreWorkspace", None)
     if state["TDMStoreInst"] and tdmStoreWorkspaceBypassReason(state) is None:
       state["_TDMStoreWorkspace"] = True
@@ -8077,10 +8078,11 @@ class Solution(collections.abc.Mapping):
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
-      if tdmStoreBytes:
-        tile = "workspace" if tdmStoreWorkspaceLdsBytes(state) == tdmStoreBytes else "D"
-        ldsWhy = "; TDMStoreInst stages a %u-byte %s tile from LDS offset %u" \
-          % (tdmStoreBytes, tile, state["_TDMStoreLdsOffset"])
+      if tdmStoreBytes and state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes > state["MaxLDS"]:
+        # Named only where the staged region itself ends past MaxLDS. That region is the D tile's then: a workspace tile
+        # that does not fit has left the workspace writes on buffer_store above.
+        ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" \
+          % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
       reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS%s" % ( ldsSize, state["MaxLDS"], ldsWhy))
       state["ValidDepthU"] = False
       state[Solution.DCP_LDS_CAPACITY_REFUSED] = ldsSize
@@ -8485,14 +8487,6 @@ class Solution(collections.abc.Mapping):
       # staged tile stays unused.
       del state["_TDMStoreWorkspace"]
       state.pop("_TDMStoreWorkspaceLdsPad", None)
-    if state["TDMStoreInst"] and not isPersistent(state) and state["GlobalSplitU"] not in (1, -1) \
-        and state["GlobalSplitUAlgorithm"] == "MultipleBuffer" and not state.get("_TDMStoreWorkspace", False):
-      # TDMStoreInst takes a static GlobalSplitU > 1 MultipleBuffer kernel because its workspace slices, the stores of
-      # the GSU>1 pass, go through the TDM block. Once a mode bypass, the LDS degradation or the vector check above
-      # leaves them on buffer_store, only D is left on the block, and the kernel is judged by the criteria of
-      # TDMStoreInst with D alone, which reject a static GlobalSplitU > 1.
-      reject(state, printRejectionReason, "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel")
-      return
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     state["AssignedDerivedParameters"] = True

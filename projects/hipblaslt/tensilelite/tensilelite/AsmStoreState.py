@@ -29,6 +29,26 @@ from math import ceil, trunc, modf
 from dataclasses import dataclass, field
 from typing import Optional
 
+def storeSgprUsage(kernel, edge, atomic):
+  """The optSGPRUsage of a store batch: a buffer store keeps the masks of an edge batch in per-batch SGPRs and needs
+  none without edge; any other store takes a mask per element."""
+  if kernel["BufferStore"] and (not atomic):
+    return 'BufferLoad_Edge_Mask' if edge else 'BufferLoad_Mask'
+  return None
+
+
+def batchSgprCounts(kernelWriter, kernel, optSGPRUsage):
+  """(numTempSgprPerBatch, numMaskSgprPerBatch, numMaskSgprPerElement) of a store batch with optSGPRUsage."""
+  laneSGPRCount = kernelWriter.states.laneSGPRCount
+  if optSGPRUsage == 'BufferLoad_Mask':
+    # CLS needs a second temp SGPR so the primer is not clobbered.
+    return (2 if getattr(kernelWriter.states, 'storeAlign8', False) or kernel["CompactLoopStore"] else 1) \
+      * laneSGPRCount, 0, 0
+  if optSGPRUsage == 'BufferLoad_Edge_Mask':
+    return 2 * laneSGPRCount, laneSGPRCount, 0
+  return 2 * laneSGPRCount, 0, laneSGPRCount
+
+
 @dataclass
 class VectorUnit:
   dataType: Optional[DataType] = None
@@ -81,19 +101,8 @@ class StoreState:
             else:
                 self.numVgprsPerAddr = kernelWriter.states.rpgo if kernel["BufferStore"] else kernelWriter.states.rpga
 
-            if ss.optSGPRUsage == 'BufferLoad_Mask':
-                self.numMaskSgprPerElement = 0
-                self.numMaskSgprPerBatch   = 0
-                # CLS needs a second temp SGPR so the primer is not clobbered.
-                self.numTempSgprPerBatch = (2 if getattr(kernelWriter.states, 'storeAlign8', False) or kernel["CompactLoopStore"] else 1) * kernelWriter.states.laneSGPRCount
-            elif ss.optSGPRUsage == 'BufferLoad_Edge_Mask':
-                self.numMaskSgprPerElement = 0
-                self.numMaskSgprPerBatch   = kernelWriter.states.laneSGPRCount
-                self.numTempSgprPerBatch   = 2 * kernelWriter.states.laneSGPRCount
-            else:
-                self.numMaskSgprPerElement = kernelWriter.states.laneSGPRCount
-                self.numMaskSgprPerBatch   = 0
-                self.numTempSgprPerBatch   = 2 * kernelWriter.states.laneSGPRCount
+            self.numTempSgprPerBatch, self.numMaskSgprPerBatch, self.numMaskSgprPerElement = \
+                batchSgprCounts(kernelWriter, kernel, ss.optSGPRUsage)
 
             if self.numMaskSgprPerElement:
                 numSgprAvailable = kernelWriter.states.regCaps["MaxSgpr"] - kernelWriter.sgprPool.size() + kernelWriter.sgprPool.availableBlockAtEnd()
@@ -204,9 +213,7 @@ class StoreState:
             self.optSingleColVgpr = 0 # BOZO, hack to disable this
             self.optSharedColVgpr = 0# BOZO, hack to disable this
 
-        self.optSGPRUsage = None
-        if kernel["BufferStore"] and (not atomic):
-            self.optSGPRUsage = 'BufferLoad_Edge_Mask' if edge else 'BufferLoad_Mask'
+        self.optSGPRUsage = storeSgprUsage(kernel, edge, atomic)
 
         # can't have both of these enabled:
         assert (not (self.optSingleColVgpr and self.optSharedColVgpr))

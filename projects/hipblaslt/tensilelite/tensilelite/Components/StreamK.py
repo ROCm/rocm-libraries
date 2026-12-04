@@ -1942,12 +1942,20 @@ class StreamK(TileProcessingStrategy):
         #     align = max(align, int(ceil(self.ss.cfg.numVgprsPerDataPerVI * gwvw)))
         # The TDM staging of the partial tile keeps its LDS address VGPRs through every batch, so they are taken before
         # the batch is sized from the free VGPRs, as the D store takes tdmStoreLdsBase: taken after, they leave no room
-        # for the last element of a batch that fills the free VGPRs, and the pool grows past the VGPR budget.
+        # for the last element of a batch that fills the free VGPRs, and the pool grows past the VGPR budget. The partial
+        # tile keeps buffer_store where the registers of its TDM block do not fit: the batch holds its SGPRs through the
+        # flush, at most those of a batch of every element, and needs the VGPRs of one element besides the staging's.
         tdmStoreLds = None
         if kernel.get("_TDMStoreWorkspace", False):
-            from .TDMStoreInst import tdmStorePartialsVgprs
-            tdmStoreLds = writer.vgprPool.checkOut(tdmStorePartialsVgprs(writer, kernel, gwvw, len(elements[edgeI])),
-                                                   "tdmStorePartials")
+            from .TDMStoreInst import tdmStorePartialsVgprs, tdmStoreWorkspaceFits
+            numTdmVgprs = tdmStorePartialsVgprs(writer, kernel, gwvw, len(elements[edgeI]))
+            batchSgprs = ss.cfg.numTempSgprPerBatch + ss.cfg.numMaskSgprPerBatch \
+                + ss.cfg.numMaskSgprPerElement * len(elements[edgeI])
+            if self.usesArrivalFixup(writer, kernel):
+                batchSgprs = max(batchSgprs, 4)
+            vgprs = ((numTdmVgprs, 1),) + (((ss.numVgprsPerElement, ss.align),) if ss.numVgprsPerElement else ())
+            if tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
+                tdmStoreLds = writer.vgprPool.checkOut(numTdmVgprs, "tdmStorePartials")
         numVgprAvailable = writer.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
 
         # Grow the register pool if needed - we need enough regs for at least one element
