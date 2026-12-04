@@ -457,10 +457,11 @@ batch when `seq_len_q/kv` are set).
   two batches overlapping, and must provide aligned sequence starts: each `offset[b] * multiplier` keeps the
   tensor's declared alignment (16 bytes by default), matching `cudnn-frontend` develop (`docs/operations/Attention.md`,
   after v1.33.0). The engines never read the table values on the host, so none of this is checked; a violation is
-  undefined (wrong results without an error, or a fault). The FlyDSL SDPA backward engines serve any
-  `ragged_offset_multiplier` >= 1 under that precondition (multiplier > 1 is a hipDNN extension); the forward engines
-  serve only a multiplier equal to the sequence stride (see
-  [KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units)).
+  undefined (wrong results without an error, or a fault). Both the FlyDSL SDPA backward engines and the FlyDSL
+  SDPA forward prefill engines (`sdpa_cdna`, `sdpa_rdna`, `sdpa_aiw`, `sdpa_head_pad`) serve independent per-operand
+  tables and any `ragged_offset_multiplier >= 1` under that precondition (`<= INT32_LIMIT` on CDNA forward;
+  multiplier > 1 is a hipDNN extension). `ASM_SDPA_ENGINE` still requires Q/O and K/V to share tables with a
+  multiplier equal to the sequence stride ([KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units)).
   The ASM SDPA forward engine (gfx942, gfx950; AITER group mode) serves ragged Q, K, V and O whose offsets are in
   token units (multiplier equal to the sequence stride), Q and O on one INT32 `[B+1, 1, 1, 1]` table and K and V on
   another, with an optional stats tensor laid out as AITER's `[H, total_q]` LSE (ragged on the Q/O table, sequence
@@ -511,9 +512,9 @@ batch when `seq_len_q/kv` are set).
   means and which engines serve it.
 - **cuDNN:** frontend 1.24 requires both seq_len tensors with `padding_mask` (SEM-008), ragged operands included
   (`node/sdpa_support_surface.h`). cuDNN 9.25 (cudnn-frontend from v1.27.0; v1.25.0 and v1.26.0 reject the mixed form) spells the same
-  form `cu_seq_len_q` (cumulative query lengths) + `seq_len_kv`. The hipDNN frontend accepts `cu_seq_len_q`, but every engine and reference declines
-  this mixed form (see `KNOWN_DIVERGENCES.md`, "SDPA cumulative sequence lengths"; the ASM SDPA engine takes
-  `cu_seq_len_*` only on both sides), so the cuDNN spelling does not run yet; the hipDNN spelling below does.
+  form `cu_seq_len_q` (cumulative query lengths) + `seq_len_kv`. The hipDNN frontend, references, and FlyDSL
+  forward prefill engines (`sdpa_cdna`, `sdpa_rdna`, `sdpa_aiw`, `sdpa_head_pad`) serve `cu_seq_len_*` including this
+  mixed form on dense and ragged graphs (`ASM_SDPA_ENGINE` takes `cu_seq_len_*` only on both sides).
 - **PyTorch / AOTriton:** varlen attention packs Q through `cu_seqlens_q` and K/V through `cu_seqlens_k`; `seqused_k`
   gives each sequence's used keys (at most its K slot) and there is no `seqused_q`. AOTriton reads Q's lengths from
   `cu_seqlens_q` and K's from `seqused_k` (its `varlen_seqused_k` bits). vLLM's non-paged call has dense or packed

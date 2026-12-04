@@ -2272,6 +2272,25 @@ def _sdpa_cdna_rows(arch: str) -> list[Instance]:
                     qk_mask=1,
                 )
             )
+    # f32 pair buckets (any Q/K and V head dims up to 64 or 128 that differ):
+    # each bucket's exact f32 tier with V's width masked separately.
+    for bucket in (64, 128):
+        for causal in (0, 1):
+            instances.append(
+                _cdna_instance(
+                    "f32",
+                    bucket,
+                    causal,
+                    0,
+                    SDPA_CDNA_F32_TIERS[arch][(bucket, causal)],
+                    PRIORITY_SDPA_CDNA_PAIR[bucket],
+                    0,
+                    1,
+                    head_dim_v=bucket,
+                    qk_mask=1,
+                    v_mask=1,
+                )
+            )
     return instances
 
 

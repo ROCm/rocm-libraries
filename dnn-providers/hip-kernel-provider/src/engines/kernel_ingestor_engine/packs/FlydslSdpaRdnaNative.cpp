@@ -209,7 +209,8 @@ const std::vector<KernelArgument>& flydslSdpaRdnaKernelSignature()
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_pointer, s_i64,     s_i64,
         s_i64,     s_i64,     s_i32,     s_i32,     s_pointer, s_i64,     s_pointer, s_pointer,
-        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32};
+        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32,     s_pointer,
+        s_pointer, s_pointer, s_i64,     s_i64,     s_i64,     s_i64,     s_i64};
     return s_signature;
 }
 
@@ -454,13 +455,6 @@ public:
             stridesOf(o),
             binding.stats == NO_STATS ? OperandStrides{}
                                       : stridesOf(requireTensor(context, binding.stats))};
-        if(binding.packed())
-        {
-            for(auto& operand : strides)
-            {
-                operand.batch = operand.sequence;
-            }
-        }
 
         // The RNG dump's writer (FlydslSdpaRngDump.hpp), when the graph names a dump.
         auto dropoutMask = prepareDropoutMask(_kpackLoader,
@@ -533,11 +527,16 @@ public:
         void* seqLenQ
             = queryLengthsArgument(optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers),
                                    binding.seqLenQ,
-                                   binding.raggedOffsetQ);
+                                   binding.raggedOffsetQ,
+                                   binding.queryCumulative);
         void* seqLenKv = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
-        // Each packed sequence's token range (kernel modification 29); null when not packed.
+        // Each packed sequence's token range; null when not packed.
         void* rowOffQ = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
-        void* rowOffKv = optionalBuffer(binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers);
+        void* rowOffK = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        void* rowOffV = optionalBuffer(binding.raggedOffsetV, deviceBuffers, numDeviceBuffers);
+        void* rowOffO = optionalBuffer(binding.raggedOffsetO, deviceBuffers, numDeviceBuffers);
+        void* rowOffLse
+            = optionalBuffer(binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers);
         // Read by a has_dropout object only (kernel modification 27).
         const auto dropout = philoxLaunchArgs(binding,
                                               preparedSdpa.philox(),
@@ -548,6 +547,11 @@ public:
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
+        const int64_t mulQ = binding.packed() ? binding.mulQ : s[0].batch;
+        const int64_t mulK = binding.packed() ? binding.mulK : s[1].batch;
+        const int64_t mulV = binding.packed() ? binding.mulV : s[2].batch;
+        const int64_t mulO = binding.packed() ? binding.mulO : s[3].batch;
+        const int64_t mulLse = binding.packed() ? binding.mulStats : s[4].batch;
 
         // Changing this argument list means changing flydslSdpaRdnaKernelSignature() with it.
         preparedSdpa.kernelForStream(handle.getStream())
@@ -593,12 +597,20 @@ public:
                     seqLenQ,
                     seqLenKv,
                     rowOffQ,
-                    rowOffKv,
+                    rowOffK,
                     dropout.seed,
                     dropout.offset1,
                     dropout.offset2,
                     dropout.threshold,
-                    dropout.scale);
+                    dropout.scale,
+                    rowOffV,
+                    rowOffO,
+                    rowOffLse,
+                    mulQ,
+                    mulK,
+                    mulV,
+                    mulO,
+                    mulLse);
         // The keep mask the launch above applied, on its stream after it.
         if(preparedSdpa.dropoutMask().has_value())
         {

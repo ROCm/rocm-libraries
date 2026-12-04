@@ -87,12 +87,20 @@ def _i32_at(ptr, index):
     return fx.Int64(fx.Int32(fx.ptr_load(_i32_ptr(ptr) + fx.Int64(index), fx.Int32)))
 
 
-def _sequence(row_off, lengths, batch, seq_len):
-    """``(first, rows)``: the batch's first token and its row count. A packed operand's first
-    token comes from its token table, and its count from the per-batch lengths when
-    ``lengths`` is given, else from the table's next entry (branches, so a dense launch loads
-    nothing and a launch without lengths reads none); a dense operand's are ``(0, seq_len)``,
-    its rows addressed through the batch stride."""
+def _sequence(
+    row_off,
+    lengths,
+    table_out,
+    batch,
+    seq_len,
+    src_compact,
+    dst_compact,
+    len_cumulative,
+    table_convert,
+    offset_mul,
+    src_ss,
+):
+    """``(first, rows, packed)``: the batch's first unit offset and its row count."""
     from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
 
     packed = fx.Int64(fx.ptrtoint(row_off)) != fx.Int64(0)
@@ -102,10 +110,38 @@ def _sequence(row_off, lengths, batch, seq_len):
         given = fx.Int64(fx.ptrtoint(lengths)) != fx.Int64(0)
         len_if = _scf.IfOp(fx.as_ir_value(given), results_=[T.i64], has_else=True)
         with ir.InsertionPoint(len_if.then_block):
-            _scf.YieldOp([fx.as_ir_value(_i32_at(lengths, batch))])
+            cu_if = _scf.IfOp(
+                fx.as_ir_value(len_cumulative), results_=[T.i64], has_else=True
+            )
+            with ir.InsertionPoint(cu_if.then_block):
+                cur = _i32_at(lengths, batch)
+                nxt = _i32_at(lengths, batch + fx.Int64(1))
+                _scf.YieldOp([fx.as_ir_value(nxt - cur)])
+            with ir.InsertionPoint(cu_if.else_block):
+                _scf.YieldOp([fx.as_ir_value(_i32_at(lengths, batch))])
+            _scf.YieldOp([cu_if.results[0]])
         with ir.InsertionPoint(len_if.else_block):
-            last = _i32_at(row_off, batch + fx.Int64(1))
-            _scf.YieldOp([fx.as_ir_value(last - first)])
+            src_tc = src_compact & table_convert
+            src_tc_if = _scf.IfOp(
+                fx.as_ir_value(src_tc), results_=[T.i64], has_else=True
+            )
+            with ir.InsertionPoint(src_tc_if.then_block):
+                t_cur = _i32_at(table_out, batch)
+                t_nxt = _i32_at(table_out, batch + fx.Int64(1))
+                _scf.YieldOp([fx.as_ir_value(t_nxt - t_cur)])
+            with ir.InsertionPoint(src_tc_if.else_block):
+                last = _i32_at(row_off, batch + fx.Int64(1))
+                diff = last - first
+                dst_tc = dst_compact & table_convert
+                dst_tc_if = _scf.IfOp(
+                    fx.as_ir_value(dst_tc), results_=[T.i64], has_else=True
+                )
+                with ir.InsertionPoint(dst_tc_if.then_block):
+                    _scf.YieldOp([fx.as_ir_value((diff * offset_mul) // src_ss)])
+                with ir.InsertionPoint(dst_tc_if.else_block):
+                    _scf.YieldOp([fx.as_ir_value(diff)])
+                _scf.YieldOp([dst_tc_if.results[0]])
+            _scf.YieldOp([src_tc_if.results[0]])
         _scf.YieldOp([fx.as_ir_value(first), len_if.results[0]])
     with ir.InsertionPoint(if_op.else_block):
         _scf.YieldOp([fx.as_ir_value(fx.Int64(0)), fx.as_ir_value(fx.Int64(seq_len))])
@@ -193,6 +229,7 @@ def build_sdpa_head_pad_module(block_threads=256):
         dst_sb: fx.Int64,
         dst_sh: fx.Int64,
         dst_ss: fx.Int64,
+        offset_mul: fx.Int64,
     ):
         # The compact token table, when a pointer is given: written by the workgroup at grid
         # position (0, 0, 0), its threads striding over the B + 1 entries.
@@ -201,7 +238,13 @@ def build_sdpa_head_pad_module(block_threads=256):
             & (fx.Int32(gpu.block_idx.y) == fx.Int32(0))
             & (fx.Int32(gpu.block_idx.z) == fx.Int32(0))
         )
-        writes_table = at_origin & (fx.Int64(fx.ptrtoint(TABLE_OUT)) != fx.Int64(0))
+        src_compact = (fx.Int32(compact) & fx.Int32(1)) != fx.Int32(0)
+        dst_compact = (fx.Int32(compact) & fx.Int32(2)) != fx.Int32(0)
+        len_cumulative = (fx.Int32(compact) & fx.Int32(4)) != fx.Int32(0)
+        table_convert = (fx.Int32(compact) & fx.Int32(8)) != fx.Int32(0)
+        writes_table = (
+            dst_compact & at_origin & (fx.Int64(fx.ptrtoint(TABLE_OUT)) != fx.Int64(0))
+        )
         if writes_table:
             table = _i32_ptr(TABLE_OUT)
             for entry in range(
@@ -209,8 +252,20 @@ def build_sdpa_head_pad_module(block_threads=256):
                 fx.Int32(batch) + fx.Int32(1),
                 fx.Int32(BLOCK_THREADS),
             ):
+                from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
+
                 position = fx.Int32(entry)
-                fx.ptr_store(position * fx.Int32(seq_len), table + fx.Int64(position))
+                tc_if = _scf.IfOp(
+                    fx.as_ir_value(table_convert), results_=[T.i32], has_else=True
+                )
+                with ir.InsertionPoint(tc_if.then_block):
+                    off_val = _i32_at(ROW_OFF, fx.Int64(position))
+                    _scf.YieldOp(
+                        [fx.as_ir_value(fx.Int32((off_val * offset_mul) // src_ss))]
+                    )
+                with ir.InsertionPoint(tc_if.else_block):
+                    _scf.YieldOp([fx.as_ir_value(position * fx.Int32(seq_len))])
+                fx.ptr_store(fx.Int32(tc_if.results[0]), table + fx.Int64(position))
         # One (batch, head) plane per (y, z) of the grid, so its indices are the workgroup's
         # own (scalar); within it, one thread per (sequence row, 8-unit chunk), divided by
         # the chunks per row in 32 bits.
@@ -220,23 +275,99 @@ def build_sdpa_head_pad_module(block_threads=256):
         t = fx.Int32(gpu.block_idx.x) * fx.Int32(BLOCK_THREADS) + fx.Int32(
             gpu.thread_idx.x
         )
-        src_compact = (fx.Int32(compact) & fx.Int32(1)) != fx.Int32(0)
-        dst_compact = (fx.Int32(compact) & fx.Int32(2)) != fx.Int32(0)
         if t < fx.Int32(seq_len) * chunks:
             s32 = t // chunks
             s = fx.Int64(s32)
             col = fx.Int64(t - s32 * chunks) * fx.Int64(CHUNK)
-            first, rows, packed = _sequence(ROW_OFF, LEN, b, seq_len)
+            first, rows, packed = _sequence(
+                ROW_OFF,
+                LEN,
+                TABLE_OUT,
+                b,
+                seq_len,
+                src_compact,
+                dst_compact,
+                len_cumulative,
+                table_convert,
+                offset_mul,
+                src_ss,
+            )
             if s < rows:
-                # A packed side is addressed through its table, or compactly at b * seq_len.
-                token = first + s
-                compact_token = b * fx.Int64(seq_len) + s
-                src_token = src_compact.select(compact_token, token)
-                dst_token = dst_compact.select(compact_token, token)
-                src_row = packed.select(src_token * src_ss, b * src_sb + s * src_ss)
-                dst_row = packed.select(dst_token * dst_ss, b * dst_sb + s * dst_ss)
-                src_idx = fx.Int64(src_row) + h * src_sh + col
-                dst_idx = fx.Int64(dst_row) + h * dst_sh + col
+                from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
+
+                addr_if = _scf.IfOp(
+                    fx.as_ir_value(packed), results_=[T.i64, T.i64], has_else=True
+                )
+                with ir.InsertionPoint(addr_if.then_block):
+                    dst_if = _scf.IfOp(
+                        fx.as_ir_value(dst_compact),
+                        results_=[T.i64, T.i64],
+                        has_else=True,
+                    )
+                    with ir.InsertionPoint(dst_if.then_block):
+                        tc_if = _scf.IfOp(
+                            fx.as_ir_value(table_convert),
+                            results_=[T.i64],
+                            has_else=True,
+                        )
+                        with ir.InsertionPoint(tc_if.then_block):
+                            _scf.YieldOp(
+                                [fx.as_ir_value((first * offset_mul) // src_ss)]
+                            )
+                        with ir.InsertionPoint(tc_if.else_block):
+                            _scf.YieldOp([fx.as_ir_value(b * fx.Int64(seq_len))])
+                        ws_tok = fx.Int64(tc_if.results[0]) + s
+                        _scf.YieldOp(
+                            [
+                                fx.as_ir_value(first * offset_mul + s * src_ss),
+                                fx.as_ir_value(ws_tok * dst_ss),
+                            ]
+                        )
+                    with ir.InsertionPoint(dst_if.else_block):
+                        src_if = _scf.IfOp(
+                            fx.as_ir_value(src_compact),
+                            results_=[T.i64, T.i64],
+                            has_else=True,
+                        )
+                        with ir.InsertionPoint(src_if.then_block):
+                            tc_if = _scf.IfOp(
+                                fx.as_ir_value(table_convert),
+                                results_=[T.i64],
+                                has_else=True,
+                            )
+                            with ir.InsertionPoint(tc_if.then_block):
+                                _scf.YieldOp([fx.as_ir_value(_i32_at(TABLE_OUT, b))])
+                            with ir.InsertionPoint(tc_if.else_block):
+                                _scf.YieldOp([fx.as_ir_value(b * fx.Int64(seq_len))])
+                            ws_tok = fx.Int64(tc_if.results[0]) + s
+                            _scf.YieldOp(
+                                [
+                                    fx.as_ir_value(ws_tok * src_ss),
+                                    fx.as_ir_value(first * offset_mul + s * dst_ss),
+                                ]
+                            )
+                        with ir.InsertionPoint(src_if.else_block):
+                            tok = first + s
+                            _scf.YieldOp(
+                                [
+                                    fx.as_ir_value(tok * src_ss),
+                                    fx.as_ir_value(tok * dst_ss),
+                                ]
+                            )
+                        _scf.YieldOp(list(src_if.results))
+                    _scf.YieldOp(list(dst_if.results))
+                with ir.InsertionPoint(addr_if.else_block):
+                    _scf.YieldOp(
+                        [
+                            fx.as_ir_value(b * src_sb + s * src_ss),
+                            fx.as_ir_value(b * dst_sb + s * dst_ss),
+                        ]
+                    )
+                src_row, dst_row = fx.Int64(addr_if.results[0]), fx.Int64(
+                    addr_if.results[1]
+                )
+                src_idx = src_row + h * src_sh + col
+                dst_idx = dst_row + h * dst_sh + col
                 copy = fx.Int64(copy_units)
                 width = fx.Int64(dst_units)
                 whole = col + fx.Int64(CHUNK)
@@ -264,6 +395,7 @@ def build_sdpa_head_pad_module(block_threads=256):
         dst_sb: fx.Int64,
         dst_sh: fx.Int64,
         dst_ss: fx.Int64,
+        offset_mul: fx.Int64,
         stream: fx.Stream = fx.Stream(  # noqa: B008  framework idiom: evaluated once on purpose
             None
         ),
@@ -290,6 +422,7 @@ def build_sdpa_head_pad_module(block_threads=256):
             dst_sb,
             dst_sh,
             dst_ss,
+            offset_mul,
         )
         launcher.launch(
             grid=(grid_x, grid_y, grid_z), block=(BLOCK_THREADS, 1, 1), stream=stream

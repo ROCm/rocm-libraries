@@ -165,6 +165,8 @@ inline bool hasAliasedOutputUid(const MatchContext& context,
                                    attributes.scale_tensor_uid(),
                                    attributes.seq_len_q_tensor_uid(),
                                    attributes.seq_len_kv_tensor_uid(),
+                                   attributes.cu_seq_len_q_tensor_uid(),
+                                   attributes.cu_seq_len_kv_tensor_uid(),
                                    attributes.seed_tensor_uid(),
                                    attributes.offset_tensor_uid(),
                                    attributes.sink_token_tensor_uid()})

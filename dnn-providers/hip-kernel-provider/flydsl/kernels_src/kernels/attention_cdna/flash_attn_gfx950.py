@@ -341,7 +341,16 @@ def build_flash_attn_dualwave_swp_module(
             # last element, (seq_len - 1) * bias_stride0 + seq_len_kv, so rows and
             # columns past the scores read as zero; a stride of 0 broadcasts that
             # axis (modification 8).
-            _bias_elems = (ctx.seqlen_q_v - fx.Index(1)) * fx.Index(
+            _rem_q = ctx.seqlen_q_v - ctx.q_start
+            _tile_q_rows = fx.Index(
+                (_rem_q < fx.Index(traits.BLOCK_M)).select(
+                    _rem_q, fx.Index(traits.BLOCK_M)
+                )
+            )
+            _tile_q_rows = fx.Index(
+                (_tile_q_rows > fx.Index(0)).select(_tile_q_rows, fx.Index(0))
+            )
+            _bias_elems = (_tile_q_rows - fx.Index(1)) * fx.Index(
                 bias_stride0
             ) + ctx.seqlen_kv_v
             _bias_div = _make_rebased_view(
@@ -349,6 +358,7 @@ def build_flash_attn_dualwave_swp_module(
                 (
                     fx.Index(ctx.batch_idx) * fx.Index(stride_bias_b)
                     + ctx.q_head_idx * fx.Index(stride_bias_h)
+                    + ctx.q_start * fx.Index(bias_stride0)
                 )
                 * fx.Index(traits.BF16_BYTES),
                 _bias_elems * fx.Index(traits.BF16_BYTES),
@@ -437,9 +447,7 @@ def build_flash_attn_dualwave_swp_module(
 
         def _issue_bias_dma(tile_idx, buf):
             """Coalesced global->LDS DMA of this wave's bias tile into buffer `buf`."""
-            row_base = ctx.q_start + ctx.wave_id_uni * traits.ROWS_PER_WAVE
-            if const_expr(VARLEN):
-                row_base = row_base + ctx.q_tok_base
+            row_base = ctx.wave_id_uni * traits.ROWS_PER_WAVE
             tile_col_base = tile_idx * fx.Index(traits.BLOCK_N)
             for d in range_constexpr(_NUM_DMA_BIAS):
                 _buffer_load_lds_128(

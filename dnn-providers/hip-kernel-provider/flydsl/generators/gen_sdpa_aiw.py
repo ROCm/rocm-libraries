@@ -87,6 +87,14 @@ _PARAMS = (
     ("lse_stride_b", "i64"),
     ("lse_stride_h", "i64"),
     ("lse_stride_s", "i64"),
+    ("seqinfo_v1", "ptr"),
+    ("seqinfo_o1", "ptr"),
+    ("seqinfo_lse", "ptr"),
+    ("q_off_mul", "i64"),
+    ("k_off_mul", "i64"),
+    ("v_off_mul", "i64"),
+    ("o_off_mul", "i64"),
+    ("lse_off_mul", "i64"),
 )
 _SIZES = {"ptr": 8, "i64": 8, "i32": 4, "f32": 4}
 
@@ -106,6 +114,7 @@ _FILL_PARAMS = (
     ("lse_stride_b", "i64"),
     ("lse_stride_h", "i64"),
     ("lse_stride_s", "i64"),
+    ("len_cumulative", "i32"),
 )
 
 

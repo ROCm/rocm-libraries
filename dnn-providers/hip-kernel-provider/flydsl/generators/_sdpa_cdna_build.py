@@ -177,7 +177,7 @@ _PARAMS = {
         # offset, the offset's by-value part (two words), the keep threshold and the
         # scale (vendored-kernel modification 32).
         ("RowOffQ", "tensor"),
-        ("RowOffKv", "tensor"),
+        ("RowOffK", "tensor"),
         ("DropoutSeed", "tensor"),
         ("DropoutOffset", "tensor"),
         ("dropout_offset2_lo", "i32"),
@@ -186,6 +186,14 @@ _PARAMS = {
         ("dropout_scale", "f32"),
         # V's own group size, Hq / Hv (vendored-kernel modification 42).
         ("v_group", "i32"),
+        ("RowOffV", "tensor"),
+        ("RowOffO", "tensor"),
+        ("RowOffLse", "tensor"),
+        ("mul_q", "i32"),
+        ("mul_k", "i32"),
+        ("mul_v", "i32"),
+        ("mul_o", "i32"),
+        ("mul_lse", "i32"),
     ),
 }
 
