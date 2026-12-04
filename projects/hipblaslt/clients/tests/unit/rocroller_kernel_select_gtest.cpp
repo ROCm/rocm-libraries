@@ -727,6 +727,46 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RankerMarksARecordedTileUnbuildable)
     EXPECT_EQ(tiles.front().k, 256);
     EXPECT_TRUE(tiles.front().unbuildable);
 }
+
+// 256x256x512 NT FP6 x FP8 ranks 16x16x128 first unless that tile is rejected.
+// A neighbor, 32x32x128, stays. Removing the reject from selection puts
+// 16x16x128 back.
+TEST(HostUnitRocRollerKernelSelect, smoke_SelectionDropsTheWrongFp6Tile)
+{
+    int device = 0;
+    if(hipGetDevice(&device) != hipSuccess)
+        GTEST_SKIP() << "the ranker reads a HIP device";
+    hipDeviceProp_t props{};
+    ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+    if(std::string(props.gcnArchName).find("gfx950") == std::string::npos)
+        GTEST_SKIP() << "the rejected tile is the gfx950 rank";
+
+    RocblasltContractionProblem prob{};
+    prob.trans_a      = HIPBLAS_OP_N;
+    prob.trans_b      = HIPBLAS_OP_T;
+    prob.m            = 256;
+    prob.n            = 256;
+    prob.k            = 512;
+    prob.batch_count  = 1;
+    prob.a_type       = HIP_R_6F_E2M3;
+    prob.b_type       = HIP_R_8F_E4M3;
+    prob.c_type       = HIP_R_32F;
+    prob.d_type       = HIP_R_32F;
+    prob.compute_type = rocblaslt_compute_f32;
+    prob.scaleAType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+    prob.scaleBType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+
+    std::vector<RocRollerSelectedTile> tiles;
+    ASSERT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_success);
+    ASSERT_FALSE(tiles.empty());
+    bool neighbor = false;
+    for(const auto& tile : tiles)
+    {
+        EXPECT_FALSE(tile.m == 16 && tile.n == 16 && tile.k == 128);
+        neighbor = neighbor || (tile.m == 32 && tile.n == 32 && tile.k == 128);
+    }
+    EXPECT_TRUE(neighbor);
+}
 #endif
 
 // rocRoller passes over a tile it fails to build, so the walk passes over a
