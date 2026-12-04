@@ -387,54 +387,37 @@ def _bias_to_f32(ctx, ones):
     return [fx.Float32(ctx.elem_dtype(one).to(fx.Float32)) for one in ones]
 
 
-def bias_f32(ctx, q_rows):
+def bias_f32(ctx, q_rows, tile_idx):
     """`bias` as f32, in natural units, per accumulator element, given each element's absolute q row.
 
     **One bias read, two row maps**, the same arrangement `philox_keep` uses and
     for the same reason: the families differ only in which q row an element
     holds, so they pass that in and share the rest.
 
-    The bias stays in natural units: the exponent is `(sm_scale*S + bias - lse) * log2e`
-    with the `log2e` scale last (see `probabilities`), because scaling a bias near the
-    lowest finite value by `log2e` first overflows to `-inf` before the LSE is
-    subtracted.
-
-    **`FM_BIAS_EXP`, not `fm_fast`, and it is load-bearing.** `fm_fast` is MLIR's
-    `fast`, which carries `ninf` -- a licence to assume no operand is infinite.
-    A bias entry of `-inf` is precisely how a caller spells "never attend
-    here", so this is the one place in this kernel where a real infinity enters
-    *arithmetic* rather than a select: the causal mask writes zeros through
-    `select` and the KV tail through the descriptor bound, neither of which
-    fastmath touches. The forward records `ninf` silently deleting a KV tail
-    mask on gfx1201; the same licence taken up by a later pass would delete a
-    caller's `-inf` here. The flags ride the whole exponent chain in a bias
-    build (see `probabilities`), which costs a non-bias build nothing because
-    `BIAS_TYPE` is a build axis.
-
-    **The lane gets no vector and the wave gets perfect coalescing**, which is
-    the opposite of the dropout case and worth stating because the two look
-    alike. A lane's 16 elements are 16 q rows, `stride_b_seq_q` apart, so there
-    is no run to draw as a span and it is 16 scalar loads. But the 32 lanes of
-    a row group hold 32 *consecutive* KV columns of the same q row, and the KV
-    axis is the bias's contiguous one -- so each of those 16 loads is one fully
-    coalesced 64-byte line across the group, not 32 scattered dwords. The
-    forward gets its vector per lane instead; both end up reading each bias
-    element exactly once.
-
-    **Loads first.** Every load of the call is issued before the first convert/multiply, so the loads overlap and drain with staggered
-    `vmcnt(N)` waits; a load followed by its own convert serialises behind a full `s_waitcnt vmcnt(0)` per element.
+    Rebases `bias_anchor` per Q tile (`tile_idx * BLOCK_Q`) in 64-bit so slabs
+    beyond 2 GiB stay within 32-bit `buffer_load` offsets, while `num_records`
+    still clamps rows past `seqlen_q` (including the 2-tile prefetch overrun)
+    to zero.
     """
-    rsrc = ctx.bias_rsrc
+    tile_q0 = fx.Index(tile_idx) * fx.Index(ctx.traits.BLOCK_Q)
+    q_rem = (ctx.seqlen_q_v > tile_q0).select(ctx.seqlen_q_v - tile_q0, fx.Index(0))
+    tile_rows = (q_rem < fx.Index(ctx.traits.BLOCK_Q)).select(
+        q_rem, fx.Index(ctx.traits.BLOCK_Q)
+    )
+    bias_elem_bytes = 4 if ctx.traits.BIAS_F32 else ctx.traits.BF16_BYTES
+    nrec = _bias_slab_num_records_bytes(
+        tile_rows, ctx.seqlen_kv_v, ctx.stride_b_seq_q, bias_elem_bytes
+    )
     pitch = fx.Index(ctx.stride_b_seq_q)
+    tile_byte_off = tile_q0 * pitch * fx.Index(bias_elem_bytes)
+    rsrc = ctx.anchored_rsrc(
+        ctx.bias_anchor, ctx.bias_cur_head_step_bytes + tile_byte_off, nrec
+    )
     col = fx.Index(ctx.kv_row)
-    # `vec_width=1` returns a **scalar** of the element type, not a
-    # one-lane vector -- so it is wrapped directly rather than through
-    # `Vec(...)[0]`, which is what the forward's width-4 and width-8 reads
-    # use and which raises here.
     ones = [
         buffer_ops.buffer_load(
             rsrc,
-            as_mlir_value(fx.Int32(q * pitch + col)),
+            as_mlir_value(fx.Int32((q - tile_q0) * pitch + col)),
             vec_width=1,
             dtype=_bias_dtype(ctx),
         )
@@ -443,7 +426,7 @@ def bias_f32(ctx, q_rows):
     return _bias_to_f32(ctx, ones)
 
 
-def bias_f32_packed(ctx, q_rows):
+def bias_f32_packed(ctx, q_rows, tile_idx=None):
     """`bias_f32` for `gqa_pack`: `q_rows` are flat rows of the packed axis, each addressed `g * stride_b_head + q * pitch`.
 
     A row past the packed extent is redirected to `pack_bias_oob` (at or past the descriptor's `num_records`), so it reads zero as a
@@ -998,12 +981,13 @@ class BwdDkDvKernelContext(ParityKernelContext):
             if const_expr(self.traits.BIAS_F32):
                 bias_elem_bytes = 4
                 bias_step_elem_bytes = fx.Index(bias_elem_bytes)
-            self.bias_num_records_bytes = _bias_slab_num_records_bytes(
-                self.seqlen_q_v,
-                self.seqlen_kv_v,
-                self.stride_b_seq_q,
-                bias_elem_bytes,
-            )
+            if const_expr(self.GQA_PACK):
+                self.bias_num_records_bytes = _bias_slab_num_records_bytes(
+                    self.seqlen_q_v,
+                    self.seqlen_kv_v,
+                    self.stride_b_seq_q,
+                    bias_elem_bytes,
+                )
             self.bias_anchor = self.slab_anchor(
                 self.Bias,
                 self._slab_byte_base(
@@ -1084,11 +1068,13 @@ class BwdDkDvKernelContext(ParityKernelContext):
         )
 
         if const_expr(self.traits.BIAS_TYPE):
-            self.bias_rsrc = self.anchored_rsrc(
-                self.bias_anchor,
-                g * self.bias_head_step_bytes,
-                self.bias_num_records_bytes,
-            )
+            self.bias_cur_head_step_bytes = g * self.bias_head_step_bytes
+            if const_expr(self.GQA_PACK):
+                self.bias_rsrc = self.anchored_rsrc(
+                    self.bias_anchor,
+                    self.bias_cur_head_step_bytes,
+                    self.bias_num_records_bytes,
+                )
 
         self._bind_philox_plane()
 
@@ -1266,6 +1252,7 @@ class BwdDkDvKernelContext(ParityKernelContext):
                 self.window_right_arg,
                 fx.Int32(self.seqlen_q_v),
                 self.seqlen_kv_i32,
+                self.varlen_bits_arg,
             )
             self.window_left_i32 = fx.Int32(left)
             # A (q, kv) element is live iff `kv - right <= q <= kv + left`, so
@@ -2167,7 +2154,7 @@ class BwdDkDvTileBody(dualwave.DualwaveKernelContext):
             bias2 = {h: None for h in group}
             if const_expr(traits.BIAS_TYPE):
                 bias2 = {
-                    h: self.bias_fn(ctx, self.softmax.q_rows(tile_idx, h))
+                    h: self.bias_fn(ctx, self.softmax.q_rows(tile_idx, h), tile_idx)
                     for h in group
                 }
             p_list = {

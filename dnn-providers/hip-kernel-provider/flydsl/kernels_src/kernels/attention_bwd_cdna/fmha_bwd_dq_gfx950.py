@@ -607,9 +607,17 @@ class BwdDqKernelContext(ParityKernelContext):
         reads zero; a column in `[seqlen_k, ceil8)` reads padding and is masked
         to `-inf` by the KV tail mask that follows the add.
         """
-        span = _slab_span_elems(self.seqlen_q_v, self.stride_b_seq_q, self.seqlen_kv_v)
+        q_rem = (self.seqlen_q_v > self.q_start).select(
+            self.seqlen_q_v - self.q_start, fx.Index(0)
+        )
+        tile_q_rows = (q_rem < fx.Index(self.traits.BLOCK_M)).select(
+            q_rem, fx.Index(self.traits.BLOCK_M)
+        )
+        span = _slab_span_elems(tile_q_rows, self.stride_b_seq_q, self.seqlen_kv_v)
         base_bytes = self._slab_byte_base(
             self.stride_b_head, self.bias_origin(self.stride_b_batch), self.q_head_idx
+        ) + self.q_start * fx.Index(self.stride_b_seq_q) * fx.Index(
+            self.bias_elem_bytes
         )
         self.bias_div = self._slab_view_at(self.Bias, base_bytes, span)
 
@@ -657,7 +665,7 @@ class BwdDqKernelContext(ParityKernelContext):
         )
         lane_row = fx.Int32(self.lane_in_warp) // fx.Int32(8)
         chunk = (fx.Int32(self.lane_in_warp) % fx.Int32(8)) ^ lane_row
-        row0 = self.q_start + self.wave_q_offset + fx.Index(lane_row)
+        row0 = self.wave_q_offset + fx.Index(lane_row)
         self.bias_dma_src = row0 * fx.Index(self.stride_b_seq_q) + fx.Index(
             chunk
         ) * fx.Index(8)
@@ -997,7 +1005,7 @@ class BwdDqSoftmaxHelper(ParitySoftmaxHelper):
                         values[elem0 + j] = self._fma_exponent(values[elem0 + j], b)
             return
         lane_n_off = 8 if traits.KV_VECTORIZED else 4
-        row_base = ctx.q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (ctx.q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         col_base = fx.Index(tile_idx * traits.BLOCK_N) + self.lane_div_32 * fx.Index(
             lane_n_off
         )
@@ -3118,17 +3126,19 @@ def build_fmha_bwd_dq_gfx950_module_primary(
                 "DQ": _vl[5],
                 "K": _vl[6],
                 "V": _vl[6],
-                "bias": _vl[5],
                 "dB": _vl[5],
             }
             if varlen is not None
-            else None
+            else {}
         )
+        if bias is not None:
+            q_slab = int(_vl[5]) if varlen is not None else int(bias.shape[2])
+            slab_rows["bias"] = traits.BLOCK_M if q_slab > 1 else 1
         check_slab_limits(
             [("Q", Q), ("K", K), ("V", V), ("DO", DO), ("DQ", DQ)]
             + ([("bias", bias)] if bias is not None else [])
             + ([("dB", db)] if db is not None else []),
-            slab_rows,
+            slab_rows or None,
         )
         bias_t = bias if bias is not None else DQ
         # `_seq_q` is the *query* axis, matching `stride_db_seq_q` two lines

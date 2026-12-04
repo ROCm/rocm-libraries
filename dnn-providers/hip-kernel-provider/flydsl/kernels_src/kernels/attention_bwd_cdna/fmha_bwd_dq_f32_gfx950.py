@@ -555,7 +555,9 @@ def build_fmha_bwd_dq_f32_gfx950_module_primary(
         if const_expr(CAUSAL):
             # visible iff row - wl <= col <= row + wr (the window resolved against this sequence's lengths); the loop walks the KV stages the
             # block's rows can reach: [max(q0 - wl, 0) // 16, ceil((q0 + block_m + wr) / 16)), at most the sequence's stages
-            wl, wr = fmha.resolve_window(window_left, window_right, q_len, k_len)
+            wl, wr = fmha.resolve_window(
+                window_left, window_right, q_len, k_len, varlen_bits
+            )
             end = q0 + I32(BQ) + wr
             end = (end > I32(0)).select(end, I32(0))
             hi = (end + I32(15)) // I32(16)

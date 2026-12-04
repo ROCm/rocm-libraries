@@ -1432,6 +1432,7 @@ class ParityKernelContext(_ParityKvStaging, dualwave.DualwaveKernelContext):
                 self.window_right_arg,
                 fx.Int32(self.seqlen_q_v),
                 self.seqlen_kv_i32,
+                self.varlen_bits_arg,
             )
             self.window_left_i32 = fx.Int32(left)
             self.delta_i32 = fx.Int32(right)
@@ -1701,11 +1702,17 @@ class ParityKernelContext(_ParityKvStaging, dualwave.DualwaveKernelContext):
             # wider than the row. A row-broadcast bias (row stride 0) is one
             # row, so a padded row reads the real bias; the dK/dV
             # `probabilities` clamp keeps `P <= 1` there.
+            q_rem = (self.seqlen_q_v > self.q_start).select(
+                self.seqlen_q_v - self.q_start, fx.Index(0)
+            )
+            tile_q_rows = (q_rem < fx.Index(traits.BLOCK_M)).select(
+                q_rem, fx.Index(traits.BLOCK_M)
+            )
             self.bias_rsrc = buffer_ops.create_buffer_resource(
                 self.Bias,
                 max_size=False,
                 num_records_bytes=_bias_slab_num_records_bytes(
-                    self.seqlen_q_v,
+                    tile_q_rows,
                     self.seqlen_kv_v,
                     self.stride_b_seq_q,
                     self.bias_elem_bytes,
@@ -1717,6 +1724,9 @@ class ParityKernelContext(_ParityKvStaging, dualwave.DualwaveKernelContext):
                         self.q_head_idx,
                         self.bias_elem_bytes,
                     )
+                    + self.q_start
+                    * fx.Index(self.stride_b_seq_q)
+                    * fx.Index(self.bias_elem_bytes)
                 ),
             )
         self.q_div = self._slab_view(
@@ -2145,7 +2155,7 @@ class ParitySoftmaxHelper(dualwave.DualwaveSoftmaxHelper):
         lane_n_off = 8 if traits.KV_VECTORIZED else 4
         # The row is this lane's, and the descriptor already holds (batch,
         # head, row origin), so what is left is `row * pitch + column`.
-        row_base = ctx.q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (ctx.q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         col_base = fx.Index(tile_idx * traits.BLOCK_N) + self.lane_div_32 * fx.Index(
             lane_n_off
         )

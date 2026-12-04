@@ -815,7 +815,9 @@ class M16TileBody(dualwave.DualwaveKernelContext):
                 # Folded into the exponent, so it lands before `P` exists.
                 bias2 = None
                 if const_expr(traits.BIAS_TYPE):
-                    bias2 = self.bias_fn(ctx, self.softmax.q_rows(tile_idx, sub))
+                    bias2 = self.bias_fn(
+                        ctx, self.softmax.q_rows(tile_idx, sub), tile_idx
+                    )
                 p_list = self.softmax.probabilities(s, lse_term, bias2)
                 if const_expr(traits.CAUSAL):
                     p_list = self.softmax.mask_if_clipped(p_list, tile_idx, sub)

@@ -502,7 +502,7 @@ class M16DqSoftmax:
         `M16TileBody` loop), so there is no wide case to keep.
         """
         ctx = self.ctx
-        row_base = q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         lists = self.to_lists(v_s)
         log2e = fx.Float32(dualwave._LOG2E)
         for step in range_constexpr(2):

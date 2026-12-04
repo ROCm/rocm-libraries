@@ -560,7 +560,7 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SlabCountsTheRowsTheKernelsAddressPastTheSeque
     };
     EXPECT_TRUE(accepted(withBiasStride(883736, false)));
     EXPECT_TRUE(accepted(withBiasStride(883736, true)));
-    declined(withBiasStride(883744, false), "layout", "bias (uid 11) per-head slab");
+    EXPECT_TRUE(accepted(withBiasStride(883744, false)));
     declined(withBiasStride(883744, true), "layout", "dBias (uid 12) per-head slab");
 
     // Stats: 1216 rows at the token stride, 4 bytes each; 441505 is the largest that fits.
@@ -665,9 +665,44 @@ TEST(TestFlydslSdpaBwdMatcherFp32, DT9SlabIsBoundedByTheByteOffsetAtFourBytesPer
         return fp32Spec().withEdit(
             [seqStride](SdpaBwdGraph& g) { addBias(g).strides[2] = seqStride; });
     };
-    // 255 rows at the stride plus the 256 addressed key columns, at 4 bytes each.
-    EXPECT_TRUE(accepted(withBiasStride(2105372), ACCEPT_FLOAT));
-    declined(withBiasStride(2105376), "layout", "bias (uid 11) per-head slab", ACCEPT_FLOAT);
+    // 127 tile rows at the stride plus the 256 addressed key columns, at 4 bytes each.
+    EXPECT_TRUE(accepted(withBiasStride(2105376), ACCEPT_FLOAT));
+    EXPECT_TRUE(accepted(withBiasStride(4227324), ACCEPT_FLOAT));
+    declined(withBiasStride(4227328), "layout", "bias (uid 11) per-head slab", ACCEPT_FLOAT);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, DT9LargeBiasTileSpanAcceptsWithoutDbiasAndDeclinesOverflow)
+{
+    const auto largeBiasSpec = [](int64_t seqQ, int64_t seqKv, int64_t rowStride, bool withDbias) {
+        SdpaBwdSpec spec;
+        spec.dtype = data_objects::DataType::BFLOAT16;
+        spec.batch = 1;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqQ = seqQ;
+        spec.seqKv = seqKv;
+        spec.headDimQk = 16;
+        spec.headDimV = 16;
+        return spec.withEdit([=](SdpaBwdGraph& g) {
+            auto& bias = addBias(g, {1, 1, seqQ, seqKv});
+            bias.dtype = data_objects::DataType::BFLOAT16;
+            bias.strides = {0, 0, rowStride, 1};
+            if(withDbias)
+            {
+                auto& dbias = addDbias(g);
+                dbias.dims = {1, 1, seqQ, seqKv};
+                dbias.dtype = data_objects::DataType::BFLOAT16;
+                dbias.strides = {0, 0, rowStride, 1};
+            }
+        });
+    };
+    // 66000x66000 and 49999x49999 (row stride 50000) bf16 D16 slabs > 2 GiB accept without dBias.
+    EXPECT_TRUE(accepted(largeBiasSpec(66000, 66000, 66000, false)));
+    EXPECT_TRUE(accepted(largeBiasSpec(49999, 49999, 50000, false)));
+    // A tile-span overflow (127 * 8500000 * 2 > 2^31 - 1) declines even without dBias.
+    declined(largeBiasSpec(256, 66000, 8500000, false), "layout", "bias (uid 11) per-head slab");
+    // dBias > 2 GiB stays declined.
+    declined(largeBiasSpec(49999, 49999, 50000, true), "layout", "dBias (uid 12) per-head slab");
 }
 
 TEST(TestFlydslSdpaBwdMatcher, SH1ShapeDisagreementDeclines)
@@ -1235,28 +1270,51 @@ TEST(TestFlydslSdpaBwdMatcher, MW12AlibiMaskDeclines)
         accepted(baseline().withEdit([](SdpaBwdGraph& g) { g.attributes.alibiMask = false; })));
 }
 
-TEST(TestFlydslSdpaBwdMatcher, MW13WindowWithBottomRightAlignmentUnderPaddingMaskDeclines)
+SdpaBwdSpec raggedSpec(const std::vector<std::string>& names,
+                       int64_t multiplier = 1,
+                       const SdpaBwdSpec& base = baseline());
+
+TEST(TestFlydslSdpaBwdMatcher, MW13WindowWithBottomRightAlignmentUnderPaddingMaskAccepts)
 {
     const auto bottomRightCausal = [](SdpaBwdGraph& g) {
         addSeqLens(g);
         g.attributes.causalMaskBottomRight = true;
     };
-    declined(baseline().withEdit(bottomRightCausal).withEdit([](SdpaBwdGraph& g) {
-        g.attributes.leftBound = 4;
-    }),
-             "mask",
-             "BOTTOM_RIGHT alignment under padding_mask");
-    declined(baseline().withEdit(bottomRightCausal).withEdit([](SdpaBwdGraph& g) {
-        g.attributes.rightBound = 2;
-    }),
-             "mask",
-             "BOTTOM_RIGHT alignment under padding_mask");
+    const auto paddedLeft
+        = accepted(baseline().withEdit(bottomRightCausal).withEdit([](SdpaBwdGraph& g) {
+              g.attributes.leftBound = 4;
+          }));
+    ASSERT_TRUE(paddedLeft.has_value());
+    EXPECT_TRUE(paddedLeft->alignBottomRight);
+    EXPECT_TRUE(paddedLeft->paddingMask);
+    EXPECT_EQ(paddedLeft->windowLeft, 4);
+
+    const auto paddedRight
+        = accepted(baseline().withEdit(bottomRightCausal).withEdit([](SdpaBwdGraph& g) {
+              g.attributes.rightBound = 2;
+          }));
+    ASSERT_TRUE(paddedRight.has_value());
+    EXPECT_TRUE(paddedRight->alignBottomRight);
+    EXPECT_TRUE(paddedRight->paddingMask);
+    EXPECT_EQ(paddedRight->windowRight, 2);
+
+    // Ragged bottom-right window also accepts.
+    const auto raggedRight = accepted(
+        raggedSpec({"q", "k", "v", "o", "do", "dq", "dk", "dv"}).withEdit([](SdpaBwdGraph& g) {
+            g.attributes.causalMaskBottomRight = true;
+            g.attributes.leftBound = 4;
+            g.attributes.rightBound = 2;
+        }));
+    ASSERT_TRUE(raggedRight.has_value());
+    EXPECT_TRUE(raggedRight->alignBottomRight);
+    EXPECT_TRUE(raggedRight->paddingMask);
+
     // Plain bottom-right causal stays servable through the sentinel.
     const auto plain = accepted(baseline().withEdit(bottomRightCausal));
     ASSERT_TRUE(plain.has_value());
     EXPECT_TRUE(plain->alignBottomRight);
     EXPECT_TRUE(plain->paddingMask);
-    // Top-left needs no per-sequence anchoring, so the same window is servable there.
+    // Top-left window under padding_mask stays servable.
     EXPECT_TRUE(accepted(baseline().withEdit([](SdpaBwdGraph& g) {
         addSeqLens(g);
         g.attributes.leftBound = 4;
@@ -1299,9 +1357,8 @@ TEST(TestFlydslSdpaBwdMatcher, PV2PaddingFlagAndLengthTensorsMustComeTogether)
 /// A padded graph whose tensors named in @p names are ragged, each with an offset tensor of its
 /// own and the multiplier @p multiplier. A ragged Q brings ragged stats packed (H, T), as the
 /// matcher pairs them.
-SdpaBwdSpec raggedSpec(const std::vector<std::string>& names,
-                       int64_t multiplier = 1,
-                       const SdpaBwdSpec& base = baseline())
+SdpaBwdSpec
+    raggedSpec(const std::vector<std::string>& names, int64_t multiplier, const SdpaBwdSpec& base)
 {
     return base.withEdit([names, multiplier](SdpaBwdGraph& g) {
         addSeqLens(g);
@@ -2028,8 +2085,8 @@ TEST(TestFlydslSdpaBwdMatcher,
              "elements",
              ACCEPT_F32_BIAS);
 
-    // 255 rows at the stride plus the 256 addressed key columns, at 4 bytes each beside an f16
-    // query: the bound that serves an f16 bias at twice the stride.
+    // 127 tile rows at the stride plus the 256 addressed key columns, at 4 bytes each beside an
+    // f16 query: the bound that serves an f16 bias at twice the stride.
     const auto withBiasStride = [](data_objects::DataType biasType, int64_t seqStride) {
         return baseline().withEdit([=](SdpaBwdGraph& g) {
             auto& bias = addBias(g);
@@ -2037,8 +2094,9 @@ TEST(TestFlydslSdpaBwdMatcher,
             bias.strides[2] = seqStride;
         });
     };
-    EXPECT_TRUE(accepted(withBiasStride(data_objects::DataType::FLOAT, 2105372), ACCEPT_F32_BIAS));
-    declined(withBiasStride(data_objects::DataType::FLOAT, 2105376),
+    EXPECT_TRUE(accepted(withBiasStride(data_objects::DataType::FLOAT, 2105376), ACCEPT_F32_BIAS));
+    EXPECT_TRUE(accepted(withBiasStride(data_objects::DataType::FLOAT, 4227324), ACCEPT_F32_BIAS));
+    declined(withBiasStride(data_objects::DataType::FLOAT, 4227328),
              "layout",
              "bias (uid 11) per-head slab",
              ACCEPT_F32_BIAS);
