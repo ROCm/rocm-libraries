@@ -639,14 +639,19 @@ std::unique_ptr<const BankCostModel> bankCostFor(const Function& function,
 }
 
 /// The bank choices to try, in order. Auto is Any, then Prefer and Plan where
-/// the target selects VGPR banks with s_set_vgpr_msb and VGPRs are allocated;
-/// every other setting is itself.
+/// the target selects VGPR banks with s_set_vgpr_msb and VGPRs are allocated,
+/// Plan only when an allocator of \p chain plans banks; every other setting is
+/// itself.
 std::vector<RegisterAllocationOptions::Quadrant> quadrantAttempts(
-    const RegisterAllocationOptions& options) {
+    const RegisterAllocationOptions& options, std::span<RegisterAllocator* const> chain) {
     using Quadrant = RegisterAllocationOptions::Quadrant;
     if (options.quadrant != Quadrant::Auto) return {options.quadrant};
     if (options.caps.vgprMsbMode == VgprMsbMode::None || !options.allocate.contains(RegType::V))
         return {Quadrant::Any};
+    if (std::none_of(chain.begin(), chain.end(), [](const RegisterAllocator* allocator) {
+            return allocator->capabilities().plansBanks;
+        }))
+        return {Quadrant::Any, Quadrant::Prefer};
     return {Quadrant::Any, Quadrant::Prefer, Quadrant::Plan};
 }
 
@@ -843,6 +848,10 @@ struct Report {
 
 /// What the refusals of one colouring tell splitting.
 struct RefusalNotes {
+    /// What each refused attempt said stopped it, with the rules it ran under.
+    /// Planned only once every attempt has refused, since a colouring makes
+    /// the plans moot.
+    std::vector<std::pair<const RuleRun*, SplitAdvice>> advice;
     /// The split that would reach each refusal, one for each block that failed.
     std::vector<SplitPlan> plans;
     /// Why an attempt that coloured kept too many split copies in loop bodies,
@@ -867,6 +876,16 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
     const RegisterAllocationOptions& options = facts.options;
     if (std::optional<std::string> problem = unsupportedCapability(function, allocator))
         return Expected<AllocationResult>::Error(*problem);
+    // quadrant=auto tried the colouring without a plan first, which is all an
+    // allocator that plans no bank would make of one.
+    using Quadrant = RegisterAllocationOptions::Quadrant;
+    const bool planOnly = bank == Quadrant::Plan && options.quadrant == Quadrant::Auto;
+    if (planOnly && !allocator.capabilities().plansBanks) {
+        return Expected<AllocationResult>::Error("@" + function.getName() + ": " +
+                                                 allocator.name() +
+                                                 " plans no bank, so quadrant=any tried what "
+                                                 "it colours");
+    }
 
     // Which treatments to try, in order. Auto tries both, because each
     // refuses kernels the other colours, and Hold first: the schedule was made
@@ -899,10 +918,10 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
 
         AllocationContext context{function,    run.ruleIntervals, facts.target, run.constraints,
                                   facts.loops, run.rules,         scope};
-        context.preferProducerQuadrant = bank == RegisterAllocationOptions::Quadrant::Prefer;
+        context.preferProducerQuadrant = bank == Quadrant::Prefer;
         PlanOutcome plan;
-        context.bankCost =
-            bank == RegisterAllocationOptions::Quadrant::Plan ? facts.bankCost() : nullptr;
+        context.bankCost = bank == Quadrant::Plan ? facts.bankCost() : nullptr;
+        context.planOnly = planOnly;
         context.planOutcome = &plan;
         SplitAdvice advice;
         if (notes != nullptr) context.splitAdvice = &advice;
@@ -927,15 +946,7 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
         }
         if (allocated.hasError()) {
             refusals.push_back(allocated.getError());
-            // Planned now, while the ranges and constraints the advice was
-            // made under are still here.
-            if (notes != nullptr && !advice.empty()) {
-                notes->plans.push_back(
-                    planSplit(SplitFacts{function, run.ruleIntervals, facts.loops, run.constraints,
-                                         facts.dominance,
-                                         options.split == RegisterAllocationOptions::Split::All},
-                              advice));
-            }
+            if (notes != nullptr && !advice.empty()) notes->advice.emplace_back(&run, advice);
             continue;
         }
         if (!commit) return allocated;
@@ -1052,7 +1063,7 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
     const std::vector<Matrix> placements =
         matrixAttempts(options.matrix, request->rules, options.allocate.contains(RegType::V));
     std::vector<std::unique_ptr<const RuleRun>> runs(placements.size());
-    const std::vector<Quadrant> banks = quadrantAttempts(options);
+    const std::vector<Quadrant> banks = quadrantAttempts(options, chain);
     std::vector<std::string> bankRefusals;
     for (const Quadrant bank : banks) {
         std::vector<std::string> placementRefusals;
@@ -1085,7 +1096,7 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                     refusals.push_back(result.getError());
                     continue;
                 }
-                if (notes != nullptr) notes->plans.clear();
+                if (notes != nullptr) notes->advice.clear();
                 RegisterAllocator* winner = allocator;
                 Quadrant winnerBank = bank;
                 std::string occupancyNote;
@@ -1171,7 +1182,19 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
         bankRefusals.push_back(message);
     }
 
-    if (notes != nullptr) notes->plans = onePlanPerBlock(std::move(notes->plans));
+    // Every attempt refused, so the advice is planned, each under the rules it
+    // was made under: the runs still hold those ranges and constraints.
+    if (notes != nullptr) {
+        const ProgramFacts& facts = *request->facts;
+        for (const auto& [run, advice] : notes->advice) {
+            notes->plans.push_back(planSplit(
+                SplitFacts{function, run->ruleIntervals, facts.loops, run->constraints,
+                           facts.dominance, options.split == RegisterAllocationOptions::Split::All},
+                advice));
+        }
+        notes->advice.clear();
+        notes->plans = onePlanPerBlock(std::move(notes->plans));
+    }
 
     if (bankRefusals.size() == 1) return Expected<Colouring>::Error(bankRefusals.front());
     std::string message =
