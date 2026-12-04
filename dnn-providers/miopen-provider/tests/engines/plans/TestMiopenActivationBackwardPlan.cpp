@@ -242,14 +242,18 @@ float gradient(PointwiseMode mode, float dy, float x)
     return dy * (1.0f - (y * y));
 }
 
-// Parameterization supplies the tier prefix; matrix cases use SCOPED_TRACE for each cell.
-class TestGpuMiopenActivationBackwardPlan : public ::testing::TestWithParam<int>
+// Matrix cases use SCOPED_TRACE for each cell.
+class TestGpuMiopenActivationBackwardPlan : public ::testing::Test
 {
+protected:
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
+    }
 };
 
-TEST_P(TestGpuMiopenActivationBackwardPlan, ExecutesNativeRoles)
+TEST_F(TestGpuMiopenActivationBackwardPlan, ExecutesNativeRoles)
 {
-    SKIP_IF_NO_DEVICES();
     HipdnnMiopenHandle handle;
     ASSERT_NO_THROW(handle.setStream(nullptr));
     ASSERT_NO_FATAL_FAILURE(
@@ -285,9 +289,8 @@ TEST_P(TestGpuMiopenActivationBackwardPlan, ExecutesNativeRoles)
         expectGradient(tanhSpec, handle, halfDy, halfX, expected, getTolerance<half>()));
 }
 
-TEST_P(TestGpuMiopenActivationBackwardPlan, RejectsInvalidBindings)
+TEST_F(TestGpuMiopenActivationBackwardPlan, RejectsInvalidBindings)
 {
-    SKIP_IF_NO_DEVICES();
     HipdnnMiopenHandle handle;
     ASSERT_NO_THROW(handle.setStream(nullptr));
     const auto plan = makePlan(createPointwiseGraph(graphSpec(PointwiseMode::SIGMOID_BWD)));
@@ -317,9 +320,8 @@ TEST_P(TestGpuMiopenActivationBackwardPlan, RejectsInvalidBindings)
     }
 }
 
-TEST_P(TestGpuMiopenActivationBackwardPlan, RejectsNullWorkspace)
+TEST_F(TestGpuMiopenActivationBackwardPlan, RejectsNullWorkspace)
 {
-    SKIP_IF_NO_DEVICES();
     HipdnnMiopenHandle handle;
     ASSERT_NO_THROW(handle.setStream(nullptr));
     const auto plan = makePlan(createPointwiseGraph(graphSpec(PointwiseMode::SIGMOID_BWD)));
@@ -331,9 +333,8 @@ TEST_P(TestGpuMiopenActivationBackwardPlan, RejectsNullWorkspace)
     ASSERT_NO_FATAL_FAILURE(mem.expectUntouched());
 }
 
-TEST_P(TestGpuMiopenActivationBackwardPlan, ExecutesWithWorkspaceBesideTheIo)
+TEST_F(TestGpuMiopenActivationBackwardPlan, ExecutesWithWorkspaceBesideTheIo)
 {
-    SKIP_IF_NO_DEVICES();
     HipdnnMiopenHandle handle;
     ASSERT_NO_THROW(handle.setStream(nullptr));
     const auto plan = makePlan(createPointwiseGraph(graphSpec(PointwiseMode::SIGMOID_BWD)));
@@ -414,9 +415,8 @@ void checkAliases(const HipdnnMiopenHandle& handle, const PointwiseGraphSpec& sp
     }
 }
 
-TEST_P(TestGpuMiopenActivationBackwardPlan, InPlaceMatches)
+TEST_F(TestGpuMiopenActivationBackwardPlan, InPlaceMatches)
 {
-    SKIP_IF_NO_DEVICES();
     HipdnnMiopenHandle handle;
     ASSERT_NO_THROW(handle.setStream(nullptr));
     for(const auto mode :
@@ -433,8 +433,4 @@ TEST_P(TestGpuMiopenActivationBackwardPlan, InPlaceMatches)
         }
     }
 }
-
-INSTANTIATE_TEST_SUITE_P(StandardActivationBackward,
-                         TestGpuMiopenActivationBackwardPlan,
-                         ::testing::Values(0));
 } // namespace

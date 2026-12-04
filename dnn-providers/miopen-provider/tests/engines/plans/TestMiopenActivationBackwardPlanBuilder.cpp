@@ -90,7 +90,7 @@ TEST_P(TestMiopenActivationBackwardPlanBuilder, DeclinesOverrideShape)
     EXPECT_FALSE(builder.isApplicable(handle, graph));
 }
 
-INSTANTIATE_TEST_SUITE_P(StandardActivationBackward,
+INSTANTIATE_TEST_SUITE_P(AllCases,
                          TestMiopenActivationBackwardPlanBuilder,
                          ::testing::ValuesIn(WORKSPACE_CASES),
                          [](const ::testing::TestParamInfo<WorkspaceCase>& info) {
