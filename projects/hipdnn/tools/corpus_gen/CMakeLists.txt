@@ -57,6 +57,7 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             "share_negative|--without-engine,--operations,.,--model-share,-0.5|1|--model-share needs a number of at least 0"
             "seed_negative|--without-engine,--operations,.,--seed,-1|1|--seed needs a number of at least 0"
             "threads_zero|--without-engine,--operations,.,--threads,0|1|--threads needs a number of at least 1"
+            "threads_too_many|--without-engine,--operations,.,--threads,257|1|--threads needs a number of at most 256, not '257'"
             "kdp_root_missing|--without-engine,--operations,${CMAKE_CURRENT_SOURCE_DIR}/operations,--operation,matmul,--kdp-root,no-such-dir|1|does not exist"
             "model_shapes_missing|--without-engine,--operations,${CMAKE_CURRENT_SOURCE_DIR}/operations,--operation,matmul,--model-shapes,no-such.csv|1|cannot be read"
             "engine_id_unsigned|--engine-id,17768770578713086094,--help|0|Usage:"

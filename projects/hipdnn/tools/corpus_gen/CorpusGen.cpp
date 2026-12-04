@@ -121,6 +121,10 @@ std::vector<std::pair<int64_t, std::string>> loadedEngines(hipdnnHandle_t handle
     return engines;
 }
 
+/// The most `--threads` takes: each thread holds a hipDNN handle and a stack, so a larger
+/// value is a typo rather than a host, and one far past it can exhaust memory before it runs.
+constexpr size_t MAX_SEARCH_THREADS = 256;
+
 struct Options
 {
     std::vector<std::string> pluginDirs;
@@ -313,12 +317,13 @@ void printHelp(const char* program)
         << "                         256 MiB). Pack and model shapes are exempt: they\n"
         << "                         are real workloads, not proposals.\n"
         << "  --max-skeleton <n>     Declared regime combinations to try (default 512)\n"
-        << "  --threads <n>          Search threads (default 1). The first pass and each\n"
-        << "                         growth round search up to n categorical combinations\n"
-        << "                         at once, each thread asking the engine through a\n"
-        << "                         hipDNN handle of its own. The output is identical,\n"
-        << "                         byte for byte, for any n. Admission and the focused\n"
-        << "                         searches (quotas, floors) stay on one thread.\n"
+        << "  --threads <n>          Search threads (default 1, at most 256). The first\n"
+        << "                         pass and each growth round search up to n\n"
+        << "                         categorical combinations at once, each thread asking\n"
+        << "                         the engine through a hipDNN handle of its own. The\n"
+        << "                         output is identical, byte for byte, for any n.\n"
+        << "                         Admission and the focused searches (quotas, floors)\n"
+        << "                         stay on one thread.\n"
         << "  --seed <n>             Reproducibility seed\n\n"
         << "A search running past a minute says on stderr where it has got to, once a\n"
         << "minute.\n\n"
@@ -512,6 +517,12 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         else if(arg == "--threads")
         {
             reader.integer(options.threads, 1);
+            if(options.threads > MAX_SEARCH_THREADS)
+            {
+                std::cerr << "--threads needs a number of at most " << MAX_SEARCH_THREADS
+                          << ", not '" << options.threads << "'\n";
+                return ParseOutcome::INVALID;
+            }
         }
         else
         {
