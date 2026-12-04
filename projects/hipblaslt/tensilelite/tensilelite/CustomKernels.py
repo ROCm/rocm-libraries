@@ -43,64 +43,74 @@ except ImportError:
 # Mapping from amdgpu_metadata arg .name -> CustomArgSemantic string
 # ---------------------------------------------------------------------------
 _METADATA_NAME_TO_SEMANTIC = {
-    "Gemm info":              "GemmInfo",
-    "kernel info":            "InternalArgs",
-    "kernel info0":           "InternalArgs",
-    "kernel info1":           "InternalArgs1",
-    "internalArgs":           "InternalArgs",
-    "numWG":                  "NumWorkGroups",
-    "D":                      "AddressD",
-    "C":                      "AddressC",
-    "A":                      "AddressA",
-    "B":                      "AddressB",
-    "MetaData":               "AddressMetadata",
-    "AddressDbg":             "DebugBuffer",
-    "AddressWS":              "AddressWorkspace",
-    "AddressFlags":           "AddressFlags",
-    "alpha":                  "Alpha",
-    "beta":                   "Beta",
-    "betapad":                "Beta",
-    "cuCount":                "ComputeUnits",
-    "ComputeUnits":           "ComputeUnits",
-    "AddressScaleA":          "AddressScaleA",
-    "AddressScaleB":          "AddressScaleB",
-    "AddressScaleZeroA":      "AddressScaleZeroA",
-    "groupSize":              "ScaleBlockSizeA",
-    "AddressScaleC":          "AddressScaleC",
-    "AddressScaleD":          "AddressScaleD",
-    "AddressMXScaleA":        "AddressMXScaleA",
-    "AddressMXScaleB":        "AddressMXScaleB",
-    "MXSA":                   "AddressMXScaleA",
-    "MXSB":                   "AddressMXScaleB",
-    "AddressScaleAlphaVec":   "AddressScaleAlphaVec",
-    "bias":                   "AddressBias",
-    "biasType":               "BiasType",
-    "StrideBias":             "StrideBias",
-    "gate":                   "AddressGateResidual",
-    "gateType":               "GateResidualType",
-    "factorDim":              "FactorDim",
-    "E":                      "AddressE",
-    "activationType":         "ActivationTypeArg",
-    "AddrAmaxOut":            "AddressAmaxOut",
-    "AmaxWS":                 "AmaxWS",
-    "AmaxSync":               "AmaxSync",
-    "dstD":                   "AddressTD",
-    "Synchronizer":           "Synchronizer",
-    "GSUSync":                "GSUSync",
-    "ItersPerTile":           "ItersPerTile",
-    "PersistentGrid":         "PersistentGrid",
-    "MagicNumberItersPerTile": "MagicNumberItersPerTile",
-    "MagicShiftItersPerTile": "MagicShiftItersPerTile",
-    "TotalIters":             "TotalIters",
-    "SKItersPerWG":           "SKItersPerWG",
-    "skGrid":                 "SKGrid",
-    "skTiles":                "SKTilesAndSplit",
-    "ESMRuntimeSupported":    "ESMRuntimeSupported",
-    "batchOffsetD":           "BatchOffsetD",
-    "batchOffsetC":           "BatchOffsetC",
-    "batchOffsetA":           "BatchOffsetA",
-    "batchOffsetB":           "BatchOffsetB",
-    "RNDSeed":                "RNDSeed",
+    "Gemm info":                                 "GemmInfo",
+    "kernel info":                               "InternalArgs",
+    "kernel info0":                              "InternalArgs",
+    "kernel info1":                              "InternalArgs1",
+    "internalArgs":                              "InternalArgs",
+    "numWG":                                     "NumWorkGroups",
+    "D":                                         "AddressD",
+    "C":                                         "AddressC",
+    "A":                                         "AddressA",
+    "B":                                         "AddressB",
+    "MetaData":                                  "AddressMetadata",
+    "AddressDbg":                                "DebugBuffer",
+    "AddressWS":                                 "AddressWorkspace",
+    "AddressFlags":                              "AddressFlags",
+    "alpha":                                     "Alpha",
+    "beta":                                      "Beta",
+    "betapad":                                   "Beta",
+    "cuCount":                                   "ComputeUnits",
+    "ComputeUnits":                              "ComputeUnits",
+    "AddressScaleA":                             "AddressScaleA",
+    "AddressScaleB":                             "AddressScaleB",
+    "AddressScaleZeroA":                         "AddressScaleZeroA",
+    "groupSize":                                 "ScaleBlockSizeA",
+    "AddressScaleC":                             "AddressScaleC",
+    "AddressScaleD":                             "AddressScaleD",
+    "AddressMXScaleA":                           "AddressMXScaleA",
+    "AddressMXScaleB":                           "AddressMXScaleB",
+    "MXSA":                                      "AddressMXScaleA",
+    "MXSB":                                      "AddressMXScaleB",
+    "AddressScaleAlphaVec":                      "AddressScaleAlphaVec",
+    "bias":                                      "AddressBias",
+    "biasType":                                  "BiasType",
+    "StrideBias":                                "StrideBias",
+    "gate":                                      "AddressGateResidual",
+    "gateType":                                  "GateResidualType",
+    "factorDim":                                 "FactorDim",
+    "E":                                         "AddressE",
+    "activationType":                            "ActivationTypeArg",
+    "AddrAmaxOut":                               "AddressAmaxOut",
+    "AmaxWS":                                    "AmaxWS",
+    "AmaxSync":                                  "AmaxSync",
+    "dstD":                                      "AddressTD",
+    "Synchronizer":                              "Synchronizer",
+    "GSUSync":                                   "GSUSync",
+    "ItersPerTile":                              "ItersPerTile",
+    "PersistentGrid":                            "PersistentGrid",
+    "MagicNumberItersPerTile":                   "MagicNumberItersPerTile",
+    "MagicShiftItersPerTile":                    "MagicShiftItersPerTile",
+    "TotalIters":                                "TotalIters",
+    "SKItersPerWG":                              "SKItersPerWG",
+    "skGrid":                                    "SKGrid",
+    "SKGrid":                                    "SKGrid",
+    "skTiles":                                   "SKTilesAndSplit",
+    "ESMRuntimeSupported":                       "ESMRuntimeSupported",
+    "TotalItems":                                "TotalItems",
+    "SKTiles":                                   "SKTiles",
+    "SKSplit":                                   "SKSplit",
+    "SKItersPerWI":                              "SKItersPerWI",
+    "HybridMagicNumberItersPerTileOrTotalItems": "HybridMagicNumberItersPerTileOrTotalItems",
+    "HybridMagicShiftItersPerTileOrSKTiles":     "HybridMagicShiftItersPerTileOrSKTiles",
+    "HybridSKItersPerWGOrSKSplit":               "HybridSKItersPerWGOrSKSplit",
+    "HybridSKGridOrSKItersPerWI":                "HybridSKGridOrSKItersPerWI",
+    "HybridSKTilesAndSplitOrSKGrid":             "HybridSKTilesAndSplitOrSKGrid",
+    "batchOffsetD":                              "BatchOffsetD",
+    "batchOffsetC":                              "BatchOffsetC",
+    "batchOffsetA":                              "BatchOffsetA",
+    "batchOffsetB":                              "BatchOffsetB",
+    "RNDSeed":                                   "RNDSeed",
 }
 
 _ACTIVATION_ARG_INDEX = {
@@ -117,10 +127,12 @@ _ACTIVATION_ARG_INDEX = {
 # solution; InternalSupportParams threads through to the kernel writer) and
 # would otherwise be popped because they're not tunable parameters.
 #
-# Provenance-only keys (Source, Version, Features) are deliberately NOT in this
-# set: getCustomKernelConfig drops them so they don't pollute the solution
-# dict, while validateCustomKernelMetadata still sees them via its independent
-# readCustomKernelConfig call.
+# Source, Version and Features are deliberately NOT in this set:
+# getCustomKernelConfig drops them so they don't pollute the solution dict, while
+# validateCustomKernelMetadata (its own readCustomKernelConfig call) and LibraryIO
+# (the raw config it passes to getCustomKernelConfig) still see them. Features SupportsBias, SupportsActivation and
+# SupportsScaleAlpha set to false make LibraryIO restrict that solution's
+# ProblemType so it rejects bias, activation and scale-alpha-vector problems.
 _PASSTHROUGH_KEYS = {"ProblemType", "InternalSupportParams", "KernelLanguage", "CustomKernelName"}
 
 def isCustomKernelConfig(config):
@@ -390,6 +402,34 @@ _HEADER_SEMANTIC_ORDER = {
     "GemmInfo": 0, "InternalArgs": 1, "InternalArgs1": 2, "NumWorkGroups": 3,
 }
 
+# The StreamK words each WorkAssignment family packs. SKGrid is the launch grid in
+# every family, so it belongs to none of them.
+_STREAMK_FAMILY_SEMANTICS = {
+    "StaticGrid": {"TotalIters", "MagicNumberItersPerTile", "MagicShiftItersPerTile",
+                   "SKItersPerWG", "SKTilesAndSplit"},
+    "DynamicWorkQueue": {"TotalItems", "SKTiles", "SKSplit", "SKItersPerWI"},
+    "Hybrid": {"HybridMagicNumberItersPerTileOrTotalItems",
+               "HybridMagicShiftItersPerTileOrSKTiles", "HybridSKItersPerWGOrSKSplit",
+               "HybridSKGridOrSKItersPerWI", "HybridSKTilesAndSplitOrSKGrid"},
+}
+
+
+def _validateStreamKFamily(kernelConfig, args):
+    """Reject a descriptor whose StreamK words belong to another WorkAssignment family.
+    """
+    workAssignment = kernelConfig.get("WorkAssignment")
+    if workAssignment not in _STREAMK_FAMILY_SEMANTICS:
+        return
+    expected = _STREAMK_FAMILY_SEMANTICS[workAssignment]
+    streamKWords = set().union(*_STREAMK_FAMILY_SEMANTICS.values())
+    for arg in args:
+        semantic = arg.get("semantic")
+        if semantic in streamKWords and semantic not in expected:
+            raise ValueError(
+                f"Custom kernel StreamK argument '{semantic}' is not a "
+                f"WorkAssignment {workAssignment} argument")
+
+
 def validateCustomPersistentArgs(kernelConfig):
     """Validate the scheduling payload of a versioned persistent descriptor."""
     version = kernelConfig.get("InternalSupportParams", {}).get("PersistentLoopArgsVersion", 0)
@@ -406,6 +446,7 @@ def validateCustomPersistentArgs(kernelConfig):
             raise ValueError(f"Persistent argument layout version {version} requires a custom-kernel argument descriptor")
         return
     args = descriptor.get("args", [])
+    _validateStreamKFamily(kernelConfig, args)
     persistentGridArgIndices = [i for i, arg in enumerate(args) if arg.get("semantic") == "PersistentGrid"]
     if version == 0:
         if persistentGridArgIndices:
@@ -414,7 +455,9 @@ def validateCustomPersistentArgs(kernelConfig):
     if version == 2:
         expected = ["ItersPerTile", "MagicNumberItersPerTile", "MagicShiftItersPerTile",
                     "SKItersPerWG", "SKGrid", "SKTilesAndSplit"]
-        forbidden = {"PersistentGrid", "TotalIters", "AddressSynchronizer", "Synchronizer", "GSUSync"}
+        forbidden = ({"PersistentGrid", "TotalIters", "AddressSynchronizer", "Synchronizer", "GSUSync"}
+                     | _STREAMK_FAMILY_SEMANTICS["DynamicWorkQueue"]
+                     | _STREAMK_FAMILY_SEMANTICS["Hybrid"])
         scheduling = [(i, arg) for i, arg in enumerate(args)
                       if arg.get("semantic") in set(expected) | forbidden]
         if ([arg.get("semantic") for _, arg in scheduling] != expected
@@ -433,9 +476,11 @@ def validateCustomPersistentArgs(kernelConfig):
         if descriptor.get("workspaceType", "None") not in ("None", "StreamKWithReduction"):
             raise ValueError("StreamK version-2 requires tree partial workspace")
         return
-    legacy = {"MagicNumberItersPerTile", "MagicShiftItersPerTile", "TotalIters",
-              "SKItersPerWG", "SKGrid", "SKTilesAndSplit", "AddressWorkspace", "AddressFlags",
-              "AddressSynchronizer", "Synchronizer", "GSUSync"}
+    legacy = ({"MagicNumberItersPerTile", "MagicShiftItersPerTile", "TotalIters",
+               "SKItersPerWG", "SKGrid", "SKTilesAndSplit", "AddressWorkspace", "AddressFlags",
+               "AddressSynchronizer", "Synchronizer", "GSUSync"}
+              | _STREAMK_FAMILY_SEMANTICS["DynamicWorkQueue"]
+              | _STREAMK_FAMILY_SEMANTICS["Hybrid"])
     scheduling = [(i, arg) for i, arg in enumerate(args)
                   if arg.get("semantic") in legacy | {"ItersPerTile", "PersistentGrid"}]
     if (len(scheduling) != 2
@@ -559,7 +604,7 @@ def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig):
     }
 
 def getCustomKernelConfig(
-    kernelName: str, internalSupportParams: dict, directory: str = None
+    kernelName: str, internalSupportParams: dict, directory: str = None, kernelConfig: dict = None
 ) -> dict:
     """
     Retrieves and validates the configuration for a custom kernel.
@@ -569,6 +614,8 @@ def getCustomKernelConfig(
         internalSupportParams: A dictionary of internal support parameters to be merged with the kernel configuration.
         directory: Optional directory where custom kernel files are located.
             Defaults to bundled package resources.
+        kernelConfig: The custom.config already read with readCustomKernelConfig; it is modified in place.
+            Read from the kernel when None.
 
     Returns:
         dict: The validated configuration dictionary for the custom kernel.
@@ -576,7 +623,8 @@ def getCustomKernelConfig(
     Raises:
         RuntimeError: If the custom kernel configuration is missing required fields or if there is an error reading the configuration.
     """
-    kernelConfig = readCustomKernelConfig(kernelName, directory)
+    if kernelConfig is None:
+        kernelConfig = readCustomKernelConfig(kernelName, directory)
     if "InternalSupportParams" not in kernelConfig:
         raise RuntimeError(f"Custom kernel {kernelName} config must have 'InternalSupportParams'")
 

@@ -5,7 +5,7 @@
 > It links the RFC's sections directly; the [test-plans index](README.md) lists the plans. The generator
 > is the source of truth for counts and budgets: `generate_sdpa_bwd_bundles.py --bundle-dir
 > dnn-providers/integration-tests/integration-test-bundles --dry-run --report`
-> declares 5,081 cases, 4,964 written (quick 57, PR 1,204, nightly 945, full 2,758; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
+> declares 5,085 cases, 4,968 written (quick 57, PR 1,205, nightly 945, full 2,761; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
 > (§4.2) are tracked under ALMIOPEN-3035: DEF-01 is ALMIOPEN-3036, DEF-02 ALMIOPEN-3037,
 > DEF-03 ALMIOPEN-3046, DEF-04 ALMIOPEN-3039, DEF-05 and DEF-08 ALMIOPEN-3038, DEF-06
 > ALMIOPEN-3043 and DEF-07 ALMIOPEN-3044.
@@ -79,10 +79,11 @@ stay because the plan and the generator cite them.
 | Item | Where it belongs |
 |---|---|
 | The forward op | `sdpa-fwd.md` (ALMIOPEN-2893) |
-| cuDNN backward features with no schema field: sinks and dSink (ALMIOPEN-3020), `rng_dump`, `score_mod`, `max_total_seq_len_q/kv`, `deterministic_algorithm(true)`, the FP8 backward node, paged K/V, block-sparse masks | frontend unit tests of rule R0 (`SdpaBackwardAttributes.hpp:565-629`) |
-| Engine knobs (accumulator type, rounding mode); kernel-internal tests | provider unit tests; the kernel project |
+| cuDNN backward features with no schema field: `score_mod`, the FP8 backward node, paged K/V, block-sparse masks | frontend unit tests of rule R0 (`SdpaBackwardAttributes.hpp`, `hasUnsupportedUsage()`) |
+| Sinks and dSink (ALMIOPEN-3020), `rng_dump`, `max_total_seq_len_q/kv`, `is_deterministic_algorithm`: schema fields since ALMIOPEN-3184 | frontend unit tests (`TestSdpaBwdNode`, `TestSdpaBackwardAttributes`); reference tests (`TestCpuFpReferenceSdpa*`, `TestGpuSdpaBwdSink*`); engine declines in the provider unit tests |
+| Engine knobs (accumulator type, rounding mode); kernel-internal tests | provider tests: the unit tests check knob plumbing and declines; the provider GPU test `IntegrationGpuSdpaBackward.cpp` checks the A16 accumulator against the CPU reference; the kernel project |
 | Exhaustive generation and fuzzing; release-train testing | the separate tool (§7); release readiness |
-| The provider-local C++ test `IntegrationGpuSdpaBackward.cpp` | retired by the bundle PR that lands this plan |
+| The provider-local C++ test `IntegrationGpuSdpaBackward.cpp` | kept: it runs the engine knobs (A16), which no bundle sets, and gfx950 until gfx950 claims land |
 
 ---
 
@@ -192,7 +193,9 @@ hipDNN's contract is cuDNN's semantics. In order of authority: `Attention.md:360
 | SEM-010 dead rows | O = 0, Stats = −inf, no contribution | aligned |
 | SEM-011 Stats | natural log, FP32, [B,Hq,Sq,1] | rank 3 or 4 |
 | SEM-014 dBias | sum of unscaled dS over broadcast dims | aligned |
-| SEM-015 dropout | explicit mask form; Philox needs `rng_dump` | explicit mask modelled; Philox declined |
+| SEM-015 dropout | explicit mask form; Philox needs `rng_dump` | explicit mask modelled; Philox served only with a backward `rng_dump` |
+| SEM-022 sinks | dSink = −Σ exp(sink − LSE) · D over live rows; sink and dSink FLOAT, or BFLOAT16/HALF equal to Q's data type | modelled in both dtypes |
+| SEM-029 determinism, `max_total_seq_len` | `is_deterministic_algorithm` reaches engines; the totals are the packed token spans and need a ragged tensor | accepted; totals not read |
 | SEM-021 ALiBi | cuDNN form, TOP_LEFT causal only | aligned |
 
 Open points: dQ, dK and dV at padded positions are expected to be 0 until a SEM entry decides (the
@@ -224,7 +227,7 @@ rejection probe.
 | T11 | dBias | dims and dtype = Bias; sum of the unscaled dS over the broadcast dims (SEM-014); explicit dims; packed and padded row pitch | ready | PR |
 | T12 | Scale tensor | one FLOAT element, compile-time constant or runtime pass-by-value (RFC 0016; the backend applies the plugin API 1.2.0 floor itself, so bundles keep `min_required_engine_api_version` 1.0.0), value 0.5 (neither 1.0 nor 1/√Dqk); a device-memory scale is illegal (R12); exclusive with `attn_scale_value` (R11) | ready | Q |
 | T13 | seq_len_q, seq_len_kv | INT32 [B,1,1,1], per-batch values (G13); both required with `padding_mask` (R10) | HG4 | PR (rejection probe); gated → PR |
-| T14 | Seed, Offset | one INT32 or INT64 element (Philox dropout) | none: the backward schema has no `rng_dump` | — |
+| T14 | Seed, Offset | one INT32 or INT64 element, every dim 1, host or device (Philox dropout) | none: no engine writes a backward `rng_dump`; the references apply one when given | — |
 | T15, T16 | Dropout mask, scale, scale_inv | mask [{B,1},{Hq,1},Sq,Skv] (R9) with values {0,1} (the references need FLOAT); s = 1/(1−p) with scale_inv = 1−p; scale_inv absent; scale_inv without a mask is U | HG4 | PR (rejection probe); gated → PR |
 | T17 | Ragged offsets | INT32 (B+1,1,1,1) on each ragged tensor; multiplier ≥ 1; THD packing (G14) | HG20 | gated → N |
 | T18 | Layout family (innermost stride 1) | packed BHSD; packed BSHD (every corpus graph); sequence stride D + 8; interleaved QKV (BS3HD); each tensor on its own (B,H,S) permutation; random 0–8 element gaps per axis; B = H = 1 (BHSD equals BSHD) | ready | Q |
@@ -248,7 +251,7 @@ rejection probe.
 | A9, AW6 | `padding_mask` | true with both seq_len tensors; false with both is padding (SEM-008 extension, cuDNN rejects); true without seq_len is illegal (R10) | HG4 | gated → PR |
 | A10 | `dropout_probability` | unset; 0 (probe; no dropout, SEM-015); 0 < p < 1 with seed and offset (Philox); p without RNG state, p ≥ 1, p < 0, NaN, or p with a mask is U (IVP7) | 0: ready (both references model it as no dropout, SEM-015); Philox: none | Q (gated) |
 | A11 | Node `compute_data_type` | FLOAT; HALF, BFLOAT16, DOUBLE (listed: each needs its own tolerance class); unset on node and graph is illegal | ready (FLOAT) | Q (FLOAT) |
-| A12, A13 | Node name; cuDNN-parity setters with no schema field | no semantic effect, not swept; rejected by R0 | — | unit tests |
+| A12, A13 | Node name; `score_mod` setters (recorded unsupported) | no semantic effect, not swept; rejected by R0 | — | unit tests |
 
 ### 2.3 Geometry
 
@@ -744,17 +747,20 @@ probe) and PRB-G01 (Sq = Skv = 1). A third, PRB-R01 (p = 0), also
 runs at quick: both references model p = 0 as no dropout (SEM-015), so an accepting engine is
 checked against them.
 
+The attention-sink probes SK01 to SK04 (T25, T26) sit at PR, with the golden sink bundles of
+`standard/SdpaBackward/Golden/Sink`: each is a graph or golden-data case, and quick is paid for in every run of every tier.
+
 Cases generated (own level / cumulative):
 
 | Level | `Default` | Other topologies | Own | Cumulative | Claim | Probe | Regression | Distinct geometries |
 |---|---|---|---|---|---|---|---|---|
 | quick | 54 | 3 | **57** | 57 | 38 | 3 | 16 | 21 |
-| PR | 1,182 | 22 | **1,204** | 1,261 | 162 | 1,039 | 3 | 839 |
-| nightly | 898 | 47 | **945** | 2,206 | 161 | 784 | 0 | 479 |
-| full | 2,681 | 77 | **2,758** | 4,964 | 247 | 2,511 | 0 | 1,396 |
+| PR | 1,179 | 26 | **1,205** | 1,262 | 162 | 1,040 | 3 | 839 |
+| nightly | 898 | 47 | **945** | 2,207 | 161 | 784 | 0 | 479 |
+| full | 2,684 | 77 | **2,761** | 4,968 | 247 | 2,514 | 0 | 1,396 |
 
-Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 38, M 1,054,
-H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,693, H 4, X 7 (M includes the HF cases).
+Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 42, M 1,051,
+H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,696, H 4, X 7 (M includes the HF cases).
 2,476 distinct geometries in all.
 `--report` prints these counts; the measured run (§4.5) fixes them.
 
@@ -940,8 +946,56 @@ fill, `--test-engine ASM_SDPA_ENGINE` with claims enforced, the engine TOML and 
 quarantine, one process instead of two shards. All 553 SdpaBackward tests ran in 43.3 s: quick
 2.4 s, PR 2.8 s, nightly 16.5 s, full 21.4 s. 289 executed and passed against the GPU reference, 15
 expected rejections were rejected, 226 were declined and 23 hit the DEF skips; no test failed and no
-claim broke. An MI355X (gfx950) run had no failure: ASM_SDPA_ENGINE declines every backward graph
-there.
+claim broke. That run predates the AITER v0.1.29 kernels (§4.6), which accept more gfx942 graphs, so
+the next run changes these counts. No gfx950 run of the bundles is recorded yet.
+
+### 4.6 ASM_SDPA_ENGINE scope
+
+*Non-normative.* What ASM_SDPA_ENGINE serves decides which cases it runs; every other case is a
+decline (a SKIP). The engine runs the prebuilt assembly backward kernels of AITER (AI Tensor Engine
+for ROCm) v0.1.29 on gfx942 (MI300X) and gfx950 (MI355X). It follows AITER's choice between those
+kernels and CK (Composable Kernel): a graph AITER sends to CK, the engine declines. Its support
+claims name gfx942 only; gfx950 claims wait for a gfx950 run.
+
+| Item | gfx942 | gfx950 |
+|---|---|---|
+| Mode | batch | batch |
+| IO dtype | BF16 or FP16, equal on the eight IO tensors; Stats FLOAT | same |
+| Heads | Hq = Hk = Hv | same |
+| Head dims | Dqk = Dv, a multiple of 8, 64 ≤ D ≤ 192 | Dqk = Dv, a multiple of 8, 64 < D ≤ 128; or Dqk 192 with Dv 128 |
+| Masks (kernel ordinals) | 0 none; 1 causal TL; 2 causal BR; 3 band (sliding window), TL or BR | 0 none; 1 causal TL; 2 causal BR; 3 band TL; 4 band BR |
+| Bands | 64 < Dqk ≤ 128 | Dqk ≤ 128 |
+| dQ accumulator | A32 (FP32, default); A16 (16-bit) by knob | same |
+
+The accumulator comes from the engine knob `hipkernel.sdpa.bwd.accumulator_type` (`a32` or `a16`).
+The bundles run the default, A32. The provider GPU test `IntegrationGpuSdpaBackward.cpp` runs A32 and
+A16 on both architectures against the CPU backward reference (Out of scope here). It fills each input
+tensor from its own seed, checks each accumulator against its own tolerance, and has Smoke and
+Comprehensive tiers. The A16 kernels serve fewer graphs: on gfx942 they need Sq = Skv, Skv a multiple
+of 64, matching Q/dO and K/V strides, and every Q, K, V, dO, dK and dV tensor within 2^32 bytes, and
+neither arch ships A16 kernels for every mask and head dim. Plan build fails with BAD_PARAM for an A16
+request those kernels cannot serve.
+
+The engine declines:
+
+- group (varlen) mode: `seq_len_q`/`seq_len_kv` tensors, `padding_mask` and ragged offsets;
+- GQA and MQA (grouped-query and multi-query attention, Hk ≠ Hq), and Hv ≠ Hk;
+- dropout: a non-zero `dropout_probability`, a dropout mask, seed and offset;
+- bias (`attn_mask_tensor_uid`) and dBias;
+- ALiBi;
+- the head dims and bands AITER sends to CK: every head-dim pair and band outside the table;
+- the graphs of DEF-01, -02, -04 and -05 (§4.2) and a non-positive scale (DEF-06).
+
+Deterministic mode has no backward schema field (Out of scope), so no graph requests it; AITER's
+assembly backward serves it on gfx1250 only. Two cases AITER sends to CK are served on purpose: Sq ≤ 16
+on gfx942 and gfx950 (AITER's choice there is for speed, not correctness), and gfx942 bands with left
+bound 0 and right bound 0 or unbounded (AITER's Python gate does not count them as windows; the band
+kernel computes them).
+
+A dispatch outside the
+[Verified Kernel Matrix](../../../hip-kernel-provider/src/engines/asm_sdpa_engine/asm/asm_kernels/README.md#verified-kernel-matrix)
+(kernels that passed the provider's backward GPU tests on MI300X and MI355X in PR #15484, run at
+their own head dims) logs a WARN on its first dispatch.
 
 *Non-normative, 2026-11-10,* the HF census PR: two MI300X GPUs (gfx942) of one node, two GTest
 shards, otherwise configured as above, with O and Stats derived by the reference executors
@@ -1008,7 +1062,7 @@ to 1708× its seed tolerance; GL-10 pins SEM-001. GQA is G-C: the CPU reference 
 | MQA, Hk ≠ Hv, model GQA ratios | GL-12; the live CPU reference | a grouping defect escapes |
 | ALiBi | PRB-M04 (PR), X10 (full) and four HF cases run live; no golden case | a backward ALiBi defect escapes the live references |
 | Ragged (THD) | nothing live yet: PRB-P06 waits for HG20 | the generator writes ragged backward and PRB-P06's gate opens |
-| Philox dropout | nothing: no reference models it | the API gains `rng_dump` |
+| Philox dropout | nothing live: the references apply a backward `rng_dump` when given one, but no engine writes it | an engine emits a backward `rng_dump` |
 | #14358's `padneq_window_br`, `padneq_dbias_batch`; a row dead by a −inf bias | GL-16a, GL-14; REG-14 and #14358 unit tests | a padding defect with a window or dBias escapes; never for −inf in a bias |
 
 **Dead rows.** RFC 0022 §12.2 treats −inf in an SDPA stats tensor, on exactly the rows the case
@@ -1128,9 +1182,11 @@ output is finite and its class holds.
   an unwritten element fails; the gradients are finite by contract (SEM-010).
 - **Exact zeros** of dead rows, unattended keys and padded positions need HG9: allclose proves only
   |x| ≤ atol. **Output slack:** a write into the gaps of a strided output passes until HG19.
-- **Determinism** is not promised (R0 rejects `deterministic_algorithm(true)`); every run must pass
-  its class, and repeat-and-compare (I5) fails a run-to-run difference above the class atol. Until
-  I5, DEF-02a runs three times in its own level-YAML category (`extra_args: ['--gtest_repeat=3']`).
+- **Determinism** is promised only for a graph with `is_deterministic_algorithm` set (SEM-029): an engine
+  that cannot guarantee it declines the graph, and one that accepts it is expected to repeat bitwise. For every
+  other graph every run must pass its class, and repeat-and-compare (I5) fails a run-to-run difference above
+  the class atol. Until I5, DEF-02a runs three times in its own level-YAML category
+  (`extra_args: ['--gtest_repeat=3']`).
 
 ### 6.4 Reference and harness prerequisites
 
