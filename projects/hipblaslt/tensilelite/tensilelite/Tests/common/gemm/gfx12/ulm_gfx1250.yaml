@@ -1,0 +1,755 @@
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported by arch
+GlobalParameters:
+  PrintSolutionRejectionReason: False
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 0
+  ValidationMaxToPrint: 4      # maximum number of mismatches to print
+  ValidationPrintValids: False # print matches too
+  PruneSparseMode: 0
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: False
+  Architecture: gfx1250
+  KeepBuildTmp: False
+  PrintLevel: 2
+  CodeObjectVersion: "4"
+
+BenchmarkProblems:
+
+  # bf16 TN
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [256, 256, 1, 128]
+          - Exact: [256, 256, 1, 64]
+          - Exact: [257, 129, 1, 256]
+          - Exact: [256, 256, 1, 97]
+          - Exact: [257, 129, 1, 97]
+
+  # bf16 NT
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [256, 256, 1, 128]
+          - Exact: [256, 256, 1, 64]
+          - Exact: [257, 129, 1, 256]
+          - Exact: [256, 256, 1, 97]
+          - Exact: [257, 129, 1, 97]
+
+  # bf16 NN
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [256, 256, 1, 128]
+          - Exact: [256, 256, 1, 64]
+          - Exact: [257, 129, 1, 256]
+          - Exact: [256, 256, 1, 97]
+          - Exact: [257, 129, 1, 97]
+
+  # bf16 TT
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [256, 256, 1, 128]
+          - Exact: [256, 256, 1, 64]
+          - Exact: [257, 129, 1, 256]
+          - Exact: [256, 256, 1, 97]
+          - Exact: [257, 129, 1, 97]
+
+  # f8 TN
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 385]
+          - Exact: [257, 129, 1, 385]
+
+  # f8 NT
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 385]
+          - Exact: [257, 129, 1, 385]
+
+  # f8 NN
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 385]
+          - Exact: [257, 129, 1, 385]
+
+  # f8 TT
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2, 2,  2, 2]
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 385]
+          - Exact: [257, 129, 1, 385]
+
+  # mxf8 TN
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - TDMFuse: [0, 1, 2, 3]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 416]
+          - Exact: [257, 129, 1, 416]
+
+  # mxf8 TN at DepthU 512 -- the TDM ITERATE x TDMSplit diagonal.
+  #
+  # The derived VectorWidth is 4, so DepthU*bpe*VW = 2048 exceeds the 1024 B pad_interval and
+  # both operands enter iterate mode.  A DU split then packs the LDS image to a DepthU/2 row
+  # while the walk must still count MT/numComp rows.  DepthU 256 cannot reach this -- it gives
+  # exactly 1024, which is not > 1024, so every other block here is TDMIM0.
+  #
+  # Its own block rather than a second DepthU on the block above, and TDMFuse pinned to 0,
+  # because iterate mode costs 4 SGPRs per descriptor set (Group2/3) that DepthU 256 does not
+  # pay: MacroTile 128 reaches 104 of the 106 at TDMFuse 0, and TDMFuse 1/2/3 then overflow in
+  # `cmpNamedArgTypeEq` / `computeStoreSrdStart`.  That ceiling is pre-existing -- measured
+  # identical with and without the iterate split fix -- and is deliberately left alone here;
+  # widening the block above to DepthU 512 would have added 7920 failing kernels.
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [512]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - TDMFuse: [0]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 672]   # tail: DepthU + MatrixInstK + ASEM(32)
+          - Exact: [257, 129, 1, 672]   # edge+tail: both forks clamp one descriptor
+
+  # mxf8 TN, scales on A only -- B's scale operand reads the all-ones ValuMXSDummy
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 0
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - TDMFuse: [0, 1, 2, 3]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 416]
+          - Exact: [257, 129, 1, 416]
+
+  # mxf8 TN, scales on B only -- the mirror, A's scale operand takes the dummy
+  -
+    -
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 0
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 4,  2, 2]
+        - DepthU: [256]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - LDSTrInst: [false, true]
+        - LDSSegmentInterleave: [0, 1]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 3]
+        - ScheduleIterAlg: [4]
+        - VectorWidthA: [-1, 1, 2, 4]
+        - VectorWidthB: [-1, 1, 2, 4]
+        - TDMSplitA: [0, 1, 2]
+        - TDMSplitB: [0, 1, 2]
+        - TDMFuse: [0, 1, 2, 3]
+        - WmmaInnerOrder: [1, 2, 3, 4, 5, 6]
+        - WmmaOuterOrder: [-1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 256]
+          - Exact: [257, 129, 1, 1024]
+          - Exact: [256, 256, 1, 416]
+          - Exact: [257, 129, 1, 416]
+
+  #######################################
+  # MXF8F4 TN -- the PAIRED LDS layout.  The mxf8 groups above are all segment-ALIGNED, so
+  # they never take the paired layout and never define the per-descriptor-set swap masks.
+  # TDMFuse=1 seats a scale on a data tensor's set, which is the row those masks are named
+  # from; without this group no kernel here exercises that naming.
+  #######################################
+  -
+    -
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4,  4,  1, 4]   # 64x256, waves [1,4]
+        - DepthU: [512]
+        - TDMInst: [3]
+        - TDMSplit: [False]
+        - PrefetchGlobalRead: [1, 2]
+        - TDMFuse: [0, 1]
+        - HalfPLR: [0]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - InitCIterWmma: [0]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadMetadata: [0]
+        - LDSTrInst: [False]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [False]
+        - DirectToVgprSparseMetadata: [False]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+        - ClusterDim: [[1, 1]]
+        - LDSSegmentInterleave: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 512]
+          - Exact: [512, 1024, 1, 1024]
+        - ActivationArgs:
+          - [Enum: none]
