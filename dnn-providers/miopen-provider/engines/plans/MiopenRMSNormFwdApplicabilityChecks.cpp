@@ -12,12 +12,14 @@
 #include <set>
 #include <string>
 
+#include "Workarounds.hpp"
+#include "engines/plans/MiopenRMSNormFwdApplicabilityChecks.hpp"
+#include <hipdnn_flatbuffers_sdk/data_objects/rmsnorm_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
-
-#include "Workarounds.hpp"
-#include "engines/plans/MiopenRMSNormFwdApplicabilityChecks.hpp"
+#include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 
 namespace miopen_plugin::rmsnorm_fwd_applicability
 {
@@ -111,7 +113,7 @@ void checkRowMajor(const TensorAttributes& tensor, const char* label, int64_t ui
                     + ") must be packed row-major; channels-last, padded and overlapping layouts "
                       "are not supported");
         }
-        expected = checkedMultiply(expected, dim, label, " tensor element count overflows int64");
+        expected *= dim;
     }
 }
 
@@ -124,7 +126,7 @@ struct TensorInfo
 
 } // namespace
 
-RMSNormFwdConfig resolve(const IGraph& opGraph)
+void validate(const IGraph& opGraph)
 {
     if(opGraph.nodeCount() != 1)
     {
@@ -132,7 +134,6 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
     }
     if(!opGraph.hasOnlySupportedAttributes(
            std::set<NodeAttributes>{NodeAttributes::RMSNormAttributes})
-       || opGraph.getNodeWrapper(0).attributesType() != NodeAttributes::RMSNormAttributes
        || opGraph.getNodeWrapper(0).attributes() == nullptr)
     {
         decline("graph contains unsupported node attributes");
@@ -352,32 +353,21 @@ RMSNormFwdConfig resolve(const IGraph& opGraph)
     }
 
     int64_t outer = 1;
-    int64_t inner = 1;
-    for(flatbuffers::uoffset_t i = 0; i < xDims.size(); ++i)
+    for(size_t i = 0; i < k; ++i)
     {
-        auto& product = static_cast<size_t>(i) < k ? outer : inner;
-        product = checkedMultiply(product, xDims[i], "x", " tensor element count overflows int64");
+        outer *= xDims[static_cast<flatbuffers::uoffset_t>(i)];
     }
     if(WORKAROUND_ALMIOPEN_3569_DECLINES_ROWS(outer))
     {
         decline("at most 16777215 rows are supported (a known MIOpen limitation)");
     }
-
-    return RMSNormFwdConfig{dataType,
-                            outer,
-                            inner,
-                            xUid,
-                            scaleUid,
-                            yUid,
-                            realInvRms != nullptr ? invUid : std::nullopt,
-                            epsilon};
 }
 
 bool isSupported(const IGraph& opGraph)
 {
     try
     {
-        resolve(opGraph);
+        validate(opGraph);
         return true;
     }
     catch(const std::exception& e)

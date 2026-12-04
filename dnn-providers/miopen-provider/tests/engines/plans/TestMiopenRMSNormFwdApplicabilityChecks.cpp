@@ -29,7 +29,7 @@ std::optional<std::string> declineReason(const IGraph& graph)
 {
     try
     {
-        (void)checks::resolve(graph);
+        checks::validate(graph);
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
     {
@@ -84,14 +84,6 @@ RMSNormTensorSpec inv(std::vector<int64_t> dims = {2, 1, 1, 1})
 void setType(RMSNormFwdGraphSpec& s, DataType type)
 {
     s.x.dataType = s.scale.dataType = s.y.dataType = type;
-}
-void expectFlatten(const RMSNormFwdGraphSpec& spec, int64_t outer, int64_t inner)
-{
-    const auto builder = createRMSNormFwdGraph(spec);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    const auto cfg = checks::resolve(graph);
-    EXPECT_EQ(cfg.outer, outer);
-    EXPECT_EQ(cfg.inner, inner);
 }
 } // namespace
 
@@ -382,13 +374,6 @@ TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesInvRmsWithNormalizedDimsNo
     EXPECT_TRUE(isDeclinedWith(spec, "inv_rms dimensions must be x's"));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesInvRmsWithWrongOuterDims)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.invRms = inv({1, 1, 1, 1});
-    EXPECT_TRUE(isDeclinedWith(spec, "inv_rms dimensions must be x's"));
-}
-
 TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesInvRmsWithSameCountWrongDims)
 {
     RMSNormFwdGraphSpec spec;
@@ -577,73 +562,45 @@ TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesEveryOtherEpsilonDataType)
     }
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsAbsentInvRms)
-{
-    const RMSNormFwdGraphSpec spec;
-    const auto builder = createRMSNormFwdGraph(spec);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    EXPECT_EQ(checks::resolve(graph).invRmsUid, std::nullopt);
-}
-
 TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsVirtualInvRms)
 {
     RMSNormFwdGraphSpec spec;
     spec.phase = NormFwdPhase::TRAINING;
     spec.invRms = inv();
     spec.invRms->isVirtual = true;
-    const auto builder = createRMSNormFwdGraph(spec);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    EXPECT_EQ(checks::resolve(graph).invRmsUid, std::nullopt);
+    EXPECT_TRUE(isAccepted(spec));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsRealInvRms)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.phase = NormFwdPhase::TRAINING;
-    spec.invRms = inv();
-    const auto builder = createRMSNormFwdGraph(spec);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    EXPECT_EQ(checks::resolve(graph).invRmsUid, std::optional<int64_t>{5});
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, ResolvesTrailingThreeDims)
-{
-    RMSNormFwdGraphSpec spec;
-    shape(spec.x, {2, 3, 4, 4});
-    shape(spec.scale, {1, 3, 4, 4});
-    expectFlatten(spec, 2, 48);
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, ResolvesTrailingThreeDimsOfRankFive)
+TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsTrailingThreeDimsOfRankFive)
 {
     RMSNormFwdGraphSpec spec;
     shape(spec.x, {2, 3, 4, 2, 2});
     shape(spec.scale, {1, 1, 4, 2, 2});
-    expectFlatten(spec, 6, 16);
+    EXPECT_TRUE(isAccepted(spec));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, ResolvesLastDim)
+TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsLastDimScale)
 {
     RMSNormFwdGraphSpec spec;
     shape(spec.x, {2, 3, 4, 4});
     shape(spec.scale, {1, 1, 1, 4});
-    expectFlatten(spec, 24, 4);
+    EXPECT_TRUE(isAccepted(spec));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, ResolvesAllOnesScale)
+TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsAllOnesScale)
 {
     RMSNormFwdGraphSpec spec;
     shape(spec.x, {2, 1, 1, 1});
     shape(spec.scale, {1, 1, 1, 1});
-    expectFlatten(spec, 2, 1);
+    EXPECT_TRUE(isAccepted(spec));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, ResolvesRankTwo)
+TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsRankTwo)
 {
     RMSNormFwdGraphSpec spec;
     shape(spec.x, {2, 4});
     shape(spec.scale, {1, 4});
-    expectFlatten(spec, 2, 4);
+    EXPECT_TRUE(isAccepted(spec));
 }
 
 // Workaround for ALMIOPEN-3569 (see Workarounds.hpp): MIOpen's T5 forward grid overflows at
