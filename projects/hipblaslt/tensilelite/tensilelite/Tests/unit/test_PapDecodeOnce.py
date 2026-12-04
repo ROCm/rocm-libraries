@@ -228,7 +228,7 @@ def test_decode_leaf_is_pure_and_reads_no_scratch_before_writing_it(monkeypatch,
 
 @pytest.mark.parametrize("change,reason", [
     (dict(PrefetchGlobalRead=1), "no no-global-load loop"),
-    (dict(SuppressNoLoadLoop=1), "no no-global-load loop"),
+    (dict(HalfPLR=1, SuppressNoLoadLoop=1, ReuseAcrossPersistent=1), "HalfPLR loop entry"),
     (dict(SpaceFillingAlgo=[1]), "space-filling"),
     (dict(enableTDMA=False, enableTDMB=False), "buffer-load"),
     (dict(WorkAssignment="DynamicWorkQueue"), "no next-tile record"),
@@ -238,12 +238,14 @@ def test_ngll_decode_reasons(monkeypatch, change, reason):
     base = dict(PrefetchAcrossPersistent=1, SpaceFillingAlgo=[], ClusterDim=[1, 1], WorkAssignment="StaticGrid",
                 TileProcessingStrategy=strategy, PrefetchGlobalRead=2, SuppressNoLoadLoop=0,
                 enableTDMA=True, enableTDMB=True,
-                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0)
+                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0,
+                HalfPLR=0, UseCustomMainLoopSchedule=0, ReuseAcrossPersistent=0)
     monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: processing)
     writer = _RecordWriter(processing)
     assert writer.papNgllDecodeUnsupportedReason(base) is None
-    # A DataParallel cluster decodes branch-free.
+    # A DataParallel cluster decodes branch-free; HalfPLR decodes at its loop entry.
     assert writer.papNgllDecodeUnsupportedReason(dict(base, ClusterDim=[2, 1])) is None
+    assert writer.papNgllDecodeUnsupportedReason(dict(base, HalfPLR=1, SuppressNoLoadLoop=1)) is None
     got = writer.papNgllDecodeUnsupportedReason(dict(base, **change))
     assert got and reason in got, got
 
@@ -260,3 +262,20 @@ def test_a_leaf_that_does_not_fit_falls_back_to_the_serial_decode(_gp_gfx1250, g
     assert "NGLL decoded the next tile?" not in pap and "label_PapRecordReady" not in pap
     written = {m.group(1) for l in _lines(pap) for m in [re.match(r"\S+ s\[sgpr(PapNext\w+)\]", l)] if m}
     assert written == set(_record_regs(asm)) and written
+
+
+def test_cluster_halfplr_pap_decodes_the_next_tile_at_the_loop_entry(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """HalfPLR has no NGLL: the decode leaf heads the unrolled loop's first trip, so the
+    PAP block before the last trip programs the next tile from the record, with no
+    divide and no borrowed tile identity."""
+    _, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                       ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1)
+    assert asm, capsys.readouterr().out
+    entry = asm[re.search(r"^label_ReturnFromHalfPlrPAP_0:", asm, re.M).end():]
+    entry = entry[:re.search(r"^label_LoopBeginL:", entry, re.M).start()]
+    assert "PAP record holds the next tile" in entry
+    block = asm[re.search(r"^label_HalfPlrPrefetchAcrossPersistent:", asm, re.M).end():]
+    ready = block[re.search(r"^label_PapRecordReady\w*:", block, re.M).end():]
+    ready = ready[:re.search(r"^label_PersistentSkipPrefetch\w*:", ready, re.M).start()]
+    assert "tensor_load_to_lds" in ready
+    assert not re.search(r"v_rcp_iflag_f32|v_cvt_f32_u32|for PAP restore|swap: next \^ current", ready)

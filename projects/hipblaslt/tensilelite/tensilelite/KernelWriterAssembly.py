@@ -11322,6 +11322,7 @@ class KernelWriterAssembly(KernelWriter):
       if loopIdx == self.states.unrollIdx:
         module.add(self.callHalfPlrPrefetchAcrossPersistent(
             kernel, 0))
+        module.add(self.halfPlrPapDecodeLeaf(kernel))
 
       if kernel["ExpertSchedulingMode"] > 0:
         enableESMInstr = SSetRegIMM32B32(dst=HWRegContainer(reg="26", value=[0,2]), src=int(kernel["ExpertSchedulingMode"]), comment="enable expert scheduling mode")
