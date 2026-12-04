@@ -13,7 +13,6 @@ import pytest
 
 pytest.importorskip("pandas")
 
-from uhd_gen.__main__ import main
 from uhd_gen.provenance import validate_provenance
 from uhd_gen.restamp import (
     GENERIC_KIND,
@@ -41,17 +40,32 @@ REMEDIES = [
 ]
 
 
-def _kernel(name, identity):
+def _kernel(name, digest):
+    """A KPACK kernel as engineSelectorDocument() describes one: no source file, its code
+    object located by a TOC key and pinned by a digest."""
     return {
         "priority": 1,
         "arch": ["gfx950"],
         "source_kind": 0,
         "entry_point": "",
-        "source_file": f"{name}.hsaco",
+        "source_file": "",
         "toc_key": f"{name}.toc",
         "symbol": f"{name}_kernel",
-        "identity": identity,
+        "sha256": digest,
         "metadata": {"head_dim": 128},
+    }
+
+
+def _embedded(name):
+    """An embedded-source kernel: compiled from `source_file`, whose bytes the document does
+    not record (`"sha256": ""`)."""
+    return {
+        **_kernel(name, ""),
+        "source_kind": 2,
+        "entry_point": name,
+        "source_file": f"kernels/{name}.cpp",
+        "toc_key": "",
+        "symbol": "",
     }
 
 
@@ -209,29 +223,24 @@ def _whats(report, restampable):
 # --------------------------------------------------------------------------------------
 
 
-def _moved_source_file(document):
-    document["packs"][PACK]["kernels"]["k1"]["source_file"] = "elsewhere/a.hsaco"
-
-
 def _moved_toc_key(document):
     document["packs"][PACK]["kernels"]["k1"]["toc_key"] = "renamed.toc"
 
 
-def _regrouped(document):
-    """k2 moves to a new pack, launched through a new dispatch id of the same function."""
-    kernel = document["packs"][PACK]["kernels"].pop("k2")
+def _dispatch_renamed(document):
+    """The pack's dispatch entry gets another id naming the same function."""
+    del document["dispatches"]["d1"]
     document["dispatches"]["d2"] = "engine.dispatch"
-    document["packs"]['p2/["gfx950"]'] = {"dispatch": "d2", "kernels": {"k2": kernel}}
+    document["packs"][PACK]["dispatch"] = "d2"
 
 
 @pytest.mark.parametrize(
     "edit, rule",
     [
-        (_moved_source_file, "source-file-moved"),
         (_moved_toc_key, "toc-key-moved"),
-        (_regrouped, "kernels-regrouped"),
+        (_dispatch_renamed, "dispatch-renamed"),
     ],
-    ids=["source-file", "toc-key", "regrouped"],
+    ids=["toc-key", "dispatch-renamed"],
 )
 def test_a_change_that_keeps_every_kernel_and_its_launch_is_restamped(
     tmp_path, edit, rule
@@ -261,12 +270,20 @@ def test_a_change_that_keeps_every_kernel_and_its_launch_is_restamped(
 
 
 def _rebuilt(document):
-    document["packs"][PACK]["kernels"]["k1"]["identity"] = "id-a2"
+    document["packs"][PACK]["kernels"]["k1"]["sha256"] = "id-a2"
 
 
 def _moved_and_rebuilt(document):
-    _moved_source_file(document)
+    _moved_toc_key(document)
     _rebuilt(document)
+
+
+def _moved_to_another_pack(document):
+    """k2 moves to a new pack launched through the same dispatch function: the new pack's
+    matchers, which the document does not record, may serve other graphs."""
+    kernel = document["packs"][PACK]["kernels"].pop("k2")
+    document["dispatches"]["d2"] = "engine.dispatch"
+    document["packs"]['p2/["gfx950"]'] = {"dispatch": "d2", "kernels": {"k2": kernel}}
 
 
 def _reprioritized(document):
@@ -308,7 +325,7 @@ def _unknown_input(document):
         (
             _moved_and_rebuilt,
             [
-                "kernel `source_file` changed with its code object",
+                "kernel `toc_key` changed with its code object",
                 "kernel code object changed",
             ],
         ),
@@ -322,6 +339,7 @@ def _unknown_input(document):
             ],
         ),
         (_added, ["kernel added"]),
+        (_moved_to_another_pack, ["kernel moved to another pack"]),
         (_ranker, ["`rankers` changed"]),
         (_unknown_input, ["`future_input` changed"]),
     ],
@@ -332,6 +350,7 @@ def _unknown_input(document):
         "metadata",
         "new-pack-new-dispatch-new-launch",
         "kernel-added",
+        "moved-to-another-pack",
         "ranker",
         "unknown-input",
     ],
@@ -350,6 +369,54 @@ def test_a_change_no_rule_covers_is_refused_with_its_reason(tmp_path, edit, refu
     assert all(group["why"] and group["examples"] for group in report["changes"])
     assert [item["action"] for item in report["advice"]] == REMEDIES
     assert model.read_bytes() == original
+
+
+def _with_unpinned_kernels():
+    """_generic() plus an embedded-source kernel and a multi-launch kernel whose launch
+    records no digest: the shapes whose code the document does not pin."""
+    document = _generic()
+    kernels = document["packs"][PACK]["kernels"]
+    kernels["k3"] = _embedded("e")
+    kernels["k4"] = {
+        **_kernel("m", ""),
+        "toc_key": "",
+        "symbol": "",
+        "sources": {"main": {"toc_key": "m.toc", "symbol": "m_kernel", "sha256": ""}},
+    }
+    return document
+
+
+def _repointed(document):
+    document["packs"][PACK]["kernels"]["k3"]["source_file"] = "kernels/other.cpp"
+
+
+def _unpinned_launch_moved(document):
+    document["packs"][PACK]["kernels"]["k4"]["sources"]["main"]["toc_key"] = "x.toc"
+
+
+@pytest.mark.parametrize(
+    "edit, refused",
+    [
+        (_repointed, "kernel `source_file` changed"),
+        (
+            _unpinned_launch_moved,
+            "a launch's TOC key changed without a recorded code identity to hold",
+        ),
+    ],
+    ids=["embedded-source-repointed", "unpinned-launch-toc-key"],
+)
+def test_a_path_change_the_document_cannot_pin_is_refused(tmp_path, edit, refused):
+    """An embedded source pointed at another file compiles other code, and a TOC key with
+    no recorded digest may name another code object: no identity holds, so no rule may
+    call the change identity-preserving."""
+    before = _with_unpinned_kernels()
+    after = copy.deepcopy(before)
+    edit(after)
+    model = _model(tmp_path, generic_revision(before))
+
+    report = _run(tmp_path, model, before, after)
+
+    assert not report["passed"] and _whats(report, False) == [refused]
 
 
 def test_the_refusal_names_each_remedy_with_what_it_needs(tmp_path):
@@ -375,7 +442,7 @@ def test_the_refusal_names_each_remedy_with_what_it_needs(tmp_path):
     assert "[REFUSED] engine: kernel priority changed (x1)" in text
     assert (
         "[ok: toc-key-moved]" in text
-        and "e.g. kernel k1 (a.hsaco): priority 1 -> 7" in text
+        and "e.g. kernel k1 (a.toc): priority 1 -> 7" in text
     )
     order = [
         text.index(f"{n}. {action.capitalize()}.")
@@ -405,8 +472,8 @@ def test_slots_are_judged_slot_by_slot(tmp_path):
     before = _slotted()
     moved = copy.deepcopy(before)
     moved["slots"][0]["packs"]['prep/["gfx950"]']["kernels"]["prep-k"][
-        "source_file"
-    ] = "new/prep.hsaco"
+        "toc_key"
+    ] = "new/prep.toc"
     model = _model(tmp_path, generic_revision(before))
     report = _run(tmp_path, model, before, moved, write=False)
     assert report["passed"], format_report(report)
@@ -421,7 +488,7 @@ def test_slots_are_judged_slot_by_slot(tmp_path):
 def test_restamp_keeps_the_files_formatting(tmp_path):
     before = _generic()
     after = copy.deepcopy(before)
-    _moved_source_file(after)
+    _moved_toc_key(after)
     model = _model(tmp_path, generic_revision(before))
     original = model.read_text(encoding="utf-8")
 
@@ -435,7 +502,7 @@ def test_restamp_keeps_the_files_formatting(tmp_path):
 def test_dry_run_judges_without_writing(tmp_path):
     before = _generic()
     after = copy.deepcopy(before)
-    _moved_source_file(after)
+    _moved_toc_key(after)
     model = _model(tmp_path, generic_revision(before))
     original = model.read_bytes()
 
@@ -449,7 +516,7 @@ def test_dry_run_judges_without_writing(tmp_path):
 def test_a_before_document_at_another_revision_says_how_to_get_the_right_one(tmp_path):
     before = _generic()
     after = copy.deepcopy(before)
-    _moved_source_file(after)
+    _moved_toc_key(after)
     model = _model(tmp_path, "generic-untuned-v1/" + "0" * 64)
     original = model.read_bytes()
 
@@ -464,7 +531,7 @@ def test_a_before_document_at_another_revision_says_how_to_get_the_right_one(tmp
 def test_model_already_at_the_after_revision_is_left_alone(tmp_path):
     before = _generic()
     after = copy.deepcopy(before)
-    _moved_source_file(after)
+    _moved_toc_key(after)
     model = _model(tmp_path, generic_revision(after))
     original = model.read_bytes()
 
@@ -490,7 +557,7 @@ def test_documents_of_another_engine_are_refused(tmp_path):
         umd=[],
     )
     moved = copy.deepcopy(before)
-    _moved_source_file(moved)
+    _moved_toc_key(moved)
     assert f"trained on the engine of UED {another}" in (
         _run(tmp_path, other, before, moved)["problems"][0]
     )
@@ -756,9 +823,15 @@ def test_dumps_of_different_engines_are_refused(tmp_path):
 
 
 def test_command_exits_nonzero_on_refusal_and_zero_on_restamp(tmp_path, capsys):
+    # The rest of the suite needs only pandas; the CLI module also imports the LightGBM
+    # converter, so only this test needs its dependencies.
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+
     before = _generic()
     soft, hard = copy.deepcopy(before), copy.deepcopy(before)
-    _moved_source_file(soft)
+    _moved_toc_key(soft)
     _rebuilt(hard)
     model = _model(tmp_path, generic_revision(before))
     arguments = ["restamp", str(model), "--selector-before"]

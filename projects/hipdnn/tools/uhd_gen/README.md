@@ -809,14 +809,17 @@ Every difference between the documents is judged, and only these rules vouch for
 
 | Kind | Rule | Covers |
 |---|---|---|
-| `generic-untuned-v1` (UED engines) | `source-file-moved` | a kernel's `source_file` changed while its code identity held |
-| | `toc-key-moved` | a kernel's or launch's TOC key changed while its code identity held |
-| | `kernels-regrouped` | kernels moved to other packs, packs added or removed, dispatch entries renamed, while each kernel keeps its entry and its dispatch function |
+| `generic-untuned-v1` (UED engines) | `toc-key-moved` | a kernel's or launch's TOC key changed while the code identity the document records for it (`identity`, or a non-empty `sha256`) held |
+| | `dispatch-renamed` | a kernel kept its pack and its dispatch function while the dispatch entry's id changed; dispatch table entries added, removed or renamed |
+| | `pack-listing` | a pack added or removed; each kernel moved in or out of it is judged, and refused, on its own |
 | `hkp-source-digest-v1` (native) | `measured-parity` | a host source changed (not a `.co`, `.csv`, `.hip`, `kernels/` or `codegen.py` input), and the engine's own L1 corpora at the two revisions, each collected at its revision over the same graphs, agree per graph: median `\|ln(after/before)\|` of the label <= 0.03, at most 5% of graphs over 0.10, at least 30 graphs, and no graph newly served (a newly declined one is allowed and counted) |
 
 Anything else is refused: a rebuilt code object, a priority, metadata, symbol or architecture
-change, a kernel or launch added or removed, another dispatch function, a ranker, knob,
-matcher or descriptor change, a slot change, and any input the tool has no rule for. A
+change, a kernel or launch added or removed, a kernel moved to another pack (a pack owns the
+matchers that decide which graphs its kernels serve, which the document does not record), an
+embedded-source kernel's `source_file` (the document records no digest of that source), a TOC
+key whose code the document does not pin, another dispatch function, a ranker, knob, matcher
+or descriptor change, a slot change, and any input the tool has no rule for. A
 refusal prints each change grouped by kind, with why it can move what the model measured and
 examples, then what to do instead, in this order:
 

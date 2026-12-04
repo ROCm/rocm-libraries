@@ -391,7 +391,7 @@ inline std::string
            "base) for the other document; the two show exactly which inputs moved.\n"
         << "  Fix it in this change. First ask the restamp tool, which rewrites the recorded "
            "revision only when a rule proves the change leaves what the model measured valid "
-           "(a moved source file or TOC key, kernels regrouped into other packs), and "
+           "(a pinned code object moved to another TOC key, a dispatch entry renamed), and "
            "otherwise explains each change and what to do instead. From projects/hipdnn/tools:\n"
            "      python -m uhd_gen restamp <the model's heuristic.uhd.json in the source tree "
            "(its path above, after arch_content/hip-kernel-provider/<arch>/, under "

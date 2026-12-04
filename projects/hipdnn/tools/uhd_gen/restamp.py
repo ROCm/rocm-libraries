@@ -5,13 +5,14 @@ measured valid.
 
 The loader refuses any L1 model whose recorded `trained_against.selector_revision` is not the
 build's exactly, so every edit to an engine's selector inputs expires its shipped models,
-including edits that cannot change a prediction (a moved kernel file, kernels regrouped into
-another pack). Retraining for those wastes a collection; accepting them softly at runtime
-would hide the edits that do matter. This tool is the middle road, offline and auditable: it
-compares the selector document the model was trained under with the one this build produces
-and rewrites the recorded revision only when a rule proves every change irrelevant. Anything
-else is refused, with each change explained and what to do instead, in order: retrain, teach
-this tool a rule, stop hashing the input, or restamp by hand. The runtime rule stays exact.
+including edits that cannot change a prediction (a code object moved to another TOC key,
+a dispatch entry renamed). Retraining for those wastes a collection; accepting them softly
+at runtime would hide the edits that do matter. This tool is the middle road, offline and
+auditable: it compares the selector document the model was trained under with the one this
+build produces and rewrites the recorded revision only when a rule proves every change
+irrelevant. Anything else is refused, with each change explained and what to do instead, in
+order: retrain, teach this tool a rule, stop hashing the input, or restamp by hand. The
+runtime rule stays exact.
 
 One rule set per kind of selector:
 
@@ -19,10 +20,12 @@ One rule set per kind of selector:
   any kernel-ingestor engine). Its document is engineSelectorDocument() (plugin SDK,
   MakeEngine.hpp), which the hip-kernel-provider census writes as
   `<build>/selector_revisions/<engine>.<arch>.selector.json`; the revision is the SHA-256 of
-  the document, so this tool recomputes it. Proof `identity-preserving`: a kernel's
-  `source_file` or a TOC key moved while its code identity held, or kernels were regrouped
-  into other packs (or dispatch entries renamed) while every kernel kept its entry and its
-  dispatch function.
+  the document, so this tool recomputes it. Proof `identity-preserving`: a kernel's or a
+  launch's TOC key moved while its recorded code identity held (`toc-key-moved`), or a kernel
+  kept its pack and its dispatch function while the dispatch entry's id changed
+  (`dispatch-renamed`). The document records neither a pack's matchers nor an embedded
+  source's bytes, so a kernel moved to another pack and an embedded source pointed at
+  another file are refused: nothing in the documents shows the change harmless.
 - `hkp-source-digest-v1`: an engine whose revision digests its own source files (ASM SDPA;
   AsmSdpaSelectorRevision.cmake writes `<build>/selector_revisions/ASM_SDPA_ENGINE.selector.json`).
   A changed code object, CSV, kernel source or codegen.py is refused; any other source change
@@ -96,6 +99,10 @@ _NATIVE_HARD = (
 
 _WHY_CODE = "the code object is different, so the kernel itself may run faster or slower than measured"
 _WHY_SYMBOL = "the symbol selects which function of the code object runs"
+_WHY_UNPINNED = (
+    "the document records no code identity for it, so whether the same code object runs "
+    "cannot be told"
+)
 _WHY_RANKERS = (
     "an L2 ranker (the model that orders this engine's kernels) changed; the L1 measured "
     "the engine ranking with the old one. A retrained L2 always moves this revision: train "
@@ -371,7 +378,11 @@ def _kernel_label(kernel_id: str, entry: dict) -> str:
 
 
 def _code(entry: dict):
-    return (entry.get("identity"), entry.get("sha256"))
+    """The code identity the document records for @p entry, or None when it records none: an
+    embedded-source kernel, and a multi-launch kernel's own (empty) source, carry
+    `"sha256": ""`, which pins nothing."""
+    identity, digest = entry.get("identity"), entry.get("sha256")
+    return (identity, digest) if identity or digest else None
 
 
 #: A single-launch kernel's own source; a multi-launch kernel leaves these empty and names
@@ -395,7 +406,7 @@ def _launches(entry: dict) -> str:
 def _entry_changes(scope: str, label: str, before: dict, after: dict) -> list[Change]:
     paths: list[str] = []
     _diff_paths(before, after, "", paths)
-    same_code = _code(before) == _code(after)
+    same_code = _code(before) is not None and _code(before) == _code(after)
     launches_before = before.get("sources") or {}
     launches_after = after.get("sources") or {}
     changes = []
@@ -442,14 +453,19 @@ def _entry_changes(scope: str, label: str, before: dict, after: dict) -> list[Ch
             )
         elif field == "sources":
             launch, member = tokens[1], tokens[2]
-            same_launch = _code(launches_before.get(launch, {})) == _code(
-                launches_after.get(launch, {})
-            )
+            same_launch = _code(launches_before.get(launch, {})) is not None and _code(
+                launches_before.get(launch, {})
+            ) == _code(launches_after.get(launch, {}))
             if member == "toc_key" and same_launch:
                 soft(
                     "a launch's code object moved to another TOC key",
                     "its code identity is unchanged, so the same code object runs",
                     "toc-key-moved",
+                )
+            elif member == "toc_key":
+                hard(
+                    "a launch's TOC key changed without a recorded code identity to hold",
+                    _WHY_UNPINNED,
                 )
             elif member in ("identity", "sha256"):
                 hard("a launch's code object changed", _WHY_CODE)
@@ -460,12 +476,12 @@ def _entry_changes(scope: str, label: str, before: dict, after: dict) -> list[Ch
                     f"a launch's `{member}` changed",
                     "this tool has no rule for that member of a launch",
                 )
-        elif field == "source_file" and same_code:
-            soft(
-                "kernel source file moved",
-                "the kernel's code identity is unchanged, so the same code object runs; "
-                "the path only says where it was built from",
-                "source-file-moved",
+        elif field == "source_file":
+            hard(
+                "kernel `source_file` changed",
+                "only an embedded-source kernel names a source file, and the selector "
+                "document records no digest of that source, so whether the code it "
+                "compiles changed cannot be told",
             )
         elif field == "toc_key" and same_code:
             soft(
@@ -473,9 +489,14 @@ def _entry_changes(scope: str, label: str, before: dict, after: dict) -> list[Ch
                 "its code identity is unchanged, so the same code object runs",
                 "toc-key-moved",
             )
-        elif field in ("source_file", "toc_key"):
+        elif field == "toc_key" and _code(before) is None:
             hard(
-                f"kernel `{field}` changed with its code object",
+                "kernel TOC key changed without a recorded code identity to hold",
+                _WHY_UNPINNED,
+            )
+        elif field == "toc_key":
+            hard(
+                "kernel `toc_key` changed with its code object",
                 "the path moved and the code object changed too; " + _WHY_CODE,
             )
         elif field in ("identity", "sha256"):
@@ -561,16 +582,28 @@ def _scope_kernel_changes(
                     example=f"{label}: {was['dispatch_symbol']} -> {now['dispatch_symbol']}",
                 )
             )
-        elif was["pack"] != now["pack"] or was["dispatch"] != now["dispatch"]:
+        elif was["pack"] != now["pack"]:
             changes.append(
                 Change(
                     scope,
                     "kernel moved to another pack",
-                    True,
-                    "packs and dispatch ids only group kernels; the kernel keeps its "
-                    "dispatch function, and its entry is compared on its own",
-                    rule="kernels-regrouped",
+                    False,
+                    "a pack owns the matchers that decide which graphs its kernels serve, "
+                    "and the selector document does not record them, so the move may change "
+                    "which graphs the kernel serves",
                     example=f"{label}: pack {was['pack']} -> {now['pack']}",
+                )
+            )
+        elif was["dispatch"] != now["dispatch"]:
+            changes.append(
+                Change(
+                    scope,
+                    "kernel's pack renamed its dispatch entry",
+                    True,
+                    "the kernel keeps its pack (so its matchers) and its dispatch function; "
+                    "only the id naming that function changed",
+                    rule="dispatch-renamed",
+                    example=f"{label}: dispatch {was['dispatch']} -> {now['dispatch']}",
                 )
             )
         changes += _entry_changes(scope, label, was["entry"], now["entry"])
@@ -582,9 +615,9 @@ def _scope_kernel_changes(
                 scope,
                 f"pack {'added' if pack_key in packs_after else 'removed'}",
                 True,
-                "a pack only groups kernels; each of its kernels is judged above, wherever "
-                "it lives now",
-                rule="kernels-regrouped",
+                "a pack matters only through its kernels, each judged above: one moved in "
+                "or out of it is refused there",
+                rule="pack-listing",
                 example=pack_key,
             )
         )
@@ -608,7 +641,7 @@ def _generic_changes(before: dict, after: dict) -> list[Change]:
                 True,
                 "a dispatch entry matters only through the kernels launched with it, and "
                 "each kernel's dispatch function is judged on its own",
-                rule="kernels-regrouped",
+                rule="dispatch-renamed",
                 example=f"{dispatch}: {_short(dispatches_before.get(dispatch, _ABSENT))} -> "
                 f"{_short(dispatches_after.get(dispatch, _ABSENT))}",
             )
@@ -875,9 +908,8 @@ def advice(report: dict, kind: str) -> list[dict]:
         refused.append("measured parity failed")
     native = kind == NATIVE_KIND
     retrain = (
-        "Measure the engine at the new revision and train a new L1: the UHD pipeline "
-        "(trigger_uhd_engine_build, or trigger_uhd_collect then trigger_uhd_generate) or "
-        "locally `python -m uhd_gen generate ... --role predict_engine` (uhd_gen README, "
+        "Measure the engine at the new revision and train a new L1 with the UHD pipeline "
+        "or locally with `python -m uhd_gen generate ... --role predict_engine` (uhd_gen README, "
         f'"Regenerating a shipped model"); procedure: {UHD_PROCEDURE}. Install it with '
         "`uhd_gen promote` or the model's packet."
     )
@@ -914,8 +946,8 @@ def advice(report: dict, kind: str) -> list[dict]:
         {
             "action": "edit the restamp tool",
             "when": "A refused change cannot move what the model measured, and the two "
-            "selector documents alone show it (as an unchanged code identity shows a moved "
-            "source_file is harmless).",
+            "selector documents alone show it (as an unchanged code identity shows a code "
+            "object moved to another TOC key is harmless).",
             "how": f"Add the rule to {TOOL} ({rule_site}) with a case in {TOOL_TESTS} that "
             "also refuses the unsafe form of the change, then run this command again. "
             "Refused here: " + "; ".join(refused) + ".",
