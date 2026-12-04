@@ -3,7 +3,18 @@
 Documentation for rocRAND is available at
 [https://rocm.docs.amd.com/projects/rocRAND/en/latest/](https://rocm.docs.amd.com/projects/rocRAND/en/latest/)
 
+## rocRAND 5.4.0 for ROCm 10.4.0
+
+### Added
+
+* gfx1251 support.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
+
+### Changed
+
+* On Linux, `librocrand.so` now exports only its public API. Applications built against this version and run with an older rocRAND may print a non-fatal "no version information available" warning.
+* Replaced offset applied to scrambled Sobol direction vectors with Linear Matrix Scramble. The output of ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL32 and ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL64 is not bitwise compatible with previous releases.
 
 ### Optimized
 
@@ -12,7 +23,16 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed race condition inside `poisson` distribution.
+* Fixed MT19937 allocating four times more memory than needed for its engine states and initialization buffers.
+* `rocrand_generate_poisson` and `rocrand_create_poisson_distribution` now return `ROCRAND_STATUS_OUT_OF_RANGE` for NaN and infinite `lambda` instead of crashing or returning success. `rocrand_create_poisson_distribution` also returns `ROCRAND_STATUS_OUT_OF_RANGE` for `lambda` greater than 1e9 instead of crashing or returning an empty distribution.
+* `rocrand_create_discrete_distribution` now returns `ROCRAND_STATUS_OUT_OF_RANGE` for a null `probabilities` pointer instead of crashing, and for negative, NaN, or infinite probabilities or a sum that is zero or not finite instead of producing an invalid distribution.
+* Fixed a memory fault or hang when a device Sobol generator is used on a second GPU.
+* Fixed a compilation error when calling `operator()(result_type* output, size_t size)` on the C++ wrapper engines in `rocrand.hpp`. An unused `template<class Generator>` parameter that could not be deduced from the arguments has been removed.
 
+### Added
+
+* New unit tests in `test/test_rocrand_cpp_wrapper.cpp` that call `operator()` on each C++ wrapper engine and compare the output distribution with a reference using a two-sample Kolmogorov-Smirnov test.
+* Added Sobol direction vector equidistribution and scramble tests.
 
 ## rocRAND 5.2.0 for ROCm 10.2.0
 
