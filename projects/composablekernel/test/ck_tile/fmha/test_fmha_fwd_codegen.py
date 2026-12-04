@@ -2534,15 +2534,21 @@ int main() {
             self, pool, kernels, filter_fn=lambda trait: True
         )
         pertensor, blockscale = 1, 2
-        for hdim_q, hdim_v, qscale, block_scale_size, pipeline, padded in (
-            (32, 32, pertensor, 0, "qr_tdm", True),
-            (48, 48, pertensor, 0, "qr_tdm", True),
-            (64, 32, pertensor, 0, "qr_tdm", True),
-            (64, 64, pertensor, 0, "qr_tdm_fp8_sched", False),
-            (64, 64, blockscale, 64, "qr_tdm", True),
-            (64, 64, blockscale, 128, "qr_tdm_fp8_sched", False),
+        for hdim_q, hdim_v, qscale, block_scale_size, pipeline, padded, bm0 in (
+            (32, 32, pertensor, 0, "qr_tdm", True, 128),
+            (48, 48, pertensor, 0, "qr_tdm", True, 128),
+            (64, 32, pertensor, 0, "qr_tdm", True, 128),
+            (64, 64, pertensor, 0, "qr_tdm_fp8_sched", False, None),
+            # Q scale blocks that split a M128 tile take the bm0=64 qr_tdm tile.
+            (64, 64, blockscale, 64, "qr_tdm", True, 64),
+            (64, 64, blockscale, 128, "qr_tdm_fp8_sched", False, None),
         ):
-            with self.subTest(hdim_q=hdim_q, hdim_v=hdim_v, qscale=qscale):
+            with self.subTest(
+                hdim_q=hdim_q,
+                hdim_v=hdim_v,
+                qscale=qscale,
+                block_scale_size=block_scale_size,
+            ):
                 features = dict(
                     dtype="fp8",
                     hdim=64,
@@ -2555,6 +2561,8 @@ int main() {
                 )
                 if pipeline == "qr_tdm_fp8_sched":
                     features["packgqa"] = "f"
+                if bm0:
+                    features["bm0"] = bm0
                 self.assertEqual(
                     dispatch.run(
                         dtype="fp8",
@@ -2582,21 +2590,28 @@ int main() {
             self, pool, kernels, filter_fn=lambda trait: True
         )
         pertensor, blockscale = 1, 2
-        for hdim_q, hdim_v, bucket, qscale, block_scale_size, pipeline, padded in (
-            (32, 32, 32, pertensor, 0, "qr_tdm", True),
-            (96, 96, 96, pertensor, 0, "qr_tdm", True),
-            (160, 160, 160, pertensor, 0, "qr_tdm", True),
-            (512, 512, 512, pertensor, 0, "qr_tdm", True),
-            (128, 128, 128, pertensor, 0, "qr_tdm_fp8_sched", False),
-            (192, 128, 192, pertensor, 0, "qr_tdm_fp8_sched", False),
-            (256, 256, 256, pertensor, 0, "qr_tdm_fp8_sched", False),
-            # Q scale blocks that split sched's M128 tile fall back to qr_tdm. Every fp8 head dim
-            # drops the unpadded qr_tdm in favor of its head-padded twin.
-            (128, 128, 128, blockscale, 64, "qr_tdm", True),
-            (192, 128, 192, blockscale, 64, "qr_tdm", True),
-            (256, 256, 256, blockscale, 64, "qr_tdm", True),
+        for hdim_q, hdim_v, bucket, qscale, block_scale_size, pipeline, padded, bm0 in (
+            (32, 32, 32, pertensor, 0, "qr_tdm", True, None),
+            (96, 96, 96, pertensor, 0, "qr_tdm", True, None),
+            (160, 160, 160, pertensor, 0, "qr_tdm", True, None),
+            (512, 512, 512, pertensor, 0, "qr_tdm", True, None),
+            (128, 128, 128, pertensor, 0, "qr_tdm_fp8_sched", False, None),
+            (192, 128, 192, pertensor, 0, "qr_tdm_fp8_sched", False, None),
+            (256, 256, 256, pertensor, 0, "qr_tdm_fp8_sched", False, None),
+            # Q scale blocks that split sched's M128 tile fall back to qr_tdm: d128 takes its
+            # bm0=64 tile, d192/d256 only have bm0=128. Every fp8 head dim drops the unpadded
+            # qr_tdm in favor of its head-padded twin.
+            (128, 128, 128, blockscale, 64, "qr_tdm", True, 64),
+            (128, 128, 128, blockscale, 128, "qr_tdm_fp8_sched", False, None),
+            (192, 128, 192, blockscale, 64, "qr_tdm", True, 128),
+            (256, 256, 256, blockscale, 64, "qr_tdm", True, 128),
         ):
-            with self.subTest(hdim_q=hdim_q, hdim_v=hdim_v, qscale=qscale):
+            with self.subTest(
+                hdim_q=hdim_q,
+                hdim_v=hdim_v,
+                qscale=qscale,
+                block_scale_size=block_scale_size,
+            ):
                 features = dict(
                     dtype="fp8",
                     hdim=bucket,
@@ -2609,6 +2624,8 @@ int main() {
                 )
                 if pipeline == "qr_tdm_fp8_sched":
                     features["packgqa"] = "f"
+                if bm0:
+                    features["bm0"] = bm0
                 self.assertEqual(
                     dispatch.run(
                         dtype="fp8",
@@ -3278,8 +3295,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
 
     def test_instance_budget(self):
         # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are the
-        # merged counts (11928 / 16468) plus about 5% headroom; the default optdim build is much
-        # smaller. They allow further pruning while catching instance growth.
+        # counts (12408 / 17044, with the fp8 bm0=64 blockscale tiles) plus under 2% headroom; the
+        # default optdim build is much smaller. They allow further pruning while catching growth.
         for mask, total in (
             ("simplified", 12500),
             ("generic", 17300),

@@ -2382,9 +2382,10 @@ struct DirectCase
     int hdim_v              = 128;
     std::string mask        = "0";
     quant_scale_enum qscale = quant_scale_enum::blockscale;
-    int bss_q               = 128;
-    int bss_kv              = 32; // keys per K/V descale array element
-    int bss_kv_value        = 32; // keys per distinct K/V descale value
+    int bss_q               = 128; // rows per Q descale array element
+    int bss_q_value         = 128; // rows per distinct Q descale value
+    int bss_kv              = 32;  // keys per K/V descale array element
+    int bss_kv_value        = 32;  // keys per distinct K/V descale value
     int max_seqlen_q        = -1;
     int lse_head_pad        = 0;
     std::vector<float> sink; // one logit per query head; empty for none
@@ -2409,6 +2410,7 @@ DirectResult RunDirect(const DirectCase& c)
     const int nbq   = bs ? ck_tile::integer_divide_ceil(sq, c.bss_q > 0 ? c.bss_q : 128) : 1;
     const int nbk   = bs ? ck_tile::integer_divide_ceil(sk, c.bss_kv > 0 ? c.bss_kv : 32) : 1;
     const int nbval = bs ? ck_tile::integer_divide_ceil(sk, c.bss_kv_value) : 1;
+    const int nbqv  = bs ? ck_tile::integer_divide_ceil(sq, c.bss_q_value) : 1;
 
     std::mt19937 gen(123);
     std::uniform_real_distribution<float> value(-2.f, 2.f), scale(0.5f, 1.5f);
@@ -2419,15 +2421,19 @@ DirectResult RunDirect(const DirectCase& c)
         return t;
     };
     const auto q = fill(b * h * sq * dq), k = fill(b * hk * sk * dq), v = fill(b * hk * sk * dv);
-    std::vector<float> q_ds(b * h * nbq), k_val(b * hk * nbval), v_val(b * hk * nbval);
-    for(auto& x : q_ds)
+    std::vector<float> q_val(b * h * nbqv), k_val(b * hk * nbval), v_val(b * hk * nbval);
+    for(auto& x : q_val)
         x = scale(gen);
     for(auto& x : k_val)
         x = scale(gen);
     // The V descale must be a power of two.
     for(auto& x : v_val)
         x = std::ldexp(1.f, static_cast<int>(gen() % 3) - 1);
-    std::vector<float> k_ds(b * hk * nbk), v_ds(b * hk * nbk);
+    std::vector<float> q_ds(b * h * nbq), k_ds(b * hk * nbk), v_ds(b * hk * nbk);
+    const int bq = c.bss_q > 0 ? c.bss_q : 128;
+    for(int bh = 0; bh < b * h; ++bh)
+        for(int i = 0; i < nbq; ++i)
+            q_ds[bh * nbq + i] = q_val[bh * nbqv + (bs ? i * bq / c.bss_q_value : 0)];
     for(int bh = 0; bh < b * hk; ++bh)
         for(int i = 0; i < nbk; ++i)
         {
@@ -2535,6 +2541,28 @@ bool SameBits(const std::vector<float>& x, const std::vector<float>& y)
     return x.size() == y.size() && std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0;
 }
 
+bool NearlyEqual(const std::vector<float>& x, const std::vector<float>& y, float rtol, float atol)
+{
+    return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [&](float a, float b) {
+               return std::isfinite(a) && std::isfinite(b) &&
+                      std::abs(a - b) <= atol + rtol * std::max(std::abs(a), std::abs(b));
+           });
+}
+
+// Max absolute and relative (to the larger magnitude) difference of two equally sized vectors.
+std::pair<float, float> MaxDiff(const std::vector<float>& x, const std::vector<float>& y)
+{
+    float abs_diff = 0.f, rel_diff = 0.f;
+    for(std::size_t i = 0; i < x.size() && i < y.size(); ++i)
+    {
+        const float d = std::abs(x[i] - y[i]), m = std::max(std::abs(x[i]), std::abs(y[i]));
+        abs_diff = std::max(abs_diff, d);
+        if(m > 0.f)
+            rel_diff = std::max(rel_diff, d / m);
+    }
+    return {abs_diff, rel_diff};
+}
+
 static const auto kDirectHdims =
     kIsFp8Config ? kEarlyExitHdims : std::vector<std::tuple<int, int>>{};
 static const auto kQrTdmDirectHdims =
@@ -2592,7 +2620,6 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                                  Values(std::tuple{128, 0},
                                         std::tuple{128, 16},
                                         std::tuple{128, 48},
-                                        std::tuple{64, 128},
                                         std::tuple{0, 128})));
 
 TEST_P(QuantScaleBlockScaleReject, DataTypeConfig)
@@ -2602,11 +2629,55 @@ TEST_P(QuantScaleBlockScaleReject, DataTypeConfig)
     DirectCase c;
     std::tie(c.bss_q, c.bss_kv) = std::get<1>(GetParam());
     const auto r                = RunDirect(c);
-    // qr_tdm, when built, takes the M64 Q scale blocks that qr_tdm_fp8_sched leaves.
+    // qr_tdm, when built, may take a call that qr_tdm_fp8_sched leaves.
     if(c.bss_q > 0 && c.bss_kv > 0 && r.rc >= 0)
         EXPECT_EQ(DecodeKernelOf(r.kernel), "other") << r.kernel;
     else
         EXPECT_LT(r.rc, 0) << r.kernel;
+}
+
+// d64/d128 Q scale blocks of 64 rows split sched's M128 tile: they run on the bm0=64 qr_tdm tile
+// and must match the same values spelled out per 128 rows, which sched runs.
+class QuantScaleBlockScaleQ64 : public TestWithParam<std::tuple<int, std::string>>
+{
+};
+
+static const auto kQ64Hdims = kIsFp8Config ? std::vector<int>{64, 128} : std::vector<int>{};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QuantScaleBlockScaleQ64);
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QuantScaleBlockScaleQ64,
+                         Combine(ValuesIn(kQ64Hdims), Values("0", "b:128,30")));
+
+TEST_P(QuantScaleBlockScaleQ64, DataTypeConfig)
+{
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP() << "qr_tdm_fp8_sched is gfx125x only";
+    auto [hdim, mask] = GetParam();
+    SKIP_IF_HDIM_NOT_BUILT(hdim);
+    DirectCase c;
+    c.hdim_q = c.hdim_v = hdim;
+    c.mask              = mask;
+    c.bss_kv = c.bss_kv_value = 128;
+    c.bss_q                   = 64;
+    c.bss_q_value             = 128;
+    const auto q64            = RunDirect(c);
+    c.bss_q                   = 128;
+    const auto q128           = RunDirect(c);
+    ASSERT_GE(q64.rc, 0) << q64.kernel;
+    ASSERT_GE(q128.rc, 0) << q128.kernel;
+    EXPECT_NE(q64.kernel.find("_qr_tdm_"), std::string::npos) << q64.kernel;
+    EXPECT_NE(q64.kernel.find("_b64x128x"), std::string::npos) << q64.kernel;
+    EXPECT_EQ(DecodeKernelOf(q64.kernel), "other") << q64.kernel;
+    EXPECT_EQ(DecodeKernelOf(q128.kernel), "sched") << q128.kernel;
+    EXPECT_TRUE(std::all_of(q64.o.begin(), q64.o.end(), [](float x) { return std::isfinite(x); }));
+    EXPECT_TRUE(std::any_of(q64.o.begin(), q64.o.end(), [](float x) { return x != 0.f; }));
+    const auto [max_abs, max_rel] = MaxDiff(q64.o, q128.o);
+    RecordProperty("max_abs_diff", std::to_string(max_abs));
+    RecordProperty("max_rel_diff", std::to_string(max_rel));
+    EXPECT_TRUE(NearlyEqual(q64.o, q128.o, 5e-2f, 2e-2f))
+        << "max_abs_diff " << max_abs << " max_rel_diff " << max_rel << ": " << q64.kernel << " vs "
+        << q128.kernel;
 }
 
 // A larger max_seqlen_q prevents head merging; an unused LSE stride must not affect it.

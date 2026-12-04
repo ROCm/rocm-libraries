@@ -2131,7 +2131,9 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         # bk0max is the head dim each tile holds, rounded up to a whole gemm0 K step: fp8
         # WMMA has K = 64 or 128 only, so d32 (-> 64), d96 (-> 128) and d160 (-> 192) take
         # the padded (dpad/dvpad) path. Prefill only: one bm0=128 tile per head dim (d512's
-        # LDS arena fits bm0=64 only); short seqlen_q is left to another pipeline. The last
+        # LDS arena fits bm0=64 only); short seqlen_q is left to another pipeline, except that
+        # fp8/fp8bf16 d64/d128 get a bm0=64 tile for BLOCKSCALE with block_scale_size_q not a
+        # multiple of 128 (see get_hdim_tile_size_dict). The last
         # d32/d64/d96/d128 tile is qr-only (gemm0 needs >= 2 K loops) and catches head dims
         # that are not a multiple of 8. Dispatch buckets by (hdim, bn1) and stops at the first
         # bucket that fits, so d32 and d96 take the d64 and d128 qr tile at their own bn1,
@@ -2521,7 +2523,15 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 )
             return result
         elif dtype in cls._DT_FP8_FP8BF16:
-            return cls._with_qr_tdm_sched_fp8_tiles(cls._qr_tdm_fp8_tiles())
+            # bm0=64 tiles for block_scale_size_q not a multiple of 128 (sched needs %128, the
+            # bm0=128 qr_tdm tile rejects 64 % kM0); MX keeps the plain tiles.
+            q64 = CppConstraint(
+                "a.block_scale_size_q > 0 && a.block_scale_size_q % 128 != 0"
+            )
+            result = cls._qr_tdm_fp8_tiles()
+            result[(64, 64)].insert(0, FmhaFwdTileSize(64, 128, 64, 64, 128, 64, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, -1, q64))  # fmt: skip
+            result[(128, 128)].insert(0, FmhaFwdTileSize(64, 128, 128, 128, 128, 128, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, -1, q64))  # fmt: skip
+            return cls._with_qr_tdm_sched_fp8_tiles(result)
         elif dtype in cls._DT_MXFP8:
             # MX runs on the fp8 qr_tdm tiles (one gemm0 K slice: bk0 == bk0max). A K64 gemm0
             # (d32, d64, d160, d192) pairs its K steps into the K128 scaled WMMA.

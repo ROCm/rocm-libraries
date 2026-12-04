@@ -1925,7 +1925,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         fmha_fwd_traits fmha_traits;
         init_traits(fmha_traits);
 
-        fmha_fwd_args fmha_args;
+        fmha_fwd_args fmha_args{}; // zero block_scale_size_q/kv: tile constraints read them
         init_args(fmha_args);
 
         return fmha_fwd(fmha_traits, fmha_args, sc);
@@ -1975,7 +1975,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 fmha_fwd_traits fmha_traits;
                 init_traits(fmha_traits);
 
-                fmha_fwd_args fmha_args;
+                fmha_fwd_args fmha_args{};
                 init_args(fmha_args);
 
                 fwd_ave_time = fmha_fwd_head_grouping::run_fwd_head_grouped<QDataType,
