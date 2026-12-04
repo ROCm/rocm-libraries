@@ -464,11 +464,12 @@ TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAM
     const auto metadata = test::shippedOperation(GetParam());
 
     // The first pass draws a number of points for each live combination of the unweighted
-    // parameters (is_causal, alignment, form, and dtype in the backward and generate_stats in the
-    // forward). The forward weights dtype, which splits the budget where an unweighted one
-    // multiplies it, so the default 50 points give it about 3100 rows; the backward's 20 give
-    // about 1600. Both hold the shares below over seeds 0 to 20 (measured floors in the comment
-    // there) at a fraction of the cost of a larger first pass.
+    // parameters (is_causal, alignment, form, and dtype in the backward; generate_stats,
+    // bias_dtype and bias_shape in the forward). The forward weights dtype, which splits the
+    // budget where an unweighted one multiplies it, so the default 50 points give it about 6800
+    // rows (136 live combinations; 3100 before the bias facets); the backward's 20 give about
+    // 1600. Both hold the shares below over seeds 0 to 20 (measured floors in the comment there,
+    // for the forward at the 3100 rows) at a fraction of the cost of a larger first pass.
     ExplorationRequest request;
     request.seed = 9;
     request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 50 : 20;
@@ -517,7 +518,13 @@ TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAM
     EXPECT_GT(share(wide), SDPA_WIDE_SHARE) << "most rows should be heads of D >= 32";
     EXPECT_GT(share(square), SDPA_SQUARE_SHARE) << "prefill is the dominant case";
     EXPECT_GT(cross, 0U) << "no cross attention";
-    EXPECT_EQ(layouts, (std::set<std::string>{"bhsd", "bshd", "kv_bhsd", "qkv_packed", "sbhd"}));
+    // Every declared layout; the forward also declares batch_slice, a slice of a larger batch.
+    std::set<std::string> declaredLayouts{"bhsd", "bshd", "kv_bhsd", "qkv_packed", "sbhd"};
+    if(GetParam() == "sdpa_fwd")
+    {
+        declaredLayouts.insert("batch_slice");
+    }
+    EXPECT_EQ(layouts, declaredLayouts);
 }
 
 TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfRealModels)

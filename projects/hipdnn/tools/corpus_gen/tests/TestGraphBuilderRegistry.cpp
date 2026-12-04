@@ -497,12 +497,27 @@ std::optional<int64_t> fusedQkvRow(const ProblemPoint& point, const std::string&
     return (integer("heads") + integer("heads_kv")) * headDim + integer("heads_kv") * valueDim;
 }
 
+/// Whether @p name is a tensor @p point lays out as every other batch of a larger buffer (the
+/// forward's `batch_slice` layout): a view with a gap between batches by design.
+bool isBatchSliced(const ProblemPoint& point, const std::string& name)
+{
+    const auto layout = point.find("layout");
+    if(layout == point.end() || std::get<std::string>(layout->second) != "batch_slice")
+    {
+        return false;
+    }
+    static const std::set<std::string> s_views{"q", "k", "v", "o"};
+    return s_views.count(name) != 0;
+}
+
 } // namespace
 
 TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
 {
     // A stride derived from an unfloored extent (224 at stride 2 is 111.5 wide before the
-    // floor) leaves gaps between rows the dims do not account for.
+    // floor) leaves gaps between rows the dims do not account for. The two views that leave
+    // gaps by design are checked against their own formula instead: a fused QKV projection
+    // (qkv_packed) and a slice of a larger batch (batch_slice).
     int64_t stridedOperations = 0;
     for(const auto& entry :
         std::filesystem::directory_iterator(hipdnn_corpus_gen::test::operationsDir()))
@@ -544,6 +559,16 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
                                   return true;
                               }).problems();
         EXPECT_FALSE(problems.empty()) << metadata.operation << " explored no problems";
+        if(metadata.operation == "sdpa_fwd")
+        {
+            // The gapped-view formula below needs something to check: a sweep that never reaches a
+            // batch_slice problem would pass a batch stride of one batch.
+            EXPECT_TRUE(
+                std::any_of(problems.begin(),
+                            problems.end(),
+                            [](const ProblemPoint& point) { return isBatchSliced(point, "q"); }))
+                << "sdpa_fwd's sweep explored no batch_slice problem";
+        }
 
         int64_t stridedProblems = 0;
         for(const auto& point : problems)
@@ -566,6 +591,17 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
                     // A view of one fused QKV projection: its rows step over the others' heads.
                     ASSERT_EQ(dims.size(), 4U) << name;
                     EXPECT_EQ(strides, (std::vector<int64_t>{dims[2] * *row, dims[3], *row, 1}))
+                        << metadata.operation << " " << name << " " << detail::describe(point);
+                    continue;
+                }
+                if(isBatchSliced(point, name))
+                {
+                    // A gapped view by design: BSHD's head and token strides, and a batch stride
+                    // of twice one batch. Every other layout keeps the packed check below.
+                    ASSERT_EQ(dims.size(), 4U) << name;
+                    EXPECT_EQ(strides,
+                              (std::vector<int64_t>{
+                                  2 * dims[2] * dims[1] * dims[3], dims[3], dims[1] * dims[3], 1}))
                         << metadata.operation << " " << name << " " << detail::describe(point);
                     continue;
                 }
@@ -772,9 +808,36 @@ TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
             const auto changed = buildGraphFor(metadata, perturbed);
             ASSERT_TRUE(changed.ok())
                 << metadata.operation << "." << parameter.name << ": " << changed.error;
-            EXPECT_NE(changed.bytes, reference.bytes)
-                << metadata.operation << " declares '" << parameter.name
-                << "' but changing it does not change the graph";
+            bool reaches = changed.bytes != reference.bytes;
+
+            // A facet that only one form reads (the bias form's dtype and shape) leaves the plain
+            // baseline untouched. It must still reach the graph under some declared form. The
+            // retry is only for a value the declaration itself refuses under the plain baseline
+            // (excludedByCategoricals), so a parameter that is dead on the plain path but alive
+            // in one form still fails. The form it reaches the graph under must itself admit the
+            // perturbed point, so a declaration that forbids the value there cannot pass.
+            const auto* form = metadata.find("form");
+            if(!reaches && form != nullptr && parameter.name != "form"
+               && detail::excludedByCategoricals(metadata, perturbed))
+            {
+                for(const auto& declared : form->values)
+                {
+                    auto formBaseline = baseline;
+                    auto formPerturbed = perturbed;
+                    formBaseline["form"] = declared;
+                    formPerturbed["form"] = declared;
+                    const auto before = buildGraphFor(metadata, formBaseline);
+                    const auto after = buildGraphFor(metadata, formPerturbed);
+                    if(before.ok() && after.ok() && before.bytes != after.bytes
+                       && !detail::excludedByCategoricals(metadata, formPerturbed))
+                    {
+                        reaches = true;
+                        break;
+                    }
+                }
+            }
+            EXPECT_TRUE(reaches) << metadata.operation << " declares '" << parameter.name
+                                 << "' but changing it does not change the graph";
         }
     }
 }
@@ -967,7 +1030,8 @@ TEST(TestGraphBuilderRegistry, TheShippedSdpaMetadataBuildsGraphsTheEnginesAccep
 {
     // Each of these is required by an engine and invisible to device-free checks:
     //  - fp32 compute: hip-kernel-provider's SdpaFwdPlanBuilder and the ingestor engines need it;
-    //  - BSHD strides: rocKE's dense kernels take no stride kernargs;
+    //  - explicit BSHD strides, the layout every shipped bundle uses (strides_of would give
+    //    BHSD, which only the engines that read their strides at launch serve);
     //  - an explicit attn_scale_value: rocKE requires one.
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
@@ -1315,6 +1379,8 @@ TEST(TestGraphBuilderRegistry, EverySdpaLayoutStridesEachOperandAsItIsNamed)
     // query side token-major and the key/value side head-major, in both directions. SBHD =
     // [H*D, D, B*H*D, 1]. qkv_packed views Q, K and V (and dQ, dK, dV) in one fused projection
     // row of R = (8 + 2 + 2) * 64 per token, [S*R, D, R, 1]; O and dO stay token-major.
+    // batch_slice (the forward only) is BSHD with a batch stride of twice one batch: every other
+    // batch of a buffer holding 2 * BATCH, [2*S*H*D, D, H*D, 1], on Q, K, V and O alike.
     constexpr int64_t BATCH = 2;
     constexpr int64_t ROW = int64_t{8 + 2 + 2} * 64;
     const std::vector<int64_t> tokenQ{int64_t{16} * 8 * 64, 64, int64_t{8} * 64, 1};
@@ -1325,6 +1391,8 @@ TEST(TestGraphBuilderRegistry, EverySdpaLayoutStridesEachOperandAsItIsNamed)
     const std::vector<int64_t> headKv{int64_t{2} * 32 * 64, int64_t{32} * 64, 64, 1};
     const std::vector<int64_t> sequenceKv{int64_t{2} * 64, 64, BATCH * 2 * 64, 1};
     const std::vector<int64_t> packedKv{int64_t{32} * ROW, 64, ROW, 1};
+    const std::vector<int64_t> sliceQ{int64_t{2} * 16 * 8 * 64, 64, int64_t{8} * 64, 1};
+    const std::vector<int64_t> sliceKv{int64_t{2} * 32 * 2 * 64, 64, int64_t{2} * 64, 1};
 
     struct Layout
     {
@@ -1337,10 +1405,13 @@ TEST(TestGraphBuilderRegistry, EverySdpaLayoutStridesEachOperandAsItIsNamed)
                                       {"bhsd", headQ, headQ, headKv},
                                       {"kv_bhsd", tokenQ, tokenQ, headKv},
                                       {"sbhd", sequenceQ, sequenceQ, sequenceKv},
-                                      {"qkv_packed", packedQ, tokenQ, packedKv}};
+                                      {"qkv_packed", packedQ, tokenQ, packedKv},
+                                      {"batch_slice", sliceQ, sliceQ, sliceKv}};
 
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
+        // The backward declares one layout fewer: batch_slice is the forward's.
+        const bool forward = operation == "sdpa_fwd";
         const auto metadata = test::shippedOperation(operation);
         const std::vector<std::string> queryTensors = operation == "sdpa_fwd"
                                                           ? std::vector<std::string>{"q"}
@@ -1353,10 +1424,15 @@ TEST(TestGraphBuilderRegistry, EverySdpaLayoutStridesEachOperandAsItIsNamed)
                                       : std::vector<std::string>{"k", "v", "dk", "dv"};
         const auto* declared = metadata.find("layout");
         ASSERT_NE(declared, nullptr) << operation;
-        ASSERT_EQ(declared->values.size(), layouts.size()) << operation << ": a layout untested";
+        ASSERT_EQ(declared->values.size(), forward ? layouts.size() : layouts.size() - 1)
+            << operation << ": a layout untested";
 
         for(const auto& layout : layouts)
         {
+            if(!forward && layout.name == "batch_slice")
+            {
+                continue;
+            }
             const auto built = buildGraphFor(metadata, attentionPoint(metadata, layout.name));
             ASSERT_TRUE(built.ok()) << operation << " " << layout.name << ": " << built.error;
             const auto strides = stridesByName(built.bytes);
@@ -1538,6 +1614,37 @@ TEST(TestGraphBuilderRegistry, ASlidingWindowWritesItsLeftBoundAndNoWindowWrites
             ASSERT_TRUE(node.right.has_value()) << operation << " " << window;
             EXPECT_EQ(*node.right, 0) << operation << " " << window;
         }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, TheForwardsLocal512AndLocal2048WindowsWriteTheirLeftBounds)
+{
+    // The forward declares two windows the backward does not, appended after local_4096 so the
+    // earlier values keep their place; each is its own left bound. The forward's leftBound is
+    // one flat `if` with an arm per declared window and no default, so a window it does not
+    // list fails the build instead of becoming another window's bound.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto* windowParameter = metadata.find("window");
+    ASSERT_NE(windowParameter, nullptr);
+    EXPECT_EQ(windowParameter->values,
+              (std::vector<std::string>{
+                  "none", "local_128", "local_1024", "local_4096", "local_512", "local_2048"}));
+    const std::vector<std::pair<std::string, int64_t>> cases{{"local_512", 512},
+                                                             {"local_2048", 2048}};
+    for(const auto& [window, expected] : cases)
+    {
+        auto point = attentionPoint(metadata, "bshd");
+        point["is_causal"] = true;
+        point["seqlen_k"] = int64_t{16};
+        point["window"] = window;
+        const auto built = buildGraphFor(metadata, point);
+        ASSERT_TRUE(built.ok()) << window << ": " << built.error;
+        const auto node = scaleAndBand(built.bytes);
+        ASSERT_TRUE(node.left.has_value()) << window;
+        EXPECT_EQ(*node.left, expected) << window;
+        // The causal right bound is the mask's, not the window's.
+        ASSERT_TRUE(node.right.has_value()) << window;
+        EXPECT_EQ(*node.right, 0) << window;
     }
 }
 

@@ -61,7 +61,13 @@ WINDOW_RIGHT_BOUND = 0
 #: mined `sliding_window` counts, so the width maps unchanged. A width the declaration does
 #: not list has no query-CSV spelling; rounding it to a declared one would pass off a
 #: different shape as recorded.
-QUERY_WINDOW = {128: "local_128", 1024: "local_1024", 4096: "local_4096"}
+QUERY_WINDOW = {
+    128: "local_128",
+    512: "local_512",
+    1024: "local_1024",
+    2048: "local_2048",
+    4096: "local_4096",
+}
 
 
 def _mask_fields(mask_type: int, window: int) -> dict:
