@@ -8,7 +8,8 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
 #include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_ring_policy.hpp"
-#include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_scheduled.hpp"
+#include "ck_tile/ops/gemm/block/block_gemm_mx_tdm_scheduled_codegen.hpp"
+#include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_tdm_common.hpp"
 
 namespace ck_tile {
 
@@ -578,7 +579,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                         first = false;
                     }
                 });
-                amd_global_prefetch<mx_tdm_scheduled::kGl2PrefetchCoherence>(pointer);
+                amd_global_prefetch<mx_tdm::kGl2PrefetchCoherence>(pointer);
             });
             gl2_address_wait();
         }

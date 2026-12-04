@@ -9,6 +9,7 @@
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_base.hpp"
 #include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
 #include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_scheduled_policy.hpp"
+#include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_tdm_common.hpp"
 #include "ck_tile/ops/gemm/warp/warp_gemm_dispatcher.hpp"
 
 // 0: the machine scheduler orders each region (a half K step or a K step) with the hot loop
@@ -21,13 +22,7 @@
 namespace ck_tile {
 
 namespace mx_tdm_scheduled {
-
-// The GL2 prefetch's cache policy: th:TH_LOAD_NT | scope:SCOPE_SE (the enum has it on gfx12 only).
-#if defined(__gfx12__)
-inline constexpr auto kGl2PrefetchCoherence = amd_buffer_coherence_enum::SE_NT;
-#else
-inline constexpr auto kGl2PrefetchCoherence = amd_buffer_coherence_enum::coherence_default;
-#endif
+using mx_tdm::kGl2PrefetchCoherence;
 } // namespace mx_tdm_scheduled
 
 /// The K loop's tile-count dispatch with two LDS buffers, on the host as flatmm's: tile t uses
@@ -1099,7 +1094,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         }
                     });
                     amd_global_prefetch<mx_tdm_scheduled::kGl2PrefetchCoherence>(pointer);
-                    gl2_address_wait(pointer);
+                    mx_tdm::gl2_address_wait(pointer);
                 });
             }
             else
@@ -1120,26 +1115,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             if constexpr(kGl2Distance != 0)
                 prefetch_for_tdm_cluster<(StaticParity + kGl2Distance) % 2>(k0 +
                                                                             kGl2Distance * kTileK);
-        }
-
-        /// s_wait_alu depctr_vm_vsrc(0) on a GL2 prefetch's address: every memory instruction
-        /// issued so far has read its VGPR operands. Under expert scheduling LLVM's waitcnt pass
-        /// places this wait before a write of a VGPR that a pending memory instruction reads, but
-        /// leaves it out when the write waits for one counter at zero (s_wait_dscnt 0, say) and
-        /// only that counter's instructions are pending. A GL2 prefetch is in no counter: a write
-        /// over its address after s_wait_dscnt 0 gets no wait, and the prefetch may take its
-        /// address from the new value. The address is the wait's operand, so its VGPRs stay live up
-        /// to the wait and no instruction before it is given them. The scheduler may move the wait
-        /// down to the next memory instruction, volatile asm or sched_barrier(0) (a sched_fence
-        /// with a mask does not hold inline asm); the address keeps its VGPRs until then. Inline
-        /// asm: no builtin issues s_wait_alu.
-        CK_TILE_DEVICE static void gl2_address_wait(const void* address)
-        {
-#if defined(__gfx125__)
-            asm volatile("s_wait_alu depctr_vm_vsrc(0)" ::"v"(address));
-#else
-            ignore = address;
-#endif
         }
 
         /// The GL2 prefetch ahead of tile k0, then (with local prefetch) the wait and barrier that
