@@ -89,13 +89,11 @@ if(NOT WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
     )
-    # A device library built from all the logic files must hold the fused GEMM+A2A kernels on
-    # gfx950; a filtered or custom one may leave them out.
+    # A filtered or custom device library may leave out the fused kernels.
     if(HIPBLASLT_ENABLE_DEVICE AND NOT TENSILELITE_LOGIC_FILTER AND NOT HIPBLASLT_LIBLOGIC_PATH)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_TEST_FULL_DEVICE_LIBRARY)
     endif()
-    # Experimental matmul attributes must be valid values of the stable enum in C++. Trap mode
-    # needs no sanitizer runtime, and the GPU targets do not support the check.
+    # Host only: GPU targets lack the check. Trap mode needs no sanitizer runtime.
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set_source_files_properties(
             ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp

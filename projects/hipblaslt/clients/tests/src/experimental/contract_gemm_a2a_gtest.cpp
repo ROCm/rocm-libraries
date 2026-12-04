@@ -12,10 +12,6 @@
 // The argument, attach and communicator checks run on every architecture, so every CI lane
 // checks most of the contract. The few tests that compare a fused algo with a plain one skip
 // when the loaded library has no fused kernel for the problem.
-//
-// With Clang, this file is built with the enum sanitizer in trap mode (see
-// clients/tests/src/CMakeLists.txt), so a test that loads an attribute outside the range of
-// hipblasLtMatmulDescAttributes_t stops instead of passing.
 
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #include "contract_gemm_a2a_helpers.hpp"
@@ -30,8 +26,7 @@ using pre_checkin_gemm_a2a_contract_prologue = gemm_a2a_test::FusedA2APrologueDi
 
 namespace
 {
-    // Clang rejects a value outside an enum's range in a constant expression, so these compile
-    // only while the experimental attributes are values of the stable enum.
+    // Clang rejects these if the attributes fall outside the stable enum's range.
     constexpr hipblasLtMatmulDescAttributes_t kFusedAttributes[]
         = {HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE,
            HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE};
@@ -126,8 +121,7 @@ TEST_F(pre_checkin_gemm_a2a_contract_builder, CompletionModeAcceptsInKernelOnly)
                   fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)),
               HIPBLAS_STATUS_SUCCESS);
 
-    // The deferred mode ships with the primitive a caller would wait on and
-    // not before it, so no other value is accepted yet.
+    // No other mode exists until the deferred mode ships.
     mode = static_cast<hipblasLtExperimentalA2ACompletionMode_t>(0);
     EXPECT_EQ(hipblasLtExperimentalFusionSetAttribute(
                   fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)),
@@ -310,8 +304,7 @@ TEST(pre_checkin_gemm_a2a_contract, AttachedPrologueReadsBackAndDetaches)
     EXPECT_EQ(hipblasLtMatmulDescDestroy(matmulDesc), HIPBLAS_STATUS_SUCCESS);
 }
 
-// Each attribute is loaded from a variable, the way a caller that stores it would, so the enum
-// sanitizer checks the value.
+// Loads each attribute from a variable, so the enum sanitizer checks it.
 TEST_F(pre_checkin_gemm_a2a_contract_attach, BothStagesAttachAndReadBackFromAStoredAttribute)
 {
     completeForOneRank();

@@ -100,8 +100,7 @@ if(HIPBLASLT_ENABLE_CLIENT)
     # amd-smi is not presently available on Windows so we do not require it.
     cmake_dependent_option(HIPBLASLT_ENABLE_AMD_SMI "Require amd_smi." ON "NOT WIN32" OFF)
     option(HIPBLASLT_ENABLE_BLIS "Enable BLIS support." ON)
-    # hipblaslt-bench-a2a and the multi-process GEMM+A2A tests create SDMA queues through
-    # hsakmt. Off by default, so an ordinary client build needs neither hsakmt nor libnuma.
+    # Off by default, so an ordinary client build needs neither hsakmt nor libnuma.
     cmake_dependent_option(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
         "Build the GEMM+A2A clients that create SDMA queues (needs hsakmt)." OFF "NOT WIN32" OFF)
 endif()

@@ -16,7 +16,6 @@ namespace
                       && HIPBLASLT_EXPERIMENTAL_ENUM_BIT <= std::numeric_limits<int>::max(),
                   "HIPBLASLT_EXPERIMENTAL_ENUM_BIT must fit in a positive int");
 
-    // A stable enum that takes experimental values reserves their range with this enumerator.
     static_assert(HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED == HIPBLASLT_EXPERIMENTAL_ENUM_BIT,
                   "HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED must equal the experimental bit");
 

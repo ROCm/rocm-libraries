@@ -26,12 +26,9 @@
 //
 // Successive launches alternate the communicator's kChannels flag regions.
 //
-// Needs a device library holding a FusedA2A: GemmA2A solution; no such solution
-// ships in the logic tree. Run with:
+// The gfx950 device library has a GEMM+A2A solution for this problem. Run with:
 //
-//   HIP_VISIBLE_DEVICES=<kWorld peer-capable cards> \
-//   HIPBLASLT_TENSILE_LIBPATH=<devlib>/library/gfx950 \
-//   ./sample_a2a_sdma
+//   HIP_VISIBLE_DEVICES=<kWorld peer-capable cards> ./sample_a2a_sdma
 //
 // Exits 0 and prints a reason when the machine cannot host the run or the loaded
 // library carries no fused GEMM+A2A solution. A library that fails to load is an
@@ -39,8 +36,7 @@
 
 #include <hip/hip_runtime.h>
 
-// A CMake target gets the switch by linking roc::hipblaslt_experimental, as this sample does;
-// other builds define it before the include.
+// Linking roc::hipblaslt_experimental defines the switch; other builds define it here.
 #ifndef ROCM_ENABLE_EXPERIMENTAL_APIS
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #endif
@@ -770,9 +766,8 @@ namespace
 int main()
 {
     // The header says revision 1; the loaded library must have the same one. A program with a
-    // non-experimental path would fall back to it here instead of stopping. That covers only
-    // libraries that have the GEMM_A2A functions: against one without them, this program fails
-    // to load, or fails at its first call to one.
+    // non-experimental path would fall back to it here instead of stopping. Against a library
+    // without the GEMM_A2A functions, the program fails to load or at its first call instead.
     if(hipblasLtExperimentalGetFeatureRevision("GEMM_A2A") != 1)
     {
         std::printf("The loaded hipBLASLt does not have revision 1 of GEMM_A2A\n");

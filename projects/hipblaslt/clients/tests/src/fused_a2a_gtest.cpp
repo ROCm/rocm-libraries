@@ -1,10 +1,9 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Tests of the fused GEMM + all-to-all API beyond the documented promises of experimental feature
-// GEMM_A2A, which are contract tests in experimental/contract_gemm_a2a_gtest.cpp: how a fused
-// descriptor meets rocRoller, getAllAlgos, grouped GEMM and the extension API, and the batch,
-// type and copy-descriptor limits of the current kernels.
+// Tests of GEMM_A2A beyond its documented promises, which are contract tests in
+// experimental/contract_gemm_a2a_gtest.cpp: rocRoller, getAllAlgos, grouped GEMM, the extension
+// API, and the current kernels' limits.
 //
 // Suite names must keep their "pre_checkin" or "multi_gpu" token. The ctest presets in
 // clients/tests/test_categories.yaml select by loose substring on that token, so a suite without
@@ -43,8 +42,7 @@ namespace
         return Layout(layout, &hipblasLtMatrixLayoutDestroy);
     }
 
-    // Every gfx950 device library holds the fused kernels of both directions, so on one built
-    // from all the logic files a missing kernel is a regression rather than a reason to skip.
+    // On gfx950, a device library built from all the logic files must have both fused kernels.
     bool fusedKernelsRequired()
     {
 #ifdef HIPBLASLT_TEST_FULL_DEVICE_LIBRARY

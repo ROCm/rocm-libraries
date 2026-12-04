@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Helpers shared by the GEMM+A2A tests: the contract tests in contract_gemm_a2a_gtest.cpp and
-// the other tests in ../fused_a2a_gtest.cpp. None of them needs a copy-engine queue: the
-// library stores a queue's addresses without interpreting them, so stand-ins are enough.
+// the other tests in ../fused_a2a_gtest.cpp. Stand-in copy-engine queues are enough: the
+// library only stores their addresses.
 //
 // Part of the contract of experimental feature GEMM_A2A: the contract tests' results depend on
 // these helpers, so changing this file needs a revision bump, as changing a contract test does

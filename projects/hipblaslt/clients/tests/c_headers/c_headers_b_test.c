@@ -12,8 +12,7 @@
 
 #include <string.h>
 
-// The GEMM_A2A experimental API is C: its matmul attributes are integer constant expressions
-// and its functions and types are declared for C callers.
+// The GEMM_A2A API must compile as C, with its attributes usable as case labels.
 static int hipblaslt_c_headers_gemm_a2a(int attr)
 {
     hipblasLtExperimentalSdmaQueue_t queue;

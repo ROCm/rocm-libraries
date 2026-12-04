@@ -113,8 +113,8 @@ typedef enum {
 typedef enum {
   HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL = 14, /**<The kernel does not retire until this rank's receive buffer is fully populated and this rank's engines have finished reading \p D, so ordinary stream semantics cover the collective: once this rank's stream is synchronized the receive buffer is safe to read and \p D is safe to overwrite. On a prologue, the kernel does not retire until every peer's engines have finished reading this rank's \p B, so once this rank's stream is synchronized \p B is safe to overwrite; every rank of the launch group must launch the call.*/
 
-  /* A deferred mode, in which the kernel retires before inbound data lands, ships together
-     with the primitive a caller would wait on, not before it. */
+  /* A deferred mode, where the kernel retires before inbound data lands, will ship with the
+     primitive a caller waits on. */
 } hipblasLtExperimentalA2ACompletionMode_t;
 
 /*! \ingroup experimental_module
