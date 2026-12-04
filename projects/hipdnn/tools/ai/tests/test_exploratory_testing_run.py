@@ -842,6 +842,135 @@ def test_resume_overruns_unfetched_and_phases(tmp_path):
     assert "action: none" in run_cli("resume", rd).stdout
 
 
+def test_score_without_since_and_invalid_head(tmp_path):
+    repo = init_git_repo(tmp_path / "repo")
+    briefs = tmp_path / "briefs"
+    make_default_briefs(briefs)
+    head = commit_file(repo, "projects/hipdnn/backend/src/a.cpp", "int a = 1;\n")
+    rd = tmp_path / "run_nosince"
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-nosince",
+        "--head",
+        head,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+    )
+    assert read_run(rd)["window_start"] is None
+    proc = run_cli("score", rd, "--repo", repo, "--briefs", briefs)
+    assert "unmatched:" not in proc.stdout
+    assert (rd / "scope" / "digest.md").is_file()
+    lanes = read_run(rd)["lanes"]
+    assert lanes
+    assert all(info["score"] == 0 and info["tier"] == "none" for info in lanes.values())
+
+    # Invalid head commit must fail score with exit 1.
+    data = read_run(rd)
+    data["head"] = "f" * 40
+    write_run(rd, data)
+    bad = run_cli("score", rd, "--repo", repo, "--briefs", briefs, check=False)
+    assert bad.returncode == 1
+
+
+def test_resume_all_envelope_testing_gating_and_user_branches(tmp_path):
+    rd = tmp_path / "run_res_branches"
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-branches",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--grace",
+        "15 min",
+        "--runner",
+        "gpu /bin/gpu",
+    )
+    # awaiting-envelope with approved envelope.json: cycle 0 -> install, cycle > 0 -> testing wave
+    c1 = rd / "c1"
+    c1.mkdir(parents=True, exist_ok=True)
+    (c1 / "envelope.json").write_text(
+        json.dumps({"schema_version": 2, "runners": {"gpu": {"approved": 2}}}),
+        encoding="utf-8",
+    )
+    run_cli("set-status", rd, "--phase", "awaiting-envelope", "--cycle", "0")
+    r_c0 = run_cli("resume", rd)
+    assert "action: advance" in r_c0.stdout
+    assert "cycle 0 install" in r_c0.stdout
+
+    run_cli("set-status", rd, "--phase", "awaiting-envelope", "--cycle", "1")
+    r_c1 = run_cli("resume", rd)
+    assert "action: advance" in r_c1.stdout
+    assert "testing wave 1" in r_c1.stdout
+
+    # awaiting-envelope with runner declaring approval: none -> advance without envelope.json
+    (c1 / "envelope.json").unlink()
+    data = read_run(rd)
+    data["describe"] = {"gpu": {"approval": "none"}}
+    write_run(rd, data)
+    r_none = run_cli("resume", rd)
+    assert "action: advance" in r_none.stdout
+
+    # testing phase: spawn-testers (testing with empty agent)
+    data = read_run(rd)
+    data["status"] = {"cycle": 1, "phase": "testing", "wave": 1}
+    data["lanes"] = {
+        "L1": _seed_lane(
+            "black-box", 1, 10, "high", state="testing", waves_worked=1, last_wave=1
+        ),
+    }
+    write_run(rd, data)
+    assert "action: spawn-testers" in run_cli("resume", rd).stdout
+
+    # testing phase: wait-testers (live agent within deadline)
+    data = read_run(rd)
+    data["lanes"]["L1"]["agent"] = "live-1"
+    data["lanes"]["L1"]["deadline"] = "2026-12-04T12:00:00Z"
+    write_run(rd, data)
+    r_wait = run_cli("resume", rd, "--live", "live-1", "--now", "2026-12-04T11:30:00Z")
+    assert "action: wait-testers" in r_wait.stdout
+
+    # testing phase: begin-gate (all lanes done after wave > 0)
+    run_cli("lane-state", rd, "L1", "done")
+    assert "action: begin-gate" in run_cli("resume", rd).stdout
+
+    # testing phase: allocate (idle lanes ready for next wave)
+    data = read_run(rd)
+    data["status"] = {"cycle": 1, "phase": "testing", "wave": 0}
+    data["lanes"]["L1"] = _seed_lane("black-box", 1, 10, "high", state="idle")
+    write_run(rd, data)
+    assert "action: allocate" in run_cli("resume", rd).stdout
+
+    # gating phase with unassigned testing lane -> overrun: L1 no-agent
+    data = read_run(rd)
+    data["status"] = {"cycle": 1, "phase": "gating", "wave": 1}
+    data["lanes"]["L1"] = _seed_lane(
+        "black-box", 1, 10, "high", state="testing", waves_worked=1, last_wave=1
+    )
+    write_run(rd, data)
+    r_no_agent = run_cli("resume", rd)
+    assert "action: handle-overrun" in r_no_agent.stdout
+    assert "overrun: L1 no-agent" in r_no_agent.stdout
+
+    # lane with state == overrun -> overrun: L1 marked
+    run_cli("lane-state", rd, "L1", "overrun")
+    r_marked = run_cli("resume", rd)
+    assert "action: handle-overrun" in r_marked.stdout
+    assert "overrun: L1 marked" in r_marked.stdout
+
+    # awaiting-user phase -> action: ask-user
+    run_cli("set-status", rd, "--phase", "awaiting-user", "--cycle", "1", "--wave", "1")
+    assert "action: ask-user" in run_cli("resume", rd).stdout
+
+
 def test_dispose_ledger_guard_error_retry_and_final(tmp_path):
     rd = tmp_path / "run_disp"
     ledger = tmp_path / "ledger.json"

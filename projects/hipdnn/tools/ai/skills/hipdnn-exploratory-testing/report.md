@@ -10,7 +10,7 @@ Under `<evidence>`, each run directory is named `<YYYYMMDD>-<head12>-<n>` (`<YYY
 <evidence>/
   ledger.json, LEDGER.md, issues/XT-NNN.md, DECISIONS.md, RUNS.tsv
   runs/<YYYYMMDD>-<head12>-<n>/
-    run.json, .lock-run, CANDIDATES.md, DEVICE-QUEUE.md, known-blackbox.md
+    run.json, .lock-run, .lock-runner-<runner>, CANDIDATES.md, DEVICE-QUEUE.md, known-blackbox.md
     scope/           digest.md, focus-black-box.md, focus-white-box.md
     harness-common/  copy of $SKILL/harness/common/ at pin
     lanes/SMOKE/     copy of $SKILL/harness/SMOKE/ at pin
@@ -57,7 +57,7 @@ Valid `status.phase` values (13): `host-check`, `pin`, `awaiting-envelope`, `ins
 }
 ```
 
-### `<run-dir>/c<N>/jobs/<job>/job.json` (lock: `<run-dir>/c<N>/jobs/.lock-<runner>`)
+### `<run-dir>/c<N>/jobs/<job>/job.json` (lock: `<run-dir>/.lock-runner-<runner>`)
 
 ```json
 {

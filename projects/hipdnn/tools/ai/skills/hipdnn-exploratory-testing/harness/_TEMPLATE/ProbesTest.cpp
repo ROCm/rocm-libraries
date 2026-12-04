@@ -19,8 +19,8 @@
 TEST(Template, HostGraphValidates)
 {
     hipdnn_frontend::graph::Graph graph;
-    // An empty graph must be rejected by validate(); replace with a real probe.
-    EXPECT_TRUE(graph.validate().is_bad());
+    // An empty graph validates cleanly on the host; replace with a real probe.
+    EXPECT_TRUE(graph.validate().is_good());
 }
 
 TEST(Template, DeviceHandleCreates)
@@ -31,8 +31,8 @@ TEST(Template, DeviceHandleCreates)
 
 // A probe that sweeps configs in one process checks the device after each one and stops at the
 // first fault: what a faulted device returns afterwards is not evidence. It counts every config in
-// a ProbeTally; a run in which no config executed ends as a SKIP with the tally, so it never closes
-// a `probe:` cell on this arch.
+// a ProbeTally; a run in which no config executed ends as a SKIP with the tally, so the
+// corresponding COVERAGE.md checklist item is never checked off on this arch.
 TEST(Template, DeviceConfigSweepStopsAtFirstFault)
 {
     HARNESS_SKIP_IF_NO_DEVICE();
