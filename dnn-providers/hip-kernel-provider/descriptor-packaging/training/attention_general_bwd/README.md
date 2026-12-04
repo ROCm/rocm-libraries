@@ -12,7 +12,7 @@ when run on data you measure or are given.
 | --- | --- |
 | `scripts/` | graph generator, sweep driver, training, held-out listing, offline and runtime judging |
 | `heldout/` | the graphs each shipped model was held out on (git, no timings) |
-| `data/*.dvc` | the graph sets and the candidate lists, without timings (DVC, remote `ingestor`) |
+| `data/*.dvc` | the graph sets (DVC, remote `ingestor`) |
 
 ## What the shipped models were trained on
 
@@ -21,7 +21,6 @@ when run on data you measure or are given.
 | Run name (`train.py` first argument) | `v2_gfx942` | `v3_gfx950` |
 | UHD id | `10c3f054-934d-4c8d-98ca-f8c9111c8009` | `8b6c4f63-6c5a-4206-941a-da5c14a10aff` |
 | `model.bin` md5 | `9a8f1a23b48d66f1d12a3f51f2d1f49f` | `d64a0eee5491dfe8a3957b3f8df65e7c` |
-| Candidate list (no timings) | `data/candidates_v2_gfx942.csv` | `data/candidates_v3_gfx950.csv` |
 | Graphs / measured rows | 2672 / 4075 | 4672 / 9043 |
 | Held-out graphs (all / with more than one candidate) | 700 / 254 | 1202 / 663 |
 | Held-out list | `heldout/heldout_v2_gfx942.tsv` | `heldout/heldout_v3_gfx950.tsv` |
@@ -35,8 +34,8 @@ empty and duplicate graphs dropped (none were).
 ### Graph sets
 
 Each tarball holds `graphs/<problem>.fb` (flatbuffer graphs, the file name is the dataset's
-`problem` column) and the generator's manifest. Every graph of the candidate lists is in exactly
-one set.
+`problem` column) and the generator's manifest. Every graph the models were trained on is in
+exactly one set.
 
 | Set (`data/`) | Arch | How it was made |
 | --- | --- | --- |
@@ -74,11 +73,10 @@ content depends on the engine and plugin build that filtered them.
 ### What is not published
 
 The merged sweep CSVs and the `uhd_gen` dataset stores carry the measured `*Ms` labels, so
-they are not in the repository. `data/candidates_*.csv` is the same table without the latency
-columns (`minTimeMs`, `avgTimeMs`, `robustMeanMs`, `stddevMs`), the within-graph `rank` and the
-timing-run columns (`iters`, `converged`): it names every graph, candidate kernel, validity
-verdict and workspace size of the shipped runs. A retrain needs fresh timings (step 3) or the
-labeled CSVs from the rocKE owners. The held-out lists in `heldout/` are seed-determined from
+they are not in the repository. Nor is a copy of the same table with the latency columns
+removed: its rows keep the measured order within each graph, which still reveals the ranking
+and the winning kernel. A retrain needs fresh timings (step 3) or the labeled CSVs from the
+rocKE owners. The held-out lists in `heldout/` are seed-determined from
 the graph keys, so they hold for any data over the same graphs. A retrain mints a new UHD id
 each time (the id is not derived from the model), and `model.bin` is not expected to match the
 shipped md5 unless the same labeled CSV and package versions are used.

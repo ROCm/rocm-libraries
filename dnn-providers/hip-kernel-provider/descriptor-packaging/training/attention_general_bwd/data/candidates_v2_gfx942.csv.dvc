@@ -1,6 +1,0 @@
-outs:
-- md5: bcc9e9465d4b9b115775b04669d9a868
-  size: 5925777
-  hash: md5
-  path: candidates_v2_gfx942.csv
-  remote: ingestor
