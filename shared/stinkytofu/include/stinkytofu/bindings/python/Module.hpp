@@ -108,6 +108,7 @@
     X(DisableWaitCntRemoval, bool)                \
     X(DisableTensorcntInsertion, bool)            \
     X(EnableLoopCarriedTokenDeps, bool)           \
+    X(DsNextTripConsumers, bool)                  \
     X(EnableGirFramePipeline, bool)               \
     X(EnableGirFrameWaitCntInsertion, bool)       \
     X(EnableESM2, bool)                           \
