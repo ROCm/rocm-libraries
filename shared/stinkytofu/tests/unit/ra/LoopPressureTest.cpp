@@ -220,6 +220,74 @@ TEST_F(LoopPressureTest, ALoopWithNoVgprLiveHasNoPeak) {
     for (const uint32_t units : measured.front().byKind) EXPECT_EQ(units, 0u);
 }
 
+TEST_F(LoopPressureTest, ALoopOfTwoBlocksPeaksPastItsHeader) {
+    // top -> bottom -> top. v300 rides through both blocks to the exit; v301 is
+    // made in top and read in bottom, and v302 is made and consumed in bottom.
+    // The WMMA in bottom is where all of them are live, so the peak is in the
+    // latch rather than the header, and the rider is a passenger of both.
+    entry = block("entry");
+    BasicBlock* top = block("top");
+    BasicBlock* bottom = block("bottom");
+    exitBlock = block("exit");
+    func->addEdge(entry, top);
+    func->addEdge(top, bottom);
+    func->addEdge(bottom, top);
+    func->addEdge(bottom, exitBlock);
+    StinkyInstruction* rider = vMovZero(entry, 300);
+    vMovZero(top, 301);
+    createVAddInBlock(bottom, kRaTestArch, 302, 301, 301);
+    wmma(bottom, /*dst=*/0, /*a=*/256, /*b=*/512, /*c=*/0);
+    dsStoreB32(bottom, 301, 302);
+    dsStoreB32(exitBlock, 300, 300);
+
+    const std::vector<LoopPressure> measured = measure();
+    ASSERT_EQ(measured.size(), 1u);
+    const LoopPressure& pressure = measured.front();
+    ASSERT_EQ(pressure.loop->headerBB, top);
+    EXPECT_GE(pressure.peakSlot, intervals.slots().blockStart(bottom));
+    EXPECT_LT(pressure.peakSlot, intervals.slots().blockEnd(bottom));
+    EXPECT_EQ(pressure.peak, 27u);
+    EXPECT_EQ(count(pressure, PressureKind::Accumulator), 8u);
+    EXPECT_EQ(count(pressure, PressureKind::Fragment), 16u);
+    EXPECT_EQ(count(pressure, PressureKind::Passenger), 1u);
+    EXPECT_EQ(count(pressure, PressureKind::Local), 2u);
+    EXPECT_EQ(pressure.passengers, std::vector<SSAValueID>{rider->getSSAResult(0)->valueId()});
+}
+
+TEST_F(LoopPressureTest, ALoopEnteredTwiceIsMeasuredOnTheBlocksATripRuns) {
+    // entry -> top -> mid -> top, and entry -> clone -> mid, as an InitC clone
+    // jumps into a main loop mid-body. The loop's body reaches back from mid
+    // past clone to entry, but no trip runs those two, so the twelve values
+    // clone holds at once are not the loop's peak, and v300, defined in entry
+    // and read after the loop, is a passenger rather than the loop's own.
+    entry = block("entry");
+    BasicBlock* top = block("top");
+    BasicBlock* clone = block("clone");
+    BasicBlock* mid = block("mid");
+    exitBlock = block("exit");
+    func->addEdge(entry, top);
+    func->addEdge(entry, clone);
+    func->addEdge(top, mid);
+    func->addEdge(clone, mid);
+    func->addEdge(mid, top);
+    func->addEdge(mid, exitBlock);
+    StinkyInstruction* rider = vMovZero(entry, 300);
+    for (int unit = 0; unit < 12; ++unit) vMovZero(clone, 310 + unit);
+    for (int unit = 0; unit < 12; ++unit) dsStoreB32(clone, 310 + unit, 310 + unit);
+    vMovZero(top, 301);
+    dsStoreB32(mid, 301, 301);
+    dsStoreB32(exitBlock, 300, 300);
+
+    const std::vector<LoopPressure> measured = measure();
+    ASSERT_EQ(measured.size(), 1u);
+    const LoopPressure& pressure = measured.front();
+    ASSERT_EQ(pressure.loop->headerBB, top);
+    EXPECT_EQ(pressure.peak, 2u);
+    EXPECT_EQ(count(pressure, PressureKind::Passenger), 1u);
+    EXPECT_EQ(count(pressure, PressureKind::Local), 1u);
+    EXPECT_EQ(pressure.passengers, std::vector<SSAValueID>{rider->getSSAResult(0)->valueId()});
+}
+
 TEST_F(LoopPressureTest, MeasuresEachLoopOnItsOwnBlocks) {
     // v300 rides through the first loop and is read in the second, so it is
     // a passenger of one and loop-invariant to the other.

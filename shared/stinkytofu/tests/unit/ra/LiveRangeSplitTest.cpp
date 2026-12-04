@@ -4,8 +4,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <iostream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +22,7 @@
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
 #include "stinkytofu/ir/asm/VgprMsbEncoding.hpp"
+#include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/LegacyColoring.hpp"
 #include "stinkytofu/transforms/asm/ra/LiveRangeSplit.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterAllocationPass.hpp"
@@ -211,6 +214,63 @@ void getPc(BasicBlock* bb) {
     getpc->addDestReg(StinkyRegister("s", 16, 2));
 }
 
+/// `s_clause <count>`: the next count + 1 instructions issue as one clause.
+void clause(BasicBlock* bb, int count) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_clause, kRaTestArch));
+    inst->addSrcReg(StinkyRegister(count));
+}
+
+/// `s_branch <label>`.
+const StinkyInstruction* branchTo(BasicBlock* bb, const std::string& label) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* branch = builder.create(getMCIDByUOp(GFX::s_branch, kRaTestArch));
+    branch->addSrcReg(StinkyRegister(label));
+    return branch;
+}
+
+/// The compacting greedy the first time it is asked, so its refusal plans a
+/// split and a round goes in; after that, a refusal that names no block.
+class RefusesTheRoundUnplanned : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "refuses-the-round-unplanned";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return greedy_.capabilities();
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        if (calls_++ == 0) return greedy_.allocate(context);
+        return Expected<AllocationResult>::Error("@" + context.function.getName() +
+                                                 ": refused without naming a block");
+    }
+
+   private:
+    CompactingGreedyAllocator greedy_;
+    int calls_ = 0;
+};
+
+/// The compacting greedy, whose advice says the block it refused is capped
+/// at v255: a block of its own to onePlanPerBlock, with the greedy's split.
+class GreedyCappedInItsAdvice : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "greedy-capped-in-its-advice";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return greedy_.capabilities();
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        Expected<AllocationResult> result = greedy_.allocate(context);
+        if (context.splitAdvice != nullptr && !context.splitAdvice->empty())
+            context.splitAdvice->ceiling = 255;
+        return result;
+    }
+
+   private:
+    CompactingGreedyAllocator greedy_;
+};
+
 class LiveRangeSplitTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -255,6 +315,43 @@ class LiveRangeSplitTest : public ::testing::Test {
         buildTieAcrossTheEdge(entry, loop, load, readFirst);
         readLane(exit, 6, 2);
         return exit;
+    }
+
+    /// The tie of buildLoopAfterEntry twice, one loop after the other. A
+    /// refusal names the one block it stopped at, so a round splits one tie
+    /// and its colouring stops at the other.
+    void buildTwoTies() {
+        BasicBlock* entry = block("entry");
+        BasicBlock* first = block("first");
+        BasicBlock* middle = block("middle");
+        BasicBlock* second = block("second");
+        BasicBlock* exit = block("exit");
+        func->addEdge(entry, first);
+        func->addEdge(first, first);
+        func->addEdge(first, middle);
+        func->addEdge(middle, second);
+        func->addEdge(second, second);
+        func->addEdge(second, exit);
+        buildTieAcrossTheEdge(entry, first);
+        readLane(middle, 6, 2);
+        buildTieAcrossTheEdge(middle, second);
+        readLane(exit, 6, 2);
+    }
+
+    /// Runs the pass with \p allocator, or with the chain options.allocator
+    /// names when it is null, returning what the pass wrote to stderr.
+    std::string runPassCapturingRemarks(const RegisterAllocationOptions& options,
+                                        std::unique_ptr<RegisterAllocator> allocator =
+                                            std::make_unique<CompactingGreedyAllocator>()) {
+        PassContext passCtx;
+        passCtx.setRemarksEnabled(true);
+        AnalysisManager am;
+        registerAllAnalyses(am);
+        std::ostringstream captured;
+        std::streambuf* previous = std::cerr.rdbuf(captured.rdbuf());
+        createRegisterAllocationPass(options, std::move(allocator))->run(*func, passCtx, am);
+        std::cerr.rdbuf(previous);
+        return captured.str();
     }
 
     /// buildLoopAfterEntry, with the read after the loop naming its v2 as
@@ -422,6 +519,49 @@ TEST_F(LiveRangeSplitTest, AReadBeforeTheCopyMeansTheLoadHasArrived) {
     ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
     EXPECT_EQ(*split.kind, SplitKind::Merge);
     EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
+}
+
+TEST_F(LiveRangeSplitTest, AReadInABlockEveryPathPassesThroughMeansTheLoadHasArrived) {
+    // x is loaded in the entry and copied at the end of the block before the
+    // loop, past a diamond. A read in the entry waited on every path there; a
+    // read on one arm waited only on that path, so the copy may still read
+    // the register before the load is back.
+    for (const bool dominating : {true, false}) {
+        func = std::make_unique<Function>("kernel");
+        setFunctionArch(*func, kRaTestArch);
+        BasicBlock* entry = block("entry");
+        BasicBlock* left = block("left");
+        BasicBlock* right = block("right");
+        BasicBlock* before = block("before");
+        BasicBlock* loop = block("loop");
+        BasicBlock* exit = block("exit");
+        func->addEdge(entry, left);
+        func->addEdge(entry, right);
+        func->addEdge(left, before);
+        func->addEdge(right, before);
+        func->addEdge(before, loop);
+        func->addEdge(loop, loop);
+        func->addEdge(loop, exit);
+        dsLoad(entry, /*dest=*/2, /*addr=*/0);
+        readLane(dominating ? entry : left, 7, 2);
+        vMov(before, 1);
+        readLane(before, 4, 1);
+        vMov(loop, 0);
+        readLane(loop, 5, 0);
+        createVAddInBlock(loop, kRaTestArch, 2, 2, 2);
+        readLane(exit, 6, 2);
+        const SplitPlan split = plan(AllocationRules({pinBelow(2)}));
+
+        ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+        EXPECT_EQ(*split.kind, SplitKind::Merge);
+        EXPECT_EQ(split.ready(), dominating) << describeSplitPlan(split);
+        if (!dominating) {
+            EXPECT_TRUE(contains(split.refusal,
+                                 "may still be arriving from memory (ds_load_b32) at the end "
+                                 "of ^before"))
+                << split.refusal;
+        }
+    }
 }
 
 TEST_F(LiveRangeSplitTest, AMergeSplitInsideALoopIsRefused) {
@@ -684,6 +824,35 @@ TEST_F(LiveRangeSplitTest, ALocalSplitCopiesABlockerAroundTheFailedValue) {
     EXPECT_EQ(split.points[0].before, x);
     EXPECT_EQ(split.points[1].before, body[3]);
     EXPECT_DOUBLE_EQ(split.cost, 2.0);
+}
+
+TEST_F(LiveRangeSplitTest, ACopyAfterTheLastReadOfABlockGoesLastOrBeforeItsBranch) {
+    // y is read only in the next block, so it outlives x's last read, which
+    // nothing in the block comes after but a branch. The copy that ends the
+    // meeting goes last in a block that falls through, and before the branch
+    // of one that jumps.
+    for (const bool jumps : {false, true}) {
+        func = std::make_unique<Function>("kernel");
+        setFunctionArch(*func, kRaTestArch);
+        BasicBlock* entry = block("entry");
+        BasicBlock* exit = block("exit");
+        func->addEdge(entry, exit);
+        const StinkyInstruction* y = vMov(entry, 3);
+        const StinkyInstruction* x = vMov(entry, 2);
+        readLane(entry, 4, 2);
+        const StinkyInstruction* branch = jumps ? branchTo(entry, "exit") : nullptr;
+        readLane(exit, 5, 3);
+        ASSERT_TRUE(liftForAllocation(*func));
+        AllocationSetup setup(*func);
+        const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+        ASSERT_TRUE(split.ready()) << describeSplitPlan(split);
+        EXPECT_EQ(split.where, entry);
+        ASSERT_EQ(split.points.size(), 2u) << describeSplitPlan(split);
+        EXPECT_EQ(split.points[0].before, x);
+        EXPECT_EQ(split.points[1].before, branch);
+        EXPECT_EQ(split.points[1].block, entry);
+    }
 }
 
 TEST_F(LiveRangeSplitTest, ALocalSplitMovesAWholeTuple) {
@@ -989,6 +1158,53 @@ TEST_F(LiveRangeSplitTest, AMergeSplitDoesNotSeparateAnSGetpcFromTheInstructionA
     EXPECT_TRUE(contains(split.refusal,
                          "a merge split of v2 at the end of ^entry is refused: a copy there would "
                          "separate an s_getpc_b64 from the instruction after it"))
+        << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, ALocalCopyIsNotPlacedInsideAnSClause) {
+    // The copy of y goes just before x. An s_clause 1 covers the two
+    // instructions after it, x among them, so the copy would break the clause;
+    // an s_clause 0 covers only the one before x, and the copy follows it.
+    for (const int count : {1, 0}) {
+        func = std::make_unique<Function>("kernel");
+        setFunctionArch(*func, kRaTestArch);
+        BasicBlock* entry = block("entry");
+        const StinkyInstruction* y = vMov(entry, 3);
+        clause(entry, count);
+        vMov(entry, 8);
+        const StinkyInstruction* x = vMov(entry, 2);
+        readLane(entry, 4, 2);
+        readLane(entry, 5, 3);
+        ASSERT_TRUE(liftForAllocation(*func));
+        AllocationSetup setup(*func);
+        const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+        if (count == 1) {
+            EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
+            EXPECT_TRUE(contains(split.refusal, "a copy in ^entry would be inside an s_clause"))
+                << split.refusal;
+        } else {
+            ASSERT_TRUE(split.ready()) << describeSplitPlan(split);
+            EXPECT_EQ(split.points.front().before, x);
+        }
+    }
+}
+
+TEST_F(LiveRangeSplitTest, AMergeSplitIsNotPlacedInsideAnSClause) {
+    // The tie of AMergeSplitFreesTheRegisterATieTakesAway, with an s_clause
+    // last in the entry. It covers the first instructions of the loop the
+    // entry falls through to, so the copy that goes last in the entry would
+    // be inside it.
+    buildLoopAfterEntry();
+    clause(func->getEntryBlock(), 1);
+    const SplitPlan split = plan(AllocationRules({pinBelow(2)}));
+
+    ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_FALSE(split.ready());
+    EXPECT_TRUE(split.mergeRefused);
+    EXPECT_TRUE(contains(split.refusal,
+                         "a merge split of v2 at the end of ^entry is refused: the end of ^entry "
+                         "is inside an s_clause"))
         << split.refusal;
 }
 
@@ -1399,6 +1615,128 @@ TEST_F(LiveRangeSplitTest, AMergeSplitColoursTheTie) {
     const std::string ir = physicalIR(*func);
     EXPECT_TRUE(contains(ir, "v1 = \"st.v_mov_b32\"(v0)")) << ir;
     EXPECT_EQ(registerMoves(*func), 1u) << ir;
+    EXPECT_FALSE(hasSplitCopies(*func));
+}
+
+TEST_F(LiveRangeSplitTest, TwoTiesAreSplitOneRoundEach) {
+    // The first round splits one tie, its colouring stops at the other, and
+    // the second round splits that one and colours.
+    ScopedArchRules rules(fileOf(2));
+    buildTwoTies();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    CompactingGreedyAllocator allocator;
+    RegisterAllocationOptions options = splitting();
+    options.report = true;
+    std::string report;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options, &report);
+    ASSERT_TRUE(result.hasValue()) << result.getError();
+    EXPECT_TRUE(contains(report, "\nsplit[rounds=2 copies=2 kept=2 merge=2]")) << report;
+    EXPECT_TRUE(contains(report, "\n  round 1: ")) << report;
+    EXPECT_TRUE(contains(report, "\n  round 2: ")) << report;
+    EXPECT_TRUE(contains(report, "at the end of ^entry")) << report;
+    EXPECT_TRUE(contains(report, "at the end of ^middle")) << report;
+    EXPECT_EQ(registerMoves(*func), 2u) << physicalIR(*func);
+    EXPECT_FALSE(hasSplitCopies(*func));
+}
+
+TEST_F(LiveRangeSplitTest, ASplitPastTheCopyBudgetStopsTheRounds) {
+    // splitCopies=1: round 1 spends the one copy on the tie before ^second, so
+    // the split of the other, which would take a second, is not made, and the
+    // rounds stop there. The copy goes, and the first refusal stands.
+    ScopedArchRules rules(fileOf(2));
+    buildTwoTies();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = splitting();
+    options.splitCopies = 1;
+    const std::string text = runPassCapturingRemarks(options);
+
+    EXPECT_TRUE(contains(text,
+                         "split: tried 1 round(s) and 1 copy, then the splits left would take "
+                         "more than 1 copy; the copies are removed"))
+        << text;
+    EXPECT_TRUE(contains(text,
+                         "split in round 1: %1 (1 unit): merge split of v2 at the end of "
+                         "^middle, 1 copy, cost 1; undone"))
+        << text;
+    EXPECT_TRUE(contains(text,
+                         "at the end of ^entry, 1 copy, cost 1; its copies would take the "
+                         "total past 1 copy"))
+        << text;
+    EXPECT_TRUE(func->hasAttachedSSA()) << "nothing was applied";
+    EXPECT_FALSE(hasSplitCopies(*func));
+}
+
+TEST_F(LiveRangeSplitTest, ASplitTheLastRoundPlansHasNoRoundLeft) {
+    // splitRounds=1: round 1 splits the tie before ^second, and the refusal
+    // that follows plans the other, which no round is left to make.
+    ScopedArchRules rules(fileOf(2));
+    buildTwoTies();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = splitting();
+    options.splitRounds = 1;
+    const std::string text = runPassCapturingRemarks(options);
+
+    EXPECT_TRUE(contains(text,
+                         "split: tried 1 round(s) and 1 copy, then no round coloured it; the "
+                         "copies are removed"))
+        << text;
+    EXPECT_TRUE(contains(text,
+                         "split in round 1: %1 (1 unit): merge split of v2 at the end of "
+                         "^middle, 1 copy, cost 1; undone"))
+        << text;
+    EXPECT_TRUE(contains(text, "at the end of ^entry, 1 copy, cost 1; no round is left to make it"))
+        << text;
+    EXPECT_TRUE(func->hasAttachedSSA()) << "nothing was applied";
+    EXPECT_FALSE(hasSplitCopies(*func));
+}
+
+TEST_F(LiveRangeSplitTest, ASplitTwoPlansOfOneRoundMakeIsMadeOnce) {
+    // Both allocators of the chain refuse the tie, and the second says its
+    // block is capped, so the two refusals are two blocks to plan, with one
+    // split between them. Round 1 makes it once and says the other plan would
+    // have made it again; the colouring after it keeps the copy.
+    ScopedArchRules rules(fileOf(2));
+    buildLoopAfterEntry();
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocatorRegistry::registerAllAllocators();
+    AllocatorRegistry::registerAllocator("test-greedy-capped-in-its-advice", [] {
+        return std::make_unique<GreedyCappedInItsAdvice>();
+    });
+
+    RegisterAllocationOptions options = splitting();
+    options.allocator = "greedy-compact+test-greedy-capped-in-its-advice";
+    const std::string text = runPassCapturingRemarks(options, nullptr);
+
+    EXPECT_TRUE(contains(text,
+                         "(1 unit): merge split of v2 at the end of ^entry, 1 copy, cost 1; "
+                         "kept 1"))
+        << text;
+    EXPECT_TRUE(contains(text,
+                         "did not split %1 (1 unit, capped at v255): merge split of v2 at "
+                         "the end of ^entry, 1 copy, cost 1; another plan of this round "
+                         "makes the same split"))
+        << text;
+}
+
+TEST_F(LiveRangeSplitTest, ARoundRefusedWithoutAPlanSaysWhatRefusedIt) {
+    // Round 1 splits the tie, and its colouring is refused for a reason that
+    // names no block, so nothing is planned and the rounds stop. That refusal
+    // is the only account of why round 1 failed, so it follows the split line.
+    ScopedArchRules rules(fileOf(2));
+    buildLoopAfterEntry();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RefusesTheRoundUnplanned allocator;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, splitting());
+    ASSERT_TRUE(result.hasError());
+    EXPECT_TRUE(contains(result.getError(),
+                         "\n  split: tried 1 round(s) and 1 copy, then no split the refusals name "
+                         "is built and allowed; the copies are removed\n  round 1: refused "
+                         "without naming a block"))
+        << result.getError();
     EXPECT_FALSE(hasSplitCopies(*func));
 }
 
