@@ -127,7 +127,7 @@ inline FramedEntry readFramedCacheEntry(ConstBytes frame,
                                         ConstBytes key)
 {
     FramedEntry result;
-    constexpr size_t CHECKSUM_BYTES = std::tuple_size<Sha256Digest>::value;
+    constexpr size_t CHECKSUM_BYTES = std::tuple_size_v<Sha256Digest>;
     if(frame.size < CHECKSUM_BYTES)
     {
         return result;

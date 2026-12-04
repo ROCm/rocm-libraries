@@ -22,7 +22,7 @@ const std::vector<uint8_t> VALUE = {'c', 'o', 'd', 'e', 0, 0xFF};
 
 std::vector<uint8_t> frame(uint16_t flags = CACHE_ENTRY_PINNED)
 {
-    auto framed = frameCacheEntry("plugins/test/code", 3, flags, KEY, VALUE);
+    const auto framed = frameCacheEntry("plugins/test/code", 3, flags, KEY, VALUE);
     EXPECT_TRUE(framed.has_value());
     return framed.value_or(std::vector<uint8_t>{});
 }
@@ -101,7 +101,7 @@ TEST(TestCacheEntryFraming, AnotherNamespaceSchemaOrKeyIsAMiss)
 TEST(TestCacheEntryFraming, ForeignBytesAreRefused)
 {
     const std::string_view foreign
-        = "{\"not\": \"a cache entry\"} padded to more than thirty-two bytes";
+        = R"({"not": "a cache entry"} padded to more than thirty-two bytes)";
     EXPECT_EQ(readFramedCacheEntry(foreign, "plugins/test/code", 3, KEY).check,
               FrameCheck::BAD_MAGIC);
 }
