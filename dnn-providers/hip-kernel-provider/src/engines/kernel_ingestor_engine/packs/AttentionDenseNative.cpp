@@ -2290,7 +2290,7 @@ public:
                                                 lse,
                                                 biasPointer,
                                                 _arch.label);
-        auto& kernel = preparedDense.kernelForStream(handle.getStream());
+        const auto& kernel = preparedDense.kernelForStream(handle.getStream());
         // The count is the signature's by construction; checked so a skew can never launch.
         const auto expected = kernelSignature(abi, launchInputs.grid, writesLse).size();
         if(arguments.params().size() != expected)
