@@ -4141,15 +4141,17 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                     : std::max(1, config_.wmmaLatencyFallbackCycles);
         // Same spacing the exclusive rule keeps between a tensor_load and the ds_loads behind it.
         const int loadGap = (tensorLoadDsLoadGapCycles() + wmmaLatency - 1) / wmmaLatency;
+        const int spacing =
+            getPassContext().getPassFeatureConfig().dagFeatures.prefetchLeadSpacingWmmas;
         for (auto& [window, prefetches] : byLoad) {
             std::reverse(prefetches.begin(), prefetches.end());  // back to original order
             const int n = static_cast<int>(prefetches.size());
             for (int k = 0; k < n; ++k) {
                 // A single-stage loop, or a stage too short for a lead, puts the whole group in the
-                // load's window.
-                int earliest = singleStageLoop() || lead <= 0
-                                   ? std::max(0, window)
-                                   : std::max(0, window - lead + k * lead / n);
+                // load's window. prefetchLeadSpacingWmmas > 0 replaces the lead / n stagger.
+                const int offset = spacing > 0 ? k * spacing : k * lead / n;
+                int earliest = singleStageLoop() || lead <= 0 ? std::max(0, window)
+                                                              : std::max(0, window - lead + offset);
                 for (int planned : otherLoadWindows)
                     if (planned != window && earliest > planned - loadGap &&
                         earliest < planned + loadGap)

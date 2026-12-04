@@ -222,6 +222,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--ds-one-wait-alu-per-window" ||
                 arg == "--wait-alu-scoreboard" || arg.starts_with("--prefetch-lead-wmmas=") ||
                 arg.starts_with("--prefetch-lead-min-stage-wmmas=") ||
+                arg.starts_with("--prefetch-lead-spacing-wmmas=") ||
                 arg.starts_with("--war-gate-wmmas=") || arg == "--ds-slot-first" ||
                 arg.starts_with("--vgpr-msb-mode=") || arg == "--from-label" ||
                 arg == "--to-label" || isKernelConfigArg(arg))
@@ -677,6 +678,8 @@ int main(int argc, char** argv) {
             passFeatureConfig.dagFeatures.prefetchLeadWmmas = std::stoi(a.substr(22));
         } else if (a.starts_with("--prefetch-lead-min-stage-wmmas=")) {
             passFeatureConfig.dagFeatures.prefetchLeadMinStageWmmas = std::stoi(a.substr(32));
+        } else if (a.starts_with("--prefetch-lead-spacing-wmmas=")) {
+            passFeatureConfig.dagFeatures.prefetchLeadSpacingWmmas = std::stoi(a.substr(30));
         } else if (a.starts_with("--war-gate-wmmas=")) {
             passFeatureConfig.dagFeatures.warGateWmmas = std::stoi(a.substr(17));
         } else if (a.starts_with("--merge-barrier-threshold=")) {

@@ -1495,6 +1495,67 @@ TEST_F(DAGSchedulerPassTest, PrefetchLeadKeepsClearOfAnotherMovementsTensorLoad)
                          << scheduleOrder(*bb);
 }
 
+// A lead group is staggered lead / n WMMAs apart by default; prefetchLeadSpacingWmmas sets the
+// gap instead, so a group can issue in consecutive WMMA gaps from the lead's start.
+TEST_F(DAGSchedulerPassTest, PrefetchLeadSpacingWmmas_SetsTheGapBetweenLeadPrefetches) {
+    auto run = [&](int spacing) {
+        SetUp();
+        bb->addSuccessor(bb);
+        for (int i = 0; i < 30; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+        for (int i = 0; i < 4; ++i)
+            createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/0);
+        std::vector<StinkyInstruction*> prefetches;
+        for (int i = 0; i < 4; ++i)
+            prefetches.push_back(
+                createGlobalPrefetchB8(bb, /*vaddrReg=*/300 + i * 2, /*saddrReg=*/60 + i * 2));
+        auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        (void)signal;
+        (void)wait;
+        StinkyInstruction* load =
+            createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/44, /*ldsToken=*/0);
+        for (int i = 0; i < 30; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/5000 + i * 16, /*src0Start=*/6000 + i * 16);
+        createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.distributeGlobalRead = true;
+        pfc.dagFeatures.prefetchLeadWmmas = 20;
+        pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+        pfc.dagFeatures.prefetchLeadSpacingWmmas = spacing;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        auto wmmasBefore = [&](const StinkyInstruction* target) {
+            int count = 0;
+            for (const IRBase& ir : *bb) {
+                const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+                if (inst == nullptr) continue;
+                if (inst == target) break;
+                if (isMatrixInstruction(*inst)) ++count;
+            }
+            return count;
+        };
+        std::vector<int> at;
+        for (const StinkyInstruction* pf : prefetches) at.push_back(wmmasBefore(pf));
+        at.push_back(wmmasBefore(load));
+        return std::make_pair(at, scheduleOrder(*bb));
+    };
+
+    const auto [spread, spreadOrder] = run(0);
+    const auto [packed, packedOrder] = run(1);
+    for (int k = 1; k < 4; ++k) {
+        EXPECT_EQ(spread[k] - spread[k - 1], 5) << spreadOrder;
+        EXPECT_EQ(packed[k] - packed[k - 1], 1) << packedOrder;
+    }
+    // The lead's start is the same; only the stagger changes.
+    EXPECT_EQ(packed[0], spread[0]) << packedOrder;
+    EXPECT_LT(packed[3], packed[4]) << packedOrder;
+}
+
 // Same overlap as above, with DsSpread on. The after barrier lands on the parent WMMA, so the
 // stage anchor must not put the dropped drain back. A restored drain would be the 24th WMMA.
 TEST_F(DAGSchedulerPassTest, StageAnchorLeavesOverlapParentFloorInPlace) {
