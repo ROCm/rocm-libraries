@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <tuple>
@@ -587,18 +588,23 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Values(miopenRNNRELU, miopenRNNTANH, miopenLSTM, miopenGRU),
                        ::testing::Bool()));
 
-using GPU_RNNLegacyNullHx_BFP16 = ::testing::TestWithParam<std::vector<int>>;
+namespace {
 
-TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
+void RunNullHxBias(miopenRNNMode_t mode,
+                   int hidden,
+                   const std::vector<int>& batches,
+                   miopenStatus_t expectedStatus = miopenStatusSuccess)
 {
-#if !MIOPEN_USE_ROCBLAS
-    GTEST_SKIP() << "BF16 RNN requires rocBLAS";
-#endif
-    constexpr auto type      = miopenBFloat16;
-    constexpr int directions = 2;
-    const auto& batches      = GetParam();
-    const int steps          = static_cast<int>(batches.size());
-    const int rows           = std::accumulate(batches.begin(), batches.end(), 0);
+    constexpr auto type  = miopenBFloat16;
+    const bool lstm      = mode == miopenLSTM;
+    const bool gru       = mode == miopenGRU;
+    const bool rounding =
+        mode == miopenRNNRELU && batches.size() == 2 && batches[0] == 2 && batches[1] == 2;
+    const int directions = gru || rounding ? 1 : 2;
+    const int gates      = lstm ? 4 : gru ? 3 : 1;
+    const int width      = directions * hidden;
+    const int steps      = static_cast<int>(batches.size());
+    const int rows       = std::accumulate(batches.begin(), batches.end(), 0);
     Handle handle;
     Rnn rnn;
     Tensor state, weights, bias;
@@ -607,11 +613,11 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
     RNN_OK(miopenCreate(&handle.value));
     RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
     RNN_OK(miopenSetRNNDescriptor(rnn,
-                                  1,
+                                  hidden,
                                   1,
                                   miopenRNNlinear,
-                                  miopenRNNbidirection,
-                                  miopenRNNRELU,
+                                  directions == 2 ? miopenRNNbidirection : miopenRNNunidirection,
+                                  mode,
                                   miopenRNNwithBias,
                                   miopenRNNdefault,
                                   type));
@@ -622,58 +628,94 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
         xDesc[t]             = xTensors[t];
         yDesc[t]             = yTensors[t];
         const int xLengths[] = {batches[t], 1}, xStrides[] = {1, 1};
-        const int yLengths[] = {batches[t], directions}, yStrides[] = {directions, 1};
+        const int yLengths[] = {batches[t], width}, yStrides[] = {width, 1};
         RNN_OK(miopenSetTensorDescriptor(xDesc[t], type, 2, xLengths, xStrides));
         RNN_OK(miopenSetTensorDescriptor(yDesc[t], type, 2, yLengths, yStrides));
     }
     RNN_OK(miopenCreateTensorDescriptor(&state.value));
     RNN_OK(miopenCreateTensorDescriptor(&weights.value));
     RNN_OK(miopenCreateTensorDescriptor(&bias.value));
-    const int stateLengths[] = {directions, batches[0], 1};
-    const int stateStrides[] = {batches[0], 1, 1};
+    const int stateLengths[] = {directions, batches[0], hidden};
+    const int stateStrides[] = {batches[0] * hidden, hidden, 1};
     RNN_OK(miopenSetTensorDescriptor(state, type, 3, stateLengths, stateStrides));
     RNN_OK(miopenGetRNNParamsDescriptor(handle, rnn, xDesc[0], weights, type));
     std::size_t weightBytes = 0, workBytes = 0, reserveBytes = 0;
     RNN_OK(miopenGetRNNParamsSize(handle, rnn, xDesc[0], &weightBytes, type));
     RNN_OK(miopenGetRNNWorkspaceSize(handle, rnn, steps, xDesc.data(), &workBytes));
     RNN_OK(miopenGetRNNTrainingReserveSize(handle, rnn, steps, xDesc.data(), &reserveBytes));
-    ASSERT_EQ(weightBytes, 8 * sizeof(bfloat16));
     std::vector<bfloat16> packed(weightBytes / sizeof(bfloat16), bfloat16(0.0f));
     constexpr float inputBias[] = {0.25f, 0.5f}, recurrentBias[] = {0.5f, 0.75f};
-    std::size_t offsets[directions][2]{};
+    std::vector<std::size_t> offsets(directions * 2 * gates);
+    const auto biasIndex = [&](int d, int id) { return d * 2 * gates + id; };
     for(int d = 0; d < directions; ++d)
     {
-        for(int id = 0; id < 2; ++id)
+        for(int id = 0; id < 2 * gates; ++id)
         {
-            RNN_OK(miopenGetRNNLayerBiasOffset(rnn, d, xDesc[0], id, bias, &offsets[d][id]));
-            ASSERT_LT(offsets[d][id], packed.size());
-            packed[offsets[d][id]] = bfloat16(id == 0 ? inputBias[d] : recurrentBias[d]);
+            auto& offset = offsets[biasIndex(d, id)];
+            RNN_OK(miopenGetRNNLayerBiasOffset(rnn, d, xDesc[0], id, bias, &offset));
+            ASSERT_LE(offset + hidden, packed.size());
+            if(mode == miopenRNNRELU)
+                packed[offset] = bfloat16(id == 0 ? inputBias[d] : recurrentBias[d]);
         }
     }
 
     const bfloat16 poison(std::numeric_limits<float>::quiet_NaN());
-    const std::vector<bfloat16> xHost(rows, bfloat16(0.0f)), yPoison(rows * directions, poison);
+    const std::vector<bfloat16> xHost(rows, bfloat16(0.0f)), yPoison(rows * width, poison);
     const std::vector<bfloat16> dwPoison(packed.size(), poison);
-    std::vector<bfloat16> dyHost(rows * directions);
-    Inputs expectedY(rows * directions);
-    double expectedBias[directions][2]{};
-    int row = 0;
-    for(int t = 0; t < steps; ++t)
+    std::vector<bfloat16> dyHost(rows * width);
+    Inputs expectedY(rows * width), expectedBias(offsets.size() * hidden);
+    std::vector<int> rowStart(steps + 1);
+    std::partial_sum(batches.begin(), batches.end(), rowStart.begin() + 1);
+    for(int d = 0; d < directions; ++d)
     {
-        for(int b = 0; b < batches[t]; ++b, ++row)
+        const auto add = [&](int id, int h, double value) {
+            expectedBias[biasIndex(d, id) * hidden + h] += value;
+        };
+        // Iterate opposite to the recurrence in each direction. All matrix
+        // weights are zero, so only the cell/hidden carry feeds earlier rows.
+        std::vector<double> carry(batches.front() * hidden);
+        for(int s = 0; s < steps; ++s)
         {
-            // Reverse recurrence starts at each sample's own last row, not
-            // necessarily the last timestep of the packed batch.
-            const bool recurrent[] = {t != 0, t + 1 < steps && b < batches[t + 1]};
-            const float grad[]     = {1.0f, t == 0 ? 2.0f : 1.0f};
-            for(int d = 0; d < directions; ++d)
+            const int t = d == 0 ? steps - 1 - s : s;
+            for(int b = 0; b < batches[t]; ++b)
             {
-                const int i  = row * directions + d;
-                expectedY[i] = inputBias[d] + (recurrent[d] ? recurrentBias[d] : 0);
-                dyHost[i]    = bfloat16(grad[d]);
-                expectedBias[d][0] += grad[d];
-                if(recurrent[d])
-                    expectedBias[d][1] += grad[d];
+                const bool recurrent = d == 0 ? t != 0 : t + 1 < steps && b < batches[t + 1];
+                for(int h = 0; h < hidden; ++h)
+                {
+                    const int i      = (rowStart[t] + b) * width + d * hidden + h;
+                    auto& prev       = carry[b * hidden + h];
+                    const float grad = rounding ? (b == 0 ? 1.0f : 3.0f / 512)
+                                       : gru    ? (t == 0 ? 0.0f : 1.0f)
+                                       : lstm   ? (1 + (h + b + d) % 4) / 8.0f
+                                                : (d == 1 && t == 0 ? 2.0f : 1.0f);
+                    dyHost[i]        = bfloat16(grad);
+                    if(lstm)
+                    {
+                        // At zero activations i=f=o=1/2, c=0 and tanh'(0)=1.
+                        const double dc = grad / 2 + prev;
+                        prev            = dc / 2;
+                        add(3, h, dc / 2);
+                        if(recurrent)
+                            add(7, h, dc / 2);
+                    }
+                    else if(gru)
+                    {
+                        // z=r=1/2 and n=h=0. The recurrent candidate has
+                        // the extra reset factor and excludes the initial row.
+                        const double dn = (grad + prev) / 2;
+                        prev            = dn;
+                        add(2, h, dn);
+                        if(recurrent)
+                            add(5, h, dn / 2);
+                    }
+                    else
+                    {
+                        expectedY[i] = inputBias[d] + (recurrent ? recurrentBias[d] : 0);
+                        add(0, h, grad);
+                        if(recurrent)
+                            add(1, h, grad);
+                    }
+                }
             }
         }
     }
@@ -734,21 +776,24 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
                                  workBytes,
                                  reserve,
                                  reserveBytes));
-    RNN_OK(miopenRNNBackwardWeights(handle,
-                                    rnn,
-                                    steps,
-                                    xDesc.data(),
-                                    x,
-                                    state,
-                                    nullptr,
-                                    yDesc.data(),
-                                    y,
-                                    weights,
-                                    dw,
-                                    workspace,
-                                    workBytes,
-                                    reserve,
-                                    reserveBytes));
+    const auto status = miopenRNNBackwardWeights(handle,
+                                                 rnn,
+                                                 steps,
+                                                 xDesc.data(),
+                                                 x,
+                                                 state,
+                                                 nullptr,
+                                                 yDesc.data(),
+                                                 y,
+                                                 weights,
+                                                 dw,
+                                                 workspace,
+                                                 workBytes,
+                                                 reserve,
+                                                 reserveBytes);
+    ASSERT_EQ(status, expectedStatus);
+    if(expectedStatus != miopenStatusSuccess)
+        return;
     miopenAcceleratorQueue_t stream = nullptr;
     RNN_OK(miopenGetStream(handle, &stream));
     HIP_OK(hipStreamSynchronize(stream));
@@ -757,19 +802,77 @@ TEST_P(GPU_RNNLegacyNullHx_BFP16, BidirectionalRaggedBiasGradients)
     HIP_OK(hipMemcpy(dwHost.data(), dw, weightBytes, hipMemcpyDeviceToHost));
     // In particular, 300 forward recurrent contributions of +1 exceed
     // BF16's consecutive integer range. Rounding after each row loses terms.
-    for(int d = 0; d < directions; ++d)
-        for(int id = 0; id < 2; ++id)
-            EXPECT_EQ(static_cast<float>(bfloat16(static_cast<float>(expectedBias[d][id]))),
-                      static_cast<float>(dwHost[offsets[d][id]]))
-                << "direction " << d << ", bias ID " << id;
+    for(std::size_t id = 0; id < offsets.size(); ++id)
+        for(int h = 0; h < hidden; ++h)
+        {
+            const auto expected = expectedBias[id * hidden + h];
+            const auto actual   = static_cast<float>(dwHost[offsets[id] + h]);
+            if(lstm)
+                EXPECT_NEAR(actual, expected, 0.02 * std::abs(expected))
+                    << "bias " << id << ", lane " << h;
+            // Only the second timestep contributes to the null-hx recurrent bias.
+            else if(rounding && id == 1)
+                EXPECT_EQ(actual, MIOPEN_USE_RNE_BFLOAT16 ? 1.0078125f : 1.0f);
+            else
+                EXPECT_EQ(actual, static_cast<float>(bfloat16(static_cast<float>(expected))))
+                    << "bias " << id << ", lane " << h;
+        }
+}
+
+} // namespace
+
+using GPU_RNNLegacyNullHx_BFP16 =
+    ::testing::TestWithParam<std::tuple<miopenRNNMode_t, int, std::vector<int>>>;
+
+TEST_P(GPU_RNNLegacyNullHx_BFP16, BiasGradients)
+{
+#if !MIOPEN_USE_ROCBLAS
+    GTEST_SKIP() << "BF16 RNN requires rocBLAS";
+#endif
+    const auto& [mode, hidden, batches] = GetParam();
+    RunNullHxBias(mode, hidden, batches);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     Quick,
     GPU_RNNLegacyNullHx_BFP16,
-    ::testing::Values(std::vector<int>{300, 200, 100},
-                      std::vector<int>{
-                          19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}));
+    ::testing::Values(
+        std::make_tuple(miopenRNNRELU, 1, std::vector<int>{300, 200, 100}),
+        std::make_tuple(miopenRNNRELU,
+                        1,
+                        std::vector<int>{
+                            19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}),
+        std::make_tuple(miopenRNNRELU, 1, std::vector<int>{2, 2}),
+        std::make_tuple(miopenGRU, 1, std::vector<int>{2, 2}),
+        std::make_tuple(miopenLSTM, 17, std::vector<int>{34, 33, 32, 31, 30, 29, 28, 27, 26,
+                                                         25, 24, 23, 22, 21, 20, 19, 18, 17,
+                                                         16, 15, 14, 13, 12, 11, 10, 9,  8,
+                                                         7,  6,  5,  4,  3,  2,  1})));
+
+using GPU_RNNLegacyNullHxModeZero_BFP16 = ::testing::TestWithParam<int>;
+
+TEST_P(GPU_RNNLegacyNullHxModeZero_BFP16, RejectsLegacyReduction)
+{
+#if MIOPEN_USE_ROCBLAS && GTEST_HAS_DEATH_TEST && defined(__unix__)
+    // Re-exec rather than inheriting either the HIP runtime or cached env values.
+    const auto savedStyle                   = ::testing::FLAGS_gtest_death_test_style;
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(
+        {
+            if(setenv("MIOPEN_RNNWRW_REDUCTION", "0", 1) != 0)
+                std::_Exit(2);
+            RunNullHxBias(miopenRNNRELU, 1, {3, 2}, miopenStatusUnsupportedOp);
+            std::_Exit(HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0),
+        "");
+    ::testing::FLAGS_gtest_death_test_style = savedStyle;
+#else
+    GTEST_SKIP() << "Requires rocBLAS and POSIX death-test support";
+#endif
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_RNNLegacyNullHxModeZero_BFP16, ::testing::Values(0));
 
 using GPU_RNNDropout_BFP16 = ::testing::TestWithParam<int>;
 

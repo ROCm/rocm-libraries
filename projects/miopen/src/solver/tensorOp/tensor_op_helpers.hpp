@@ -48,6 +48,7 @@ inline void GetCommonParams(KernelBuildParameters& build_params,
     {
         build_params.Define("MIOPEN_TYPE", "uint16_t");
         build_params.Define("MIOPEN_TENSOR_BF16");
+        build_params.Define("MIOPEN_USE_RNE_BFLOAT16", MIOPEN_USE_RNE_BFLOAT16);
     }
     else
     {

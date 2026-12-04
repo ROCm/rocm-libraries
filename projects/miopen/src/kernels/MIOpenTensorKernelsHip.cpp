@@ -32,9 +32,6 @@
 #include "miopen_cstdint.hpp"
 
 #ifdef MIOPEN_TENSOR_BF16
-#ifndef MIOPEN_USE_RNE_BFLOAT16
-#define MIOPEN_USE_RNE_BFLOAT16 1
-#endif
 #include "bfloat16_dev.hpp"
 using TensorScalar = float;
 #else

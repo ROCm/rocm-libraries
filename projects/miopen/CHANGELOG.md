@@ -22,6 +22,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Reduce] Fixed an out-of-bounds shared-memory read in warp-wise reductions that return indices,
   when the compute type has no built-in shuffle support (compute types other than FP32 and FP64, for
   example FP16). The results were not affected.
+* [Reduce] `miopenReduceTensor` accepts unaligned device workspace slices, including for
+  multiblock reductions that return indices. `miopenGetReductionWorkspaceSize` includes 63 bytes
+  of alignment slack, so callers do not need to add padding or align the slice themselves.
+* [Reduce] BF16 input or output uses FP32 compute. The final BF16 output conversion now honors
+  the `MIOPEN_USE_RNE_BFLOAT16` build option: round-to-nearest, ties-to-even when ON, and
+  truncate the low mantissa bits when OFF.
 * [Conv] Fixed deterministic convolutions that reused the find-db record and the cached invokers
   of a non-deterministic call with the same problem. The deterministic call could return a stale
   time and, in one handle, run a non-deterministic split-K kernel. The find-db key now contains

@@ -391,7 +391,8 @@ void DropoutDescriptor::Dropout(const Handle& handle,
         if(type == miopenHalf)
             params += " -DMIOPEN_USE_FP16=1";
         else if(type == miopenBFloat16)
-            params += " -DMIOPEN_DROPOUT_BF16=1";
+            params += " -DMIOPEN_DROPOUT_BF16=1 -DMIOPEN_USE_RNE_BFLOAT16=" +
+                      std::to_string(MIOPEN_USE_RNE_BFLOAT16);
         else
             params += " -DMIOPEN_USE_FP32=1";
 

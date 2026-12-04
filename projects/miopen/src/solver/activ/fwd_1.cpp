@@ -27,6 +27,7 @@
 #include <miopen/activ/solvers.hpp>
 
 #include <miopen/activ/invoke_params.hpp>
+#include <miopen/config.h>
 #include <miopen/visit_float.hpp>
 #include <miopen/kernel_build_params.hpp>
 
@@ -231,6 +232,7 @@ ConvSolution ActivFwdSolver1::GetSolution(const ExecutionContext&,
             problem.GetYDesc().GetType() == miopenBFloat16)
     {
         compiler_options.Define("MIOPEN_NEURON_BF16", 1);
+        compiler_options.Define("MIOPEN_USE_RNE_BFLOAT16", MIOPEN_USE_RNE_BFLOAT16);
     }
     else
     {

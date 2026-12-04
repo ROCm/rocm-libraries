@@ -370,8 +370,8 @@ inline auto GetCases()
 // The FP32 Quick/Standard/Comprehensive tiers run disjoint slices of GenCases():
 // the categories run cumulative tiers (standard = Quick+Standard,
 // comprehensive/full = Quick+Standard+Comprehensive), so the slices reassemble
-// the complete set with no case repeated across tiers. The FP64/FP16 suites have
-// only a Standard tier and use the complete GetCases() directly.
+// GenCases() set with no case repeated across tiers. Quick also includes a
+// targeted FP32 regression. FP64/FP16 use the complete GetCases() in Standard.
 std::vector<TestCase> GenCasesRange(std::size_t begin, std::size_t end)
 {
     auto cases = GenCases();
@@ -382,7 +382,21 @@ std::vector<TestCase> GenCasesRange(std::size_t begin, std::size_t end)
 
 inline auto GetCasesSmoke()
 {
-    static const auto cases = testing::ValuesIn(GenCasesRange(0, 30));
+    static const auto cases = [] {
+        auto smoke = GenCasesRange(0, 30);
+        // The generic 2D solver launches 32 threads for these 45 elements. Its second
+        // grid-stride iteration starts at (3, 5) and crosses into row 4.
+        smoke.push_back({{5, 9},
+                         {5, 1},
+                         {1, 2, 3},
+                         {21, 2},
+                         {3, 1},
+                         {31, 3},
+                         {1, 0.5f, 1},
+                         false,
+                         miopenTensorOpAdd});
+        return testing::ValuesIn(smoke);
+    }();
     return cases;
 }
 

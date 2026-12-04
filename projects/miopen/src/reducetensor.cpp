@@ -775,6 +775,11 @@ void ReduceTensorDescriptor::ReduceTensor(const Handle& handle,
         param += detailDynamic::get_definition_string_from_type_enums(
                      srcDataType, compType, dstDataType) +
                  " " + detailDynamic::get_definition_string_from_tunable(tunable);
+        if(srcDataType == miopenBFloat16 || dstDataType == miopenBFloat16 ||
+           compType == miopenBFloat16)
+        {
+            param += " -DMIOPEN_USE_RNE_BFLOAT16=" + std::to_string(MIOPEN_USE_RNE_BFLOAT16);
+        }
 
         if(!reduceAllDims)
             param += " -DCK_PARAM_NUM_TOREDUCE_DIMS=" + std::to_string(toReduceDims.size());
