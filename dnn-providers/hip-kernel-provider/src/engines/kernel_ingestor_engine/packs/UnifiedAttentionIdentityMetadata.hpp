@@ -14,8 +14,8 @@
 
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 
@@ -146,7 +146,7 @@ inline IngestorKernelCode
     compileUnifiedAttentionIdentityKernel(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                                           const UnifiedAttentionIdentityFill& fill)
 {
-    static const HipMlopsKernelCompiler s_compiler;
+    static const compilation::HiprtcKernelCompiler s_compiler;
     const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
     auto program = s_compiler.compile(UNIFIED_ATTENTION_IDENTITY_SOURCE, options);
     auto kernel = program->getKernel(UNIFIED_ATTENTION_IDENTITY_ENTRY);
