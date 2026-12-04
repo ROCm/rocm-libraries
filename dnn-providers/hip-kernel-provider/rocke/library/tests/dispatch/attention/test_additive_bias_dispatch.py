@@ -371,6 +371,22 @@ class TestTuningCandidates(unittest.TestCase):
         ):
             self.assertTrue(variants)
             compared = Counter()
+            paths = {
+                "gfx942": (
+                    "narrow",
+                    "wide32x8",
+                    "transposed_x8",
+                    "splitkv",
+                    "gfx942_4warp",
+                ),
+                "gfx950": ("narrow", "transposed32", "wide32", "splitkv"),
+            }[arch]
+            # A codepath with no entry in _CODEPATH_KNOBS reads as knob-free
+            # (narrow and splitkv have none), so a new codepath must be named
+            # here and compared against the kernel rather than pass by default.
+            self.assertEqual(
+                {v.codepath for v in variants}, set(paths), f"{arch} codepaths"
+            )
             for variant in variants:
                 candidate = _candidate(variant.candidate_name)
                 declared = "attn_bias" in candidate.capability.supports_features
@@ -396,10 +412,6 @@ class TestTuningCandidates(unittest.TestCase):
                     compared[variant.codepath] += 1
             # The skip above must not empty a code path: each one, including
             # the ones that refuse bias, has to be compared at least once.
-            paths = {
-                "gfx942": ("narrow", "wide32x8", "transposed_x8", "splitkv"),
-                "gfx950": ("narrow", "transposed32", "wide32", "splitkv"),
-            }[arch]
             for codepath in paths:
                 with self.subTest(arch=arch, codepath=codepath):
                     self.assertGreater(compared[codepath], 0)
