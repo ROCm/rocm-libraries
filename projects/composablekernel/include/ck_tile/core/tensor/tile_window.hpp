@@ -1186,6 +1186,35 @@ struct tile_window_with_static_distribution
             .getGroups();
     }
 
+    // TDM load reusing make_tdm_groups output; only addresses and the clamped row extent change.
+    // The window may only move along its rows, and the load uses the default coherence.
+    template <typename LdsTileWindow_>
+    CK_TILE_DEVICE void tdm_load_to_lds_from_groups(const TDMGroups& groups,
+                                                    const LdsTileWindow_& lds_tile) const
+    {
+        using Traits = typename Base::Traits;
+        static_assert(NumCoord == 1, "tdm_load_to_lds_from_groups: one TDM box per thread");
+        static_assert(std::is_same_v<remove_cvref_t<typename LdsTileWindow_::DataType>,
+                                     remove_cvref_t<typename Base::DataType>>,
+                      "LdsDataType must match tile window's DataType");
+        static_assert(BottomTensorView_::get_num_of_dimension() == 2,
+                      "tdm_load_to_lds_from_groups: rank-2 windows (rows are dimension 1)");
+        const auto& window_adaptor_thread_coord = pre_computed_coords_[I0][I0];
+        const auto& bottom_tensor_thread_coord  = pre_computed_coords_[I0][I1];
+        const auto& lds_bottom_tensor_view      = lds_tile.get_bottom_tensor_view();
+        const auto lds_coord                    = make_tensor_coordinate(
+            lds_bottom_tensor_view.get_tensor_descriptor(),
+            lds_tile.get_window_origin() + window_adaptor_thread_coord.get_bottom_index());
+        const auto lds_addr = static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(lds_bottom_tensor_view.get_buffer_view().p_data_ +
+                                        lds_coord.get_offset() / Traits::PackedSize));
+        const auto global_addr = reinterpret_cast<uintptr_t>(
+            this->get_bottom_tensor_view().get_buffer_view().p_data_ +
+            bottom_tensor_thread_coord.get_offset() / Traits::PackedSize);
+        const auto tensor_dims = get_tdm_tensor_dims(window_adaptor_thread_coord);
+        amd_tdm_load<1>(groups, lds_addr, global_addr, static_cast<uint32_t>(tensor_dims[1]));
+    }
+
 #if defined(__gfx125__)
     template <DataCachePrefetchKind PrefetchKind = DataCachePrefetchKind::None>
     static constexpr index_t getCachelineSize()
