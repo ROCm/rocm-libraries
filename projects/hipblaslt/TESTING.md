@@ -396,8 +396,10 @@ the refusal. Set it by hand to run `hipblaslt-bench --partitions` or the
 built from this file ([TheRock#5230](https://github.com/ROCm/TheRock/pull/5230)), so the tiers above
 are what CI actually runs. A pull request to this repository gets the `standard` tier in Multi-Arch
 CI, because TheRock treats any rocm-libraries change as a submodule change. On gfx950, hipBLASLt
-tests run only for a pull request that touches `projects/hipblaslt/`, and they get the same tier as
-gfx94X. Scheduled nightly runs get `comprehensive`. The hipBLASLt ASAN lane drives
+tests run only for a pull request that touches `projects/hipblaslt/`, `shared/origami/` or
+`shared/stinkytofu/`, and they get the same tier as gfx94X. Such a pull request also runs the
+hipSPARSELt tests on gfx950, because hipSPARSELt builds on these components. Scheduled nightly
+runs get `comprehensive`. The hipBLASLt ASAN lane drives
 `hipblaslt-test` directly through [`test/therock/test_hipblaslt.py`](../../test/therock/test_hipblaslt.py)
 with these filters:
 
@@ -696,6 +698,7 @@ the C++ build and test.
 | Integration / smoke tests (client GTest) | Yes | Component team | Validate behavior across key scenarios |
 | Characterization goldens | Yes, when `tensilelite/` is touched | Component team | Asserted by the gating `preliminary` job and by the TensileLite coverage lane. Review every golden diff; never bulk-regenerate |
 | AddressSanitizer build and tests | **No** | Component team | See [Sanitizer Coverage](#sanitizer-coverage) for the hipBLASLt ASAN lane's schedule and draft opt-in |
+| JIT build and tests (gfx942 / gfx950) | Yes, when a JIT path is touched | Component team / CI | Enforced by the `Component CI: hipBLASLt JIT` lane (`.github/workflows/component-ci-hipblaslt-jit.yml`, checks named `JIT (gfx942)` and `JIT (gfx950)`), which rolls up to the required `Component CI Summary`. It builds the host library with JIT on, runs the `jit-cpu` tests with every GPU hidden and the `jit-gpu` tests on one GPU runner per architecture, then builds without JIT and runs that build's `jit-cpu` tests. `component_ci.py` selects it from the changed paths, and a manual Component CI run includes it. A fork pull request skips the GPU jobs. Reproduce a failure locally from [clients/tests/jit/README.md](clients/tests/jit/README.md) |
 | Code coverage floor and ratchet (TensileLite) | Yes, when `tensilelite/` is touched | Component team / CI | Enforced by the `Component CI: TensileLite coverage` lane, which rolls up to the required `Component CI Summary`. Floors move up only, on the honor system |
 | Formatting and lint (`pre-commit`) | Yes | CI / DevOps | Maintain hooks |
 | Sensitive-word scan (the Math CI job named `static-analysis`) | Yes | CI / DevOps | Gating, but it is a disclosure gate rather than code analysis |
@@ -705,6 +708,7 @@ the C++ build and test.
 | Performance | No | Component team | Pull requests are not benchmarked. Benchmarking runs nightly, outside this repository (see above) |
 | rocjitsu race checks | No | Component team | Not running on PRs yet; planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914). The installed [`rocjitsu_race_smoke.py`](clients/scripts/rocjitsu/rocjitsu_race_smoke.py) runs a small hipblaslt-bench GEMM and a small TensileLite GEMM, emulating gfx942 or gfx950 on a CPU. TheRock must first select a rocm-libraries revision containing the runner; rocm-libraries CI must then select TheRock's integration. The planned test is advisory (`expect_failure`). The script's unit tests already run in the `Component CI: hipBLASLt rocjitsu scripts` lane |
 | rocjitsu GEMM workload runner unit tests (`clients/scripts/rocjitsu`) | Yes, when that directory changes | Component team | `Component CI: hipBLASLt rocjitsu scripts` lane, which rolls up to the required `Component CI Summary`. Stand-in benchmark and emulator, CPU only, seconds per run. The race workload itself runs nightly; see [Nightly Validation](#nightly-validation) |
+| Windows VERSIONINFO metadata | Yes, implicitly | Component team | `rocm_libraries_check_version_resources` at the end of the top-level `CMakeLists.txt` (and origami's) fails configure, on every platform, if a DLL or EXE target has no version-resource call (`hipblaslt_add_version_resource`, or `rocm_libraries_add_version_resource` in origami) and is not in its exclusion list, so a build catches any new binary that its options enable and that would ship without metadata. On Windows, configure also fails when no resource compiler can attach the resource, unless the build sets `ROCM_LIBRARIES_REQUIRE_VERSION_RESOURCE=OFF`, so every listed binary has the resource in its sources. No check name, no test report. Nothing inspects the linked binary |
 | Shared validation infrastructure | N/A | TheRock team | Provide shared build and test infrastructure |
 | System validation | N/A | QA | Execute system-level and release validation |
 | Release qualification | N/A | Component team + QA + TPM | Confirm readiness, review known risks |
@@ -722,8 +726,10 @@ tracked as a gap.
 **Trusted gate.** A failure here is a real problem with the change.
 
 - Build on both platforms, which includes the `TensileLogic --check-all` library logic validation
+  and the Windows version-resource completeness check
 - Client GTest `standard` tier on gfx94X-dcgpu and gfx950-dcgpu (Linux) and gfx110X (Windows),
-  through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`
+  through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`,
+  `shared/origami/` or `shared/stinkytofu/`
 - The Math CI client suite on gfx90a, gfx942, gfx950 and gfx12, plus the multi-GPU cases on two
   gfx950 GPUs
 - The Math CI sensitive-word scan, the job named `static-analysis`
@@ -733,6 +739,8 @@ tracked as a gap.
 - The logic corpus checks on logic-only changes, through `Component CI Summary`
 - The rocjitsu GEMM workload runner unit tests, through `Component CI Summary`, when
   `clients/scripts/rocjitsu` changes
+- The JIT build and `jit-cpu` / `jit-gpu` tests on gfx942 and gfx950, through
+  `Component CI Summary`, when a JIT path changes
 - `pre-commit`
 
 **Informational.** Worth reading, cannot block a merge.
@@ -1936,7 +1944,7 @@ collected under the umbrella epic AIHPBLAS-5028.
 | Shipped kernels that no test problem selects never run in CI. The first corpus pass found four on gfx90a that fault the GPU every time (ROCM-33314) | High | High | The client suite runs whichever kernel each of its own problems selects; fast_check's every-solution cases widen that for chosen shapes | AIHPBLAS-3894 |
 | Very little of the C++ library is unit-testable; the blockers are structural | Medium | Medium | Heavy integration coverage compensates, at the cost of slow feedback | AIHPBLAS-5033 |
 | Address, index, and launch-size arithmetic past 32-bit thresholds is not tested systematically. Several defects of this kind returned success with wrong or partly unwritten output | Medium | High | Targeted large-size regression tests for individual past defects | AIHPBLAS-4988 |
-| Nothing tests the public API itself: no test compiles the public headers from a C translation unit or with more than one toolchain, or checks public macro and type names, so several API breaks were found by users first | Medium | Medium | The client suite exercises the API through C++ only | AIHPBLAS-3579 |
+| Little tests the public API itself: one build target compiles the public headers as C with one toolchain and checks a few macros by hand, but nothing checks every public macro and type name or a second toolchain, so several API breaks were found by users first | Medium | Medium | The client suite exercises the API through C++; `hipblaslt-c-headers-check` builds the headers as C | AIHPBLAS-3579 |
 | No CI lane runs TSAN yet, and there is no UBSAN at all | Low | High if hit | None. Thread-safety bugs would be found downstream | AIHPBLAS-5035 |
 | Multi-GPU tests cover two features, fused GEMM plus all-to-all and `PartitionedGemm`, on two gfx950 HIP devices; none runs on a gfx1250 in DPX mode | Low | High if hit | Math CI's `precheckin` runs the `*multi_gpu*` cases on pull requests | AIHPBLAS-4625 |
 | Three parallel enum-to-string tables can drift | Low | Medium | None automated | AIHPBLAS-3558 |
