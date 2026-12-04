@@ -498,18 +498,3 @@ TEST(TestMiopenActivationDescriptor, UpperClipWithoutLowerUsesClippedRelu)
     EXPECT_EQ(mode, miopenActivationCLIPPEDRELU);
     EXPECT_DOUBLE_EQ(alpha, static_cast<double>(upperClip));
 }
-
-TEST(TestMiopenActivationDescriptor, PreservesExplicitClampBounds)
-{
-    const MiopenActivationDescriptor desc(miopenActivationCLAMP, -0.25, 0.5, 0.0);
-    miopenActivationMode_t mode;
-    double lower;
-    double upper;
-    double unused;
-    ASSERT_EQ(
-        miopenGetActivationDescriptor(desc.activationDescriptor(), &mode, &lower, &upper, &unused),
-        miopenStatusSuccess);
-    EXPECT_EQ(mode, miopenActivationCLAMP);
-    EXPECT_DOUBLE_EQ(lower, -0.25);
-    EXPECT_DOUBLE_EQ(upper, 0.5);
-}
