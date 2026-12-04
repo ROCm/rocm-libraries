@@ -977,13 +977,33 @@ def test_additive_bias_i32_index_limit_accepted(num_seqs, batch_stride, numel):
 
 
 @requires_torch
-@pytest.mark.parametrize("batch_stride", [-1, 2**31], ids=["negative", "over_i32"])
-def test_additive_bias_stride_range_rejected(batch_stride):
+@pytest.mark.parametrize(
+    "name, strides",
+    [
+        ("batch", (-1, 0, 64)),
+        ("batch", (2**31, 0, 64)),
+        ("head", (0, -1, 64)),
+        ("head", (0, 2**31, 64)),
+        ("sq", (0, 0, -1)),
+        ("sq", (0, 0, -64)),
+        ("sq", (0, 0, 2**31)),
+    ],
+    ids=[
+        "batch_negative",
+        "batch_over_i32",
+        "head_negative",
+        "head_over_i32",
+        "sq_negative",
+        "sq_negative_row_pitch",
+        "sq_over_i32",
+    ],
+)
+def test_additive_bias_stride_range_rejected(name, strides):
     from kernels.common.attention_unified import _validate_additive_bias
 
     bias = torch.zeros(4, 64, **_BIAS)
-    with pytest.raises(ValueError, match="additive_bias_batch_stride"):
-        _validate_additive_bias(_bias_problem(), bias, batch_stride, 0, 64, bias.device)
+    with pytest.raises(ValueError, match=f"additive_bias_{name}_stride"):
+        _validate_additive_bias(_bias_problem(), bias, *strides, bias.device)
 
 
 # _bias_problem reads index 3*sq_stride + 63 at most, so sq_stride=64 needs 256
