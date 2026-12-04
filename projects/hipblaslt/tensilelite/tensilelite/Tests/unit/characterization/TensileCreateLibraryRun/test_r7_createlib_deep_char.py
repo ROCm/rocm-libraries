@@ -1074,3 +1074,110 @@ class TestRunCLIEntryPoint:
         assert Path(uid_mapping_path).name == "TensileLiteLibrary_lazy_gfx942_UidMapping"
         assert uid_mapping_format == "msgpack"
         assert uid_mapping_payload == {111: 7, 222: 9}
+
+
+def _uid_solution(uid: int, index: int, src: str, stored: bool) -> SimpleNamespace:
+    """A library solution record with only the fields the UID map reads.
+
+    Args:
+        uid: SolutionUID the record holds.
+        index: Library solution index.
+        src: Logic file name.
+        stored: Whether the logic file stores the UID or the build drew it.
+
+    Returns:
+        The record.
+
+    Raises:
+        None.
+    """
+    return SimpleNamespace(solutionUid=uid, index=index, srcName=src, solutionUidStored=stored)
+
+
+def _uid_libraries(direct: list, lazy: list) -> dict:
+    """One gfx942 master library holding ``direct``, with one lazy library holding ``lazy``.
+
+    Args:
+        direct: Solutions of the master library.
+        lazy: Solutions of its lazy library.
+
+    Returns:
+        ``{"gfx942": master}`` as ``buildSolutionUidMappings`` takes it.
+
+    Raises:
+        None.
+    """
+    lazy_library = SimpleNamespace(solutions=dict(enumerate(lazy)))
+    master = SimpleNamespace(
+        solutions=dict(enumerate(direct)), lazyLibraries={"lazyA": lazy_library}
+    )
+    return {"gfx942": master}
+
+
+class TestBuildSolutionUidMappings:
+    """Only stored UIDs must be unique; a UID drawn for the build is drawn again."""
+
+    def test_drawn_uid_that_collides_with_a_stored_one_is_drawn_again(self) -> None:
+        """The stored UID keeps its index; the drawn solution takes a new UID.
+
+        Raises:
+            AssertionError: If the stored UID moves or the map and solution disagree.
+        """
+        stored = _uid_solution(111, 7, "a.yaml", True)
+        drawn = _uid_solution(111, 9, "b.yaml", False)
+        mapping = M.buildSolutionUidMappings(_uid_libraries([drawn], [stored]))["gfx942"]
+        assert stored.solutionUid == 111
+        assert drawn.solutionUid not in (0, 111)
+        assert mapping == {111: 7, drawn.solutionUid: 9}
+
+    def test_second_drawn_uid_that_collides_is_drawn_again(self) -> None:
+        """Two drawn UIDs that match keep the first and draw the second again.
+
+        Raises:
+            AssertionError: If the first UID changes or the second keeps the collision.
+        """
+        first = _uid_solution(111, 7, "a.yaml", False)
+        second = _uid_solution(111, 9, "b.yaml", False)
+        with patch.object(M, "draw_unused_solution_id", side_effect=[500]):
+            mapping = M.buildSolutionUidMappings(_uid_libraries([first], [second]))
+        assert (first.solutionUid, second.solutionUid) == (111, 500)
+        assert mapping == {"gfx942": {111: 7, 500: 9}}
+
+    def test_copies_of_a_drawn_solution_share_the_new_uid(self) -> None:
+        """Two records of one solution index draw one replacement between them.
+
+        Raises:
+            AssertionError: If the copies end with different UIDs or draw twice.
+        """
+        stored = _uid_solution(111, 7, "a.yaml", True)
+        copies = [_uid_solution(111, 9, "b.yaml", False) for _ in range(2)]
+        with patch.object(M, "draw_unused_solution_id", side_effect=[500]) as draw:
+            mapping = M.buildSolutionUidMappings(_uid_libraries([stored, copies[0]], [copies[1]]))
+        assert draw.call_count == 1
+        assert [copy.solutionUid for copy in copies] == [500, 500]
+        assert mapping == {"gfx942": {111: 7, 500: 9}}
+
+    def test_stored_duplicate_fails_even_with_a_drawn_uid_between(self) -> None:
+        """A drawn copy of the UID does not hide two stored ones.
+
+        Raises:
+            AssertionError: If the duplicate stored UID is accepted.
+        """
+        libraries = _uid_libraries(
+            [_uid_solution(111, 7, "a.yaml", True), _uid_solution(111, 8, "b.yaml", False)],
+            [_uid_solution(111, 9, "c.yaml", True)],
+        )
+        with pytest.raises(
+            ValueError,
+            match=r"^gfx942: duplicate SolutionUID 0u1n in a\.yaml and c\.yaml "
+            r"\(library indices 7 and 9\)$",
+        ):
+            M.buildSolutionUidMappings(libraries)
+
+    def test_architecture_with_no_solutions_has_no_map(self) -> None:
+        """An empty architecture is left out rather than given an empty map.
+
+        Raises:
+            AssertionError: If an empty map is returned for the architecture.
+        """
+        assert M.buildSolutionUidMappings(_uid_libraries([], [])) == {}
