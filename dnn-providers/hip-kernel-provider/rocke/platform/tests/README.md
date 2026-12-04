@@ -436,10 +436,10 @@ rejecting** an unsupported `(spec, arch)` (the harness counts "both reject" as
 parity-faithful, SKIP). So arch coverage is just a matter of which `(spec, arch)`
 pairs the emitters enumerate - there is no global arch override.
 
-- Of the 81 matched `*_emit` families, 20 are arch-prefixed; each such emitter
-  config returns `(spec, arch)`. The remaining 61 common families default to
-  gfx950. These counts are an inventory snapshot; the emitter configs, not the
-  totals, are authoritative.
+- Each arch-prefixed `*_emit` family (`gfx<N>_..._emit`) returns `(spec, arch)`
+  from every config; the common families default to gfx950. The emitter
+  configs are the inventory: list `*_emit.py` beside its `*_emit.c` to count
+  them, as no total is kept here.
 - The common families default to `gfx950`. To cover a common family on another
   arch, add a `(spec, arch="gfx942")` (etc.) config to that family's
   `*_emit.py` and `*_emit.c` - the normal gate (`run_diff` /
@@ -460,7 +460,7 @@ divergence - the Python builder correctly rejects wave32 WMMA on gfx942.)
   covered by `run_diff.py` (`--mode ll` / `--mode ir`) and
   `tools/check_byte_identity.py`. The micro-kernel harness was ported to
   `parity/run_parity.py` (cross-platform).
-- NOT duplicates (kept): the 81 matched `*_emit.py` / `*_emit.c` pairs are the two
+- NOT duplicates (kept): the matched `*_emit.py` / `*_emit.c` pairs are the two
   oracles of the differential gate; `core/test_ir_serialize.py` (Python) and
   `core/ir_serialize_roundtrip.cpp` (C++) each validate their own engine.
 - OVERLAP (consolidation is a tracked follow-up, not done here because it needs

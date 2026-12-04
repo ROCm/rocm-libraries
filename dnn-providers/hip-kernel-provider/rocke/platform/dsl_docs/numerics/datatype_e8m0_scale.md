@@ -6,7 +6,7 @@ bits: [8]
 variants:
   - {arch: gfx950, encoding: "OCP MX E8M0 (scaled MFMA operand)"}
   - {arch: all, encoding: "OCP MX E8M0 (software decode)"}
-status: on develop; e5m3 recognized only
+status: implemented; e5m3 recognized only
 related: [platform/python/rocke/helpers/mx_scale.py, platform/python/rocke/instances/common/mx_gemm.py, platform/python/rocke/core/ir.py]
 ---
 

@@ -5,7 +5,7 @@ family: integer
 bits: [8, 16, 32, 64]
 variants:
   - {arch: all, encoding: "two's complement (i8, i16, i32, i64); unsigned (u8)"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/helpers/quant.py, platform/python/rocke/core/ir.py, platform/python/rocke/core/lower_llvm.py]
 ---
 

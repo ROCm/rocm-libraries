@@ -5,7 +5,7 @@ family: predicate
 bits: [1]
 variants:
   - {arch: all, encoding: "LLVM i1; HIP bool"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/core/ir.py, platform/python/rocke/core/lower_llvm.py]
 ---
 

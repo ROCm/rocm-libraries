@@ -5,7 +5,7 @@ family: float
 bits: [6, 4]
 variants:
   - {arch: gfx950, encoding: "OCP MX fp6 e2m3, fp6 e3m2, fp4 e2m1 (f8f6f4 MFMA operands)"}
-status: on develop; decode only, no f32 to fp6 or fp4 conversion
+status: implemented; decode only, no f32 to fp6 or fp4 conversion
 related: [platform/python/rocke/helpers/i4_dequant.py, platform/python/rocke/helpers/mx_scale.py]
 ---
 

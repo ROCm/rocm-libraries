@@ -5,7 +5,7 @@ family: integer
 bits: [4]
 variants:
   - {arch: all, encoding: "two's complement nibble (i4); unsigned nibble (u4); packed two per byte"}
-status: on develop; dequantize only
+status: implemented; dequantize only
 related: [platform/python/rocke/helpers/i4_dequant.py]
 ---
 
