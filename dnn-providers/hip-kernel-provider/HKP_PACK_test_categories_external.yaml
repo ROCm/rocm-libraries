@@ -18,14 +18,15 @@
 # anchors the pattern at both ends. Each pattern deliberately covers the entry AND its
 # -control-* siblings, so a control cannot land in a different tier from the entry it
 # watches. The base census stays in quick, and through the cascade in every tier, because a
-# census run is host-only and filtered to one suite. Three census groups are not basic and
-# run from standard up, which every hipDNN PR runs: the gfx12 FlyDSL SDPA backward suites
-# (gfx1200/gfx1201 TestFlydslSdpaBwd*), which read the staged shard and the verdict content,
-# the FlyDSL SDPA knob-tuple suites (any suite whose name ends in `KnobTuples`), which sweep
-# every graph class (the CDNA one for 15-25 s per arch), and TestShippedEnginePredictors,
-# which loads every trained L1 the product shard ships. exclude_tests keeps them out of
-# quick and ffm-quick, and standard names them. The regex dialect CMake evaluates has no
-# lookahead, hence exclude_tests.
+# census run is host-only and filtered to one suite. Three census groups are not basic:
+# - the gfx12 FlyDSL SDPA backward suites (gfx1200/gfx1201 TestFlydslSdpaBwd*), which read the
+#   staged shard and the verdict content, and TestShippedEnginePredictors, which loads every
+#   trained L1 the product shard ships, run from standard up (every hipDNN PR);
+# - the FlyDSL SDPA knob-tuple suites (any suite whose name ends in `KnobTuples`) sweep every
+#   graph class against the packed shard and run from comprehensive up (nightly and full), while
+#   the DVC-free Python sweep (test_sdpa_fwd_enumeration.py) guards knob enrolment in quick.
+# exclude_tests keeps all three out of quick and ffm-quick, and standard/comprehensive name
+# them. The regex dialect CMake evaluates has no lookahead, hence exclude_tests.
 #
 # The quick block's three descriptive labels are load-bearing for the pytest entries,
 # whose add_test() sets none. _hkp_add_census_test() sets the same three on each census
@@ -63,13 +64,21 @@ test_categories:
       - "ffm-full"
 
   standard:
-    description: "hkp descriptor-packaging pytest: full suite (real compile), the FlyDSL drift-guard tests outside quick, the gfx12 FlyDSL SDPA backward census, the knob-tuple census entries and the shipped engine-predictor census"
+    description: "hkp descriptor-packaging pytest: full suite (real compile), the FlyDSL drift-guard tests outside quick, the gfx12 FlyDSL SDPA backward census and the shipped engine-predictor census"
     test_patterns:
       - "hip-kernel-provider-hkp-pack"
       - "hip-kernel-provider-flydsl-drift-guards"
       - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"
-      - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
       - "hip-kernel-provider-hkp-census-.*-TestShippedEnginePredictors.*"
+    labels:
+      - "unit_test"
+      - "hip-kernel-provider"
+      - "host"
+
+  comprehensive:
+    description: "FlyDSL SDPA knob-tuple census sweeps over the shipped shards"
+    test_patterns:
+      - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
     labels:
       - "unit_test"
       - "hip-kernel-provider"

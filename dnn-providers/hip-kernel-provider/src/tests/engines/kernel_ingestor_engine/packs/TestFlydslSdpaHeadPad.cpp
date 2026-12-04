@@ -2280,6 +2280,155 @@ TEST(TestFlydslSdpaHeadPad, ThrowsWherePaddedUnitsPassWhatTheKernelsChunkCountHo
     }
 }
 
+// Synthetic compact-table uids are allocated lazily (only when a side is rebased) from the
+// non-negative integers absent from the graph, so a tensor at INT64_MAX never overflows or
+// forces a decline on either dense or rebased graphs.
+TEST(TestFlydslSdpaHeadPad, AllocatesUnusedCompactTableUidsWhenGraphUsesMaxInt64)
+{
+    constexpr int64_t MAX_UID = std::numeric_limits<int64_t>::max();
+    const auto remapUids = [](const SdpaGraphSpec& spec,
+                              const std::vector<std::pair<int64_t, int64_t>>& remaps) {
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> unpacked(
+            hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
+        auto* sdpa = unpacked->nodes.front()->attributes.AsSdpaAttributes();
+        for(const auto& [from, to] : remaps)
+        {
+            for(auto& tensor : unpacked->tensors)
+            {
+                if(tensor != nullptr && tensor->uid == from)
+                {
+                    tensor->uid = to;
+                }
+            }
+            if(sdpa->q_tensor_uid == from)
+            {
+                sdpa->q_tensor_uid = to;
+            }
+            if(sdpa->k_tensor_uid == from)
+            {
+                sdpa->k_tensor_uid = to;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, unpacked.get()));
+        return builder;
+    };
+    {
+        SCOPED_TRACE("dense graph with Q at INT64_MAX allocates no compact table");
+        const GraphFixture fixture(remapUids(compactSpec(37), {{FLYDSL_SDPA_RDNA_Q_UID, MAX_UID}}));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        EXPECT_TRUE(padded->tables.empty());
+        EXPECT_NO_THROW(static_cast<void>(flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0)));
+    }
+    {
+        SCOPED_TRACE("rebased graph with Q at INT64_MAX and K at INT64_MAX - 1 gets two free uids");
+        const GraphFixture fixture(
+            remapUids(rebaseSpec(4, true),
+                      {{FLYDSL_SDPA_RDNA_Q_UID, MAX_UID}, {FLYDSL_SDPA_RDNA_K_UID, MAX_UID - 1}}));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        EXPECT_NE(padded->tables[0].uid, padded->tables[1].uid);
+        for(const auto& table : padded->tables)
+        {
+            EXPECT_GE(table.uid, 0);
+            EXPECT_EQ(context.graph.getTensorMap().count(table.uid), 0U) << table.uid;
+        }
+        EXPECT_NO_THROW(static_cast<void>(flydsl_sdpa::headPadPlan(context, *padded, 0)));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+    {
+        SCOPED_TRACE("rebased graph with max uid INT64_MAX - 1 uses INT64_MAX then falls back");
+        const GraphFixture fixture(
+            remapUids(rebaseSpec(4, true), {{FLYDSL_SDPA_RDNA_Q_UID, MAX_UID - 1}}));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        EXPECT_EQ(padded->tables[0].uid, MAX_UID);
+        EXPECT_GE(padded->tables[1].uid, 0);
+        EXPECT_LT(padded->tables[1].uid, MAX_UID);
+        EXPECT_EQ(context.graph.getTensorMap().count(padded->tables[1].uid), 0U);
+        EXPECT_NO_THROW(static_cast<void>(flydsl_sdpa::headPadPlan(context, *padded, 0)));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+}
+
+// Strides scaled into 16-bit copy units in headPadPlan() must not overflow signed int64 on
+// either FP32 operands (units == 2) or rebased packed LSEs (HEAD_PAD_STATS_UNITS == 2).
+TEST(TestFlydslSdpaHeadPad, DeclinesStridesThatOverflowUnitScaling)
+{
+    constexpr int64_t MAX_I64 = std::numeric_limits<int64_t>::max();
+    {
+        SCOPED_TRACE("FP32 packed single-token Q with sequence stride INT64_MAX");
+        auto spec = singleSequenceSpec(1);
+        spec.dataType = DataType::FLOAT;
+        const GraphFixture fixture(
+            withTensorEdit(spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& tensor) {
+                tensor.dims = {1, 1, 1, 7};
+                tensor.strides = {0, 0, MAX_I64, 1};
+                tensor.ragged_offset_multiplier = MAX_I64;
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("FP32 dense Q with batch stride INT64_MAX");
+        auto spec = compactSpec(7);
+        spec.dataType = DataType::FLOAT;
+        spec.batch = 2;
+        spec.heads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        const GraphFixture fixture(
+            withTensorEdit(spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {MAX_I64, 1, 1, 1};
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("rebased packed single-token LSE with sequence stride INT64_MAX");
+        auto spec = singleSequenceSpec(1);
+        spec.packedStats = true;
+        const GraphFixture fixture(
+            withTensorEdit(spec, FLYDSL_SDPA_RDNA_STATS_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {0, 0, MAX_I64, 1};
+                tensor.ragged_offset_multiplier = MAX_I64;
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(
+            flydsl_sdpa::headPadStatsCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_STATS_UID),
+                                              tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+    {
+        SCOPED_TRACE("rebased packed multi-head LSE with head stride INT64_MAX / 2 + 1");
+        const GraphFixture fixture(withTensorEdit(
+            rebaseSpec(2, true), FLYDSL_SDPA_RDNA_STATS_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {0, MAX_I64 / 2 + 1, 1, 1};
+                tensor.ragged_offset_multiplier = 1;
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(
+            flydsl_sdpa::headPadStatsCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_STATS_UID),
+                                              tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+}
+
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

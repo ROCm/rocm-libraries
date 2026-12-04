@@ -353,18 +353,61 @@ constexpr PackSymbols DECODE_MATCHERS{"hipkernel:flydsl_sdpa_cdna_decode",
                                       "",
                                       ""};
 
+/// Graph-set axes per CDNA engine: each engine lists only the values familyKernelMatches()
+/// branches on for that family so the sweep exercises every distinct candidate set without
+/// redundant Cartesian combinations.
+struct CdnaSweepAxes
+{
+    std::vector<std::pair<const char*, hipdnn_flatbuffers_sdk::data_objects::DataType>> dtypes;
+    std::vector<SdpaMask> masks;
+    std::vector<std::pair<int64_t, int64_t>> lengths;
+    std::vector<int> biasKinds;
+    std::vector<bool> sinks;
+    std::vector<bool> dropouts;
+};
+
+const CdnaSweepAxes GENERIC_AXES{
+    {{"f16", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF},
+     {"bf16", hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16},
+     {"f32", hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT}},
+    // Generic prefill fixes any_diagonal = 1 and reads the mask as CAUSAL_TOKEN alone.
+    {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL},
+    // kv_align (0 vs 64) and biasVectorized (Skv % 8 == 0 vs != 0).
+    {{256, 256}, {256, 252}},
+    // 0 none, 1 packed query-dtype (vectorized at aligned 16-bit Skv), 2 FLOAT (strided).
+    {0, 1, 2},
+    {false, true},
+    {false, true}};
+
+const CdnaSweepAxes DUALWAVE_AXES{
+    // Dual-wave declines f32, sink and dropout; distinguishes any_diagonal (diagOffset == 0 vs != 0).
+    {{"f16", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF},
+     {"bf16", hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16}},
+    {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL, SdpaMask::BOTTOM_RIGHT_CAUSAL},
+    {{256, 256}, {128, 256}},
+    {0, 1},
+    {false},
+    {false}};
+
+const CdnaSweepAxes DECODE_AXES{
+    // Split-KV decode declines f32 and dropout; distinguishes kv_align and causal (Sq <= Skv).
+    {{"f16", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF},
+     {"bf16", hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16}},
+    {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL},
+    {{256, 256}, {256, 252}},
+    {0, 1},
+    {false, true},
+    {false}};
+
 /// Per engine and census arch, every pair of candidates (the kernels the engine's graph and
 /// kernel matchers both admit) of one graph has distinct values of the UED's knobs; and every
 /// kernel of the shard is a candidate of some graph, so the sweep leaves no object unchecked.
-/// Over the graph set of the knob census: f16, bf16 and f32; the head dims of a fixed ladder and
-/// of the shipped objects, each within 8 of them; a V head dim equal to Q/K's or one of 32 to
-/// 512; every mask kind; aligned and unaligned key lengths, with and without a diagonal offset;
-/// no bias, a packed bias in the query dtype and in FLOAT, a bias with non-contiguous keys and
-/// one broadcast along the keys; a sink; dropout.
-void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackSymbols& matchers)
+/// Sweeps the head dims of a seed ladder and the shipped objects (±8, up to 1024), V head dims
+/// equal to Q/K or {32, 64, 128, 256, 512}, and each engine's @p axes.
+void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine,
+                                           const PackSymbols& matchers,
+                                           const CdnaSweepAxes& axes)
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-
     const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
     ASSERT_FALSE(arch.empty())
         << "HIPDNN_TEST_EXPECTED_ARCH is unset, so this census has no arch to match on; the "
@@ -373,8 +416,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
 
     // The definitions the engine's matchers read; the vector is complete before any pointer into it.
     std::vector<KernelDefinition> definitions;
-    std::set<int64_t> headDims
-        = {16, 32, 40, 48, 56, 64, 72, 80, 96, 112, 120, 128, 136, 160, 192, 224, 256};
+    std::set<int64_t> headDims = {16, 32, 64, 128, 256};
     for(const auto& pack : set.packs)
     {
         for(const auto& kernel : pack.kernels)
@@ -405,15 +447,6 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
     properties.gcnArchName = arch;
     properties.multiProcessorCount = 64;
 
-    const std::array<std::pair<const char*, DataType>, 3> dtypes
-        = {{{"f16", DataType::HALF}, {"bf16", DataType::BFLOAT16}, {"f32", DataType::FLOAT}}};
-    const std::array<SdpaMask, 4> masks = {SdpaMask::NONE,
-                                           SdpaMask::TOP_LEFT_CAUSAL,
-                                           SdpaMask::BOTTOM_RIGHT_CAUSAL,
-                                           SdpaMask::SLIDING_WINDOW};
-    const std::array<std::pair<int64_t, int64_t>, 5> lengths
-        = {{{256, 256}, {128, 256}, {256, 252}, {256, 100}, {256, 334}}};
-
     // Resolved once: each lookup copies the registered function and builds its name string.
     const auto graphMatch = graphMatcher(matchers);
     const auto kernelMatch = kernelMatcher(matchers);
@@ -422,22 +455,22 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
     std::set<const KernelDefinition*> reached;
     std::set<std::string> failures;
     size_t checked = 0;
-    for(const auto& [dtypeName, dtype] : dtypes)
+    for(const auto& [dtypeName, dtype] : axes.dtypes)
     {
         for(const int64_t headDim : headDims)
         {
             const std::set<int64_t> valueHeadDims = {headDim, 32, 64, 128, 256, 512};
             for(const int64_t valueHeadDim : valueHeadDims)
             {
-                for(const auto mask : masks)
+                for(const auto mask : axes.masks)
                 {
-                    for(const auto& [seqLenQ, seqLenKv] : lengths)
+                    for(const auto& [seqLenQ, seqLenKv] : axes.lengths)
                     {
-                        for(int bias = 0; bias < 5; ++bias)
+                        for(const int bias : axes.biasKinds)
                         {
-                            for(const bool sink : {false, true})
+                            for(const bool sink : axes.sinks)
                             {
-                                for(const bool dropout : {false, true})
+                                for(const bool dropout : axes.dropouts)
                                 {
                                     SdpaGraphSpec spec;
                                     spec.batch = 1;
@@ -817,7 +850,7 @@ TEST(TestFlydslSdpaCdnaPacks, EveryKernelDeclaresItsFamilysSignature)
 /// as the plan builder's enumeration requires.
 TEST(TestFlydslSdpaCdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(GENERIC, GENERIC_MATCHERS);
+    expectDistinctKnobTuplesForEveryGraph(GENERIC, GENERIC_MATCHERS, GENERIC_AXES);
 }
 
 TEST(TestFlydslSdpaCdnaDualwavePacks, IsOnePackWithAGraphMatchAndOneKernelScopedMatcher)
@@ -877,7 +910,7 @@ TEST(TestFlydslSdpaCdnaDualwavePacks, DeclaresItsNumericalNotes)
 /// as the plan builder's enumeration requires.
 TEST(TestFlydslSdpaCdnaDualwaveKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(DUALWAVE, DUALWAVE_MATCHERS);
+    expectDistinctKnobTuplesForEveryGraph(DUALWAVE, DUALWAVE_MATCHERS, DUALWAVE_AXES);
 }
 
 TEST(TestFlydslSdpaCdnaDecodePacks, IsOnePackWithAGraphMatchAndOneKernelScopedMatcher)
@@ -905,7 +938,7 @@ TEST(TestFlydslSdpaCdnaDecodePacks, DeclaresItsNumericalNotes)
 /// FORWARD_ALTERNATIVE_KNOBS (gen_descriptors.py): its enrolled knobs alone tell its objects apart.
 TEST(TestFlydslSdpaCdnaDecodeKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(DECODE, DECODE_MATCHERS);
+    expectDistinctKnobTuplesForEveryGraph(DECODE, DECODE_MATCHERS, DECODE_AXES);
 }
 
 } // namespace

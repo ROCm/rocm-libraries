@@ -119,6 +119,8 @@ inline constexpr size_t HEAD_PAD_BUFFER_ALIGN = 256;
 inline constexpr int64_t HEAD_PAD_DECLARED_ALIGNMENT = 16;
 /// The alignment the LSE scratch declares: one float per element, from a 256-byte-aligned base.
 inline constexpr int64_t HEAD_PAD_STATS_DECLARED_ALIGNMENT = 4;
+/// The 16-bit units the copy moves per FLOAT LSE element.
+inline constexpr int64_t HEAD_PAD_STATS_UNITS = 2;
 /// The largest y and z extent of a launch grid, hipDeviceProp_t::maxGridSize[1] and [2] on every
 /// device tried. Each copy launches `(grid_x, heads, batch)` workgroups, so the batch and the
 /// head count each fit an axis on their own; on gfx1201 the workgroups past 65535 on an axis are
@@ -275,23 +277,24 @@ inline std::optional<int64_t> headPadOperandLengths(const HeadPadLengths& length
 /**
  * @brief Whether the copy can read (or, for O, write) @p tensor: a rank-4 device tensor in a
  *        dtype the objects take, head-dim stride 1, every other axis of more than one element at
- *        a positive stride, the offset of its last element within int64; packed, with offsets
- *        that count tokens (its multiplier its sequence stride, as the engines require) and a
- *        positive sequence stride even for one token. A packed tensor's batch stride is not
- *        read: its sequences start at their table entries.
+ *        a positive stride whose 16-bit-unit scaling fits in int64, and the offset of its last
+ *        element within int64; packed, with offsets that count tokens (its multiplier its sequence
+ *        stride, as the engines require) and a positive sequence stride even for one token. A
+ *        packed tensor's batch stride is not read: its sequences start at their table entries.
  */
 inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
+    const auto units = headPadUnitsPerElement(tensor.data_type());
     if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
        || strides->size() != SDPA_RANK || tensor.virtual_()
-       || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&tensor)
-       || !headPadUnitsPerElement(tensor.data_type()).has_value() || dims->Get(HEAD_DIM_AXIS) <= 0
-       || strides->Get(HEAD_DIM_AXIS) != 1)
+       || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&tensor) || !units.has_value()
+       || dims->Get(HEAD_DIM_AXIS) <= 0 || strides->Get(HEAD_DIM_AXIS) != 1)
     {
         return false;
     }
+    const int64_t maxStride = std::numeric_limits<int64_t>::max() / *units;
     int64_t last = 0;
     const bool packed = tensor.ragged_offset_tensor_uid().has_value();
     for(uint32_t axis = 0; axis < SDPA_RANK; ++axis)
@@ -309,8 +312,9 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
         {
             continue;
         }
-        const auto reach = checkedProduct({extent - 1, strides->Get(axis)});
-        if(strides->Get(axis) <= 0 || !reach.has_value()
+        const int64_t stride = strides->Get(axis);
+        const auto reach = checkedProduct({extent - 1, stride});
+        if(stride <= 0 || stride > maxStride || !reach.has_value()
            || *reach > std::numeric_limits<int64_t>::max() - last)
         {
             return false;
@@ -356,6 +360,7 @@ inline bool headPadStatsCopyable(const data_objects::TensorAttributes& stats,
     {
         return false;
     }
+    constexpr int64_t MAX_STATS_STRIDE = std::numeric_limits<int64_t>::max() / HEAD_PAD_STATS_UNITS;
     for(const uint32_t axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
     {
         if(dims->Get(axis) != q.dims()->Get(axis))
@@ -366,9 +371,13 @@ inline bool headPadStatsCopyable(const data_objects::TensorAttributes& stats,
         {
             continue;
         }
-        if(strides->Get(axis) <= 0 && (axis == SEQ_AXIS || dims->Get(axis) > 1))
+        if(axis == SEQ_AXIS || dims->Get(axis) > 1)
         {
-            return false;
+            const int64_t stride = strides->Get(axis);
+            if(stride <= 0 || stride > MAX_STATS_STRIDE)
+            {
+                return false;
+            }
         }
     }
     return dims->Get(HEAD_DIM_AXIS) == 1
@@ -510,14 +519,50 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
     // sequence extent) -- Q and K sharing a table but not a sequence extent need two. Operands
     // without lengths keep their table and are copied through it: their origins plus lengths must
     // stay within B * S tokens, the workspace's size.
-    int64_t nextUid = 0;
-    for(const auto& entry : context.graph.getTensorMap())
-    {
-        nextUid = std::max(nextUid, entry.first + 1);
-    }
     std::vector<HeadPadTable> tables;
     std::set<int64_t> rebased;
     std::map<int64_t, int64_t> compactTable;
+    // Allocated lazily on demand so dense and unrebased graphs never scan tensorMap. Prefers
+    // maxUid + 1 while headroom exists below INT64_MAX, and falls back to the first unused
+    // non-negative uid otherwise, avoiding signed overflow and preserving uniqueness.
+    std::optional<int64_t> maxUid;
+    int64_t fallbackUid = 0;
+    const auto allocateTableUid = [&]() -> std::optional<int64_t> {
+        const auto& tensors = context.graph.getTensorMap();
+        if(!maxUid.has_value())
+        {
+            int64_t highest = -1;
+            for(const auto& entry : tensors)
+            {
+                highest = std::max(highest, entry.first);
+            }
+            maxUid = highest;
+        }
+        if(*maxUid < std::numeric_limits<int64_t>::max())
+        {
+            return ++(*maxUid);
+        }
+        const auto inUse = [&](int64_t uid) {
+            return tensors.count(uid) != 0
+                   || std::any_of(tables.begin(), tables.end(), [uid](const auto& table) {
+                          return table.uid == uid;
+                      });
+        };
+        while(inUse(fallbackUid))
+        {
+            if(fallbackUid == std::numeric_limits<int64_t>::max())
+            {
+                return std::nullopt;
+            }
+            ++fallbackUid;
+        }
+        const int64_t allocated = fallbackUid;
+        if(fallbackUid < std::numeric_limits<int64_t>::max())
+        {
+            ++fallbackUid;
+        }
+        return allocated;
+    };
     for(const int64_t uid : {qUid, kUid, vUid, oUid})
     {
         const auto& tensor = *findTensor(context, uid);
@@ -540,7 +585,12 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         });
         if(found == tables.end())
         {
-            tables.push_back(HeadPadTable{nextUid++, original, batch, sequence});
+            const auto tableUid = allocateTableUid();
+            if(!tableUid.has_value())
+            {
+                return nullptr;
+            }
+            tables.push_back(HeadPadTable{*tableUid, original, batch, sequence});
             found = std::prev(tables.end());
         }
         rebased.insert(uid);
@@ -971,7 +1021,7 @@ inline HeadPadPlan
         const auto& tensor = *findTensor(context, padded.scratchStats);
         const auto* dims = tensor.dims();
         const auto* strides = tensor.strides();
-        constexpr int64_t STATS_UNITS = 2;
+        constexpr int64_t STATS_UNITS = HEAD_PAD_STATS_UNITS;
         const int64_t batch = dims->Get(BATCH_AXIS);
         const int64_t heads = dims->Get(HEAD_AXIS);
         const int64_t sequence = dims->Get(SEQ_AXIS);
@@ -1264,8 +1314,8 @@ public:
             statsCopy = base + plan.stats->offset;
             redirect(plan.stats->uid, statsCopy);
         }
-        // The compact tables win over any extra caller buffer with the same uid: table uids sit
-        // above every graph uid, so such an entry is no tensor of the graph, and the buffer
+        // The compact tables win over any extra caller buffer with the same uid: table uids are
+        // absent from the graph, so such an entry is no tensor of the graph, and the buffer
         // lookup takes the first match.
         buffers.erase(std::remove_if(buffers.begin(),
                                      buffers.end(),

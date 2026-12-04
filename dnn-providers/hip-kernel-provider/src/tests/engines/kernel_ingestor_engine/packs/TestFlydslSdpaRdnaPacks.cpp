@@ -719,33 +719,24 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
 // approach, so one pair stands for all. The aiw kernel match reads the key length through a bias
 // whose rows must start on an 8-element boundary unless the object is key-strided
 // (flydslSdpaAiwKernelMatches): one aligned and one unaligned key length. The decode kernel match
-// reads the query length through its row tile and the key length through the splits and the
-// bias reach (decodeServes, decodeSplits, decodeBiasFits), so it keeps all of them.
+// reads the query length through its row-tile capacity ((Hq / Hkv) * Sq <= 16 vs > 16 in
+// decodeServes); with Hq = 8 and Hkv in {2, 8}, Sq in {1, 4, 16} spans 1, 4, 16 and 64 rows.
 //
-// Bias kinds: the prefill kernel match reads a bias as absent, or present in the query dtype or
-// FLOAT (bias_q), so kinds 0 to 2; the layout (kinds 3 and 4) is dispatch's. The aiw kernel match
-// also reads whether the key axis is contiguous (kinds 3 and 4 need a key-strided object), and
-// the decode kernel match reads the layout through decodeBiasFits, so both keep all five.
-const std::vector<std::pair<int64_t, int64_t>> DECODE_LENGTHS = {{256, 256},
-                                                                 {128, 256},
-                                                                 {256, 252},
-                                                                 {256, 100},
-                                                                 {256, 334},
-                                                                 {1, 256},
-                                                                 {1, 252},
-                                                                 {1, 1000},
-                                                                 {4, 256},
-                                                                 {16, 334}};
+// Bias kinds: the prefill and decode kernel matches read a bias as absent, or present in the
+// query dtype or FLOAT (bias_q), so kinds 0 to 2 (the small census shapes fit decodeBiasFits for
+// every bias layout); the aiw kernel match also reads whether the key axis is contiguous (kinds 3
+// and 4 need a key-strided object), so aiw keeps all five.
+const std::vector<std::pair<int64_t, int64_t>> DECODE_LENGTHS = {{1, 256}, {4, 256}, {16, 256}};
 const std::vector<SdpaMask> CAUSAL_OR_NOT = {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL};
 
 const SweepAxes RDNA_AXES{{{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}};
 const SweepAxes AIW_AXES{{{256, 256}, {256, 252}}, {2}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
-const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
+const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}};
 
 /// The knob census of the three engines of the RDNA kernel family, which share one graph builder:
 /// per arch, the candidates of every graph of the set have distinct knob tuples, as the plan
 /// builder's enumeration requires. One suite per engine, because each registration pins its own
-/// case-name set; the KnobTuples suffix places their census entries in the standard tier
+/// case-name set; the KnobTuples suffix places their census entries in the comprehensive tier
 /// (HKP_PACK_test_categories_external.yaml).
 TEST(TestFlydslSdpaRdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {

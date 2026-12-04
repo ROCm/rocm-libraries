@@ -477,8 +477,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresItsFamilysSignature
         )
         # The knob-tuple sweep is its own suite so its entries can sit in a slower tier than the
-        # rest of the census (HKP_PACK_test_categories_external.yaml). That file keys the standard
-        # tier on the suite name's KnobTuples suffix, so a rename moves the sweep back into quick.
+        # rest of the census (HKP_PACK_test_categories_external.yaml). That file keys the
+        # comprehensive tier on the suite name's KnobTuples suffix, so a rename moves it to quick.
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
@@ -501,7 +501,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ServesHeadDim256OnFourWaves
                 DeclaresItsNumericalNotes
         )
-        # Standard tier by the KnobTuples suffix, as above.
+        # Comprehensive tier by the KnobTuples suffix, as above.
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
@@ -523,7 +523,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresItsFamilysSignature
                 DeclaresItsNumericalNotes
         )
-        # Standard tier by the KnobTuples suffix, as the sweeps above.
+        # Comprehensive tier by the KnobTuples suffix, as the sweeps above.
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
@@ -546,7 +546,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortySevenSlotSignature
         )
-        # Standard tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
+        # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product

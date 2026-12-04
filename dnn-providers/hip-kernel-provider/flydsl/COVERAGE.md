@@ -276,9 +276,9 @@ Tiers (`HIP_KERNEL_PROVIDER_test_categories.yaml`, matched on the GTest full nam
 
 | Tier | Runs |
 |---|---|
-| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and three host checks that read the staged shard and so run from standard: the `TestFlydslSdpaBwdPhiloxForward*` suite (it also reads the loaded aiw pack set), the gfx1200/gfx1201 `TestFlydslSdpaBwd*` census entries and the `TestShippedEnginePredictors` census entries, which load every trained FlyDSL L1 (`HKP_PACK_test_categories_external.yaml`) |
-| standard | Quick plus the FlyDSL device suites: `Standard*` instantiations and the unprefixed `TestGpuFlydsl*` / `IntegrationGpuFlydsl*` cases. Excludes `Comprehensive*` and `Full*` |
-| comprehensive (nightly) | Standard plus the `Comprehensive*` instantiations. Excludes `Full*` |
+| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and four host checks that read the staged shard: `TestFlydslSdpaBwdPhiloxForward*`, gfx1200/gfx1201 `TestFlydslSdpaBwd*` and `TestShippedEnginePredictors` run from standard, and the `TestFlydslSdpa*KnobTuples` census entries run from comprehensive (`HKP_PACK_test_categories_external.yaml`) |
+| standard | Quick plus the FlyDSL device suites: `Standard*` instantiations and the unprefixed `TestGpuFlydsl*` / `IntegrationGpuFlydsl*` cases, plus the standard-tier external host suites above. Excludes `Comprehensive*`, `Full*` and the `TestFlydslSdpa*KnobTuples` census entries |
+| comprehensive (nightly) | Standard plus the `Comprehensive*` instantiations and the `TestFlydslSdpa*KnobTuples` census entries. Excludes `Full*` |
 | full | Everything not disabled |
 
 A FlyDSL device suite that is parameterized takes its tier from the instantiation prefix, one
@@ -1650,7 +1650,7 @@ matchers, and the unique ids, bindings and objects do not change. Tested: the
 `TestFlydslSdpaCdnaDecodeKnobTuples`, `TestFlydslSdpaAiwKnobTuples`,
 `TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`), each with
 `EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per arch; their
-census entries run in the standard tier, the other census entries in quick), and
+census entries run in the comprehensive tier and full, the other census entries in quick), and
 `flydsl/tests/test_sdpa_fwd_enumeration.py`, which also sweeps a grid of graphs over the shipped
 instance tables of all six forward ops (the aiw schedule from `fmha_tuning_gfx1201.plan`; no DVC
 content) and asserts that no graph enumerates two kernels with one enrolled tuple and that every

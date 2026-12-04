@@ -332,10 +332,9 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
     }
     // A packed LSE's batch stride is not read (its sequences start at their offsets), but its
     // sequence stride is, at any sequence extent.
-    const bool layoutServed
-        = raggedOffsetQ == NO_SEQ_LEN
-              ? !stats.ragged_offset_tensor_uid().has_value()
-              : strides->Get(SEQ_AXIS) > 0 && isPackedStatsThrough(stats, raggedOffsetQ);
+    const bool layoutServed = raggedOffsetQ == NO_SEQ_LEN
+                                  ? !stats.ragged_offset_tensor_uid().has_value()
+                                  : isPackedStatsThrough(stats, raggedOffsetQ);
     return stats.data_type() == data_objects::DataType::FLOAT && !stats.virtual_()
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats) && layoutServed;
 }
