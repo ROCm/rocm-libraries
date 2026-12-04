@@ -14,6 +14,7 @@
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
 
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <string>
@@ -154,6 +155,23 @@ TEST_F(BenchmarkTimerTest, ReportsMeanOfEnqueueTimes)
     EXPECT_NEAR(reported(ResultKey::TimeUS), 5.5, 1e-9);
 }
 
+TEST_F(BenchmarkTimerTest, ReportsGFlopsForAllGroupedGemms)
+{
+    auto smallerProblem
+        = ContractionProblemGemm::GEMM(false, false, 128, 256, 256, 128, 256, 128, 1.0, false, 1);
+    ContractionProblemGroupedGemm grouped;
+    grouped.gemms = {problem, smallerProblem};
+
+    ScriptedTimer timer(makeTimerArgs(1, 1), device, 0.0f);
+    timer.setReporter(reporter);
+    timer.preProblem(&grouped);
+    const double timeUs = 100.0;
+    runSolution(timer, {timeUs});
+
+    const double flops = problem.flopCount() + smallerProblem.flopCount();
+    EXPECT_NEAR(reported(ResultKey::SpeedGFlops), flops / timeUs / 1000.0, 1e-6);
+}
+
 TEST_F(BenchmarkTimerTest, ReportsWinnerColumnsBeforeTimingWhenExportEnabled)
 {
     auto args = makeTimerArgs(1, 1);
@@ -265,4 +283,65 @@ TEST_F(SplitTimerTest, ASplitRunIsTimedOnTheHostClock)
     // Events of different devices cannot be compared, so the span between the two host stamps is
     // reported, which is never negative.
     EXPECT_GE(timer.take(), 0.0);
+}
+
+namespace
+{
+    po::variables_map timingArgs(int syncs, int enqueues, int maxEnqueues, size_t minFlops)
+    {
+        po::variables_map args;
+        args["num-syncs-per-benchmark"].value() = syncs;
+        args["num-enqueues-per-sync"].value()   = enqueues;
+        args["max-enqueues-per-sync"].value()   = maxEnqueues;
+        args["min-flops-per-sync"].value()      = minFlops;
+        return args;
+    }
+
+    po::variables_map warmupArgs(int syncs, float skipSlowRatio, bool syncAfterWarmups)
+    {
+        po::variables_map args                   = timingArgs(syncs, 1, -1, 1);
+        args["skip-slow-solution-ratio"].value() = skipSlowRatio;
+        args["sync-after-warmups"].value()       = syncAfterWarmups;
+        return args;
+    }
+} // namespace
+
+// Zero benchmark syncs disable timing. With a sync and no enqueue cap, the minimum-FLOPs
+// requirement can still request an enqueue when the requested enqueue count is zero.
+TEST(BenchmarkTimerNothingIsTimed, SyncsEnqueuesMinFlops)
+{
+    EXPECT_TRUE(BenchmarkTimer::nothingIsTimed(timingArgs(0, 1, -1, 1)));
+    EXPECT_FALSE(BenchmarkTimer::nothingIsTimed(timingArgs(1, 0, -1, 1)));
+    EXPECT_TRUE(BenchmarkTimer::nothingIsTimed(timingArgs(1, 0, -1, 0)));
+    EXPECT_FALSE(BenchmarkTimer::nothingIsTimed(timingArgs(1, 1, -1, 1)));
+}
+
+// A zero enqueue cap rules out timing on its own; a negative count or cap casts to a huge
+// size_t in numSyncs()/numEnqueuesPerSync(), so it times.
+TEST(BenchmarkTimerNothingIsTimed, CapsAndNegativeValues)
+{
+    EXPECT_TRUE(BenchmarkTimer::nothingIsTimed(timingArgs(1, 1, 0, 1)));
+    EXPECT_FALSE(BenchmarkTimer::nothingIsTimed(timingArgs(1, 1, 1, 0)));
+    EXPECT_FALSE(BenchmarkTimer::nothingIsTimed(timingArgs(-1, 1, -1, 0)));
+    EXPECT_FALSE(BenchmarkTimer::nothingIsTimed(timingArgs(1, -1, -1, 0)));
+}
+
+// Warmup events are dropped when nothing is timed and the skip-slow ratio is 0;
+// sync-after-warmups is ignored when nothing is timed, so it no longer keeps them.
+TEST(BenchmarkTimerReadsWarmupEvents, NothingTimedSkipSlowSyncAfterWarmups)
+{
+    EXPECT_FALSE(BenchmarkTimer::readsWarmupEvents(warmupArgs(0, 0.0f, false)));
+    EXPECT_TRUE(BenchmarkTimer::readsWarmupEvents(warmupArgs(0, 0.5f, false)));
+    EXPECT_FALSE(BenchmarkTimer::readsWarmupEvents(warmupArgs(0, 0.0f, true)));
+    EXPECT_TRUE(BenchmarkTimer::readsWarmupEvents(warmupArgs(1, 0.0f, false)));
+    EXPECT_TRUE(BenchmarkTimer::readsWarmupEvents(warmupArgs(1, 0.5f, true)));
+}
+
+// sync-after-warmups only takes effect when something is timed.
+TEST(BenchmarkTimerSyncsAfterWarmups, IgnoredWhenNothingIsTimed)
+{
+    EXPECT_FALSE(BenchmarkTimer::syncsAfterWarmups(warmupArgs(0, 0.0f, true)));
+    EXPECT_FALSE(BenchmarkTimer::syncsAfterWarmups(warmupArgs(0, 0.5f, true)));
+    EXPECT_TRUE(BenchmarkTimer::syncsAfterWarmups(warmupArgs(1, 0.0f, true)));
+    EXPECT_FALSE(BenchmarkTimer::syncsAfterWarmups(warmupArgs(1, 0.0f, false)));
 }
