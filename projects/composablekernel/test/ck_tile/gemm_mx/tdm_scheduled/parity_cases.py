@@ -138,8 +138,15 @@ PARITY_CASES = [
     _row("lds_64x256x1024", _tile(64, 256, 1024, 2, 2, 32), "lds_capacity"),
     _row("t256x256x512_1024", T256X256X512, "ok", mnk=(1024, 1024, 1024)),
     _row("m_0", T256X256X512, "shape_positive", tuning=NO_CLUSTER, mnk=(0, 256, 512)),
+    # A shape rule comes before the traits: these run on the default instance, which lacks
+    # the K tail (k_1040) or wide A (m_4m_k_64k, k_near_i32_max) the problem needs.
     _row(
-        "k_1040", T256X256X512, "k_scale_block", tuning=NO_CLUSTER, mnk=(256, 256, 1040)
+        "k_1040",
+        T256X256X512,
+        "k_scale_block",
+        tuning=NO_CLUSTER,
+        mnk=(256, 256, 1040),
+        fit=False,
     ),
     _row(
         "m_4m_k_64k",
@@ -147,6 +154,7 @@ PARITY_CASES = [
         "scale_span",
         tuning=NO_CLUSTER,
         mnk=(1 << 22, 256, 1 << 16),
+        fit=False,
     ),
     _row("k_256", T256X256X512, "k_short", tuning=NO_CLUSTER, mnk=(256, 256, 256)),
     _row(
@@ -156,6 +164,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"cluster_dim": (1, 1), "split_b_lds_read": False},
         mnk=(32, 32, 2147482368),
+        fit=False,
     ),
     _row(
         "k_tail_160",
@@ -251,8 +260,8 @@ def _cpp_row(row):
     sched = load_spec_module()
     t, tuning = row["tile"], row["tuning"]
     if row["mnk"] != (0, 0, 0) and row["fit"]:
-        # The problem's instance: its shape traits (none if the tile is longer than K).
-        tuning = sched.shape_tuning(row_spec(row), tuning) or tuning
+        # The problem's instance: exactly its shape traits.
+        tuning = sched.shape_tuning(row_spec(row), tuning)
     shape = (
         f"ck_tile::ClusterTileGemmShape<{sched.cpp_cluster_sequence(tuning)}, "
         f"ck_tile::sequence<{t['tile_m']}, {t['tile_n']}, {t['tile_k']}>, "
