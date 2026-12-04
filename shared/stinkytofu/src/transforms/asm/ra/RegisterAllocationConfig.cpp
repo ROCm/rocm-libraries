@@ -13,6 +13,7 @@
 
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
 #include "stinkytofu/support/PassArguments.hpp"
+#include "stinkytofu/transforms/asm/ra/AllocationRules.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 
@@ -150,15 +151,16 @@ bool isToolOnlyKey(std::string_view key) {
            key == "dumpBlocks";
 }
 
-/// \p text as a whole number of at most nine digits, so it cannot wrap, or
-/// nullopt.
+/// \p text as a whole number of at most nine digits after any leading zeros,
+/// so it cannot wrap, or nullopt.
 std::optional<uint32_t> wholeCount(std::string_view text) {
-    if (text.empty() || text.size() > 9) return std::nullopt;
+    if (text.empty() || text.find_first_not_of("0123456789") != std::string_view::npos)
+        return std::nullopt;
+    const size_t first = std::min(text.find_first_not_of('0'), text.size() - 1);
+    const std::string_view digits = text.substr(first);
+    if (digits.size() > 9) return std::nullopt;
     uint32_t count = 0;
-    for (const char c : text) {
-        if (c < '0' || c > '9') return std::nullopt;
-        count = count * 10 + static_cast<uint32_t>(c - '0');
-    }
+    for (const char c : digits) count = count * 10 + static_cast<uint32_t>(c - '0');
     return count;
 }
 
@@ -384,12 +386,12 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             if (!quadrant.has_value()) return badValue("any, prefer, plan or auto");
             options.quadrant = *quadrant;
         } else if (key == "occupancy") {
-            if (value == "first")
-                options.occupancy = Occupancy::First;
-            else if (value == "best")
-                options.occupancy = Occupancy::Best;
-            else
-                return badValue("first or best");
+            std::optional<Occupancy> occupancy;
+            for (const Occupancy candidate : {Occupancy::First, Occupancy::Best}) {
+                if (value == occupancyName(candidate)) occupancy = candidate;
+            }
+            if (!occupancy.has_value()) return badValue("first or best");
+            options.occupancy = *occupancy;
         } else if (key == "matrix") {
             matrixNamed = true;
             std::optional<Matrix> placement;
@@ -423,6 +425,10 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             const std::vector<std::string> names = plusList(value);
             if (names.empty()) return badValue("rule names joined with '+'");
             for (const std::string& name : names) {
+                if (key == "noRule" && name == "all") {
+                    return Result::Error(
+                        "'noRule=all' names no rule; noRules turns every rule off");
+                }
                 if (key == "noRule")
                     options.rules.disable.push_back(name);
                 else if (name == "all")
@@ -439,8 +445,10 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
                 options.pinRegisters.push_back(*range);
             }
         } else if (key == "regionEnd") {
-            if (value.empty()) return badValue("a block label");
-            options.regionEnd = std::string(value);
+            // The block's label, with or without the caret printed IR gives it.
+            const std::string_view label = value.starts_with('^') ? value.substr(1) : value;
+            if (label.empty()) return badValue("a block label");
+            options.regionEnd = std::string(label);
         } else if (key == "dumpBlocks") {
             if (value.empty()) return badValue("a path prefix");
             options.blockDumpPrefix = std::string(value);
@@ -451,6 +459,12 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
 
     if (!kernel && config.mode == Mode::Off)
         return Result::Error("mode off runs no register allocation; leave the pass out instead");
+    // The pass refuses these, and a kernel it refuses keeps the producer's
+    // registers, so the configuration is refused where TensileLite reads it.
+    if (const std::vector<std::string> both = AllocationRules::contradictoryNames(options.rules);
+        !both.empty()) {
+        return Result::Error("rules= and noRule= both name " + joined(sortedUnique(both), ", "));
+    }
     // Setting a matrix rule, by name or with every rule at once, is the
     // spelling from before matrix=, which works under the pin, so a kernel
     // that does so keeps the pin unless it names a placement as well.
@@ -535,12 +549,19 @@ std::string canonicalRegisterAllocationConfig(const RegisterAllocationConfig& co
         };
         std::sort(ranges.begin(), ranges.end(),
                   [&](const auto& a, const auto& b) { return key(a) < key(b); });
-        ranges.erase(std::unique(ranges.begin(), ranges.end(),
-                                 [&](const auto& a, const auto& b) { return key(a) == key(b); }),
-                     ranges.end());
+        // Ranges that overlap or touch hold the registers one range would.
+        std::vector<AllocationScope::HeldRange> merged;
+        for (const AllocationScope::HeldRange& range : ranges) {
+            if (!merged.empty() && merged.back().regClass == range.regClass &&
+                range.start <= merged.back().end + 1) {
+                merged.back().end = std::max(merged.back().end, range.end);
+                continue;
+            }
+            merged.push_back(range);
+        }
         std::vector<std::string> names;
-        names.reserve(ranges.size());
-        for (const AllocationScope::HeldRange& range : ranges)
+        names.reserve(merged.size());
+        for (const AllocationScope::HeldRange& range : merged)
             names.push_back(heldRangeName(range));
         words.push_back("pinReg=" + joined(names, "+"));
     }

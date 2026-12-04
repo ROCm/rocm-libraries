@@ -189,9 +189,10 @@ const std::vector<PassInfo> availablePasses = {
      }},
     // RegisterAllocationPass reads the configuration every caller shares
     // (RegisterAllocationConfig.hpp) with the tool's defaults: shadow, classes=v,
-    // allocator=greedy, and no rescue unless asked for. The words may come in any
-    // order; docs/developer/register-allocation.md, "Configuring allocation",
-    // lists every key with its default here and in a kernel.
+    // allocator=greedy, and of the rescues only unbankable=auto, which a kernel
+    // has too. The words may come in any order;
+    // docs/developer/register-allocation.md, "Configuring allocation", lists
+    // every key with its default here and in a kernel.
     {"RegisterAllocationPass",
      [](const std::vector<std::string>& args) -> std::unique_ptr<Pass> {
          Expected<RegisterAllocationConfig> config =

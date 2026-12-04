@@ -16,7 +16,8 @@
 // same in the tool only with those keys spelled out.
 //
 // A mode (off, shadow, apply, force, or 0..3) may come anywhere in the list,
-// and a list without one is mode off; the rest are `key=value` pairs and flags.
+// and a list without one is the dialect's default mode, off for a kernel and
+// shadow for the tool; the rest are `key=value` pairs and flags.
 // docs/developer/register-allocation.md, "Configuring allocation", lists every
 // key with both defaults.
 
@@ -51,7 +52,7 @@ enum class RegisterAllocationDialect {
     Kernel,
     /// stinkytofu-opt's --RegisterAllocationPass arguments. Defaults: mode
     /// shadow, classes v, allocator greedy, as the tool always had. Every key is
-    /// accepted.
+    /// accepted, and every mode but off: leaving the pass out runs none.
     Tool,
 };
 
@@ -93,10 +94,12 @@ STINKYTOFU_EXPORT std::string canonicalRegisterAllocationConfig(
     const RegisterAllocationConfig& config);
 
 /// True when a kernel's \p mode and \p text, read as kernelRegisterAllocationConfig()
-/// reads them, write new registers into operands of \p regClass: the mode
-/// applies and the class is allocated. Passes that run after allocation ask
-/// this to learn whether the producer's register numbering still holds. A
-/// configuration that does not parse runs no allocation, so it rewrites nothing.
+/// reads them, may write new registers into operands of \p regClass: the mode
+/// applies and the class is allocated. A refused colouring keeps the producer's
+/// registers, so true says only that they may have moved. Passes that run after
+/// allocation ask this to learn whether the producer's register numbering can
+/// be relied on. A configuration that does not parse runs no allocation, so it
+/// rewrites nothing.
 STINKYTOFU_EXPORT bool kernelRewritesRegisters(int mode, std::string_view text, RegType regClass);
 
 /// How the configuration spells \p policy: "hold", "allocate" or "auto".
