@@ -47,7 +47,7 @@ public:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* mean() const;
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVariance() const;
 
-    // The widest workgroup, and the one whose launch the applicability checks assume.
+    // The widest workgroup.
     static const int64_t MAX_LOCAL_SIZE = 1024;
 
     // The scale/bias reduction splits across workgroups sized for this many threads,
@@ -62,10 +62,10 @@ private:
     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* _invVariance;
 };
 
-/// Whether the launch heuristics split the scale/bias reduction of @p params across
-/// workgroups on a device with @p multiProcessorCount CUs: when the inner size alone does not
-/// exceed 4 workgroups of MAX_PARALLEL_LOCAL_SIZE per CU but the whole tensor does, and a
-/// workgroup sized to the row length (rowLocalSize()).
+/// The launch heuristics' configuration for @p params on a device with @p multiProcessorCount
+/// CUs. The scale/bias reduction splits across workgroups when the inner size alone does not
+/// exceed 4 workgroups of MAX_PARALLEL_LOCAL_SIZE per CU but the whole tensor does. The
+/// workgroup is sized to the row length (rowLocalSize()).
 LayernormBwdConfig defaultLayernormBwdConfig(const LayernormBwdParams& params,
                                              int multiProcessorCount);
 

@@ -79,7 +79,8 @@ ProblemDescription fwdProblem(const LayernormFwdParams& params)
 
 LayernormFwdConfig defaultLayernormFwdConfig(const LayernormFwdParams& params)
 {
-    return {rowLocalSize(fwdProblem(params).innerSize())};
+    const auto problem = fwdProblem(params);
+    return {defaultFwdLocalSize(problem.innerSize(), problem.stride())};
 }
 
 std::vector<KernelLaunchShape> layernormFwdLaunchShapes(const LayernormFwdParams& params,

@@ -881,7 +881,7 @@ constexpr std::array<layernorm::LayernormFwdConfig, 5> LAYERNORM_FWD_CONFIG_ORDE
     = {{{1024}, {512}, {256}, {128}, {64}}};
 
 /// Kernel-scoped, layernorm forward: the operation, and a workgroup whose launch fits
-/// (isFwdConfigApplicable()). familyOf() has checked the default's launch, the widest.
+/// (isFwdConfigApplicable()). familyOf() has checked the default's launch.
 bool layernormFwdKernelMatches(const MatchContext& context,
                                const BoundTokens& bound,
                                const KernelDefinition& kernel)
