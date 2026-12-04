@@ -35,7 +35,7 @@ from typing import Any, List
 
 from rocke.dispatch.core import OperatorRequest, selector_matches
 from rocke.dispatch.tuning.identity import normalize_knobs
-from rocke.helpers.spec import bool_flag_reason
+from rocke.helpers.spec import annotated_bool_fields, bool_flag_reason
 
 FAMILY = "mla"
 MLA_ABI_VERSION = "hipkg-mla/v1"
@@ -61,7 +61,6 @@ _POSITIVE_INT_FIELDS = (
 _NONNEGATIVE_INT_FIELDS = ("num_kv_blocks",)
 # Type-checked only: <= 0 means "unknown" (see ``MLARequest.num_cus``).
 _ANY_INT_FIELDS = ("num_cus",)
-_BOOL_FIELDS = ("causal", "absorbed_query")
 
 #: Every gateable integer an MLA capability may constrain. The registry rejects a
 #: ``ShapeRange`` naming a dim outside this set, so the vocabulary is the single
@@ -206,7 +205,8 @@ def _request_errors(req: OperatorRequest) -> List[str]:
     errors: List[str] = []
     # Exact types, never coerced: "false" is truthy, True == 1 and 1.5 would
     # truncate, so a loose value would silently select a different kernel.
-    for name in _BOOL_FIELDS:
+    flags, _ = annotated_bool_fields(MLARequest)
+    for name in flags:
         if (reason := bool_flag_reason(name, getattr(req, name))) is not None:
             errors.append(reason)
     for name in _POSITIVE_INT_FIELDS + _NONNEGATIVE_INT_FIELDS + _ANY_INT_FIELDS:

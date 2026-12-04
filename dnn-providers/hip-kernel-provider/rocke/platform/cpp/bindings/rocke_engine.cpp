@@ -124,6 +124,7 @@ namespace
 using rocke_bind::dict_bool;
 using rocke_bind::dict_int;
 using rocke_bind::dict_spec_flag;
+using rocke_bind::dict_spec_optional_flag;
 using rocke_bind::dict_str;
 using rocke_bind::serialize_kernel;
 using rocke_bind::take_lowered;
@@ -2662,8 +2663,8 @@ std::vector<std::string> gfx1151_wmma_gemm_iu8_dequant_verify(const py::dict& d,
 }
 
 /* ---- gfx1151_wmma_fmha_fwd_v2 (RDNA gfx11/gfx12 prefill) ---- */
-/* The Python class whose flags w1151fmha_v2_build_spec reads with dict_spec_flag;
- * a refusal names it as the Python spec does. */
+/* The Python class whose flags w1151fmha_v2_build_spec reads with dict_spec_flag
+ * and dict_spec_optional_flag; a refusal names it as the Python spec does. */
 constexpr const char* WMMA_FMHA_FWD_V2_SPEC_OWNER = "WmmaFmhaFwdV2Spec";
 
 rocke_wmma_fmha_fwd_v2_spec_t w1151fmha_v2_build_spec(const py::dict& d,
@@ -2679,18 +2680,17 @@ rocke_wmma_fmha_fwd_v2_spec_t w1151fmha_v2_build_spec(const py::dict& d,
     s.block_m = dict_int(d, "block_m", s.block_m);
     s.block_n = dict_int(d, "block_n", s.block_n);
     s.waves_per_eu = dict_int(d, "waves_per_eu", s.waves_per_eu);
-    s.lazy_rescale = dict_bool(d, "lazy_rescale", s.lazy_rescale);
+    s.lazy_rescale = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "lazy_rescale", s.lazy_rescale);
     s.k_pad = dict_int(d, "k_pad", s.k_pad);
     s.v_pad = dict_int(d, "v_pad", s.v_pad);
-    s.use_softcap = dict_bool(d, "use_softcap", s.use_softcap);
-    s.use_sinks = dict_bool(d, "use_sinks", s.use_sinks);
-    s.use_alibi = dict_bool(d, "use_alibi", s.use_alibi);
-    s.use_qq_bias = dict_bool(d, "use_qq_bias", s.use_qq_bias);
+    s.use_softcap = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_softcap", s.use_softcap);
+    s.use_sinks = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_sinks", s.use_sinks);
+    s.use_alibi = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_alibi", s.use_alibi);
+    s.use_qq_bias = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "use_qq_bias", s.use_qq_bias);
     s.page_block_size = dict_int(d, "page_block_size", s.page_block_size);
     s.dense_q = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "dense_q", s.dense_q);
     s.seqused_q = dict_spec_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "seqused_q", s.seqused_q);
-    if(d.contains("wave_pair") && !d["wave_pair"].is_none())
-        s.wave_pair = d["wave_pair"].cast<bool>() ? 1 : 0;
+    s.wave_pair = dict_spec_optional_flag(d, WMMA_FMHA_FWD_V2_SPEC_OWNER, "wave_pair", s.wave_pair);
     {
         std::string v;
         if(dict_str(d, "dtype", v))
@@ -2774,6 +2774,10 @@ std::vector<std::string> gfx1151_wmma_fmha_fwd_v2_verify(const py::dict& d, cons
 
 /* ---- gfx1151_wmma_fmha_decode (RDNA gfx11/gfx12 split-KV decode + merge) ----
  * The dict mirrors WmmaFmhaDecodeSpec; "kind": "merge" selects the merge kernel. */
+/* The Python class whose flags w1151dec_build_spec reads with dict_spec_flag and
+ * dict_spec_optional_flag; a refusal names it as the Python spec does. */
+constexpr const char* WMMA_FMHA_DECODE_SPEC_OWNER = "WmmaFmhaDecodeSpec";
+
 rocke_wmma_fmha_decode_spec_t w1151dec_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
     auto keep = [&](const std::string& s) -> const char* {
@@ -2781,18 +2785,14 @@ rocke_wmma_fmha_decode_spec_t w1151dec_build_spec(const py::dict& d, std::deque<
         return store.back().c_str();
     };
     auto tri = [&](const char* key, int dflt) -> int {
-        if(!d.contains(key))
-            return dflt;
-        if(d[key].is_none())
-            return -1;
-        return d[key].cast<bool>() ? 1 : 0;
+        return dict_spec_optional_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, key, dflt);
     };
     rocke_wmma_fmha_decode_spec_t s = rocke_wmma_fmha_decode_spec_default();
     s.head_size = dict_int(d, "head_size", s.head_size);
-    s.softcap = dict_bool(d, "softcap", s.softcap);
-    s.sinks = dict_bool(d, "sinks", s.sinks);
-    s.alibi = dict_bool(d, "alibi", s.alibi);
-    s.qq_bias = dict_bool(d, "qq_bias", s.qq_bias);
+    s.softcap = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "softcap", s.softcap);
+    s.sinks = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "sinks", s.sinks);
+    s.alibi = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "alibi", s.alibi);
+    s.qq_bias = dict_spec_flag(d, WMMA_FMHA_DECODE_SPEC_OWNER, "qq_bias", s.qq_bias);
     s.page_block_size = dict_int(d, "page_block_size", s.page_block_size);
     s.num_waves = dict_int(d, "num_waves", s.num_waves);
     s.dv_split = dict_int(d, "dv_split", s.dv_split);

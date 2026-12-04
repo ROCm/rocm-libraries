@@ -97,7 +97,7 @@ from typing import ClassVar, Optional
 
 from rocke.helpers.spec import (
     non_default_fields,
-    require_bool_fields,
+    require_annotated_bool_fields,
     salted_kernel_name,
 )
 
@@ -289,6 +289,9 @@ class AttentionDenseBwdSpec:
     BODY_VARIANTS = ("general",)
 
     def __post_init__(self) -> None:
+        # Every flag, the arch subclass's included, changes the kernel: a
+        # truthy non-bool such as "false" must be refused, not read as True.
+        require_annotated_bool_fields(self)
         for fname in ("seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads"):
             v = getattr(self, fname)
             if isinstance(v, bool) or not isinstance(v, int) or v < 1:
@@ -313,15 +316,6 @@ class AttentionDenseBwdSpec:
         _check_in("oob", self.oob, DENSE_OOB_MODES)
         _check_in("ws_layout", self.ws_layout, WS_LAYOUTS)
         _check_in("persist_decode", self.persist_decode, DENSE_PERSIST_DECODES)
-        require_bool_fields(
-            self,
-            "causal",
-            "causal_bottom_right",
-            "ragged",
-            "edge_tiles",
-            "persistent",
-            "xcd_remap",
-        )
         sw = self.sliding_window
         if isinstance(sw, bool) or not isinstance(sw, int) or sw < 0:
             raise ValueError(f"sliding_window={sw!r} must be an int >= 0")

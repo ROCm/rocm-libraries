@@ -92,7 +92,7 @@ from rocke.helpers.attention import (
 )
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     TensorDescriptor,
@@ -550,7 +550,9 @@ class UnifiedAttention2DTiledSpec:
     lse_layout: str = field(default="token_major", kw_only=True)
 
     def __post_init__(self):
-        require_bool_fields(self, "emit_lse")
+        # Every flag changes the kernel or its ABI: a truthy non-bool such as
+        # "false" must be refused, not read as True.
+        require_annotated_bool_fields(self)
         if self.lse_layout not in UNIFIED_LSE_LAYOUTS:
             raise ValueError(
                 f"lse_layout must be one of {UNIFIED_LSE_LAYOUTS}, "
@@ -558,7 +560,6 @@ class UnifiedAttention2DTiledSpec:
             )
         if self.lse_layout != "token_major" and not self.emit_lse:
             raise ValueError(f"lse_layout={self.lse_layout!r} requires emit_lse")
-        require_bool_fields(self, "use_additive_bias")
         if self.kq_lds_pad_halves < 0:
             raise ValueError(
                 "KQ LDS pad width failed - "

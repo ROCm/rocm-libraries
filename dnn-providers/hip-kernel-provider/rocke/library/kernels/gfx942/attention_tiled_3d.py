@@ -73,7 +73,7 @@ from rocke.helpers.attention import (
     wave64_reduce_sum as _wave64_reduce_sum,
 )
 from rocke.helpers.distribution import make_static_tile_distribution
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     embed,
@@ -192,6 +192,9 @@ class UnifiedAttention3DTiledSpec:
     use_wave_page_id_load: bool = False
 
     def __post_init__(self):
+        # Every flag changes the kernel or its ABI: a truthy non-bool such as
+        # "false" must be refused, not read as True.
+        require_annotated_bool_fields(self)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
         if self.kv_layout not in ("paged", "strided"):
@@ -1347,7 +1350,7 @@ class UnifiedAttentionReduceTiledSpec:
     emit_lse: bool = emit_lse_field()
 
     def __post_init__(self) -> None:
-        require_bool_fields(self, "emit_lse")
+        require_annotated_bool_fields(self)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
 

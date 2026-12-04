@@ -24,11 +24,11 @@
  * unqualified. require_arch is global (below); serialize_kernel and
  * verify_kernel live in namespace rocke_bind with the other helpers every
  * binding translation unit shares (dict_int / dict_bool / dict_spec_flag /
- * dict_str / take_lowered), and a file that uses the macros brings them into
- * scope with using-declarations. They are namespaced rather than global so a
- * file that defines its own same-named readers (winograd_glue.hpp's
- * rocke_wino_bind, pulled in with a using-directive) does not see two
- * candidates.
+ * dict_spec_optional_flag / dict_str / take_lowered), and a file that uses
+ * the macros brings them into scope with using-declarations. They are
+ * namespaced rather than global so a file that defines its own same-named
+ * readers (winograd_glue.hpp's rocke_wino_bind, pulled in with a
+ * using-directive) does not see two candidates.
  */
 #ifndef ROCKE_BINDINGS_FAMILY_GLUE_HPP
 #define ROCKE_BINDINGS_FAMILY_GLUE_HPP
@@ -106,24 +106,50 @@ inline bool dict_bool(const pybind11::dict& d, const char* key, bool dflt)
     return dflt;
 }
 
+/* A Python spec's refusal of a field value it does not take (for a flag,
+ * rocke.helpers.spec.require_bool): a ValueError (pybind11::value_error) with
+ * the text "{owner} failed - {key}={value!r}, expected {expected}". */
+[[noreturn]] inline void refuse_spec_value(const char* owner,
+                                           const char* key,
+                                           const pybind11::handle value,
+                                           const char* expected)
+{
+    throw pybind11::value_error(std::string(owner) + " failed - " + key + "="
+                                + pybind11::repr(value).cast<std::string>() + ", expected "
+                                + expected);
+}
+
 /* A flag of the Python spec `owner` that the spec refuses unless it is exactly
  * a bool (rocke.helpers.spec.require_bool). Absent keeps `dflt`. Present, it
  * must be a Python bool -- an int, None, a string or a numpy.bool_ is refused --
- * and the refusal is the Python one: a ValueError (pybind11::value_error) with
- * the text "{owner} failed - {key}={value!r}, expected a bool". dict_bool's
- * cast would instead read 1 as true and raise a RuntimeError on "false". */
+ * and the refusal is the Python one (refuse_spec_value, "expected a bool").
+ * dict_bool's cast would instead read 1 as true and raise a RuntimeError on
+ * "false". */
 inline bool dict_spec_flag(const pybind11::dict& d, const char* owner, const char* key, bool dflt)
 {
     if(!d.contains(key))
         return dflt;
     const pybind11::object value = d[key];
     if(!pybind11::isinstance<pybind11::bool_>(value))
-    {
-        throw pybind11::value_error(std::string(owner) + " failed - " + key + "="
-                                    + pybind11::repr(value).cast<std::string>()
-                                    + ", expected a bool");
-    }
+        refuse_spec_value(owner, key, value, "a bool");
     return value.cast<bool>();
+}
+
+/* A `bool | None` flag of the Python spec `owner` (require_bool with
+ * allow_none=True), read into the C structs' tri-state int: absent keeps
+ * `dflt`, None is -1 (unset: the builder's own choice), False 0 and True 1.
+ * Anything else is refused as Python refuses it ("expected a bool or None"). */
+inline int
+    dict_spec_optional_flag(const pybind11::dict& d, const char* owner, const char* key, int dflt)
+{
+    if(!d.contains(key))
+        return dflt;
+    const pybind11::object value = d[key];
+    if(value.is_none())
+        return -1;
+    if(!pybind11::isinstance<pybind11::bool_>(value))
+        refuse_spec_value(owner, key, value, "a bool or None");
+    return value.cast<bool>() ? 1 : 0;
 }
 
 /* Optional string: returns true + sets `out` if present (non-None). */

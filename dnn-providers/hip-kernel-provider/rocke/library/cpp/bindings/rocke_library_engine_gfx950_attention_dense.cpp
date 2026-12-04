@@ -16,15 +16,22 @@ namespace py = pybind11;
 
 namespace
 {
+// The Python class whose fields DenseSpec reads; a refused flag names it, as the
+// Python spec's __post_init__ does.
+constexpr const char* DENSE_SPEC_OWNER = "Gfx950AttentionDenseSpec";
+
 // The Python repr of a nondefault codegen knob participates in kernel identity.
 // In particular, 1, True and 1.0 must not be coerced to one another by pybind.
+// A flag (`nullable`: a `bool | None` field whose None was handled by the
+// caller) is refused with the Python spec's ValueError and text.
 template <typename T>
-T scalar(const char* key, py::handle value)
+T scalar(const char* key, py::handle value, bool nullable = false)
 {
     if constexpr(std::is_same_v<T, bool>)
     {
         if(!PyBool_Check(value.ptr()))
-            throw py::type_error(std::string(key) + " must be a bool");
+            rocke_bind::refuse_spec_value(
+                DENSE_SPEC_OWNER, key, value, nullable ? "a bool or None" : "a bool");
     }
     else if constexpr(std::is_same_v<T, int>)
     {
@@ -60,7 +67,7 @@ struct DenseSpec
         auto required = [&](const char* key) {
             auto v = get(key);
             if(!v)
-                throw py::value_error(std::string("Gfx950AttentionDenseSpec requires ") + key);
+                throw py::value_error(std::string(DENSE_SPEC_OWNER) + " requires " + key);
             return scalar<int>(key, v);
         };
         auto field = [&]<typename T>(const char* key, T& out, bool* has = nullptr) {
@@ -73,7 +80,7 @@ struct DenseSpec
                 if(!*has)
                     return;
             }
-            out = scalar<T>(key, v);
+            out = scalar<T>(key, v, has != nullptr);
         };
         auto text = [&](const char* key, const char*& out, bool nullable = false) -> py::object {
             auto v = get(key);
@@ -143,7 +150,7 @@ struct DenseSpec
         field("causal_diag_split", spec.causal_diag_split);
         field("o_store_width", spec.o_store_width);
         if(recognized != d.size())
-            throw py::type_error("unexpected field in Gfx950AttentionDenseSpec");
+            throw py::type_error(std::string("unexpected field in ") + DENSE_SPEC_OWNER);
     }
 };
 

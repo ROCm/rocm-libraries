@@ -16,10 +16,11 @@ the same reason, instead of crashing.
   refuses them with the Python text rather than build the spec, for every rule
   whose fields the entry's binding passes. The gfx942 entry refuses grouped-KV2
   and the fp8 K/V cache outright, as the gfx942 spec does.
-* A spec flag the Python spec refuses unless it is a bool (``emit_lse``, the
-  gfx942 HBM read sources, and the gfx1151 fmha_fwd_v2 entry's ``dense_q`` and
-  ``seqused_q``): every entry that reads it refuses a non-bool with the same
-  ValueError and text, rather than read ``1`` as true.
+* A spec flag the Python spec refuses unless it is a bool: every entry that
+  reads one (the tiled 2D/3D entries, the scalar unified entry and the C++
+  selector's problem, the FMHA common flags, the VSA sparse entry, the gfx1151
+  FMHA entries, ``bool | None`` flags included) refuses a non-bool with the
+  same ValueError and text, rather than read ``1`` as true.
 """
 
 from __future__ import annotations
@@ -30,11 +31,18 @@ from typing import NamedTuple
 
 import numpy as np
 import pytest
+from rocke.helpers.spec import annotated_bool_fields
 from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
+from kernels.common._fmha_common import FmhaCommonSpec, FmhaShape
+from kernels.common.attention_unified import UnifiedAttentionProblem
+from kernels.common.sparse_attention import VsaSparseSpec
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
+)
+from kernels.gfx942.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx942Spec3D,
 )
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950Spec2D,
@@ -46,6 +54,7 @@ from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx950Spec3D,
 )
+from kernels.gfx1151.wmma_fmha_decode import WmmaFmhaDecodeSpec
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
 
 
@@ -115,6 +124,17 @@ class _Refusal(NamedTuple):
 
 
 _PROBLEM_64_8 = {"num_query_heads": 64, "num_kv_heads": 8, **_PROBLEM}
+_UNIFIED_PROBLEM = UnifiedAttentionProblem(
+    total_q=16,
+    num_seqs=1,
+    num_query_heads=8,
+    num_kv_heads=8,
+    head_size=128,
+    block_size=16,
+    max_seqlen_q=16,
+    max_seqlen_k=16,
+    dtype="bf16",
+)
 _GKV2_R4 = {
     "tile_size": 32,
     "block_m_per_warp": 32,
@@ -621,43 +641,187 @@ def test_gfx950_2d_spec_refuses_additive_bias_with_shared_rule_knobs(
 
 # Truthy and falsy stand-ins that a read of the flag as a C bool would accept.
 _NOT_BOOLS = ("false", 1, None, np.bool_(True))
+# The same for a ``bool | None`` flag, where None is a value (the builder's choice).
+_NOT_OPTIONAL_BOOLS = ("false", 1, np.bool_(True))
+
+# The flags each C++ spec reader takes from the dict (rocke_engine_attention.cpp
+# and rocke_engine.cpp), every one through dict_spec_flag or
+# dict_spec_optional_flag. A flag of the Python spec that the C struct has no
+# member for is not read, so the C++ entry cannot refuse it.
+_TILED_2D_NATIVE_FLAGS = frozenset(
+    (
+        "use_kq_lds_pad",
+        "use_kq_xor_swizzle",
+        "use_sinks",
+        "has_softcap",
+        "use_qq_bias",
+        "use_alibi",
+        "use_fp8_mfma_pv",
+        "use_fp8_mfma_qk",
+        "use_i64_kv_addr",
+        "use_register_pv",
+        "use_mfma_32x32",
+        "use_transposed_qk_32x32",
+        "use_transposed_scalar_state",
+        "use_transposed_invariant_hoist",
+        "use_transposed_mask_once",
+        "use_grouped_kv2_softmax",
+        "use_early_v_schedule",
+        "use_fast_paged_kv_desc",
+        "use_qblock_reverse",
+        "emit_lse",
+        "use_mfma_32x32x8",
+        "use_q_major_grid",
+        "use_transposed_half_local_pv",
+        "use_transposed_mask_limit",
+        "use_mfma32_skip_legacy_qreg",
+        "use_agpr_alloc_zero",
+        "use_k_single_buffer",
+        "use_conflict_free_v",
+        "use_conflict_free_v_ck_vlds",
+        "use_conflict_free_v_store",
+        "use_conflict_free_v_store_split",
+        "use_global_load_lds_k",
+        "use_iglp_opt",
+        "use_k_sliced_ldsseq",
+        "use_k_sliced_ring",
+        "use_q_direct_global",
+        "use_v_hbm_direct",
+        "use_k_hbm_direct",
+        "use_qk_pv_sched_group_barrier",
+        "use_q_direct_reg",
+        "use_q_reread",
+        "use_sched_barrier",
+        "use_softmax_mfma_interleave",
+        "use_staggered_iter_wait",
+        "use_v_double_buffer",
+    )
+)
+_FASTKV_NATIVE_FLAGS = frozenset(
+    (
+        "use_sinks",
+        "has_softcap",
+        "use_mfma_32x32",
+        "use_transposed_qk_32x32",
+        "use_transposed_scalar_state",
+        "use_transposed_mask_once",
+        "use_fast_paged_kv_desc",
+        "use_transposed_half_local_pv",
+        "use_mfma32_skip_legacy_qreg",
+        "use_agpr_alloc_zero",
+        "use_grouped_kv2_softmax",
+        "emit_lse",
+    )
+)
+_TILED_3D_NATIVE_FLAGS = frozenset(
+    (
+        "use_sinks",
+        "has_softcap",
+        "use_alibi",
+        "use_qq_bias",
+        "use_invariant_hoist",
+        "use_wide_kv_load",
+        "use_i64_kv_addr",
+        "use_decode_grid",
+        "use_kv_lds_swizzle",
+        "use_wave_page_id_load",
+        "emit_lse",
+    )
+)
+_UNIFIED_SCALAR_NATIVE_FLAGS = frozenset(("use_sinks",))
+_SELECTOR_PROBLEM_NATIVE_FLAGS = frozenset(
+    (
+        "emit_lse",
+        "use_additive_bias",
+        "causal_top_left",
+        "use_sinks",
+        "use_alibi",
+        "use_qq_bias",
+        "use_fp8",
+    )
+)
+_WMMA_FMHA_FWD_V2_NATIVE_FLAGS = frozenset(
+    (
+        "lazy_rescale",
+        "use_softcap",
+        "use_sinks",
+        "use_alibi",
+        "use_qq_bias",
+        "dense_q",
+        "seqused_q",
+        "wave_pair",
+    )
+)
+_WMMA_FMHA_DECODE_NATIVE_FLAGS = frozenset(
+    (
+        "softcap",
+        "sinks",
+        "alibi",
+        "qq_bias",
+        "v_store_early",
+        "prefetch",
+        "lockstep",
+        "fp8_cvt",
+        "tanh_fast",
+    )
+)
 
 
-def _assert_both_engines_refuse_the_flag(rocke_engine, spec, entry_point, arch, flag):
+def _assert_both_engines_refuse_the_flag(
+    native_entry, spec, flag, arch, *, native_fields=None
+):
     """``spec`` with ``flag`` set to each non-bool: the Python spec and the C++
-    entry refuse it with the same ValueError text."""
-    for bad in _NOT_BOOLS:
+    entry refuse it with the same ValueError text. ``native_fields`` is the dict
+    the entry takes, when it is not the spec's own fields."""
+    flags, optional_flags = annotated_bool_fields(type(spec))
+    optional = flag in optional_flags
+    assert optional or flag in flags, f"{flag} is not a flag of {type(spec).__name__}"
+    for bad in _NOT_OPTIONAL_BOOLS if optional else _NOT_BOOLS:
         with pytest.raises(ValueError) as py_err:
             dataclasses.replace(spec, **{flag: bad})
         assert str(py_err.value) == bool_flag_refusal(
-            flag, bad, what=type(spec).__name__
+            flag, bad, what=type(spec).__name__, allow_none=optional
         )
-        refused_fields = {**dataclasses.asdict(spec), flag: bad}
+        fields = dataclasses.asdict(spec) if native_fields is None else native_fields
         with pytest.raises(ValueError) as cpp_err:
-            getattr(rocke_engine, entry_point)(refused_fields, arch)
+            native_entry({**fields, flag: bad}, arch)
         assert str(cpp_err.value) == str(py_err.value)
+
+
+def _flags_read_natively(spec, native_flags):
+    """The flags of ``spec`` that its C++ entry reads, in field order."""
+    flags, optional_flags = annotated_bool_fields(type(spec))
+    return [flag for flag in flags + optional_flags if flag in native_flags]
 
 
 _SPEC_FLAG_ENTRIES = [
     pytest.param(spec, binding, arch, flag, id=f"{binding} on {arch}: {flag}")
-    for spec, binding, archs, flags in (
+    for spec, binding, archs, native_flags in (
         (
             Gfx942Spec2D(**_PROBLEM_64_8),
             "gfx942_attention_tiled_2d",
             ("gfx942", "gfx950"),
-            ("emit_lse", "use_k_hbm_direct", "use_v_hbm_direct"),
+            _TILED_2D_NATIVE_FLAGS,
         ),
         (
             Gfx950Spec2D(**_GFX950_GKV2),
             "gfx950_attention_tiled_2d",
             ("gfx950",),
-            ("emit_lse",),
+            _TILED_2D_NATIVE_FLAGS,
         ),
         (
             Gfx950Spec2D(**_FASTKV_GKV2),
             "gfx950_attention_tiled_2d_fastkv_regp",
             ("gfx950",),
-            ("emit_lse",),
+            _FASTKV_NATIVE_FLAGS,
+        ),
+        (
+            Gfx942Spec3D(
+                num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
+            ),
+            "gfx942_attention_tiled_3d",
+            ("gfx942",),
+            _TILED_3D_NATIVE_FLAGS,
         ),
         (
             Gfx950Spec3D(
@@ -665,17 +829,29 @@ _SPEC_FLAG_ENTRIES = [
             ),
             "gfx950_attention_tiled_3d",
             ("gfx950",),
-            ("emit_lse",),
+            _TILED_3D_NATIVE_FLAGS,
+        ),
+        (
+            _UNIFIED_PROBLEM,
+            "attention_unified",
+            ("gfx942", "gfx950"),
+            _UNIFIED_SCALAR_NATIVE_FLAGS,
         ),
         (
             WmmaFmhaFwdV2Spec(layout="paged", page_block_size=16),
             "gfx1151_wmma_fmha_fwd_v2",
             ("gfx1151",),
-            ("dense_q", "seqused_q"),
+            _WMMA_FMHA_FWD_V2_NATIVE_FLAGS,
+        ),
+        (
+            WmmaFmhaDecodeSpec(head_size=128),
+            "gfx1151_wmma_fmha_decode",
+            ("gfx1151",),
+            _WMMA_FMHA_DECODE_NATIVE_FLAGS,
         ),
     )
     for arch in archs
-    for flag in flags
+    for flag in _flags_read_natively(spec, native_flags)
 ]
 
 
@@ -685,5 +861,59 @@ def test_entries_refuse_a_non_bool_spec_flag_like_python(
     rocke_engine, spec, binding, arch, flag, entry
 ):
     _assert_both_engines_refuse_the_flag(
-        rocke_engine, spec, f"{binding}_{entry}", arch, flag
+        getattr(rocke_engine, f"{binding}_{entry}"), spec, flag, arch
+    )
+
+
+@pytest.mark.parametrize(
+    "flag", _flags_read_natively(_UNIFIED_PROBLEM, _SELECTOR_PROBLEM_NATIVE_FLAGS)
+)
+def test_cpp_selector_refuses_a_non_bool_problem_flag_like_python(rocke_engine, flag):
+    _assert_both_engines_refuse_the_flag(
+        rocke_engine.gfx950_attn_tiled_spec_from_problem,
+        _UNIFIED_PROBLEM,
+        flag,
+        "gfx950",
+    )
+
+
+# The FMHA entries take the common spec's fields flattened beside the shape.
+_FMHA_FIELDS = {
+    "head_size": 64,
+    "num_query_heads": 8,
+    "num_kv_heads": 8,
+    "seqlen_q": 128,
+    "seqlen_k": 128,
+    "dtype": "f16",
+}
+_FMHA_COMMON = FmhaCommonSpec(
+    shape=FmhaShape(head_size=64, num_query_heads=8, num_kv_heads=8), dtype="f16"
+)
+
+
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+@pytest.mark.parametrize(
+    "binding", ("fmha_fwd_fp8", "fmha_bwd", "fmha_head_grouping", "sage_attention")
+)
+@pytest.mark.parametrize("flag", annotated_bool_fields(FmhaCommonSpec)[0])
+def test_fmha_entries_refuse_a_non_bool_common_flag_like_python(
+    rocke_engine, flag, binding, entry
+):
+    _assert_both_engines_refuse_the_flag(
+        getattr(rocke_engine, f"{binding}_{entry}"),
+        _FMHA_COMMON,
+        flag,
+        "gfx942",
+        native_fields=_FMHA_FIELDS,
+    )
+
+
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+def test_vsa_sparse_entry_refuses_a_non_bool_flag_like_python(rocke_engine, entry):
+    _assert_both_engines_refuse_the_flag(
+        getattr(rocke_engine, f"sparse_attention_{entry}"),
+        VsaSparseSpec(common=_FMHA_COMMON, seqlen_q=128, seqlen_k=128),
+        "use_wave_ballot_scatter",
+        "gfx942",
+        native_fields={**_FMHA_FIELDS, "kind": "vsa"},
     )

@@ -13,7 +13,10 @@
 * ``bool_flag_reason`` / ``require_bool`` / ``require_bool_fields``: only an
   exact ``bool`` passes (or ``None`` too, with ``allow_none``), and a refusal
   is a ``ValueError`` in the error template that names the owner, the flag and
-  its value.
+  its value;
+* ``annotated_bool_fields`` / ``require_annotated_bool_fields``: the flags are
+  the fields annotated ``bool`` and ``bool | None``, inherited ones included,
+  and each is checked like ``require_bool_fields``.
 """
 
 from __future__ import annotations
@@ -31,10 +34,12 @@ if _PLATFORM_PY not in sys.path:
 
 from rocke.helpers.spec import (  # noqa: E402
     align_up,
+    annotated_bool_fields,
     bool_flag_reason,
     ceil_div,
     ceil_div_grid,
     non_default_fields,
+    require_annotated_bool_fields,
     require_bool,
     require_bool_fields,
     salted_kernel_name,
@@ -164,4 +169,49 @@ def test_require_bool_fields_names_the_owner_class_and_the_first_bad_field():
         require_bool_fields(_SubFlags(first=1, second="no"), "first", "second")
     assert str(refusal.value) == expected_text.bool_flag_refusal(
         "first", 1, what="_SubFlags"
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _AnnotatedFlags:
+    size: int = 1
+    first: bool = True
+    choice: bool | None = None
+    name: str = "spec"
+
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
+
+
+@dataclasses.dataclass(frozen=True)
+class _MoreAnnotatedFlags(_AnnotatedFlags):
+    second: bool = False
+
+
+def test_annotated_bool_fields_reads_the_flags_from_the_annotations():
+    assert annotated_bool_fields(_AnnotatedFlags) == (("first",), ("choice",))
+    assert annotated_bool_fields(_MoreAnnotatedFlags) == (
+        ("first", "second"),
+        ("choice",),
+    )
+
+
+@pytest.mark.parametrize("value", (*_NOT_BOOLS, None))
+@pytest.mark.parametrize("flag", ("first", "second"))
+def test_require_annotated_bool_fields_refuses_a_non_bool_flag(flag, value):
+    _MoreAnnotatedFlags(first=False, second=True, choice=False)
+    with pytest.raises(ValueError) as refusal:
+        _MoreAnnotatedFlags(**{flag: value})
+    assert str(refusal.value) == expected_text.bool_flag_refusal(
+        flag, value, what="_MoreAnnotatedFlags"
+    )
+
+
+@pytest.mark.parametrize("value", _NOT_BOOLS)
+def test_require_annotated_bool_fields_admits_none_for_an_optional_flag_only(value):
+    _AnnotatedFlags(choice=None)
+    with pytest.raises(ValueError) as refusal:
+        _AnnotatedFlags(choice=value)
+    assert str(refusal.value) == expected_text.bool_flag_refusal(
+        "choice", value, what="_AnnotatedFlags", allow_none=True
     )

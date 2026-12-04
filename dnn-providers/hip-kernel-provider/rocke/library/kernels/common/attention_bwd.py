@@ -125,7 +125,7 @@ from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
 from rocke.helpers.attention_band import AttnRuntimeBounds
 from rocke.helpers.spec import (
     non_default_fields,
-    require_bool_fields,
+    require_annotated_bool_fields,
     salted_kernel_name,
 )
 
@@ -1021,6 +1021,9 @@ class AttnBwdSpec:
 
     def __post_init__(self) -> None:
         """Arch-independent value sets and couplings (rules of the knob catalog)."""
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false"
+        # (a ``bool | None`` knob may also be None, the arch policy's default).
+        require_annotated_bool_fields(self)
         _check_in("head_size", self.head_size, BWD_HEAD_SIZES)
         _check_in("dtype", self.dtype, BWD_DTYPES)
         _check_in("seq_mode", self.seq_mode, SEQ_MODES)
@@ -1095,15 +1098,6 @@ class AttnBwdSpec:
             v = getattr(self, fname)
             if v is not None:
                 _check_in(fname, v, allowed)
-        require_bool_fields(
-            self,
-            "setprio",
-            "edge_tiles",
-            "head_pack",
-            "acc_in_lds",
-            "s_in_agpr",
-            allow_none=True,
-        )
         _check_in("dq_issue", self.dq_issue, DQ_ISSUES)
         _check_in("g4_slicing", self.g4_slicing, G4_SLICINGS)
         if self.g4_slicing != DEFAULT_G4_SLICING:
@@ -1125,10 +1119,8 @@ class AttnBwdSpec:
                     f"g4_slicing='slice_db_g3' reads G4's first dS slice under "
                     f"G3: stage_order must be one of {G4_AFTER_G3_ORDERS}"
                 )
-        require_bool_fields(self, "q_rotate", "lb_interleave")
         if not (self.ptr_noalias is False or self.ptr_noalias in PTR_NOALIAS[1:]):
             raise ValueError(f"ptr_noalias={self.ptr_noalias!r} not in {PTR_NOALIAS}")
-        require_bool_fields(self, "xcd_remap")
         _check_in("counted_issue", self.counted_issue, COUNTED_ISSUES)
         if self.counted_issue != COUNTED_ISSUES[0] and self.loop_sync != "counted":
             raise ValueError("counted_issue applies to loop_sync='counted' only")
@@ -1146,16 +1138,6 @@ class AttnBwdSpec:
                 f"stats_vec={self.stats_vec} needs ws_layout='head_major' (token-major "
                 "stats rows are h_q floats apart)"
             )
-        require_bool_fields(
-            self,
-            "dkv_slab_hoist",
-            "interior_clamp",
-            "lb_mirror",
-            "stats_fma",
-            "worklist",
-            "asm_load_hoist",
-            "slab_carry",
-        )
         _check_in("barrier_merge", self.barrier_merge, BARRIER_MERGES)
         _check_in("ring_issue", self.ring_issue, RING_ISSUES)
         if self.barrier_merge == "off" and self.ring_issue != RING_ISSUES[0]:

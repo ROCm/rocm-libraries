@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 
 from rocke.core.ir import BF16, F16
-from rocke.helpers.spec import kernel_name_join, require_bool_fields
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
 from kernels.common._attention_dense_paged import paged_cache_bytes, paged_tile_check
 from kernels.common.attention_dense_decode import (
@@ -172,6 +172,10 @@ class AttentionDenseSpec:
         return ()
 
     def __post_init__(self) -> None:
+        # Every flag, the arch subclass's included, changes the kernel or its
+        # ABI: a truthy non-bool such as "false" must be refused, not read as
+        # True.
+        require_annotated_bool_fields(self)
         if self.dtype not in _DTYPE_IR:
             raise ValueError(
                 f"dtype must be one of {sorted(_DTYPE_IR)}, got {self.dtype}"
@@ -286,7 +290,6 @@ class AttentionDenseSpec:
         if not 1 <= self.waves_per_eu <= 8:
             raise ValueError(f"waves_per_eu must be in [1, 8], got {self.waves_per_eu}")
 
-        require_bool_fields(self, "paged")
         if self.paged:
             if self.block_size <= 0:
                 raise ValueError("paged=True requires block_size > 0")

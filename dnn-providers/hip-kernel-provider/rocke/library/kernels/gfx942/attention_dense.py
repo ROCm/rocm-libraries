@@ -194,7 +194,6 @@ from rocke.core.ir import (
     I64,
 )
 from rocke.helpers.attention import mfma_32x32x8_for_dtype
-from rocke.helpers.spec import require_bool_fields
 
 # Shared problem/geometry fields live in an architecture-neutral module.
 from kernels.common.attention_dense_decode import (
@@ -528,17 +527,13 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         )
 
     def __post_init__(self) -> None:
+        # The base refuses every non-bool flag of this class too.
         super().__post_init__()
-        require_bool_fields(self, "emit_lse")
-        # Reject, never coerce: bool("false") is True, so a truthiness read would
-        # silently build the CFVST kernel the caller asked to turn off.
-        require_bool_fields(self, "use_cfvst", allow_none=True)
         if type(self.lds_num_buffers) is not int:
             raise ValueError(
                 "lds_num_buffers must be an int, got "
                 f"{type(self.lds_num_buffers).__name__}"
             )
-        require_bool_fields(self, "v_reg_prefetch")
 
     def resolved_use_cfvst(self) -> bool:
         """Resolved conflict-free-V decision (``None`` -> :func:`default_use_cfvst`)."""

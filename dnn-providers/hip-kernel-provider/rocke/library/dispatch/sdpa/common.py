@@ -40,7 +40,7 @@ from typing import Any, Literal, TypeAlias
 
 from rocke.dispatch.core import OperatorRequest
 from rocke.dispatch.tuning.identity import normalize_knobs
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.numeric.sdpa_reference import as_index as _as_int
 from rocke.numeric.sdpa_reference import check_hipdnn_band
 
@@ -181,7 +181,7 @@ class SdpaTensor:
 
     def __post_init__(self) -> None:
         _check_dtype(self.dtype, "tensor")
-        require_bool_fields(self, "by_value")
+        require_annotated_bool_fields(self)
         dims = tuple(_as_int(d, "tensor dims") for d in self.dims)
         strides = tuple(_as_int(s, "tensor strides") for s in self.strides)
         if len(dims) != len(strides):
@@ -469,7 +469,7 @@ class SdpaRequest(OperatorRequest):
 
     def _validate(self) -> None:
         """Frontend rules (``SdpaFwdNode::pre_validate_node``) plus Python-caller ones."""
-        require_bool_fields(self, "alibi", "padding_mask")
+        require_annotated_bool_fields(self)
         _check_dtype(self.compute_dtype, "compute")
         if self.mma_core_mode is not None:
             _check_dtype(self.mma_core_mode, "mma_core_mode")

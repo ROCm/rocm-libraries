@@ -17,16 +17,18 @@ Every kernel instance file defines:
 
 This module holds the shared primitives for those four chunks, and the one
 refusal of a spec or request flag that is not a ``bool``
-(:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`).
+(:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`,
+:func:`require_annotated_bool_fields`).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import operator
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple, get_type_hints
 
 
 __all__ = [
@@ -34,6 +36,7 @@ __all__ = [
     "SignatureBuilder",
     "WarpTileBlockSizeMixin",
     "align_up",
+    "annotated_bool_fields",
     "bool_flag_reason",
     "ceil_div",
     "ceil_div_grid",
@@ -42,6 +45,7 @@ __all__ = [
     "kernel_name_join",
     "non_default_fields",
     "ptr_type_str",
+    "require_annotated_bool_fields",
     "require_bool",
     "require_bool_fields",
     "salted_kernel_name",
@@ -110,7 +114,7 @@ def validate_io(rule: IOSpecRule) -> Tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------
-# bool_flag_reason / require_bool / require_bool_fields
+# bool_flag_reason / require_bool / require_bool_fields / require_annotated_bool_fields
 # ---------------------------------------------------------------------
 
 
@@ -160,6 +164,39 @@ def require_bool_fields(owner: object, *names: str, allow_none: bool = False) ->
         require_bool(
             name, getattr(owner, name), what=type(owner).__name__, allow_none=allow_none
         )
+
+
+@functools.cache
+def annotated_bool_fields(cls: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The flags of the dataclass ``cls``, read from its annotations.
+
+    Returns ``(flags, optional_flags)``: the names of the fields annotated
+    ``bool``, then of those annotated ``bool | None``, each in field order.
+    Inherited fields count, so a subclass's flags include its base's. Read
+    from the annotations rather than listed by hand, a flag added to the class
+    is refused-if-not-bool with no second edit; cached per class, so a spec
+    constructed in a sweep pays for the lookup once.
+    """
+    hints = get_type_hints(cls)
+    names = [spec_field.name for spec_field in dataclasses.fields(cls)]
+    flags = tuple(name for name in names if hints[name] is bool)
+    optional_flags = tuple(name for name in names if hints[name] == bool | None)
+    return flags, optional_flags
+
+
+def require_annotated_bool_fields(owner: object) -> None:
+    """:func:`require_bool_fields` on every flag of the dataclass ``owner``.
+
+    The flags are :func:`annotated_bool_fields` of ``type(owner)``: a field
+    annotated ``bool`` must be a bool, and one annotated ``bool | None`` a bool
+    or ``None``. For a spec or request ``__post_init__`` whose every flag
+    changes the kernel or its identity: a caller that builds the spec directly,
+    bypassing dispatch, must not turn ``"false"`` (truthy) into a different
+    valid kernel.
+    """
+    flags, optional_flags = annotated_bool_fields(type(owner))
+    require_bool_fields(owner, *flags)
+    require_bool_fields(owner, *optional_flags, allow_none=True)
 
 
 # ---------------------------------------------------------------------

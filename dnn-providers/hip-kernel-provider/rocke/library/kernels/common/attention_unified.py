@@ -47,7 +47,7 @@ from rocke.helpers.attention import (
 )
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
@@ -193,14 +193,14 @@ class UnifiedAttentionProblem:
     emit_lse: bool = False
 
     def __post_init__(self):
-        require_bool_fields(self, "emit_lse")
+        # Every flag changes the kernel or its ABI (``use_additive_bias`` appends
+        # four params), so a truthy non-bool such as "false" must not silently
+        # select a different valid kernel.
+        require_annotated_bool_fields(self)
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
-        # Changes the kernel ABI (4 appended params), so a truthy non-bool such as
-        # "false" must not silently enable it.
-        require_bool_fields(self, "use_additive_bias")
 
     @property
     def causal(self) -> bool:
