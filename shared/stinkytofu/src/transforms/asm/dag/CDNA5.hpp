@@ -812,6 +812,10 @@ class CDNA5ReadyQueue : public ReadyQueue {
 
     // Per-barrier forced-issue threshold: maps StinkyInstruction* -> N.
     std::unordered_map<StinkyInstruction*, int> barrierWmmaThresholds_;
+    // Tensor-side barriers: the ones computeBarrierBeforeThresholds plans, whose dest LDS token the
+    // ds_loads behind them read. That is the barrier an s_wait_tensorcnt lands on. The stage they
+    // open can keep the default ds pacing (dsTensorSideBarrierDefaultPacing).
+    std::unordered_set<const StinkyInstruction*> tensorSideBarriers_;
     // Per-barrier matching ds_load count collected in
     // computeBarrierBeforeThresholds.
     std::unordered_map<StinkyInstruction*, int> barrierDsLoadCounts_;
@@ -1041,8 +1045,15 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // ds_load still issues, so a window that cannot advance does not stall.
     // dsCatchUpSkipWmma: a ds_load skips the N gaps after a gap that issued a ds_load when
     // either of them is catching up. With no WMMA queued it still issues.
+    // A ds_load of a stage that keeps the default pacing (dsTensorSideBarrierDefaultPacing) runs
+    // with the default skip, not the configured one. A stage that only has its own batch width
+    // (dsTensorSideBatchWmmas) keeps the configured skip.
     bool dsCatchUpGapHeld(const DAGNode* ds) const {
-        const int skip = getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpSkipWmma;
+        const auto& dagFeatures = getPassContext().getPassFeatureConfig().dagFeatures;
+        const int skip = dagFeatures.dsTensorSideBarrierDefaultPacing &&
+                                 dsSpread_.defaultPacing(ds->id)
+                             ? PassFeatureConfig::DagFeatures{}.dsCatchUpSkipWmma
+                             : dagFeatures.dsCatchUpSkipWmma;
         const int sinceDs = wmmaIssuedCountThisRegion_ - lastDsGapThisRegion_;
         if (skip <= 0 || wmmaQueue.empty() || sinceDs < 1 || sinceDs > skip) return false;
         return lastDsCatchingUp_ || dsSpread_.catchingUp(ds->id, wmmaIssuedCountThisRegion_);
@@ -3425,6 +3436,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     fillersIssuedThisRegion_ = 0;
 
     barrierWmmaThresholds_.clear();
+    tensorSideBarriers_.clear();
     barrierDsLoadCounts_.clear();
     barrierDrainWmmas_.clear();
     barrierDrainDropped_.clear();
@@ -3448,6 +3460,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             barrierDrainWmmas_[barrier] = afterOutput.latencyWmmaBudget;
         }
         for (auto& [barrier, beforeOutput] : beforeThresholds) {
+            tensorSideBarriers_.insert(barrier);
             auto it = barrierWmmaThresholds_.find(barrier);
             if (it != barrierWmmaThresholds_.end()) {
                 const int afterThreshold = it->second;
@@ -4362,7 +4375,13 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                     closer.barriers.clear();
                     closer.token = UINT32_MAX;
                 }
-                loads.push_back({id, start, end, earliestAt[id], drain, opener});
+                // The stage opened by a tensor-side barrier keeps the default pacing, or has its
+                // own batch width (dsTensorSideBatchWmmas).
+                const bool defaultPacing =
+                    (dagFeatures.dsTensorSideBarrierDefaultPacing ||
+                     dagFeatures.dsTensorSideBatchWmmas > 0) &&
+                    opener != UINT_MAX && tensorSideBarriers_.count(deps.dag.nodes[opener].inst) != 0;
+                loads.push_back({id, start, end, earliestAt[id], drain, opener, defaultPacing});
                 closers.push_back(std::move(closer));
             }
         };
@@ -4455,13 +4474,24 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             fastestCreditLifetime =
                 std::min(fastestCreditLifetime,
                          dsReadCreditLifetime(*deps.dag.nodes[load.nodeId].inst));
-        const int maxPerBatch = static_cast<int>(
-            (static_cast<long long>(batch) * windowCycles * std::max(1, dsReadQueueDepth()) +
-             fastestCreditLifetime - 1) /
-            std::max(1, fastestCreditLifetime));
+        // What one batch of `batchWmmas` WMMAs takes at the LDS return rate.
+        auto maxPerBatchFor = [&](int batchWmmas) {
+            return static_cast<int>(
+                (static_cast<long long>(batchWmmas) * windowCycles *
+                     std::max(1, dsReadQueueDepth()) +
+                 fastestCreditLifetime - 1) /
+                std::max(1, fastestCreditLifetime));
+        };
+        const int maxPerBatch = maxPerBatchFor(batch);
+        // The stage a tensor-side barrier opens keeps the default batch, whatever DsBatchWmmas is,
+        // unless dsTensorSideBatchWmmas gives it a batch width of its own.
+        const int defaultBatch =
+            dagFeatures.dsTensorSideBatchWmmas > 0
+                ? dagFeatures.dsTensorSideBatchWmmas
+                : std::max(1, PassFeatureConfig::DagFeatures{}.dsBatchWmmas);
         dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, maxPerBatch,
-                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles, /*defaultBatch=*/0,
-                       /*defaultMaxPerBatch=*/0,
+                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles, defaultBatch,
+                       maxPerBatchFor(defaultBatch),
                        dagFeatures.dsSpreadProportional
                            ? DsSpreadPacer::Spacing::Proportional
                        : dagFeatures.dsSpreadMergeTailBatch ? DsSpreadPacer::Spacing::MergeTail

@@ -174,6 +174,18 @@ struct PassFeatureConfig {
         bool warGateStrictFirst = false;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
+        /// The ds_loads of a stage opened by a tensor-side barrier (the barrier whose dest LDS
+        /// token the ds_loads behind it read, where s_wait_tensorcnt lands) keep the defaults of
+        /// dsBatchWmmas and dsCatchUpSkipWmma, whatever those are set to. Other stages and the
+        /// barrier-threshold prediction still use the configured values. false = off.
+        bool dsTensorSideBarrierDefaultPacing = false;
+        /// WMMAs per ds_load pacing batch of a stage opened by a tensor-side barrier, which runs
+        /// from that barrier to the next barrier that closes it or to the region end. It replaces
+        /// the default batch of dsTensorSideBarrierDefaultPacing (and the per-batch cap that goes
+        /// with it); alone, it changes only the batch width and leaves dsCatchUpSkipWmma as
+        /// configured. Other stages and the barrier-threshold prediction keep dsBatchWmmas.
+        /// Mirrors ModuleOptions::DsTensorSideBatchWmmas. 0 = off.
+        int dsTensorSideBatchWmmas = 0;
         /// A stage whose WMMA span is not a multiple of the batch width ends in a short batch.
         /// dsSpreadProportional gives every batch a share of the stage's ds_loads in proportion
         /// to its WMMA width (the short batch takes a short share). dsSpreadMergeTailBatch folds

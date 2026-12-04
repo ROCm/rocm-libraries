@@ -3829,6 +3829,91 @@ TEST_F(DAGSchedulerPassTest, WarGateStrictFirst_FirstLoadOfAGapWaitsOutTheGate) 
     EXPECT_GE(firstDs[1], 19 + 12);
 }
 
+// DsTensorSideBarrierDefaultPacing: the ds_loads behind a tensor-side barrier (the barrier whose
+// dest LDS token they read) keep the default DsBatchWmmas and DsCatchUpSkipWmma, while the loads
+// before it keep the configured ones. With the options off, the configured values change the
+// shape; with it on, the stage behind the barrier takes the shape of the defaults.
+TEST_F(DAGSchedulerPassTest, DsTensorSideBarrierDefaultPacing_KeepsDefaultsBehindTheBarrier) {
+    auto schedule = [&](int batchWmmas, int skipWmma, bool keepDefaults) {
+        SetUp();
+        bb->addSuccessor(bb);
+        for (int i = 0; i < 24; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/3000 + i * 16);
+        createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        for (int i = 0; i < 12; ++i)
+            createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/1);
+        for (int i = 0; i < 40; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + i * 16,
+                                        /*src0Start=*/i < 12 ? 100 + i * 8 : 5000 + i * 16);
+        createSCmpWritingScc(bb, /*srcSgpr=*/90);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.dsBatchWmmas = batchWmmas;
+        pfc.dagFeatures.dsCatchUpSkipWmma = skipWmma;
+        pfc.dagFeatures.dsTensorSideBarrierDefaultPacing = keepDefaults;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        return wdShape(mnemonicSequence(*bb));
+    };
+    const PassFeatureConfig::DagFeatures defaults;
+    const std::string atDefaults = schedule(defaults.dsBatchWmmas, defaults.dsCatchUpSkipWmma, false);
+    const std::string configured = schedule(8, 2, false);
+    const std::string kept = schedule(8, 2, true);
+    EXPECT_EQ(std::count(atDefaults.begin(), atDefaults.end(), 'd'), 12) << atDefaults;
+    // The configured pacing must change this shape, or the test would pass on a no-op.
+    EXPECT_NE(atDefaults, configured);
+    EXPECT_EQ(atDefaults, kept);
+    // On at the defaults is the same as off.
+    EXPECT_EQ(atDefaults, schedule(defaults.dsBatchWmmas, defaults.dsCatchUpSkipWmma, true));
+}
+
+// DsTensorSideBatchWmmas: the stage a tensor-side barrier opens is paced in batches of its own
+// width, whatever DsBatchWmmas is. Here every ds_load sits behind that barrier, so the shape
+// equals the one a global DsBatchWmmas of that width gives. Alone it leaves the catch-up skip as
+// configured; with DsTensorSideBarrierDefaultPacing it replaces the default batch of 4.
+TEST_F(DAGSchedulerPassTest, DsTensorSideBatchWmmas_SetsTheBatchWidthBehindTheBarrier) {
+    auto schedule = [&](int batchWmmas, int tensorSideBatch, bool keepDefaults) {
+        SetUp();
+        bb->addSuccessor(bb);
+        for (int i = 0; i < 24; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/3000 + i * 16);
+        createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        for (int i = 0; i < 12; ++i)
+            createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/1);
+        for (int i = 0; i < 40; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + i * 16,
+                                        /*src0Start=*/i < 12 ? 100 + i * 8 : 5000 + i * 16);
+        createSCmpWritingScc(bb, /*srcSgpr=*/90);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.dsBatchWmmas = batchWmmas;
+        pfc.dagFeatures.dsCatchUpSkipWmma = 0;
+        pfc.dagFeatures.dsTensorSideBatchWmmas = tensorSideBatch;
+        pfc.dagFeatures.dsTensorSideBarrierDefaultPacing = keepDefaults;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        return wdShape(mnemonicSequence(*bb));
+    };
+    const std::string wide = schedule(/*batch=*/8, /*tensorSide=*/0, false);
+    const std::string narrow = schedule(/*batch=*/2, /*tensorSide=*/0, false);
+    EXPECT_EQ(std::count(wide.begin(), wide.end(), 'd'), 12) << wide;
+    // The batch width must change this shape, or the test would pass on a no-op.
+    EXPECT_NE(wide, narrow);
+    // Its own width, whatever DsBatchWmmas is.
+    EXPECT_EQ(schedule(8, /*tensorSide=*/2, false), narrow);
+    EXPECT_EQ(schedule(2, /*tensorSide=*/8, false), wide);
+    // With the default pacing it replaces the default batch of 4 rather than adding to it.
+    EXPECT_EQ(schedule(8, /*tensorSide=*/2, true), narrow);
+    // Off, the option changes nothing.
+    EXPECT_EQ(schedule(8, 0, true), schedule(4, 0, false));
+}
+
 // Fixed with batch size 1 is the one-WMMA-at-a-time refill the queue model always had.
 TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchOfOneMatchesTheDefault) {
     std::string shapes[2];

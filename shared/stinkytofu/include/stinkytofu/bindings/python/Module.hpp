@@ -158,6 +158,8 @@
     X(DsMaxLoadsPerGap, int, -1)          /* max ds_loads between two WMMAs; -1 = no limit */      \
     X(DsSpreadProportional, bool, false) /* ds spread: batch share follows its WMMA width */  \
     X(DsSpreadMergeTailBatch, bool, false) /* ds spread: short last batch joins the previous */ \
+    X(DsTensorSideBarrierDefaultPacing, bool, false) /* tensorcnt-barrier ds_loads: default pacing */ \
+    X(DsTensorSideBatchWmmas, int, 0) /* batch width of the stage a tensorcnt barrier opens; 0 = off */ \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
     X(WmmaGapMsbBudget, bool, false)      /* cap insts / MSB switches between WMMAs */              \
     X(WmmaGapMaxInsts, int, 6)            /* instruction cap of WmmaGapMsbBudget; -1 = none */     \

@@ -16,7 +16,8 @@ namespace stinkytofu {
 // Tells the scheduler how many ds_loads to put into each batch of WMMAs. It never picks a
 // ds_load: it only says how many the current batch may take.
 //
-// A batch is `batch` WMMAs, counted from the stage's own start. A ds_load belongs to a stage: it
+// A batch is `batch` WMMAs, counted from the stage's own start (a stage marked `defaultPacing` has
+// its own default width and per-batch cap). A ds_load belongs to a stage: it
 // can not start before the barrier it reads behind (`start`, a WMMA index) and must be done
 // `drain` WMMAs before the barrier it feeds (`end`; INT_MAX = the region end, which needs no
 // drain because the loop returns to its start). The barrier is the source of truth: its planned
@@ -58,6 +59,9 @@ class DsSpreadPacer {
         // name different barriers leave the stage without one, so a late barrier cannot move
         // loads that do not wait behind it.
         unsigned opener = UINT_MAX;
+        // The load's stage keeps the default pacing (plan's defaultBatch / defaultMaxPerBatch)
+        // instead of the configured one. A stage whose loads disagree keeps the configured pacing.
+        bool defaultPacing = false;
     };
 
     // A stage the LDS rate can not finish by its end: its loads need `needed` WMMAs from its start
@@ -79,6 +83,8 @@ class DsSpreadPacer {
             os << "  stage [" << st.start << ", " << st.end << ") loads=" << st.total
                << " batches=" << st.batches << " lastDs=" << st.lastDs
                << " perBatch=" << (st.batches > 0 ? (st.total + st.batches - 1) / st.batches : 0)
+               << (st.defaultPacing ? " batch=" + std::to_string(st.batch) + " (default pacing)"
+                                    : std::string())
                << (st.spacing == Spacing::Proportional ? " (proportional)" : std::string())
                << (st.spacing == Spacing::MergeTail ? " (tail merged)" : std::string())
                << (st.batches <= 1 ? "  <<< COLLAPSED (all at once)" : "") << "\n";
@@ -110,6 +116,8 @@ class DsSpreadPacer {
     // what a batch that is behind its line may take.
     // cyclesPerLoad, windowCycles: the LDS return rate and the WMMA window (0 = no rate floor). A
     // stage's loads can not all be placed before start + total * cyclesPerLoad / windowCycles.
+    // defaultBatch, defaultMaxPerBatch: the batch width and the per-batch cap of a stage whose
+    // loads are all marked defaultPacing (0 = no such stage; the configured pacing applies).
     // spacing: how every stage's loads are spread over its batches (see Spacing).
     void plan(const std::vector<Load>& loads, int wmmaTotal, int batch, int catchUp,
               int maxPerBatch = 0, int cyclesPerLoad = 0, int windowCycles = 0,
@@ -121,8 +129,6 @@ class DsSpreadPacer {
         catchUp_ = std::max(0, catchUp);
         wmmaTotal_ = wmmaTotal;
         maxPerBatch_ = std::max(0, maxPerBatch);
-        (void)defaultBatch;
-        (void)defaultMaxPerBatch;
         std::map<std::pair<int, int>, int> index;
         for (const Load& l : loads) {
             const int start = std::clamp(l.start, 0, wmmaTotal);
@@ -136,11 +142,14 @@ class DsSpreadPacer {
                 st.start = start;
                 st.end = end;
                 st.opener = l.opener;
+                st.defaultPacing = l.defaultPacing && defaultBatch > 0;
                 st.spacing = spacing;
                 stages_.push_back(st);
             }
             Stage& cur = stages_[it->second];
             if (!fresh && cur.opener != l.opener) cur.opener = UINT_MAX;
+            if (!fresh && cur.defaultPacing != (l.defaultPacing && defaultBatch > 0))
+                cur.defaultPacing = false;
             ordinalOf_[l.nodeId] = cur.total;
             earliestOf_[l.nodeId] = l.earliest;
             ++cur.total;
@@ -160,8 +169,8 @@ class DsSpreadPacer {
             if (st.lastDs > st.end) st.end = std::min(st.lastDs, wmmaTotal);
             if (atRate > st.end)
                 rateLimited_.push_back({st.start, st.end, st.total, atRate - st.start});
-            st.batch = batch_;
-            st.maxPerBatch = maxPerBatch_;
+            st.batch = st.defaultPacing ? std::max(1, defaultBatch) : batch_;
+            st.maxPerBatch = st.defaultPacing ? std::max(0, defaultMaxPerBatch) : maxPerBatch_;
             st.batches = batchesFor(st);
         }
     }
@@ -211,6 +220,12 @@ class DsSpreadPacer {
         if (idx >= st.batches) return false;
         const int quota = evenLine(st, idx + 1) - evenLine(st, idx);
         return (st.batchIdx == idx ? st.allow : allowFor(st, idx)) > quota;
+    }
+
+    // Whether the ds_load's stage keeps the default pacing (see plan).
+    bool defaultPacing(unsigned nodeId) const {
+        auto it = stageOf_.find(nodeId);
+        return active_ && it != stageOf_.end() && stages_[it->second].defaultPacing;
     }
 
     // Whether the ds_load's stage has reached its end with loads left: the last ones are due now.
@@ -291,6 +306,7 @@ class DsSpreadPacer {
         int batches = 1;  // batches between its start and its end minus the drain
         int batch = 1;    // WMMAs per batch
         int maxPerBatch = 0;
+        bool defaultPacing = false;
         Spacing spacing = Spacing::Equal;
         int total = 0;    // its loads
         int issued = 0;
