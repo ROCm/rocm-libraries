@@ -130,7 +130,7 @@ def test_dq_rows_name_the_reduce_kernel_of_their_dtype(tables) -> None:
         i.knobs["reduce_symbol"].startswith("fmha_bwd_dbias_reduce_f32")
         for i in fp32_bias
     )
-    assert sum(bool(i.knobs["reduce_symbol"]) for i in rows) == 301
+    assert sum(bool(i.knobs["reduce_symbol"]) for i in rows) == 297
 
 
 def test_only_the_merged_and_dq_rows_may_carry_a_reduce_symbol(tables) -> None:
@@ -169,17 +169,17 @@ def test_the_superseded_pins_are_replaced_in_the_tables_and_the_reference(
 ) -> None:
     """Asserted against literals, not against the generator's own filter: a regression there would feed both sides."""
     in_tables = {to_spec(i, "gfx950").hash() for rows in tables.values() for i in rows}
-    assert sum(len(rows) for rows in tables.values()) == 2707
+    assert sum(len(rows) for rows in tables.values()) == 2700
     assert {op: len(rows) for op, rows in tables.items()} == {
         "sdpa_bwd_prep": 86,
         "sdpa_bwd_dkdv": 1329,
-        "sdpa_bwd_dq": 962,
+        "sdpa_bwd_dq": 955,
         "sdpa_bwd_merged": 325,
         "sdpa_bwd_dbias_reduce": 3,
         "sdpa_bwd_dsink_reduce": 2,
     }
     for held in (in_tables, _reference().keys()):
-        assert len(held) == 2707
+        assert len(held) == 2700
         assert not held & SUPERSEDED.keys()
         assert set(SUPERSEDED.values()) <= held
 
@@ -298,7 +298,7 @@ def test_the_engines_pack_bound_covers_every_packed_row(tables, monkeypatch) -> 
 GFX11 = "gfx11-generic"
 GFX12 = "gfx12-generic"
 GENERIC_ARCHES = {
-    GFX11: ("sdpa_bwd_gfx11_reference.csv", [33, 238, 230, 3], 82),
+    GFX11: ("sdpa_bwd_gfx11_reference.csv", [33, 250, 242, 3], 86),
     GFX12: ("sdpa_bwd_gfx12_reference.csv", [42, 328, 296, 3], 104),
 }
 GFX11_SPLIT_OPS = [f"sdpa_bwd_{k}" for k in ("prep", "dkdv", "dq")]
