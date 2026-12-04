@@ -66,7 +66,8 @@ from .Components.TDMFuse import tdmWavePartition
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
-from .SolutionStructs.segment_interleave import wave_tile_span
+from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
+  read_immediate_component_reach as segReadImmediateReach
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
 from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
@@ -2307,14 +2308,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         ####
         # scheduled sync
         ####
+        localReadsWaited = False
         if mfmaIndex == self.states.syncPlrMfmaIndex and self.states.numItersPLR:
           # scheduleGROverBarrier case, add GR wait at barrier sync with the number of GR already scheduled
           if self.states.scheduleGROverBarrier and (not isNLLorNGLL):
             numWait = kernel["PrefetchGlobalRead"] - 2
             iterCode.add(self._wait(kernel, tPA, tPB, numWait, -1, -1, "wait for previous set of global reads", \
                                     skipGlobalReadInst=self.states.scheduledGRInstCounts))
+            iterCode.add(self._waitLocalReadsBeforeDirectToLdsBarrier(kernel, tPA, tPB))
           iterCode.add(waitLWCode)
           iterCode.add(syncCode)
+          localReadsWaited = not isNLLorNGLL and kernel["PrefetchGlobalRead"] \
+                            and (kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
 
         ####
         # scheduled local read for next loop
@@ -2351,6 +2356,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if localReadItemsNextLoop:
             item = localReadItemsNextLoop.pop(0)
             iterCode.add(item)
+            localReadsWaited = False
             if (i == 0):
               localReadsWaitcnt += countWeightedLocalRead(item)
 
@@ -2401,6 +2407,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               pass
             elif self.states.doPackPreSchedulingNextLoop and mfmaIndex == 0:
               # doPackPreSchedulingNextLoop case, we can skip only mfmaIndex == 0 (for prefetch only)
+              pass
+            elif localReadsWaited and isinstance(waitCode, SWaitCnt):
+              # The pre-barrier wait covers these reads unless new ones were issued.
               pass
             else:
               iterCode.add(waitCode)
@@ -5267,6 +5276,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             vlcntVal = kernel["PrefetchGlobalRead"] - 1 if kernel["PrefetchGlobalRead"] >= 2 else 0
             waitLWCode.add(self._wait(kernel, tensorParametersA, tensorParametersB, vlcntVal, -1, -1, \
                                       "wait for previous set of global reads"))
+            waitLWCode.add(self._waitLocalReadsBeforeDirectToLdsBarrier(kernel, tensorParametersA, tensorParametersB))
           elif kernel["enableTDMA"] and kernel["enableTDMB"]:
             # TDM case: tensor_load_to_lds instructions (issued in prior iter) write to LDS via the
             # tensor counter. A s_wait_tensorcnt 0 is required before the barrier to guarantee all
@@ -5522,6 +5532,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Kernel Body - Subtiled version
   ##############################################################################
+  def scalarPrefetchEnable(self, kernel):
+    """gfx1250: s_prefetch_inst[_pc_rel] is a no-op unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24)
+    is set, so set it whenever software instruction prefetch is enabled for this kernel."""
+    module = Module("ScalarPrefetchEnable")
+    if self.states.version == (12, 5, 0):
+      swpRelEn, swpAbsEn = resolveSwInstructionPrefetch(
+          kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
+          True,
+          bool(isPersistent(kernel)),
+          kernel["ProblemType"]["DataType"].isDouble())
+      if swpRelEn or swpAbsEn:
+        module.add(SSetRegIMM32B32(dst=HWRegContainer(reg="1", value=[24, 1]), src=1,
+                                   comment="enable SCALAR_PREFETCH_EN for s_prefetch_inst"))
+    return module
+
   def kernelBodySubtile(self, kernel, tensorParametersA, tensorParametersB):
     # Store tensor params so emitter can access them for TDM descriptor reprogramming
     self.tPA = tensorParametersA
@@ -5550,6 +5575,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
+    module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
 
     # Initialize stream-k loop
@@ -7005,6 +7031,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module = Module("body")
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
+    module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
     module.add(self.disableWmmaArbStall(kernel))
 
@@ -7657,6 +7684,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("LocalSplitU: local write and read")
       lsuComponent = Component.LSU.find(self)
       module.add(lsuComponent.writeReadReduction(self, kernel))
+      if kernel.get("_BiasSumAfterLSU", False):
+        module.add(self.storeBiasSum(kernel, tensorParametersA, tensorParametersB))
 
       # LocalSplitU: global write indices
       module.addComment1("LocalSplitU: global write indices")
@@ -9278,7 +9307,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # num vgprs: global -> local elements : Metadata
       self.states.m.numVgprG2L = 0
       if kernel["ProblemType"]["Sparse"]:
-        if not kernel["DirectToVgprSparseMetadata"]:
+        if kernel["enableTDMMetadata"]:
+          # TDM loads metadata global->LDS via tensor_load_to_lds (main and tail loop),
+          # so no per-thread G2L staging is needed.
+          self.states.m.numVgprG2LAllocated = 0
+        elif not kernel["DirectToVgprSparseMetadata"]:
           self.states.m.numVgprG2L = roundUp((kernel["NumLoadsCoalescedMetadata"] * kernel["NumLoadsPerpendicularMetadata"] * \
             kernel["GlobalReadVectorWidthMetadata"] * tensorParametersM["bpeDS"]) / (float)(self.states.bpr))
           if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
@@ -9360,22 +9393,22 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           maxOffsetMXSB += kernel["LdsOffsetA_Blk"]
           maxOffsetMetadata += kernel["LdsOffsetA_Blk"]
 
-        # Split interleave relocates B's component 1 into a separate segment (offset >= 64K), so a
-        # narrow B needs an extra LocalReadAddr register to reach it. bcontig keeps B contiguous and
-        # A's segment jump lives in the base-register value (reg+0, small immediates), so neither A
-        # nor B needs a forced extra register there -- the baseline reach reservation already covers it.
-        if kernel.get("LDSSegmentInterleave") == 1 and not kernel["LDSSegInterleaveOffsets"].get("bBaseline", False):
-          numComp = kernel["NumWaves"] // 2
-          # Only [2,2] VWB=WaveTileB/2 (1 wave/comp) needs an extra LocalReadAddr reg: it reaches comp1 via the
-          # read offset, which must span the far segment. [1,4] puts the jump in the address reg instead.
-          wavesPerCompB = kernel["MIWaveGroup"][1] // numComp
-          compColsB = kernel["MacroTile1"] // numComp
-          segILWaveSpansCompB = wave_tile_span(kernel, "B") >= compColsB
-          if wavesPerCompB == 1 and not segILWaveSpansCompB:
-            segOffsets = kernel["LDSSegInterleaveOffsets"]
-            readStride = segOffsets.get("readStrideBytesB", segOffsets["writeStrideBytes"])
-            reachB = (numComp - 1) * readStride + maxOffsetB // numComp
-            maxOffsetB = max(maxOffsetB, reachB)
+        # Split interleave relocates component 1 into a separate segment (offset >= 64K). An operand
+        # whose vIdx groups reach it through the read immediate ([2,2] VWB=WaveTileB/2, [1,1] A and B)
+        # needs extra LocalReadAddr registers. Where the jump lives in the base-register value (one
+        # wave per component, or bcontig) the baseline reach reservation already covers it.
+        if kernel.get("LDSSegmentInterleave") == 1:
+          numComp = segNumComponents(kernel)
+          segOffsets = kernel["LDSSegInterleaveOffsets"]
+          for tc in ("A", "B"):
+            lastComp = segReadImmediateReach(kernel, tc)
+            if lastComp == 0:
+              continue
+            readStride = segOffsets.get("readStrideBytes" + tc, segOffsets["writeStrideBytes"])
+            if tc == "A":
+              maxOffsetA = max(maxOffsetA, lastComp * readStride + maxOffsetA // numComp)
+            else:
+              maxOffsetB = max(maxOffsetB, lastComp * readStride + maxOffsetB // numComp)
 
         numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
         # maxOffsetB is an extent (last byte is maxOffsetB-1), so an exact multiple of the reach needs no extra register.
@@ -12226,6 +12259,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     return wait(self.states, kernel, tPA, tPB, skipGlobalRead, \
       skipLocalWrite, skipLocalRead, self.db["ConservativeWaitCnt"], comment, skipGlobalReadInst)
 
+  def _waitLocalReadsBeforeDirectToLdsBarrier(self, kernel, tPA, tPB):
+    """Wait for this iteration's local reads before the main-loop barrier.
+
+    Direct-to-LDS global reads issued after that barrier can refill the LDS
+    buffer those reads use, and s_barrier does not wait for outstanding LDS
+    reads. A separate wait: _wait drops the vmcnt part when asked for both.
+    """
+    if not (kernel["DirectToLdsA"] or kernel["DirectToLdsB"]):
+      return Module("noLocalReadWait")
+    return self._wait(kernel, tPA, tPB, -1, -1, 0, "wait for local reads before direct-to-LDS refill")
+
   ##############################################################################
   # SyncThreads
   ##############################################################################
@@ -12852,14 +12896,27 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if isPersistentDataParallel(kernel):
       _reg("uint32", "ItersPerTile")
       _reg("uint32", "PersistentGrid")
+    elif hasDynamicAssignment(kernel):
+      _reg("uint32", "ItersPerTile")
+      _reg("uint32", "TotalItems")
+      _reg("uint32", "SKTiles")
+      _reg("uint32", "SKSplit")
+      _reg("uint32", "SKItersPerWI")
+      _reg("uint32", "SKGrid")
+    elif hasHybridAssignment(kernel):
+      _reg("uint32", "ItersPerTile")
+      _reg("uint32", "HybridMagicNumberItersPerTileOrTotalItems")
+      _reg("uint32", "HybridMagicShiftItersPerTileOrSKTiles")
+      _reg("uint32", "HybridSKItersPerWGOrSKSplit")
+      _reg("uint32", "HybridSKGridOrSKItersPerWI")
+      _reg("uint32", "HybridSKTilesAndSplitOrSKGrid")
     elif isStreamK(kernel):
       _reg("uint32", "ItersPerTile")
       _reg("uint32", "MagicNumberItersPerTile")
       _reg("uint32", "MagicShiftItersPerTile")
       _reg("uint32", "SKItersPerWG")
-      if isPersistent(kernel):
-        _reg("uint32", "SKGrid")
-        _reg("uint32", "SKTilesAndSplit")
+      _reg("uint32", "SKGrid")
+      _reg("uint32", "SKTilesAndSplit")
 
     if isPersistentDataParallel(kernel):
       # DataParallel uses KernArgsVersion=3, including its permanent beta slot.
