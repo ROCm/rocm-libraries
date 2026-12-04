@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "handle_test_exit_codes.hpp"
 #include "testing_multi_gpu.hpp"
 
 #include <gtest/gtest.h>
@@ -16,19 +17,18 @@
 
 namespace
 {
-    constexpr int kChildReturnedStatus = 0;
-    constexpr int kChildFailed         = 2;
-    constexpr int kChildDeviceVisible  = 3;
-    constexpr int kChildCaptureAllowed = 4;
-    constexpr int kChildTimeoutSec     = 120;
-    constexpr int kHelperNoDevice      = 3;
+    using namespace hipblaslt_handle_test_exit;
+
+    // Well above the few seconds a child takes, including device setup under
+    // AddressSanitizer, so only a hung child hits it.
+    constexpr int kChildTimeoutSec = 120;
 } // namespace
 
 namespace hipblaslt_handle_create_errors
 {
     // Runs in a copy of hipblaslt-test started with no visible device, before
     // main() looks for one. The library's old exit(EXIT_FAILURE) ends this
-    // process with 1, which matches none of the codes above.
+    // process with 1, which matches none of the codes in handle_test_exit_codes.hpp.
     int run_no_device_child()
     {
         int devices = 0;

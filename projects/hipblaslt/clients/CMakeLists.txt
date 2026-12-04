@@ -302,6 +302,8 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
                 GTest::gtest
                 ${CMAKE_DL_LIBS}
         )
+        target_include_directories(hipblaslt-test-handle-faults
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/include")
         set_target_properties(hipblaslt-test-handle-faults PROPERTIES ENABLE_EXPORTS ON)
         hipblaslt_target_configure_sanitizers(hipblaslt-test-handle-faults PRIVATE)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_HANDLE_FAULTS_HELPER)

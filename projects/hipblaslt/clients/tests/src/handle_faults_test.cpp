@@ -9,6 +9,12 @@
 // libamdhip64's. Keep these definitions out of
 // hipblaslt-test, which runs this binary from
 // HandleCreateErrors.smoke_FaultInjectionHelper.
+//
+// dlfcn.h (RTLD_NEXT), spawn.h, sys/wait.h and unistd.h are POSIX and glibc
+// headers, and the interposition relies on ELF symbol binding. CMake builds this
+// file only when not on Windows and with a shared libhipblaslt.
+#include "handle_test_exit_codes.hpp"
+
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -34,8 +40,9 @@
 
 namespace
 {
-    // hipblaslt-test reads these exit codes.
-    constexpr int kNoDevice = 3;
+    // Synchronizer, StreamKFlags and, with HIPBLASLT_CHECK_NUMERICS=1, the
+    // check-numerics flag.
+    constexpr size_t kHandleBuffers = 3;
 
     constexpr const char* kLogChildMarker = "HIPBLASLT_TEST_HANDLE_FAULTS_LOG_CHILD";
 
@@ -278,7 +285,7 @@ namespace
     // host handle itself was deleted, which LeakSanitizer checks in the ASAN lanes.
     // Returns NULL, after recording a failure and releasing what was allocated,
     // when the handle or its three buffers can't be set up.
-    hipblasLtHandle_t createTracked(size_t buffers = 3)
+    hipblasLtHandle_t createTracked(size_t buffers = kHandleBuffers)
     {
         state                    = State{};
         state.active             = true;
@@ -558,7 +565,7 @@ namespace
         EXPECT_EQ(state.injected, 1);
         EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
         EXPECT_NE(handle, nullptr);
-        EXPECT_EQ(state.live.size(), 3u);
+        EXPECT_EQ(state.live.size(), kHandleBuffers);
         if(status == HIPBLAS_STATUS_SUCCESS && handle)
             EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         EXPECT_TRUE(state.live.empty());
@@ -704,7 +711,7 @@ namespace
     hipblasLtHandle_t createTrackedWithMirror()
     {
         EXPECT_EQ(setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1), 0);
-        hipblasLtHandle_t handle = createTracked(4);
+        hipblasLtHandle_t handle = createTracked(kHandleBuffers + 1);
         EXPECT_EQ(unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST"), 0);
         return handle;
     }
@@ -717,7 +724,7 @@ namespace
         hipblasLtHandle_t handle = createTrackedWithMirror();
         if(handle == nullptr)
             return;
-        void* const mirror = state.allocated[3];
+        void* const mirror = state.allocated[kHandleBuffers];
         arm({"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
         if(!keptForRetry(hipblasLtDestroy(handle)))
             return;
@@ -738,7 +745,7 @@ namespace
         hipblasLtHandle_t handle = createTrackedWithMirror();
         if(handle == nullptr)
             return;
-        void* const mirror = state.allocated[3];
+        void* const mirror = state.allocated[kHandleBuffers];
         arm({"hipHostFree", 1, hipErrorInvalidValue});
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
         EXPECT_EQ(state.injected, 1);
@@ -857,7 +864,7 @@ int main(int argc, char** argv)
     if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
     {
         std::fprintf(stderr, "hipblaslt-test-handle-faults: no visible device\n");
-        return kNoDevice;
+        return hipblaslt_handle_test_exit::kHelperNoDevice;
     }
     // The cases decide how many buffers a handle owns, so the parent's settings
     // must not add the STOP_ON_FIRST host mirror; only the mirror cases enable it.
