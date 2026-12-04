@@ -57,12 +57,13 @@ TUNING_DEFAULTS: Dict[str, object] = {
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits<EdgeM,
 #: EdgeN, WideA, WideB, WideD, TailSteps>): an instance fixes them and runs every problem they
-#: cover. The defaults (MxTdmScheduledGemmTraits<>) run whole M and N tiles, narrow offsets and
-#: no K tail; shape_tuning sets them from a problem. Every instance runs any tile count (the
-#: pipeline's TailNumber picks the parity).
+#: cover. The defaults run any M and N (edge on, as the earlier single edge trait), narrow
+#: offsets and no K tail; they are not MxTdmScheduledGemmTraits<>'s, whose edge is off.
+#: shape_tuning sets them from a problem. Every instance runs any tile count (the pipeline's
+#: TailNumber picks the parity).
 SHAPE_DEFAULTS: Dict[str, object] = {
-    "edge_m": False,
-    "edge_n": False,
+    "edge_m": True,
+    "edge_n": True,
     "wide_a": False,
     "wide_b": False,
     "wide_d": False,
@@ -71,6 +72,8 @@ SHAPE_DEFAULTS: Dict[str, object] = {
 
 _EDGE_KEYS = ("edge_m", "edge_n")
 _WIDE_KEYS = ("wide_a", "wide_b", "wide_d")
+#: The earlier single traits, still accepted: each sets all the traits it stands for.
+SHAPE_ALIASES: Dict[str, Tuple[str, ...]] = {"edge": _EDGE_KEYS, "wide": _WIDE_KEYS}
 
 # The short reason codes, in validate()'s order (MxTdmScheduledReason).
 REASONS = (
@@ -655,11 +658,25 @@ class MxTdmScheduledSpec:
 
 
 def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
-    """A complete tuning dict: the defaults for missing keys; unknown keys are an error."""
+    """A complete tuning dict: the defaults for missing keys; unknown keys are an error. An
+    alias (SHAPE_ALIASES: edge, wide) sets every trait it stands for, and is an error next to
+    one of them."""
     tuning = dict(tuning or {})
-    unknown = set(tuning) - set(TUNING_DEFAULTS) - set(SHAPE_DEFAULTS)
+    unknown = (
+        set(tuning) - set(TUNING_DEFAULTS) - set(SHAPE_DEFAULTS) - set(SHAPE_ALIASES)
+    )
     if unknown:
         raise ValueError(f"unknown comp_tdm_scheduled tuning keys: {sorted(unknown)}")
+    for alias, keys in SHAPE_ALIASES.items():
+        if alias not in tuning:
+            continue
+        both = [k for k in keys if k in tuning]
+        if both:
+            raise ValueError(
+                f"comp_tdm_scheduled tuning sets {alias!r} and {both}; set one or the other"
+            )
+        value = tuning.pop(alias)
+        tuning.update(dict.fromkeys(keys, value))
     out = dict(TUNING_DEFAULTS)
     out.update(SHAPE_DEFAULTS)
     out.update(tuning)
@@ -770,17 +787,23 @@ def spec_from_tile(
 
 def instance_name_suffix(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:
     """What a comp_tdm_scheduled instance adds to the tile_engine kernel name: the tuning suffix without the
-    parts the name already carries, then the shape traits that are on: _edgem, _edgen or
-    _edgemn, _tail<n>, and _wide with the wide operands (_widea, _wideabd, ...)."""
+    parts the name already carries, then the shape traits that are not the defaults, in the
+    earlier single traits' names where they apply: _noedge (edge_m and edge_n off), else
+    _edgem or _edgen (only that one on); _tail<n>; _wide (wide_a, wide_b and wide_d on),
+    else _wide with the wide operands (_widea, _wideab, ...)."""
     t = normalize_tuning(tuning)
     suffix = spec.tuning_name(with_shape_parts=False)
     edges = "".join(k[-1] for k in _EDGE_KEYS if t[k])
-    if edges:
+    if not edges:
+        suffix += "_noedge"
+    elif len(edges) < len(_EDGE_KEYS):
         suffix += f"_edge{edges}"
     if t["tail_steps"]:
         suffix += f"_tail{t['tail_steps']}"
     wides = "".join(k[-1] for k in _WIDE_KEYS if t[k])
-    if wides:
+    if len(wides) == len(_WIDE_KEYS):
+        suffix += "_wide"
+    elif wides:
         suffix += f"_wide{wides}"
     return suffix
 
@@ -838,6 +861,7 @@ __all__ = [
     "Operand",
     "Pad",
     "REASONS",
+    "SHAPE_ALIASES",
     "SHAPE_DEFAULTS",
     "TUNING_DEFAULTS",
     "cpp_cluster_sequence",

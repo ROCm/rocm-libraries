@@ -166,16 +166,17 @@ PARITY_CASES = [
         mnk=(1024, 1024, 2048 + 160),
     ),
     _row("grid_3x3_cluster_4x4", T256X256X512, "cluster_grid", mnk=(768, 768, 1024)),
-    # Instances whose shape traits (the defaults: none, no K tail) do not cover the problem.
+    # Instances whose shape traits (the defaults: edge on, narrow, no K tail; edge off where
+    # named) do not cover the problem.
     *(
-        _row(name, T256X256X512, reason, tuning=NO_CLUSTER, mnk=mnk, fit=False)
-        for name, reason, mnk in (
-            ("no_edge_m", "needs_edge_m", (1000, 1024, 1024)),
-            ("no_edge_n", "needs_edge_n", (1024, 1000, 1024)),
-            ("no_wide_a", "needs_wide_a", (7680, 2304, 830336)),
-            ("no_wide_b", "needs_wide_b", (512, 8192, 615552)),
-            ("no_wide_d", "needs_wide_d", (45056, 56832, 1024)),
-            ("no_tail", "needs_tail_steps", (1024, 1024, 1024 + 128)),
+        _row(name, T256X256X512, reason, tuning={**NO_CLUSTER, **t}, mnk=mnk, fit=False)
+        for name, reason, t, mnk in (
+            ("no_edge_m", "needs_edge_m", {"edge_m": False}, (1000, 1024, 1024)),
+            ("no_edge_n", "needs_edge_n", {"edge_n": False}, (1024, 1000, 1024)),
+            ("no_wide_a", "needs_wide_a", {}, (7680, 2304, 830336)),
+            ("no_wide_b", "needs_wide_b", {}, (512, 8192, 615552)),
+            ("no_wide_d", "needs_wide_d", {}, (45056, 56832, 1024)),
+            ("no_tail", "needs_tail_steps", {}, (1024, 1024, 1024 + 128)),
         )
     ),
     _row(

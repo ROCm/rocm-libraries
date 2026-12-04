@@ -70,10 +70,29 @@ class TestTuning(unittest.TestCase):
         # TdmEpilogue stores E with no vector width.
         with self.assertRaises(ValueError):
             sched.normalize_tuning({"store_width": 1})
-        # The old shape keys, split into edge_m/edge_n and wide_a/wide_b/wide_d.
-        for key in ("edge", "wide"):
-            with self.assertRaisesRegex(ValueError, "unknown"):
-                sched.normalize_tuning({key: True})
+
+    def test_shape_defaults_and_aliases(self):
+        shape = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d", "tail_steps")
+
+        def traits(tuning):
+            t = sched.normalize_tuning(tuning)
+            return tuple(t[k] for k in shape)
+
+        # Edge on, narrow offsets, no K tail, as the earlier single traits defaulted.
+        self.assertEqual(traits({}), (True, True, False, False, False, 0))
+        # edge and wide set every trait they stand for, and leave no key of their own.
+        self.assertEqual(
+            traits({"edge": False}), (False, False, False, False, False, 0)
+        )
+        self.assertEqual(traits({"wide": True}), (True, True, True, True, True, 0))
+        self.assertNotIn("edge", sched.normalize_tuning({"edge": True}))
+        # An alias next to a trait it stands for is ambiguous.
+        for tuning in (
+            {"edge": True, "edge_m": False},
+            {"wide": False, "wide_d": True},
+        ):
+            with self.assertRaisesRegex(ValueError, "set one or the other"):
+                sched.normalize_tuning(tuning)
 
     def test_instance_rules(self):
         def reason(t):
@@ -150,11 +169,11 @@ class TestTuning(unittest.TestCase):
         )
         self.assertEqual(
             sched.cpp_kernel_traits(spec, {"tail_steps": 2}),
-            "ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 2>",
+            "ck_tile::MxTdmScheduledGemmTraits<true, true, false, false, false, 2>",
         )
         self.assertEqual(
             sched.cpp_kernel_traits(
-                spec, {"edge_n": True, "wide_a": True, "wide_d": 1}
+                spec, {"edge_m": False, "wide_a": True, "wide_d": 1}
             ),
             "ck_tile::MxTdmScheduledGemmTraits<false, true, true, false, true, 0>",
         )
@@ -168,12 +187,22 @@ class TestTuning(unittest.TestCase):
             for on in itertools.product((False, True), repeat=len(flags))
         }
         self.assertEqual(len(suffixes), 2 ** len(flags))
-        self.assertEqual(
-            sched.instance_name_suffix(
-                spec, {"edge_m": True, "edge_n": True, "tail_steps": 1, "wide_b": True}
-            ),
-            "_c2x2_lsi0_edgemn_tail1_wideb",
-        )
+        # The earlier single traits' names where they apply; the split traits' otherwise.
+        for tuning, suffix in (
+            ({}, ""),
+            ({"edge": False}, "_noedge"),
+            ({"edge_n": False}, "_edgem"),
+            ({"edge_m": False}, "_edgen"),
+            ({"wide": True}, "_wide"),
+            ({"wide_b": True}, "_wideb"),
+            ({"wide_a": True, "wide_d": True}, "_widead"),
+            ({"edge": False, "tail_steps": 1, "wide": True}, "_noedge_tail1_wide"),
+        ):
+            with self.subTest(tuning=tuning):
+                self.assertEqual(
+                    sched.instance_name_suffix(spec, {**t, **tuning}),
+                    "_c2x2_lsi0" + suffix,
+                )
 
 
 class TestShapeTuning(unittest.TestCase):
@@ -554,6 +583,11 @@ class TestDispatcher(unittest.TestCase):
             ),
             base + "_c2x2_pf2_tail1",
         )
+        # The earlier edge and wide keys build what they say.
+        self.assertEqual(codegen.kernel_name(_cfg(edge=False)), base + "_c4x4_noedge")
+        self.assertEqual(codegen.kernel_name(_cfg(wide=True)), base + "_c4x4_wide")
+        with self.assertRaisesRegex(ValueError, "set one or the other"):
+            codegen.kernel_name(_cfg(edge=True, edge_m=False))
 
     def test_rejects(self):
         with self.assertRaisesRegex(ValueError, "split_b_read"):

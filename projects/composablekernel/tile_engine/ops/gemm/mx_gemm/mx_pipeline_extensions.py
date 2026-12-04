@@ -121,10 +121,14 @@ class TdmScheduledExtension(MxPipelineExtension):
         "-mllvm",
         "-greedy-regclass-priority-trumps-globalness",
     )
-    tuning_keys = (*mx_tdm_scheduled.TUNING_DEFAULTS, *mx_tdm_scheduled.SHAPE_DEFAULTS)
+    tuning_keys = (
+        *mx_tdm_scheduled.TUNING_DEFAULTS,
+        *mx_tdm_scheduled.SHAPE_DEFAULTS,
+        *mx_tdm_scheduled.SHAPE_ALIASES,
+    )
     dispatcher_only = True
     shape_traits = True
-    shape_keys = tuple(mx_tdm_scheduled.SHAPE_DEFAULTS)
+    shape_keys = (*mx_tdm_scheduled.SHAPE_DEFAULTS, *mx_tdm_scheduled.SHAPE_ALIASES)
 
     def normalize_tuning(self, tuning):
         return mx_tdm_scheduled.normalize_tuning(tuning)
