@@ -138,62 +138,81 @@ TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesInvRmsSharingInputUid)
     EXPECT_TRUE(isDeclinedWith(spec, "must be distinct tensors"));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesVirtualInput)
+struct OperandDeclineCase
 {
+    const char* name;
+    void (*mutate)(RMSNormFwdGraphSpec&);
+    const char* expectedReason;
+};
+
+class TestMiopenRMSNormFwdOperandDeclines : public ::testing::TestWithParam<OperandDeclineCase>
+{
+};
+
+TEST_P(TestMiopenRMSNormFwdOperandDeclines, DeclinesInvalidOperand)
+{
+    const auto& testCase = GetParam();
     RMSNormFwdGraphSpec spec;
-    spec.x.isVirtual = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "x tensor must be non-virtual"));
+    testCase.mutate(spec);
+    EXPECT_TRUE(isDeclinedWith(spec, testCase.expectedReason));
 }
 
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesVirtualScale)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.scale.isVirtual = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "scale tensor must be non-virtual"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesVirtualOutput)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.y.isVirtual = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "y tensor must be non-virtual"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesVirtualEpsilon)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.epsilon.isVirtual = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "epsilon tensor must be non-virtual"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesRuntimePassByValueScale)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.scale.isRuntimePassByValue = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "scale tensor must not be pass-by-value"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesBakedValueScale)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.scale.bakedValue = 1.0;
-    EXPECT_TRUE(isDeclinedWith(spec, "scale tensor must not be pass-by-value"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesPassByValueInput)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.x.isRuntimePassByValue = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "x tensor must not be pass-by-value"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesPassByValueInvRms)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.invRms = inv();
-    spec.invRms->isRuntimePassByValue = true;
-    EXPECT_TRUE(isDeclinedWith(spec, "inv_rms tensor must not be pass-by-value"));
-}
+INSTANTIATE_TEST_SUITE_P(
+    AllCases,
+    TestMiopenRMSNormFwdOperandDeclines,
+    ::testing::Values(
+        OperandDeclineCase{"VirtualInput",
+                           [](RMSNormFwdGraphSpec& s) { s.x.isVirtual = true; },
+                           "x tensor must be non-virtual"},
+        OperandDeclineCase{"VirtualScale",
+                           [](RMSNormFwdGraphSpec& s) { s.scale.isVirtual = true; },
+                           "scale tensor must be non-virtual"},
+        OperandDeclineCase{"VirtualOutput",
+                           [](RMSNormFwdGraphSpec& s) { s.y.isVirtual = true; },
+                           "y tensor must be non-virtual"},
+        OperandDeclineCase{"VirtualEpsilon",
+                           [](RMSNormFwdGraphSpec& s) { s.epsilon.isVirtual = true; },
+                           "epsilon tensor must be non-virtual"},
+        OperandDeclineCase{"RuntimePassByValueInput",
+                           [](RMSNormFwdGraphSpec& s) { s.x.isRuntimePassByValue = true; },
+                           "x tensor must not be pass-by-value"},
+        OperandDeclineCase{"RuntimePassByValueScale",
+                           [](RMSNormFwdGraphSpec& s) { s.scale.isRuntimePassByValue = true; },
+                           "scale tensor must not be pass-by-value"},
+        OperandDeclineCase{"BakedValueScale",
+                           [](RMSNormFwdGraphSpec& s) { s.scale.bakedValue = 1.0; },
+                           "scale tensor must not be pass-by-value"},
+        OperandDeclineCase{"RuntimePassByValueOutput",
+                           [](RMSNormFwdGraphSpec& s) { s.y.isRuntimePassByValue = true; },
+                           "y tensor must not be pass-by-value"},
+        OperandDeclineCase{"BakedValueOutput",
+                           [](RMSNormFwdGraphSpec& s) { s.y.bakedValue = 1.0; },
+                           "y tensor must not be pass-by-value"},
+        OperandDeclineCase{"RuntimePassByValueInvRms",
+                           [](RMSNormFwdGraphSpec& s) {
+                               s.invRms = inv();
+                               s.invRms->isRuntimePassByValue = true;
+                           },
+                           "inv_rms tensor must not be pass-by-value"},
+        OperandDeclineCase{"ChannelsLastInput",
+                           [](RMSNormFwdGraphSpec& s) {
+                               // Pin y row-major so createRMSNormFwdGraph does not inherit x's
+                               // channels-last strides and mask an x-only layout check regression.
+                               shape(s.y, {2, 3, 4, 4});
+                               s.x.strides = std::vector<int64_t>{48, 1, 12, 3};
+                           },
+                           "x tensor (uid 1) must be packed row-major"},
+        OperandDeclineCase{"ChannelsLastOutput",
+                           [](RMSNormFwdGraphSpec& s) {
+                               shape(s.y, {2, 3, 4, 4});
+                               s.y.strides = std::vector<int64_t>{48, 1, 12, 3};
+                           },
+                           "y tensor (uid 4) must be packed row-major"},
+        OperandDeclineCase{
+            "ChannelsLastScale",
+            [](RMSNormFwdGraphSpec& s) { s.scale.strides = std::vector<int64_t>{48, 1, 12, 3}; },
+            "scale tensor (uid 2) must be packed row-major"}),
+    [](const ::testing::TestParamInfo<OperandDeclineCase>& info) { return info.param.name; });
 
 TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesRaggedInput)
 {
@@ -257,10 +276,14 @@ TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesEpsilonWithValueOfAnotherD
 
 TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesBakedEpsilonOutsideFloatRange)
 {
-    RMSNormFwdGraphSpec spec;
-    spec.epsilon.dataType = DataType::DOUBLE;
-    spec.epsilon.bakedValue = 1e300;
-    EXPECT_TRUE(isDeclinedWith(spec, "epsilon is outside float range"));
+    for(const double value : {1e300, -1e300})
+    {
+        SCOPED_TRACE(value);
+        RMSNormFwdGraphSpec spec;
+        spec.epsilon.dataType = DataType::DOUBLE;
+        spec.epsilon.bakedValue = value;
+        EXPECT_TRUE(isDeclinedWith(spec, "epsilon is outside float range"));
+    }
 }
 
 TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesNullStrides)
@@ -386,29 +409,6 @@ TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesInvRmsWithDifferentRank)
     RMSNormFwdGraphSpec spec;
     spec.invRms = inv({2, 1});
     EXPECT_TRUE(isDeclinedWith(spec, "inv_rms dimensions must be x's"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesChannelsLastInput)
-{
-    RMSNormFwdGraphSpec spec;
-    shape(spec.y, {2, 3, 4, 4});
-    spec.x.strides = std::vector<int64_t>{48, 1, 12, 3};
-    EXPECT_TRUE(isDeclinedWith(spec, "x tensor (uid 1) must be packed row-major"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesChannelsLastOutput)
-{
-    RMSNormFwdGraphSpec spec;
-    shape(spec.y, {2, 3, 4, 4});
-    spec.y.strides = std::vector<int64_t>{48, 1, 12, 3};
-    EXPECT_TRUE(isDeclinedWith(spec, "y tensor (uid 4) must be packed row-major"));
-}
-
-TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesChannelsLastScale)
-{
-    RMSNormFwdGraphSpec spec;
-    spec.scale.strides = std::vector<int64_t>{48, 1, 12, 3};
-    EXPECT_TRUE(isDeclinedWith(spec, "scale tensor (uid 2) must be packed row-major"));
 }
 
 TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesPaddedInput)
@@ -620,6 +620,24 @@ TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesRowCountAtLimit)
     RMSNormFwdGraphSpec spec;
     shape(spec.x, {16777216, 4});
     shape(spec.scale, {1, 4});
+    EXPECT_TRUE(isDeclinedWith(spec, "at most 16777215 rows are supported"));
+}
+
+// Workaround for ALMIOPEN-3569 (see Workarounds.hpp): verify multi-axis (k > 1) outer products
+// accumulate across all leading dimensions rather than checking only xDims[0].
+TEST(TestMiopenRMSNormFwdApplicabilityChecks, AcceptsMultiAxisRowCountJustBelowLimit)
+{
+    RMSNormFwdGraphSpec spec;
+    shape(spec.x, {4096, 4095, 4});
+    shape(spec.scale, {1, 1, 4});
+    EXPECT_TRUE(isAccepted(spec));
+}
+
+TEST(TestMiopenRMSNormFwdApplicabilityChecks, DeclinesMultiAxisRowCountAtLimit)
+{
+    RMSNormFwdGraphSpec spec;
+    shape(spec.x, {4096, 4096, 4});
+    shape(spec.scale, {1, 1, 4});
     EXPECT_TRUE(isDeclinedWith(spec, "at most 16777215 rows are supported"));
 }
 
