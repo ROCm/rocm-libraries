@@ -5,14 +5,20 @@
 
 An unpinned request that declares contiguous tensors and has more than one
 query row gets the dense kernel's default body; paged / unspecified layouts keep
-the unified route, and single-row requests take the strided decode kernel.
+the unified route, and single-row requests take the strided decode kernel. One
+packed sequence (``layout='ragged'``, ``batch=1``) is served by the same dense
+bodies: the tests at the end cover its routing, its refusals and its binding.
 """
 
 import dataclasses
+import importlib
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
-from dispatch.attention import AttentionRequest, dispatch_attention
+from dispatch.attention import ATTENTION_REGISTRY, AttentionRequest, dispatch_attention
+from dispatch.attention.bindings import _dense_views_of_packed_sequence
 
 
 def _request(arch, **overrides):
@@ -137,3 +143,237 @@ def test_fp8_keeps_the_unified_route_off_the_dense_layout():
     """
     result = dispatch_attention(_request("gfx950", use_fp8=True, layout="auto"))
     assert result.candidate.name == "attention_unified_2d"
+
+
+# --- One packed sequence (layout='ragged', batch=1) -------------------------
+
+
+def _packed(arch, **overrides):
+    return _request(arch, layout="ragged", **overrides)
+
+
+def _dense_candidates(arch):
+    found = [
+        candidate
+        for candidate in ATTENTION_REGISTRY.candidates()
+        if arch in candidate.capability.arches
+        and str(candidate.algorithm).startswith("attention_dense")
+    ]
+    assert found
+    return found
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"mask_type": 0},
+        {"sliding_window": 1024},
+        {"use_sinks": True},
+        {"seqlen_q": 8192, "seqlen_k": 8192},
+        {"seqlen_q": 512, "seqlen_k": 4096, "mask_type": 2},
+    ],
+)
+def test_packed_single_sequence_gets_the_dense_layout_selection(arch, overrides):
+    dense = dispatch_attention(_request(arch, **overrides))
+    packed = dispatch_attention(_packed(arch, **overrides))
+    assert packed.candidate.name == dense.candidate.name
+    assert packed.spec.path == "dense"
+    assert packed.spec.kernel_spec == dense.spec.kernel_spec
+    # The request keeps stating the caller's tensors; the binding adapts to them.
+    assert packed.request.layout == "ragged"
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_packed_several_sequences_are_refused_with_the_dense_reason(arch):
+    request = _packed(arch, batch=5, seqlen_q=4096, seqlen_k=4096)
+    # Unpinned dispatch says why, not "pin an opt-in candidate": the dense reason, as the
+    # implementation gap it is (NOT_YET_IMPLEMENTED), not as a kernel limit.
+    with pytest.raises(ValueError, match="no dense candidate admits") as unpinned:
+        dispatch_attention(request)
+    assert "NOT_YET_IMPLEMENTED" in str(unpinned.value)
+    assert "one packed sequence" in str(unpinned.value) and "batch=5" in str(
+        unpinned.value
+    )
+    assert "opt-in" not in str(unpinned.value)
+    for candidate in _dense_candidates(arch):
+        pin = dataclasses.replace(
+            request, algorithm=candidate.algorithm, spec_id=candidate.spec_id
+        )
+        admitted, why = candidate.admits(pin)
+        assert not admitted, candidate.name
+        assert "one packed sequence" in why and "batch=5" in why, (candidate.name, why)
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+@pytest.mark.parametrize(
+    "overrides, reason",
+    [
+        ({"emit_lse": True}, "an LSE output"),
+        ({"use_attn_bias": True}, "an additive bias"),
+    ],
+)
+def test_packed_refuses_what_has_no_packed_dense_form(arch, overrides, reason):
+    # The grid body serves both features for dense tensors (gfx950), so the
+    # refusal is the packed form's, not a capability gap.
+    name = {"gfx942": "attention_gfx942_dense", "gfx950": "attention_gfx950_dense_grid"}
+    candidate = ATTENTION_REGISTRY.get(name[arch])
+    request = _packed(arch, **overrides)
+    assert candidate.admits(
+        dataclasses.replace(
+            _request(arch, **overrides),
+            algorithm=candidate.algorithm,
+            spec_id=candidate.spec_id,
+        )
+    )[0]
+    admitted, why = candidate.admits(
+        dataclasses.replace(
+            request, algorithm=candidate.algorithm, spec_id=candidate.spec_id
+        )
+    )
+    assert not admitted and reason in why and "NOT_YET_IMPLEMENTED" in why
+    with pytest.raises(ValueError, match="no dense candidate admits") as unpinned:
+        dispatch_attention(request)
+    assert reason in str(unpinned.value) and "opt-in" not in str(unpinned.value)
+
+
+def test_packed_refuses_fp8_kv_where_the_dense_layout_serves_it():
+    # The gfx950 grid body serves fp8 K/V for dense tensors; packed K/V has no form.
+    candidate = ATTENTION_REGISTRY.get("attention_gfx950_dense_grid")
+
+    def pin(request):
+        return dataclasses.replace(
+            request, algorithm=candidate.algorithm, spec_id=candidate.spec_id
+        )
+
+    assert candidate.admits(pin(_request("gfx950", use_fp8=True)))[0]
+    admitted, why = candidate.admits(pin(_packed("gfx950", use_fp8=True)))
+    assert not admitted and "fp8 K/V" in why and "NOT_YET_IMPLEMENTED" in why
+    with pytest.raises(ValueError, match="fp8 K/V"):
+        dispatch_attention(_packed("gfx950", use_fp8=True))
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_packed_seqused_q_and_single_row_requests_stay_refused(arch):
+    with pytest.raises(ValueError, match="seqused_q"):
+        dispatch_attention(_packed(arch, seqused_q=True))
+    with pytest.raises(ValueError, match="single query row"):
+        dispatch_attention(_packed(arch, seqlen_q=1, seqlen_k=1, mask_type=0))
+
+
+class _Packed:
+    """Torch-free stand-in for a packed tensor: a shape, and the view an
+    ``unsqueeze(0)`` gives. ``reads`` counts host reads of its values."""
+
+    def __init__(self, shape, dtype="torch.bfloat16", values=None):
+        self.shape = tuple(shape)
+        self.dtype = dtype
+        self.base = None
+        self._values = values
+        self.reads = 0
+
+    def unsqueeze(self, dim):
+        assert dim == 0
+        view = _Packed((1, *self.shape), self.dtype)
+        view.base = self
+        return view
+
+    def detach(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def tolist(self):
+        self.reads += 1
+        return self._values
+
+
+def _packed_tensors(sq=4096, sk=4096, hq=32, hkv=8, d=128):
+    return {
+        "q": _Packed((sq, hq, d)),
+        "out": _Packed((sq, hq, d)),
+        "k": _Packed((sk, hkv, d)),
+        "v": _Packed((sk, hkv, d)),
+        "cu_seqlens_q": _Packed((2,), "torch.int32", [0, sq]),
+        "cu_seqlens_k": _Packed((2,), "torch.int32", [0, sk]),
+    }
+
+
+_RUNNER_MODULE = {
+    "gfx942": "kernels.gfx942.attention_dense",
+    "gfx950": "kernels.gfx950.attention_dense",
+}
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_packed_binding_runs_the_dense_runner_on_one_row_views(arch):
+    result = dispatch_attention(_packed(arch))
+    tensors = _packed_tensors()
+    seen = {}
+    runner = importlib.import_module(_RUNNER_MODULE[arch])
+    with mock.patch.object(
+        runner, "run_attention_dense_torch", lambda **kw: seen.update(kw)
+    ):
+        binding = result.bind_torch(tensors)
+        reads = [tensors[name].reads for name in ("cu_seqlens_q", "cu_seqlens_k")]
+        binding.launch()
+    for name in ("q", "k", "v", "out"):
+        assert seen[name].shape == (1, *tensors[name].shape)
+        assert seen[name].base is tensors[name]
+    # The packing is dropped: the dense runner takes no cu_seqlens for one row.
+    assert not {"cu_seqlens_q", "cu_seqlens_k", "cu_seqlens_kv"} & set(seen)
+    # The pair is read once each, at bind time; launching reads no host values.
+    assert reads == [1, 1]
+    assert [tensors[name].reads for name in ("cu_seqlens_q", "cu_seqlens_k")] == reads
+
+
+def _without(name):
+    return lambda tensors: tensors.pop(name)
+
+
+@pytest.mark.parametrize(
+    "mutate, match",
+    [
+        (_without("cu_seqlens_k"), "needs tensors cu_seqlens_k"),
+        (_without("q"), "needs tensors q"),
+        (
+            lambda t: t.update(q=_Packed((4000, 32, 128))),
+            r"q must be the packed \[4096, heads, head_size\]",
+        ),
+        (
+            lambda t: t.update(q=_Packed((4096, 32 * 128))),
+            r"q must be the packed \[4096, heads, head_size\]",
+        ),
+        (
+            lambda t: t.update(k=_Packed((1, 4096, 8, 128))),
+            r"k must be the packed \[4096, heads, head_size\]",
+        ),
+        (
+            lambda t: t.update(cu_seqlens_q=_Packed((2,), "torch.int32", [0, 100])),
+            r"cu_seqlens_q must be \[0, 4096\]",
+        ),
+        (
+            lambda t: t.update(cu_seqlens_k=_Packed((3,), "torch.int32", [0, 1, 4096])),
+            r"cu_seqlens_k must have shape \[2\]",
+        ),
+        (
+            lambda t: t.update(cu_seqlens_q=_Packed((2,), "torch.float32", [0, 4096])),
+            "cu_seqlens_q dtype must be int32",
+        ),
+    ],
+)
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_packed_binding_validates_the_packing_at_bind_time(arch, mutate, match):
+    result = dispatch_attention(_packed(arch))
+    tensors = _packed_tensors()
+    mutate(tensors)
+    with pytest.raises(ValueError, match=match):
+        result.bind_torch(tensors)
+
+
+def test_packed_views_refuse_several_sequences():
+    request = SimpleNamespace(batch=2, seqlen_q=4096, seqlen_k=4096)
+    with pytest.raises(ValueError, match="one sequence, not batch=2"):
+        _dense_views_of_packed_sequence(request, _packed_tensors())

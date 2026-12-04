@@ -108,6 +108,22 @@ to `attention_strided_decode`, which reads K/V as a strided view
 and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). Paged or
 unspecified layouts keep the unified route.
 
+A `layout="ragged"` request for one packed sequence (`batch=1`) is routed the
+same way, with the same selection a `layout="dense"` request of that shape gets.
+Its tensors are the packed ones: `q`/`out` `[seqlen_q, Hq, D]`, `k`/`v`
+`[seqlen_k, Hkv, D]`, and int32 `cu_seqlens_q` / `cu_seqlens_k` of `[0, seqlen]`.
+`bind_torch` checks them (once, at bind time, so a launch in a captured graph
+reads no host values), drops the `cu_seqlens`, and gives the kernel the
+`[1, S, H, D]` views of the same storage, so `out` is written in place. The
+dense candidates refuse the other ragged requests with the reason in the
+request's own terms, on a pinned request and on an unpinned one (the unpinned
+`dispatch_attention` raises with the candidates' reasons): several sequences
+(`batch > 1`), an LSE output, an additive bias and fp8 K/V, tagged
+`NOT_YET_IMPLEMENTED` because they are gaps in this binding's wiring, not
+kernel limits (gfx950's dense kernel has a varlen body and gfx942's has none
+yet, and the request wires neither; wiring them belongs with the dense varlen
+work); and `seqused_q` and single-row (decode) requests.
+
 The dense kernels take the Q/K/V/O strides at launch: twelve trailing `i32`
 kernel arguments (a batch, head and token element stride per tensor; the
 head-dim stride is 1). The request carries no stride field and the pinned

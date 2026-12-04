@@ -2964,5 +2964,66 @@ class TestDenseRowIndependence:
         )
 
 
+@requires_gfx950_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,causal", [("bf16", True), ("fp16", True), ("bf16", False)]
+)
+def test_dispatched_packed_single_sequence(dtype, causal):
+    """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
+    kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+
+    The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
+    pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
+    written in place and equals the contiguous launch's.
+    """
+    from dispatch.attention import AttentionRequest, dispatch_attention
+
+    sq, hq, hkv, d = 2048, 32, 8, 128
+    tdt = getattr(torch, _TORCH_DT[dtype])
+
+    def request(layout):
+        return AttentionRequest(
+            batch=1,
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=sq,
+            seqlen_k=sq,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx950",
+            mask_type=1 if causal else 0,
+            dtype=dtype,
+            layout=layout,
+        )
+
+    packed = dispatch_attention(request("ragged"))
+    contiguous = dispatch_attention(request("dense"))
+    assert packed.candidate.name == contiguous.candidate.name
+    assert packed.spec.path == "dense"
+
+    torch.manual_seed(7)
+    scale = 1.0 / math.sqrt(d)
+    q = torch.randn(sq, hq, d, device="cuda", dtype=tdt)
+    k = torch.randn(sq, hkv, d, device=q.device, dtype=tdt)
+    v = torch.randn_like(k)
+    cu = torch.tensor([0, sq], dtype=torch.int32, device=q.device)
+
+    out = torch.full_like(q, float("nan"))
+    packed.bind_torch(
+        {"q": q, "k": k, "v": v, "out": out, "cu_seqlens_q": cu, "cu_seqlens_k": cu},
+        scale=scale,
+    ).launch()
+    out_rows = torch.full((1, sq, hq, d), float("nan"), device=q.device, dtype=tdt)
+    contiguous.bind_torch(
+        {"q": q[None], "k": k[None], "v": v[None], "out": out_rows}, scale=scale
+    ).launch()
+    torch.cuda.synchronize()
+
+    assert torch.equal(out, out_rows[0])
+    ref = _standard_reference(q[None], k[None], v[None], scale, causal=causal)
+    assert (out.float() - ref[0]).abs().max().item() < _tolerance(dtype)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
