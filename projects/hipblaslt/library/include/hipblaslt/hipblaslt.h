@@ -161,7 +161,6 @@ typedef enum {
   HIPBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT = 131204, /**<Output GEMM results after applying bias but before applying clamp transform.*/
 } hipblasLtEpilogue_t;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 /*! \ingroup types_module
  *  \brief Stages that can be selected on a fused epilogue descriptor.
  *
@@ -180,9 +179,14 @@ typedef enum {
  *  ``hipblasLtFuseablePrologue_t``.
  */
 typedef enum {
-  HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL = 6, /**<Gated linear unit family: multiply the result, after the activation, by a gate tensor of D's shape (``D = gate * x``). Not supported through the C API in this release: ``hipblasLtFusionAddEpilogue`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``. The gate is available through ``hipblaslt_ext::GemmEpilogue::setGateMode``.*/
+  HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL = 5, /**<Gated linear unit family: after the activation, store ``D = gate * x + gate`` for a gate tensor of D's shape. Accepted by ``hipblaslt_ext::GemmEpilogue::setGateEpilogue``. Not supported through the C API in this release: ``hipblasLtFusionAddEpilogue`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.*/
+  HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL = 6, /**<Gated linear unit family: after the activation, store ``D = gate * x`` for a gate tensor of D's shape. Accepted by ``hipblaslt_ext::GemmEpilogue::setGateEpilogue``. Not supported through the C API in this release: ``hipblasLtFusionAddEpilogue`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.*/
+#if HIPBLASLT_HAS_GEMM_A2A_FUSION
   HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX = 7, /**<Collective family: redistribute a leading run of D's free-0 (feature) positions across the ranks of the registered device communicator, from the GEMM's own store path. Single stage; not chainable. The ``PREFIX`` suffix names the dispatch criterion - the exported region is the positional run ``[0, AM)`` given by ``HIPBLASLT_FUSION_A2A_EXTENT``.*/
+#endif
 } hipblasLtFuseableEpilogue_t;
+
+#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 
 /*! \ingroup types_module
  *  \brief Stages that can be selected on a fused prologue.

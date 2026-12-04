@@ -375,9 +375,19 @@ namespace hipblaslt_ext
         pimpl->aux_stride = aux_stride;
     }
 
-    void GemmEpilogue::setGateMode(GateMode gateMode)
+    hipblasStatus_t GemmEpilogue::setGateEpilogue(hipblasLtFuseableEpilogue_t stage)
     {
-        pimpl->gate_mode = static_cast<int>(gateMode);
+        switch(stage)
+        {
+        case HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL:
+            pimpl->gate_mode = 1;
+            return HIPBLAS_STATUS_SUCCESS;
+        case HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL:
+            pimpl->gate_mode = 2;
+            return HIPBLAS_STATUS_SUCCESS;
+        default:
+            return HIPBLAS_STATUS_INVALID_VALUE;
+        }
     }
 
     void GemmEpilogue::setGateDataType(hipDataType gateDataType)
@@ -577,9 +587,15 @@ namespace hipblaslt_ext
         return pimpl->aux_stride;
     }
 
-    GateMode GemmEpilogue::getGateMode() const
+    bool GemmEpilogue::hasGate() const
     {
-        return static_cast<GateMode>(pimpl->gate_mode);
+        return pimpl->gate_mode != 0;
+    }
+
+    hipblasLtFuseableEpilogue_t GemmEpilogue::getGateEpilogue() const
+    {
+        return pimpl->gate_mode == 1 ? HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL
+                                     : HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL;
     }
 
     hipDataType GemmEpilogue::getGateDataType() const

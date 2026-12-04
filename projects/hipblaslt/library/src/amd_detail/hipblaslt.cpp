@@ -395,7 +395,8 @@ namespace
         {
         case HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX:
             return true;
-        case HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL: // named, but refused before this check
+        case HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL: // named, but refused before this check
+        case HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL:
             return false;
         }
         return false;
@@ -1139,7 +1140,8 @@ try
     {
         status = HIPBLAS_STATUS_INVALID_VALUE;
     }
-    else if(epilogue == HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL)
+    else if(epilogue == HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL
+            || epilogue == HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL)
     {
         // The gate is delivered per group through the extension API's host-argument path; the
         // grouped C API's device record has no gate field.

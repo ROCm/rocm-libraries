@@ -222,20 +222,6 @@ namespace hipblaslt_ext
     typedef GemmProblemType GemmProblemTypeV2;
 
     /*! \ingroup types_module
-     *  \brief How the gate tensor is applied to the GEMM result.
-     *
-     * \details The gate has the shape of D. It is applied last, after the activation:
-     * with ``x = Activation(alpha * A * B + beta * C + bias)``, ``Residual`` stores
-     * ``D = gate * x + gate`` and ``Multiply`` stores ``D = gate * x``.
-     */
-    enum class GateMode
-    {
-        None     = 0, //!< No gate.
-        Residual = 1, //!< D = gate * x + gate.
-        Multiply = 2 //!< D = gate * x.
-    };
-
-    /*! \ingroup types_module
      *  \brief hipBLASLt extension for the epilogue for GEMM problems.
      *
      * \details This class sets the epilogue of a GEMM problem.
@@ -264,16 +250,21 @@ namespace hipblaslt_ext
             int auxLeadingDimension); //!< Set the aux leading dimension. Only works if the mode is set to aux-related epilogues.
         HIPBLASLT_EXPORT void setAuxBatchStride(
             int auxBatchStride); //!< Set the aux batch stride. Only works if the mode is set to aux-related epilogues.
-        HIPBLASLT_EXPORT void setGateMode(
-            GateMode
-                gateMode); //!< Apply the gate tensor given by GemmInputs::setGate. Default is GateMode::None.
+        /*! Apply the gate tensor given by GemmInputs::setGate. The gate has the shape of D and is
+         *  applied last, after the activation: with ``x = Activation(alpha * A * B + beta * C +
+         *  bias)``, ``HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL`` stores ``D = gate * x + gate`` and
+         *  ``HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL`` stores ``D = gate * x``. No gate is applied by
+         *  default.
+         *  \retval HIPBLAS_STATUS_INVALID_VALUE \p stage is not a gate stage; nothing changes.
+         */
+        HIPBLASLT_EXPORT hipblasStatus_t setGateEpilogue(hipblasLtFuseableEpilogue_t stage);
         HIPBLASLT_EXPORT void setGateDataType(
             hipDataType
-                gateDataType); //!< Set the gate data type. Defaults to the data type of D. Only works if a gate mode is set.
+                gateDataType); //!< Set the gate data type. Defaults to the data type of D. Only works if a gate stage is set.
         HIPBLASLT_EXPORT void setGateLeadingDimension(
-            int gateLeadingDimension); //!< Set the gate leading dimension. Defaults to m. Only works if a gate mode is set.
+            int gateLeadingDimension); //!< Set the gate leading dimension. Defaults to m. Only works if a gate stage is set.
         HIPBLASLT_EXPORT void setGateBatchStride(
-            int gateBatchStride); //!< Set the gate batch stride. Defaults to leading dimension * n. Only works if a gate mode is set.
+            int gateBatchStride); //!< Set the gate batch stride. Defaults to leading dimension * n. Only works if a gate stage is set.
         HIPBLASLT_EXPORT void
             setScalingAType(hipblasLtMatmulMatrixScale_t
                                 scalingAType); //!< Only works if DataTypeA = DataTypeB = FP8.
@@ -293,7 +284,9 @@ namespace hipblaslt_ext
             const; //!< The aux leading dimension. Only works if the mode is set to aux-related epilogues.
         HIPBLASLT_EXPORT int getAuxBatchStride()
             const; //!< The aux batch stride. Only works if the mode is set to aux-related epilogues.
-        HIPBLASLT_EXPORT GateMode    getGateMode() const; //!< How the gate tensor is applied.
+        HIPBLASLT_EXPORT bool hasGate() const; //!< Whether a gate stage is set.
+        HIPBLASLT_EXPORT hipblasLtFuseableEpilogue_t
+            getGateEpilogue() const; //!< The gate stage. Only valid if hasGate() is true.
         HIPBLASLT_EXPORT hipDataType getGateDataType() const; //!< The gate data type.
         HIPBLASLT_EXPORT int getGateLeadingDimension() const; //!< The gate leading dimension.
         HIPBLASLT_EXPORT int getGateBatchStride() const; //!< The gate batch stride.
@@ -392,7 +385,7 @@ namespace hipblaslt_ext
         HIPBLASLT_EXPORT void setAmaxD(const void* amaxD); //!< Set the AmaxD input pointer.
         HIPBLASLT_EXPORT void setGate(
             const void*
-                gate); //!< Set the gate input pointer. Only works if a gate mode is set in GemmEpilogue.
+                gate); //!< Set the gate input pointer. Only works if a gate stage is set in GemmEpilogue.
 
         HIPBLASLT_EXPORT const void* getA() const; //!< The A matrix input pointer.
         HIPBLASLT_EXPORT const void* getB() const; //!< The B matrix input pointer.

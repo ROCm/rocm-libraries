@@ -153,8 +153,10 @@ namespace
     TEST_F(FusedA2ABuilder_pre_checkin, AddRefusesTheGateStage)
     {
         // The gate is in the extension API only; the C API says so instead of ignoring it.
-        EXPECT_EQ(hipblasLtFusionAddEpilogue(fused, HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL),
-                  HIPBLAS_STATUS_NOT_SUPPORTED);
+        for(auto stage : {HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL,
+                          HIPBLASLT_FUSEABLE_EPILOGUE_GATE_RESIDUAL})
+            EXPECT_EQ(hipblasLtFusionAddEpilogue(fused, stage), HIPBLAS_STATUS_NOT_SUPPORTED)
+                << stage;
         // The refused stage leaves no trace: all-to-all still composes.
         EXPECT_EQ(addA2A(), HIPBLAS_STATUS_SUCCESS);
     }

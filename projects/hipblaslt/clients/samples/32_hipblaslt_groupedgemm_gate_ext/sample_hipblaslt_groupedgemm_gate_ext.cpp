@@ -112,7 +112,7 @@ int main()
     // One epilogue for all groups (it broadcasts): swish with beta 1 is silu, then the gate.
     hipblaslt_ext::GemmEpilogue gatedSilu;
     gatedSilu.setMode(HIPBLASLT_EPILOGUE_SWISH_EXT);
-    gatedSilu.setGateMode(hipblaslt_ext::GateMode::Multiply);
+    CHECK_HIPBLASLT_ERROR(gatedSilu.setGateEpilogue(HIPBLASLT_FUSEABLE_EPILOGUE_GATE_MUL));
     gatedSilu.setGateDataType(HIP_R_16BF);
     std::vector<hipblaslt_ext::GemmEpilogue> epilogue{gatedSilu};
 
