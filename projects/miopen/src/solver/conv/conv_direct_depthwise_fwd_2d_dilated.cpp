@@ -52,8 +52,11 @@ bool PairColumns(const miopen::conv::ProblemDescription& problem)
 }
 
 // Outputs of a lane are this many rows (columns) apart: kRowStep / kColStep in
-// the kernel.
-int LaneStep(int stride, int dilation) { return dilation / std::gcd(stride, dilation); }
+// the kernel. Stride and dilation are positive, so the step is at least 1.
+int LaneStep(int stride, int dilation)
+{
+    return std::max(dilation / std::max(std::gcd(stride, dilation), 1), 1);
+}
 
 // Mirror of the kernel's FILTER_H x kColSlots window plus its taps[][].
 int WindowRegs(const miopen::conv::ProblemDescription& problem)
