@@ -68,16 +68,23 @@ namespace
 
     struct SolutionCase
     {
-        int                                                       index;
-        std::string                                               kernel;
-        std::variant<Arguments, UnsupportedSolution, CaseFailure> plan;
+        int         index;
+        std::string kernel;
+        // GoogleTest copies parameters when registering the cases.
+        std::variant<std::monostate,
+                     std::shared_ptr<Arguments const>,
+                     UnsupportedSolution,
+                     CaseFailure>
+            plan;
     };
 
     // run_solution_indices.py reads the kernel name and skip reason from the
     // printed parameter.
     void PrintTo(SolutionCase const& c, std::ostream* out)
     {
-        *out << "solution index " << c.index << ", kernel " << c.kernel;
+        *out << "solution index " << c.index;
+        if(!c.kernel.empty())
+            *out << ", kernel " << c.kernel;
         if(auto const* unsupported = std::get_if<UnsupportedSolution>(&c.plan))
             *out << " (" << unsupported->reason << ")";
         else if(auto const* failure = std::get_if<CaseFailure>(&c.plan))
@@ -89,9 +96,10 @@ namespace
         return {{-1, {}, CaseFailure{std::move(reason)}}};
     }
 
-    std::optional<int> parseIndex(std::string_view text)
+    template <typename Integer = int>
+    std::optional<Integer> parseIndex(std::string_view text)
     {
-        int         index = 0;
+        Integer     index = 0;
         auto const* end   = text.data() + text.size();
         auto        value = std::from_chars(text.data(), end, index);
         if(value.ec != std::errc{} || value.ptr != end || index < 0)
@@ -126,40 +134,64 @@ namespace
     {
         auto const colon = range.find(':');
         auto const begin = parseIndex(range.substr(0, colon));
-        auto const end
-            = colon == std::string_view::npos ? std::nullopt : parseIndex(range.substr(colon + 1));
+        auto const end   = colon == std::string_view::npos
+                               ? std::nullopt
+                               : parseIndex<int64_t>(range.substr(colon + 1));
         if(!begin || !end || *end < *begin)
             return "invalid range " + std::string(range) + "; expected BEGIN:END";
 
-        // Parses every shard's records; no code object is loaded.
-        library.materializeAllSolutions();
-        for(auto const& entry : library.libraryMapping)
+        for(auto const& [index, prefix] : library.libraryMapping)
         {
-            auto const& prefix = entry.second;
+            library.loadLibrary(index);
             if(library.loadedFiles.find(prefix) == library.loadedFiles.end())
-                return "cannot load mapped metadata shard: "
-                       + (std::filesystem::path(library.libraryDirectory)
-                          / (prefix + library.suffix))
-                             .string();
+            {
+                auto const shard
+                    = std::filesystem::path(library.libraryDirectory) / (prefix + library.suffix);
+                return "cannot load mapped metadata shard: " + shard.string();
+            }
         }
-        std::vector<int> indices;
-        for(auto it = library.solutions.lower_bound(*begin);
-            it != library.solutions.end() && it->first < *end;
-            ++it)
-            indices.push_back(it->first);
+
+        // An indexed table still lists records that cannot be decoded.
+        // Include those indices so their cases fail when resolving the record.
+        std::set<int> indices;
+        auto const    add = [&](int index) {
+            if(index >= *begin && index < *end)
+                indices.insert(index);
+        };
+        auto const addIndexed = [&](auto const& cache) {
+            for(int index : cache->indices())
+                add(index);
+        };
+        for(auto const& entry : library.solutions)
+            add(entry.first);
+        if(library.blobCache)
+            addIndexed(library.blobCache);
+        for(auto const& entry : library.solutionSources)
+            addIndexed(entry.second);
         if(indices.empty())
             return "the library has no index in " + std::string(range);
-        return indices;
+        return std::vector<int>(indices.begin(), indices.end());
     }
 
     // M * N * K summed over every batch and grouped member.
-    std::uint64_t multiplyAdds(Arguments const& arg)
+    bool exceedsMultiplyAdds(Arguments const& arg, std::uint64_t limit)
     {
-        std::uint64_t total = 0;
         for(int member = 0; member < std::max(arg.grouped_gemm, 1); ++member)
-            total += static_cast<std::uint64_t>(arg.M[member]) * arg.N[member] * arg.K[member]
-                     * arg.batch_count;
-        return total;
+        {
+            std::uint64_t work = 1;
+            // The case builder supplies positive dimensions and batch counts.
+            for(auto const dimension : {arg.M[member],
+                                        arg.N[member],
+                                        arg.K[member],
+                                        static_cast<int64_t>(arg.batch_count)})
+            {
+                if(work > limit / dimension)
+                    return true;
+                work *= dimension;
+            }
+            limit -= work;
+        }
+        return false;
     }
 
     SolutionCase buildCase(int                                index,
@@ -184,13 +216,12 @@ namespace
         auto const* arg    = std::get_if<Arguments>(&result);
         if(!arg)
             return {index, kernel, std::get<UnsupportedSolution>(std::move(result))};
-        auto const work = multiplyAdds(*arg);
-        if(maxMultiplyAdds && work > *maxMultiplyAdds)
+        if(maxMultiplyAdds && exceedsMultiplyAdds(*arg, *maxMultiplyAdds))
             return {index,
                     kernel,
-                    UnsupportedSolution{"multiply-add limit: " + std::to_string(work) + " exceeds "
+                    UnsupportedSolution{"multiply-add limit: case exceeds "
                                         + std::to_string(*maxMultiplyAdds)}};
-        return {index, kernel, *arg};
+        return {index, kernel, std::make_shared<Arguments const>(*arg)};
     }
     catch(std::exception const& e)
     {
@@ -225,10 +256,6 @@ namespace
         if(!library || !library->initLibraryMapping(path.string()))
             return setupFailure("cannot load device library: " + path.string());
 
-        auto hardware = TensileLite::hip::GetCurrentDevice();
-        if(!hardware)
-            return setupFailure("cannot determine the TensileLite hardware");
-
         auto selected = list ? listedIndices(list) : rangeIndices(range, *library);
         if(auto const* error = std::get_if<std::string>(&selected))
             return setupFailure(*error);
@@ -245,9 +272,22 @@ namespace
             maxMultiplyAdds = value;
         }
 
+        auto const&               indices = std::get<std::vector<int>>(selected);
         std::vector<SolutionCase> cases;
-        for(int index : std::get<std::vector<int>>(selected))
-            cases.push_back(buildCase(index, *library, *hardware, maxMultiplyAdds));
+        cases.reserve(indices.size());
+        if(GTEST_FLAG_GET(list_tests))
+        {
+            for(int index : indices)
+                cases.push_back({index, {}, std::monostate{}});
+        }
+        else
+        {
+            auto hardware = TensileLite::hip::GetCurrentDevice();
+            if(!hardware)
+                return setupFailure("cannot determine the TensileLite hardware");
+            for(int index : indices)
+                cases.push_back(buildCase(index, *library, *hardware, maxMultiplyAdds));
+        }
         return cases;
     }
     catch(std::exception const& e)
@@ -316,7 +356,7 @@ namespace
             GTEST_SKIP() << unsupported->reason;
 
         RaceLog log;
-        testing_matmul(std::get<Arguments>(c.plan));
+        testing_matmul(*std::get<std::shared_ptr<Arguments const>>(c.plan));
         if(!IsSkipped())
             log.check(c.kernel);
     }
