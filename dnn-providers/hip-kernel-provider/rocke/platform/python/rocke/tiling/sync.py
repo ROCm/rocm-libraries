@@ -222,7 +222,9 @@ class SyncLedger:
     def fork(self, inherit: bool = True) -> "SyncLedger":
         """A ledger for another wave program that branches off here (for example, one of two wave
         groups). `inherit=False`: that program issued none of the groups in flight, so it starts
-        empty. The serial numbers continue, so tokens of the two ledgers never collide.
+        empty. The serial numbers continue from the parent, so a child's tokens never equal the
+        parent's. Two sibling forks number their tokens alike: pass a token only to the ledger
+        that issued it. `clamps` starts empty.
         """
         new = SyncLedger(self.target)
         new._serial = self._serial

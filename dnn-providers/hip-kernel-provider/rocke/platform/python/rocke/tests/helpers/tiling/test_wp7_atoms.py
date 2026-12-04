@@ -458,12 +458,19 @@ def test_atom_dma_f16_guards():
 
 
 # -- PingPongRing (the pingpong loop form of the f16 DMA kernel) -----------------------------------
-def _pp(stages=2, lag_issues=True, dma_first=True, n_dma=2):
+def _pp(stages=2, lag_issues=True, dma_first=True, n_dma=2, role=None, prio=0):
     from rocke.tiling.pipeline import PingPongPlacement, PingPongRing
 
     b = MidRec()
     ring = PingPongRing(
-        b, "gfx950", stages, n_dma, lag_issues, PingPongPlacement(dma_first)
+        b,
+        "gfx950",
+        stages,
+        n_dma,
+        lag_issues,
+        PingPongPlacement(dma_first),
+        role_test=role,
+        prio=prio,
     )
     read = lambda: (b.log.append("read"), ["ops"])[1]  # noqa: E731
     stream = lambda ops: lambda accs: [lambda: b.log.append("M")]  # noqa: E731
@@ -496,21 +503,47 @@ def test_pingpong_lead_and_lag_waits(stages):
 
 
 def test_pingpong_read_first_and_lead_only_dma():
-    b, ring, read, stream, dma = _pp(stages=3, lag_issues=False, dma_first=False)
+    b, ring, read, stream, dma = _pp(
+        stages=3, lag_issues=False, dma_first=False, role=lambda: "lead_wave"
+    )
     ring.prologue(lambda s: [])
     b.log.clear()
-    ring.lead_trip(["acc"], read, stream, dma)
-    assert b.log[:2] == ["read", "D"]
+    with ring.steady("lead"):
+        ring.lead_trip(["acc"], read, stream, dma)
+    # read first, then the DMA of the lead waves, guarded; then the two barriers of the trip
+    assert b.log == [
+        "read", ("if", "lead_wave"), "D", "endif", "barrier", "M", ("wait", 2, -1), "barrier",
+    ]  # fmt: skip
     b.log.clear()
     # The lag waves issued no DMA: their ledger is empty and they wait for nothing.
     ring.lag_head(read, dma)
-    ring.lag_trip(["acc"], ["ops"], read, stream, dma)
+    with ring.steady("lag"):
+        ring.lag_trip(["acc"], ["ops"], read, stream, dma)
     ring.drain("lag")
-    assert "D" not in b.log
-    assert not [x for x in b.log if isinstance(x, tuple) and x[0] == "wait"]
+    assert b.log == ["barrier", "read", "barrier", "M", "barrier", "read", "barrier"]
 
 
-def test_ledger_fork_keeps_serials_apart():
+def test_pingpong_priority_wraps_every_mfma_stream():
+    b, ring, read, stream, dma = _pp(stages=2, prio=1)
+    ring.prologue(lambda s: [])
+    b.log.clear()
+    ring.lead_trip(["acc"], read, stream, dma)
+    ring.lag_trip(["acc"], ["ops"], read, stream, dma)
+    ring.lag_tail(["acc"], ["ops"], stream)
+    ms = [i for i, x in enumerate(b.log) if x == "M"]
+    assert len(ms) == 3
+    for i in ms:
+        assert b.log[i - 1] == ("prio", 1) and b.log[i + 1] == ("prio", 0)
+
+
+def test_pingpong_lead_only_needs_a_role():
+    from rocke.tiling.pipeline import PingPongRing
+
+    with pytest.raises(ValueError, match="role_test"):
+        PingPongRing(MidRec(), "gfx950", 3, 2, lag_issues=False)
+
+
+def test_ledger_fork_continues_the_parent_serials():
     from rocke.tiling.sync import Counter, SyncLedger
 
     led = SyncLedger("gfx950")

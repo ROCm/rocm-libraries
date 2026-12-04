@@ -551,6 +551,12 @@ class PingPongRing:
 
         if stages < 2:
             raise ValueError(f"a ring needs at least 2 stages, got {stages}")
+        if not lag_issues and role_test is None:
+            # The lag ledger starts empty; without a guard the lag waves would issue DMA and then
+            # read it with no wait.
+            raise ValueError(
+                "lag_issues=False needs a role_test that excludes the lag waves"
+            )
         self.b, self.stages, self.ops_per_slab = b, stages, ops_per_slab
         self.ahead = stages - 1
         self.lag_issues = lag_issues
