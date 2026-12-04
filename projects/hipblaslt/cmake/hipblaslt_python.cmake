@@ -68,6 +68,10 @@ function(hipblaslt_resolve_build_rocm_version output)
     set(${output} "${_version}" PARENT_SCOPE)
 endfunction()
 
+function(hipblaslt_tensilelite_python_bootstrap output)
+    set(${output} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tensilelite/scripts/generator-bootstrap" PARENT_SCOPE)
+endfunction()
+
 # Sets ${output} to the environment of the code-generation commands. Python
 # imports tensilelite from the wheel unpacked into the build tree (never from
 # the source tree, and never by installing it into the build Python) and rocisa
@@ -78,14 +82,20 @@ function(hipblaslt_tensilelite_python_environment output)
     else()
         set(_ds ":")
     endif()
+    hipblaslt_tensilelite_python_bootstrap(_bootstrap)
+    set(_native_root "$<TARGET_FILE_DIR:_rocisa>/..")
     set(_python_path
+        "${_bootstrap}"
         "${HIPBLASLT_TENSILELITE_WHEEL_ROOT}"
-        "$<TARGET_FILE_DIR:_rocisa>/.."
+        "${_native_root}"
     )
     list(JOIN _python_path "${_ds}" _python_path)
 
     set(_environment
         "PYTHONPATH=${_python_path}"
+        "TENSILELITE_GENERATOR_PYTHON_ROOT=${HIPBLASLT_TENSILELITE_WHEEL_ROOT}"
+        "TENSILELITE_GENERATOR_NATIVE_ROOT=${_native_root}"
+        "PYTHONDONTWRITEBYTECODE=1"
         # TensileLite's toolchain module needs the HIP version when it is
         # imported, so every generator process gets it from the configure,
         # as develop's command does. A TheRock build has no ROCm directory
@@ -159,5 +169,6 @@ function(hipblaslt_configure_tensilelite_python asan_options)
     set(HIPBLASLT_TENSILELITE_WHEEL_ROOT "${HIPBLASLT_TENSILELITE_WHEEL_ROOT}" PARENT_SCOPE)
     set(HIPBLASLT_PYTHON_COMMAND "${_python_command}" PARENT_SCOPE)
     set(HIPBLASLT_PYTHON_DEPS "tensilelite-python-build-environment" PARENT_SCOPE)
-    set(HIPBLASLT_PYTHON_INPUTS "${_unpack_stamp}" PARENT_SCOPE)
+    hipblaslt_tensilelite_python_bootstrap(_bootstrap)
+    set(HIPBLASLT_PYTHON_INPUTS "${_unpack_stamp};${_bootstrap}/sitecustomize.py" PARENT_SCOPE)
 endfunction()

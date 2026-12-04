@@ -175,15 +175,16 @@ def test_codegen_imports_tensilelite_from_the_unpacked_wheel(tmp_path, therock):
     environment = _configured_environment(tmp_path, therock=therock)
     python_path = environment.split("PYTHONPATH=", 1)[1].split(";", 1)[0]
 
-    entries = python_path.split(":")
-    assert entries[0] == "/build/tensilelite-wheel"
+    entries = python_path.split("$<SEMICOLON>" if os.name == "nt" else ":")
+    assert entries[0].endswith("/scripts/generator-bootstrap")
+    assert entries[1] == "/build/tensilelite-wheel"
     # Nothing from the source tree may shadow the wheel's tensilelite package.
     source_entries = [entry for entry in entries if entry.startswith("/src/hipblaslt")]
     assert source_entries == []
 
 
 @pytest.mark.skipif(shutil.which("ninja") is None, reason="needs Ninja")
-def test_wheel_launcher_finds_the_selected_tools_and_native_paths(tmp_path):
+def test_wheel_launcher_selects_tools_runtime_and_python_packages(tmp_path):
     source = tmp_path / "source"
     build = tmp_path / "build"
     source.mkdir()
@@ -193,6 +194,41 @@ def test_wheel_launcher_finds_the_selected_tools_and_native_paths(tmp_path):
     hip_bin = sdk / "bin"
     native_dirs = [tmp_path / name for name in ("rocisa", "tensilelite host", "origami")]
     ambient_lib = tmp_path / "ambient lib"
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site_packages = Path(
+        subprocess.check_output(
+            [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            text=True,
+        ).strip()
+    )
+    (site_packages / "conflicting_editable.pth").write_text(
+        "import conflicting_editable\n", encoding="utf-8"
+    )
+    (site_packages / "conflicting_editable.py").write_text(
+        """import sys
+from importlib.machinery import PathFinder
+from pathlib import Path
+from types import SimpleNamespace
+
+def find_spec(fullname, path=None, target=None):
+    if fullname in ("tensilelite", "rocisa"):
+        return PathFinder.find_spec(fullname, [str(Path(__file__).parent / "editable")])
+
+sys.meta_path.insert(0, SimpleNamespace(find_spec=find_spec))
+""",
+        encoding="utf-8",
+    )
+    for package, selected_root in (
+        ("tensilelite", build / "tensilelite-wheel"),
+        ("rocisa", tmp_path),
+    ):
+        for root, marker in ((selected_root, "selected"), (site_packages / "editable", "ambient")):
+            package_dir = root / package
+            package_dir.mkdir(parents=True, exist_ok=True)
+            (package_dir / "__init__.py").write_text(f"MARKER = {marker!r}\n", encoding="utf-8")
+    (site_packages / "other_dependency.py").write_text("MARKER = 'ambient'\n", encoding="utf-8")
     suffix = ".exe" if os.name == "nt" else ""
     tools = [hip_bin / ("clang" + suffix), compiler_bin / ("clang++" + suffix)]
     for tool in (*tools, ambient_bin / tools[0].name, ambient_bin / tools[1].name):
@@ -201,15 +237,22 @@ def test_wheel_launcher_finds_the_selected_tools_and_native_paths(tmp_path):
     probe = source / "probe.py"
     result_file = tmp_path / "paths.json"
     probe.write_text(
-        """import json, os, shutil, sys
+        """import json, os, shutil, subprocess, sys
 from pathlib import Path
+import other_dependency, rocisa, tensilelite
 
 output, *names = sys.argv[1:]
+probe = (
+    "import json, tensilelite, rocisa, other_dependency; "
+    "print(json.dumps([tensilelite.MARKER, rocisa.MARKER, other_dependency.MARKER]))"
+)
 Path(output).write_text(json.dumps({
     "tools": [shutil.which(name) for name in names],
     "runtime": os.environ.get(
         "PATH" if os.name == "nt" else "LD_LIBRARY_PATH", ""
     ).split(os.pathsep),
+    "packages": [tensilelite.MARKER, rocisa.MARKER, other_dependency.MARKER],
+    "worker_packages": json.loads(subprocess.check_output([sys.executable, "-c", probe], text=True)),
 }), encoding="utf-8")
 """,
         encoding="utf-8",
@@ -221,7 +264,7 @@ project(wheel_launcher NONE)
 set(HIPBLASLT_ENABLE_DEVICE ON)
 set(hip_DIR "{(sdk / 'lib/cmake/hip').as_posix()}")
 set(CMAKE_CXX_COMPILER "{tools[1].as_posix()}")
-set(Python3_EXECUTABLE "{Path(sys.executable).as_posix()}")
+set(Python3_EXECUTABLE "{python.as_posix()}")
 set(hipblaslt_SOURCE_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}")
 set(ENV{{PATH}} "{ambient_bin.as_posix()}")
 set(ENV{{LD_LIBRARY_PATH}} "{ambient_lib.as_posix()}")
@@ -248,6 +291,8 @@ add_custom_target(probe
         assert result.returncode == 0, result.stdout + result.stderr
 
     observed = json.loads(result_file.read_text(encoding="utf-8"))
+    assert observed["packages"] == ["selected", "selected", "ambient"]
+    assert observed["worker_packages"] == observed["packages"]
     assert tuple(map(Path, observed["tools"])) == tuple(tools)
     runtime = [Path(path) for path in observed["runtime"]]
     if os.name == "nt":
