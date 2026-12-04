@@ -582,6 +582,9 @@ class FmhaFwdSplitKVApiTrait:
     @property
     def skcheck(self) -> str:
         if self.mode == "group":
+            if self.pipeline_tag == "qr_tdm_pingpong" and self.qscale == "blockscale":
+                # fp8 block scales of whole 32-key chunks (as the forward instances)
+                return _gfx125_qr_tdm_pingpong_block_scales()
             return "true/*group mode skpad always true*/"  # group mode only generate spad/skpad == true
         if self.pipeline_tag == "qr_async":
             if self.skpad == "t":
@@ -617,8 +620,11 @@ class FmhaFwdSplitKVApiTrait:
                 return "a.hdim_q % 8 == 0"
             return f"a.hdim_q % {TDM_K0_MAX_SUBMAX_MAP[self.bk0max]} == 0"
         elif self.pipeline_tag == "qr_tdm_pingpong":
-            # padded: any head dim of the bucket; unpadded: exactly the instance's
-            return "true" if self.dpad == "t" else f"a.hdim_q == {self.hdim}"
+            # padded: any head dim of the bucket for fp16/bf16, whole 8-element rows otherwise
+            # (as the forward instances); unpadded: exactly the instance's
+            if self.dpad == "t":
+                return "true" if self.dtype in ("fp16", "bf16") else "a.hdim_q % 8 == 0"
+            return f"a.hdim_q == {self.hdim}"
         elif self.pipeline_tag in SPLITKV_PIPELINES_TAG:
             bk0submax = K0_MAX_SUBMAX_MAP[self.bk0max]
             if self.dpad == "t":
@@ -641,12 +647,13 @@ class FmhaFwdSplitKVApiTrait:
                 return "a.hdim_v % 8 == 0"
             return f"a.hdim_v % {TDM_K0_MAX_SUBMAX_MAP[self.bk0max]} == 0"
         elif self.pipeline_tag == "qr_tdm_pingpong":
-            # the tile's V columns (bn1): (192, 128) takes no wider hdim_v of its bucket
-            return (
-                f"a.hdim_v <= {self.bn1}"
-                if self.dvpad == "t"
-                else f"a.hdim_v == {self.bn1}"
-            )
+            # the tile's V columns (bn1): (192, 128) takes no wider hdim_v of its bucket;
+            # whole 8-element rows but for fp16/bf16 (as the forward instances)
+            if self.dvpad != "t":
+                return f"a.hdim_v == {self.bn1}"
+            if self.dtype in ("fp16", "bf16"):
+                return f"a.hdim_v <= {self.bn1}"
+            return f"a.hdim_v <= {self.bn1} && a.hdim_v % 8 == 0"
         elif self.pipeline_tag in SPLITKV_PIPELINES_TAG:
             bk0submax = K0_MAX_SUBMAX_MAP[self.bk0max]
             if self.dvpad == "t":
@@ -1246,7 +1253,7 @@ def qr_tdm_pingpong_splitkv_decode_rows(dtype, hdim):
 def _gfx125_qr_tdm_pingpong_splitkv_tiles(hdim_pair, fp8=False, mx=False):
     """qr_tdm_pingpong's split-KV tiles: the 16-row decode tile with the longest trips (a
     split's keys are long), then the 64-row one for longer queries (small-query prefill)."""
-    tiles = _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=fp8, mx=mx)
+    tiles = _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=fp8, mx=mx, idle_grid=False)
     return [tiles[0], next(t for t in tiles if t.F_bm0 == 64)]
 
 
@@ -1353,8 +1360,11 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
             *GFX125_QR_TDM_PINGPONG_SPLITKV_QSCALES,
         ]:
             # the head dims qr_tdm_pingpong splits
-            for h, _ in gfx125_qr_tdm_pingpong_hdims(dtype):
-                d.setdefault(str(h), FmhaFwdSplitKVCombineTileSize(32, -1))
+            # (the head dims of its split-KV kernels: the combine pipeline has no occupancy
+            # for d512)
+            for h, h_v in gfx125_qr_tdm_pingpong_hdims(dtype):
+                if (h, h_v) in GFX125_QR_TDM_PINGPONG_SPLITKV_HDIMS:
+                    d.setdefault(str(h), FmhaFwdSplitKVCombineTileSize(32, -1))
         return d
 
     @staticmethod
@@ -1365,7 +1375,7 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
         if dtype in ["fp16", "bf16"]:
             squant = "f"
             # qr_tdm_pingpong's decode tile first (its seqtune takes up to 16 query rows); what
-            # it does not take (paged KV, KV cache, soft cap or sinks with a bias) is qr_tdm's
+            # it does not take (paged KV, KV cache, K lengths a batch) is qr_tdm's
             pipelines += _qr_tdm_pingpong_splitkv_pipelines(mask_impl, squant, "no")
             # Entries with an unpadded seqlen go first: spad/skpad == t predicates
             # always hold, so the fully padded (t, t) entries must come last.
@@ -1555,6 +1565,9 @@ def get_fwd_splitkv_blobs(
                     cond &= pipeline.F_logits == "f"
                     cond &= pipeline.F_squant == "f"
                     cond &= pipeline.F_sink == "f"
+                    # (its KV-cache path always passes per-batch K lengths and its varlen
+                    # path splits paged KV only: neither reaches qr_tdm_pingpong)
+                    cond &= pipeline.tag != "qr_tdm_pingpong"
                     if not cond:
                         continue
                 # Aiter(mha_varlen_fwd) integration

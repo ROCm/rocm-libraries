@@ -53,19 +53,6 @@ CK_TILE_DEVICE TDMConfig make_tdm_config()
     return config;
 }
 
-// A policy whose pipeline quantizes P itself (a fixed power-of-two scale, see
-// BlockFmhaPipelineQRKSVSTdmPingPong) and so takes a quantized run without qr_tdm's scaled
-// gemm1 WMMA.
-template <typename Policy, typename = void>
-struct qr_tdm_policy_quantizes_p_itself : std::false_type
-{
-};
-template <typename Policy>
-struct qr_tdm_policy_quantizes_p_itself<Policy, std::void_t<decltype(Policy::kQuantizesPItself)>>
-    : std::bool_constant<Policy::kQuantizesPItself>
-{
-};
-
 // Problem::kHasDropout, false for a problem without one (the split-KV problem: no dropout).
 template <typename Problem, typename = void>
 struct qr_tdm_problem_has_dropout : std::false_type
@@ -133,14 +120,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
         constexpr index_t ElemPerThread = (kMPerBlock * kKPerBlock) / kBlockSize;
         static_assert(0 < ElemPerThread);
         return min(ElemPerThread, MaxVectorSize);
-    }
-
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr auto GetAlignmentOacc()
-    {
-        using OaccDataType = remove_cvref_t<typename Problem::OaccDataType>;
-
-        return static_cast<index_t>(16 / sizeof(OaccDataType));
     }
 
     template <typename Problem>
@@ -293,14 +272,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
             decltype(GetQKBlockGemm<Problem, Problem::BlockFmhaShape::kSubQKHeaddim>())>;
         return make_static_tile_distribution(
             remove_cvref_t<decltype(BlockGemm::MakeABlockDistributionEncode())>{});
-    }
-
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr auto GetSmemKPackQ()
-    {
-        // TODO: this is for 3d layout
-        using QDataType = remove_cvref_t<typename Problem::QDataType>;
-        return static_cast<index_t>(detail::kQrTdmLdsAccessBytes / sizeof(QDataType));
     }
 
     // Plain row-major Q LDS desc. TDM box-major write cannot produce an XOR'd
@@ -563,49 +534,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
         return s_lds_block_desc;
     }
 
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr auto MakeSRegTileDistribution()
-    {
-        using BlockGemm = remove_cvref_t<decltype(GetKVBlockGemm<Problem>())>;
-
-        constexpr auto config   = BlockGemm::Policy::template GetWarpGemmMWarpNWarp<Problem>();
-        using WG                = remove_cvref_t<decltype(config.template at<0>())>;
-        constexpr index_t MWarp = config.template at<1>();
-        constexpr index_t NWarp = config.template at<2>();
-
-        constexpr index_t kMPerBlock = Problem::BlockFmhaShape::kM0;
-        constexpr index_t kKPerBlock = Problem::BlockFmhaShape::kK1;
-        constexpr index_t kTileK     = Problem::BlockFmhaShape::kN0;
-
-        // K2 is equal to Impl::kABKPerLane * kKIterPerWarpGemm
-        constexpr index_t K3 = WG::kK / WG::WarpGemmAttribute::Impl::kABKLane;
-        constexpr index_t K2 = WG::WarpGemmAttribute::Impl::kABKLane;
-        constexpr index_t K1 = kKPerBlock / (K2 * K3);
-        constexpr index_t K0 = kTileK / kKPerBlock;
-        constexpr index_t M2 = WG::WarpGemmAttribute::Impl::kAMLane;
-        constexpr index_t M1 = MWarp;
-        constexpr index_t M0 = kMPerBlock / (M2 * M1);
-
-        constexpr auto s2_block_dstr_encoding =
-            tile_distribution_encoding<sequence<NWarp>,
-                                       tuple<sequence<M0, M1, M2>, sequence<K0, K1, K2, K3>>,
-                                       tuple<sequence<1, 0>, sequence<2, 1>>,
-                                       tuple<sequence<1, 0>, sequence<2, 2>>,
-                                       sequence<1, 2, 2, 2>,
-                                       sequence<0, 0, 1, 3>>{};
-
-        constexpr auto s2_block_dstr = make_static_tile_distribution(s2_block_dstr_encoding);
-
-        return s2_block_dstr;
-    }
-
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSizeQ()
-    {
-        return MakeQLdsBlockDescriptor<Problem>().get_element_space_size() *
-               sizeof(typename Problem::QDataType);
-    }
-
     template <typename Problem, bool LoadOnce = false>
     CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSizeK()
     {
@@ -630,24 +558,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
                    ? MakeSLdsBlockDescriptor<Problem>().get_element_space_size() *
                          sizeof(typename Problem::SaccDataType)
                    : 0;
-    }
-
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
-    {
-        if constexpr(Problem::kUseDoubleKVLdsBuffer)
-        {
-            // Double K/V LDS buffers: two K buffers (ping/pong) and two V buffers (ping/pong).
-            return 2 * GetSmemSizeK<Problem, true>() + 2 * GetSmemSizeV<Problem>();
-        }
-        else
-        {
-            // Single V LDS buffer: Q, K0, K1, S, V laid out sequentially. K is
-            // still double-buffered here -- only V is not.
-            return max(GetSmemSizeQ<Problem>(),
-                       2 * GetSmemSizeK<Problem, true>() + GetSmemSizeS<Problem>() +
-                           GetSmemSizeV<Problem>());
-        }
     }
 };
 

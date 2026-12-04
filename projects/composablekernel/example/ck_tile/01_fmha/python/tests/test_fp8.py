@@ -159,12 +159,8 @@ def test_fp8_large_head(qscale, d):
     q, qs, qr = make_fp8_input((2, 97, 4, d), qscale)
     k, ks, kr = make_fp8_input((2, 203, 2, d), qscale)
     v, vs, vr = make_fp8_input((2, 203, 2, d), qscale, is_value=True)
-    if torch.cuda.get_device_properties(0).gcnArchName.startswith("gfx1250") and d != 256:
-        with pytest.raises(RuntimeError, match="No FMHA forward kernel"):
-            fmha_fp8_func(q, k, v, qs, ks, vs, qscale=qscale)
-    else:
-        out = fmha_fp8_func(q, k, v, qs, ks, vs, qscale=qscale)
-        check_fp8_output(out, qr, kr, vr, d**-0.5)
+    out = fmha_fp8_func(q, k, v, qs, ks, vs, qscale=qscale)
+    check_fp8_output(out, qr, kr, vr, d**-0.5)
 
 
 @pytest.mark.parametrize("qscale", ["no_scale", "pertensor", "perhead", "blockscale"])

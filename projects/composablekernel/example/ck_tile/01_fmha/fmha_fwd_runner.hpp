@@ -211,7 +211,7 @@ int override_num_splits_if_necessary(int batch,
             const int by_grid   = ck_tile::integer_divide_ceil(2 * wgps, blocks);
             const int key_bytes = std::max(1, (hdim_q + hdim_v) * kv_elem_bytes);
             const int min_keys  = ck_tile::integer_divide_ceil(256 * 1024, key_bytes);
-            const int by_keys   = std::max(1, ck_tile::integer_divide_ceil(max_seqlen_k, min_keys));
+            const int by_keys   = std::max(1, max_seqlen_k / min_keys);
             return std::min({by_grid, by_keys, 32});
         }
 
@@ -967,6 +967,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 : bias.type == bias_enum::no_bias &&
                       (mask.type == mask_enum::no_mask ? (!has_sink || tdm) : (tdm && !has_sink));
         const auto heuristic_splits = [&](bool packed) {
+            // split-KV takes no padding or effective lengths (rejected above for num_splits > 1)
+            if(has_group_padding || has_batch_padding)
+                return 1;
             const bool merge_heads = !packed && max_seqlen_q == 1 && ratio > 1 && merge_rule;
             return override_num_splits_if_necessary(batch,
                                                     packed ? pack_gqa_nhead : nhead,
@@ -1761,9 +1764,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
             {
                 // Fix group-mode tile selection: use the longest sequence length instead of
                 // the total Q length, which incorrectly selected large tiles for short sequences.
-                // (every target: the API's max_seqlen_q is the longest sequence; the total sized
-                // gfx125's grid by the packed rows, batch times too many workgroups, most empty)
-                if(mode == mode_enum::group)
+                // (gfx125 too: the total sized its grid by the packed rows, batch times too many
+                // workgroups, most empty)
+                if(mode == mode_enum::group &&
+                   (ck_tile::is_gfx11_supported() || ck_tile::is_gfx117_supported() ||
+                    ck_tile::is_gfx120_supported() || ck_tile::is_gfx125_supported()))
                     args.max_seqlen_q = max_seqlen_q;
 
                 args.rand_val_ptr = randval_buf.GetDeviceBuffer();

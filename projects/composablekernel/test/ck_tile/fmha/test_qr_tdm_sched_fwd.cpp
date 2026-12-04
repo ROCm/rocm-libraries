@@ -43,6 +43,7 @@ enum class SequencePointers
     BatchCumulative,
     BatchCumulativeQ,
     BatchCumulativeK,
+    BatchAboveCuGrid,
 };
 
 constexpr bool IsBatchCumulative(SequencePointers pointers)
@@ -225,7 +226,7 @@ constexpr std::array<ForwardCase, 16> kCases{{
 }};
 
 // These inputs extend coverage without changing the original sixteen inputs or their indices.
-constexpr std::array<ForwardCase, 23> kAdditionalCases{{
+constexpr std::array<ForwardCase, 31> kAdditionalCases{{
     {"D64GroupDense", 64, 128, 512, mask_enum::no_mask, false, 2, 1, SequencePointers::Packed, 64},
     {"D128GroupDense",
      128,
@@ -516,6 +517,109 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
      0,
      70,
      513},
+    // Windows wider than the 256 keys qr_tdm_pingpong keeps (IsPingPongPrefill), with a right
+    // side: the scheduled finite-window path (769 keys: the first K tile at Q origin zero is
+    // past the K origin). D64 in batch mode and D128 in group mode: D128
+    // batch mode and D192 run pingpong on grids this small.
+    {"D64BatchWideLocalN64",
+     64,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     2,
+     1,
+     SequencePointers::Batch,
+     64,
+     true,
+     300,
+     7},
+    {"D64GroupWideLocalN64",
+     64,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::PerSequence,
+     64,
+     true,
+     300,
+     7},
+    {"D128GroupWideLocalN128",
+     128,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     2,
+     1,
+     SequencePointers::Cumulative,
+     128,
+     true,
+     300,
+     7},
+    // D128 batch mode and D192 on a grid of more M128 blocks than CUs (CU + 1 batches, one
+    // head: under the two (batch, head) pairs per CU that D128 batch mode leaves pingpong
+    // below 640 rows): the scheduled dense, tail and finite-window paths that a grid
+    // under the CU count gives qr_tdm_pingpong (IsPingPongPrefill).
+    {"D128BatchGridAboveCuDenseN128",
+     128,
+     128,
+     512,
+     mask_enum::no_mask,
+     true,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     128},
+    {"D128BatchGridAboveCuTailBottomRightN128",
+     128,
+     191,
+     513,
+     mask_enum::mask_bottom_right,
+     false,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     128},
+    {"D128BatchGridAboveCuWideLocalN128",
+     128,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     128,
+     true,
+     300,
+     7},
+    {"D192BatchGridAboveCuDenseN64",
+     192,
+     128,
+     512,
+     mask_enum::no_mask,
+     false,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     64},
+    {"D192BatchGridAboveCuWideLocalN64",
+     192,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     64,
+     true,
+     300,
+     7},
 }};
 
 constexpr auto kVirtualSinkCases = [] {
@@ -1105,10 +1209,13 @@ struct Sequences
 Sequences MakeSequences(const ForwardCase& c, int num_cus)
 {
     Sequences sequences;
-    sequences.group = c.pointers != SequencePointers::Batch && !IsBatchCumulative(c.pointers);
-    const int batch = c.pointers == SequencePointers::AboveCuGrid ? num_cus + 1
-                      : sequences.group || c.scheduled            ? 2
-                                                                  : 1;
+    // Batch mode on a grid above the CU count: CU + 1 batches of the case's lengths.
+    const bool batch_above_cu = c.pointers == SequencePointers::BatchAboveCuGrid;
+    sequences.group =
+        c.pointers != SequencePointers::Batch && !IsBatchCumulative(c.pointers) && !batch_above_cu;
+    const int batch = c.pointers == SequencePointers::AboveCuGrid || batch_above_cu ? num_cus + 1
+                      : sequences.group || c.scheduled                              ? 2
+                                                                                    : 1;
     sequences.q_lengths.assign(batch, c.query_length);
     sequences.k_lengths.assign(batch, c.key_length);
     if(c.pointers == SequencePointers::AboveCuGrid)
@@ -1254,12 +1361,12 @@ bool IsPingPongPrefill(const ForwardCase& c,
     const int right        = masked ? c.window_size_right : -1;
     if(m128_blocks >= 4 * cus && max_seqlen_q >= 2048)
         return true;
-    if(left >= 0 && right >= 0 && left + right <= 256)
+    if(left >= 0 && right >= 0 && left <= 256 - right)
         return true;
-    // D192, and D128 in batch mode, on a grid of fewer M128 blocks than CUs, without a left
-    // window or under a causal one of 2048 keys or more, run the M64 N128 tile.
+    // D192, and D128 in batch mode, on a grid of fewer M128 blocks than CUs run pingpong's
+    // M64 N128 tile.
     if((c.dimension == 192 || (c.dimension == 128 && !group)) && m128_blocks < cus &&
-       max_seqlen_q >= 128 && (left < 0 || (right == 0 && left + 1 >= 2048)))
+       max_seqlen_q >= 128)
         return true;
     // D64 group mode's one-tile batches run the persistent tile.
     if(c.dimension == 64 && group && !masked && max_seqlen_q <= 128 && args.seqlen_k > 0 &&
@@ -1273,7 +1380,8 @@ bool IsPingPongPrefill(const ForwardCase& c,
     if(max_seqlen_q < 640 && m128_blocks / q_tiles >= 2 * cus)
         return true;
     const bool long_trips = left < 0 || (right == 0 && left + 1 >= 2048);
-    return masked && (c.query_heads / c.kv_heads) % 4 == 0 && long_trips;
+    return masked && c.query_heads % c.kv_heads == 0 && (c.query_heads / c.kv_heads) % 4 == 0 &&
+           long_trips;
 }
 
 // The selected instance's name; empty for the inputs that run qr_tdm_pingpong (queries

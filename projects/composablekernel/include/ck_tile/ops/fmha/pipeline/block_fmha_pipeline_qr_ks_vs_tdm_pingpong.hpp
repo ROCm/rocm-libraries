@@ -27,6 +27,19 @@ struct qr_tdm_mask_starts_rows_late<Mask, std::void_t<decltype(Mask::IsLocal)>>
 template <typename Mask>
 inline constexpr bool qr_tdm_mask_starts_rows_late_v = qr_tdm_mask_starts_rows_late<Mask>::value;
 
+// A policy's kHeadCluster (0 where it has none).
+template <typename Policy, typename = void>
+struct qr_tdm_policy_head_cluster : std::integral_constant<index_t, 0>
+{
+};
+template <typename Policy>
+struct qr_tdm_policy_head_cluster<Policy, std::void_t<decltype(Policy::kHeadCluster)>>
+    : std::integral_constant<index_t, Policy::kHeadCluster>
+{
+};
+template <typename Policy>
+inline constexpr index_t qr_tdm_policy_head_cluster_v = qr_tdm_policy_head_cluster<Policy>::value;
+
 // A masking GenericAttentionMask or SimplifiedGenericAttentionMask: a band of the diagonals
 // col - row, bounded on the right by x and, with a left window (kLeft), on the left by y.
 template <typename Mask>
@@ -116,7 +129,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
     static constexpr index_t kQKHeaddim    = BlockFmhaShape::kQKHeaddim;
     static constexpr index_t kSubQKHeaddim = BlockFmhaShape::kSubQKHeaddim;
     static constexpr index_t kNWarp        = BlockFmhaShape::Gemm0BlockWarps::at(I1);
-    static constexpr index_t kNXdl         = BlockFmhaShape::Gemm0WarpTile::at(I1);
 
     // 512 is the last head dim this pipeline can stage: its arena needs a whole
     // 320 KiB of LDS, i.e. one workgroup per CU. See QrTdmLdsArenaLayout's
@@ -137,13 +149,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
     // back through LDS in another distribution
     static_assert(!kHasDropout || BlockFmhaShape::Gemm0BlockWarps::at(number<1>{}) == 1,
                   "qr_tdm_pingpong: dropout needs the QK gemm warps on M");
-    static constexpr auto BiasEnum    = Problem::BiasEnum;
-    static constexpr auto QScaleEnum  = Problem::QScaleEnum;
-    static constexpr bool kBlockScale = QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE;
-    static constexpr bool kQuantized  = QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR ||
-                                       QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD ||
-                                       kBlockScale;
-    static constexpr bool kVScaleOnOacc    = kQuantized && !kBlockScale;
+    static constexpr auto BiasEnum         = Problem::BiasEnum;
+    static constexpr auto QScaleEnum       = Problem::QScaleEnum;
     static constexpr bool kStoreLSE        = Problem::kStoreLSE;
     static constexpr bool kHasUnevenSplits = true;
     static constexpr bool kHasSink         = Problem::kHasSink;
@@ -585,12 +592,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr index_t kRounds  = Policy::kRounds;
     // GQA's query heads of a KV head in clusters of this many, multicasting K / V (0: none;
     // BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy)
-    static constexpr index_t kHeadCluster = [] {
-        if constexpr(requires { Policy::kHeadCluster; })
-            return index_t{Policy::kHeadCluster};
-        else
-            return index_t{0};
-    }();
+    static constexpr index_t kHeadCluster = detail::qr_tdm_policy_head_cluster_v<Policy>;
     static_assert(kHeadCluster == 0 || (!kPersistent && kHeadCluster <= 16),
                   "qr_tdm_pingpong: a head cluster is up to 16 workgroups, not persistent");
     // (the persistent option's arena takes Q and O apart: as many as fit a WGP's LDS)
@@ -600,6 +602,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static_assert(!kPersistent ||
                       (!FmhaMask::IsMasking && kDoubleV && kUsesUntransposedVKernelPath),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");
+    // (RunItems passes no bias, dropout, soft cap or scales)
+    static_assert(!kPersistent || (Base::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+                                   !Base::kHasDropout && !Base::kHasLogitsSoftCap &&
+                                   Base::QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE),
+                  "qr_tdm_pingpong: the persistent option takes plain scores");
 
     // A row's thread-buffer offsets (where the tile distribution puts its elements), in
     // ascending order.
@@ -789,10 +796,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             __builtin_amdgcn_s_setprio(kGemm ? 1 : 0);
     }
 
-    // The sink, mask/bias and LSE/O-finalization steps of qr_tdm's bodies, as
-    // functions: the main loop below keeps only its own TDM scheduling and softmax
-    // rescaling. qr_tdm keeps its inline copies; moving its bodies onto calls computes
-    // the same values but changes register allocation of its kernels at the VGPR limit.
+    // The sink, mask/bias and LSE/O-finalization steps are the functions below: the main
+    // loop keeps only its own TDM scheduling and softmax rescaling.
 
     // Scheduling groups that issue the WMMAs' B-operand reads kAheadWmma WMMAs ahead: a
     // prelude of kAheadWmma WMMAs' reads, then one WMMA and the reads of the WMMA
@@ -858,7 +863,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // Initial row max: the scores' alone (a sink logit joins the row sums after the main
-    // loop, see finish_row_sums, so an fp8 P is never taken against a larger sink).
+    // loop, see "the row sums' finish" there, so an fp8 P is never taken against a larger
+    // sink).
     template <typename RowTile>
     CK_TILE_DEVICE static void InitRowMax(RowTile& m)
     {
@@ -956,7 +962,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         // either, scale_s is left to the exponent
         if constexpr(kHasLogitsSoftCap)
         {
-            // tanh only: BlockFmhaPipelineQRKSVSTdm refuses another soft cap form
+            // tanh only (the static_assert on kQrTdmLogitsSoftCapIsTanh above)
             detail::qr_tdm_apply_logits_soft_cap(
                 s_acc, scale_s, logits_soft_cap, logits_soft_cap_rcp);
         }
@@ -1469,8 +1475,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         // init M, L. m starts at -inf (a sink joins after the loop). l normalises O: the row sum of
         // P (of the rounded P for an fp8 one); l_lse, kept for an fp8 LSE, the unrounded one. Both
         // start at 0, are rescaled with o_acc, and take the sink's seed after the main loop
-        // (finish_row_sums); with kRowMaxBySum l holds each lane's part until then, l_lse always
-        // does.
+        // (the row sums' finish); with kRowMaxBySum l holds each lane's part until then, l_lse
+        // always does.
         auto m = MLBlockTileType{};
         auto l = MLBlockTileType{};
         // row max o_acc and l are normalised to (m as of the last rebase, see the main loop)
@@ -1510,7 +1516,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                         q_origin.at(I0));
 
                 // Note: here occ are all cleard, return it
-                // Note: q loaded but no fence, ignore it.
                 return o_acc;
             }
         }
@@ -2115,7 +2120,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 }
             }
 
-            // MakePForGemm1 reorders P's (MIter, KIter) blocks within a thread, which
+            // RepackPForGemm1 reorders P's (MIter, KIter) blocks within a thread, which
             // lines up with gemm_1's A operand only with the warps on M or one MIter.
             static_assert(BlockFmhaShape::Gemm1BlockWarps::at(I1) == 1 ||
                           remove_cvref_t<decltype(gemm_1)>::MIterPerWarp == 1);
@@ -2298,7 +2303,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 run_trip(bool_constant<true>{});
         }
 
-        // finish_row_sums: the lanes' parts of the row sums (whole rows on the matrix unit or
+        // The row sums' finish: the lanes' parts of the row sums (whole rows on the matrix unit or
         // already synced each trip), then a finite sink_v's (sink_ptr) seed: a last rebase to
         // M = max(m_base, sink) takes o_acc and the sums to M's frame (a row without scores,
         // m_base -inf, to 0), and the sink adds 2^(sink - M) there, at most 2^kPExp2Offset
@@ -2336,6 +2341,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     }
                     return SinkRowMax(sink_v, scale_s);
                 }();
+                // (merged rows: a head without a sink, -inf, leaves its row as it is)
+                if(sink_m == -numeric<SMPLComputeDataType>::infinity())
+                    return;
                 const auto big_m   = max(m_base[i_idx], sink_m);
                 const auto to_exp2 = [&](auto d) {
                     if constexpr(kScaledScores)
@@ -2344,9 +2352,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                         return scale_s * d;
                 };
                 const auto factor = exp2(to_exp2(m_base[i_idx] - big_m));
-                const auto seed   = exp2(to_exp2(sink_m - big_m) + kPExp2Offset);
-                m_base(i_idx)     = big_m;
-                l(i_idx)          = l[i_idx] * factor + seed;
+                // (a sink that is the new row maximum has exponent 0: a +inf sink would give
+                // inf - inf; it leaves O 0 and the LSE +inf)
+                const auto seed =
+                    exp2(to_exp2(sink_m == big_m ? SMPLComputeDataType{0} : sink_m - big_m) +
+                         kPExp2Offset);
+                m_base(i_idx) = big_m;
+                l(i_idx)      = l[i_idx] * factor + seed;
                 if constexpr(kLseRowSum)
                     l_lse(i_idx) = l_lse[i_idx] * factor + seed;
                 sweep_tile_span(o_spans[I1],

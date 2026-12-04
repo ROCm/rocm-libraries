@@ -2677,7 +2677,7 @@ GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 # 64-key trips lost 4..6% to qr_tdm_sched).
 GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
 # Head dims with a 64-row tile on 128-key trips for grids that leave CUs idle on 128-row
-# tiles (fewer 128-row blocks than CUs), under the long trips' window rule: twice the blocks,
+# tiles (fewer 128-row blocks than CUs), under any mask: twice the blocks,
 # each trip's sync and transfers over 128 keys (gfx1250 bf16, 8 heads x 2k rows / 4 heads x 4k
 # / 8 heads x 1k, over the 128-row tile: d128 +10..16%, d192 +10..14%; d64 -6..-14%, not
 # generated). Not from as many blocks as CUs on (dense -9..-33%).
@@ -2697,11 +2697,21 @@ GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 2048
 GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER = 4
 
 
+def _gfx125_qr_tdm_pingpong_head_clusters() -> str:
+    """GQA whose query heads of a KV head come in whole clusters
+    (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER)."""
+    return (
+        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
+        f" && (a.nhead_q / a.nhead_k) % {GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER} == 0"
+    )
+
+
 def _gfx125_qr_tdm_pingpong_long_trips() -> str:
     """The queries d128's 128-key-trip tile takes (GFX125_QR_TDM_PINGPONG_LONG_TRIPS)."""
     return (
-        "a.max_seqlen_q >= 128 && (a.window_size_left < 0 || (a.window_size_right == 0"
-        f" && a.window_size_left + 1 >= {GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW}))"
+        "a.max_seqlen_q >= 128 && (t.mask_type == mask_enum::no_mask"
+        " || a.window_size_left < 0 || (a.window_size_right == 0"
+        f" && a.window_size_left >= {GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW - 1}))"
     )
 
 
@@ -2728,15 +2738,14 @@ GFX125_QR_TDM_PINGPONG_BIG_GRID = (
     f"{_LL}(get_num_blocks(128)) >= {_LL}(4) * num_cus && a.max_seqlen_q >= 2048"
 )
 GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW = (
-    "a.window_size_left >= 0 && a.window_size_right >= 0"
-    " && a.window_size_left + a.window_size_right <= 256"
+    "t.mask_type != mask_enum::no_mask"
+    " && a.window_size_left >= 0 && a.window_size_right >= 0"
+    " && a.window_size_left <= 256 - a.window_size_right"
 )
-# A grid of fewer 128-row blocks than CUs, without a left window or under a causal one of
-# 2048 keys or more: the 64-row 128-key-trip tile (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64) fills
-# the idle CUs (8..32 heads x 1..4 batches, 128..4096 rows).
-GFX125_QR_TDM_PINGPONG_IDLE_GRID = (
-    f"{_gfx125_qr_tdm_pingpong_long_trips()} && get_num_blocks(128) < num_cus"
-)
+# A grid of fewer 128-row blocks than CUs: the 64-row 128-key-trip tile
+# (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64) fills the idle CUs, under any mask (8..32 heads x
+# 1..4 batches, 128..4096 rows; windows of 300..1500 keys: d128 0.96..0.99, d192 0.89..0.98).
+GFX125_QR_TDM_PINGPONG_IDLE_GRID = "get_num_blocks(128) < num_cus"
 
 
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
@@ -2754,15 +2763,15 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
         group = "" if hdim_pair == (192, 128) else "!t.is_group_mode && "
         ranges.append(f"{group}{GFX125_QR_TDM_PINGPONG_IDLE_GRID}")
     if hdim_pair == (128, 128):
-        n = GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER
-        ranges += [
-            # batch mode with at least 2 (batch, head) pairs a CU below 640 rows
-            f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_RANGE}",
+        # batch mode with at least 2 (batch, head) pairs a CU below 640 rows
+        ranges.append(f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_RANGE}")
+    if hdim_pair in GFX125_QR_TDM_PINGPONG_LONG_TRIPS:
+        # the head-cluster tile's calls
+        ranges.append(
             "!t.is_group_mode && t.mask_type != mask_enum::no_mask"
-            f" && a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-            f" && (a.nhead_q / a.nhead_k) % {n} == 0"
-            f" && {_gfx125_qr_tdm_pingpong_long_trips()}",
-        ]
+            f" && {_gfx125_qr_tdm_pingpong_head_clusters()}"
+            f" && {_gfx125_qr_tdm_pingpong_long_trips()}"
+        )
     return " || ".join(f"({r})" for r in ranges)
 
 
@@ -2829,7 +2838,7 @@ GFX125_QR_TDM_PINGPONG_DECODE = {
 }  # fmt: skip
 
 
-def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False):
+def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False, idle_grid=True):
     """qr_tdm_pingpong's tiles for (hdim, hdim_v), in dispatch order, the same for fp16/bf16
     and fp8 inputs: 16-, 64- and 128-row tiles. Each but the last is guarded, and the last
     takes every query. A B fragment is 32 bytes a lane at either width: K slices
@@ -2868,9 +2877,10 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False):
     m128 = (
         "a.max_seqlen_q >= 128"
         if (mx and hdim > 64) or hdim_pair in GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW
-        else "a.max_seqlen_q >= 128 && (a.window_size_left < 0 || a.window_size_right < 0"
-        " || a.window_size_left + a.window_size_right + 1 >= "
-        f"{GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW})"
+        else "a.max_seqlen_q >= 128 && (t.mask_type == mask_enum::no_mask"
+        " || a.window_size_left < 0 || a.window_size_right < 0"
+        " || a.window_size_left >= "
+        f"{GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW - 1} - a.window_size_right)"
     )
     short_q = "a.max_seqlen_q <= 16"
     k_row_bytes = k_row * (1 if fp8 else 2)
@@ -2935,13 +2945,11 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False):
         )
         # its head-cluster option ahead of it: GQA's query heads in clusters of
         # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls: check_head_cluster_tile)
-        n = GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER
         cluster_tile = dataclasses.replace(
             long_tile,
-            F_head_cluster=n,
+            F_head_cluster=GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER,
             F_constraint=CppConstraint(
-                f"{long_trips} && a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-                f" && (a.nhead_q / a.nhead_k) % {n} == 0"
+                f"{long_trips} && {_gfx125_qr_tdm_pingpong_head_clusters()}"
             ),
         )
         tiles = tiles[:1] + (cluster_tile, long_tile) + tiles[1:]
@@ -2963,17 +2971,18 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False):
             F_persistent=True,
         )
         tiles = tiles[:1] + (narrow, persistent) + tiles[1:]
-    if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
-        # ahead of the 64-row tile: 128-key trips on a grid that leaves CUs idle
-        idle_grid = _gfx125_qr_tdm_pingpong_tile(
-            hdim_pair,
-            64,
-            128,
-            wide_slice,
-            GFX125_QR_TDM_PINGPONG_IDLE_GRID,
-            k_row=k_row,
+    if idle_grid and not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
+        # ahead of the 64-row tile: 128-key trips on a grid that leaves CUs idle. d128 keeps
+        # its 64-key trips under windows of 256 keys or fewer (gfx1250 bf16 d128, 16..128
+        # keys a side, against the 128-key trips: +2..16%; d192, whose other tile there is
+        # the 128-row one: -13..-23%).
+        idle = f"a.max_seqlen_q >= 128 && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}"
+        if hdim_pair == (128, 128):
+            idle += f" && !({GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW})"
+        idle_tile = _gfx125_qr_tdm_pingpong_tile(
+            hdim_pair, 64, 128, wide_slice, idle, k_row=k_row
         )
-        tiles = (idle_grid,) + tiles
+        tiles = (idle_tile,) + tiles
     return short_tiles + tiles
 
 
@@ -2994,7 +3003,8 @@ GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS = 960
 
 
 def _gfx125_persistent_keys(max_keys):
-    """Group mode's one-tile batches of at most max_keys keys on average: the total packed K
+    """Group mode's one-tile batches (the 64-row tile ahead takes a longest query under 128
+    rows) of at most max_keys keys on average: the total packed K
     over the batches (a caller's longest length can be a bucket's bound, far above the
     batches' keys), without logical length pointers (the kernel takes a batch's query and
     key rows from seqstart_q / seqstart_k, IsSupportedArgument) and without a sink logit
@@ -3476,7 +3486,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         if dtype in cls._DT_FP16_BF16 and (hdim, hdim_v) in cls._QR_TDM_SCHED_TILES:
             # develop's qr_tdm_sched prefill, less gfx125_qr_tdm_pingpong_prefill_range; a
             # finite virtual-sink logit, shorter queries and what its instances do not take
-            # (bias, dropout, soft cap, column-major V) run qr_tdm_pingpong.
+            # (bias, dropout, soft cap, group-mode skip) run qr_tdm_pingpong.
             sched_constraint = CppConstraint(
                 f"a.hdim_q == {hdim} && "
                 f"a.hdim_v == {hdim_v} && a.sink_ptr == nullptr && "
@@ -3579,6 +3589,14 @@ class CustomFactory(KernelComponentFactoryGfx9, CompatibilityRuleFactoryGfx9):
 #   },
 #   "relax_rules": {"disable_check_hdim_tile": false}
 # }
+# A tile may name the pipeline that owns it, "F_pipeline_tag": "qr_tdm_pingpong": an owned
+# tile pairs with that pipeline only, an unowned one with the pipelines that have no tiles of
+# their own (check_tile_owner; on gfx125 fp16/bf16 that leaves only qr_tdm_sched's tiles).
+# qr_tdm_sched leaves qr_tdm_pingpong its prefill range and the queries under 128 rows
+# (gfx125_qr_tdm_pingpong_prefill_range): a file with only qr_tdm_sched's tiles has no
+# kernel for those calls, so give it a qr_tdm_pingpong tile as well. The last
+# qr_tdm_pingpong tile of a head dim must have no constraint: bias, dropout and padded
+# head-dim instances are generated on that tile only (qr_tdm_pingpong_tile_takes).
 # ---------------------------------------------------------------------------
 
 
@@ -3659,6 +3677,7 @@ def _parse_tune_config_tiles(
                         F_wk1=int(td["F_wk1"]),
                         F_occupancy=int(td["F_occupancy"]),
                         F_constraint=_constraint,
+                        F_pipeline_tag=td.get("F_pipeline_tag"),
                     )
                 )
             by_hkey[(hdim, hdim_v)] = tiles

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from collections import Counter
 from fnmatch import fnmatch
 from itertools import product
@@ -21,7 +22,10 @@ _CK_ROOT = Path(__file__).resolve().parents[3]
 _FMHA_EXAMPLE_DIR = _CK_ROOT / "example" / "ck_tile" / "01_fmha"
 sys.path.insert(0, str(_FMHA_EXAMPLE_DIR))
 
-from codegen.ops.fmha_fwd_splitkv import get_fwd_splitkv_blobs  # noqa: E402
+from codegen.ops.fmha_fwd_splitkv import (  # noqa: E402
+    get_fwd_splitkv_api_trait,
+    get_fwd_splitkv_blobs,
+)
 from codegen.ops.fmha_fwd import (  # noqa: E402
     CppConstraint,
     FMHA_FWD_API_FOOTER,
@@ -1965,7 +1969,11 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         # d192 on a grid of fewer 128-row blocks than CUs (the default 2 x 8 heads x 128
         # rows: 16) is qr_tdm_pingpong's 64-row 128-key-trip tile in batch and group mode
         # (GFX125_QR_TDM_PINGPONG_IDLE_GRID); from as many blocks as CUs on, qr_tdm_sched's.
-        dispatch, _ = self.compile()
+        dispatch, _ = self.compile(
+            kernel_filter=(
+                "fmha_fwd_d*_bf16_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*"
+            )
+        )
         for mode, group in (("batch", 0), ("group", 1)):
             self.assertEqual(
                 dispatch.run(group=group, num_cus=17),
@@ -1975,6 +1983,92 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 dispatch.run(group=group, num_cus=16),
                 [self.candidate_id(dispatch, mode)],
             )
+            # under any window (d192 has no 64-key-trip 64-row tile ahead of it)
+            by_id = {index: kernel for kernel, index in dispatch.kernel_ids}
+            for left, right in ((30, 0), (100, 100), (300, 7), (1500, 0)):
+                (selected,) = dispatch.run(
+                    group=group,
+                    num_cus=17,
+                    mask=1,
+                    window_size_left=left,
+                    window_size_right=right,
+                )
+                kernel = by_id[selected]
+                self.assertEqual(
+                    kernel.F_pipeline.tag, "qr_tdm_pingpong", (left, right)
+                )
+                self.assertEqual(
+                    (kernel.F_tile.F_bm0, kernel.F_tile.F_bn0), (64, 128), (left, right)
+                )
+
+    def test_window_rules_read_masked_calls_only(self):
+        # The windows of a call without a mask are not read (a zeroed fmha_fwd_args has
+        # 0, 0), and a window past INT_MAX - right is not a narrow one: both stay
+        # qr_tdm_sched's on its grids.
+        dispatch, _ = self.compile(
+            kernel_filter=(
+                "fmha_fwd_d*_bf16_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*"
+            )
+        )
+        by_id = {index: kernel for kernel, index in dispatch.kernel_ids}
+        for mode, group in (("batch", 0), ("group", 1)):
+            self.assertEqual(
+                dispatch.run(
+                    group=group, num_cus=16, window_size_left=0, window_size_right=0
+                ),
+                [self.candidate_id(dispatch, mode)],
+            )
+            (selected,) = dispatch.run(
+                group=group,
+                num_cus=16,
+                mask=1,
+                window_size_left=2**31 - 1,
+                window_size_right=1,
+            )
+            self.assertEqual(by_id[selected].F_pipeline.tag, "qr_tdm_sched", mode)
+
+        def pingpong_tile(**call):
+            (selected,) = dispatch.run(
+                hdim_q=128, hdim_v=128, nhead_k=8, num_cus=256, **call
+            )
+            kernel = by_id[selected]
+            self.assertEqual(kernel.F_pipeline.tag, "qr_tdm_pingpong", call)
+            return kernel.F_tile.F_bm0, kernel.F_tile.F_bn0
+
+        # d128's tile rules: without a mask a 0, 0 window keeps the 128-row tile and its
+        # 128-key trips (a big grid: 64 x 8 heads x 2048 rows) ...
+        self.assertEqual(
+            pingpong_tile(
+                batch=64,
+                seqlen_q=2048,
+                seqlen_k=2048,
+                window_size_left=0,
+                window_size_right=0,
+            ),
+            (128, 128),
+        )
+        # ... and under a mask a narrow window on a grid that leaves CUs idle (2 x 8 heads
+        # x 1024 rows) keeps the 64-row tile's 64-key trips, not the idle-grid tile's.
+        self.assertEqual(
+            pingpong_tile(
+                seqlen_q=1024,
+                seqlen_k=1024,
+                mask=1,
+                window_size_left=30,
+                window_size_right=0,
+            ),
+            (64, 64),
+        )
+        self.assertEqual(
+            pingpong_tile(
+                seqlen_q=1024,
+                seqlen_k=1024,
+                mask=1,
+                window_size_left=300,
+                window_size_right=0,
+            ),
+            (64, 128),
+        )
 
     def test_real_dispatch_candidate_only_filter_is_strict(self):
         for receipt in (0, 100, 200, 600):
@@ -2102,7 +2196,8 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         # Below 128 rows the 64-row qr_tdm_pingpong tile takes the query; with the broken
         # gate qr_tdm_sched does.
         dispatch, _ = self.compile(mutate=mutate)
-        actual = dispatch.run(seqlen_q=127)
+        # (16 CUs: as many as the default grid's blocks, not an idle grid)
+        actual = dispatch.run(seqlen_q=127, num_cus=16)
         self.assertNotEqual(actual, [self.pingpong_id(dispatch, "batch", bm0=64)])
         self.assertEqual(actual, [self.candidate_id(dispatch, "batch")])
 
@@ -5254,10 +5349,6 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             self.assertLess(last_pingpong, first_b64, dtype)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
 class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
     """N128 is tried before N64 only inside its measured contract."""
@@ -5629,3 +5720,93 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 dispatch.run(dtype=dtype, **self.case()),
                 [self.sched_id(dispatch, dtype=dtype, bn0=128)],
             )
+
+
+class TestGfx125CustomTune(unittest.TestCase):
+    def test_a_tile_naming_its_owner_reaches_pingpong(self):
+        # A custom-tune tile pairs with the pipelines without tiles of their own unless it
+        # names its owner ("F_pipeline_tag"): gfx125 bf16 d256 has only qr_tdm_pingpong.
+        tile = dict(
+            F_bm0=64, F_bn0=64, F_bk0=32, F_bn1=256, F_bk1=32, F_bk0max=256,
+            F_rm0=4, F_rn0=1, F_rk0=1, F_rm1=4, F_rn1=1, F_rk1=1,
+            F_wm0=16, F_wn0=16, F_wk0=32, F_wm1=16, F_wn1=16, F_wk1=32,
+            F_occupancy=-1,
+        )  # fmt: skip
+        for owner, tags in ((None, set()), ("qr_tdm_pingpong", {"qr_tdm_pingpong"})):
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as directory:
+                config = dict(
+                    schema_version=1,
+                    target="gfx1250",
+                    dtypes=["bf16"],
+                    tiles={
+                        "bf16": {
+                            "256,256": [
+                                {**tile, **({"F_pipeline_tag": owner} if owner else {})}
+                            ]
+                        }
+                    },
+                )
+                path = Path(directory) / "tune.json"
+                path.write_text(json.dumps(config))
+                with patch.dict(
+                    os.environ, {"CK_TILE_FMHA_FWD_CUSTOM_TUNE_CONFIG_FILE": str(path)}
+                ):
+                    _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [256], "simplified")
+                self.assertEqual({k.F_pipeline.tag for k in kernels}, tags)
+                self.assertEqual(
+                    {(k.F_tile.F_bm0, k.F_tile.F_bn0) for k in kernels},
+                    {(64, 64)} if tags else set(),
+                )
+
+
+class TestGfx125SplitKVHeadDims(unittest.TestCase):
+    def test_padded_pingpong_instances_take_whole_rows_off_16_bits(self):
+        # As the forward instances: a padded qr_tdm_pingpong split-KV instance takes any
+        # head dim of its bucket at fp16/bf16, whole 8-element rows at fp8 and MX.
+        kernels = get_fwd_splitkv_blobs(
+            targets=["gfx1250"],
+            kernel_filter="",
+            receipt=0,
+            mask_impl="simplified",
+            optdim_list=[-1],
+        )
+        seen = set()
+        for kernel in kernels:
+            if kernel.F_pipeline.tag != "qr_tdm_pingpong":
+                continue
+            if kernel.F_pipeline.F_dpad != "t" or kernel.F_pipeline.F_dvpad != "t":
+                continue
+            trait = get_fwd_splitkv_api_trait(kernel, kernel.F_tile.F_bn1)
+            wide = kernel.F_dtype in ("fp16", "bf16")
+            seen.add(wide)
+            self.assertEqual("a.hdim_q % 8 == 0" in trait.dcheck, not wide, kernel.name)
+            self.assertEqual(
+                "a.hdim_v % 8 == 0" in trait.dvcheck, not wide, kernel.name
+            )
+        self.assertEqual(seen, {True, False})
+
+    def test_pingpong_split_tiles_are_the_decode_and_plain_64_row_tiles(self):
+        # The forward dispatch's idle-grid tile (64 rows, 128-key trips, picked by the
+        # grid) is not a split-KV tile: split-KV drops the tiles' constraints.
+        kernels = get_fwd_splitkv_blobs(
+            targets=["gfx1250"],
+            kernel_filter="",
+            receipt=0,
+            mask_impl="simplified",
+            optdim_list=[-1],
+        )
+        tiles = {
+            (kernel.F_hdim, kernel.F_tile.F_bm0, kernel.F_tile.F_bn0)
+            for kernel in kernels
+            if kernel.F_pipeline.tag == "qr_tdm_pingpong"
+            and kernel.F_dtype == "bf16"
+            and kernel.F_tile.F_bm0 == 64
+        }
+        self.assertIn((128, 64, 64), tiles)
+        self.assertIn((192, 64, 64), tiles)
+        self.assertNotIn((128, 64, 128), tiles)
+        self.assertNotIn((192, 64, 128), tiles)
+
+
+if __name__ == "__main__":
+    unittest.main()
