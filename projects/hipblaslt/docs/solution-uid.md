@@ -82,6 +82,11 @@ python3 -m tensilelite.TensileGenerateUID path/to/logic.yaml --index 5 --inplace
 `--inplace`, the command prints the new canonical `0u` UID without modifying
 the file.
 
+`--index --inplace` rewrites the whole file in the LibraryLogic layout, so it
+can reorder keys in other solutions too, and it rejects list-format files. Use
+it to replace one duplicate UID in a file already in that layout, and check the
+diff. To add UIDs without touching any other line, use `--fill-missing` below.
+
 ## Fill in missing UIDs
 
 The logic-corpus lane requires a UID on every solution. To add the missing
