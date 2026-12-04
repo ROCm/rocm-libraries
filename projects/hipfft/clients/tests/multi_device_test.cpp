@@ -251,6 +251,8 @@ INSTANTIATE_TEST_SUITE_P(various_multi_gpu,
                                                                        fft_auto_allocation_off)),
                          accuracy_test::TestName);
 
+// Legacy "_multigpu_N" tokens, e.g., from older logs or bug reports, must still reproduce their
+// cases: they parse into the fields and Xt sub-format hipFFT used for them, on devices 0 to N-1.
 TEST(legacy_multigpu_token, parses_into_fields)
 {
     for(const auto& [legacy_token, iformat] :
