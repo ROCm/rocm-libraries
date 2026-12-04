@@ -339,7 +339,7 @@ class _PapTdmDescriptorRefreshWriter:
         self.recomputed_waveidx.append(wave_idx_sgpr)
         return _module_with_comment("papTdmRecomputeWaveIdx", "unit: recompute WaveIdx")
 
-    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
+    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx", *, updateOnly=False):
         self.init_waveidx.append(wave_idx_sgpr)
         return _module_with_comment("initTDMDescriptorWaveSeparated", "unit: init TDM descriptor")
 
@@ -1971,8 +1971,9 @@ class _PapSetRefreshWriter:
     def papTdmRecomputeWaveIdx(self, kernel, wave_idx_sgpr):
         return Module("recompute WaveIdx")
 
-    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
-        return self._record("init", tpa, tpb)
+    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx",
+                                       *, updateOnly=False):
+        return self._record("update" if updateOnly else "init", tpa, tpb)
 
     def tdmGlobalOffsetWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
         return self._record("offset", tpa, tpb)
@@ -2034,19 +2035,15 @@ def _expected_pap_calls(fuse, mx, steps, tail):
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
-def test_pap_refresh_rebuilds_every_set_before_offsetting_any(monkeypatch, fuse, num_waves, mx, owners):
-    """The scale pair of a separate-set row is refreshed on the A/B call, each bank restored once."""
+def test_pap_refresh_updates_every_set_before_offsetting_any(monkeypatch, fuse, num_waves, mx, owners):
+    """Every grouping refreshes in place; a separate-set row's scale pair rides the A/B call."""
     kernel = _pap_set_kernel(fuse, num_waves, mx)
     assert _PapSetRefreshWriter().papTdmDescriptorSetOwners(kernel) == owners
     out = _pap_set_calls(kernel, kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor, monkeypatch)
-    expected = _expected_pap_calls(fuse, mx, ("init", "offset", "k offset"), lambda pair: [])
+    expected = _expected_pap_calls(fuse, mx, ("update", "offset", "k offset"), lambda pair: [])
     assert [calls for calls, _ in out] == expected
-    restored = [re.findall(r"s_add_u32 s\[sgprtdm(\w+)Group0\+1\][^\n]*restore PAP LDS bank", text)
-                for _, text in out]
-    if fuse == 0:
-        assert restored == [["A"]] + ([["MXSA"]] if mx else [])
-    else:
-        assert restored == [owners] + ([[]] if mx else [])
+    # The refresh keeps every set's LDS address, so no bank is moved.
+    assert not [text for _, text in out if "restore PAP LDS bank" in text]
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
@@ -2145,11 +2142,35 @@ def test_pap_moves_each_descriptor_set_once(_gp_gfx1250, gfx1250_iim, assembler,
             # LdsOffsetA_Blk == 0 folds the bank helpers out: no set has a bank to move to.
             assert not [line for line in asm.splitlines() if any(c in line for c in comments)], comments
             continue
+        if comments == _NON_IDEMPOTENT_BANK_SITES["papTdmUpdateDescriptor"]:
+            # The refresh keeps each set's LDS address, so it moves no bank.
+            assert not hits
+            assert "PAP: re-enable TDM for the next tile" in asm
+            continue
         counts = {reg: hits.count(reg) for reg in hits}
         assert set(counts) == allocated, (comments, sorted(counts), sorted(allocated))
         assert len(set(counts.values())) == 1 and (not once or set(counts.values()) == {1}), (comments, counts)
     undefined = sorted(s for s in set(re.findall(r"\bsgprtdm\w*Incs\b", asm)) if resolved.get(s) is None)
     assert not undefined, "referenced with no .set: %s" % undefined
+
+
+def test_pap_rebuilds_current_descriptors_only_at_tail_entry(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """The NLL handoff leaves the next tile's descriptors in place; tail entry rebuilds the current tile's."""
+    sol, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, TDMFuse=0)
+    assert asm, "rejected or not emitted: %r" % capsys.readouterr().out
+    assert not sol.get("NoTailLoop") and not sol.get("HalfPLR")
+    refresh = "recompute WaveIdx for PAP TDM descriptor refresh"
+    handoff = asm.rindex("first PGR group for next persistent iter prefetched")
+    rebuild = asm.index("did PAP actually prefetch a persistent tile?", handoff)
+    assert refresh not in asm[handoff:rebuild]
+    done = re.search(r"^label_PapTailDescriptorDone\w*:", asm[rebuild:], re.M)
+    assert done, "tail descriptor reset has no join label"
+    tail = asm[rebuild:rebuild + done.start()]
+    assert tail.count(refresh) == 1
+    assert "Apply StreamK tail K-offset to TDM global addr" in tail
+    if sol.get("LdsOffsetA_Blk"):
+        assert "tail uses opposite physical LDS bank" in tail
+        assert "set TDM tail write bank opposite PAP" in tail
 
 
 _RAP_NO_MX = dict(_NO_MX_EMIT, ReuseAcrossPersistent=1, AssertSummationElementMultiple=128)
