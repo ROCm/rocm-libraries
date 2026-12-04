@@ -31,11 +31,12 @@
 #include "rocblaslt_secure_env.hpp"
 #include "rocroller_host.hpp"
 
-#include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <hip/hip_runtime.h>
 #include <iostream>
+#include <mutex>
 #include <string>
 
 namespace
@@ -47,6 +48,21 @@ namespace
     constexpr const char* kEnvScanUntil     = "HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL";
     constexpr const char* kEnvStopOnFirst   = "HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST";
     constexpr const char* kEnvCheckSynchronizer = "HIPBLASLT_CHECK_SYNCHRONIZER";
+
+    template <typename Write>
+    void logCheckNumericsSetupWarning(Write write) noexcept
+    {
+        try
+        {
+            std::lock_guard<std::mutex> lk(log_mutex);
+            auto*                       sink = get_logger_os();
+            write(sink ? *sink : std::cerr);
+        }
+        catch(...)
+        {
+            // A failed diagnostic write must not interrupt handle construction.
+        }
+    }
 } // namespace
 
 /*******************************************************************************
@@ -128,16 +144,12 @@ _rocblaslt_handle::_rocblaslt_handle()
     // restore defaults.
     if(check_numerics_scan_from > check_numerics_scan_until)
     {
-        std::lock_guard<std::mutex> lk(log_mutex);
-        std::ostream*               sink = get_logger_os();
-        if(!sink)
-            sink = &std::cerr;
-        *sink << hipblaslt_check_numerics_ts()
-              << "[hipBLASLt CHECK_NUMERICS] " << kEnvScanFrom << "="
-              << check_numerics_scan_from << " > " << kEnvScanUntil << "="
-              << check_numerics_scan_until
-              << " is inverted; resetting to defaults (full range scanned)."
-              << std::endl;
+        logCheckNumericsSetupWarning([&](std::ostream& sink) {
+            sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] " << kEnvScanFrom
+                 << "=" << check_numerics_scan_from << " > " << kEnvScanUntil << "="
+                 << check_numerics_scan_until
+                 << " is inverted; resetting to defaults (full range scanned)." << std::endl;
+        });
         check_numerics_scan_from  = 1u;
         check_numerics_scan_until = ~uint32_t(0);
     }
@@ -176,15 +188,15 @@ _rocblaslt_handle::_rocblaslt_handle()
                 check_numerics_flag = nullptr;
             }
             check_numerics = hipblaslt_check_numerics_mode_no_check;
-            std::lock_guard<std::mutex> lk(log_mutex);
-            std::ostream*               sink = get_logger_os();
-            if(!sink)
-                sink = &std::cerr;
-            *sink << hipblaslt_check_numerics_ts()
-                  << "[hipBLASLt CHECK_NUMERICS] scanner disabled: hipMalloc(4B) failed (hipError="
-                  << static_cast<int>(alloc_err != hipSuccess ? alloc_err : memset_err) << "). "
-                  << kEnvCheckNumerics
-                  << " was set but no scans will run for this handle." << std::endl;
+            logCheckNumericsSetupWarning([&](std::ostream& sink) {
+                sink << hipblaslt_check_numerics_ts()
+                     << "[hipBLASLt CHECK_NUMERICS] scanner disabled: "
+                     << (alloc_err != hipSuccess ? "hipMalloc" : "hipMemset")
+                     << "(4B) failed (hipError="
+                     << static_cast<int>(alloc_err != hipSuccess ? alloc_err : memset_err) << "). "
+                     << kEnvCheckNumerics << " was set but no scans will run for this handle."
+                     << std::endl;
+            });
         }
         else if(check_numerics_stop_on_first)
         {
@@ -209,16 +221,13 @@ _rocblaslt_handle::_rocblaslt_handle()
                     check_numerics_flag_host = nullptr;
                 }
                 check_numerics_flag_host_dev = nullptr;
-                std::lock_guard<std::mutex> lk(log_mutex);
-                std::ostream*               sink = get_logger_os();
-                if(!sink)
-                    sink = &std::cerr;
-                *sink << hipblaslt_check_numerics_ts()
-                      << "[hipBLASLt CHECK_NUMERICS] " << kEnvStopOnFirst
-                      << ": host-mapped mirror unavailable (hipError="
-                      << static_cast<int>(mapped_err)
-                      << "); host-peek auto-drain disabled. Explicit drains and"
-                      << " handle teardown still report the first NaN." << std::endl;
+                logCheckNumericsSetupWarning([&](std::ostream& sink) {
+                    sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] "
+                         << kEnvStopOnFirst << ": host-mapped mirror unavailable (hipError="
+                         << static_cast<int>(mapped_err)
+                         << "); host-peek auto-drain disabled. Explicit drains and"
+                         << " handle teardown still report the first NaN." << std::endl;
+                });
             }
         }
     }

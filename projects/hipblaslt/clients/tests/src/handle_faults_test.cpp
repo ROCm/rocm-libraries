@@ -545,6 +545,26 @@ namespace
         releaseLive();
     }
 
+    TEST(HandleFaults_CreateOptional, FailedMirrorAllocationKeepsDeviceCheck)
+    {
+        ASSERT_EQ(setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1), 0);
+        state = State{};
+        arm({"hipHostMalloc", 1, hipErrorMemoryAllocation});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        EXPECT_EQ(unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST"), 0);
+
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_NE(handle, nullptr);
+        EXPECT_EQ(state.live.size(), 3u);
+        if(status == HIPBLAS_STATUS_SUCCESS && handle)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty());
+        releaseLive();
+    }
+
     TEST(HandleFaults_Destroy, NoFaultFreesEverything)
     {
         hipblasLtHandle_t handle = createTracked();
