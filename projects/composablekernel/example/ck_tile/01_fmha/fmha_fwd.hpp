@@ -916,9 +916,12 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        kargs.uniform_seqlens = args.uniform_seqlens;
-        kargs.num_batch       = args.batch;
-        dim3 grids            = FmhaKernel::GridSize(args.batch,
+        if constexpr(FmhaKernel::kHasPingPongGroupKargs)
+        {
+            kargs.uniform_seqlens = args.uniform_seqlens;
+            kargs.num_batch       = args.batch;
+        }
+        dim3 grids = FmhaKernel::GridSize(args.batch,
                                           args.nhead_q,
                                           args.max_seqlen_q,
                                           args.hdim_v,

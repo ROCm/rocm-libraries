@@ -158,19 +158,23 @@ dropout, or group skip instances.
 
 `qr_tdm_sched` shares the gfx125 TDM architecture requirements with `qr_tdm`.
 The gfx125 forward inventories generate it for FP16/BF16 at D64/V64, D128/V128 and
-D192/V128 (row-major V; masks and LSE; no bias, dropout, soft cap or sink), where it
-runs prefill (`max_seqlen_q >= 128`) but for the queries `qr_tdm_pingpong` measured
-faster on (`gfx125_qr_tdm_pingpong_prefill_range` in `codegen/ops/fmha_fwd.py`; gfx1250
-BF16, pingpong's time over `qr_tdm_sched`'s):
+D192/V128 (row-major V; masks and LSE; no bias, dropout, soft cap or sink). FP16/BF16
+runs `qr_tdm_pingpong` by default; `qr_tdm_sched` takes the prefill it measured faster on
+(gfx1250 BF16, pingpong's time over `qr_tdm_sched`'s; `gfx125_qr_tdm_pingpong_prefill_range`
+in `codegen/ops/fmha_fwd.py`):
 
-| FP16/BF16 d64, d128, d192/128 query | pipeline |
+| FP16/BF16 d64, d128, d192/128, `max_seqlen_q >= 128`, plain features | pipeline |
 |---|---|
-| fewer than 128 query rows; a bias, dropout, soft cap, sink or column-major V; d128 with an O layout the async O store cannot address | `qr_tdm_pingpong` |
-| at least four 128-row query blocks per CU (`get_num_blocks(128) >= 4 * num_cus`) and `max_seqlen_q >= 2048` | `qr_tdm_pingpong` (d64 0.79..0.97, d128 0.93..1.01, d192 0.87..0.96) |
-| windows on both sides, 256 keys or fewer together | `qr_tdm_pingpong` (d128 0.64..1.05, d192 0.73..0.92, d64 0.86..1.04) |
-| d128 batch mode, `max_seqlen_q < 640` and `batch * nhead_q >= 2 * num_cus` | `qr_tdm_pingpong` |
-| d128 batch mode under a mask, `nhead_q / nhead_k` a multiple of 4, no left window or a causal one of 2048 keys or more | `qr_tdm_pingpong` (head clusters: 32/8 heads 0.80..0.97) |
-| other prefill | `qr_tdm_sched` (pingpong 1.03..1.34 on small grids) |
+| fewer 128-row query blocks than CUs, batch mode, d128 / d192 | `qr_tdm_pingpong` (0.86..0.99 / 0.71..0.98) |
+| at least four blocks per CU and `max_seqlen_q >= 2048` | `qr_tdm_pingpong` (0.79..1.01) |
+| any other grid | `qr_tdm_sched` (pingpong 1.00..1.34) |
+
+Inside `qr_tdm_sched`'s grids `qr_tdm_pingpong` keeps windows of 256 keys or fewer (both
+sides together; 0.64..1.05), d128 batch-mode masked GQA whose `nhead_q / nhead_k` is a
+multiple of 4 (head clusters; 0.80..0.97), d128 batch mode below 640 rows with two (batch,
+head) pairs per CU, and d64 group mode's one-tile batches (the persistent tile; 0.81..0.85).
+Everything else (fewer than 128 query rows, a bias, dropout, soft cap, sink or column-major
+V, other head dims) runs `qr_tdm_pingpong`.
 
 The pipeline itself also takes logits soft cap, elementwise bias and ALiBi, dropout and
 sink tokens (not generated here). Its

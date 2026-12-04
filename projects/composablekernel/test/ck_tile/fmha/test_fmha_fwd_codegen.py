@@ -358,7 +358,15 @@ def _check_sched_m64_twins(test, kernels):
 
 
 class _CompiledDispatcher:
-    def __init__(self, test, pool, kernels, filter_fn=None, mutate=None):
+    def __init__(
+        self, test, pool, kernels, filter_fn=None, mutate=None, fill_cus=False
+    ):
+        # fill_cus: a batch-mode fp16/bf16 d128 or d192 call of 128 rows or more whose
+        # grid would leave CUs idle (fewer 128-row blocks than the default 256 CUs, which
+        # runs qr_tdm_pingpong: GFX125_QR_TDM_PINGPONG_IDLE_GRID) runs on a device of as
+        # many CUs as blocks instead, unless the call names its num_cus. The tests of
+        # qr_tdm_sched's dispatch keep their small shapes that way.
+        self.fill_cus = fill_cus
         directory = tempfile.TemporaryDirectory(prefix="fmha-dispatch-host-")
         test.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -433,6 +441,17 @@ class _CompiledDispatcher:
         # (not the persistent option's instances: test_persistent_dispatch; nor the head
         # clusters': test_head_cluster_dispatch)
         fields = {**_BASE_FEATURES, "persistent": False, "head_cluster": 0, **fields}
+        # qr_tdm_pingpong's 64-row tile on 64-key trips, unless the call names bn0: its
+        # 128-key-trip one is the idle grids' (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64)
+        if (
+            fields.get("pipeline") == "qr_tdm_pingpong"
+            and fields.get("bm0") == 64
+            and fields.get("bn0") is None
+            and fields.get("dtype", "bf16") in ("fp16", "bf16")
+        ):
+            fields["bn0"] = 64
+        if fields.get("bn0", 0) is None:
+            del fields["bn0"]
         # qr_tdm_pingpong's bias / ALiBi, sink tokens and FP8 descales but per-tensor come
         # with the sequence padding only (qr_tdm_pingpong_tile_takes), which serves aligned
         # lengths too
@@ -464,7 +483,7 @@ class _CompiledDispatcher:
             )
         return matches.pop()
 
-    def run(self, device="gfx1250", num_cus=256, **changes):
+    def run(self, device="gfx1250", num_cus=None, **changes):
         case = dict(
             hdim_q=192,
             hdim_v=128,
@@ -507,6 +526,22 @@ class _CompiledDispatcher:
                 f"unknown dispatcher fields: {changes.keys() - case.keys()}"
             )
         case.update(changes)
+        if num_cus is None:
+            num_cus = 256
+            max_q = (
+                case["seqlen_q"] if case["max_seqlen_q"] < 0 else case["max_seqlen_q"]
+            )
+            hdim_v = case["hdim_v"] if case["arg_v"] < 0 else case["arg_v"]
+            hdim_q = case["hdim_q"] if case["arg_q"] < 0 else case["arg_q"]
+            if (
+                self.fill_cus
+                and not case["group"]
+                and case["dtype"] in ("fp16", "bf16")
+                and (hdim_q, hdim_v) in ((128, 128), (192, 128))
+                and max_q >= 128
+            ):
+                blocks = case["batch"] * case["nhead_q"] * -(-max_q // 128)
+                num_cus = min(num_cus, blocks)
         environment = dict(
             os.environ,
             HIP_VISIBLE_DEVICES="",
@@ -837,7 +872,7 @@ message(\"options:${{options}}\")
                     self.assertEqual(kernel.F_dtype, "bf16")
                     self.assertIn(
                         (kernel.F_tile.F_bm0, kernel.F_tile.F_bn0),
-                        {(16, 128), (64, 64), (128, 64)},
+                        {(16, 128), (64, 128), (64, 64), (128, 64)},
                     )
                     self.assertEqual(kernel.F_tile.F_bn1, 128)
                     self.assertEqual(kernel.F_tile.F_bk0max, 192)
@@ -865,10 +900,19 @@ message(\"options:${{options}}\")
                     {k.F_mode for k in candidates},
                     {100: {"batch"}, 200: {"group"}, 600: {"batch", "group"}}[receipt],
                 )
-                # Each mode has its 16-, 64- and 128-row tile; the 64-row one has no
-                # head-dim-padded instances (the general 128-row and the decode tile take
-                # those: qr_tdm_pingpong_tile_takes).
-                by_tile = Counter(k.F_tile.F_bm0 for k in candidates)
+                # Each mode has its 16-, 64- and 128-row tile, and the 64-row 128-key-trip
+                # tile of the grids that leave CUs idle (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64);
+                # the 64-row ones have no head-dim-padded instances (the general 128-row and
+                # the decode tile take those: qr_tdm_pingpong_tile_takes).
+                idle_grid = [
+                    k
+                    for k in candidates
+                    if (k.F_tile.F_bm0, k.F_tile.F_bn0) == (64, 128)
+                ]
+                self.assertTrue(idle_grid)
+                by_tile = Counter(
+                    k.F_tile.F_bm0 for k in candidates if k not in idle_grid
+                )
                 self.assertEqual(set(by_tile), {16, 64, 128})
                 self.assertEqual(by_tile[16], by_tile[128])
                 self.assertGreater(by_tile[128], by_tile[64])
@@ -882,11 +926,13 @@ message(\"options:${{options}}\")
 
     def test_d128_emits_pingpong_and_sched_tiles(self):
         # fp16/bf16 d128: qr_tdm_pingpong's tiles, the short-query ones (128 or 256 keys a
-        # trip), the 64-row one, the 128-row 128-key-trip one (long rows without a left
-        # window) and the 128-row one, next to qr_tdm_sched's prefill tiles; no qr_tdm
-        # instance.
+        # trip), the 64-row 128-key-trip one (grids that leave CUs idle), the 64-row one, the
+        # 128-row 128-key-trip one (long rows without a left window) and the 128-row one,
+        # next to qr_tdm_sched's prefill tiles; no qr_tdm instance.
         tiles = {(t.F_bm0, t.F_bn0) for t in _gfx125_qr_tdm_pingpong_tiles((128, 128))}
-        self.assertEqual(tiles, {(16, 128), (16, 256), (64, 64), (128, 128), (128, 64)})
+        self.assertEqual(
+            tiles, {(16, 128), (16, 256), (64, 128), (64, 64), (128, 128), (128, 64)}
+        )
         for receipt in (100, 200, 600):
             with self.subTest(receipt=receipt):
                 _, kernels = _generate(receipt, [128])
@@ -1291,7 +1337,10 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             optdim_list=[128, 192, 256] if optdims is None else optdims,
             mask_impl=mask_impl,
         )
-        return _CompiledDispatcher(self, pool, kernels, filter_fn, mutate), kernels
+        return (
+            _CompiledDispatcher(self, pool, kernels, filter_fn, mutate, fill_cus=True),
+            kernels,
+        )
 
     @staticmethod
     def pingpong_id(
@@ -1304,8 +1353,10 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         sink="f",
         dpad="f",
         packgqa="f",
+        bn0=None,
     ):
-        # qr_tdm_pingpong at d192 (what qr_tdm_sched does not take).
+        # qr_tdm_pingpong at d192 (what qr_tdm_sched does not take): its 64-key trips, but
+        # bn0=128 for the 64-row 128-key-trip tile of a grid that leaves CUs idle.
         return dispatch.expected_id(
             packgqa=packgqa,
             mode=mode,
@@ -1313,6 +1364,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             hdim=192,
             pipeline="qr_tdm_pingpong",
             bm0=bm0,
+            bn0=(128 if bm0 == 16 else 64) if bn0 is None else bn0,
             mask=mask,
             lse=lse,
             # (a padded head dim takes the fully padded instance: qr_tdm_pingpong_tile_takes)
@@ -1925,8 +1977,12 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 modes = sorted({kernel.F_mode for kernel in kernels})
                 for mode in modes:
                     group = int(mode == "group")
+                    # (group mode's 2 x 8 heads leave CUs idle: the 64-row 128-key-trip
+                    # tile; the batch-mode calls run on as many CUs as blocks, fill_cus)
+                    idle = dict(bm0=64, bn0=128) if group else {}
                     self.assertEqual(
-                        dispatch.run(group=group), [self.pingpong_id(dispatch, mode)]
+                        dispatch.run(group=group),
+                        [self.pingpong_id(dispatch, mode, **idle)],
                     )
                     self.assertEqual(
                         dispatch.run(group=group, seqlen_q=127),
@@ -1946,7 +2002,8 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                                 mode=mode,
                                 hdim=192,
                                 pipeline="qr_tdm_pingpong",
-                                bm0=128,
+                                bm0=64,
+                                bn0=128,
                                 mask="s_no",
                                 lse="f",
                                 spad="t",
@@ -2025,8 +2082,10 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
 
     def test_compiled_negative_control_detects_incorrect_short_q_gate(self):
         def mutate(api):
-            self.assertIn("a.max_seqlen_q >= 128", api)
-            return api.replace("a.max_seqlen_q >= 128", "a.max_seqlen_q >= 0")
+            # qr_tdm_sched's own gate (the idle-grid range names the same bound)
+            gate = "a.max_seqlen_q >= 128 && !("
+            self.assertIn(gate, api)
+            return api.replace(gate, "a.max_seqlen_q >= 0 && !(")
 
         # Below 128 rows the 64-row qr_tdm_pingpong tile takes the query; with the broken
         # gate qr_tdm_sched does.
@@ -3195,7 +3254,7 @@ int main() {
         pool, kernels = get_fwd_blobs(
             ["gfx1250"], "*d128_bf16*_qr_tdm_sched_*", 600, [128], "simplified"
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         for mask, lse in ((0, 0), (0, 1), (1, 0), (1, 1)):
             features = dict(
                 mode="batch",
@@ -3570,7 +3629,7 @@ int main() {
             [128, 192, 256],
             "simplified",
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         for dim in (128, 192):
             family_ids = {
                 value
@@ -3619,9 +3678,24 @@ int main() {
                         )
                         args = dict(hdim_q=dim, group=group, mask=mask, lse=lse)
                         self.assertEqual(dispatch.run(**args), [candidate])
-                        # pingpong takes a sink pointer without sink tokens
+                        # pingpong takes a sink pointer without sink tokens (group mode's
+                        # 2 x 8 heads leave CUs idle: d128 and d192 on the 64-row
+                        # 128-key-trip tile)
+                        with_sink = (
+                            dispatch.expected_id(
+                                hdim=dim,
+                                pipeline="qr_tdm_pingpong",
+                                bm0=64,
+                                bn0=128,
+                                spad="t",
+                                dpad="f",
+                                **features,
+                            )
+                            if group and dim in (128, 192)
+                            else pingpong
+                        )
                         self.assertEqual(
-                            dispatch.run(**args, has_sink_ptr=1), [pingpong]
+                            dispatch.run(**args, has_sink_ptr=1), [with_sink]
                         )
                         # 256 x 8 (batch, head) pairs: d128 batch mode below 640 rows is
                         # pingpong's (GFX125_QR_TDM_PINGPONG_RANGE), the rest qr_tdm_sched's
@@ -3679,7 +3753,7 @@ int main() {
             [128],
             "simplified",
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         pingpong_ids = {
             index
             for k, index in dispatch.kernel_ids
@@ -3791,7 +3865,9 @@ int main() {
                         sink="f",
                     )
                     # qr_tdm_pingpong: up to 16 rows its 16-row tile, below 128 its 64-row
-                    # one, else its 128-row 128-key-trip one (masked too: no left window)
+                    # one, else its 128-row 128-key-trip one (masked too: no left window);
+                    # on a grid of fewer 128-row blocks than CUs (2 x 8 heads up to 15 query
+                    # tiles on 256 CUs) its 64-row 128-key-trip one
                     for size in (
                         1,
                         16,
@@ -3805,12 +3881,15 @@ int main() {
                         4096,
                         8192,
                     ):
-                        bm0 = 16 if size <= 16 else 64 if size < 128 else 128
+                        idle_grid = size >= 128 and 2 * 8 * -(-size // 128) < 256
+                        bm0 = (
+                            16 if size <= 16 else 64 if size < 128 or idle_grid else 128
+                        )
                         extra = (
                             {"bn0": _short_q_bn0(64 if group else 128)}
                             if bm0 == 16
                             else {"bn0": 128}
-                            if bm0 == 128
+                            if bm0 == 128 or idle_grid
                             else {}
                         )
                         # one query per head packs the 4 query heads of a KV head
@@ -3837,11 +3916,12 @@ int main() {
                             lse=lse,
                         )
                         self.assertEqual(dispatch.run(**args), [expected], size)
+            # (the default 2 x 8 heads x 128 rows: an idle grid)
             candidate = dispatch.expected_id(
                 mode=mode,
                 hdim=128,
                 pipeline="qr_tdm_pingpong",
-                bm0=128,
+                bm0=64,
                 bn0=128,
                 spad="t" if group else "f",
                 dpad="f",
@@ -4124,8 +4204,9 @@ int main() {
             pool,
             kernels,
             filter_fn=lambda trait: trait.pipeline_tag != _SCHED_PIPELINE,
+            fill_cus=True,
         )
-        full = _CompiledDispatcher(self, pool, kernels)
+        full = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         sched_ids = {i for k, i in full.kernel_ids if _is_sched_kernel(k)}
 
         def kernel(
@@ -4256,7 +4337,7 @@ int main() {
         self.assertEqual(
             {k.F_pipeline.tag for k in kernels}, {"qr_tdm_pingpong", "qr_tdm_sched"}
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         sched_ids = {i for k, i in dispatch.kernel_ids if _is_sched_kernel(k)}
 
         def kernel(
@@ -4265,7 +4346,7 @@ int main() {
             # the calls below with a 16-row tile have >= 512 keys (its long trips); the
             # 128-row tile takes 128-key trips without a left window, else 64-key ones
             if bn0 is None:
-                bn0 = _short_q_bn0(512) if bm0 == 16 else 128 if bm0 == 128 else None
+                bn0 = _short_q_bn0(512) if bm0 == 16 else 128 if bm0 == 128 else 64
             return dispatch.expected_id(
                 hdim=128,
                 mode="batch",
@@ -4411,11 +4492,12 @@ int main() {
         # d128 at 1024 query rows: fp8 on a small grid (fewer than 256 x num_cus query
         # rows over the (batch, head) pairs) and MX prefill on any grid run
         # qr_tdm_fp8_sched, fp8 on a big grid pingpong's first 128-row tile; fp16/bf16
-        # qr_tdm_sched on either grid (unmasked, below 2048 rows).
+        # qr_tdm_sched on the big grid (unmasked, below 2048 rows) and qr_tdm_pingpong's
+        # 64-row 128-key-trip tile on the small one (fewer 128-row blocks than CUs).
         grid = dict(batch=1, nhead_q=8, nhead_k=8) if small else dict(batch=64)
         for dtype, qscale, qscale_name, sched_tag, sched_here in (
-            ("bf16", 0, "no", "qr_tdm_sched", True),
-            ("fp16", 0, "no", "qr_tdm_sched", True),
+            ("bf16", 0, "no", "qr_tdm_sched", not small),
+            ("fp16", 0, "no", "qr_tdm_sched", not small),
             ("fp8", 1, "pertensor", "qr_tdm_fp8_sched", small),
             ("fp8bf16", 1, "pertensor", "qr_tdm_fp8_sched", small),
             ("mxfp8", 4, "mx", "qr_tdm_fp8_sched", True),
@@ -4448,6 +4530,15 @@ int main() {
                 features = dict(dtype=dtype, hdim=128, mode="batch", qscale=qscale_name)
                 if sched_here:
                     expected = dispatch.expected_id(pipeline=sched_tag, **features)
+                elif dtype in ("bf16", "fp16"):
+                    expected = dispatch.expected_id(
+                        pipeline="qr_tdm_pingpong",
+                        bm0=64,
+                        bn0=128,
+                        dpad="f",
+                        spad="f",
+                        **features,
+                    )
                 else:
                     expected = dispatch.expected_id(
                         pipeline="qr_tdm_pingpong",
@@ -4474,7 +4565,7 @@ int main() {
                             (seqlen_k, num_cus),
                         )
 
-    def test_d128_small_grid_dispatches_to_sched(self):
+    def test_d128_small_grid_dispatch(self):
         self.check_d128_grid_dispatch(small=True)
 
     def test_d128_big_grid_dispatches_fp8_to_pingpong(self):
@@ -4550,7 +4641,7 @@ int main() {
                 and not k.F_tile.F_persistent  # the persistent option has no skip
             },
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         sched_ids = {i for k, i in dispatch.kernel_ids if _is_sched_kernel(k)}
         for hdim, hdim_v in ((64, 64), (128, 128), (192, 128)):
             for seqlen_q, bm0 in ((16, 16), (100, 64), (512, 128)):
@@ -4563,9 +4654,10 @@ int main() {
                     )
                     if bm0 == 16:
                         features["bn0"] = _short_q_bn0(256, (hdim, hdim_v))
-                    elif hdim == 128:
-                        # 64-row tile: 64-key trips; 128-row: 128-key trips
-                        features["bn0"] = 128 if bm0 == 128 else 64
+                    elif bm0 == 128 and hdim != 64:
+                        # 2 x 8 heads x 4 query tiles leave CUs idle: d128 and d192 on the
+                        # 64-row 128-key-trip tile
+                        features.update(bm0=64, bn0=128)
                     self.assertEqual(
                         dispatch.run(group=1, skip=1, **args),
                         [

@@ -224,6 +224,20 @@ int override_num_splits_if_necessary(int batch,
     return num_splits;
 }
 
+// (the MHA form: every query head its own KV head)
+inline int override_num_splits_if_necessary(int batch,
+                                            int nhead,
+                                            int max_seqlen_q,
+                                            int max_seqlen_k,
+                                            int hdim_q,
+                                            int hdim_v,
+                                            float p_drop,
+                                            int num_splits)
+{
+    return override_num_splits_if_necessary(
+        batch, nhead, nhead, max_seqlen_q, max_seqlen_k, hdim_q, hdim_v, p_drop, num_splits);
+}
+
 template <typename SMPLComputeDataType>
 void copy_attention_scores_with_sink(const ck_tile::HostTensor<SMPLComputeDataType>& s_host_ref,
                                      const ck_tile::HostTensor<SMPLComputeDataType>& sink_host,

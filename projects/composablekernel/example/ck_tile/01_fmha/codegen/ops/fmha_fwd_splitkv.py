@@ -1215,7 +1215,10 @@ class KernelComponentFactoryGfx117(KernelComponentFactoryGfx12):
 
 
 # qr_tdm_pingpong's split-KV head dims (hdim, hdim_v): the forward kernel's
-GFX125_QR_TDM_PINGPONG_SPLITKV_HDIMS = GFX125_QR_TDM_PINGPONG_HDIMS
+# (not d512: the split-KV combine pipeline, untouched here, has no occupancy for it)
+GFX125_QR_TDM_PINGPONG_SPLITKV_HDIMS = tuple(
+    h for h in GFX125_QR_TDM_PINGPONG_HDIMS if h != (512, 512)
+)
 
 
 # Split-KV buckets that only qr_tdm_pingpong's instances were made for: the calls it refuses

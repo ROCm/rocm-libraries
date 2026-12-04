@@ -2676,6 +2676,12 @@ GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 # 128..512 rows -1..+1% dense, up to +9% causal; 1k..8k +2..10%; 16k..128k +1..8%, where the
 # 64-key trips lost 4..6% to qr_tdm_sched).
 GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
+# Head dims with a 64-row tile on 128-key trips for grids that leave CUs idle on 128-row
+# tiles (fewer 128-row blocks than CUs), under the long trips' window rule: twice the blocks,
+# each trip's sync and transfers over 128 keys (gfx1250 bf16, 8 heads x 2k rows / 4 heads x 4k
+# / 8 heads x 1k, over the 128-row tile: d128 +10..16%, d192 +10..14%; d64 -6..-14%, not
+# generated). Not from as many blocks as CUs on (dense -9..-33%).
+GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64 = ((128, 128), (192, 128))
 # ... and under a causal left window (window_size_right 0) of this many keys or more: narrower
 # windows keep the 64-key trips (a block walks few keys). gfx1250 bf16 d128, window 2048, 128-
 # over 64-key trips: 8 heads x 1..2 batches x 2k..8k rows +0..6%, 32/8 heads 16k..64k rows
@@ -2699,35 +2705,41 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
     )
 
 
-# fp16/bf16 prefill (128 query rows or more) at d64, d128 and d192/128 runs qr_tdm_sched
-# (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES) but for the queries qr_tdm_pingpong
-# measured faster on. gfx1250 bf16, 67 prefill shapes (1..2 batches x 8 heads, 32/8 and 128/8
-# GQA heads, group mode; 256..65536 rows; dense, causal, window 2048), pingpong's time over
-# qr_tdm_sched's:
-# - a grid of at least four 128-row query blocks a CU with 2048 rows or more, any head dim,
-#   mode and mask: several blocks a CU overlap one's softmax with another's gemms and keep
-#   the TDM transfers streaming. d64 0.79..0.97, d128 0.93..1.01, d192 0.87..0.96. Smaller
-#   grids and shorter rows run qr_tdm_sched (pingpong 1.03..1.34).
+# gfx1250 fp16/bf16 dispatch at d64, d128 and d192/128: qr_tdm_pingpong, but qr_tdm_sched
+# (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES, develop's instances) where it measured
+# faster: prefill (128 query rows or more, no bias / dropout / soft cap / sink) on mid-size
+# grids. gfx1250 bf16 against #14826's qr_tdm_sched, pingpong's time over sched's:
+#
+#   grid (128-row query blocks)             pingpong / sched             runs
+#   fewer blocks than CUs, batch mode       d128 0.86..0.99, d192 0.71..0.98   pingpong
+#     (d64, and group mode)                 1.00..1.34                   sched
+#   one to four blocks a CU                 1.00..1.15                   sched
+#   four blocks a CU and more, < 2048 rows  1.02..1.14                   sched
+#   four blocks a CU and more, 2048+ rows   0.79..1.01                   pingpong
+#
+# and inside qr_tdm_sched's grids qr_tdm_pingpong keeps:
+#   windows of 256 keys or fewer (both sides together)   d128 0.64..1.05, d192 0.66..0.92,
+#                                                         d64 0.79..1.04
+#   d128 batch mode, masked GQA in head clusters          0.80..0.97 (32/8 heads)
+#   d128 batch mode below 640 rows with two (batch, head) pairs a CU (develop's rule)
+#   d64 group mode's one-tile batches (the persistent tile)   0.81..0.85
 GFX125_QR_TDM_PINGPONG_BIG_GRID = (
     f"{_LL}(get_num_blocks(128)) >= {_LL}(4) * num_cus && a.max_seqlen_q >= 2048"
 )
-# - d128 batch-mode GQA under a mask with GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER query heads a
-#   cluster, on the 128-key-trip tile (the head-cluster tile reads a KV head's keys once a
-#   cluster): 32/8 heads 0.80..0.97, 128/8 heads from 8192 rows 0.95..0.97 (1024 rows 1.05).
-# - windows on both sides of 256 keys or fewer together, any of the three head dims and
-#   either mode: a query tile walks one to three key tiles, where pingpong's 64-row tiles
-#   bring more blocks a CU (gfx1250 bf16, 2 x 8 .. 32 x 16 heads, 1024..4096 rows, 16..128
-#   keys a side: d128 0.64..0.75 up to 64 keys a side and 0.91..1.05 at 128, d192 0.73..0.92,
-#   d64 0.86..1.04). Wider ones (256..512 keys a side) run qr_tdm_sched (pingpong
-#   0.95..1.49).
 GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW = (
     "a.window_size_left >= 0 && a.window_size_right >= 0"
     " && a.window_size_left + a.window_size_right <= 256"
 )
+# A grid of fewer 128-row blocks than CUs, without a left window or under a causal one of
+# 2048 keys or more: the 64-row 128-key-trip tile (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64) fills
+# the idle CUs (8..32 heads x 1..4 batches, 128..4096 rows).
+GFX125_QR_TDM_PINGPONG_IDLE_GRID = (
+    f"{_gfx125_qr_tdm_pingpong_long_trips()} && get_num_blocks(128) < num_cus"
+)
 
 
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
-    """The fp16/bf16 queries of 128 rows or more qr_tdm_pingpong keeps from qr_tdm_sched."""
+    """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched (the table above)."""
     ranges = [GFX125_QR_TDM_PINGPONG_BIG_GRID, GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW]
     if hdim_pair in GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS:
         # the persistent tile's one-tile batches (gfx1250 bf16 d64, 1152 batches x 2 heads x
@@ -2736,6 +2748,8 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
             "t.is_group_mode && t.mask_type == mask_enum::no_mask && "
             f"{GFX125_QR_TDM_PINGPONG_PERSISTENT}"
         )
+    if hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
+        ranges.append(f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}")
     if hdim_pair == (128, 128):
         n = GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER
         ranges += [
@@ -2946,6 +2960,17 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8=False, mx=False):
             F_persistent=True,
         )
         tiles = tiles[:1] + (narrow, persistent) + tiles[1:]
+    if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
+        # ahead of the 64-row tile: 128-key trips on a grid that leaves CUs idle
+        idle_grid = _gfx125_qr_tdm_pingpong_tile(
+            hdim_pair,
+            64,
+            128,
+            wide_slice,
+            GFX125_QR_TDM_PINGPONG_IDLE_GRID,
+            k_row=k_row,
+        )
+        tiles = (idle_grid,) + tiles
     return short_tiles + tiles
 
 

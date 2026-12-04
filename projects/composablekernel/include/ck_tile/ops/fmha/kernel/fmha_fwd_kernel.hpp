@@ -319,11 +319,12 @@ struct FmhaFwdKernel
     static constexpr index_t kAsyncOStoreBytes          = 16;
     static constexpr index_t kAsyncOStoreVec            = kAsyncOStoreBytes / sizeof(ODataType);
     static constexpr uint64_t kAsyncOTileSpanLimitBytes = uint64_t{1} << 32;
-    // Match qr_tdm plus the validated sched D128 variant (the only one generated).
-    // GetTileIndex additionally requires batch BHSD, square causal attention, one V
-    // tile, and no dropout for this order.
+    // Match qr_tdm plus the validated sched D64/D128 variants. Sched D192 keeps
+    // the existing head-major remap. GetTileIndex additionally requires batch
+    // BHSD, square causal attention, one V tile, and no dropout for this order.
     static constexpr bool kUseBatchLocalCausalOrder =
-        detail::uses_qr_tdm_lds_arena_v<FmhaPipeline> || kIsTdmSchedD128;
+        detail::uses_qr_tdm_lds_arena_v<FmhaPipeline> || kIsTdmSchedD128 ||
+        (kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 64);
 
     // This family was measured without LSE output. Keep LSE-writing variants
     // on their existing mapping until their performance is validated separately.
@@ -577,6 +578,16 @@ struct FmhaFwdKernel
         ck_tile::index_t split_stride_lse = 0;
     };
 
+    // qr_tdm_pingpong in group mode: the caller's hint that the batches' query and key lengths
+    // are about equal (see HasUniformSequenceLengths), and the batches (a persistent
+    // pipeline's items are num_batch x num_head_q).
+    struct FmhaFwdPingPongGroupKargs
+    {
+        bool uniform_seqlens       = false;
+        ck_tile::index_t num_batch = 0;
+    };
+    static constexpr bool kHasPingPongGroupKargs = kPipelineName == "qr_tdm_pingpong";
+
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
           std::conditional_t<BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS,
@@ -639,7 +650,9 @@ struct FmhaFwdKernel
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kSkipMinSeqlenQ, FmhaFwdSkipMinSeqlenQKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<7>>,
-          std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<8>>
+          std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<8>>,
+          std::
+              conditional_t<kHasPingPongGroupKargs, FmhaFwdPingPongGroupKargs, FmhaFwdEmptyKargs<9>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -649,11 +662,6 @@ struct FmhaFwdKernel
         // Optional per-sequence and cumulative logical (excluding padding) sequence length arrays
         const int32_t* cu_seqlen_q_ptr = nullptr;
         const int32_t* cu_seqlen_k_ptr = nullptr;
-
-        // the batches' query and key lengths are about equal (see HasUniformSequenceLengths)
-        bool uniform_seqlens = false;
-        // the batches (a persistent pipeline's items are num_batch x num_head_q)
-        ck_tile::index_t num_batch = 0;
     };
 
     using Kargs = std::conditional_t<kIsGroupMode, FmhaFwdGroupModeKargs, FmhaFwdBatchModeKargs>;
@@ -1239,6 +1247,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for min_seqlen_q
                     {},               // placeholder for max_logits
                     {},               // placeholder for split-kv
+                    {},               // placeholder for qr_tdm_pingpong's group hints
                     reinterpret_cast<const int32_t*>(seqstart_q_ptr),
                     reinterpret_cast<const int32_t*>(seqstart_k_ptr),
                     reinterpret_cast<const int32_t*>(seqlen_q_ptr),
@@ -1732,32 +1741,28 @@ struct FmhaFwdKernel
             }
         }
 
-        if constexpr(kMergeNumHeadGroupsSeqLenQ)
+        if constexpr(kPipelineName == "qr_tdm_pingpong")
         {
             const auto reject = [&](const char* reason) {
                 if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
-                    CK_TILE_ERROR("FMHA fwd ", kPipelineName, ": ", reason);
+                    CK_TILE_ERROR("FMHA fwd qr_tdm_pingpong: ", reason);
                 return false;
             };
-            // Merged heads must form one row stride: a single query, or seqlen_q-row heads.
-            const auto s  = kargs.seqlen_q;
-            bool foldable = s == 1 || (kargs.nhead_stride_q == s * kargs.stride_q &&
-                                       kargs.nhead_stride_o == s * kargs.stride_o);
-            if constexpr(kStoreLSE)
-                foldable = foldable && (s == 1 || kargs.nhead_stride_lse == s);
-            // (qr_tdm_pingpong addresses its merged rows' MX scales by head)
-            if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX &&
-                         kPipelineName != "qr_tdm_pingpong")
-                foldable = foldable &&
-                           (s == 1 || kargs.nhead_stride_q_descale == s * kargs.stride_q_descale);
-            if(!foldable)
-                return reject("merged query heads need foldable Q/O/LSE/scale strides.");
-            if(s * kargs.nhead_ratio_qk > FmhaPipeline::kM0)
-                return reject("merged query heads must fit one tile of query rows.");
-            if(kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
-                return reject("merged query heads do not support cu_seqlen_q/k_ptr.");
-            if constexpr(kPipelineName == "qr_tdm_pingpong")
+            if constexpr(kMergeNumHeadGroupsSeqLenQ)
             {
+                // Merged heads must form one row stride: a single query, or seqlen_q-row heads
+                // (the merged rows' MX scales are addressed by head).
+                const auto s  = kargs.seqlen_q;
+                bool foldable = s == 1 || (kargs.nhead_stride_q == s * kargs.stride_q &&
+                                           kargs.nhead_stride_o == s * kargs.stride_o);
+                if constexpr(kStoreLSE)
+                    foldable = foldable && (s == 1 || kargs.nhead_stride_lse == s);
+                if(!foldable)
+                    return reject("merged query heads need foldable Q/O/LSE strides.");
+                if(s * kargs.nhead_ratio_qk > FmhaPipeline::kM0)
+                    return reject("merged query heads must fit one tile of query rows.");
+                if(kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
+                    return reject("merged query heads do not support cu_seqlen_q/k_ptr.");
                 // its merged rows under a mask are the heads' single query, each taking that
                 // query's key range (any window; see the kernel's FmhaMask)
                 if constexpr(kHasMask)
@@ -1765,6 +1770,12 @@ struct FmhaFwdKernel
                     if(s != 1)
                         return reject("merged query heads take a mask on a single query only.");
                 }
+            }
+            // Group mode MX: each batch's V scale rows start at seqstart_v_scale_ptr[batch].
+            if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX && kIsGroupMode)
+            {
+                if(kargs.seqstart_v_scale_ptr == nullptr)
+                    return reject("group mode MX needs seqstart_v_scale_ptr.");
             }
         }
 
@@ -1789,6 +1800,24 @@ struct FmhaFwdKernel
                 if(kargs.block_scale_size_q <= 0 || kargs.block_scale_size_kv <= 0)
                     return reject("block_scale_size_q and block_scale_size_kv must be positive.");
             }
+            if constexpr(kMergeNumHeadGroupsSeqLenQ)
+            {
+                // Merged heads must form one row stride: a single query, or seqlen_q-row heads.
+                const auto s  = kargs.seqlen_q;
+                bool foldable = s == 1 || (kargs.nhead_stride_q == s * kargs.stride_q &&
+                                           kargs.nhead_stride_o == s * kargs.stride_o);
+                if constexpr(kStoreLSE)
+                    foldable = foldable && (s == 1 || kargs.nhead_stride_lse == s);
+                if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX)
+                    foldable = foldable && (s == 1 || kargs.nhead_stride_q_descale ==
+                                                          s * kargs.stride_q_descale);
+                if(!foldable)
+                    return reject("merged query heads need foldable Q/O/LSE/scale strides.");
+                if(s * kargs.nhead_ratio_qk > FmhaPipeline::kM0)
+                    return reject("merged query heads must fit one tile of query rows.");
+                if(kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
+                    return reject("merged query heads do not support cu_seqlen_q/k_ptr.");
+            }
             if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX)
             {
                 // Q/K E8M0 rows are read per lane as int32s (D128/D256) or an int16 (D64).
@@ -1803,18 +1832,11 @@ struct FmhaFwdKernel
                         bits(kargs.batch_stride_q_descale) | bits(kargs.batch_stride_k_descale);
                 if(offsets % FmhaPipeline::kMxQkScaleAlign != 0)
                     return reject("MX Q/K descale pointers and strides must align to a scale row.");
-            }
-        }
-
-        // Group mode MX: each batch's V scale rows start at seqstart_v_scale_ptr[batch] (every
-        // MX pipeline reads it, qr_tdm_fp8_sched's and qr_tdm_pingpong's)
-        if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX && kIsGroupMode)
-        {
-            if(kargs.seqstart_v_scale_ptr == nullptr)
-            {
-                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
-                    CK_TILE_ERROR("FMHA fwd: group mode MX needs seqstart_v_scale_ptr.");
-                return false;
+                if constexpr(kIsGroupMode)
+                {
+                    if(kargs.seqstart_v_scale_ptr == nullptr)
+                        return reject("group mode MX needs seqstart_v_scale_ptr.");
+                }
             }
         }
 
@@ -1946,7 +1968,7 @@ struct FmhaFwdKernel
     // Uniform sequence lengths allow locality-oriented XCD partitioning. Causal
     // tiles within one sequence still have different amounts of work. Group mode
     // has per-batch lengths, so whole-batch XCD segments could leave the XCDs
-    // unbalanced; it takes the partitioning only when the caller vouches for
+    // unbalanced; qr_tdm_pingpong takes the partitioning when the caller vouches for
     // about equal lengths (uniform_seqlens). There the round-robin would spread
     // the m-tiles of a (batch, head) over the XCDs, and each XCD's L2 would fetch
     // their K/V again (gfx1250, 2 heads x 1152 batches of 128 queries over ~772
@@ -1956,10 +1978,12 @@ struct FmhaFwdKernel
     // 15-60 us kernels.
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
     {
-        if constexpr(kIsGroupMode)
+        if constexpr(kIsGroupMode && kHasPingPongGroupKargs)
             return kargs.uniform_seqlens && kargs.seqlen_q_ptr == nullptr &&
                    kargs.seqlen_k_ptr == nullptr && kargs.cu_seqlen_q_ptr == nullptr &&
                    kargs.cu_seqlen_k_ptr == nullptr;
+        else if constexpr(kIsGroupMode)
+            return false;
         else
             return kargs.cu_seqlen_q_ptr == nullptr && kargs.cu_seqlen_k_ptr == nullptr;
     }
@@ -2015,11 +2039,8 @@ struct FmhaFwdKernel
         if constexpr(kEnableHeadMajor && kHasMask && !kIsGroupMode && !kHasDropout &&
                      detail::uses_global_causal_order_v<FmhaPipeline>)
         {
-            // Square causal, with or without a left window (a tile's keys grow with its rows up
-            // to the window): visit the longest tiles across all batches and heads first.
-            const bool square_window =
-                kargs.seqlen_q == kargs.seqlen_k && kargs.window_size_right == 0;
-            if(features.is_bhsd && square_window && grid.num_v_tiles == 1)
+            // Square causal: visit the longest tiles across all batches and heads first.
+            if(features.is_bhsd && features.square_causal && grid.num_v_tiles == 1)
             {
                 const index_t num_bh    = grid.num_heads * grid.num_batches;
                 const index_t linear_id = FmhaFwdLinearWorkgroupId(grid, block);
@@ -2031,6 +2052,25 @@ struct FmhaFwdKernel
                                            index_t{0},
                                            amd_wave_read_first_lane(bh - i_batch * grid.num_heads),
                                            amd_wave_read_first_lane(i_batch));
+            }
+            // qr_tdm_pingpong: the same order under any left window, generic masks too (a
+            // tile's keys grow with its rows up to the window).
+            if constexpr(kPipelineName == "qr_tdm_pingpong")
+            {
+                if(features.is_bhsd && kargs.seqlen_q == kargs.seqlen_k &&
+                   kargs.window_size_right == 0 && grid.num_v_tiles == 1)
+                {
+                    const index_t num_bh    = grid.num_heads * grid.num_batches;
+                    const index_t linear_id = FmhaFwdLinearWorkgroupId(grid, block);
+                    const index_t rank      = linear_id / num_bh;
+                    const index_t bh        = linear_id - rank * num_bh;
+                    const index_t i_batch   = bh / grid.num_heads;
+                    return ck_tile::make_tuple(
+                        amd_wave_read_first_lane(grid.num_qv_tiles - 1 - rank),
+                        index_t{0},
+                        amd_wave_read_first_lane(bh - i_batch * grid.num_heads),
+                        amd_wave_read_first_lane(i_batch));
+                }
             }
         }
 
