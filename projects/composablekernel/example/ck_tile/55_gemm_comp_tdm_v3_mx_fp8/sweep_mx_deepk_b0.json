@@ -1,0 +1,88 @@
+{
+ "_comment": "MX FP8 512x7168x16384 (deep K), B0: cluster-fused split-K kb4 (K splits in the cluster z, cluster-scope fences) with the branch-free full-tile reduce (rfast), and the band-by-band staged partial (staged). 256x224 4x1 tiles, 2x2 cluster. The 4x1 split-K kernel has 2 SGPR spills outside the K loop: run with --allow-spills 8.",
+ "default_defines": [
+  "-DCK_EX55_WMMA_K16=1",
+  "-DCK_EX55_MX_SCALE_WIDE=1",
+  "-DCK_EX55_A_ROW_PREFETCH=1"
+ ],
+ "variants": [
+  {
+   "name": "rfast",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_CB=2",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_SPLITK_COOP=1",
+    "-DCK_EX55_W4X1",
+    "-DCK_TILE_EXP_COOP_CLUSTER=1",
+    "-DCK_TILE_EXP_COOP_RFAST=1"
+   ]
+  },
+  {
+   "name": "staged",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_CB=2",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_SPLITK_COOP=1",
+    "-DCK_EX55_W4X1",
+    "-DCK_TILE_EXP_COOP_CLUSTER=1",
+    "-DCK_TILE_EXP_COOP_RFAST=1",
+    "-DCK_TILE_EXP_COOP_STAGED=1"
+   ]
+  },
+  {
+   "name": "staged_ts",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_CB=2",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_SPLITK_COOP=1",
+    "-DCK_EX55_W4X1",
+    "-DCK_TILE_EXP_COOP_CLUSTER=1",
+    "-DCK_TILE_EXP_COOP_RFAST=1",
+    "-DCK_TILE_EXP_COOP_STAGED=1",
+    "-DCK_TILE_EXP_TIMESTAMPS=1"
+   ]
+  }
+ ],
+ "arms": [
+  {
+   "tile": "256x224x256",
+   "warps": "4x1",
+   "wt": 16,
+   "cluster": "2x2",
+   "k_batch": 4,
+   "shapes": [
+    [
+     512,
+     7168,
+     16384
+    ]
+   ]
+  }
+ ],
+ "shapes": [
+  [
+   512,
+   7168,
+   16384
+  ]
+ ],
+ "c_dtype": "bf16",
+ "rounds": 7,
+ "warmup": 50,
+ "repeat": 100
+}
