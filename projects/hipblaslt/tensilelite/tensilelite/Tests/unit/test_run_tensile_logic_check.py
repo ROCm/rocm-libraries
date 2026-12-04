@@ -286,10 +286,18 @@ def test_every_module_logic_decides_with_runs_the_lane_and_checks_everything(
     # corpus. Either alone lets a change to that module skip validation.
     root = _SCRIPT.parents[1]
     package = root / "tensilelite" / "tensilelite"
-    sources = sorted((package / "logic").glob("*.py")) + [
-        package / "SolutionStructs" / "Validators" / "MatrixInstruction.py",
-        package / "SolutionStructs" / "Validators" / "WorkGroup.py",
-    ]
+    logic = sorted((package / "logic").rglob("*.py"))
+    validatorDir = package / "SolutionStructs" / "Validators"
+    validators = sorted(
+        {
+            p
+            for s in logic
+            for p in _tensilelite_imports(package, s)
+            if p.parent == validatorDir and p.name != "__init__.py"
+        }
+    )
+    assert {"MatrixInstruction.py", "WorkGroup.py"} <= {p.name for p in validators}, validators
+    sources = logic + validators
     imported = {
         p.relative_to(package).as_posix() for s in sources for p in _tensilelite_imports(package, s)
     }
