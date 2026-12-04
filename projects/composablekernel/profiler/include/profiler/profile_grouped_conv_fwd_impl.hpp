@@ -323,6 +323,9 @@ bool profile_grouped_conv_fwd_impl(int do_verification,
         {
             num_kernel++;
 
+            // re-init output to zero before profiling next kernel
+            out_device_buf.SetZero();
+
             // List instances mode - just print and continue
             if(list_instances)
             {
