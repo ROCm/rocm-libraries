@@ -210,6 +210,9 @@ class _SetupNewTilePapTdmWriter:
     def graWorkGroup(self, *args):
         return self._module("graWorkGroup")
 
+    def papReclaimRecord(self, kernel):
+        pass  # the stubbed graWorkGroup lent no PAP record
+
     def localReadAddresses(self, *args):
         return self._module("localReadAddresses")
 
