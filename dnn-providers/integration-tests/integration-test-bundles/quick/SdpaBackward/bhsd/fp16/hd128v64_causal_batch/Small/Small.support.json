@@ -1,0 +1,29 @@
+{
+  "claims": {
+    "hipkernel:flydsl_sdpa_bwd_split": {
+      "gfx1100": [
+        "linux"
+      ],
+      "gfx1151": [
+        "linux",
+        "windows"
+      ],
+      "gfx1200": [
+        "linux"
+      ],
+      "gfx1201": [
+        "linux"
+      ],
+      "gfx90a": [
+        "linux"
+      ],
+      "gfx942": [
+        "linux"
+      ],
+      "gfx950": [
+        "linux"
+      ]
+    }
+  },
+  "version": 1
+}

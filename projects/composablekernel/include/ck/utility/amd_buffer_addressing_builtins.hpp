@@ -4,6 +4,7 @@
 #pragma once
 #include "data_type.hpp"
 #include "ck/utility/amd_buffer_coherence.hpp"
+#include "ck/utility/synchronization.hpp"
 #if defined(__gfx125__)
 #include "ck/utility/amd_address_space.hpp"
 #endif
@@ -945,7 +946,7 @@ __device__ void amd_direct_load_global_to_lds(const T* global_base_ptr,
 #endif
     __builtin_amdgcn_raw_ptr_buffer_load_async_lds(
         src_resource, lds_ptr, bytes_per_thread, global_offset_bytes, 0, 0, 0);
-    __builtin_amdgcn_asyncmark();
+    asyncmark();
 #elif CK_USE_AMD_LDS_DIRECT_LOAD_INLINE_ASM
     T* lds_ptr = lds_base_ptr + lds_offset;
 #ifndef CK_CODE_GEN_RTC
@@ -1272,7 +1273,7 @@ __device__ void amd_async_load_global_to_lds(const T* global_base_ptr,
         *lds_ptr = {};
     }
 #if CK_HAS_ASYNCMARK
-    __builtin_amdgcn_asyncmark();
+    asyncmark();
 #endif
 }
 
@@ -1399,10 +1400,10 @@ __device__ void amd_tensor_load_to_lds(const TdmDesc& tdm_desc)
 {
 #if defined(__gfx125__)
     __builtin_amdgcn_tensor_load_to_lds(bit_cast<uint32x4_t>(tdm_desc.g0),
-                                        tdm_desc.g1,
-                                        tdm_desc.g2,
-                                        tdm_desc.g3,
-                                        tdm_desc.g4,
+                                        bit_cast<uint32x8_t>(tdm_desc.g1),
+                                        bit_cast<uint32x4_t>(tdm_desc.g2),
+                                        bit_cast<uint32x4_t>(tdm_desc.g3),
+                                        bit_cast<uint32x8_t>(tdm_desc.g4),
                                         static_cast<index_t>(coherence));
 #else
     ignore = tdm_desc;
