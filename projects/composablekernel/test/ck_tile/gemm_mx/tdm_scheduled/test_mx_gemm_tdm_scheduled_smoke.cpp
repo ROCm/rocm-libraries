@@ -87,7 +87,8 @@ TEST(MxGemmTdmScheduledSmoke, Fp6ThreeBuffers)
 }
 
 // FP6 with grouped reads and 3 LDS buffers on a 2x2 cluster, 2x2 tiles: 4 whole tiles
-// (TailNumber::One). Only the TailNumber::One kernel, the one this problem runs, is built.
+// (TailNumber::One) and 6 (TailNumber::Three: the first triple before the loop, the second in it).
+// Only those two kernels are built.
 TEST(MxGemmTdmScheduledSmoke, Fp6GroupedReads)
 {
     using Fp6Rg = Kernel<pk_fp6x16_t,
@@ -103,6 +104,8 @@ TEST(MxGemmTdmScheduledSmoke, Fp6GroupedReads)
                          Shape<false, false, 0>>;
     check_kernel<WithTailNum<Fp6Rg, ck_tile::TailNumber::One>::type>(
         128, 256, 4 * 512, kSparseScaleShift);
+    check_kernel<WithTailNum<Fp6Rg, ck_tile::TailNumber::Three>::type>(
+        128, 256, 6 * 512, kSparseScaleShift);
 }
 
 // FP6 K = 80, below tile_k and a multiple of 16 only: the K tail is the only tile, and its last

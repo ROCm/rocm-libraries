@@ -115,9 +115,11 @@ struct BaseMxGemmPipelineAgBgCrCompTDMScheduled
  * runs B tiles at a time; Problem::TailNum N is the variant of a tile count congruent to N modulo
  * B (TailNumber::One and Two, and Three with 3 buffers; with 2 buffers One is odd and Two even),
  * which runs the count's remainder modulo B, N % B tiles, before the loop, so every tile's
- * buffer is a compile-time constant. The host picks it from the loop's tile count
- * (GetFullTiles) with the pipeline's TailHandler, which shadows the base's, and launches that
- * kernel.
+ * buffer is a compile-time constant. A nonzero count divisible by B runs B tiles there instead
+ * (with 2 buffers only with GroupLdsReads and FP4 or FP6), so that the accumulators start from
+ * WMMAs with a zero C rather than from zeroed registers (operator()). The host picks it from the
+ * loop's tile count (GetFullTiles) with the pipeline's TailHandler, which shadows the base's, and
+ * launches that kernel.
  */
 template <typename Problem_, typename Policy_ = MxGemmPipelineAgBgCrCompTDMScheduledPolicy<>>
 struct MxGemmPipelineAgBgCrCompTDMScheduled
@@ -951,9 +953,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         }
 
         /// RegisterScales: every K step's A and B words of the tile at k0. A K step past the last
-        /// reads the last (it scales no WMMA), so every load stays inside the scale tensor. Then
-        /// gl2_address_wait, so that a WMMA whose accumulators the register allocator places in
-        /// the loads' offset VGPRs cannot overwrite them before the loads have read them.
+        /// reads the last (it scales no WMMA), so every load stays inside the scale tensor. The
+        /// buffer loads count in loadcnt, so LLVM's waitcnt pass keeps each write of their offset
+        /// VGPRs behind them.
         CK_TILE_DEVICE ScaleWords LoadScales(index_t k0) const
         {
             ScaleWords w;
@@ -963,7 +965,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 LoadScaleWords<true>(w.a[s], k_step);
                 LoadScaleWords<false>(w.b[s], k_step);
             });
-            gl2_address_wait();
             return w;
         }
 
@@ -991,7 +992,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// tiles. Rows that neither hold whole lines nor divide one (FP6 rows: 96, 192 or 384 B)
         /// take ceil(row / line) lines per row, counted back from the tile's last byte
         /// (the policy's GetGl2DataLines and GetGl2DataOffset). Past the end of K the tile ClampK
-        /// loads is prefetched again.
+        /// loads is prefetched again. Each prefetch is followed by gl2_address_wait on its address,
+        /// so that no instruction overwrites the address before the prefetch has read it.
         template <index_t AheadParity>
         CK_TILE_DEVICE void prefetch_for_tdm_cluster(index_t k_ahead) const
         {
@@ -1097,6 +1099,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         }
                     });
                     amd_global_prefetch<mx_tdm_scheduled::kGl2PrefetchCoherence>(pointer);
+                    gl2_address_wait(pointer);
                 });
             }
             else
@@ -1119,33 +1122,34 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                                                                             kGl2Distance * kTileK);
         }
 
-        /// s_wait_alu depctr_vm_vsrc(0): every memory instruction issued so far has read its VGPR
-        /// operands. Under expert scheduling the kernel keeps a write of a VGPR behind any memory
-        /// instruction that reads it. LLVM inserts this wait when a VALU overwrites a register a
-        /// GL2 prefetch reads, but not when a WMMA does, and with GroupLdsReads the register
-        /// allocator may give a pending prefetch's address registers to WMMA accumulators: each
-        /// group of GroupLdsReads' GL2 prefetches ends with it, and so does each tile's LoadScales
-        /// (RegisterScales), whose buffer loads read offset VGPRs.
-        CK_TILE_DEVICE static void gl2_address_wait()
+        /// s_wait_alu depctr_vm_vsrc(0) on a GL2 prefetch's address: every memory instruction
+        /// issued so far has read its VGPR operands. Under expert scheduling LLVM's waitcnt pass
+        /// places this wait before a write of a VGPR that a pending memory instruction reads, but
+        /// leaves it out when the write waits for one counter at zero (s_wait_dscnt 0, say) and
+        /// only that counter's instructions are pending. A GL2 prefetch is in no counter: a write
+        /// over its address after s_wait_dscnt 0 gets no wait, and the prefetch may take its
+        /// address from the new value. The address is the wait's operand, so its VGPRs stay live up
+        /// to the wait and no instruction before it is given them. The scheduler may move the wait
+        /// down to the next memory instruction, volatile asm or sched_barrier(0) (a sched_fence
+        /// with a mask does not hold inline asm); the address keeps its VGPRs until then. Inline
+        /// asm: no builtin issues s_wait_alu.
+        CK_TILE_DEVICE static void gl2_address_wait(const void* address)
         {
-#if defined(__gfx12__)
-            asm volatile("s_wait_alu 0xff83"); // depctr_vm_vsrc(0)
+#if defined(__gfx125__)
+            asm volatile("s_wait_alu depctr_vm_vsrc(0)" ::"v"(address));
+#else
+            ignore = address;
 #endif
         }
 
         /// The GL2 prefetch ahead of tile k0, then (with local prefetch) the wait and barrier that
         /// publish tile k0 + 1 before its first read.
         /// Gl2: the GL2 prefetch is here, not a region earlier (gl2_early).
-        /// Gl2AddressWait: gl2_address_wait follows the GL2 prefetch (GroupLdsReads).
-        template <index_t StaticParity, bool Gl2 = true, bool Gl2AddressWait = false>
+        template <index_t StaticParity, bool Gl2 = true>
         CK_TILE_DEVICE void publish_next_tile(index_t k0) const
         {
             if constexpr(Gl2)
-            {
                 PrefetchAhead<StaticParity>(k0);
-                if constexpr(Gl2AddressWait && kGl2Distance != 0)
-                    gl2_address_wait();
-            }
             sched_fence<kBarrierFence>();
             if constexpr(kPrefetchLdsRead)
             {
@@ -1380,7 +1384,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// step the groups read the next tile's K step 0, and the refill follows group 0 (its
         /// s_wait_dscnt counts group 0's reads); with kSplitCluster the refill's arrival is at the
         /// top of the step (publish_next_tile) and its wait and TDM follow the step's WMMAs.
-        /// gl2_address_wait follows each GL2 prefetch.
         template <index_t Steps, index_t StaticParity>
         CK_TILE_DEVICE void k_tile_grouped(AccTile& acc,
                                            ATile& a_tile,
@@ -1404,17 +1407,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     // is at the publish, else in gl2_early's step below.
                     if constexpr(gl2_at_publish<Steps>)
                         refill = prepare_fill(k0, parity);
-                    publish_next_tile<StaticParity, gl2_at_publish<Steps>, true>(k0);
+                    publish_next_tile<StaticParity, gl2_at_publish<Steps>>(k0);
                 }
                 if constexpr(gl2_early<Steps, step>)
                 {
                     PrefetchAhead<StaticParity>(k0);
+                    // The step's WMMAs and LDS reads stay below the GL2 prefetches. Their address
+                    // waits are inline asm, which this fence does not hold: they may move below
+                    // WMMAs.
                     if constexpr(kGl2Distance != 0)
-                    {
-                        // No WMMA moves above the wait.
-                        gl2_address_wait();
                         sched_fence<kAluMayCross>();
-                    }
                     refill = prepare_fill(k0, parity);
                 }
                 step_wait<kReadsPerStep>();
@@ -1667,8 +1669,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 [&](auto ahead) {
                     prefetch_for_tdm_cluster<decltype(ahead)::value % 2>(ahead * kTileK);
                 });
-            if constexpr(kGroupLdsReads && kGl2Distance > kLdsBuffers)
-                gl2_address_wait();
             // RegisterScales: tile 0's scale words; each tile then loads the next one's.
             ScaleWords words{};
             if constexpr(kRegisterScales)
@@ -1689,13 +1689,40 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(kGroupLdsReads && !kSourceOrder)
                     __builtin_amdgcn_sched_barrier(0);
             }
+            // TailNumber::Three with 3 buffers, and Two with 2 buffers, GroupLdsReads and FP4 or
+            // FP6, run their first kLdsBuffers tiles before the loop. Such a kernel has no whole
+            // tile only with a K tail (GetUnsupportedReason rejects K <= 0, and K < tile_k except
+            // with FP6): its K tail is then tile 0, in buffer 0, and runs here alone, so that no
+            // zeroed accumulator reaches a branch merge. The 8-bit types keep the grouped 2-buffer
+            // loop from tile 0: their WMMA fragments are larger (a lane's 16x16x128 A or B fragment
+            // is 16 VGPRs, against 12 for FP6 and 8 for FP4), and the pair before the loop adds a
+            // loop spill to more kernels than it removes one from.
+            constexpr bool kPeelBuffers = kLdsBuffers == 3
+                                              ? TailNum == TailNumber::Three
+                                              : kGroupLdsReads &&
+                                                    Policy::template GetElemBits<ADataType>() < 8 &&
+                                                    TailNum == TailNumber::Two;
+            if constexpr(kPeelBuffers && Traits::kHasTail)
+            {
+                if(full_tiles == 0)
+                {
+                    tail_tile<Traits::kTailSteps>(acc, a_tile, b_tile, words, 0);
+                    s_wait_tensorcnt<0>();
+                    if constexpr(kHasCluster)
+                        cluster_barrier();
+                    return;
+                }
+            }
             if constexpr(kLdsBuffers == 2)
             {
                 // Tile t uses LDS buffer t % 2, so each tile's buffer is a compile-time constant
                 // and its LDS offsets fold into immediates. TailNumber::Two runs pairs in buffers 0
-                // and 1; One runs the odd tile, tile 0, first and then pairs in buffers 1 and 0.
-                // Either way nothing but the K tail follows a loop that may run no pair: an odd
-                // tile after it, reached around the loop too, costs about 130 VGPRs (maf).
+                // and 1, and with GroupLdsReads and FP4 or FP6 (kPeelBuffers) runs the first pair
+                // before the loop, as Three does below and for the same reason (the spread loops
+                // leave room in v0-v255 for zeroed accumulators); One runs the odd tile, tile 0,
+                // first and then pairs in buffers 1 and 0. Either way nothing but the K tail
+                // follows a loop that may run no pair: an odd tile after it, reached around the
+                // loop too, costs about 130 VGPRs (maf).
                 const index_t pairs_end =
                     TailNum == TailNumber::Full
                         ? integer_divide_nonnegative<2>(full_tiles) * (2 * kTileK)
@@ -1711,7 +1738,13 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 }
                 else
                 {
-                    for(index_t k0 = 0; k0 < pairs_end; k0 += 2 * kTileK)
+                    if constexpr(kPeelBuffers)
+                    {
+                        k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, 0, 0);
+                        k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, kTileK, 1);
+                    }
+                    for(index_t k0 = kPeelBuffers ? 2 * kTileK : 0; k0 < pairs_end;
+                        k0 += 2 * kTileK)
                     {
                         k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, k0, 0);
                         k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, k0 + kTileK, 1);
@@ -1747,30 +1780,38 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             else
             {
                 // The tiles and the K tail with 3 buffers: tile t uses LDS buffer t % 3, so each
-                // tile's buffer is a compile-time constant. The whole-tile count's remainder modulo
-                // 3 runs first (kPeel tiles: tile 0 for TailNumber::One, tiles 0 and 1 for Two,
-                // none for Three); the loop then runs tile triples from buffer kPeel on.
+                // tile's buffer is a compile-time constant. kPeel tiles run before the loop: the
+                // whole-tile count's remainder modulo 3 for TailNumber::One and Two (tile 0, tiles
+                // 0 and 1) and a whole triple, tiles 0 to 2, for Three; the loop then runs tile
+                // triples from buffer kPeel % 3 on. The tiles before the loop start the
+                // accumulators with WMMAs that take a zero C: zeroed accumulators live into the
+                // loop would take registers of v0-v255, where the WMMA fragments and scales must
+                // be, and the compiler would spill the loop's next-tile scale words.
                 // TailNumber::Full runs the triples from buffer 0 and then the remainder, which
                 // with a K tail feeds it and without one ends in tail_tile.
                 constexpr bool kFull    = TailNum == TailNumber::Full;
-                constexpr index_t kPeel = TailNum == TailNumber::One   ? 1
-                                          : TailNum == TailNumber::Two ? 2
-                                                                       : 0;
-                if constexpr(kPeel > 0)
+                constexpr index_t kPeel = TailNum == TailNumber::One     ? 1
+                                          : TailNum == TailNumber::Two   ? 2
+                                          : TailNum == TailNumber::Three ? 3
+                                                                         : 0;
+                if constexpr(kPeel >= 1)
                     k_tile<kKSteps, 0>(acc, a_tile, b_tile, words, 0, 0);
-                if constexpr(kPeel > 1)
+                if constexpr(kPeel >= 2)
                     k_tile<kKSteps, 1>(acc, a_tile, b_tile, words, kTileK, 1);
+                if constexpr(kPeel == 3)
+                    k_tile<kKSteps, 2>(acc, a_tile, b_tile, words, 2 * kTileK, 2);
                 const index_t loop_end = kFull
                                              ? integer_divide_nonnegative<kLdsBuffers>(full_tiles) *
                                                    (kLdsBuffers * kTileK)
                                              : full_tiles * kTileK;
                 // kLdsBuffers is 3 here (GetReason allows 2 and 3): the loop's three tiles use
-                // buffer kPeel and the two after it.
+                // buffer kPeel % 3 and the two after it.
+                constexpr index_t kParity0 = kPeel % kLdsBuffers;
                 constexpr index_t kParity1 = (kPeel + 1) % kLdsBuffers;
                 constexpr index_t kParity2 = (kPeel + 2) % kLdsBuffers;
                 for(index_t k0 = kPeel * kTileK; k0 < loop_end; k0 += kLdsBuffers * kTileK)
                 {
-                    k_tile<kKSteps, kPeel>(acc, a_tile, b_tile, words, k0, kPeel);
+                    k_tile<kKSteps, kParity0>(acc, a_tile, b_tile, words, k0, kParity0);
                     k_tile<kKSteps, kParity1>(acc, a_tile, b_tile, words, k0 + kTileK, kParity1);
                     k_tile<kKSteps, kParity2>(
                         acc, a_tile, b_tile, words, k0 + 2 * kTileK, kParity2);
@@ -1807,7 +1848,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         a_tile,
                         b_tile,
                         words,
-                        kFull ? integer_modulo_nonnegative<kLdsBuffers>(full_tiles) : kPeel);
+                        kFull ? integer_modulo_nonnegative<kLdsBuffers>(full_tiles) : kParity0);
                 }
             }
             // No workgroup may exit while a TDM load into its LDS is in flight: with multicast,

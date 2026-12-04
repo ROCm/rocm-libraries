@@ -65,14 +65,14 @@ TEST(MxGemmTdmScheduled, RegisterScalesTileCounts)
 
 // K tails, short K and edges. FP6 K a multiple of 16: on tile_k 128 (one K step per tile) the
 // partial last tile runs in the loop (K 16, 112, 400); on 16x64x256 with 3 buffers a one-step tail
-// after 0, 1 and 2 whole tiles; the MAB tuning with a three-step tail after 0 to 3 whole tiles
-// (TailNumber::Two and One, and Full), the K steps past the last loading the last K step's words.
-// Partial M and N tiles where a lane holds more than one word of the edge operand, each word then
-// its own load and rows past M or N taking M - 1 or N - 1: the MAB tile (A: two words), 64x64x128
-// 4x1 (B: two words), 128x64x128 1x4 (A: four words), 64x128x256 4x1 with a one-step tail and GL2
-// distance 2 (B: four words) at M = 1 with K below tile_k and after one whole tile, and at M = 17
-// with whole N tiles after two, and 64x128x128 2x2 on 2 x 2 clusters of 2x2 with GL2 distance 4
-// (B: two words, wave_n 0 crossing N and wave_n 1 past it); M = 1 on 16x64x256 1x4.
+// after 0, 1, 2, 3 and 6 whole tiles; the MAB tuning with a three-step tail after 0 to 3 whole
+// tiles (TailNumber::Two and One, and Full), the K steps past the last loading the last K step's
+// words. Partial M and N tiles where a lane holds more than one word of the edge operand, each word
+// then its own load and rows past M or N taking M - 1 or N - 1: the MAB tile (A: two words),
+// 64x64x128 4x1 (B: two words), 128x64x128 1x4 (A: four words), 64x128x256 4x1 with a one-step tail
+// and GL2 distance 2 (B: four words) at M = 1 with K below tile_k and after one whole tile, and at
+// M = 17 with whole N tiles after two, and 64x128x128 2x2 on 2 x 2 clusters of 2x2 with GL2
+// distance 4 (B: two words, wave_n 0 crossing N and wave_n 1 past it); M = 1 on 16x64x256 1x4.
 // TailNumber::Full on 64x64x128 4x1 with 3 buffers at tile counts 1 to 6. Problems that run one
 // TailNumber build that kernel alone.
 TEST(MxGemmTdmScheduled, RegisterScalesKTailsAndEdges)
@@ -90,7 +90,7 @@ TEST(MxGemmTdmScheduled, RegisterScalesKTailsAndEdges)
                             Shape<false, false, 1>>;
     for(const index_t K : {16, 112, 400})
         check<Fp6Sreg64<SregTu>>(512, 1024, K);
-    for(const index_t K : {48, 256 + 48, 512 + 112})
+    for(const index_t K : {48, 256 + 48, 512 + 112, 3 * 256 + 48, 6 * 256 + 48})
         check<T16Tail1>(64, 256, K);
     using MabTail3 = Fp6Mab<Fp6MabSregTu, Shape<false, false, 3>>;
     for(index_t tiles = 0; tiles <= 3; ++tiles)
