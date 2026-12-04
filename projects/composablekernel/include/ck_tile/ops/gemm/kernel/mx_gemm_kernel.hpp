@@ -1124,6 +1124,14 @@ struct MxGemmKernel
     // with TDM; its own bands stay in LDS when the reduction follows directly (own_in_lds),
     // otherwise they are stored too.
     static constexpr index_t kBand = 4 * BlockGemmShape::NumWarps; // 4 rows per wave per TDM box
+#if defined(CK_TILE_EXP_COOP_PAD) // SCRATCH: the staged partial tile's LDS rows are kN + this many
+                                  // elements (bank spread for the accumulator writes); the band
+                                  // stores read the padded width into per-band views of the real
+                                  // width, so TDM clips the pad
+    static constexpr index_t kCoopPad = CK_TILE_EXP_COOP_PAD;
+#else
+    static constexpr index_t kCoopPad = 0;
+#endif
     CK_TILE_DEVICE static index_t BandBegin(index_t q, index_t pieces)
     {
         constexpr index_t nb = TilePartitioner::MPerBlock / kBand;
@@ -1156,14 +1164,42 @@ struct MxGemmKernel
         int32_t* counters = TilePartitioner::GetSplitKCoopCounters(kargs);
         const long_index_t slice = static_cast<long_index_t>(M) * N;
 
-        auto lds_view = impl::tdm_row_major_lds_view<EDataType, kM, kN>(smem_ptr);
-        auto in_lds   = make_tile_window(lds_view,
+        constexpr index_t kLdsN = kN + kCoopPad;
+        // the staged tile: kM rows of kLdsN elements (its first kN columns are C's)
+        auto lds_view = make_tensor_view<address_space_enum::lds>(
+            static_cast<EDataType*>(smem_ptr),
+            make_naive_tensor_descriptor(make_tuple(number<kM>{}, number<kN>{}),
+                                         make_tuple(number<kLdsN>{}, number<1>{})));
+        // the same rows, whole (pad included): the TDM stores' source
+        auto lds_out_view = impl::tdm_row_major_lds_view<EDataType, kM, kLdsN>(smem_ptr);
+        auto in_lds       = make_tile_window(lds_view,
                                        make_tuple(number<kM>{}, number<kN>{}),
-                                         {0, 0},
+                                             {0, 0},
                                        c_block_tile.get_tile_distribution());
         s_wait_tensorcnt_barrier<0, 0>(); // the pipeline's LDS use is over
         const auto g_view = make_naive_tensor_view<address_space_enum::global>(
             ws + t.piece * slice, make_tuple(M, N), make_tuple(N, 1), number<1>{}, number<1>{});
+        // the workspace window of kR rows at row r (relative to the tile): with kCoopPad, a view of
+        // the band's own rows and columns, kLdsN wide, so TDM clips the pad columns
+        const auto band_g = [&](auto kr_c, index_t r) {
+            constexpr index_t kR = decltype(kr_c)::value;
+            if constexpr(kCoopPad > 0)
+            {
+                const index_t row0 = t.i_m + r;
+                const auto v       = make_naive_tensor_view<address_space_enum::global>(
+                    ws + t.piece * slice + static_cast<long_index_t>(row0) * N + t.i_n,
+                    make_tuple(min(M - row0, kR), min(N - t.i_n, kN)),
+                    make_tuple(N, 1),
+                    number<1>{},
+                    number<1>{});
+                return make_tile_window(v, make_tuple(number<kR>{}, number<kLdsN>{}), {0, 0});
+            }
+            else
+            {
+                return make_tile_window(
+                    g_view, make_tuple(number<kR>{}, number<kN>{}), {t.i_m + r, t.i_n});
+            }
+        };
         const TDMConfig cfg{};
 #if defined(CK_TILE_EXP_COOP_STAGED) // SCRATCH: 4 pieces, one band = whole M iterations: stage
                                      // band by band, each band's TDM store issued as soon as it
@@ -1199,13 +1235,12 @@ struct MxGemmKernel
                     block_sync_lds();
                     if(own_in_lds && q.value == t.piece)
                         return; // own rows: read from LDS by this piece
-                    auto out_lds = make_tile_window(lds_view,
-                                                    make_tuple(number<kR>{}, number<kN>{}),
-                                                    {q.value * kR, 0},
-                                                    impl::tdm_wave_linear_distr<kBlock, kR, kN>());
-                    auto out_g   = make_tile_window(g_view,
-                                                  make_tuple(number<kR>{}, number<kN>{}),
-                                                    {t.i_m + q.value * kR, t.i_n});
+                    auto out_lds =
+                        make_tile_window(lds_out_view,
+                                         make_tuple(number<kR>{}, number<kLdsN>{}),
+                                         {q.value * kR, 0},
+                                         impl::tdm_wave_linear_distr<kBlock, kR, kLdsN>());
+                    auto out_g = band_g(number<kR>{}, q.value * kR);
                     store_tile_tdm(cfg, out_g, out_lds);
                 });
                 CK_EXP_STAMP(2);
@@ -1229,13 +1264,11 @@ struct MxGemmKernel
                         if(own_in_lds && q.value == t.piece)
                             return; // own rows: read from LDS by this piece
                         auto out_lds =
-                            make_tile_window(lds_view,
-                                             make_tuple(number<kR>{}, number<kN>{}),
+                            make_tile_window(lds_out_view,
+                                             make_tuple(number<kR>{}, number<kLdsN>{}),
                                              {q.value * kR, 0},
-                                             impl::tdm_wave_linear_distr<kBlock, kR, kN>());
-                        auto out_g = make_tile_window(g_view,
-                                                      make_tuple(number<kR>{}, number<kN>{}),
-                                                      {t.i_m + q.value * kR, t.i_n});
+                                             impl::tdm_wave_linear_distr<kBlock, kR, kLdsN>());
+                        auto out_g = band_g(number<kR>{}, q.value * kR);
                         store_tile_tdm(cfg, out_g, out_lds);
                     });
                 }
@@ -1248,12 +1281,11 @@ struct MxGemmKernel
                         if(own_in_lds && r >= own0 && r < own1)
                             return;
                         auto out_lds =
-                            make_tile_window(lds_view,
-                                             make_tuple(number<kBand>{}, number<kN>{}),
+                            make_tile_window(lds_out_view,
+                                             make_tuple(number<kBand>{}, number<kLdsN>{}),
                                              {r, 0},
-                                             impl::tdm_wave_linear_distr<kBlock, kBand, kN>());
-                        auto out_g = make_tile_window(
-                            g_view, make_tuple(number<kBand>{}, number<kN>{}), {t.i_m + r, t.i_n});
+                                             impl::tdm_wave_linear_distr<kBlock, kBand, kLdsN>());
+                        auto out_g = band_g(number<kBand>{}, r);
                         store_tile_tdm(cfg, out_g, out_lds);
                     });
                 }
@@ -1311,7 +1343,9 @@ struct MxGemmKernel
         using VecE               = array<EDataType, kV>;
         static_assert(sizeof(VecE) == sizeof(int32x4_t), "16-byte groups of C");
         static_assert(kN % kV == 0, "whole 16-byte groups per row");
-        static_assert(kM * kN * sizeof(EDataType) + kMaxP * kBand * kN * sizeof(EDataType) <=
+        static_assert((kN + kCoopPad) % kV == 0, "split-K coop: 16-byte aligned padded rows");
+        constexpr index_t kLdsN = kN + kCoopPad; // the staged tile's row pitch (CoopArrive)
+        static_assert(kM * kLdsN * sizeof(EDataType) + kMaxP * kBand * kN * sizeof(EDataType) <=
                           GetSmemSize(),
                       "split-K coop: the staged tile and kMaxP band slots fit the LDS");
         const index_t M = kargs.M;
@@ -1348,7 +1382,7 @@ struct MxGemmKernel
             return;
 #endif
         EDataType* own   = static_cast<EDataType*>(smem_ptr);
-        EDataType* slots = own + kM * kN; // one kBand x kN slot per loaded piece
+        EDataType* slots = own + kM * kLdsN; // one kBand x kN slot per loaded piece
         const auto lds16 = [](const EDataType* p) {
             return bit_cast<VecE>(*static_cast<const int32x4_t*>(__builtin_assume_aligned(p, 16)));
         };
@@ -1414,7 +1448,7 @@ struct MxGemmKernel
                         const index_t rr = i / kQ;
                         const index_t q  = i % kQ;
                         VecE v[kB];
-                        v[0] = lds16(own + (r0 + rr) * kN + q * kV);
+                        v[0] = lds16(own + (r0 + rr) * kLdsN + q * kV);
                         static_for<1, kB, 1>{}([&](auto sl) {
                             v[sl.value] = lds16(slots + ((sl.value - 1) * kR + rr) * kN + q * kV);
                         });
@@ -1446,7 +1480,7 @@ struct MxGemmKernel
                 index_t first = 0;
                 if(own_in_lds)
                 {
-                    const VecE v = lds16(own + (r0 + rr) * kN + q * kV);
+                    const VecE v = lds16(own + (r0 + rr) * kLdsN + q * kV);
                     static_for<0, kV, 1>{}([&](auto j) { acc[j] = type_convert<float>(v[j]); });
                 }
                 else
@@ -1471,6 +1505,7 @@ struct MxGemmKernel
                 VecE out;
                 static_for<0, kV, 1>{}([&](auto j) { out[j] = type_convert<EDataType>(acc[j]); });
 #if defined(CK_TILE_EXP_COOP_TDMC) // SCRATCH: back into the staged tile's own rows, one TDM store
+                static_assert(kCoopPad == 0, "CK_TILE_EXP_COOP_TDMC: unpadded staged tile");
                 *static_cast<int32x4_t*>(__builtin_assume_aligned(own + (r0 + rr) * kN + q * kV,
                                                                   16)) = bit_cast<int32x4_t>(out);
 #else
@@ -1496,7 +1531,7 @@ struct MxGemmKernel
 #endif
             CK_EXP_STAMP(7); // reduced rows stored (issued)
         };
-        constexpr bool kFastFits = 2 * kM * kN * sizeof(EDataType) <= GetSmemSize();
+        constexpr bool kFastFits = (kM * kLdsN + kM * kN) * sizeof(EDataType) <= GetSmemSize();
         if constexpr(kFastFits)
         {
             if(t.pieces == 2 && kM % (2 * kBand) == 0)
@@ -1543,7 +1578,7 @@ struct MxGemmKernel
                 index_t first = 0;
                 if(own_in_lds)
                 {
-                    const VecE v = lds16(own + (r + rr) * kN + q * kV);
+                    const VecE v = lds16(own + (r + rr) * kLdsN + q * kV);
                     static_for<0, kV, 1>{}([&](auto j) { acc[j] = type_convert<float>(v[j]); });
                 }
                 else
