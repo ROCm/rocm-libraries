@@ -1,12 +1,12 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -37,11 +37,11 @@ LayernormFwdParams::Layout LayernormFwdParams::layoutOf(
     const auto& dims = *x.dims();
     const auto leading
         = dims.size() - static_cast<flatbuffers::uoffset_t>(attributes.normalized_dim_count());
-    size_t outer = 1;
-    size_t inner = 1;
+    int64_t outer = 1;
+    int64_t inner = 1;
     for(flatbuffers::uoffset_t i = 0; i < dims.size(); ++i)
     {
-        (i < leading ? outer : inner) *= static_cast<size_t>(dims[i]);
+        (i < leading ? outer : inner) *= dims[i];
     }
     return {x.data_type(), outer, inner};
 }
@@ -59,29 +59,29 @@ LayernormFwdParams::LayernormFwdParams(
     const Layout& layout)
     : _x(attributes.x_tensor_uid(),
          layout.dataType,
-         std::array{layout.outer, layout.inner},
-         std::array{layout.inner, size_t{1}})
+         std::vector<int64_t>{layout.outer, layout.inner},
+         std::vector<int64_t>{layout.inner, 1})
     , _y(attributes.y_tensor_uid(),
          layout.dataType,
-         std::array{layout.outer, layout.inner},
-         std::array{layout.inner, size_t{1}})
+         std::vector<int64_t>{layout.outer, layout.inner},
+         std::vector<int64_t>{layout.inner, 1})
     , _scale(attributes.scale_tensor_uid(),
              layout.dataType,
-             std::array{layout.inner},
-             std::array{size_t{1}})
+             std::vector<int64_t>{layout.inner},
+             std::vector<int64_t>{1})
     , _bias(attributes.bias_tensor_uid(),
             layout.dataType,
-            std::array{layout.inner},
-            std::array{size_t{1}})
+            std::vector<int64_t>{layout.inner},
+            std::vector<int64_t>{1})
     // Absent statistics keep a valid descriptor; their UID is never read.
     , _mean(attributes.mean_tensor_uid().value_or(attributes.y_tensor_uid()),
             layout.dataType,
-            std::array{layout.outer},
-            std::array{size_t{1}})
+            std::vector<int64_t>{layout.outer},
+            std::vector<int64_t>{1})
     , _invVariance(attributes.inv_variance_tensor_uid().value_or(attributes.y_tensor_uid()),
                    layout.dataType,
-                   std::array{layout.outer},
-                   std::array{size_t{1}})
+                   std::vector<int64_t>{layout.outer},
+                   std::vector<int64_t>{1})
     , _epsilon(hipdnn_plugin_sdk::makeScalarOperand(
           tensorMap, attributes.epsilon_tensor_uid(), "Epsilon"))
 {

@@ -56,8 +56,8 @@ private:
     struct Layout
     {
         hipdnn_flatbuffers_sdk::data_objects::DataType dataType;
-        size_t outer;
-        size_t inner;
+        int64_t outer;
+        int64_t inner;
     };
 
     static Layout layoutOf(

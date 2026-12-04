@@ -11,12 +11,6 @@ namespace miopen_plugin
 
 namespace
 {
-miopenTensorDescriptor_t
-    createTensorDescriptor(hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
-                           int rank,
-                           const size_t* dims,
-                           const size_t* strides);
-
 template <typename Container>
 miopenTensorDescriptor_t
     createTensorDescriptor(int64_t uid,
@@ -72,16 +66,6 @@ miopenTensorDescriptor_t
         strides.push_back(static_cast<size_t>(s));
     }
 
-    return createTensorDescriptor(
-        dataType, static_cast<int>(dims.size()), dims.data(), strides.data());
-}
-
-miopenTensorDescriptor_t
-    createTensorDescriptor(hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
-                           int rank,
-                           const size_t* dims,
-                           const size_t* strides)
-{
     // Create and configure the descriptor
     miopenTensorDescriptor_t descriptor;
     THROW_ON_MIOPEN_FAILURE(miopenCreateTensorDescriptor(&descriptor));
@@ -91,9 +75,9 @@ miopenTensorDescriptor_t
         THROW_ON_MIOPEN_FAILURE(
             miopenSetTensorDescriptorV2(descriptor,
                                         miopen_utils::tensorDataTypeToMiopenDataType(dataType),
-                                        rank,
-                                        dims,
-                                        strides));
+                                        static_cast<int>(dims.size()),
+                                        dims.data(),
+                                        strides.data()));
         return descriptor;
     }
     catch(...)
@@ -124,16 +108,6 @@ MiopenTensor::MiopenTensor(int64_t uid,
                            const std::vector<int64_t>& inputStrides)
     : _uid(uid)
     , _descriptor(createTensorDescriptor(uid, dataType, inputDims, inputStrides))
-{
-}
-
-MiopenTensor::MiopenTensor(int64_t uid,
-                           hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
-                           int rank,
-                           const size_t* dims,
-                           const size_t* strides)
-    : _uid(uid)
-    , _descriptor(createTensorDescriptor(dataType, rank, dims, strides))
 {
 }
 
