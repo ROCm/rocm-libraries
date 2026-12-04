@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -85,7 +86,7 @@ inline constexpr int64_t HELPER_FAMILY = 2;
 inline constexpr size_t BENCHMARK_LIMIT = 64;
 /// The NaN tail executeAndVerify places after dX: a kernel's store past dX's end lands in
 /// it. Wider than any one workgroup's dX tile row.
-inline constexpr size_t DX_GUARD_BYTES = 64 * 1024;
+inline constexpr size_t DX_GUARD_BYTES = static_cast<const size_t>(64 * 1024);
 inline constexpr int64_t DY_UID = 1;
 inline constexpr int64_t W_UID = 2;
 inline constexpr int64_t DX_UID = 3;
@@ -836,24 +837,7 @@ protected:
 
     std::filesystem::path winnerShardPath() const
     {
-        const auto engineDir = hipdnn_data_sdk::utilities::cacheRoot() / "ingestor-winners"
-                               / std::string(ingestor::winnerCacheVersion())
-                               / hipdnn_data_sdk::utilities::sanitizeForPath(Traits::ENGINE_NAME);
-        const std::string arch(hipdnn_plugin_sdk::stripArchFeatures(_arch));
-        std::vector<std::filesystem::path> shards;
-        std::error_code error;
-        for(auto it = std::filesystem::recursive_directory_iterator(engineDir, error);
-            !error && it != std::filesystem::recursive_directory_iterator();
-            it.increment(error))
-        {
-            const auto& path = it->path();
-            if(path.filename() == "winners.jsonl" && path.parent_path().filename() == arch)
-            {
-                shards.push_back(path);
-            }
-        }
-        EXPECT_LE(shards.size(), 1U) << "more than one winner shard under " << engineDir;
-        return shards.empty() ? std::filesystem::path{} : shards.front();
+        return integration::winnerShardPath(Traits::ENGINE_NAME, _arch);
     }
 
     std::optional<ingestor::WinnerRecord> persistedRanking() const

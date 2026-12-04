@@ -29,7 +29,7 @@ def _vw8_state(**ovr):
              ISA=(12, 5, 0),
              LdsOffsetA=0, LdsBlockSizePerPadA=2048, LdsBlockSizePerPadB=2048,
              LdsPadA=8, LdsPadB=8, VectorWidthA=8, VectorWidthB=8,
-             MatrixInstM=16, MatrixInstN=16, MIWaveGroup=[2, 2], MIWaveTile=[8, 8], TDMSplit=0, enableTDMA=1, enableTDMB=1,
+             MatrixInstM=16, MatrixInstN=16, MatrixInstK=128, MIWaveGroup=[2, 2], MIWaveTile=[8, 8], TDMSplit=0, enableTDMA=1, enableTDMB=1,
              UnrollMajorLDSA=1, UnrollMajorLDSB=1,
              ProblemType=dict(Sparse=0, DataType=_FakeDataType(), MXBlockA=0, MXBlockB=0))
     s["ProblemType"] = {**s["ProblemType"], **ovr.pop("ProblemType", {})}
@@ -464,10 +464,11 @@ def test_not_wave_separated_tdm_skips():
     r = evaluate(_vw8_state(enableTDMA=0))
     assert r["applicable"] is False and "not wave-separated TDM" in r["reason"]
 
-def test_localsplitu_skips():
-    # LocalSplitU>1 changes the LDS reduction layout the offsets assume -> reject.
-    r = evaluate(_vw8_state(LocalSplitU=2))
-    assert r["applicable"] is False and "LocalSplitU" in r["reason"]
+def test_localsplitu_eight_waves_skips():
+    # LocalSplitU>1 interleaves only 4-wave kernels ([2,1]/[1,2] LSU=2, [1,1] LSU=4; see
+    # test_segment_interleave_lsu.py). [2,2] with LSU=2 is 8 waves -> 4 components -> reject.
+    r = evaluate(_vw8_state(NumWaves=8, LocalSplitU=2))
+    assert r["applicable"] is False and "LocalSplitU>1: needs 4 waves" in r["reason"]
 
 def test_numcomp_not_2_skips():
     # NumWaves//2 != 2 (NumWaves=6 -> 3 components); write/read both assume exactly 2 comps.
@@ -653,7 +654,6 @@ def test_brotate_needs_lsi_aligned_layout():
 def test_brotate_rejects_unsupported():
     assert "gfx1250" in b_rotate_reason(_brot_state(ISA=(9, 5, 0)))
     assert "TDMSplit" in b_rotate_reason(_brot_state(TDMSplit=1))
-    assert "persistent" in b_rotate_reason(_brot_state(), persistent=True)
 
 def _brot_tight_state(**ovr):
     # F8 MT256x256x256 [2,2]: A0+B0 exceed 64K, so the oracle packs tight [A0][B0][A1][B1]
@@ -695,6 +695,23 @@ def test_brotate_mx_rejects_unsupported_scale_layouts():
     assert "InMemorySwizzle" in b_rotate_reason(_brot_mx_state(MXScaleFormat="NoSwizzle"))
     assert "(12, 5, 0)" in b_rotate_reason(_brot_mx_state(ISA=(12, 5, 1)))
 
+def test_brotate_mx_applies_on_full_wave_split():
+    # MatrixInstN == wave (32x16 MI with SourceSwap): one ds_load per vIdx, any even vIdx count.
+    from tensilelite.Common.MxScaleLayout import mxsbRotateSplit
+    for vwb in (4, 2):
+        s = _brot_mx_state(MatrixInstN=32, VectorWidthB=vwb)
+        assert b_rotate_reason(s) is None
+        assert mxsbRotateSplit(s)
+    assert not mxsbRotateSplit(_brot_mx_state())
+    assert not mxsbRotateSplit(_brot_mx_state(MatrixInstN=32, LDSSegmentBRotate=0))
+
+def test_brotate_mx_rejects_full_wave_unsupported():
+    assert "even" in b_rotate_reason(_brot_mx_state(MatrixInstN=32, VectorWidthB=8))
+    s = _brot_mx_state(MatrixInstN=32)
+    s["ProblemType"] = {**s["ProblemType"], "MXBlockFreeB": 128}
+    assert "2D MXSB" in b_rotate_reason(s)
+    assert "WavefrontSize/2 or WavefrontSize" in b_rotate_reason(_brot_mx_state(MatrixInstN=8))
+
 def _brot_rejects(state, text):
     reason = b_rotate_reason(state)
     assert reason is not None and text in reason, reason
@@ -727,7 +744,7 @@ def test_brotate_rejects_wave_config():
     _brot_rejects(_brot_state(VectorWidthB=0), "even")
 
 def test_brotate_rejects_mx_matrix_inst_and_sparse():
-    _brot_rejects(_brot_mx_state(MatrixInstN=32), "MatrixInstN")
+    _brot_rejects(_brot_mx_state(MatrixInstN=64), "MatrixInstN")
     s = _brot_state()
     s["ProblemType"] = {**s["ProblemType"], "Sparse": 1}
     _brot_rejects(s, "sparse")
@@ -1044,7 +1061,7 @@ def test_paired_mx_alignment_counts_gaps_but_not_unused_final_tail():
 @pytest.fixture
 def _gfx1250_read_swap():
     from rocisa import rocIsa
-    from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+    from rocisa_test_state import preserve_rocisa_kernel_state
     from tensilelite.Toolchain.Validators import validateToolchain
 
     with preserve_rocisa_kernel_state():

@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:RmsNormFwd": [
       {
         "cases": [
           "1_256_1_1_bfp16_nchw",
@@ -208,6 +208,13 @@
         ],
         "support": {
           "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
             "linux"
           ]
         }
