@@ -18,9 +18,28 @@ the tile config and the data types.
 
 from __future__ import annotations
 
-import itertools
+import importlib.util
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+
+def _load_common():
+    """mx_tdm_common.py beside this file, the rules and helpers both MX TDM pipelines' modules
+    share, loaded by its path as this module is."""
+    name = "mx_tdm_common"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name("mx_tdm_common.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+_common = _load_common()
 
 ATOM_K = 128
 #: The ring's K tile (the policy's kTileK).
@@ -33,7 +52,7 @@ PERIOD_K = 2048
 #: K values of an FP6 pack (the policy's kTailKMultiple): the K of a K tail instance is a
 #: multiple of it.
 FP6_PACK_K = 16
-I32_SPAN = 1 << 31
+I32_SPAN = _common.I32_SPAN
 LDS_CAPACITY_BYTES = 327680
 # The LDS layout (the policy's Layout): two 256-byte line slots per row, 16 bytes of pad after
 # every group of a part's rows, 16 groups per part; per part a scale ring of 2 tiles of 8 K steps,
@@ -104,8 +123,7 @@ REASONS = (
 )
 
 
-def _ceil_div(v: int, d: int) -> int:
-    return (v + d - 1) // d
+_ceil_div = _common.ceil_div
 
 
 @dataclass(frozen=True)
@@ -194,7 +212,7 @@ class MxTdmRingSpec:
     @staticmethod
     def k_bytes(k: int) -> int:
         """Bytes of k FP6 K values of a row: 3 bytes per 4 values."""
-        return k // 4 * 3
+        return _common.packed_k(k, 6)
 
     @property
     def grid(self) -> Tuple[int, int]:
@@ -253,17 +271,18 @@ class MxTdmRingSpec:
             return "k_multiple"
         if not self.has_tail and K % PERIOD_K:
             return "k_period"
-        gx, gy = self.grid
-        if gx % self.cluster_dim[0] or gy % self.cluster_dim[1]:
+        if not _common.cluster_divides_grid(
+            M, N, self.tile_m, self.tile_n, self.cluster_dim
+        ):
             return "cluster_grid"
-        k_bytes = self.k_bytes(K)
-        if not self.wide_a and M * k_bytes > I32_SPAN:
+        need = _common.spans(M, N, K, self.tile_m, self.tile_n, 6)
+        if not self.wide_a and need.wide_a():
             return "wide_a"
-        if not self.wide_b and N * k_bytes > I32_SPAN:
+        if not self.wide_b and need.wide_b():
             return "wide_b"
-        if not self.wide_d and M * N > I32_SPAN:
+        if not self.wide_d and need.wide_d():
             return "wide_d"
-        if max(M, N) * _ceil_div(K, ATOM_K) * 4 > I32_SPAN:
+        if need.scale_span():
             return "scale_span"
         return "ok"
 
@@ -342,20 +361,7 @@ def is_default_tuning(tuning: Optional[Dict]) -> bool:
 
 def expand_tuning_config(tuning_config: Optional[Dict]) -> List[Dict[str, object]]:
     """The product of a ``tuning_config`` section ({"key": {"values": [...]}}), normalized."""
-    tuning_config = tuning_config or {}
-    keys = sorted(tuning_config)
-    values = []
-    for key in keys:
-        entry = tuning_config[key]
-        vals = entry.get("values") if isinstance(entry, dict) else entry
-        if not isinstance(vals, list) or not vals:
-            raise ValueError(
-                f"tuning_config.{key} must be {{'values': [...]}} with a value"
-            )
-        values.append(vals)
-    return [
-        normalize_tuning(dict(zip(keys, combo))) for combo in itertools.product(*values)
-    ]
+    return _common.expand_tuning_config(tuning_config, normalize_tuning)
 
 
 #: tile_engine / dispatcher output datatype names to the spec's.
@@ -427,8 +433,7 @@ def validate_instance(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> str
 
 def cpp_cluster_sequence(tuning: Optional[Dict]) -> str:
     """The ClusterTileGemmShape cluster of a tuning: (M tiles, N tiles, 1) = (y, x, 1)."""
-    cx, cy, _ = normalize_tuning(tuning)["cluster_dim"]
-    return f"ck_tile::sequence<{cy}, {cx}, 1>"
+    return _common.cpp_cluster_sequence(normalize_tuning(tuning)["cluster_dim"])
 
 
 def cpp_policy_type(tuning: Optional[Dict]) -> str:

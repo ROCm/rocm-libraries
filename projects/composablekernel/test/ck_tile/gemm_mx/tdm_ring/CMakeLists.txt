@@ -15,6 +15,7 @@ if(TARGET test_ck_tile_mx_gemm_tdm_ring_host)
                 --output ${MX_TDM_RING_PARITY_INC}
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/parity_cases.py
                 ${PROJECT_SOURCE_DIR}/tile_engine/ops/gemm/mx_gemm/mx_tdm_ring.py
+                ${PROJECT_SOURCE_DIR}/tile_engine/ops/gemm/mx_gemm/mx_tdm_common.py
         COMMENT "Generating comp_tdm_ring parity_cases.inc")
     target_sources(test_ck_tile_mx_gemm_tdm_ring_host PRIVATE ${MX_TDM_RING_PARITY_INC})
     target_include_directories(test_ck_tile_mx_gemm_tdm_ring_host

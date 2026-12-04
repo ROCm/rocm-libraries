@@ -403,11 +403,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     {
         using R  = MxTdmScheduledReason;
         R reason = R::Ok;
-        // A, B and D offsets switch to i64 past 2^31; the scales' stay i32. A partial last tile's
-        // rows reach the next whole tile.
-        const long_index_t span_m  = integer_least_multiple(long_index_t{M}, kTileM);
-        const long_index_t span_n  = integer_least_multiple(long_index_t{N}, kTileN);
-        const long_index_t mn_span = span_m > span_n ? span_m : span_n;
+        // A, B and D offsets switch to i64 past 2^31 (MxTdmSelectTraits); the scales' stay i32.
         // The refill loads kLdsBuffers tiles ahead and the GL2 prefetch kGl2Distance; both compute
         // their K in i32 before clamping it to K.
         constexpr long_index_t kKLookahead =
@@ -416,14 +412,13 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             reason = R::ShapePositive;
         else if(K % Policy::template GetKMultiple<Problem>())
             reason = R::KScaleBlock;
-        else if(mn_span * integer_divide_ceil(long_index_t{K}, Policy::kAtomK) * 4 > (1ll << 31))
+        else if(MxTdmSpans<Problem>(M, N, K).scale_span())
             reason = R::ScaleSpan;
         else if(K < kTileK && !Policy::template IsKShortAllowed<Problem>())
             reason = R::KShort;
         else if(long_index_t{K} > numeric<index_t>::max() - kKLookahead)
             reason = R::KLong;
-        else if(integer_divide_ceil(N, kTileN) % kClusterX ||
-                integer_divide_ceil(M, kTileM) % kClusterY)
+        else if(!MxTdmClusterDividesGrid<Problem>(M, N))
             reason = R::ClusterGrid;
         if(reason != R::Ok)
             return mx_tdm_scheduled_reason_message(reason);

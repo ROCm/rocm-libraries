@@ -15,10 +15,30 @@ tile config and the data types.
 
 from __future__ import annotations
 
+import importlib.util
 import itertools
 import math
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+
+def _load_common():
+    """mx_tdm_common.py beside this file, the rules and helpers both MX TDM pipelines' modules
+    share, loaded by its path as this module is."""
+    name = "mx_tdm_common"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name("mx_tdm_common.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+_common = _load_common()
 
 ATOM_K = 128
 WAVE = 32
@@ -35,7 +55,7 @@ TDM_PAD_PERIOD_MIN = 8
 TDM_PAD_PERIOD_MAX = 1024
 TDM_PAD_MAX_BYTES = 128 * 4
 LDS_PAD_STEP_BYTES = 8
-I32_SPAN = 1 << 31
+I32_SPAN = _common.I32_SPAN
 LDS_CAPACITY_BYTES = 327680
 VGPRS = 1024
 LANE_GROUPS = 2
@@ -127,12 +147,8 @@ REASONS = (
 )
 
 
-def _round_up(v: int, m: int) -> int:
-    return (v + m - 1) // m * m
-
-
-def _ceil_div(v: int, d: int) -> int:
-    return (v + d - 1) // d
+_round_up = _common.round_up
+_ceil_div = _common.ceil_div
 
 
 def _pow2_ceil(v: int) -> int:
@@ -286,7 +302,7 @@ class MxTdmScheduledSpec:
     def k_bytes(self, k: int) -> int:
         """Bytes of k K values of an A or B row (the policy's GetKBytes): 6-bit elements take
         3 bytes per 4 values."""
-        return k // 4 * 3 if self.elem_bits == 6 else k // (8 // self.elem_bits)
+        return _common.packed_k(k, self.elem_bits)
 
     @property
     def step_bytes(self) -> int:
@@ -352,18 +368,23 @@ class MxTdmScheduledSpec:
         return self.k_bytes(self.K)
 
     @property
+    def spans(self) -> _common.Spans:
+        """The problem's extents that bound the offsets (MxTdmProblemSpans)."""
+        return _common.spans(
+            self.M, self.N, self.K, self.tile_m, self.tile_n, self.elem_bits
+        )
+
+    @property
     def wide_a(self) -> bool:
-        return _round_up(self.M, self.tile_m) * self.packed_k > I32_SPAN
+        return self.spans.wide_a()
 
     @property
     def wide_b(self) -> bool:
-        return _round_up(self.N, self.tile_n) * self.packed_k > I32_SPAN
+        return self.spans.wide_b()
 
     @property
     def wide_d(self) -> bool:
-        return (
-            _round_up(self.M, self.tile_m) * _round_up(self.N, self.tile_n) > I32_SPAN
-        )
+        return self.spans.wide_d()
 
     @property
     def has_cluster(self) -> bool:
@@ -660,10 +681,7 @@ class MxTdmScheduledSpec:
             return "tile_atoms"
         rm, rn = self.wave_repeat_m, self.wave_repeat_n
         if check_shape:
-            mn_span = max(
-                _round_up(self.M, self.tile_m), _round_up(self.N, self.tile_n)
-            )
-            if mn_span * _ceil_div(self.K, ATOM_K) * 4 > I32_SPAN:
+            if self.spans.scale_span():
                 return "scale_span"
             if self.K < self.tile_k and not fp6:
                 return "k_short"
@@ -705,8 +723,9 @@ class MxTdmScheduledSpec:
             return "cluster_dim"
         if cz != 1 or cx * cy > 16:
             return "cluster_size"
-        gx, gy = self.grid
-        if check_shape and (gx % cx or gy % cy):
+        if check_shape and not _common.cluster_divides_grid(
+            self.M, self.N, self.tile_m, self.tile_n, self.cluster_dim
+        ):
             return "cluster_grid"
         pads = self.derived_pads()
         checks = (
@@ -845,20 +864,7 @@ def schedule_tunings() -> List[Dict[str, object]]:
 
 def expand_tuning_config(tuning_config: Optional[Dict]) -> List[Dict[str, object]]:
     """The product of a ``tuning_config`` section ({"key": {"values": [...]}}), normalized."""
-    tuning_config = tuning_config or {}
-    keys = sorted(tuning_config)
-    values = []
-    for key in keys:
-        entry = tuning_config[key]
-        vals = entry.get("values") if isinstance(entry, dict) else entry
-        if not isinstance(vals, list) or not vals:
-            raise ValueError(
-                f"tuning_config.{key} must be {{'values': [...]}} with a value"
-            )
-        values.append(vals)
-    return [
-        normalize_tuning(dict(zip(keys, combo))) for combo in itertools.product(*values)
-    ]
+    return _common.expand_tuning_config(tuning_config, normalize_tuning)
 
 
 #: tile_engine / dispatcher output datatype names to the spec's.
@@ -943,8 +949,7 @@ def validate_instance(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:
 
 def cpp_cluster_sequence(tuning: Optional[Dict]) -> str:
     """The ClusterTileGemmShape cluster of a tuning: (M tiles, N tiles, 1) = (y, x, 1)."""
-    cx, cy, _ = normalize_tuning(tuning)["cluster_dim"]
-    return f"ck_tile::sequence<{cy}, {cx}, 1>"
+    return _common.cpp_cluster_sequence(normalize_tuning(tuning)["cluster_dim"])
 
 
 def cpp_policy_type(tuning: Optional[Dict]) -> str:

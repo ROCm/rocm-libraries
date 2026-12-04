@@ -86,6 +86,58 @@ CK_TILE_HOST_DEVICE constexpr index_t elem_bits()
 } // namespace mx_tdm
 
 /**
+ * @brief The extents of an M x N x K problem that bound the offsets of an MX TDM GEMM instance, in
+ *        64-bit arithmetic: M and N rounded up to whole tiles (a partial last tile's rows reach the
+ *        next whole tile), the bytes of an A or B row and the K steps of the K-major scales
+ *        ([ceil(K / 128)][M or N][4]). MxTdmSpans gives them for an instance's tile and types.
+ */
+struct MxTdmProblemSpans
+{
+    long_index_t span_m;
+    long_index_t span_n;
+    long_index_t packed_k;
+    long_index_t k_steps;
+
+    static constexpr long_index_t kSpan = 1ll << 31;
+
+    /// A's byte offsets pass 2^31 (WideA).
+    CK_TILE_HOST_DEVICE constexpr bool wide_a() const { return span_m * packed_k > kSpan; }
+    /// B's byte offsets pass 2^31 (WideB).
+    CK_TILE_HOST_DEVICE constexpr bool wide_b() const { return span_n * packed_k > kSpan; }
+    /// D's element offsets pass 2^31 (WideD).
+    CK_TILE_HOST_DEVICE constexpr bool wide_d() const { return span_m * span_n > kSpan; }
+    /// The K-major scales of A or B pass 2^31 bytes; their offsets stay 32-bit.
+    CK_TILE_HOST_DEVICE constexpr bool scale_span() const
+    {
+        return (span_m > span_n ? span_m : span_n) * k_steps * 4 > kSpan;
+    }
+};
+
+/// The MxTdmProblemSpans of an M x N x K problem on an instance of Problem's tile and types.
+template <typename Problem>
+CK_TILE_HOST_DEVICE constexpr MxTdmProblemSpans
+MxTdmSpans(long_index_t M, long_index_t N, long_index_t K)
+{
+    using Shape                 = typename Problem::BlockGemmShape;
+    constexpr index_t elem_bits = mx_tdm::elem_bits<remove_cvref_t<typename Problem::ADataType>>();
+    // 6-bit elements take 3 bytes per 4 K values; the scales hold one word per 128 K values.
+    return {integer_least_multiple(M, Shape::kM),
+            integer_least_multiple(N, Shape::kN),
+            elem_bits == 6 ? K / 4 * 3 : K / (8 / elem_bits),
+            integer_divide_ceil(K, long_index_t{128})};
+}
+
+/// Whether Problem's cluster (kclusterN N tiles by kclusterM M tiles) divides the grid of an
+/// M x N problem's tiles, a partial last tile counted.
+template <typename Problem>
+CK_TILE_HOST_DEVICE constexpr bool MxTdmClusterDividesGrid(long_index_t M, long_index_t N)
+{
+    using Shape = typename Problem::BlockGemmShape;
+    return integer_divide_ceil(N, long_index_t{Shape::kN}) % Shape::kclusterN == 0 &&
+           integer_divide_ceil(M, long_index_t{Shape::kM}) % Shape::kclusterM == 0;
+}
+
+/**
  * @brief The MxTdmGemmTraits an M x N x K problem needs from an instance of Problem's tile and
  *        types.
  */
@@ -93,21 +145,15 @@ template <typename Problem>
 CK_TILE_HOST_DEVICE constexpr MxTdmShapeTraits
 MxTdmSelectTraits(long_index_t M, long_index_t N, long_index_t K)
 {
-    using Shape                 = typename Problem::BlockGemmShape;
-    constexpr long_index_t span = 1ll << 31;
-    constexpr index_t elem_bits = mx_tdm::elem_bits<remove_cvref_t<typename Problem::ADataType>>();
-    const long_index_t span_m   = integer_least_multiple(M, Shape::kM);
-    const long_index_t span_n   = integer_least_multiple(N, Shape::kN);
-    // Bytes of an A or B row, as the policy's GetKBytes in 64-bit arithmetic: 6-bit elements take
-    // 3 bytes per 4 K values.
-    const long_index_t packed_k = elem_bits == 6 ? K / 4 * 3 : K / (8 / elem_bits);
-    constexpr index_t atom_k    = Shape::WarpTile::at(number<2>{});
-    const long_index_t k_tail   = K % Shape::kK;
+    using Shape               = typename Problem::BlockGemmShape;
+    const auto spans          = MxTdmSpans<Problem>(M, N, K);
+    constexpr index_t atom_k  = Shape::WarpTile::at(number<2>{});
+    const long_index_t k_tail = K % Shape::kK;
     return {M % Shape::kM != 0,
             N % Shape::kN != 0,
-            span_m * packed_k > span,
-            span_n * packed_k > span,
-            span_m * span_n > span,
+            spans.wide_a(),
+            spans.wide_b(),
+            spans.wide_d(),
             // A partial tile of every K step runs in the loop (comp_tdm_scheduled's GetFullTiles).
             k_tail > Shape::kK - atom_k
                 ? 0

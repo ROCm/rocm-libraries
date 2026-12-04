@@ -133,7 +133,7 @@ M and N tiles must match the instance's shape traits.
 | `register_scales` | `false` | Load the E8M0 scales from global memory into registers, one K tile ahead, instead of staging them in LDS with the TDM: no scale TDM loads, LDS regions or LDS reads (needs `prefetch_lds_read` and `split_b_lds_read` off, a 16 × 16 warp tile and wave repeats of at most 8) |
 | `edge_m`, `edge_n` | `true` | Partial M or N tiles (`false` drops that edge code) |
 | `tail_steps` | `0` | K tail in 128-wide steps: ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 (that partial tile runs in the loop) |
-| `wide_a`, `wide_b`, `wide_d` | `false` | 64-bit offsets for A, B or D past 2^31 bytes |
+| `wide_a`, `wide_b`, `wide_d` | `false` | 64-bit offsets for A or B past 2^31 bytes, or D past 2^31 elements |
 
 The first eight are the tuning knobs; the rest are shape traits fixed at compile
 time, one key per trait. Two shorthands set several traits at once: `edge` sets
