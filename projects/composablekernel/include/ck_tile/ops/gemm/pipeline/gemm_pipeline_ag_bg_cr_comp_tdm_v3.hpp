@@ -1618,6 +1618,22 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 constexpr bool kCBEarly = kCB && Policy::kReadAheadClusterEarly;
                 static_assert(!kCBEarly || kAtoms >= 2,
                               "kReadAheadClusterEarly needs two K atoms per K tile");
+#if defined(CK_TILE_EXP_RA_EARLY_REFILL) // SCRATCH: split free / publish barriers
+                // Each wave signals the workgroup barrier once its last LDS reads of stage p
+                // (the late reads of the K atom before the tile's last) have landed, this many
+                // WMMAs after them; at the top of the tile's last K atom the waves wait on it and
+                // the refill of stage p (tile t + 2) is issued at once, before tile t + 1's own
+                // fill is waited for and published by a second barrier. The refill no longer waits
+                // for tile t + 1's fill to land.
+                constexpr bool kEarlyRefill   = true;
+                constexpr index_t kEarlyAfter = CK_TILE_EXP_RA_EARLY_REFILL;
+                static_assert(kNS == 2 && !kPA && !kCB && kAtoms >= 2 && !Policy::kReadAheadBlockB,
+                              "CK_TILE_EXP_RA_EARLY_REFILL: two stages, no publish-ahead, no "
+                              "cluster barriers, two K atoms per tile, late B reads");
+#else
+                constexpr bool kEarlyRefill   = false;
+                constexpr index_t kEarlyAfter = 0;
+#endif
                 auto cl_signal = [&]() {
                     if constexpr(kCB)
                     {
@@ -1747,6 +1763,31 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
                             }
+                            else if constexpr(kLast && kEarlyRefill)
+                            {
+                                // stage p is free in every wave (signalled in the previous K atom)
+                                asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                                __builtin_amdgcn_s_barrier_wait(-1);
+                                asm volatile("" ::: "memory");
+                                const bool refill = t + kNS < num_loop;
+                                if(refill)
+                                {
+                                    ra_fill(p);
+                                }
+                                // tile t + 1's fill (issuer set (p + 1) % 2); a wave of set p may
+                                // keep the refill just issued in flight
+                                const bool set_p = (pi % 2 == 0) ? (is_a_issuer0 || is_b_issuer0)
+                                                                 : (is_a_issuer1 || is_b_issuer1);
+                                if(refill && set_p)
+                                    wait_own_fills(I1{});
+                                else
+                                    wait_own_fills(I0{});
+                                asm volatile("" ::: "memory");
+                                __builtin_amdgcn_s_barrier_signal(-1);
+                                __builtin_amdgcn_s_barrier_wait(-1);
+                                asm volatile("" ::: "memory");
+                                __builtin_amdgcn_sched_barrier(0);
+                            }
                             else if constexpr(kLast)
                             {
                                 asm volatile("s_wait_dscnt 0x0" ::: "memory");
@@ -1854,8 +1895,40 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                     cl_signal();
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
-                                wmma_half_range(
-                                    I1{}, s, a_cur, b1_cur, sc_cur, number<kAt>{}, number<kW>{});
+                                if constexpr(kEarlyRefill && kHasNext && s.value + 2 == kAtoms)
+                                {
+                                    // the late reads above are this wave's last of stage p
+                                    constexpr index_t kSig =
+                                        kAt + kEarlyAfter < kW ? kAt + kEarlyAfter : kW;
+                                    wmma_half_range(I1{},
+                                                    s,
+                                                    a_cur,
+                                                    b1_cur,
+                                                    sc_cur,
+                                                    number<kAt>{},
+                                                    number<kSig>{});
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                                    __builtin_amdgcn_s_barrier_signal(-1);
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half_range(I1{},
+                                                    s,
+                                                    a_cur,
+                                                    b1_cur,
+                                                    sc_cur,
+                                                    number<kSig>{},
+                                                    number<kW>{});
+                                }
+                                else
+                                {
+                                    wmma_half_range(I1{},
+                                                    s,
+                                                    a_cur,
+                                                    b1_cur,
+                                                    sc_cur,
+                                                    number<kAt>{},
+                                                    number<kW>{});
+                                }
                                 b1_cur = b1_nxt;
                                 if constexpr(Policy::kReadAheadSplitA)
                                 {
