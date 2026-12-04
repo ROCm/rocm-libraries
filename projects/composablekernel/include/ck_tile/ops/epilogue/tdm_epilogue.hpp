@@ -162,6 +162,16 @@ struct TdmEpilogueStaged
     // true when C goes through LDS one slab at a time
     static constexpr bool kStaged = MIterPerStage_ > 0;
 
+#if defined(CK_TILE_EXP_EPI_PAD) // SCRATCH: padded slab rows (staged mode)
+    // Slab rows are kNPerBlock + kPad elements in LDS, so the accumulator writes spread over the
+    // LDS banks. The TDM store reads the padded width and its global view is the tile's own
+    // columns, so TDM's clipping drops the pad columns (TDM's LDS pad fields are for loads only).
+    static constexpr index_t kPad = kStaged ? CK_TILE_EXP_EPI_PAD : 0;
+#else
+    static constexpr index_t kPad = 0;
+#endif
+    static constexpr index_t kLdsRow = kNPerBlock + kPad;
+
     // M iterations per slab
     static constexpr index_t kMIterPerStage = kStaged ? MIterPerStage_ : kMIterPerWarp;
 
@@ -216,8 +226,8 @@ struct TdmEpilogueStaged
     {
         if constexpr(kStaged)
         {
-            // Unpadded, unlike CShuffleEpilogue
-            return kNumStageBuffers * kStageRows * kNPerBlock * sizeof(ODataType);
+            // Unpadded unless kPad (CK_TILE_EXP_EPI_PAD)
+            return kNumStageBuffers * kStageRows * kLdsRow * sizeof(ODataType);
         }
         else
         {
@@ -430,7 +440,7 @@ struct TdmEpilogueStaged
 
         using AccDstr             = remove_cvref_t<decltype(o_acc_tile.get_tile_distribution())>;
         constexpr auto stage_dstr = MakeStageDistribution<typename AccDstr::DstrEncode>();
-        constexpr auto out_dstr = impl::tdm_wave_linear_distr<kBlockSize, kStageRows, kNPerBlock>();
+        constexpr auto out_dstr   = impl::tdm_wave_linear_distr<kBlockSize, kStageRows, kLdsRow>();
 
         constexpr auto y_lengths = to_sequence(AccDstr{}.get_ys_to_d_descriptor().get_lengths());
         constexpr auto stage_y_lengths = y_lengths.modify(number<0>{}, number<kMIterPerStage>{});
@@ -458,15 +468,15 @@ struct TdmEpilogueStaged
                 block_sync_lds();
             }
 
-            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kNPerBlock>(
-                static_cast<ODataType*>(p_smem) + buffer * kStageRows * kNPerBlock);
+            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kLdsRow>(
+                static_cast<ODataType*>(p_smem) + buffer * kStageRows * kLdsRow);
             auto in_lds_window =
                 make_tile_window(lds_view,
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
                                  {0, 0},
                                  stage_dstr);
             auto out_lds_window = make_tile_window(
-                lds_view, make_tuple(number<kStageRows>{}, number<kNPerBlock>{}), {0, 0}, out_dstr);
+                lds_view, make_tuple(number<kStageRows>{}, number<kLdsRow>{}), {0, 0}, out_dstr);
 
             // Same y-slicing as CShuffleEpilogue::slice_acc_tile, cut along M only
             auto stage_tile =
@@ -487,7 +497,35 @@ struct TdmEpilogueStaged
                 make_tile_window(out_dram_window.get_bottom_tensor_view(),
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
                                  {dram_origin[0] + stage.value * kStageRows, dram_origin[1]});
-            if constexpr(kRebasesE)
+            if constexpr(kPad > 0)
+            {
+                // the tile's own columns as the view (64-bit rebased at the slab's first row and
+                // the tile's first column), the box kLdsRow wide: TDM clips the pad columns
+                const auto& view   = out_dram_window.get_bottom_tensor_view();
+                const auto lengths = detail::tdm_real_lengths(view.get_tensor_descriptor());
+                const index_t row0 = dram_origin[0] + stage.value * kStageRows;
+                const index_t col0 = dram_origin[1];
+                const index_t ld =
+                    view.get_tensor_descriptor().calculate_offset(make_multi_index(1, 0));
+                const index_t rows = min(lengths[number<0>{}] - row0, kStageRows);
+                const index_t cols = min(lengths[number<1>{}] - col0, kNPerBlock);
+                using View         = remove_cvref_t<decltype(view)>;
+                auto tile_view =
+                    make_naive_tensor_view<address_space_enum::global, View::DstInMemOp>(
+                        view.get_buffer_view().p_data_ + static_cast<long_index_t>(row0) * ld +
+                            col0,
+                        make_tuple(rows, cols),
+                        make_tuple(ld, 1));
+                auto window = make_tile_window(
+                    tile_view, make_tuple(number<kStageRows>{}, number<kLdsRow>{}), {0, 0});
+#if defined(CK_TILE_EXP_EPI_NOTDM)
+                int opaque_zero;
+                asm volatile("s_mov_b32 %0, 0" : "=s"(opaque_zero));
+                if(opaque_zero != 0)
+#endif
+                    store_tile_tdm(tdm_config, window, out_lds_window);
+            }
+            else if constexpr(kRebasesE)
             {
                 auto window = rebase_e_window(stage_dram_window);
                 store_tile_tdm(tdm_config, window, out_lds_window);
