@@ -2024,12 +2024,8 @@ struct FmhaBwdDQDKDVKernel
                 }
             }();
 
-            // Every path here accumulates. kUseKSplit was defined as
-            // (!kUseQrQtrDorPipeline && kIsDeterministic), which is exactly
-            // kUsePersistent, so the old conditional_expr could never select 'set'.
-            // 'atomic_add' is also what the deterministic persistent paths need: a
-            // single CU may process multiple chunks of the same (batch, head, isplit)
-            // sequentially, so contributions must accumulate rather than overwrite.
+            // A persistent deterministic CU may revisit a split, so accumulate. QrQtrDor
+            // stores dq once through store_tile, which ignores this.
             constexpr auto DstInMemOp = memory_operation_enum::atomic_add;
             const auto stride_dq_acc = [&]() {
                 if constexpr(kUseQrQtrDorPipeline)

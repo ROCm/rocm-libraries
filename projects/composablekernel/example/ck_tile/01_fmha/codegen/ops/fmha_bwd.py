@@ -1087,17 +1087,16 @@ class FmhaBwdApiPool:
     def _api_inners(self, traits: List[FmhaBwdApiTrait]) -> tuple[str, str]:
         inners = ""
         inners_launcher = ""
-        # Tiles whose deterministic twin was not built: accept either value of
-        # t.is_deterministic so a deterministic call still dispatches instead of
-        # falling off the end of the chain and returning -1. Only reachable when a
-        # receipt filtered the deterministic instance out, so other receipts, which
-        # build both, keep the exact match.
+        # A QrQtrDor tile whose deterministic twin was trimmed also takes deterministic
+        # calls (it ignores kIsDeterministic), keeping decode off the slower generic det
+        # tile. Only in buckets that build det instances, so other receipts are unchanged.
         built_deterministic = {
             self._deterministic_pair_key(t) for t in traits if t.deterministic == "t"
         }
         for i_trait, trait in enumerate(traits):
             relax_deterministic = (
                 trait.tile.max_seq_q != 0
+                and bool(built_deterministic)
                 and self._deterministic_pair_key(trait) not in built_deterministic
             )
             inners_common = FMHA_BWD_API_INNER_DISPATCH_COMMON.format(
@@ -1314,14 +1313,9 @@ def get_bwd_blobs(
                 cond &= dropout in ["no", "dropout_wg32", "dropout_wg16"]
                 cond &= dpad == dvpad
                 if deterministic == "t":
-                    # The QrQtrDor pipeline (max_seq_q != 0) ignores kIsDeterministic:
-                    # kUsePersistent and kUseKSplit are both false, it writes dq
-                    # directly and allocates no workspace. Deterministic calls are
-                    # routed to the non-deterministic instance instead (see
-                    # _api_inners).
+                    # QrQtrDor ignores kIsDeterministic (see _api_inners); gfx1250's dmaxq32
+                    # is slower than dmaxq2048 for deterministic calls.
                     cond &= tile.max_seq_q == 0
-                    # The dmaxq32 tile is slower than the dmaxq2048 it shadows for
-                    # deterministic calls; let those fall through to dmaxq2048.
                     cond &= tile.dispatch_max_seq_q != 32
                 if not cond:
                     continue
