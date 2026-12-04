@@ -333,6 +333,14 @@ class GitHubCLIClient:
                 f"No valid labels to apply to PR #{pr_number} in {target_repo}."
             )
 
+    def get_pull_requests_for_commit(self, repo: str, commit_sha: str) -> List[dict]:
+        """Return pull requests associated with a commit."""
+        url = f"{self.api_url}/repos/{repo}/commits/{commit_sha}/pulls?per_page=100"
+        logger.debug(f"Request URL: {url}")
+        return self._get_paginated_json(
+            url, f"Failed to fetch pull requests for commit {commit_sha} in {repo}"
+        )
+
     def get_squash_merge_commit(self, repo: str, pr_number: int) -> Optional[str]:
         """Get the squash merge commit SHA of a merged pull request."""
         url = f"{self.api_url}/repos/{repo}/pulls/{pr_number}"

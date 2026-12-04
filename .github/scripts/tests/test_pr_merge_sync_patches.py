@@ -999,5 +999,43 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
         mock_push.assert_called_once()
 
 
+class SyncPullRequestTest(unittest.TestCase):
+
+    def test_rejects_commit_that_does_not_match_planned_push_sha(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = "actual"
+        with self.assertRaisesRegex(RuntimeError, "expected expected"):
+            sut.sync_pull_request(
+                client,
+                [make_entry("rocblas")],
+                "ROCm/rocm-libraries",
+                42,
+                ["projects/rocblas"],
+                expected_merge_sha="expected",
+            )
+
+    def test_resolves_author_once_then_processes_requested_subtrees(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = "abc1234"
+        config = [make_entry("rocblas"), make_entry("hipcub")]
+        with patch.object(
+            sut, "resolve_patch_author", return_value=("Author", "author@example.com")
+        ) as author, patch.object(sut, "generate_patch"), patch.object(
+            sut, "apply_patch_to_subrepo"
+        ) as apply:
+            sut.sync_pull_request(
+                client,
+                config,
+                "ROCm/rocm-libraries",
+                42,
+                ["projects/rocblas", "projects/hipcub"],
+                expected_merge_sha="abc1234",
+                dry_run=True,
+            )
+
+        author.assert_called_once_with(client, "ROCm/rocm-libraries", 42)
+        self.assertEqual(apply.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

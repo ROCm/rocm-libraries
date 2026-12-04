@@ -418,6 +418,45 @@ def apply_patch_to_subrepo(
         )
 
 
+def sync_pull_request(
+    client: GitHubCLIClient,
+    config: List[RepoEntry],
+    repo: str,
+    pr_number: int,
+    subtrees: List[str],
+    *,
+    expected_merge_sha: Optional[str] = None,
+    dry_run: bool = False,
+) -> None:
+    """Synchronize one merged pull request to its requested subrepositories."""
+    relevant_subtrees = get_subtree_info(config, subtrees)
+    merge_sha = client.get_squash_merge_commit(repo, pr_number)
+    if not merge_sha:
+        raise RuntimeError(f"PR #{pr_number} has no merged commit SHA")
+    if expected_merge_sha and merge_sha != expected_merge_sha:
+        raise RuntimeError(
+            f"PR #{pr_number} resolved to {merge_sha}, expected {expected_merge_sha}"
+        )
+    logger.debug(f"Merge commit for PR #{pr_number} in {repo}: {merge_sha}")
+    author_name, author_email = resolve_patch_author(client, repo, pr_number)
+    for entry in relevant_subtrees:
+        prefix = f"{entry.category}/{entry.name}"
+        logger.debug(f"Processing subtree {prefix}")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            patch_file = Path(tmpdir) / f"{entry.name}.patch"
+            generate_patch(prefix, merge_sha, patch_file)
+            apply_patch_to_subrepo(
+                entry,
+                repo,
+                pr_number,
+                patch_file,
+                author_name,
+                author_email,
+                merge_sha,
+                dry_run,
+            )
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     """Main function to apply patches to sub-repositories."""
     args = parse_arguments(argv)
@@ -425,26 +464,14 @@ def main(argv: Optional[List[str]] = None) -> None:
     client = GitHubCLIClient()
     config = load_repo_config(args.config)
     subtrees = [line.strip() for line in args.subtrees.splitlines() if line.strip()]
-    relevant_subtrees = get_subtree_info(config, subtrees)
-    merge_sha = client.get_squash_merge_commit(args.repo, args.pr)
-    logger.debug(f"Merge commit for PR #{args.pr} in {args.repo}: {merge_sha}")
-    for entry in relevant_subtrees:
-        prefix = f"{entry.category}/{entry.name}"
-        logger.debug(f"Processing subtree {prefix}")
-        with tempfile.TemporaryDirectory() as tmpdir:
-            patch_file = Path(tmpdir) / f"{entry.name}.patch"
-            generate_patch(prefix, merge_sha, patch_file)
-            author_name, author_email = resolve_patch_author(client, args.repo, args.pr)
-            apply_patch_to_subrepo(
-                entry,
-                args.repo,
-                args.pr,
-                patch_file,
-                author_name,
-                author_email,
-                merge_sha,
-                args.dry_run,
-            )
+    sync_pull_request(
+        client,
+        config,
+        args.repo,
+        args.pr,
+        subtrees,
+        dry_run=args.dry_run,
+    )
 
 
 if __name__ == "__main__":
