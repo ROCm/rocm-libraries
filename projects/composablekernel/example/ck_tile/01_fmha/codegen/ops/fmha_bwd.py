@@ -1087,9 +1087,9 @@ class FmhaBwdApiPool:
     def _api_inners(self, traits: List[FmhaBwdApiTrait]) -> tuple[str, str]:
         inners = ""
         inners_launcher = ""
-        # A QrQtrDor tile whose deterministic twin was trimmed also takes deterministic
-        # calls (it ignores kIsDeterministic), keeping decode off the slower generic det
-        # tile. Only in buckets that build det instances, so other receipts are unchanged.
+        # A QrQtrDor tile whose deterministic twin was not built also takes deterministic
+        # calls (it ignores kIsDeterministic) instead of the generic det tile. Only where the
+        # bucket builds det instances at all, so receipts without them keep exact checks.
         built_deterministic = {
             self._deterministic_pair_key(t) for t in traits if t.deterministic == "t"
         }

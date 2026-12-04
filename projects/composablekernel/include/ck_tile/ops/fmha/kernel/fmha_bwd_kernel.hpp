@@ -577,8 +577,7 @@ struct FmhaBwdWorkspaceManager
         // Non-deterministic: uses atomic_add -> buffer must start at zero.
         if constexpr(kUsePersistent || !kIsDeterministic)
             return true;
-        // Non-persistent deterministic: uses set, but causal mask may skip some tiles
-        // leaving dq_acc slots unwritten -- zero them out first.
+        // Reached only by QrQtrDor + deterministic, which has no dq_acc (workspace 0).
         return kHasMask;
     }
 
@@ -2027,7 +2026,7 @@ struct FmhaBwdDQDKDVKernel
             // A persistent deterministic CU may revisit a split, so accumulate. QrQtrDor
             // stores dq once through store_tile, which ignores this.
             constexpr auto DstInMemOp = memory_operation_enum::atomic_add;
-            const auto stride_dq_acc = [&]() {
+            const auto stride_dq_acc  = [&]() {
                 if constexpr(kUseQrQtrDorPipeline)
                     return kargs.stride_dq;
                 else if constexpr(!kPadHeadDimQ && !kHasMask &&

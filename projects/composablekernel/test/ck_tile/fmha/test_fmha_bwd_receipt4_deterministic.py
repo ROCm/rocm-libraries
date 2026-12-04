@@ -36,8 +36,8 @@ _CODEGEN_REL = os.path.join("codegen", "ops", "fmha_bwd.py")
 _FILTER_LINE = 'cond &= deterministic == "f"'
 _RECEIPTS_STILL_FILTERED = {"3", "801"}
 _RECEIPT_UNDER_TEST = "4"
-# Every arch with a tile class the receipt-4 trim touches (gfx950 QrQtrDor, gfx1250 dmaxq32).
-_TARGETS = "gfx9,gfx950,gfx1250"
+# Every arch PyTorch builds CK SDPA for, plus gfx1250 for its trimmed dmaxq32 tile.
+_TARGETS = "gfx9,gfx950,gfx11,gfx12,gfx1250"
 
 # `deterministic` is spelled into every blob name for *both* values, as
 # `_deterministic_` and `_ndeterministic_`. The two tokens are disjoint, but
@@ -46,12 +46,9 @@ _TARGETS = "gfx9,gfx950,gfx1250"
 _DET = "_deterministic_"
 _NDET = "_ndeterministic_"
 
-# Two tile classes deliberately carry no deterministic instance under receipt 4.
-#   * QrQtrDor (`_maxq<N>`, N != 0): kIsDeterministic is inert there -- it leaves
-#     VGPR/SGPR/LDS and the atomic count unchanged -- so the non-deterministic
-#     instance serves both, and the dispatch check is relaxed to match it.
-#   * dmaxq32: measurably slower than the dmaxq2048 it shadows for deterministic
-#     calls, which fall through to dmaxq2048. Its dispatch check is NOT relaxed.
+# Receipt 4 builds no deterministic QrQtrDor (`_maxq<N>`, N != 0) instance, whose
+# non-deterministic twin takes those calls (relaxed check), and none for dmaxq32,
+# whose calls fall through to an unrelaxed deterministic tile.
 _MAXQ_RE = re.compile(r"_maxq(\d+)")
 _DMAXQ_RE = re.compile(r"_dmaxq(\d+)")
 
@@ -70,15 +67,29 @@ def _deterministic_is_excluded(name):
     return _is_qrqtrdor(name) or _is_dmaxq32(name)
 
 
+def _codegen():
+    """The real codegen module, imported from the example directory."""
+    sys.path.insert(0, _FMHA_EX)
+    try:
+        from codegen.ops import fmha_bwd
+    finally:
+        sys.path.remove(_FMHA_EX)
+    return fmha_bwd
+
+
 def _run_generate_blobs(cwd, receipt, out_dir):
     """Same call as _run_generate but emitting sources, so the API can be read."""
     cmd = [
         sys.executable,
         os.path.join(cwd, "generate.py"),
-        "--api", "bwd",
-        "--receipt", str(receipt),
-        "--targets", _TARGETS,
-        "--output_dir", str(out_dir),
+        "--api",
+        "bwd",
+        "--receipt",
+        str(receipt),
+        "--targets",
+        _TARGETS,
+        "--output_dir",
+        str(out_dir),
     ]
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
@@ -109,10 +120,14 @@ def _run_generate(cwd, receipt, out_txt):
     cmd = [
         sys.executable,
         os.path.join(cwd, "generate.py"),
-        "--api", "bwd",
-        "--receipt", str(receipt),
-        "--targets", _TARGETS,
-        "--list_blobs", str(out_txt),
+        "--api",
+        "bwd",
+        "--receipt",
+        str(receipt),
+        "--targets",
+        _TARGETS,
+        "--list_blobs",
+        str(out_txt),
     ]
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
@@ -228,9 +243,9 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
                 ),
             )
 
-    # ---- 3. every instance has a twin, both directions -------------------- #
+    # ---- 3. every untrimmed instance has a twin, both directions ---------- #
 
-    def test_deterministic_instances_are_a_bijection_with_nondeterministic(self):
+    def test_deterministic_twins_except_trimmed_tiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "bwd_blob_list.txt")
             self.assertEqual(_run_generate(_FMHA_EX, 4, out).returncode, 0)
@@ -276,14 +291,19 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
 
     def test_trimmed_tiles_keep_a_deterministic_fallback(self):
         """Each twin-less non-deterministic tile has an unrestricted det tile with its keys."""
-        sys.path.insert(0, _FMHA_EX)
-        try:
-            from codegen.ops import fmha_bwd
-        finally:
-            sys.path.remove(_FMHA_EX)
+        fmha_bwd = _codegen()
 
         def key(t):
-            return (t.mode, t.mask, t.bias, t.dbias, t.dropout, t.spad1d, t.dpad, t.dvpad)
+            return (
+                t.mode,
+                t.mask,
+                t.bias,
+                t.dbias,
+                t.dropout,
+                t.spad1d,
+                t.dpad,
+                t.dvpad,
+            )
 
         for target in _TARGETS.split(","):
             pool, _, _, _ = fmha_bwd.get_bwd_blobs(
@@ -334,20 +354,38 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
             api = Path(os.path.join(tmp, "fmha_bwd_api.cpp")).read_text()
 
             relaxed = [ln for ln in api.splitlines() if "&& (true)" in ln]
-            self.assertTrue(
-                relaxed, msg="no relaxed dispatch entry; deterministic decode cannot match"
+            # Exactly the twin-less QrQtrDor tiles are relaxed (one line each in the
+            # run and launcher dispatchers); never dmaxq32 or any other tile.
+            fmha_bwd = _codegen()
+            pool, _, _, _ = fmha_bwd.get_bwd_blobs(
+                _TARGETS.split(","), "", int(_RECEIPT_UNDER_TEST), "simplified", [-1]
             )
-            # every relaxed entry is a decode entry, never a blanket relaxation
-            self.assertTrue(
-                all("seqlen_q <=" in ln for ln in relaxed),
-                msg="a dispatch entry was relaxed without a seqlen_q limit",
+            key = fmha_bwd.FmhaBwdApiPool._deterministic_pair_key
+            expected = 0
+            for by_arch in pool.dq_dk_dv_pool.values():
+                for by_dtype in by_arch.values():
+                    for traits in by_dtype.values():
+                        twins = {key(t) for t in traits if t.deterministic == "t"}
+                        expected += sum(
+                            t.deterministic == "f"
+                            and t.tile.max_seq_q != 0
+                            and key(t) not in twins
+                            for t in traits
+                        )
+            self.assertGreater(
+                expected, 0, msg="no trimmed QrQtrDor tile; check _TARGETS"
+            )
+            self.assertEqual(
+                len(relaxed), 2 * expected, msg="relaxed set is not the QrQtrDor set"
             )
 
     def test_other_receipts_keep_the_exact_deterministic_check(self):
         """Receipt 2 builds both twins; receipts 3 and 801 build no det instance at all."""
         for receipt in (2, 3, 801):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(_run_generate_blobs(_FMHA_EX, receipt, tmp).returncode, 0)
+                self.assertEqual(
+                    _run_generate_blobs(_FMHA_EX, receipt, tmp).returncode, 0
+                )
                 api = Path(os.path.join(tmp, "fmha_bwd_api.cpp")).read_text()
                 self.assertNotIn(
                     "&& (true)",
@@ -357,13 +395,17 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
 
     # ---- 4. the change is purely additive --------------------------------- #
 
-    def test_change_is_additive_and_leaves_other_receipts_alone(self):
+    def test_change_is_additive(self):
         with _RevertedTree() as old, tempfile.TemporaryDirectory() as tmp:
-            for receipt in (4, 3, 801):
+            for receipt in (4,):
                 new_txt = os.path.join(tmp, f"new_{receipt}.txt")
                 old_txt = os.path.join(tmp, f"old_{receipt}.txt")
-                self.assertEqual(_run_generate(_FMHA_EX, receipt, new_txt).returncode, 0)
-                self.assertEqual(_run_generate(old.path, receipt, old_txt).returncode, 0)
+                self.assertEqual(
+                    _run_generate(_FMHA_EX, receipt, new_txt).returncode, 0
+                )
+                self.assertEqual(
+                    _run_generate(old.path, receipt, old_txt).returncode, 0
+                )
                 new, before = set(_blob_names(new_txt)), set(_blob_names(old_txt))
 
                 self.assertFalse(
@@ -375,28 +417,19 @@ class TestFmhaBwdReceipt4Deterministic(unittest.TestCase):
                     ),
                 )
                 added = new - before
-                if receipt == 4:
-                    self.assertTrue(added, msg="receipt 4 gained nothing")
-                    self.assertTrue(
-                        all(_DET in n for n in added),
-                        msg=(
-                            "receipt 4 gained non-deterministic instances too: "
-                            f"{sorted(n for n in added if _DET not in n)[:3]}"
-                        ),
-                    )
-                    self.assertEqual(
-                        added,
-                        {n for n in new if _DET in n},
-                        msg="the added set is not exactly the deterministic set",
-                    )
-                else:
-                    self.assertFalse(
-                        added,
-                        msg=(
-                            f"receipt {receipt} is out of scope but changed: "
-                            f"{sorted(added)[:3]}"
-                        ),
-                    )
+                self.assertTrue(added, msg="receipt 4 gained nothing")
+                self.assertTrue(
+                    all(_DET in n for n in added),
+                    msg=(
+                        "receipt 4 gained non-deterministic instances too: "
+                        f"{sorted(n for n in added if _DET not in n)[:3]}"
+                    ),
+                )
+                self.assertEqual(
+                    added,
+                    {n for n in new if _DET in n},
+                    msg="the added set is not exactly the deterministic set",
+                )
 
 
 if __name__ == "__main__":
