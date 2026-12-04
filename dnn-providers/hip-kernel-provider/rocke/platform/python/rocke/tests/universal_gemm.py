@@ -21,11 +21,13 @@ from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 from rocke.instances.common.gemm_universal import (
     UniversalGemmSpec,
     build_universal_gemm,
+    is_valid_spec,
 )
 from rocke.numeric.bf16 import f32_to_bf16
 from rocke.runtime.packing import pack_args
 
 __all__ = [
+    "assert_both_engines_refuse_universal_gemm",
     "launch_universal_gemm",
     "lower_universal_gemm",
     "universal_gemm_arguments",
@@ -57,6 +59,23 @@ def lower_universal_gemm(spec: UniversalGemmSpec, engine: str, *, arch: str) -> 
     import rocke_engine as native
 
     return native.gemm_lower_llvm(universal_gemm_spec_to_dict(spec), arch=arch)
+
+
+def assert_both_engines_refuse_universal_gemm(
+    spec: UniversalGemmSpec, arch: str, reason: str
+) -> None:
+    """Assert that ``is_valid_spec`` refuses ``spec`` on ``arch`` with a verdict
+    containing ``reason``, and that the C++ engine's validator, when its Python
+    modules are built, returns the same verdict word for word."""
+    from rocke.tests.engines import available_builder_engines
+
+    admitted, verdict = is_valid_spec(spec, arch=arch)
+    assert not admitted and reason in verdict, verdict
+    if "cpp" in available_builder_engines():
+        import rocke_engine as native
+
+        spec_dict = universal_gemm_spec_to_dict(spec)
+        assert native.gemm_is_valid(spec_dict, arch=arch) == (admitted, verdict)
 
 
 def universal_gemm_nan_output(

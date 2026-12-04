@@ -65,7 +65,7 @@ def build(label, *, chiplet, wgm, chunk):
         epilogue="cshuffle",
         pad_m=True,
         pad_n=True,
-        pad_k=True,
+        pad_k=False,  # direct-to-LDS has no K mask; K % tile_k == 0
         direct_to_lds=True,
         dtl_cache_a=0,
         dtl_cache_b=0,

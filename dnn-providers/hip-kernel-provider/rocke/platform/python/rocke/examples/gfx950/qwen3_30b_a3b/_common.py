@@ -164,6 +164,11 @@ def build_gemm_kernel(
     from rocke.helpers import compile_kernel
     from rocke.runtime.hip_module import Runtime
 
+    if K % tile_k:
+        raise ValueError(
+            f"K={K} is not a multiple of tile_k={tile_k}: the direct-to-LDS "
+            "loader has no K mask"
+        )
     tile = TileSpec(
         tile_m=16,
         tile_n=16,
@@ -181,7 +186,7 @@ def build_gemm_kernel(
         epilogue="cshuffle",
         pad_m=True,
         pad_n=True,
-        pad_k=True,
+        pad_k=False,
         direct_to_lds=True,
         dtl_cache_a=0,
         dtl_cache_b=0,

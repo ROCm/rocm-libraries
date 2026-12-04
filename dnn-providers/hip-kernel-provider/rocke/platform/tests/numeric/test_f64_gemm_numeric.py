@@ -15,7 +15,6 @@ from importlib.resources import files
 import numpy as np
 import pytest
 from rocke.core.arch import ArchTarget, known_arches
-from rocke.core.backend import universal_gemm_spec_to_dict
 from rocke.instances.common.gemm_universal import (
     DataSpec,
     TileSpec,
@@ -27,7 +26,11 @@ from rocke.tests.arch_marks import arch_specific
 from rocke.tests.engines import available_builder_engines
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.source_tree import require_dsl_docs
-from rocke.tests.universal_gemm import launch_universal_gemm, lower_universal_gemm
+from rocke.tests.universal_gemm import (
+    assert_both_engines_refuse_universal_gemm,
+    launch_universal_gemm,
+    lower_universal_gemm,
+)
 
 
 def _spec(
@@ -98,16 +101,6 @@ def _preshuffle_b(bt, tile_n, tile_k):
     return np.ascontiguousarray(
         bt.reshape(n // tile_n, tile_n, k // tile_k, tile_k).transpose(2, 0, 1, 3)
     )
-
-
-def _assert_both_engines_refuse(spec, arch, reason):
-    admitted, verdict = is_valid_spec(spec, arch=arch)
-    assert not admitted and reason in verdict
-    if "cpp" in available_builder_engines():
-        import rocke_engine as native
-
-        spec_dict = universal_gemm_spec_to_dict(spec)
-        assert native.gemm_is_valid(spec_dict, arch=arch) == (admitted, verdict)
 
 
 @pytest.mark.gpu
@@ -240,9 +233,7 @@ _F64_GEMM_REFUSALS = {
 
 
 @pytest.mark.parametrize("arch", sorted(_F64_GEMM_REFUSALS))
-@pytest.mark.parametrize(
-    "case", ["warp_tile", "acc", "direct_to_lds_pad_k", "lds_k_pad"]
-)
+@pytest.mark.parametrize("case", ["warp_tile", "acc", "lds_k_pad"])
 def test_f64_gemm_rejects_unsupported(arch, case):
     expected = _F64_GEMM_REFUSALS[arch]
     pad, pad_reason = expected["lds_k_pad"]
@@ -255,16 +246,12 @@ def test_f64_gemm_rejects_unsupported(arch, case):
             _spec((64, 64, 16, 2, 2), "mem", "default", acc="fp32"),
             "only supports fp64 accumulation for fp64",
         ),
-        "direct_to_lds_pad_k": (
-            _spec((64, 64, 16, 2, 2), "compv3", "default", True, direct_to_lds=True),
-            "fp64 GEMM does not support direct_to_lds with pad_k",
-        ),
         "lds_k_pad": (
             _spec((64, 64, 16, 2, 2), "compv4", "default", lds_k_pad=pad),
             pad_reason,
         ),
     }[case]
-    _assert_both_engines_refuse(spec, arch, reason)
+    assert_both_engines_refuse_universal_gemm(spec, arch, reason)
 
 
 def test_f64_gemm_targets_are_the_documented_ones():
@@ -314,7 +301,7 @@ def test_support_matrix_names_every_f64_gemm_target():
 @pytest.mark.parametrize("arch", _F64_GEMM_ARCHS_WITHOUT_DMA)
 def test_f64_gemm_direct_to_lds_refused_without_dma(arch):
     spec = _spec((64, 64, 16, 2, 2), "compv3", "cshuffle", direct_to_lds=True)
-    _assert_both_engines_refuse(
+    assert_both_engines_refuse_universal_gemm(
         spec, arch, f"direct_to_lds: {arch} has no DRAM->LDS DMA instruction"
     )
 

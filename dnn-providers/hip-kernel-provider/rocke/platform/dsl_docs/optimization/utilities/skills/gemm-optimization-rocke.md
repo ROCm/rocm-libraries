@@ -107,6 +107,7 @@ Lane mapping (within 64-lane wave):
 - **tile_m, tile_n** must be divisible by `warp_tile_m, warp_tile_n`
 - **warp_tile_m, warp_tile_n** must be divisible by MFMA atom size (16 or 32)
 - **tile_k** must match MFMA K dimension (16 for fp16/bf16, 32 for fp8/int8)
+- **K** must be a multiple of `tile_k` unless `pad_k` is set on the VGPR loader (`direct_to_lds=False`, which is the only loader `pad_k` masks); otherwise the kernel returns wrong results with no error
 - **LDS budget**: `(tile_m * tile_k + tile_n * tile_k) * elem_bytes * num_stages` must fit in LDS
   - gfx942: 64 KB LDS per CU
   - gfx950: 160 KB LDS per CU

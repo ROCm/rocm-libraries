@@ -45,10 +45,11 @@ What is left out for now (called out explicitly):
   - persistent kernels (the dispatcher allows both; `persistent=False`
     is what every preselected_fp16_rcr_compute entry uses for the
     standard variant)
-  - padding (`pad_m/n/k`) — the standard configs in default_config.json
-    use `pad_*=false`; the dispatcher tries pad-on variants in the
-    preselect set; we accept those as input but emit the same body
-    (the bounds are statically expected to divide).
+
+Padding: `pad_m` / `pad_n` guard the C stores past M / N. `pad_k` masks the
+last K tile on the VGPR loader; TDM clips at K by itself; direct-to-LDS has
+no K mask, so `is_valid_spec` refuses it with `pad_k`. Any other kernel reads
+the next row past a ragged K tail and returns wrong results with no error.
 """
 
 from __future__ import annotations
@@ -379,6 +380,14 @@ class UniversalGemmOutput:
 
 @dataclass(frozen=True)
 class UniversalGemmSpec(WarpTileBlockSizeMixin):
+    """One universal GEMM instance: tile geometry, traits and data types.
+
+    The runtime K must be a multiple of ``tile_k`` unless ``pad_k`` is set on
+    the VGPR loader (``direct_to_lds=False``) or ``tdm`` loads the tiles, and a
+    multiple of ``tile_k * split_k`` with split-K: otherwise the kernel returns
+    wrong results and nothing refuses the launch.
+    """
+
     name: str
     tile: TileSpec
     trait: TraitSpec = field(default_factory=TraitSpec)
@@ -918,8 +927,7 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
         if spec.trait.tdm_depth != 2:
             return False, "tdm_early_refill needs tdm_depth == 2"
     # fp64 is limited to the 16x16x4 MFMA atom, the mem / compv3 / compv4
-    # pipelines, DirectToLDS without pad_k and the matmul-only default /
-    # cshuffle epilogues.
+    # pipelines and the matmul-only default / cshuffle epilogues.
     if a_name == "fp64":
         if atom != (16, 16, 4):
             return False, (
@@ -933,10 +941,6 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
         for flag, label in (
             (spec.trait.split_k > 1, "split_k > 1"),
             (getattr(spec, "_fused_epilogue", None) is not None, "fused epilogues"),
-            (
-                spec.trait.direct_to_lds and spec.trait.pad_k,
-                "direct_to_lds with pad_k",
-            ),
         ):
             if flag:
                 return False, f"fp64 GEMM does not support {label} on {arch}"
@@ -948,6 +952,14 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     # backend aborts the whole process -- so an arch with too little width to
     # satisfy tile_k, or none at all, must be rejected here.
     if spec.trait.direct_to_lds:
+        # The direct-to-LDS loader copies whole tile_k rows and has no K mask:
+        # refuse pad_k rather than emit a kernel that ignores it.
+        if spec.trait.pad_k:
+            return False, (
+                "pad_k=True, expected False with direct_to_lds: the "
+                "direct-to-LDS loader has no K mask (use direct_to_lds=False "
+                "for a K that is not a multiple of tile_k)"
+            )
         if target.async_lds_max_dwords < 1:
             return False, f"direct_to_lds: {arch} has no DRAM->LDS DMA instruction"
         _dtl_chunk_bytes = min(4, target.async_lds_max_dwords) * 4

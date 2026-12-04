@@ -135,11 +135,14 @@ Shipped tile geometries cover `64..256 x 64..256 x 16..128` with warp grids `1x1
 - supported layout string (`RCR` is the production family);
 - `tile_m`, `tile_n` divisible by `warp_* * warp_tile_*`;
 - `tile_k` divisible by `warp_tile_k`;
+- no `pad_k` with `direct_to_lds`: the direct-to-LDS loader has no K mask;
 - `block_size = warp_m * warp_n * warp_k * wave_size` consistent;
 - LDS allocation under the per-block budget (arch-keyed via `ArchTarget.lds_capacity_bytes`: 160 KiB on gfx950, 64 KiB on gfx942 / gfx1151 / gfx1201);
 - vector load widths divide tile shape;
 - requested epilogue is implemented;
 - scheduler and pipeline names are recognized.
+
+K is a runtime argument, so nothing checks it: it must be a multiple of `tile_k` unless `pad_k` is set on the VGPR loader (`direct_to_lds=False`) or `tdm` loads the tiles, and a multiple of `tile_k * split_k` with split-K. Any other K returns wrong results with no error.
 
 Validation is part of the performance story: many "optimizations" are illegal without preserving tile / atom / LDS invariants.
 
