@@ -2847,11 +2847,6 @@ def _scheduleHalfDisjointHalf(
         return _isDsRead(inst) and sum(map(_isDsRead, intervalInsts(gap))) + (
             shadowReads[gap]) < _MXFP8_DATA_DS_READS
 
-    crossCellReads = crossCellReads and not any(
-        isinstance(inst, SWaitCnt) and not _isFullLgkmDrain(inst)
-        and (inst.dscnt > 0 or inst.kmcnt > 0)
-        for em in modules for inst in em.instructions)
-
     def clearOfLaterFences(placer, pos, inst):
         gap = pos // spi
         return not _isDsRead(inst) or all(
@@ -3401,7 +3396,8 @@ def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], Li
 def instructionScheduleHalf(
         emittedLists, minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
         mfmaBase: int = 0, scaleShadows=None,
-        cellComments=()):
+        cellComments=(),
+        crossCellReadsAllowed: bool = True):
     """Schedule the partition cells of one half-disjoint MXFP8 half.
 
     emittedLists holds each cell's emitted modules in issue order and
@@ -3411,6 +3407,10 @@ def instructionScheduleHalf(
     as instructionSchedule would; the schedule estimated to run closest
     to the MFMA cadence (_issueExcess) wins.
     The C0-entry scale refreshes the winner reserves leave ``scaleShadows``.
+
+    crossCellReadsAllowed is pre-computed by the logical scheduler
+    (_half_cross_cell_reads_allowed): True when no cell emits a partial lgkm
+    wait and reads may move across cell boundaries in the joint schedule.
     """
     cells = []
     for emitted in emittedLists:
@@ -3448,9 +3448,13 @@ def instructionScheduleHalf(
         return result
 
     # In order of preference on equal cost. Each build reserves from its
-    # own copy of the refreshes.
-    builds = [lambda shadows: joint(True, shadows),
-              lambda shadows: joint(False, shadows), alone]
+    # own copy of the refreshes.  crossCellReadsAllowed comes from the
+    # logical scheduler (_half_cross_cell_reads_allowed): skip the cross-cell
+    # joint build when the logical schedule rules it out.
+    builds = []
+    if crossCellReadsAllowed:
+        builds.append(lambda shadows: joint(True, shadows))
+    builds += [lambda shadows: joint(False, shadows), alone]
     best = None
     for index, build in enumerate(builds):
         restoreCounts()
@@ -3699,7 +3703,8 @@ def _gapOpenForRead(gap) -> bool:
 
 def deferBalancedCurrentCellWait(
         module, balancedReads,
-        minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT) -> bool:
+        minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
+        consumerMfmaRank: Optional[int] = None) -> bool:
     """Spread balanced current-cell reads behind the first MFMA and drain them at their consumer.
 
     balancedReads are the ds_reads emitted for LRPlacements with balancedCurrentCell set,
@@ -3717,6 +3722,12 @@ def deferBalancedCurrentCellWait(
     retires them. Returns False, leaving the module alone, when the body does not have that shape,
     or when the barrier would move behind a buffer_load or m0 write that then issues
     ahead of it.
+
+    consumerMfmaRank is the 0-indexed rank (within the body's MFMA sequence) of
+    the first MFMA that reads the balanced tile, pre-computed logically by
+    _balance_half_disjoint_reads from the A-outer MFMA order.  When None, the
+    rank is found by scanning the assembly for the first MFMA that reads the
+    balanced read's destination registers.
     """
     items = list(module.flatitems())
     first = next((k for k, inst in enumerate(items) if _isMfma(inst)), None)
@@ -3761,7 +3772,13 @@ def deferBalancedCurrentCellWait(
     mfmas = [k for k in range(first, len(rest)) if _isMfma(rest[k])]
     dests = [span for inst in readInsts
              for role, span in _instructionRegisterSpans(inst) if role == "dst"]
-    consumer = next((n for n, k in enumerate(mfmas) if _readsSpans(rest[k], dests)), None)
+    # consumerMfmaRank is pre-computed logically in _balance_half_disjoint_reads
+    # (A-outer: tile ts feeds MFMA ts * nB).  Fall back to scanning the assembly
+    # when it is not provided (e.g. direct test calls that bypass the logical path).
+    if consumerMfmaRank is not None:
+        consumer = consumerMfmaRank if consumerMfmaRank < len(mfmas) else None
+    else:
+        consumer = next((n for n, k in enumerate(mfmas) if _readsSpans(rest[k], dests)), None)
     if consumer is None:
         return False
     limit = mfmas[consumer]

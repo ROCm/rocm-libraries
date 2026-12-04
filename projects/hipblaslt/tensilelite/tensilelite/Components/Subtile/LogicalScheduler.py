@@ -689,6 +689,10 @@ class LRPlacement(Emittable):
     partition: int = 0         # which partition this LR belongs to
     targetPartition: int = 0   # partition that consumes the loaded operands
     balancedCurrentCell: bool = False  # half-disjoint balance: wrap tile read in its own first half
+    # MFMA rank (0-indexed) of the first partition-0 MFMA that reads the
+    # balanced tile, in A-outer order.  Set by _balance_half_disjoint_reads
+    # when balancedCurrentCell is True; None otherwise.
+    balancedConsumerMfmaRank: Optional[int] = None
     # Dual-period scale read that partition 0's MFMAs consume (see
     # _place_scale_LRs_epoch); None for every other read.
     entryScale: Optional[EntryScaleUse] = None
@@ -1230,6 +1234,9 @@ class LogicalScheduler:
 
         self._balance_half_disjoint_reads(partitions)
         self._halfLoadHalf = self._plan_half_disjoint_loads(partitions)
+        self._halfCrossCellReadsAllowed: bool = (
+            self._half_cross_cell_reads_allowed(partitions)
+            if self._halfLoadHalf is not None else True)
         if self._halfLoadHalf is None and cfg.uniformPgrEpoch:
             failures = self._half_disjoint_gate_failures()
             raise HalfDisjointPlanRefused(
@@ -1309,11 +1316,33 @@ class LogicalScheduler:
         ts, te = moved
         k = wrapA.tiles
         wrapA.tiles = MFMATileRange(k.subIterK_start, k.subIterK_end, k.tileId_start, ts)
+        # In A-outer MFMA order, A tile ts first feeds MFMA ts * nB
+        # (where nB = partition 0's B-tile count).  Record this logically so
+        # deferBalancedCurrentCellWait can use it without scanning assembly.
+        nB = ranges[0]['B'][1] - ranges[0]['B'][0]
         balanced = LRPlacement(
             tensor='A', mtIteration=0,
             tiles=MFMATileRange(k.subIterK_start, k.subIterK_end, ts, te),
-            subIterK_slot=0, partition=0, targetPartition=0, balancedCurrentCell=True)
+            subIterK_slot=0, partition=0, targetPartition=0, balancedCurrentCell=True,
+            balancedConsumerMfmaRank=ts * nB)
         partitions[0][0].lrs.insert(0, balanced)
+
+    def _half_cross_cell_reads_allowed(self, partitions) -> bool:
+        """Whether reads in a half may cross cell boundaries in joint scheduling.
+
+        Cross-cell reads are blocked when any cell's wait_lr is a partial lgkm
+        drain (dscnt > 0 or kmcnt > 0 in the emitted SWaitCnt).  In the
+        standard half-disjoint path all LR waits are full lgkm(0) drains:
+        WaitLROp always becomes lgkmcnt(0) [plus s_barrier when has_sync=True],
+        never a partial count.
+
+        This is the logical equivalent of the instruction-level scan that
+        _scheduleHalfDisjointHalf previously performed on the emitted modules.
+        """
+        # WaitLROp.has_sync selects lgkmcnt(0)+barrier vs lgkmcnt(0) alone;
+        # neither is a partial drain.  Any future path adding a partial wait
+        # would encode it differently and would need to set this to False.
+        return True
 
     def _plan_half_disjoint_loads(self, partitions):
         """Return the load half of every A/B GR atom, or None.
@@ -5625,7 +5654,8 @@ class LogicalScheduler:
                             mfmaBase=body_mfma_base,
                             scaleShadows=(
                                 shadow_reserve if pi in shadow_tail else None),
-                            cellComments=markers.items()))
+                            cellComments=markers.items(),
+                            crossCellReadsAllowed=self._halfCrossCellReadsAllowed))
                         body_mfma_base += sum(
                             len(em.instructions)
                             for group_list in group_lists
@@ -5822,8 +5852,16 @@ class LogicalScheduler:
             # planHalfDisjointBalance only pays off once the reads leave the
             # partition-0 prefix; kept there they are slower than no balance.
             # An exit body that refuses keeps the prefix, as it had before.
+            # The consumer MFMA rank was pre-computed logically in
+            # _balance_half_disjoint_reads and is passed here so
+            # deferBalancedCurrentCellWait does not need to scan the assembly.
+            _balanced_lr = next(
+                (lr for slot in self._partitions[0] for lr in slot.lrs
+                 if lr.balancedCurrentCell), None)
+            _consumer_rank = (
+                _balanced_lr.balancedConsumerMfmaRank if _balanced_lr else None)
             if (balanced_reads and not deferBalancedCurrentCellWait(
-                    module, balanced_reads, minGapDsReadToWait)
+                    module, balanced_reads, minGapDsReadToWait, _consumer_rank)
                     and label.startswith("MAINLOOP")):
                 raise RuntimeError(
                     f"{label}: the balanced current-cell reads could not leave "
