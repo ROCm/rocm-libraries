@@ -75,9 +75,9 @@ struct MetadataFillPlan
 /// over a longer one.
 ///
 /// @throws HipdnnPluginException (BAD_PARAM) for no section or more than MAX_SECTIONS, a
-///         negative count, an offset that is not 4-byte aligned, or a section whose first or
-///         last value does not fit int32 (every value between them then does too, and the
-///         kernel never narrows a wrapped one).
+///         negative count, a count above MAX_SECTION_ENTRIES, an offset that is not 4-byte
+///         aligned, or a section whose first or last value does not fit int32 (every value
+///         between them then does too, and the kernel never narrows a wrapped one).
 MetadataFillPlan makeMetadataFillPlan(const MetadataFillSection* sections, std::size_t count);
 
 /// Same, for a braced list.
@@ -192,6 +192,25 @@ hipFunction_t loadMetadataFillOnDevice(const std::vector<uint8_t>& codeObject, i
 /// The process-wide cache, with the real compile and load. Leaked on purpose: a static
 /// destructor would run after HIP may have shut down, and the modules must not be unloaded.
 MetadataFillProgramCache& metadataFillPrograms();
+
+/// What every engine's execute() does to fill its metadata: the function the process-wide
+/// cache holds for @p deviceOrdinal and @p gcnArchName (loaded from bytes a plan build
+/// already compiled, never compiled here), the launch made with that device current, and the
+/// previously current device restored.
+///
+/// @p gcnArchName is the name the plan was prepared under, as metadataFillPrograms().prepare()
+/// took it, and @p deviceOrdinal the device @p stream belongs to. Resolve the engine's own
+/// kernels before calling this: a handle from another architecture is refused there, before
+/// anything is enqueued.
+///
+/// @throws HipdnnPluginException (INTERNAL_ERROR) when no plan prepared @p gcnArchName, when the
+///         load or the launch fails, or when the device cannot be made current; (BAD_PARAM) for
+///         a null or misaligned @p workspace.
+void launchMetadataFillOnStream(int deviceOrdinal,
+                                const std::string& gcnArchName,
+                                const MetadataFillPlan& plan,
+                                void* workspace,
+                                hipStream_t stream);
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

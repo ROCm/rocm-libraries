@@ -15,15 +15,18 @@
 
 #include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 
 /**
  * @file UnifiedAttentionMetadataSections.hpp
  * @brief Which workspace arrays each unified-attention engine has the fill kernel write, as
  *        MetadataFillSections: where each starts, how many entries, and its progression.
  *
- * One function per engine, each restating the image that engine used to copy from the host.
- * The offsets come from the engine's own workspace layout, so the sections cannot drift from
- * where the attention kernels read.
+ * One function per workspace layout. Each restates the image its engines copy from the host, or,
+ * for the gfx942 unified 3D engine, used to copy: that engine now has the fill kernel write
+ * these sections, while the other unified engines' image builders stay the reference the tests
+ * compare against until they switch too. The offsets come from the engine's own workspace
+ * layout, so the sections cannot drift from where the attention kernels read.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -42,6 +45,20 @@ inline int32_t narrowForFill(int64_t value, const char* what)
                 + " does not fit int32");
     }
     return static_cast<int32_t>(value);
+}
+
+/// @p a * @p b as int32, or a BAD_PARAM refusal naming @p what (also for a product that
+/// overflows int64).
+inline int32_t narrowProductForFill(int64_t a, int64_t b, const char* what)
+{
+    int64_t product = 0;
+    if(__builtin_mul_overflow(a, b, &product))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            std::string("unified attention metadata fill: ") + what + " overflows int64");
+    }
+    return narrowForFill(product, what);
 }
 
 } // namespace detail
@@ -69,6 +86,60 @@ inline std::array<MetadataFillSection, 2> gfx942Unified3dMetadataSections(
                                       detail::narrowForFill(batch + 1, "batch + 1"),
                                       0,
                                       1};
+    return sections;
+}
+
+/**
+ * @brief The three identity paged-KV arrays the gfx942 and gfx950 2D engines and the gfx950 3D
+ *        engine have the cache indexed by:
+ *
+ *   block_tables[b][j] = b * blocksPerSeq + j   one array of batch * blocksPerSeq entries
+ *   seq_lens[b]        = seqLenKv               b in [0, batch)
+ *   query_start_len[b] = b * seqLenQ            b in [0, batch]
+ *
+ * The block table is one progression (entry e holds e) because the cache IS the K/V tensor:
+ * sequence b's blocks are the blocksPerSeq blocks after the previous sequence's. Offsets are
+ * those of @p layout, so the arrays sit where the engine's workspace layout placed them; the
+ * padding between them is not written.
+ *
+ * The last query_start_len value is batch * seqLenQ. That product is not checked here:
+ * makeMetadataFillPlan refuses a section whose last value does not fit int32, which is the
+ * refusal the image builder made for a batch * seqLenQ past int32.
+ *
+ * @throws HipdnnPluginException (BAD_PARAM) for a non-positive @p batch, @p seqLenQ or
+ *         @p seqLenKv, or when batch * blocksPerSeq, batch + 1, @p seqLenQ or @p seqLenKv does
+ *         not fit int32.
+ */
+inline std::array<MetadataFillSection, 3> unifiedAttentionIdentityMetadataSections(
+    const UnifiedAttentionWorkspaceLayout& layout, int64_t batch, int64_t seqLenQ, int64_t seqLenKv)
+{
+    if(batch <= 0 || seqLenQ <= 0 || seqLenKv <= 0)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "unified attention metadata fill: batch, seqlen_q and seqlen_kv must be positive, got "
+                + std::to_string(batch) + ", " + std::to_string(seqLenQ) + " and "
+                + std::to_string(seqLenKv));
+    }
+
+    // Narrowed first, so that batch + 1 below cannot overflow.
+    const int32_t narrowedBatch = detail::narrowForFill(batch, "batch");
+
+    std::array<MetadataFillSection, 3> sections;
+    sections[0] = MetadataFillSection{
+        layout.blockTablesOffset,
+        detail::narrowProductForFill(batch, layout.blocksPerSeq, "batch * blocks per sequence"),
+        0,
+        1};
+    sections[1] = MetadataFillSection{layout.seqLensOffset,
+                                      narrowedBatch,
+                                      detail::narrowForFill(seqLenKv, "the key/value length"),
+                                      0};
+    sections[2]
+        = MetadataFillSection{layout.queryStartLenOffset,
+                              detail::narrowForFill(int64_t{narrowedBatch} + 1, "batch + 1"),
+                              0,
+                              detail::narrowForFill(seqLenQ, "the query length")};
     return sections;
 }
 

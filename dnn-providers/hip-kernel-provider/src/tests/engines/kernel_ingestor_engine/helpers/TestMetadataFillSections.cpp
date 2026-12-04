@@ -174,6 +174,7 @@ TEST(TestMetadataFillSections, Gfx942Unified3dRefusesValuesPastInt32)
 // U1 for the other three engines, whose images this fill will replace in a later change. The
 // identity image is the one the gfx942 and gfx950 2D engines and the gfx950 3D engine copy:
 //   block_tables[b][j] = b * blocksPerSeq + j, seq_lens[b] = Skv, query_start_len[b] = b * Sq.
+// The image builders stay the oracle; the sections are the production function's.
 TEST(TestMetadataFillSections, IdentityImageMatchesUnifiedAttentionWorkspaceImage)
 {
     for(const auto& c : IDENTITY_CASES)
@@ -187,7 +188,8 @@ TEST(TestMetadataFillSections, IdentityImageMatchesUnifiedAttentionWorkspaceImag
             = unifiedAttentionWorkspaceImage(c.batch, c.seqLenQ, seqLenKv, c.blockSize);
         ASSERT_TRUE(image.has_value());
 
-        const auto sections = identityImageSections(*layout, c.batch, c.seqLenQ, seqLenKv);
+        const auto sections
+            = unifiedAttentionIdentityMetadataSections(*layout, c.batch, c.seqLenQ, seqLenKv);
         const auto plan = makeMetadataFillPlan(sections.data(), sections.size());
         EXPECT_TRUE(sectionBytesMatchImage(plan, expandSections(plan, image->size()), *image));
     }
@@ -207,10 +209,109 @@ TEST(TestMetadataFillSections, IdentityImageMatchesGfx950Unified3DWorkspaceImage
         const auto image = gfx950Unified3DWorkspaceImage(c.batch, c.seqLenQ, seqLenKv, c.blockSize);
         ASSERT_TRUE(image.has_value());
 
-        const auto sections = identityImageSections(*layout, c.batch, c.seqLenQ, seqLenKv);
+        const auto sections
+            = unifiedAttentionIdentityMetadataSections(*layout, c.batch, c.seqLenQ, seqLenKv);
         const auto plan = makeMetadataFillPlan(sections.data(), sections.size());
         EXPECT_TRUE(sectionBytesMatchImage(plan, expandSections(plan, image->size()), *image));
     }
+}
+
+// The identity sections sit where the workspace layout put the three arrays and stay inside
+// them: each ends before the next begins, and the last ends inside the layout's total.
+TEST(TestMetadataFillSections, IdentitySectionsStayInsideTheirOwnRegions)
+{
+    for(const auto& c : IDENTITY_CASES)
+    {
+        SCOPED_TRACE("batch " + std::to_string(c.batch) + ", blocksPerSeq "
+                     + std::to_string(c.blocksPerSeq));
+        const int64_t seqLenKv = c.blocksPerSeq * c.blockSize;
+        const auto layout = unifiedAttentionWorkspaceLayout(c.batch, seqLenKv, c.blockSize);
+        ASSERT_TRUE(layout.has_value());
+        const auto sections
+            = unifiedAttentionIdentityMetadataSections(*layout, c.batch, c.seqLenQ, seqLenKv);
+
+        EXPECT_EQ(sections[0].offsetBytes, layout->blockTablesOffset);
+        EXPECT_EQ(sections[1].offsetBytes, layout->seqLensOffset);
+        EXPECT_EQ(sections[2].offsetBytes, layout->queryStartLenOffset);
+        EXPECT_EQ(static_cast<std::size_t>(sections[0].count) * 4, layout->blockTablesBytes);
+        EXPECT_EQ(static_cast<std::size_t>(sections[1].count) * 4, layout->seqLensBytes);
+        EXPECT_EQ(static_cast<std::size_t>(sections[2].count) * 4, layout->queryStartLenBytes);
+        EXPECT_LE(sections[0].offsetBytes + layout->blockTablesBytes, sections[1].offsetBytes);
+        EXPECT_LE(sections[1].offsetBytes + layout->seqLensBytes, sections[2].offsetBytes);
+        EXPECT_LE(sections[2].offsetBytes + layout->queryStartLenBytes, layout->totalBytes);
+    }
+}
+
+// Worked by hand: B = 2, 3 blocks of 16 per sequence, Sq = 5. The block table is 0..5, every
+// sequence is 48 keys long, and the query offsets are 0, 5, 10.
+TEST(TestMetadataFillSections, IdentityWorkedExample)
+{
+    const auto layout = unifiedAttentionWorkspaceLayout(2, 48, 16);
+    ASSERT_TRUE(layout.has_value());
+    const auto sections = unifiedAttentionIdentityMetadataSections(*layout, 2, 5, 48);
+    const auto plan = makeMetadataFillPlan(sections.data(), sections.size());
+    const auto bytes = expandSections(plan, layout->totalBytes);
+
+    for(std::size_t i = 0; i < 6; ++i)
+    {
+        EXPECT_EQ(entry(bytes, layout->blockTablesOffset, i), static_cast<int32_t>(i))
+            << "block_tables[" << i << "]";
+    }
+    for(std::size_t i = 0; i < 2; ++i)
+    {
+        EXPECT_EQ(entry(bytes, layout->seqLensOffset, i), 48) << "seq_lens[" << i << "]";
+    }
+    for(std::size_t i = 0; i < 3; ++i)
+    {
+        EXPECT_EQ(entry(bytes, layout->queryStartLenOffset, i), static_cast<int32_t>(5 * i))
+            << "query_start_len[" << i << "]";
+    }
+}
+
+// What the image builder refuses, the identity sections refuse too: a dimension that is not
+// positive, a count past int32, and a batch * Sq past int32 (the last value of query_start_len),
+// which the plan refuses. The reverse does not hold: the plan also caps a section at
+// MAX_SECTION_ENTRIES, a little below INT32_MAX, so the one-block case below (a batch of
+// INT32_MAX - 1) builds its sections but makeMetadataFillPlan would refuse them.
+TEST(TestMetadataFillSections, IdentityRefusesWhatTheImageBuilderRefused)
+{
+    constexpr int64_t PAST_INT32 = int64_t{std::numeric_limits<int32_t>::max()} + 1;
+    const auto layout = unifiedAttentionWorkspaceLayout(2, 48, 16);
+    ASSERT_TRUE(layout.has_value());
+
+    const auto refused = [&layout](int64_t batch, int64_t seqLenQ, int64_t seqLenKv) {
+        EXPECT_THROW(static_cast<void>(unifiedAttentionIdentityMetadataSections(
+                         *layout, batch, seqLenQ, seqLenKv)),
+                     hipdnn_plugin_sdk::HipdnnPluginException)
+            << batch << ", " << seqLenQ << ", " << seqLenKv;
+    };
+    refused(0, 1, 48);
+    refused(-1, 1, 48);
+    refused(2, 0, 48);
+    refused(2, -3, 48);
+    refused(2, 1, 0);
+    refused(PAST_INT32, 1, 48);
+    refused(2, PAST_INT32, 48);
+    refused(2, 1, PAST_INT32);
+    // batch * blocksPerSeq (3) is the block table's entry count.
+    refused(std::numeric_limits<int32_t>::max() / 2, 1, 48);
+
+    // With one block a sequence the table fits for batch = INT32_MAX, and batch + 1, the
+    // query_start_len entry count, is what does not.
+    const auto oneBlock = unifiedAttentionWorkspaceLayout(1, 16, 16);
+    ASSERT_TRUE(oneBlock.has_value());
+    EXPECT_THROW(static_cast<void>(unifiedAttentionIdentityMetadataSections(
+                     *oneBlock, std::numeric_limits<int32_t>::max(), 1, 16)),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_NO_THROW(static_cast<void>(unifiedAttentionIdentityMetadataSections(
+        *oneBlock, std::numeric_limits<int32_t>::max() - 1, 1, 16)));
+
+    // batch * Sq = 2 * (2^30 + 1) does not fit int32: the sections build, the plan refuses.
+    const auto sections = unifiedAttentionIdentityMetadataSections(*layout, 2, (1 << 30) + 1, 48);
+    EXPECT_THROW(static_cast<void>(makeMetadataFillPlan(sections.data(), sections.size())),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    const auto fits = unifiedAttentionIdentityMetadataSections(*layout, 2, (1 << 30) - 1, 48);
+    EXPECT_NO_THROW(static_cast<void>(makeMetadataFillPlan(fits.data(), fits.size())));
 }
 
 // The comparison has to be able to fail: a section with the wrong step, and a section left
@@ -226,13 +327,13 @@ TEST(TestMetadataFillSections, ComparisonCatchesAWrongStepAndAMissingSection)
     const auto image = unifiedAttentionWorkspaceImage(batch, 2, seqLenKv, blockSize);
     ASSERT_TRUE(image.has_value());
 
-    auto wrongStep = identityImageSections(*layout, batch, 2, seqLenKv);
+    auto wrongStep = unifiedAttentionIdentityMetadataSections(*layout, batch, 2, seqLenKv);
     wrongStep[2].step = 3;
     const auto wrongStepPlan = makeMetadataFillPlan(wrongStep.data(), wrongStep.size());
     EXPECT_FALSE(sectionBytesMatchImage(
         wrongStepPlan, expandSections(wrongStepPlan, image->size()), *image));
 
-    const auto full = identityImageSections(*layout, batch, 2, seqLenKv);
+    const auto full = unifiedAttentionIdentityMetadataSections(*layout, batch, 2, seqLenKv);
     const auto missingPlan = makeMetadataFillPlan(full.data(), 2);
     EXPECT_FALSE(
         sectionBytesMatchImage(missingPlan, expandSections(missingPlan, image->size()), *image));

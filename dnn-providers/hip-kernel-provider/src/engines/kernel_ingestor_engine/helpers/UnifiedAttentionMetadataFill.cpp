@@ -16,10 +16,12 @@ namespace metadata_fill = hip_kernel_provider::kernel_ingestor_engine::metadata_
 
 /// Writes dst[i] = start + i * step for every section, in a grid-stride loop.
 ///
-/// The index and the product are 64-bit: i advances by the grid's thread count, and for an
-/// array near INT32_MAX entries a 32-bit i would wrap before the loop ended. The stored
-/// value is narrowed to int, and the host has already checked that the first and last
-/// values of every section fit. Bytes between sections are never written or read.
+/// The index and the product are 64-bit. The host refuses a section longer than
+/// MAX_SECTION_ENTRIES, which is what keeps a 32-bit index (that advances by the grid's
+/// thread count a pass) from wrapping, so the width costs nothing and does not depend on that
+/// check. The stored value is narrowed to int, and the host has already checked that the
+/// first and last values of every section fit. Bytes between sections are never written or
+/// read.
 extern "C" __global__ void __launch_bounds__(metadata_fill::BLOCK_THREADS)
     unified_attention_metadata_fill(metadata_fill::Args args)
 {

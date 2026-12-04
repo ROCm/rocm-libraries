@@ -5,7 +5,6 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -19,7 +18,6 @@
 #include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
-#include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 
 /**
  * @file MetadataFillTestSupport.hpp
@@ -102,23 +100,6 @@ inline ::testing::AssertionResult sectionBytesMatchImage(const MetadataFillPlan&
         }
     }
     return ::testing::AssertionSuccess();
-}
-
-/// The sections of the identity paged-KV image (`unifiedAttentionWorkspaceImage`), as the 2D and
-/// gfx950 3D engines would give the fill kernel: the block table, seq_lens and
-/// query_start_len. Test-only until those engines move to the fill kernel.
-inline std::array<MetadataFillSection, 3> identityImageSections(
-    const UnifiedAttentionWorkspaceLayout& layout, int64_t batch, int64_t seqLenQ, int64_t seqLenKv)
-{
-    return {
-        MetadataFillSection{
-            layout.blockTablesOffset, static_cast<int32_t>(batch * layout.blocksPerSeq), 0, 1},
-        MetadataFillSection{
-            layout.seqLensOffset, static_cast<int32_t>(batch), static_cast<int32_t>(seqLenKv), 0},
-        MetadataFillSection{layout.queryStartLenOffset,
-                            static_cast<int32_t>(batch + 1),
-                            0,
-                            static_cast<int32_t>(seqLenQ)}};
 }
 
 /// Host memory for Gfx942GrowOnlyArange. The arange never frees a block it hands out, so the

@@ -43,7 +43,6 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "device/ScopedDevice.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -1273,21 +1272,8 @@ public:
         // from bytes prepare() compiled.
         auto& segmentKernel = dispatch.segmentForStream(stream);
         auto& reduceKernel = dispatch.reduceForStream(stream);
-        const int deviceOrdinal = launchDeviceOrdinal(stream);
-        hipFunction_t fill = metadataFillPrograms().forLaunch(deviceOrdinal, state.fillArch);
-        {
-            // The fill module belongs to the device that was current when it loaded, and the
-            // launch must be made from there.
-            const device::ScopedDevice deviceBinding(deviceOrdinal);
-            if(!deviceBinding.bound())
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                    "gfx942 unified 3d: cannot make device " + std::to_string(deviceOrdinal)
-                        + " current to launch the metadata fill");
-            }
-            launchMetadataFill(fill, state.fillPlan, workspace, stream);
-        }
+        launchMetadataFillOnStream(
+            launchDeviceOrdinal(stream), state.fillArch, state.fillPlan, workspace, stream);
 
         Gfx942Unified3dBufferAddresses addresses;
         addresses.segmOutput = segmOutput;

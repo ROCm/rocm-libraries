@@ -121,6 +121,16 @@ MetadataFillPlan makeMetadataFillPlan(const MetadataFillSection* sections, std::
         {
             refuseSection(i, "has a negative count " + std::to_string(section.count));
         }
+        if(section.count > metadata_fill::MAX_SECTION_ENTRIES)
+        {
+            refuseSection(
+                i,
+                "has " + std::to_string(section.count) + " entries, more than the "
+                    + std::to_string(metadata_fill::MAX_SECTION_ENTRIES)
+                    + " one fill launch writes (INT32_MAX less one grid of "
+                    + std::to_string(metadata_fill::MAX_GRID_BLOCKS * metadata_fill::BLOCK_THREADS)
+                    + " threads, so that a 32-bit loop index cannot overflow)");
+        }
         if(section.offsetBytes % sizeof(int32_t) != 0)
         {
             refuseSection(i,
@@ -454,6 +464,27 @@ MetadataFillProgramCache& metadataFillPrograms()
     static auto* s_programs
         = new MetadataFillProgramCache(&compileMetadataFillWithHiprtc, &loadMetadataFillOnDevice);
     return *s_programs;
+}
+
+void launchMetadataFillOnStream(int deviceOrdinal,
+                                const std::string& gcnArchName,
+                                const MetadataFillPlan& plan,
+                                void* workspace,
+                                hipStream_t stream)
+{
+    hipFunction_t function = metadataFillPrograms().forLaunch(deviceOrdinal, gcnArchName);
+
+    // The module belongs to the device that was current when it loaded, and the launch must be
+    // made from there.
+    const device::ScopedDevice deviceBinding(deviceOrdinal);
+    if(!deviceBinding.bound())
+    {
+        throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                    std::string(KERNEL_LABEL) + ": cannot make device "
+                                        + std::to_string(deviceOrdinal)
+                                        + " current to launch the metadata fill");
+    }
+    launchMetadataFill(function, plan, workspace, stream);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

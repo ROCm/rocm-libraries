@@ -3,7 +3,6 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -23,8 +22,9 @@
 
 /**
  * @file TestMetadataFillGpu.cpp
- * @brief The real fill kernel on a device, launched through the production cache
- *        (metadataFillPrograms() and launchMetadataFill), compared with the host expansion.
+ * @brief The real fill kernel on a device, launched the way every engine's execute() launches
+ *        it (metadataFillPrograms() and launchMetadataFillOnStream), compared with the host
+ *        expansion.
  *
  * Every case lays its sections out in one device buffer between runs of poison: 256 poison
  * ints before and after each section, and some more between sections. After the launch the
@@ -32,8 +32,9 @@
  * so a section entry that is wrong, a guard that was written, and padding that was touched
  * all fail the same comparison.
  *
- * The cases are in the Standard tier (they need a device); the one that takes about 8.6 GB
- * of device memory is Comprehensive and skips itself when less than 12 GB is free.
+ * The cases are in the Standard tier: they need a device. A section is capped at
+ * MAX_SECTION_ENTRIES (a host check, tested without a device), so no case needs the gigabytes
+ * of device memory a section at the cap takes.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -43,7 +44,6 @@ namespace
 /// Every int of a buffer starts as this. 0xA5A5A5A5 is a negative int that none of the
 /// progressions below produces.
 constexpr int32_t POISON = static_cast<int32_t>(0xA5A5A5A5U);
-constexpr unsigned char POISON_BYTE = 0xA5;
 
 /// Poison ints on each side of every section.
 constexpr std::size_t GUARD_ENTRIES = 256;
@@ -119,12 +119,13 @@ std::string describeIndex(const Layout& layout, std::size_t index)
     return "padding between sections";
 }
 
-/// The device the launch runs on, and the function the production cache holds for it. The
-/// code is compiled for the device's own architecture by hipRTC on the first call.
+/// The device the launch runs on and its architecture name, once the production cache holds the
+/// fill function for them. The code is compiled for the device's own architecture by hipRTC on
+/// the first call.
 struct ProductionFill
 {
     int device = 0;
-    hipFunction_t function = nullptr;
+    std::string arch;
 };
 
 ProductionFill productionFill()
@@ -133,10 +134,10 @@ ProductionFill productionFill()
     EXPECT_EQ(hipGetDevice(&fill.device), hipSuccess);
     hipDeviceProp_t properties{};
     EXPECT_EQ(hipGetDeviceProperties(&properties, fill.device), hipSuccess);
-    const std::string arch = properties.gcnArchName;
-    // prepare() at plan build, forLaunch() at execute, as the engine calls them.
-    static_cast<void>(metadataFillPrograms().prepare(fill.device, arch));
-    fill.function = metadataFillPrograms().forLaunch(fill.device, arch);
+    fill.arch = properties.gcnArchName;
+    // prepare() at plan build, as the engine calls it; execute()'s forLaunch() is inside the
+    // launch helper the tests call.
+    EXPECT_NE(metadataFillPrograms().prepare(fill.device, fill.arch), nullptr);
     return fill;
 }
 
@@ -181,8 +182,8 @@ TEST_P(TestMetadataFillGpu, WritesExactlyTheSectionsAndLeavesEverythingElseAlone
     const Owned<hipStream_t, hipError_t (*)(hipStream_t)> stream(rawStream, hipStreamDestroy);
 
     const ProductionFill fill = productionFill();
-    ASSERT_NE(fill.function, nullptr);
-    ASSERT_NO_THROW(launchMetadataFill(fill.function, plan, raw, rawStream));
+    ASSERT_FALSE(fill.arch.empty());
+    ASSERT_NO_THROW(launchMetadataFillOnStream(fill.device, fill.arch, plan, raw, rawStream));
     ASSERT_EQ(hipStreamSynchronize(rawStream), hipSuccess);
     expectNoDeviceError("after the fill launch");
 
@@ -231,6 +232,12 @@ std::vector<FillCase> fillCases()
         {"ZeroStep", {{777, -123456, 0, 0}}},
         // The last value is 1,998,000,000: the product i * step alone is within int32.
         {"LargeStepNearInt32", {{1000, 0, 2000000, 0}}},
+        // The values run from -2,000,000,000 to 1,996,000,000, all within int32, but i * step
+        // reaches 3,996,000,000. This pins that such a section is accepted and every value is
+        // written (a plan that judged the section by its product would refuse it). It cannot
+        // see a 32-bit product inside the kernel: a wrapped 32-bit multiply and add still give
+        // the right value whenever the true value fits int32.
+        {"ProductPastInt32WhileEveryValueFits", {{1000, -2000000000, 4000000, 0}}},
     };
 }
 
@@ -242,111 +249,6 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                          [](const ::testing::TestParamInfo<FillCase>& info) {
                              return std::string(info.param.name);
                          });
-
-namespace
-{
-
-/// A window of a section, in entries: [first, first + length). `first` may be negative (the
-/// guard before the section) and the window may run past the end (the guard after it).
-struct Window
-{
-    int64_t first;
-    int64_t length;
-};
-
-} // namespace
-
-/// ONE section of 2,147,483,000 entries (about 8.6 GB), the size at which a 32-bit loop index
-/// wraps: the grid strides by 16,776,960, so the last pass of every thread that is still
-/// inside the section would step past INT32_MAX with an `int`. A wrapped index goes negative
-/// and writes before the section, which is what the guard, the device error status and the
-/// sampled windows catch.
-///
-/// The section is checked by sampling, because reading 8.6 GB back to the host is not worth
-/// it: the first 1024 entries with the guard before them, the last 1024 with the guard after
-/// them, and 64 windows spread across the section.
-TEST(ComprehensiveTestMetadataFillGpu, OneSectionOfNearlyInt32MaxEntries)
-{
-    SKIP_IF_NO_DEVICES();
-
-    constexpr int32_t COUNT = 2147483000;
-    constexpr int32_t START = -3;
-    constexpr int32_t STEP = 1;
-    constexpr int64_t WINDOW = 1024;
-    constexpr int64_t SPREAD_WINDOWS = 64;
-    constexpr std::size_t REQUIRED_FREE_BYTES = std::size_t{12} << 30;
-
-    const std::size_t totalEntries = static_cast<std::size_t>(COUNT) + 2 * GUARD_ENTRIES;
-    const std::size_t totalBytes = totalEntries * sizeof(int32_t);
-
-    std::size_t freeBytes = 0;
-    std::size_t totalDeviceBytes = 0;
-    ASSERT_EQ(hipMemGetInfo(&freeBytes, &totalDeviceBytes), hipSuccess);
-    if(freeBytes < REQUIRED_FREE_BYTES)
-    {
-        GTEST_SKIP() << "needs " << totalBytes << " bytes of device memory (12 GB free required), "
-                     << freeBytes << " are free";
-    }
-
-    void* raw = nullptr;
-    ASSERT_EQ(hipMalloc(&raw, totalBytes), hipSuccess);
-    const Owned<void*, hipError_t (*)(void*)> buffer(raw, hipFree);
-    ASSERT_EQ(hipMemset(raw, POISON_BYTE, totalBytes), hipSuccess);
-
-    const MetadataFillPlan plan = makeMetadataFillPlan(
-        {MetadataFillSection{GUARD_ENTRIES * sizeof(int32_t), COUNT, START, STEP}});
-    // The grid is capped, so every thread makes 128 passes over the section.
-    ASSERT_EQ(plan.gridBlocks, 65535U);
-
-    hipStream_t rawStream = nullptr;
-    ASSERT_EQ(hipStreamCreateWithFlags(&rawStream, hipStreamNonBlocking), hipSuccess);
-    const Owned<hipStream_t, hipError_t (*)(hipStream_t)> stream(rawStream, hipStreamDestroy);
-
-    const ProductionFill fill = productionFill();
-    ASSERT_NE(fill.function, nullptr);
-    ASSERT_NO_THROW(launchMetadataFill(fill.function, plan, raw, rawStream));
-    ASSERT_EQ(hipStreamSynchronize(rawStream), hipSuccess);
-    expectNoDeviceError("after the fill launch");
-
-    std::vector<Window> windows;
-    windows.push_back({-static_cast<int64_t>(GUARD_ENTRIES), WINDOW + GUARD_ENTRIES});
-    windows.push_back({COUNT - WINDOW, WINDOW + static_cast<int64_t>(GUARD_ENTRIES)});
-    for(int64_t w = 0; w < SPREAD_WINDOWS; ++w)
-    {
-        windows.push_back({w * (COUNT - WINDOW) / (SPREAD_WINDOWS - 1), WINDOW});
-    }
-
-    std::size_t mismatches = 0;
-    std::vector<int32_t> host;
-    for(const Window& window : windows)
-    {
-        host.assign(static_cast<std::size_t>(window.length), 0);
-        const auto firstIndex
-            = static_cast<std::size_t>(window.first + static_cast<int64_t>(GUARD_ENTRIES));
-        ASSERT_EQ(hipMemcpy(host.data(),
-                            static_cast<const int32_t*>(raw) + firstIndex,
-                            host.size() * sizeof(int32_t),
-                            hipMemcpyDeviceToHost),
-                  hipSuccess);
-        for(int64_t k = 0; k < window.length; ++k)
-        {
-            const int64_t entry = window.first + k;
-            const bool inSection = entry >= 0 && entry < COUNT;
-            const int32_t want = inSection ? static_cast<int32_t>(START + entry * STEP) : POISON;
-            if(host[static_cast<std::size_t>(k)] != want)
-            {
-                if(++mismatches <= 5)
-                {
-                    ADD_FAILURE() << "entry " << entry
-                                  << (inSection ? " of the section" : " outside it (a guard)")
-                                  << " is " << host[static_cast<std::size_t>(k)] << ", expected "
-                                  << want;
-                }
-            }
-        }
-    }
-    EXPECT_EQ(mismatches, 0U) << "in " << windows.size() << " windows";
-}
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 

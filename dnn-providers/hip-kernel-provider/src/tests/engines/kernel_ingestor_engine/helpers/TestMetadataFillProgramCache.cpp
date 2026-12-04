@@ -505,6 +505,25 @@ TEST(TestMetadataFillProgramCache, ConcurrentPreparesCompileAndLoadOnce)
     }
 }
 
+// The launch helper every engine's execute() calls goes through the process-wide cache, and
+// execute() never compiles: an architecture no plan prepared is refused, by name, before any
+// device is touched or anything is enqueued.
+TEST(TestMetadataFillLaunchHelper, AnArchitectureNoPlanPreparedIsRefusedBeforeAnyLaunch)
+{
+    const auto plan = makeMetadataFillPlan({MetadataFillSection{0, 4, 0, 1}});
+    std::array<int32_t, 4> workspace{};
+    try
+    {
+        launchMetadataFillOnStream(0, "gfx-never-prepared", plan, workspace.data(), nullptr);
+        ADD_FAILURE() << "the launch was accepted";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR) << e.what();
+        EXPECT_NE(std::string(e.what()).find("gfx-never-prepared"), std::string::npos) << e.what();
+    }
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

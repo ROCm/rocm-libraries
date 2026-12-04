@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -27,6 +28,7 @@ namespace
 {
 
 constexpr int32_t INT32_LIMIT = std::numeric_limits<int32_t>::max();
+constexpr int32_t MAX_ENTRIES = metadata_fill::MAX_SECTION_ENTRIES;
 
 MetadataFillPlan planWithCount(int32_t count)
 {
@@ -73,7 +75,66 @@ TEST(TestMetadataFillPlan, GridIsCappedAtTheMaximum)
 {
     EXPECT_EQ(planWithCount(65535 * 256).gridBlocks, 65535u);
     EXPECT_EQ(planWithCount(65535 * 256 + 1).gridBlocks, 65535u);
-    EXPECT_EQ(planWithCount(INT32_LIMIT).gridBlocks, 65535u);
+    EXPECT_EQ(planWithCount(MAX_ENTRIES).gridBlocks, 65535u);
+}
+
+// A section is capped so that a 32-bit loop index cannot overflow: the largest index any thread
+// forms is below the count, plus one grid stride. The cap is INT32_MAX less a full grid of
+// 65535 workgroups of 256 threads, and is accepted exactly; one entry more is refused.
+TEST(TestMetadataFillPlan, RefusesASectionLongerThanTheCap)
+{
+    EXPECT_EQ(MAX_ENTRIES, INT32_LIMIT - 65535 * 256);
+    EXPECT_EQ(MAX_ENTRIES, 2'130'706'687);
+
+    EXPECT_NO_THROW(static_cast<void>(planWithCount(MAX_ENTRIES)));
+    expectRefused({MetadataFillSection{0, MAX_ENTRIES + 1, 0, 1}});
+    expectRefused({MetadataFillSection{0, INT32_LIMIT, 0, 0}});
+    // The long section may be any of the four.
+    expectRefused({MetadataFillSection{0, 4, 0, 1},
+                   MetadataFillSection{256, 4, 0, 1},
+                   MetadataFillSection{512, 4, 0, 1},
+                   MetadataFillSection{1024, MAX_ENTRIES + 1, 0, 0}});
+    // A constant section is capped too: its values never leave start, but the index still has
+    // to reach every entry.
+    EXPECT_NO_THROW(static_cast<void>(
+        makeMetadataFillPlan({MetadataFillSection{0, MAX_ENTRIES, INT32_LIMIT, 0}})));
+}
+
+// The refusal says what is wrong and names the limit, not only that the plan was refused.
+TEST(TestMetadataFillPlan, TheCapRefusalNamesTheSectionTheCountAndTheLimit)
+{
+    try
+    {
+        static_cast<void>(makeMetadataFillPlan(
+            {MetadataFillSection{0, 4, 0, 1}, MetadataFillSection{256, MAX_ENTRIES + 1, 0, 0}}));
+        ADD_FAILURE() << "the plan was accepted";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        const std::string message = e.what();
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM) << message;
+        EXPECT_NE(message.find("section 1"), std::string::npos) << message;
+        EXPECT_NE(message.find("2130706688 entries"), std::string::npos) << message;
+        EXPECT_NE(message.find("2130706687"), std::string::npos) << message;
+        EXPECT_NE(message.find("32-bit loop index"), std::string::npos) << message;
+    }
+}
+
+// A progression whose product i * step passes INT32_MAX while its last value fits: the values
+// run from -2,000,000,000 to 1,996,000,000 and i * step reaches 3,996,000,000. The host has to
+// accept it, so its check cannot be made with a product narrower than 64 bits.
+TEST(TestMetadataFillPlan, AcceptsAProductPastInt32WhenTheLastValueFits)
+{
+    const MetadataFillPlan plan
+        = makeMetadataFillPlan({MetadataFillSection{0, 1000, -2'000'000'000, 4'000'000}});
+    EXPECT_EQ(plan.n, 1);
+    EXPECT_EQ(plan.s[0].count, 1000);
+
+    // Longer, the progression reaches 2,144,000,000 at entry 1,036 (1,037 entries) and passes
+    // INT32_MAX at entry 1,037 (1,038 entries), where the plan refuses it.
+    EXPECT_NO_THROW(static_cast<void>(
+        makeMetadataFillPlan({MetadataFillSection{0, 1037, -2'000'000'000, 4'000'000}})));
+    expectRefused({MetadataFillSection{0, 1038, -2'000'000'000, 4'000'000}});
 }
 
 TEST(TestMetadataFillPlan, KeepsSectionsInOrder)
@@ -117,21 +178,23 @@ TEST(TestMetadataFillPlan, RefusesValuesThatDoNotFitInt32)
 {
     // start + (count - 1) * step = 2^31 - 1 + 1
     expectRefused({MetadataFillSection{0, 2, INT32_LIMIT, 1}});
-    // 2 + (2^31 - 2) * 1 = 2^31, one past the largest value, reached through a long section
-    expectRefused({MetadataFillSection{0, INT32_LIMIT, 2, 1}});
+    // 16,776,962 + (MAX_ENTRIES - 1) * 1 = 2^31, one past the largest value, reached through the
+    // longest section the cap allows
+    expectRefused({MetadataFillSection{0, MAX_ENTRIES, 16'776'962, 1}});
     // a descending section whose last value is below int32's minimum
     expectRefused({MetadataFillSection{0, 3, std::numeric_limits<int32_t>::min() + 1, -1}});
 
     EXPECT_NO_THROW(
         static_cast<void>(makeMetadataFillPlan({MetadataFillSection{0, 2, INT32_LIMIT - 1, 1}})));
-    // 1 + (2^31 - 2) * 1 = 2^31 - 1: the largest value int32 holds, reached exactly
-    EXPECT_NO_THROW(
-        static_cast<void>(makeMetadataFillPlan({MetadataFillSection{0, INT32_LIMIT, 1, 1}})));
+    // 16,776,961 + (MAX_ENTRIES - 1) * 1 = 2^31 - 1: the largest value int32 holds, reached
+    // exactly
+    EXPECT_NO_THROW(static_cast<void>(
+        makeMetadataFillPlan({MetadataFillSection{0, MAX_ENTRIES, 16'776'961, 1}})));
     EXPECT_NO_THROW(static_cast<void>(makeMetadataFillPlan(
         {MetadataFillSection{0, 2, std::numeric_limits<int32_t>::min() + 1, -1}})));
     // A constant section never leaves its start, however long it is.
     EXPECT_NO_THROW(static_cast<void>(
-        makeMetadataFillPlan({MetadataFillSection{0, INT32_LIMIT, INT32_LIMIT, 0}})));
+        makeMetadataFillPlan({MetadataFillSection{0, MAX_ENTRIES, INT32_LIMIT, 0}})));
 }
 
 TEST(TestMetadataFillPlan, ArgumentsPointEachSectionAtTheWorkspaceBase)
@@ -161,7 +224,7 @@ TEST(TestMetadataFillPlan, ArgumentsPointEachSectionAtTheWorkspaceBase)
 TEST(TestMetadataFillPlan, ArgumentsCarryTheCappedGridAsTheStride)
 {
     std::vector<int32_t> workspace(16);
-    const auto plan = planWithCount(INT32_LIMIT);
+    const auto plan = planWithCount(MAX_ENTRIES);
     const auto args = buildMetadataFillArgs(plan, workspace.data());
     EXPECT_EQ(args.gridThreads, 65535 * metadata_fill::BLOCK_THREADS);
 }

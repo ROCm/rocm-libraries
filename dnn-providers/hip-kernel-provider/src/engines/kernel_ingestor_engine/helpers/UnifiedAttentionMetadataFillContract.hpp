@@ -31,6 +31,12 @@ constexpr int MAX_SECTIONS = 4;
 /// array is still covered; capping keeps the stride within int.
 constexpr int MAX_GRID_BLOCKS = 65535;
 
+/// Most entries one section may have: INT32_MAX less one full grid's threads. A thread's index
+/// advances by a whole grid per pass, so with at most this many entries the last index any
+/// thread forms (below the count, plus the stride) still fits int. The host refuses a longer
+/// section; the kernel keeps 64-bit indices regardless.
+constexpr int MAX_SECTION_ENTRIES = 2147483647 - MAX_GRID_BLOCKS * BLOCK_THREADS;
+
 /// One int32 array the kernel writes: dst[i] = start + i * step for i in [0, count).
 struct Section
 {
@@ -67,6 +73,8 @@ static_assert(__builtin_offsetof(Args, numSections) == 96, "Args.numSections off
 static_assert(__builtin_offsetof(Args, gridThreads) == 100, "Args.gridThreads offset");
 static_assert(BLOCK_THREADS * MAX_GRID_BLOCKS <= 2147483647,
               "gridThreads must fit the int that carries it");
+static_assert(MAX_SECTION_ENTRIES + BLOCK_THREADS * MAX_GRID_BLOCKS == 2147483647,
+              "a section's count plus one grid stride must stay within int");
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::metadata_fill
 
