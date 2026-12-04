@@ -54,6 +54,19 @@ Definitions:
     - { M: 300, N: 100, lda: 300, ldb: 300 }
     - { M: 340, N: 128, lda: 340, ldb: 340 }
 
+  # trsm_conj_transpose_complex_diag: A is M x M for side L and N x N for side R, so lda >= max(M, N)
+  # For side L these cover both shared_mem_A paths of rocblas_trsm_block_{forward,backward}_substitution
+  - &conj_transpose_complex_diag_size_range
+    # (1024/M + M*M) * sizeof(T) exceeds 64 KiB for single and double complex: A read from global memory
+    - { M: 300, N: 100, lda: 300, ldb: 300 }
+    # fits in 64 KiB for single and double complex: A copied to shared memory
+    - { M:  40, N: 100, lda: 100, ldb:  40 }
+    # same, but N is not a multiple of the 1024/M = 25 rows of B per thread block: the last block
+    # has idle threads (offY >= n) in the shared memory path
+    - { M:  40, N:  99, lda: 100, ldb:  40 }
+    # padded leading dimensions, smaller A for side R
+    - { M: 100, N:  40, lda: 103, ldb: 105 }
+
   - &medium_matrix_size_extra
     - { M:   256, N:   14848, lda:   256, ldb:   256 }
 
@@ -330,6 +343,18 @@ Tests:
   alpha_beta: *complex_alpha_range
   api: [ C, FORTRAN_64 ]
   user_allocated_workspace: [0, 1000000]
+
+# left and right, upper and lower, all transA, non-unit and unit with a complex diagonal
+- name: trsm_conj_transpose_complex_diag
+  category: quick
+  function: trsm_conj_transpose_complex_diag
+  precision: *single_double_precisions_complex
+  side: [ L, R ]
+  uplo: [ U, L ]
+  transA: [ N, T, C ]
+  diag: [ N, U ]
+  matrix_size: *conj_transpose_complex_diag_size_range
+  alpha_beta: *complex_alpha_range
 
 - name: trsm_batched_small
   category: quick
