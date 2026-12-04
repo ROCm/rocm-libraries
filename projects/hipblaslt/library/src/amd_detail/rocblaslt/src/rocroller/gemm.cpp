@@ -680,14 +680,15 @@ bool RocRollerGemmKernel::exceedsBufferAddressingLimit(
     // kernel runs but produces an all-zero/wrong result. Detect that here so such problems are
     // reported unsupported ("no solution found") instead of returning silently-wrong output.
     //
-    // The byte extent below mirrors num_records exactly because both use elementBits (note:
-    // not sizeof(T), which differs for sub-byte types such as FP4/FP6). Extents are packed:
+    // The byte extent below is ToBytes: (elements * elementBits) / 8. FP6 and BF6 are 6
+    // bits, four values in 3 bytes, so a multiple-of-4 count divides evenly. Not sizeof(T),
+    // which is one byte for a host FP6. Extents are packed:
     // createCommandArguments builds {M,N}/{M,K}/{K,N} descriptors with no leading-dimension
     // padding, and batch_count is always 1 on this path (enforced in getRocRollerBestSolutions).
     constexpr size_t kMaxBufferBytes = size_t(1) << 32; // 4 GiB
     auto             bytesOf = [](size_t elems, hipDataType t) -> size_t {
-        return (elems * rocRoller::DataTypeInfo::Get(hipblaslt::hip2RocRollerType(t)).elementBits + 7u)
-               / 8u; // ceil for sub-byte types
+        return (elems * rocRoller::DataTypeInfo::Get(hipblaslt::hip2RocRollerType(t)).elementBits)
+               / 8u;
     };
     const size_t M = prob.m, N = prob.n, K = prob.k;
     auto         over = [&](const char* name, size_t bytes) -> bool {
