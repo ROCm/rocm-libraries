@@ -1,5 +1,5 @@
 /******************************************************************************
-* Copyright (C) 2023 Advanced Micro Devices, Inc. All rights reserved.
+* Copyright (C) 2023 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -51,7 +51,7 @@ template <typename Tcomplex>
 void launch_chirp_kernel(const size_t           N,
                          rocfft_precision       precision,
                          const hipDeviceProp_t& deviceProp,
-                         hipStream_t&           stream,
+                         const hipStream_t&     stream,
                          Tcomplex*              output)
 {
     auto blockSize = CHIRP_THREADS;
