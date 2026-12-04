@@ -148,10 +148,10 @@ Jit& jit()
 /// else jitkc-worker[.exe] beside this module).
 std::filesystem::path resolveWorkerExecutablePath()
 {
-    const std::string envPath = hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH");
+    std::filesystem::path envPath(hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH"));
     if(!envPath.empty())
     {
-        return {envPath};
+        return envPath;
     }
     const std::filesystem::path dir
         = hipdnn_data_sdk::utilities::getLoadedLibraryDirectoryForAddress(

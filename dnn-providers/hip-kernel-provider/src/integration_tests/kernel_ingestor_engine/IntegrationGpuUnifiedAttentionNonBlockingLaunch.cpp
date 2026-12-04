@@ -156,12 +156,12 @@ public:
     }
 
     /// Everything enqueued on @p stream after this waits until release().
-    hipError_t hold(hipStream_t stream)
+    hipError_t hold(hipStream_t stream) const
     {
         return hipStreamWaitValue32(stream, _flag, 1U, hipStreamWaitValueEq, 0xFFFFFFFFU);
     }
 
-    void release()
+    void release() const
     {
         if(_flag != nullptr)
         {
@@ -256,27 +256,29 @@ TEST_P(IntegrationGpuUnifiedAttentionNonBlockingLaunch, ExecuteReturnsWhileTheSt
         GTEST_SKIP() << "this device does not support hipStreamWaitValue32";
     }
 
-    auto sdpa = detail::buildSdpaGraph(testCase.name, s);
+    const auto sdpa = detail::buildSdpaGraph(testCase.name, s);
     ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
     ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*sdpa.graph, engineId(), {}));
 
     // Contents do not matter here: the CPU-reference run below checks the answer.
     const size_t element = elementBytes(s.dataType);
-    DeviceBuffer q(static_cast<size_t>(s.batch * s.queryHeads * s.seqQ * s.headSize) * element);
-    DeviceBuffer k(static_cast<size_t>(s.batch * s.kvHeads * s.seqKv * s.headSize) * element);
-    DeviceBuffer v(static_cast<size_t>(s.batch * s.kvHeads * s.seqKv * s.headSize) * element);
-    DeviceBuffer o(static_cast<size_t>(s.batch * s.queryHeads * s.seqQ * s.headSize) * element);
+    const DeviceBuffer q(static_cast<size_t>(s.batch * s.queryHeads * s.seqQ * s.headSize)
+                         * element);
+    const DeviceBuffer k(static_cast<size_t>(s.batch * s.kvHeads * s.seqKv * s.headSize) * element);
+    const DeviceBuffer v(static_cast<size_t>(s.batch * s.kvHeads * s.seqKv * s.headSize) * element);
+    const DeviceBuffer o(static_cast<size_t>(s.batch * s.queryHeads * s.seqQ * s.headSize)
+                         * element);
     int64_t workspaceBytes = 0;
-    auto result = sdpa.graph->get_workspace_size(workspaceBytes);
+    const auto result = sdpa.graph->get_workspace_size(workspaceBytes);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-    DeviceBuffer workspace(static_cast<size_t>(workspaceBytes));
+    const DeviceBuffer workspace(static_cast<size_t>(workspaceBytes));
     ASSERT_TRUE(q.get() != nullptr && k.get() != nullptr && v.get() != nullptr && o.get() != nullptr
                 && workspace.get() != nullptr);
 
     std::unordered_map<int64_t, void*> variantPack{
         {1, q.get()}, {2, k.get()}, {3, v.get()}, {4, o.get()}};
 
-    StreamGate gate;
+    const StreamGate gate;
     ASSERT_TRUE(gate.valid());
     ASSERT_EQ(gate.hold(_stream), hipSuccess);
 

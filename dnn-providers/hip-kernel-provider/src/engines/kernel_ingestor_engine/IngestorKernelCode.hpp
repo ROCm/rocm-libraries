@@ -834,10 +834,16 @@ inline std::filesystem::path
            && kind != std::filesystem::file_type::directory
            && kind != std::filesystem::file_type::not_found)
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
-                subject + " reaches its " + fileNoun + " through the link '" + prefix.string()
-                    + "' inside the descriptor tree '" + boundary.string() + "'");
+            std::string message = subject;
+            message += " reaches its ";
+            message += fileNoun;
+            message += " through the link '";
+            message += prefix.string();
+            message += "' inside the descriptor tree '";
+            message += boundary.string();
+            message += '\'';
+            throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+                                                           std::move(message));
         }
     }
     return resolved;
