@@ -32,12 +32,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaCommon.hpp"
@@ -233,20 +233,37 @@ bool decodeMergeReaches(const MatchContext& context,
     return true;
 }
 
+/// The main kernel's x extent, one workgroup per (batch, KV head, split, output-column tile),
+/// or nullopt past int32 workgroups or 32 bits of work-items.
+std::optional<int64_t> decodeMainGrid(const SdpaProblem& problem, int64_t splits, int64_t dvSplit)
+{
+    const auto grid = checkedProduct({problem.batch, problem.numKvHeads, splits, dvSplit});
+    if(!grid.has_value() || *grid > INT32_LIMIT || !launchAxisFits(*grid, DECODE_WAVES * WAVE_SIZE))
+    {
+        return std::nullopt;
+    }
+    return grid;
+}
+
+/// The merge kernel's x extent, one workgroup per (batch, query head, query position), or
+/// nullopt past int32 workgroups or 32 bits of work-items.
+std::optional<int64_t> decodeMergeGrid(const SdpaProblem& problem)
+{
+    const auto grid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
+    if(!grid.has_value() || *grid > INT32_LIMIT || !launchAxisFits(*grid, DECODE_MERGE_THREADS))
+    {
+        return std::nullopt;
+    }
+    return grid;
+}
+
 /// Whether a decode object can compute the graph: one V head goes with each K head (the
 /// rows of a tile share one KV head), and its rows fit -- any number of 16-row tiles the
 /// grid's second dimension holds for a row-tiled object, one tile's for an object built
 /// for one.
 bool decodeServes(const SdpaProblem& problem, bool rowTiled)
 {
-    if(problem.numKvHeads != problem.numVHeads)
-    {
-        return false;
-    }
-    // The merge kernel runs one workgroup per (batch, query head, query position): a grid
-    // past int32 would be refused at launch, so it is declined here instead.
-    const auto mergeGrid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
-    if(!mergeGrid.has_value() || *mergeGrid > INT32_LIMIT)
+    if(problem.numKvHeads != problem.numVHeads || !decodeMergeGrid(problem).has_value())
     {
         return false;
     }
@@ -288,7 +305,8 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
     const auto splits = decodeSplits(problem,
                                      decodeRowTiles(problem, decodeRowTiled(kernel)),
                                      context.deviceProperties.multiProcessorCount);
-    if(!decodeMergeReaches(context, bound, problem, splits))
+    if(!decodeMainGrid(problem, splits, *dvSplit).has_value()
+       || !decodeMergeReaches(context, bound, problem, splits))
     {
         return false;
     }
@@ -578,10 +596,10 @@ public:
         const int64_t splits
             = decodeSplits(problem, rowTiles, context.deviceProperties.multiProcessorCount);
         const auto mergeSymbol = stringMetadata(kernel, MERGE_SYMBOL_FIELD);
-        const auto mainGrid = checkedProduct({problem.batch, problem.numKvHeads, splits, *dvSplit});
-        const auto mergeGrid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
+        const auto mainGrid = decodeMainGrid(problem, splits, *dvSplit);
+        const auto mergeGrid = decodeMergeGrid(problem);
         if(!mergeSymbol.has_value() || mergeSymbol->empty() || !mainGrid.has_value()
-           || *mainGrid > INT32_LIMIT || !mergeGrid.has_value() || *mergeGrid > INT32_LIMIT)
+           || !mergeGrid.has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -692,9 +710,8 @@ public:
                 "flydsl_sdpa_rdna_decode");
         }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
@@ -815,7 +832,7 @@ namespace
 /// to it, but a provider's Container is created and destroyed per handle.
 const FlydslSdpaRdnaDecodeDispatchHandler& flydslSdpaRdnaDecodeDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(
         flydslSdpaRdnaDecodeKpackModuleCache());
     static const FlydslSdpaRdnaDecodeDispatchHandler s_dispatchHandler(s_kernelCompiler,
