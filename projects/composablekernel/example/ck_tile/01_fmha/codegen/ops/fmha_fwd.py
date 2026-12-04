@@ -2682,11 +2682,11 @@ GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
 # / 8 heads x 1k, over the 128-row tile: d128 +10..16%, d192 +10..14%; d64 -6..-14%, not
 # generated). Not from as many blocks as CUs on (dense -9..-33%).
 GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64 = ((128, 128), (192, 128))
-# ... and under a causal left window (window_size_right 0) of this many keys or more: narrower
-# windows keep the 64-key trips (a block walks few keys). gfx1250 bf16 d128, window 2048, 128-
-# over 64-key trips: 8 heads x 1..2 batches x 2k..8k rows +0..6%, 32/8 heads 16k..64k rows
-# +2%, 128/8 heads 8k..32k rows +2%.
-GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 2048
+# ... and under a causal left window (window_size_right 0) of this many keys or more (the
+# narrower ones run the 64-row tile). gfx1250 bf16 d128, 128- over 64-key trips, windows of
+# 512 / 768 / 1024 / 1536 keys: 8 heads x 1..64 batches x 1k..8k rows -0..7%, 32/8 and 128/8
+# heads (the head clusters come with the tile) -2..13%; none slower.
+GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 512
 # GQA's query heads of a KV head in clusters of this many along the grid's heads
 # (BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy), each K / V transfer multicast to the
 # cluster: the keys are read once for it. On the long-trip tile, batch mode, under a mask (a
@@ -2716,24 +2716,36 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
 
 
 # gfx1250 fp16/bf16 dispatch at d64, d128 and d192/128: qr_tdm_pingpong, but qr_tdm_sched
-# (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES, develop's instances) where it measured
-# faster: prefill (128 query rows or more, no bias / dropout / soft cap / sink) on mid-size
-# grids. gfx1250 bf16 against #14826's qr_tdm_sched, pingpong's time over sched's:
+# (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES, develop's instances) on the grids it
+# measured faster on, for prefill (128 query rows or more, no bias / dropout / soft cap /
+# sink). d64 and d192 split by the grid alone, in 128-row query blocks a CU
+# (get_num_blocks(128) / num_cus), the same in batch and group mode and under any mask
+# (GFX125_QR_TDM_SCHED_GRID). gfx1250 bf16 against #14826's qr_tdm_sched, pingpong's time
+# over sched's, dense / causal / windows of 512 and 2048 keys / GQA:
 #
-#   grid (128-row query blocks)             pingpong / sched             runs
-#   fewer blocks than CUs: d192, and d128   d128 0.86..0.99, d192 0.71..0.98   pingpong
-#     in batch mode
-#     (d64, and d128 in group mode)         1.00..1.34                   sched
-#   one to four blocks a CU                 1.00..1.15                   sched
-#   four blocks a CU and more, < 2048 rows  1.02..1.14                   sched
-#   four blocks a CU and more, 2048+ rows   0.79..1.01                   pingpong
+#   blocks a CU        d64                               d192
+#   under 1            1.25..1.35           sched        0.89..1.00            pingpong
+#   1 to under 1.25    1.06..1.15 (rows     sched        1.02..1.08 (rows      sched
+#                      under 1024: 0.94..1.01)           under 1024: 0.92..0.99)
+#   1.25 to under 2    (not measured)       sched        0.73..0.97            pingpong
+#   2 and more         0.71..0.96; windows  pingpong     0.70..1.00; dense     pingpong
+#                      of 512 keys on 2048+              at 3 a CU 1.04
+#                      rows 1.03..1.07
 #
-# and inside qr_tdm_sched's grids qr_tdm_pingpong keeps:
-#   windows of 256 keys or fewer (both sides together)   d128 0.64..1.05, d192 0.66..0.92,
-#                                                         d64 0.79..1.04
-#   d128 batch mode, masked GQA in head clusters          0.80..0.97 (32/8 heads)
-#   d128 batch mode below 640 rows with two (batch, head) pairs a CU (develop's rule)
-#   d64 group mode's one-tile batches (the persistent tile)   0.81..0.85
+# d128 is not there yet (2 blocks a CU and more: dense 0.96..1.06, windows of 512 keys
+# 0.88..1.11, in group mode 1.03..1.11 behind): qr_tdm_sched keeps its mid-size grids, less
+# what qr_tdm_pingpong measured faster on (pingpong / sched):
+#
+#   fewer blocks than CUs, batch mode                     0.86..1.00 (group mode 1.13..1.19)
+#   four blocks a CU and more, 2048+ rows                 0.77..1.01
+#   windows of 256 keys or fewer (both sides together)    0.83..0.90
+#   batch mode, masked GQA in head clusters               0.80..0.90 (32/8 heads)
+#   batch mode below 640 rows with two (batch, head) pairs a CU (develop's rule)
+GFX125_QR_TDM_SCHED_GRID = {
+    # (hdim, hdim_v): qr_tdm_sched's grids, [lo, hi) in quarters of a block a CU
+    (64, 64): (0, 8),
+    (192, 128): (4, 5),
+}
 GFX125_QR_TDM_PINGPONG_BIG_GRID = (
     f"{_LL}(get_num_blocks(128)) >= {_LL}(4) * num_cus && a.max_seqlen_q >= 2048"
 )
@@ -2749,29 +2761,23 @@ GFX125_QR_TDM_PINGPONG_IDLE_GRID = "get_num_blocks(128) < num_cus"
 
 
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
-    """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched (the table above)."""
-    ranges = [GFX125_QR_TDM_PINGPONG_BIG_GRID, GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW]
-    if hdim_pair in GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS:
-        # the persistent tile's one-tile batches (gfx1250 bf16 d64, 1152 batches x 2 heads x
-        # 128 queries, 128..960 keys: 0.81..0.85; 256 batches a tie)
-        ranges.append(
-            "t.is_group_mode && t.mask_type == mask_enum::no_mask && "
-            f"{GFX125_QR_TDM_PINGPONG_PERSISTENT}"
-        )
-    if hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
-        # (d128 group mode: qr_tdm_sched's own 64-row tile, pingpong 1.02..1.15)
-        group = "" if hdim_pair == (192, 128) else "!t.is_group_mode && "
-        ranges.append(f"{group}{GFX125_QR_TDM_PINGPONG_IDLE_GRID}")
-    if hdim_pair == (128, 128):
+    """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched (the tables above)."""
+    if hdim_pair in GFX125_QR_TDM_SCHED_GRID:
+        lo, hi = GFX125_QR_TDM_SCHED_GRID[hdim_pair]
+        blocks = f"{_LL}(4) * get_num_blocks(128)"
+        above = f"{blocks} >= {_LL}({hi}) * num_cus"
+        return above if lo == 0 else f"{blocks} < {_LL}({lo}) * num_cus || {above}"
+    ranges = [
+        GFX125_QR_TDM_PINGPONG_BIG_GRID,
+        GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW,
+        f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}",
         # batch mode with at least 2 (batch, head) pairs a CU below 640 rows
-        ranges.append(f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_RANGE}")
-    if hdim_pair in GFX125_QR_TDM_PINGPONG_LONG_TRIPS:
+        f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_RANGE}",
         # the head-cluster tile's calls
-        ranges.append(
-            "!t.is_group_mode && t.mask_type != mask_enum::no_mask"
-            f" && {_gfx125_qr_tdm_pingpong_head_clusters()}"
-            f" && {_gfx125_qr_tdm_pingpong_long_trips()}"
-        )
+        "!t.is_group_mode && t.mask_type != mask_enum::no_mask"
+        f" && {_gfx125_qr_tdm_pingpong_head_clusters()}"
+        f" && {_gfx125_qr_tdm_pingpong_long_trips()}",
+    ]
     return " || ".join(f"({r})" for r in ranges)
 
 

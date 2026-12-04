@@ -80,14 +80,15 @@ FP16/BF16 d64, d128 and d192/128 have four more tiles for the prefill shapes
 they measured faster on:
 
 - 128-key trips on the 128-row tile (d128, no left window or a causal window of
-  2048 keys or more);
+  512 keys or more);
 - a 64-by-128 tile for grids with fewer 128-row query blocks than CUs (d128,
   d192/128);
 - head clusters (d128, masked batch-mode GQA whose `nhead_q / nhead_k` is a
   multiple of 4): the query heads of a K/V head run in clusters of four and
   share its K/V transfers;
 - a persistent tile (d64 group mode without a mask, a longest query of 128
-  rows): a workgroup runs several (batch, head) queries one after another.
+  rows, from two query blocks per CU on): a workgroup runs several (batch,
+  head) queries one after another.
 
 It supports masks, LSE, logits soft cap, elementwise bias, sink tokens and
 group-mode `skip_min_seqlen_q`. FP16/BF16 also has ALiBi and dropout (dropout
@@ -97,8 +98,8 @@ dim up to the bucket's; FP8 and MX take head dims of whole 8-element rows.
 
 It takes every forward call of its head dims except:
 
-- FP16/BF16 d64, d128 and d192/128 plain prefill on mid-size grids, which runs
-  `qr_tdm_sched` (see "Scheduled TDM forward pipeline");
+- FP16/BF16 d64, d128 and d192/128 plain prefill on the grids `qr_tdm_sched`
+  measured faster on (see "Scheduled TDM forward pipeline");
 - FP8 d128 with at least 128 query rows on fewer than two 128-row query blocks
   per CU (`GFX125_QR_TDM_SCHED_SMALL_GRID`), and MX prefill (more than 16 query
   rows) at d64, d128 and d256, which run `qr_tdm_fp8_sched`.
@@ -137,22 +138,33 @@ and D192/V128, with row-major V and optional masks and LSE, and without bias,
 dropout, logits soft cap, quantization or sink tokens. FP16/BF16 runs
 `qr_tdm_pingpong` by default; `qr_tdm_sched` takes the prefill
 (`max_seqlen_q >= 128`) it measured faster on
-(`gfx125_qr_tdm_pingpong_prefill_range` in `codegen/ops/fmha_fwd.py`; gfx1250
-BF16, pingpong's time over `qr_tdm_sched`'s):
+(`gfx125_qr_tdm_pingpong_prefill_range` in `codegen/ops/fmha_fwd.py`). D64 and
+D192 split by the grid alone, in 128-row query blocks per CU
+(`batch * nhead_q * ceil(max_seqlen_q / 128)` over the CU count;
+`GFX125_QR_TDM_SCHED_GRID`), the same in batch and group mode and under any
+mask (gfx1250 BF16, pingpong's time over `qr_tdm_sched`'s):
 
-| 128-row query blocks | pipeline | time ratio |
+| 128-row query blocks per CU | d64 | d192/128 |
 |---|---|---|
-| fewer than CUs: d192, and d128 in batch mode | `qr_tdm_pingpong` | 0.71..0.99 |
-| four per CU or more, and `max_seqlen_q >= 2048` | `qr_tdm_pingpong` | 0.79..1.01 |
-| any other grid | `qr_tdm_sched` | 1.00..1.34 |
+| under 1 | `qr_tdm_sched` (1.25..1.35) | `qr_tdm_pingpong` (0.89..1.00) |
+| 1 to under 1.25 | `qr_tdm_sched` (1.06..1.15) | `qr_tdm_sched` (1.02..1.08) |
+| 1.25 to under 2 | `qr_tdm_sched` (not measured) | `qr_tdm_pingpong` (0.73..0.97) |
+| 2 or more | `qr_tdm_pingpong` (0.71..0.96) | `qr_tdm_pingpong` (0.70..1.00) |
 
-Inside `qr_tdm_sched`'s grids `qr_tdm_pingpong` keeps masks with windows of 256
-keys or fewer (both sides together), d128 batch-mode masked GQA on head clusters
-(no left window, or a causal window of 2048 keys or more), d128 batch mode
-below 640 rows with two (batch, head) pairs per CU, and d64 group-mode calls on
-the persistent tile. Calls outside the generated scope (fewer than 128 query
-rows, bias, dropout, soft cap, sink, group-mode skip, d128 with an O layout the
-async O store cannot address, other head dims) run `qr_tdm_pingpong`.
+The exceptions it leaves: at 1 to under 1.25 blocks per CU, queries under 1024
+rows (d64 0.94..1.01, d192 0.92..0.99); at 2 or more, d64 windows of 512 keys
+on 2048 rows or more (1.03..1.07) and d192 dense at 3 per CU (1.04).
+
+D128 keeps `qr_tdm_sched` on its mid-size grids, less what `qr_tdm_pingpong`
+measured faster on: batch-mode grids of fewer blocks than CUs (0.86..1.00),
+four blocks per CU or more with `max_seqlen_q >= 2048` (0.77..1.01), masks
+with windows of 256 keys or fewer, both sides together (0.83..0.90),
+batch-mode masked GQA on head clusters (no left window, or a causal window of
+512 keys or more; 0.80..0.90), and batch mode below 640 rows with two
+(batch, head) pairs per CU. Calls outside the generated scope (fewer than 128
+query rows, bias, dropout, soft cap, sink, group-mode skip, d128 with an O
+layout the async O store cannot address, other head dims) run
+`qr_tdm_pingpong`.
 
 Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a sink logit falls
 back to `qr_tdm_pingpong`. This runtime pointer is independent of the

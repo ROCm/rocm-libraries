@@ -365,11 +365,14 @@ class _CompiledDispatcher:
     def __init__(
         self, test, pool, kernels, filter_fn=None, mutate=None, fill_cus=False
     ):
-        # fill_cus: a fp16/bf16 d192 or batch-mode d128 call of 128 rows or more whose
-        # grid would leave CUs idle (fewer 128-row blocks than the default 256 CUs, which
-        # runs qr_tdm_pingpong: GFX125_QR_TDM_PINGPONG_IDLE_GRID) runs on a device of as
-        # many CUs as blocks instead, unless the call names its num_cus. The tests of
-        # qr_tdm_sched's dispatch keep their small shapes that way.
+        # fill_cus: a fp16/bf16 call of 128 rows or more that does not name its num_cus
+        # runs on a device that keeps develop's small qr_tdm_sched shapes on qr_tdm_sched
+        # instead of the default 256 CUs. d192 and batch-mode d128, whose grids of fewer
+        # 128-row blocks than CUs are qr_tdm_pingpong's (d192: GFX125_QR_TDM_SCHED_GRID's
+        # band starts at one block a CU; d128: GFX125_QR_TDM_PINGPONG_IDLE_GRID): as many
+        # CUs as blocks, up to 256 (a d192 grid of 320 blocks and more stays past the
+        # band, on qr_tdm_pingpong). d64, qr_tdm_sched's under two blocks a CU: 256 CUs,
+        # or as many more as that takes.
         self.fill_cus = fill_cus
         directory = tempfile.TemporaryDirectory(prefix="fmha-dispatch-host-")
         test.addCleanup(directory.cleanup)
@@ -548,6 +551,15 @@ class _CompiledDispatcher:
             ):
                 blocks = case["batch"] * case["nhead_q"] * -(-max_q // 128)
                 num_cus = min(num_cus, blocks)
+            elif (
+                self.fill_cus
+                and case["dtype"] in ("fp16", "bf16")
+                and (hdim_q, hdim_v) == (64, 64)
+                and max_q >= 128
+            ):
+                # d64: under two blocks a CU (GFX125_QR_TDM_SCHED_GRID)
+                blocks = case["batch"] * case["nhead_q"] * -(-max_q // 128)
+                num_cus = max(num_cus, blocks // 2 + 1)
         environment = dict(
             os.environ,
             HIP_VISIBLE_DEVICES="",
@@ -565,6 +577,44 @@ class _CompiledDispatcher:
             check=True,
         )
         return [int(value) for value in result.stdout.split()]
+
+
+def _check_sched_grid_band(test, dispatch, hdim_pair, grids):
+    """GFX125_QR_TDM_SCHED_GRID: d64 / d192 prefill is qr_tdm_sched's or qr_tdm_pingpong's
+    by the grid's 128-row query blocks a CU alone (batch x heads x ceil(rows / 128) against
+    num_cus), the same in batch and group mode, unmasked, causal and under narrow or wide
+    windows. grids: (num_cus, batch, heads, rows, whether qr_tdm_sched takes it)."""
+    by_id = {index: kernel for kernel, index in dispatch.kernel_ids}
+    masks = (
+        dict(),
+        dict(mask=1, window_size_left=-1, window_size_right=0),
+        dict(mask=1, window_size_left=30, window_size_right=0),
+        dict(mask=2, window_size_left=1500, window_size_right=600),
+    )
+    for group, mask in product((0, 1), masks):
+        for num_cus, batch, heads, rows, sched in grids:
+            # group mode: the packed total lengths, the blocks from the longest query
+            total = rows * (batch if group else 1)
+            call = dict(
+                hdim_q=hdim_pair[0],
+                hdim_v=hdim_pair[1],
+                group=group,
+                batch=batch,
+                nhead_q=heads,
+                nhead_k=heads,
+                seqlen_q=total,
+                seqlen_k=total,
+                max_seqlen_q=rows,
+                **mask,
+            )
+            blocks = batch * heads * -(-rows // 128)
+            with test.subTest(group=group, num_cus=num_cus, blocks=blocks, **mask):
+                (selected,) = dispatch.run(num_cus=num_cus, **call)
+                test.assertEqual(
+                    by_id[selected].F_pipeline.tag,
+                    "qr_tdm_sched" if sched else "qr_tdm_pingpong",
+                    (batch, heads, rows),
+                )
 
 
 class TestGfx125D192Codegen(unittest.TestCase):
@@ -1409,7 +1459,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
     def test_real_dispatch_priority_exact_shape_and_short_q(self):
         dispatch, _ = self.compile()
         for mode, group in (("batch", 0), ("group", 1)):
-            # qr_tdm_sched from 128 rows on (a grid below 4 blocks a CU)
+            # qr_tdm_sched from 128 rows on (one 128-row block a CU: fill_cus)
             candidate = self.candidate_id(dispatch, mode)
             self.assertEqual(dispatch.run(group=group), [candidate])
             for length in (128, 129, 257, 2048):
@@ -1466,9 +1516,21 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
 
         grid256 = dict(batch=8, nhead_q=8, seqlen_q=512, seqlen_k=512)
         self.assertEqual(dispatch.run(**grid256), [n128])
-        self.assertEqual(dispatch.run(num_cus=128, **grid256), [n64])
-        self.assertEqual(dispatch.run(**{**grid256, "batch": 16}), [n64])
-        self.assertEqual(dispatch.run(max_seqlen_q=1024, **grid256), [n64])
+        # More blocks than CUs keep N64, while the grid is qr_tdm_sched's (under 1.25
+        # blocks a CU: GFX125_QR_TDM_SCHED_GRID).
+        self.assertEqual(dispatch.run(num_cus=255, **grid256), [n64])
+        self.assertEqual(dispatch.run(num_cus=205, **grid256), [n64])
+        self.assertEqual(dispatch.run(**{**grid256, "batch": 9}), [n64])
+        # (the blocks of max_seqlen_q, 512 here, not of seqlen_q: 256, which would leave
+        # 500 CUs idle and run qr_tdm_pingpong)
+        self.assertEqual(dispatch.run(num_cus=500, max_seqlen_q=1024, **grid256), [n64])
+        # 1.25 blocks a CU and more, or under one: qr_tdm_pingpong
+        for cus, bm0, bn0 in ((204, 128, 64), (128, 128, 64), (257, 64, 128)):
+            self.assertEqual(
+                dispatch.run(num_cus=cus, **grid256),
+                [self.pingpong_id(dispatch, "batch", bm0=bm0, bn0=bn0)],
+                cus,
+            )
         for device in ("gfx1251", "gfx1252"):
             self.assertEqual(dispatch.run(device=device, **grid256), [n128])
             self.assertEqual(dispatch.run(device=device, seqlen_k=511), [n64])
@@ -1485,31 +1547,22 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 dispatch.run(**causal),
                 [self.candidate_id(dispatch, "batch", mask="s_mask", bn0=128)],
             )
+            # A window of any width keeps N64 (d192's grids split by the block count
+            # alone: narrow windows are qr_tdm_sched's too).
             for disqualifier in (
                 {"window_size_left": 257},
+                {"window_size_left": 256},
+                {"window_size_left": 0},
                 {"window_size_right": 64},
+                {"window_size_left": 128, "window_size_right": 128},
+                {"window_size_left": 128, "window_size_right": 129},
                 {"seqlen_q": 256},
             ):
                 self.assertEqual(
                     dispatch.run(**{**causal, **disqualifier}),
                     [self.candidate_id(dispatch, "batch", mask="s_mask")],
+                    disqualifier,
                 )
-            # windows of 256 keys or fewer together: qr_tdm_pingpong
-            # (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW)
-            for window in (
-                {"window_size_left": 256},
-                {"window_size_left": 128, "window_size_right": 128},
-            ):
-                self.assertEqual(
-                    dispatch.run(**{**causal, **window}),
-                    [self.pingpong_id(dispatch, "batch", mask="s_mask")],
-                )
-            self.assertEqual(
-                dispatch.run(
-                    **{**causal, "window_size_left": 128, "window_size_right": 129}
-                ),
-                [self.candidate_id(dispatch, "batch", mask="s_mask")],
-            )
         self.assertEqual(
             dispatch.run(mask=3, seqlen_k=512),
             [self.candidate_id(dispatch, "batch", mask="s_mask")],
@@ -1599,36 +1652,47 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             dispatch.run(seqlen_k=512), [self.candidate_id(dispatch, "batch")]
         )
 
-    def test_d192_pingpong_prefill_range(self):
-        # qr_tdm_pingpong keeps d192 prefill on a grid of at least four 128-row query
-        # blocks a CU with 2048 rows or more (GFX125_QR_TDM_PINGPONG_BIG_GRID), in either
-        # mode and under any mask; qr_tdm_sched takes the rest.
+    def test_d192_sched_grid_band(self):
+        # d192 prefill is qr_tdm_sched's from one 128-row query block a CU up to under 1.25
+        # (4 * num_cus <= 4 * blocks < 5 * num_cus, GFX125_QR_TDM_SCHED_GRID) and
+        # qr_tdm_pingpong's on either side, in either mode and under any mask.
         dispatch, _ = self.compile(
             kernel_filter=(
                 "fmha_fwd_d*_bf16_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*"
             )
         )
-        sched = {index for k, index in dispatch.kernel_ids if _is_sched_kernel(k)}
-        for mode, group in (("batch", 0), ("group", 1)):
-            for mask, name in ((0, "s_no"), (1, "s_mask")):
-                # 8 x 8 heads x 16 blocks = 1024 = 4 x 256 CUs
-                grid = dict(group=group, batch=8, nhead_q=8, mask=mask)
-                if group:
-                    grid.update(seqlen_q=8 * 2048, seqlen_k=8 * 2048)
-                    grid.update(max_seqlen_q=2048)
-                else:
-                    grid.update(seqlen_q=2048, seqlen_k=2048)
-                pingpong = [self.pingpong_id(dispatch, mode, mask=name)]
-                with self.subTest(mode=mode, mask=name):
-                    self.assertEqual(dispatch.run(**grid), pingpong)
-                    self.assertEqual(dispatch.run(**{**grid, "batch": 16}), pingpong)
-                    for smaller in (
-                        dict(num_cus=257),
-                        dict(batch=7),
-                        dict(max_seqlen_q=2047) if group else dict(seqlen_q=2047),
-                    ):
-                        selected = dispatch.run(**{**grid, **smaller})
-                        self.assertIn(selected[0], sched, (mode, smaller))
+        _check_sched_grid_band(
+            self,
+            dispatch,
+            (192, 128),
+            (
+                # (num_cus, batch, heads, rows, qr_tdm_sched)
+                (256, 255, 1, 128, False),
+                (256, 256, 1, 128, True),
+                (256, 319, 1, 128, True),
+                (256, 320, 1, 128, False),
+                # 1.25 x 101 CUs = 126.25 blocks
+                (101, 100, 1, 128, False),
+                (101, 101, 1, 128, True),
+                (101, 126, 1, 128, True),
+                (101, 127, 1, 128, False),
+                # the same lines at 2048 rows (16 blocks a head) ...
+                (256, 3, 5, 2048, False),
+                (256, 2, 8, 2048, True),
+                (256, 1, 19, 2048, True),
+                (256, 4, 5, 2048, False),
+                # ... and off whole blocks: 384 rows are 3 blocks, 385 rows 4
+                (256, 1, 64, 384, False),
+                (256, 1, 64, 385, True),
+                (256, 1, 79, 385, True),
+                (256, 1, 80, 385, False),
+                # far below and above (the old idle- and big-grid shapes)
+                (256, 2, 8, 128, False),
+                (256, 7, 8, 2048, False),
+                (256, 8, 8, 2048, False),
+                (257, 8, 8, 2048, False),
+            ),
+        )
 
     def test_n128_generic_no_mask_and_causal_dispatch(self):
         dispatch, _ = self.compile(
@@ -1655,15 +1719,13 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 n128 = self.candidate_id(dispatch, mode, mask="causal", bn0=128)
                 self.assertEqual(dispatch.run(**causal), [n128])
                 self.assertEqual(dispatch.run(**{**causal, "mask": 2}), [n128])
-                # a window keeps N64; of 256 keys or fewer it is qr_tdm_pingpong's
-                self.assertEqual(
-                    dispatch.run(**{**causal, "mask": 3, "window_size_left": 257}),
-                    [self.candidate_id(dispatch, mode, mask="generic")],
-                )
-                self.assertEqual(
-                    dispatch.run(**{**causal, "mask": 3, "window_size_left": 64}),
-                    [self.pingpong_id(dispatch, mode, mask="generic")],
-                )
+                # a window keeps N64, a narrow one too
+                for left in (257, 64):
+                    self.assertEqual(
+                        dispatch.run(**{**causal, "mask": 3, "window_size_left": left}),
+                        [self.candidate_id(dispatch, mode, mask="generic")],
+                        left,
+                    )
 
     def test_family_only_and_empty_filtered_dispatch(self):
         family, _ = self.compile(
@@ -1967,8 +2029,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
 
     def test_d192_idle_grid_in_either_mode(self):
         # d192 on a grid of fewer 128-row blocks than CUs (the default 2 x 8 heads x 128
-        # rows: 16) is qr_tdm_pingpong's 64-row 128-key-trip tile in batch and group mode
-        # (GFX125_QR_TDM_PINGPONG_IDLE_GRID); from as many blocks as CUs on, qr_tdm_sched's.
+        # rows: 16), below qr_tdm_sched's band (GFX125_QR_TDM_SCHED_GRID), is
+        # qr_tdm_pingpong's 64-row 128-key-trip tile in batch and group mode
+        # (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64); with as many blocks as CUs, qr_tdm_sched's.
         dispatch, _ = self.compile(
             kernel_filter=(
                 "fmha_fwd_d*_bf16_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*"
@@ -2002,9 +2065,11 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 )
 
     def test_window_rules_read_masked_calls_only(self):
-        # The windows of a call without a mask are not read (a zeroed fmha_fwd_args has
-        # 0, 0), and a window past INT_MAX - right is not a narrow one: both stay
-        # qr_tdm_sched's on its grids.
+        # d192's grids split by the block count alone: no window is read, with a mask or
+        # without (as many blocks as CUs: qr_tdm_sched). d128's rule for windows of 256
+        # keys or fewer (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW) reads those of masked calls
+        # only (a zeroed fmha_fwd_args has 0, 0), and a window past INT_MAX - right is not
+        # a narrow one: both stay qr_tdm_sched's on its grids.
         dispatch, _ = self.compile(
             kernel_filter=(
                 "fmha_fwd_d*_bf16_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*"
@@ -2018,12 +2083,38 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 ),
                 [self.candidate_id(dispatch, mode)],
             )
+            for left, right, d128_pipeline in (
+                (2**31 - 1, 1, "qr_tdm_sched"),
+                (257, 0, "qr_tdm_sched"),
+                (256, 0, "qr_tdm_pingpong"),
+                (0, 0, "qr_tdm_pingpong"),
+            ):
+                window = dict(
+                    group=group,
+                    num_cus=16,
+                    mask=1,
+                    window_size_left=left,
+                    window_size_right=right,
+                )
+                (selected,) = dispatch.run(**window)
+                self.assertEqual(
+                    by_id[selected].F_pipeline.tag, "qr_tdm_sched", (mode, left)
+                )
+                # (d128 MHA: masked GQA in head clusters is qr_tdm_pingpong's)
+                (selected,) = dispatch.run(
+                    hdim_q=128, hdim_v=128, nhead_k=8, **window
+                )
+                self.assertEqual(
+                    by_id[selected].F_pipeline.tag, d128_pipeline, (mode, left)
+                )
             (selected,) = dispatch.run(
+                hdim_q=128,
+                hdim_v=128,
+                nhead_k=8,
                 group=group,
                 num_cus=16,
-                mask=1,
-                window_size_left=2**31 - 1,
-                window_size_right=1,
+                window_size_left=0,
+                window_size_right=0,
             )
             self.assertEqual(by_id[selected].F_pipeline.tag, "qr_tdm_sched", mode)
 
@@ -3804,16 +3895,18 @@ int main() {
                             dispatch.run(**args, has_sink_ptr=1), [with_sink]
                         )
                         # 256 x 8 (batch, head) pairs: d128 batch mode below 640 rows is
-                        # pingpong's (GFX125_QR_TDM_PINGPONG_RANGE), the rest qr_tdm_sched's
-                        # M128 tile
+                        # pingpong's (GFX125_QR_TDM_PINGPONG_RANGE), and so is d192 at 8
+                        # blocks a CU (GFX125_QR_TDM_SCHED_GRID); d128 group mode runs
+                        # qr_tdm_sched's M128 tile, as d192 does with a block a CU
+                        m128 = dispatch.expected_id(bm0=128, **sched)
                         self.assertEqual(
                             dispatch.run(**args, batch=256),
-                            [
-                                pingpong
-                                if dim == 128 and not group
-                                else dispatch.expected_id(bm0=128, **sched)
-                            ],
+                            [pingpong if dim == 192 or not group else m128],
                         )
+                        if dim == 192:
+                            self.assertEqual(
+                                dispatch.run(**args, batch=256, num_cus=2048), [m128]
+                            )
                         for changes in (
                             dict(seqlen_q=127),
                             dict(arg_q=160),
@@ -4357,29 +4450,29 @@ int main() {
         self.assertEqual(run(**gqa, **causal, group=1), [kernel(mode="group")])
         self.assertEqual(run(**gqa, **causal, hdim_q=192), [kernel(hdim=192, bn0=None)])
         self.assertEqual(run(**gqa, **causal, seqlen_q=100), [kernel(bm0=64, bn0=None)])
-        # a causal window: 128-key trips (and the clusters) from 2048 keys on, 64-key trips
+        # a causal window: 128-key trips (and the clusters) from 512 keys on, 64-key trips
         # under a narrower one
         window = dict(mask=3, window_size_right=0)
         for left, long_trips in (
-            (2047, True),
+            (511, True),
             (4096, True),
-            (2046, False),
-            (511, False),
+            (510, False),
+            (300, False),
         ):
+            # (a window under 512 keys: the 64-row tile)
+            narrow = dict(mask="s_mask", bm0=64, bn0=None)
             self.assertEqual(
                 run(**gqa, **window, window_size_left=left),
                 [
-                    kernel(
-                        mask="s_mask",
-                        bn0=128 if long_trips else 64,
-                        head_cluster=4 if long_trips else 0,
-                    )
+                    kernel(mask="s_mask", bn0=128, head_cluster=4)
+                    if long_trips
+                    else kernel(**narrow)
                 ],
                 left,
             )
             self.assertEqual(
                 run(batch=2, nhead_q=8, nhead_k=8, **window, window_size_left=left),
-                [kernel(mask="s_mask", bn0=128 if long_trips else 64)],
+                [kernel(mask="s_mask", bn0=128) if long_trips else kernel(**narrow)],
                 left,
             )
         # (not a window open to the right)
@@ -4417,18 +4510,23 @@ int main() {
                 heads,
             )
         self.assertEqual(
-            full_run(**gqa, **window, window_size_left=2047), [cluster_id("s_mask")]
+            full_run(**gqa, **window, window_size_left=511), [cluster_id("s_mask")]
         )
         for changes in (
             *(dict(nhead_q=h, nhead_k=h_k, **causal) for h, h_k in ((32, 32), (6, 2))),
             *(dict(nhead_q=h, nhead_k=h_k, **causal) for h, h_k in ((4, 2), (10, 2))),
             dict(**gqa),
             dict(**gqa, **causal, group=1),
-            dict(**gqa, **causal, hdim_q=192),
-            dict(**gqa, **window, window_size_left=2046),
+            # (d192: 2 x 32 heads x 8 blocks, a block a CU on 512 CUs)
+            dict(**gqa, **causal, hdim_q=192, num_cus=512),
+            dict(**gqa, **window, window_size_left=510),
             dict(**gqa, mask=3, window_size_left=4096, window_size_right=7),
         ):
             self.assertIn(full_run(**{"batch": 2, **changes})[0], sched_ids, changes)
+        # (d192 at two blocks a CU is qr_tdm_pingpong's: GFX125_QR_TDM_SCHED_GRID)
+        self.assertNotIn(
+            full_run(**gqa, **causal, hdim_q=192, num_cus=256)[0], sched_ids
+        )
         # (below 128 rows qr_tdm_pingpong's 64-row tile)
         self.assertNotIn(full_run(**gqa, **causal, seqlen_q=100)[0], sched_ids)
 
@@ -4478,8 +4576,8 @@ int main() {
 
         # Batch mode below 640 rows with at least 2 (batch, head) pairs a CU
         # (GFX125_QR_TDM_PINGPONG_RANGE) is qr_tdm_pingpong's: its 128-row tile from 128
-        # rows on at any key length and mask, with 128-key trips but under a left window
-        # (64-key trips; a narrow one takes the 64-row tile). With fewer pairs, or from 640
+        # rows on at any key length and mask, with 128-key trips but under a right window
+        # (64-key trips; a window under 512 keys takes the 64-row tile). With fewer pairs, or from 640
         # rows on, qr_tdm_sched; but a masked call's 4 query heads a KV head (the default
         # 8 / 2 heads), which run as a cluster on pingpong (the big grid's 2 / 2 heads do
         # not).
@@ -4495,6 +4593,14 @@ int main() {
         self.assertEqual(run(**square, **window, **big), [kernel(64, mask="s_mask")])
         self.assertEqual(
             run(**square, **dict(window, window_size_left=511), **big),
+            [kernel(128, mask="s_mask")],
+        )
+        self.assertEqual(
+            run(
+                **square,
+                **dict(window, window_size_left=511, window_size_right=7),
+                **big,
+            ),
             [kernel(128, mask="s_mask", bn0=64)],
         )
         # 2 pairs a CU: 32 x 16 heads on 256 CUs, not 31 x 16, nor on 257 CUs
@@ -4690,7 +4796,8 @@ int main() {
         )
         persistent = [k for k in kernels if k.F_tile.F_persistent]
         self.assertEqual({k.F_tile.F_bn0 for k in persistent}, {32, 64})
-        # (its calls stay on qr_tdm_pingpong: gfx125_qr_tdm_pingpong_prefill_range)
+        # (on d64's grids of two 128-row blocks a CU and more, qr_tdm_pingpong's:
+        # GFX125_QR_TDM_SCHED_GRID; 1152 x 2 heads x 1 block are 9 a CU on 256 CUs)
         dispatch = _CompiledDispatcher(self, pool, kernels)
         ids = {
             k.F_tile.F_bn0: i for k, i in dispatch.kernel_ids if k.F_tile.F_persistent
@@ -4707,8 +4814,13 @@ int main() {
                 self.assertEqual(
                     dispatch.run(seqlen_k=keys * 1152, **shape), [expected]
                 )
-        plain = set(ids.values())
+        persistent_ids = set(ids.values())
         sched_ids = {i for k, i in dispatch.kernel_ids if _is_sched_kernel(k)}
+        pingpong_ids = {
+            i
+            for k, i in dispatch.kernel_ids
+            if k.F_pipeline.tag == "qr_tdm_pingpong"
+        }
         for changes in (
             dict(seqlen_k=961 * 1152),  # past 960 keys a batch
             dict(seqlen_k=200 * 1152, seqlen_q=129),  # two query tiles a batch
@@ -4717,10 +4829,22 @@ int main() {
             dict(seqlen_k=200 * 1152, has_cu_sq=1),
         ):
             with self.subTest(**changes):
-                # (qr_tdm_sched's prefill, past the persistent option's range)
+                # (qr_tdm_pingpong's plain tiles, past the persistent option's range)
                 (selected,) = dispatch.run(**{**shape, **changes})
-                self.assertIn(selected, sched_ids)
-                self.assertNotIn(selected, plain)
+                self.assertIn(selected, pingpong_ids)
+                self.assertNotIn(selected, persistent_ids)
+        # Under two blocks a CU the same calls are qr_tdm_sched's prefill (2304 blocks:
+        # from 1153 CUs on), in the persistent option's range or past it.
+        for keys in (1, 200, 961):
+            with self.subTest(keys=keys):
+                self.assertEqual(
+                    dispatch.run(seqlen_k=keys * 1152, num_cus=1152, **shape),
+                    dispatch.run(seqlen_k=keys * 1152, **shape),
+                )
+                self.assertIn(
+                    dispatch.run(seqlen_k=keys * 1152, num_cus=1153, **shape)[0],
+                    sched_ids,
+                )
 
     def test_group_mode_skip_dispatches_to_pingpong_skip_instances(self):
         pool, kernels = get_fwd_blobs(
@@ -5440,11 +5564,16 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 ),
                 [self.sched_id(dispatch, dtype=dtype, bn0=128)],
             )
-        for cus in (64, 256, 1024):
+        # (2 x 8 heads x 8 blocks: under two blocks a CU from 65 CUs on)
+        for cus in (65, 256, 1024):
             self.assertEqual(
                 dispatch.run(dtype=dtype, num_cus=cus, **self.case()),
                 [self.sched_id(dispatch, dtype=dtype, bn0=128)],
             )
+        self.assertIn(
+            dispatch.run(dtype=dtype, num_cus=64, **self.case())[0],
+            self.pingpong_ids(dispatch),
+        )
 
     def test_everything_else_keeps_n64(self):
         for dtype in ("bf16", "fp16"):
@@ -5462,8 +5591,11 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
             dict(mask=1, window_size_left=300, window_size_right=7),
             dict(mask=2, window_size_left=127, window_size_right=130),
             dict(mask=3),
-            dict(layout=1, batch=1, nhead_q=128),
-            dict(layout=1, batch=1, nhead_q=128, mask=1),
+            dict(mask=1, window_size_left=31),
+            dict(mask=2, window_size_left=128, window_size_right=128),
+            # BHSD under a mask, a block a CU and more below 2048 rows (256 CUs)
+            dict(layout=1, batch=1, nhead_q=32, mask=1),
+            dict(layout=1, batch=1, nhead_q=63, mask=1),
             dict(layout=1, seqlen_q=256, seqlen_k=16384, batch=1, nhead_q=128, mask=1),
             dict(layout=1, seqlen_q=384, seqlen_k=512, has_cu_sq=1, mask=2),
             dict(group=1, seqlen_k=2047),
@@ -5486,18 +5618,56 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
             dispatch.run(dtype=dtype, has_sink_ptr=1, **self.case()),
             [self.sched_id(dispatch, dtype=dtype, bn0=128)],
         )
-        # windows of 256 keys or fewer together run qr_tdm_pingpong
-        # (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW)
-        for mask, left, right in ((1, 31, 0), (2, 127, 7), (2, 128, 128)):
-            result = dispatch.run(
-                dtype=dtype,
-                **self.case()
-                | dict(mask=mask, window_size_left=left, window_size_right=right),
+        # BHSD without a mask keeps N64 past two blocks a CU with under 2048 keys:
+        # those grids are qr_tdm_pingpong's (GFX125_QR_TDM_SCHED_GRID; 128 heads x 8 blocks
+        # on 256 CUs), and under two blocks a CU (from 513 CUs on) it is N128's.
+        bhsd = self.case() | dict(layout=1, batch=1, nhead_q=128)
+        for mask in (0, 1):
+            self.assertIn(
+                dispatch.run(dtype=dtype, mask=mask, window_size_right=0, **bhsd)[0],
+                self.pingpong_ids(dispatch),
             )
-            self.assertIn(result[0], self.pingpong_ids(dispatch), (left, right))
+        self.assertIn(
+            dispatch.run(dtype=dtype, num_cus=512, **bhsd)[0],
+            self.pingpong_ids(dispatch),
+        )
+        self.assertEqual(
+            dispatch.run(dtype=dtype, num_cus=513, **bhsd),
+            [self.sched_id(dispatch, dtype=dtype, bn0=128)],
+        )
 
     def test_fp16_n128_inside_contract(self):
         self.check_n128_inside_contract("fp16")
+
+    def test_d64_sched_grid_band(self):
+        # d64 prefill is qr_tdm_sched's under two 128-row query blocks a CU
+        # (4 * blocks < 8 * num_cus, GFX125_QR_TDM_SCHED_GRID) and qr_tdm_pingpong's from
+        # there on, in either mode and under any mask (group mode's one-tile batches of
+        # few keys, the persistent option's, included).
+        dispatch, _ = self.compile()
+        _check_sched_grid_band(
+            self,
+            dispatch,
+            (64, 64),
+            (
+                # (num_cus, batch, heads, rows, qr_tdm_sched)
+                (256, 511, 1, 128, True),
+                (256, 512, 1, 128, False),
+                (101, 201, 1, 128, True),
+                (101, 202, 1, 128, False),
+                # the same line at 2048 rows (16 blocks a head) ...
+                (256, 1, 31, 2048, True),
+                (256, 2, 16, 2048, False),
+                # ... and off whole blocks: 384 rows are 3 blocks, 385 rows 4
+                (256, 1, 127, 385, True),
+                (256, 1, 128, 385, False),
+                (256, 1, 170, 384, True),
+                (256, 1, 171, 384, False),
+                # far below and above
+                (256, 1, 1, 128, True),
+                (256, 16, 8, 4096, False),
+            ),
+        )
 
     def test_expanded_layout_lengths_and_metadata(self):
         dispatch, _ = self.compile()
@@ -5551,8 +5721,12 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 (4096, 4, 4, "group", 128),
             ):
                 with self.subTest(dtype=dtype, length=length, mode=mode):
+                    # (400 CUs: every grid here under two 128-row blocks a CU,
+                    # qr_tdm_sched's; the 512-block ones above one, off group mode's M64
+                    # tile)
                     result = dispatch.run(
                         dtype=dtype,
+                        num_cus=400,
                         **self.case()
                         | dict(
                             seqlen_q=length * (batch if mode == "group" else 1),
@@ -5579,11 +5753,12 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                             )
                         ],
                     )
-            # Four 128-row blocks a CU with 2048 rows or more run qr_tdm_pingpong
-            # (GFX125_QR_TDM_PINGPONG_BIG_GRID): 128 heads x 16 blocks = 2048.
-            for heads, pingpong in ((128, True), (63, False)):
+            # Two 128-row blocks a CU and more run qr_tdm_pingpong
+            # (GFX125_QR_TDM_SCHED_GRID): 32 heads x 16 blocks = 512 on 256 CUs.
+            for heads, pingpong in ((32, True), (31, False)):
                 result = dispatch.run(
                     dtype=dtype,
+                    num_cus=256,
                     **self.case()
                     | dict(
                         seqlen_q=2048,
