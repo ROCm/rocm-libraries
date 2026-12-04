@@ -1375,9 +1375,30 @@ struct MxGemmKernel
                 ignore = first;
                 VecE out;
                 static_for<0, kV, 1>{}([&](auto j) { out[j] = type_convert<EDataType>(acc[j]); });
+#if defined(CK_TILE_EXP_COOP_TDMC) // SCRATCH: back into the staged tile's own rows, one TDM store
+                *static_cast<int32x4_t*>(__builtin_assume_aligned(own + (r0 + rr) * kN + q * kV,
+                                                                  16)) = bit_cast<int32x4_t>(out);
+#else
                 *static_cast<int32x4_t*>(__builtin_assume_aligned(
                     c + static_cast<long_index_t>(m) * N + n, 16)) = bit_cast<int32x4_t>(out);
+#endif
             });
+#if defined(CK_TILE_EXP_COOP_TDMC)
+            block_sync_lds();
+            {
+                auto c_lds        = impl::tdm_row_major_lds_view<EDataType, kM, kN>(smem_ptr);
+                auto out_lds      = make_tile_window(c_lds,
+                                                make_tuple(number<kR>{}, number<kN>{}),
+                                                     {r0, 0},
+                                                impl::tdm_wave_linear_distr<kBlock, kR, kN>());
+                const auto c_view = make_naive_tensor_view<address_space_enum::global>(
+                    c, make_tuple(M, N), make_tuple(N, 1), number<1>{}, number<1>{});
+                auto out_g = make_tile_window(
+                    c_view, make_tuple(number<kR>{}, number<kN>{}), {t.i_m + r0, t.i_n});
+                store_tile_tdm(cfg, out_g, out_lds);
+                __builtin_amdgcn_s_wait_tensorcnt(0);
+            }
+#endif
             CK_EXP_STAMP(7); // reduced rows stored (issued)
         };
         constexpr bool kFastFits = 2 * kM * kN * sizeof(EDataType) <= GetSmemSize();
