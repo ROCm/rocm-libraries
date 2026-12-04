@@ -307,7 +307,7 @@ def _generate_single_solution(perm, problemType, constantParams, assembler, debu
 
 def _build_and_validate_solution(solution, assembler, debugConfig, isaInfoMap, silent=False):
     """Build and validate a solution from a parameterized dict.
-    
+
     This is the core logic used by both fork and GA solution generation.
     Returns the Solution object if valid, None otherwise.
     """
@@ -565,6 +565,8 @@ class _BenchmarkFilesContext(NamedTuple):
     factorDimArgs: FactorDimArgs
     activationArgs: ActivationArgs
     icacheFlushArgs: List[bool]
+    useNullBiasArg: bool
+    useNullScaleAlphaVecArg: bool
     stepName: str
     solutionSummationSizes: List[int]
     asmToolchain: AssemblyToolchain
@@ -608,6 +610,8 @@ def prepareBenchmarkFiles(
         factorDimArgs,
         activationArgs,
         icacheFlushArgs,
+        useNullBiasArg,
+        useNullScaleAlphaVecArg,
         stepName,
         solutionSummationSizes,
         asmToolchain: AssemblyToolchain,
@@ -688,6 +692,8 @@ def prepareBenchmarkFiles(
         factorDimArgs=factorDimArgs,
         activationArgs=activationArgs,
         icacheFlushArgs=icacheFlushArgs,
+        useNullBiasArg=useNullBiasArg,
+        useNullScaleAlphaVecArg=useNullScaleAlphaVecArg,
         stepName=stepName,
         solutionSummationSizes=solutionSummationSizes,
         asmToolchain=asmToolchain,
@@ -767,6 +773,7 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext):
                 writeClientConfig(
                     True, context.solutions, idealProblemSizes, context.biasTypeArgs,
                     context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.useNullBiasArg, context.useNullScaleAlphaVecArg,
                     context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, True,
                     context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
@@ -776,6 +783,7 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext):
                 writeClientConfig(
                     True, context.solutions, context.problemSizes, context.biasTypeArgs,
                     context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.useNullBiasArg, context.useNullScaleAlphaVecArg,
                     context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, False,
                     context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
@@ -976,6 +984,8 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
         print1("# Bias Type steps: {}".format(benchmarkStep.biasTypeArgs.totalProblemSizes))
         print1("# Activation steps: {}".format(benchmarkStep.activationArgs.totalProblemSizes))
         print1("# ICacheFlush steps: {}".format(len(benchmarkStep.icacheFlushArgs)))
+        print1("# Use Null Bias: {}".format(benchmarkStep.useNullBiasArg))
+        print1("# Use Null Scale Alpha Vec: {}".format(benchmarkStep.useNullScaleAlphaVecArg))
         if solutionPoolIndex:
             print1("# Solution Pool: (solutions loaded from library logic file)")
         else:
@@ -1006,7 +1016,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
             # An earlier step of the batch builds into the same directory (the cache key leaves
             # out the problem sizes): finish it before this step resets or reads the directory.
             stepBatch.finish()
-        
+
         with timing_context("python_cache_check"):
             cacheValid = False
             cachedLibraryFile = None
@@ -1022,26 +1032,26 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
         # Pre-compute benchmark runner helper
         def benchmark_runner(solutions, isCached=False, buildOnly=False):
             """Compile and benchmark the given solutions.
-            
+
             This function is backend-agnostic: receives pre-computed solutions
             and handles compilation, library creation, and benchmarking.
-            
+
             With stepBatch, it only prepares the step (solutions checked, helper kernels written
             and their compile queued): the kernels are generated with the other steps of
             stepBatch, and stepBatch's caller runs the rest (finishStep).
-            
+
             Args:
                 solutions: List of Solution objects to compile and benchmark
                 isCached: If True, indicates that the solutions are cached
                 buildOnly: If True, skip benchmarking and only compile
-                
+
             Returns:
                 - resultsFileName: Path to benchmark results CSV
                 - returncode: Benchmark client return code (0=success)
                 None with stepBatch.
             """
             nonlocal benchmarkTestFails
-            
+
             writeFiles = None
             kernelBuild = None
             prevCount = None
@@ -1071,8 +1081,10 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                 filesArgs = (stepBaseDir, solutions, \
                         benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs, \
                         benchmarkStep.factorDimArgs, benchmarkStep.activationArgs, \
-                        benchmarkStep.icacheFlushArgs, shortName, [], asmToolchain, srcToolchain, \
-                        sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
+                        benchmarkStep.icacheFlushArgs, benchmarkStep.useNullBiasArg, \
+                        benchmarkStep.useNullScaleAlphaVecArg, shortName, [], \
+                        asmToolchain, srcToolchain, sourcePath, debugConfig, \
+                        getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
                 if stepBatch is None:
                     writeFiles = functools.partial(writeBenchmarkFiles, *filesArgs,
                                                    writeResultsFile=writeResultsFile)
@@ -1150,7 +1162,8 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
 
                 writeClientConfigIni(True, benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs,
                                     benchmarkStep.factorDimArgs, benchmarkStep.activationArgs,
-                                    benchmarkStep.icacheFlushArgs, conProblemType,
+                                    benchmarkStep.icacheFlushArgs, benchmarkStep.useNullBiasArg,
+                                    benchmarkStep.useNullScaleAlphaVecArg, conProblemType,
                                     sourcePath, codeObjectFiles,
                                     resultsFileName if writeResultsFile else None,
                                     outFile, deviceId, gfxName, libraryFile=cachedLibraryFile,
@@ -1218,7 +1231,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
         try:
             cfg_name = Path(globalParameters["ConfigPath"][0]).stem
         except (KeyError, IndexError):
-            cfg_name = "config" 
+            cfg_name = "config"
 
         benchmark_config = {
             "benchmarkStep": benchmarkStep,

@@ -34,6 +34,7 @@ from glob import glob
 
 from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy, isFusedA2A
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
+from .BenchmarkStructs import singleBoolArg
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Toolchain.Component import Assembler
 
@@ -183,6 +184,8 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
     #        - [Enum: gelu]
     #        - [Enum: relu]
     icacheFlushArgs = [False,]
+    useNullBiasArg = False
+    useNullScaleAlphaVecArg = False
     if len(config) > 0:
       for lc in config[0:]:
         if "ActivationArgs" in lc:
@@ -191,6 +194,10 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
           factorDimEnums = lc["FactorDimArgs"]
         if "ICacheFlush" in lc:
           icacheFlushArgs = lc["ICacheFlush"]
+        if "UseNullBias" in lc:
+          useNullBiasArg = singleBoolArg("UseNullBias", lc["UseNullBias"])
+        if "UseNullScaleAlphaVec" in lc:
+          useNullScaleAlphaVecArg = singleBoolArg("UseNullScaleAlphaVec", lc["UseNullScaleAlphaVec"])
         if "BiasTypeArgs" in lc and biasTypeArgs:
           biasTypeArgs = BiasTypeArgs(problemType, lc["BiasTypeArgs"])
         if "GateTypeArgs" in lc and gateTypeArgs:
@@ -207,6 +214,8 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
                                   factorDimArgs=factorDimArgs,
                                   activationArgs=activationArgs,
                                   icacheFlushArgs=icacheFlushArgs,
+                                  useNullBiasArg=useNullBiasArg,
+                                  useNullScaleAlphaVecArg=useNullScaleAlphaVecArg,
                                   stepName=str(ProblemType(problemType, False)),
                                   stepBaseDir=str(clientLibraryPath),
                                   newLibrary=newLibrary,
@@ -701,7 +710,7 @@ def pruneModeName(mode):
     if mode == 5: return 'Prune0X0X'
     if mode == 6: return 'Prune00XX'
 
-def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, problemType, sourceDir, codeObjectFiles, resultsFileName, parametersFilePath, deviceId: int, gfxName: str, libraryFile, gateTypeArgs="", probSolMap={}):
+def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, useNullBiasArg, useNullScaleAlphaVecArg, problemType, sourceDir, codeObjectFiles, resultsFileName, parametersFilePath, deviceId: int, gfxName: str, libraryFile, gateTypeArgs="", probSolMap={}):
 
     assert os.path.exists(sourceDir), f"sourceDir={sourceDir} does not exist"
     # libraryFile must point at the per-base TensileLibrary{,.yaml,.dat}; the
@@ -742,6 +751,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         param('activation-compute-type', problemType.activationComputeDataType.toName())
         param('use-gradient', problemType.useGradient)
         param('use-bias',   problemType.useBias)
+        if useNullBiasArg:
+          param('use-null-bias', True)
         param('bias-source',   problemType.biasSrcWhiteList[0])
         param('use-e', problemType.useE)
         param('use-gate-residual', problemType.useGateResidual)
@@ -751,9 +762,12 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         param('use-scaleAB',   problemType.useScaleAB)
         param('use-scaleCD',   problemType.useScaleCD)
         param('use-scaleAlphaVec',   problemType.useScaleAlphaVec)
+        if useNullScaleAlphaVecArg:
+          param('use-null-scaleAlphaVec', True)
         # An optional BenchmarkFinalParameters sweep overrides this default
-        # without generating a second set of kernels.
-        param('device-scalar-alpha', scaleAlphaSupportsDeviceScalar(problemType.useScaleAlphaVec))
+        # without generating a second set of kernels. A null scaleAlphaVec has
+        # no device scalar to read.
+        param('device-scalar-alpha', scaleAlphaSupportsDeviceScalar(problemType.useScaleAlphaVec) and not useNullScaleAlphaVecArg)
         param('swizzle-tensor-a', problemType.swizzleTensorA)
         param('swizzle-tensor-b', problemType.swizzleTensorB)
         param('fused-a2a', problemType.fusedA2A)
@@ -845,7 +859,7 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if globalParameters["ExitOnFails"] > 1:
           param("exit-on-error", 1)
         if globalParameters["PrintTensorGate"]:
-          param("print-tensor-gate",      1)          
+          param("print-tensor-gate",      1)
 
         param('prune-mode',               pruneModeName(int(globalParameters["PruneSparseMode"])))
         param("bounds-check",             boundsCheckName(int(globalParameters["BoundsCheck"])))
@@ -930,6 +944,8 @@ def writeClientConfig(
       factorDimArgs,
       activationArgs,
       icacheFlushArgs,
+      useNullBiasArg,
+      useNullScaleAlphaVecArg,
       stepName,
       stepBaseDir,
       newLibrary,
@@ -965,7 +981,7 @@ def writeClientConfig(
         resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
 
     newSolution = next(iter(newLibrary.solutions.values()))
-    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
+    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, useNullBiasArg, useNullScaleAlphaVecArg, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
 
     return filename
 
@@ -1000,7 +1016,7 @@ def CreateBenchmarkClientParametersForSizes(libraryRootPath, problemSizes, dataF
 
     libraryExt = ".yaml" if globalParameters["LibraryFormat"] == "yaml" else ".dat"
     libraryFile = str(libraryPath / ("TensileLibrary" + libraryExt))
-    writeClientConfigIni(True, problemSizes, "", "", "", "", problemType, libraryRootPath, codeObjectFiles, dataFilePath, configFile, deviceId, gfxName, libraryFile=libraryFile)
+    writeClientConfigIni(True, problemSizes, "", "", "", "", False, False, problemType, libraryRootPath, codeObjectFiles, dataFilePath, configFile, deviceId, gfxName, libraryFile=libraryFile)
 
 def getClientExecutablePath():
   clientExe = globalParameters.get("PrebuiltClient")
