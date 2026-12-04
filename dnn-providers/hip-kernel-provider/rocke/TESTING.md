@@ -1828,7 +1828,7 @@ one first. It holds three kinds of record:
 
 | Kind | Records | Longest expiry | Expired record |
 |---|---|---|---|
-| `PendingTest` | a test file (or one test of it, `node`) waiting for a lane; the file is not known to be broken. With `whole_file=True` the file is assigned to no CI entry, and the record covers every case of it and is its file's only record. Otherwise the file is assigned to a CI entry, and the record covers only the cases that declare its lane where they skip (below). One record per lane a file's cases wait for | 90 days from when it is written | fails a change that touches it (its lines in the registry, or its test file); otherwise a warning. A scheduled run with `--strict-expiry` fails every one |
+| `PendingTest` | a test file (or one test of it, `node`) waiting for a lane; the file is not known to be broken. With `whole_file=True` the file is assigned to no CI entry, and the record covers every case of it and is its file's only record. Otherwise the file is assigned to a CI entry, and the record covers only the cases that declare its lane where they skip (below). One record per lane a file's cases wait for | 90 days from when it is written | fails a change that touches it (its lines in the registry, or its test file); otherwise a warning. A run with `--strict-expiry` fails every one; no CI job passes it yet |
 | `MeasuredBudget` | the scratch bytes one test allows one kernel on the compilers it was measured on (`Compilers`: an LLVM major, llvm-project commits, or both; two builds of one major can differ), while its retune is decided; any other compiler gets the strict rule | 90 days | as `PendingTest` |
 | `QuarantinedTest` | one test known to fail (a flake, or a defect that turns develop red), by item id `<file>::<node name>` of a test function, or of a class with `tests` naming its test functions (a class alone is refused); a name without parameters covers all of them, or, with `params`, those whose parameter ids include each of them (`params` and `tests` make one record for one defect across several cases or tests). May name the GPU arches and the compilers (`Compilers`) it fails with, to be held out there only; no two entries may cover one test, so one entry names every arch and compiler it fails on; the registry holds out at most `QUARANTINE_CAP` (10) tests at once, each test a record names counting (`held_out_test_count`) | 30 days | as `PendingTest`; its test stays held out until the record is re-decided, and its skip reason ends with `(expired <date>)` |
 
@@ -1843,9 +1843,11 @@ A record whose expiry is further away than its longest window is refused when
 the registry loads. Reaching the date means re-deciding the record: fix the
 test, move it, or write a new date with the reason; dates are spread so the
 records of one area come due together, not the whole registry at once. The
-windows and the expiry dates are reviewed at each expiry wave. A daily
-scheduled run (the rocKE merge monitor, outside this repository) runs the
-check with `--strict-expiry`, which fails on every expired record.
+windows and the expiry dates are reviewed at each expiry wave. The check's
+`--strict-expiry` option fails on every expired record, but no CI job passes
+it yet. A scheduled report of expired entries in this repository, which never
+fails a build, is tracked by AICK-3631; until it lands, expired entries are
+re-decided at each expiry wave.
 
 **Four lanes.** A lane is what pull-request CI lacks that a test needs
 ([`rocke.tests.lanes`](platform/python/rocke/tests/lanes.py)). The finer

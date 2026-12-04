@@ -24,10 +24,12 @@ a whole-file entry's file is in CI, or a case entry's file has left CI) always
 fails the check. An expired entry of any kind fails a change that touches it
 (its lines here, or its test file); other expired entries are reported as
 warnings, so one record reaching its date does not turn an unrelated pull
-request, or develop, red. No CI job passes ``--strict-expiry``, which fails on
-every expired entry: the rocKE merge monitor's daily run, outside this
-repository, does (TESTING.md). An expired quarantine keeps its test held out,
-and its skip reason says it has expired, until someone re-decides it.
+request, or develop, red. ``--strict-expiry`` fails on every expired entry,
+but no CI job passes it yet: a scheduled report of expired entries in this
+repository, which never fails a build, is tracked by AICK-3631, and until it
+lands expired entries are re-decided at each expiry wave (TESTING.md). An
+expired quarantine keeps its test held out, and its skip reason says it has
+expired, until someone re-decides it.
 
 A pending entry waits on a lane ticket (:class:`LaneTicket`, listed in
 ``LANE_TICKETS``): the issue that tracks one lane's entries and the one date,

@@ -798,9 +798,9 @@ def expiry_failures(
     expired: Iterable[ExpiredRecord], change: Change | None, *, strict: bool
 ) -> list[str]:
     """The labels of the expired records that fail the run: all of them under
-    ``--strict-expiry`` (a scheduled run), else those ``change`` touches, so
-    a record reaching its date fails only the change that re-decides it. The
-    rest are reported as warnings."""
+    ``--strict-expiry``, else those ``change`` touches, so a record reaching
+    its date fails only the change that re-decides it. The rest are reported
+    as warnings."""
     return [
         record.label
         for record in expired
@@ -1985,7 +1985,7 @@ def test_an_expired_quarantine_is_a_warning_for_a_change_that_does_not_touch_it(
 
 
 def test_every_expired_quarantine_fails_under_strict_expiry():
-    """The scheduled run (--strict-expiry) fails on every expired quarantine,
+    """A run under --strict-expiry fails on every expired quarantine,
     whatever the change."""
     with pytest.raises(AssertionError, match="test_a.*test_b.*test_c"):
         _check_quarantine_expiry(None, strict=True)
