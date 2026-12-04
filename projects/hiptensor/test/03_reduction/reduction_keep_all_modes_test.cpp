@@ -26,9 +26,11 @@
 
 // A reduction whose output D (and C) keeps every mode of A has nothing to reduce:
 // D = alpha * opA(A) + beta * opC(C), element by element, whatever the reduction operator. These
-// tests run such reductions of rank 1, which the elementwise kernels do not serve, and of rank 8
-// with the output's modes in another order than A's, and check the result exactly: the inputs
-// are small integers and the scalars 2 and 3, so every value is exactly representable. An output
+// tests run such reductions of rank 0 and rank 1, which the elementwise kernels do not serve, and
+// of rank 8 with the output's modes in another order than A's, and check the result exactly: the
+// inputs are small integers and the scalars 2 and 3, so every value is exactly representable.
+// With beta 0, C is not read, as in the reduction kernels; with LOG_LEVEL_PERF_TRACE, the
+// reduction logs the time of its kernel. An output
 // of more than 8 modes, or a combination of data and compute types the reduction kernels don't
 // serve, is refused when the plan is created.
 
@@ -41,7 +43,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
+#include <limits>
+#include <mutex>
+#include <string>
 #include <vector>
 
 namespace
@@ -52,6 +58,46 @@ namespace
 
     constexpr float kAlpha = 2.0f;
     constexpr float kBeta  = 3.0f;
+
+    // Collects the performance traces hiptensorReduce logs, while the object lives.
+    class ReducePerfTraces
+    {
+    public:
+        ReducePerfTraces()
+        {
+            std::scoped_lock lock(sMutex);
+            sTraces.clear();
+            hiptensorLoggerSetCallback(&ReducePerfTraces::callback);
+            hiptensorLoggerSetMask(HIPTENSOR_LOG_LEVEL_PERF_TRACE);
+        }
+        ~ReducePerfTraces()
+        {
+            hiptensorLoggerSetMask(HIPTENSOR_LOG_LEVEL_OFF);
+            hiptensorLoggerSetCallback(nullptr);
+        }
+        ReducePerfTraces(ReducePerfTraces const&)            = delete;
+        ReducePerfTraces& operator=(ReducePerfTraces const&) = delete;
+
+        std::vector<std::string> traces() const
+        {
+            std::scoped_lock lock(sMutex);
+            return sTraces;
+        }
+
+    private:
+        static void callback(int32_t logContext, const char* funcName, const char* msg)
+        {
+            if(logContext == HIPTENSOR_LOG_LEVEL_PERF_TRACE
+               && std::strcmp(funcName, "hiptensorReduce") == 0)
+            {
+                std::scoped_lock lock(sMutex);
+                sTraces.emplace_back(msg);
+            }
+        }
+
+        static inline std::mutex               sMutex;
+        static inline std::vector<std::string> sTraces;
+    };
 
     class ReductionKeepAllModesTest : public ::testing::Test
     {
@@ -75,12 +121,15 @@ namespace
 
         // Creates the reduction of the packed f32 tensor A (modes `modesA`) into the packed
         // tensors C and D (modes `modesD`, the same modes as A in any order), runs it and checks
-        // D = alpha * opA(A) + beta * C. opA is HIPTENSOR_OP_IDENTITY or HIPTENSOR_OP_NEG.
+        // D = alpha * opA(A) + beta * C, without the C term when beta is 0. opA is
+        // HIPTENSOR_OP_IDENTITY or HIPTENSOR_OP_NEG. With `nanC`, every element of C is a NaN.
         void checkKeepsEveryMode(std::vector<int64_t> const& lensA,
                                  std::vector<int32_t> const& modesA,
                                  std::vector<int32_t> const& modesD,
                                  hiptensorOperator_t         opA,
-                                 hiptensorOperator_t         opReduce)
+                                 hiptensorOperator_t         opReduce,
+                                 float                       beta = kBeta,
+                                 bool                        nanC = false)
         {
             auto const lensD    = outputLengths(lensA, modesA, modesD);
             auto const stridesA = packedStrides(lensA);
@@ -124,7 +173,7 @@ namespace
             for(int64_t i = 0; i < count; i++)
             {
                 a[i] = static_cast<float>(i % 7) - 3.0f;
-                c[i] = static_cast<float>(i % 5);
+                c[i] = nanC ? std::numeric_limits<float>::quiet_NaN() : static_cast<float>(i % 5);
             }
             DeviceBuffer<float> deviceA(a);
             DeviceBuffer<float> deviceC(c);
@@ -134,7 +183,7 @@ namespace
                                       plan,
                                       &kAlpha,
                                       deviceA.ptr,
-                                      &kBeta,
+                                      &beta,
                                       deviceC.ptr,
                                       deviceD.ptr,
                                       nullptr,
@@ -160,8 +209,9 @@ namespace
                     offsetA += index * stridesA[posA];
                     offsetD += index * stridesD[i];
                 }
-                auto const valueA   = opA == HIPTENSOR_OP_NEG ? -a[offsetA] : a[offsetA];
-                auto const expected = kAlpha * valueA + kBeta * c[offsetD];
+                auto const valueA = opA == HIPTENSOR_OP_NEG ? -a[offsetA] : a[offsetA];
+                auto const expected
+                    = beta == 0.0f ? kAlpha * valueA : kAlpha * valueA + beta * c[offsetD];
                 if(d[offsetD] != expected)
                 {
                     if(mismatches == 0)
@@ -257,4 +307,32 @@ TEST_F(ReductionKeepAllModesTest, UnsupportedComputeTypeIsNotSupported)
     hiptensorPlan_t plan = nullptr;
     EXPECT_EQ(api.plan(op, plan), HIPTENSOR_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(plan, nullptr);
+}
+
+// A scalar (rank-0) reduction keeps its only element: nothing names a mode of A, C or D.
+TEST_F(ReductionKeepAllModesTest, Rank0)
+{
+    checkKeepsEveryMode({}, {}, {}, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD);
+}
+
+// As in the reduction kernels, C is not read when beta is 0: its NaNs don't reach D.
+TEST_F(ReductionKeepAllModesTest, ZeroBetaDoesNotReadC)
+{
+    checkKeepsEveryMode(
+        {13}, {'a'}, {'a'}, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD, 0.0f, /*nanC=*/true);
+}
+
+// With HIPTENSOR_LOG_LEVEL_PERF_TRACE, the reduction logs the time of its kernel.
+TEST_F(ReductionKeepAllModesTest, PerfTraceIsLogged)
+{
+    ReducePerfTraces perfTraces;
+    checkKeepsEveryMode({13}, {'a'}, {'a'}, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_ADD);
+    if(HasFatalFailure() || IsSkipped())
+    {
+        return;
+    }
+    auto const traces = perfTraces.traces();
+    ASSERT_EQ(traces.size(), 1u);
+    EXPECT_NE(traces[0].find("reduction_epilogue"), std::string::npos) << traces[0];
+    EXPECT_NE(traces[0].find(" ms, "), std::string::npos) << traces[0];
 }

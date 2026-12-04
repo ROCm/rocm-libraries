@@ -76,10 +76,16 @@ namespace hiptensor
                 }
 
                 ComputeT valueA;
-                ComputeT valueC;
                 HiptensorUnaryOp{opA}(valueA, ck::type_convert<ComputeT>(A[offsetA]));
-                HiptensorUnaryOp{opC}(valueC, ck::type_convert<ComputeT>(C[offsetC]));
-                D[offsetD] = ck::type_convert<T>(alpha * valueA + beta * valueC);
+                ComputeT result = alpha * valueA;
+                // As in the reduction kernels, C is not read when beta is 0.
+                if(beta != ComputeT(0))
+                {
+                    ComputeT valueC;
+                    HiptensorUnaryOp{opC}(valueC, ck::type_convert<ComputeT>(C[offsetC]));
+                    result += beta * valueC;
+                }
+                D[offsetD] = ck::type_convert<T>(result);
             }
         }
 

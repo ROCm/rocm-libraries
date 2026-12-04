@@ -104,7 +104,11 @@ namespace
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, alpha);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descA);
-        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, modeA);
+        if(descA != nullptr)
+        {
+            // modeA is nullptr if A has rank 0
+            CheckApiModes(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descA, modeA);
+        }
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, beta);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, C);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descC);
@@ -390,20 +394,64 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
             return errorCode;
         }
 
-        auto errorCode
-            = hiptensor::reductionEpilogue(descD->mType,
-                                           descD->mLengths,
-                                           descD->mStrides,
-                                           D,
-                                           stridesA,
-                                           A,
-                                           opA,
-                                           hiptensor::readVal<double>(alpha, typeCompute),
-                                           stridesC,
-                                           C,
-                                           opC,
-                                           hiptensor::readVal<double>(beta, typeCompute),
-                                           stream);
+        auto const alphaValue = hiptensor::readVal<double>(alpha, typeCompute);
+        auto const betaValue  = hiptensor::readVal<double>(beta, typeCompute);
+        auto const launch     = [&]() {
+            return hiptensor::reductionEpilogue(descD->mType,
+                                                descD->mLengths,
+                                                descD->mStrides,
+                                                D,
+                                                stridesA,
+                                                A,
+                                                opA,
+                                                alphaValue,
+                                                stridesC,
+                                                C,
+                                                opC,
+                                                betaValue,
+                                                stream);
+        };
+
+        // With LOG_LEVEL_PERF_TRACE, the launch is timed once: running it again would read a D
+        // that it already wrote when C is D.
+        hiptensorStatus_t errorCode = HIPTENSOR_STATUS_SUCCESS;
+        bool              timed     = false;
+        float             timeMs    = 0.0f;
+        if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
+        {
+            hipEvent_t start = nullptr;
+            hipEvent_t stop  = nullptr;
+            timed = hipEventCreate(&start) == hipSuccess && hipEventCreate(&stop) == hipSuccess
+                    && hipEventRecord(start, stream) == hipSuccess;
+            if(!timed)
+            {
+                // The launch reports the last HIP error: not that of the timer.
+                hiptensor::clearHipError();
+            }
+            errorCode = launch();
+            timed     = timed && errorCode == HIPTENSOR_STATUS_SUCCESS
+                    && hipEventRecord(stop, stream) == hipSuccess
+                    && hipEventSynchronize(stop) == hipSuccess
+                    && hipEventElapsedTime(&timeMs, start, stop) == hipSuccess;
+            if(!timed)
+            {
+                // The trace is skipped; the reduction's own status is reported.
+                hiptensor::clearHipError();
+            }
+            if(start != nullptr)
+            {
+                static_cast<void>(hipEventDestroy(start));
+            }
+            if(stop != nullptr)
+            {
+                static_cast<void>(hipEventDestroy(stop));
+            }
+        }
+        else
+        {
+            errorCode = launch();
+        }
+
         if(errorCode != HIPTENSOR_STATUS_SUCCESS)
         {
             snprintf(msg,
@@ -411,8 +459,32 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
                      "The reduction that keeps every mode of A failed (%s)",
                      hiptensorGetErrorString(errorCode));
             logger->logError("hiptensorReduce", msg);
+            return errorCode;
         }
-        return errorCode;
+
+        if(timed)
+        {
+            // D = alpha * opA(A) + beta * opC(C): two multiplications and an addition per
+            // element, or one multiplication when beta is 0 and C is not read.
+            auto const elements = hiptensor::elementsFromLengths(descD->mLengths);
+            auto const readsC   = betaValue != 0.0;
+            auto const reads    = readsC ? 2u : 1u;
+            auto const bytes
+                = elements * (reads + 1u) * hiptensor::hiptensorDataTypeSize(descD->mType);
+            auto const flops = std::size_t(readsC ? 3 : 1) * elements;
+            // A launch too short for the timer reports no rate.
+            auto const perMs = timeMs > 0.0f ? 1.0f / timeMs : 0.0f;
+            snprintf(msg,
+                     sizeof(msg),
+                     "KernelId: %zu KernelName: %s, %0.3f ms, %0.3f TFlops/s, %0.3f GB/s",
+                     std::size_t(0),
+                     "reduction_epilogue",
+                     timeMs,
+                     static_cast<float>(flops) / static_cast<float>(1.E9) * perMs,
+                     static_cast<float>(bytes) / static_cast<float>(1.E6) * perMs);
+            logger->logPerformanceTrace("hiptensorReduce", msg);
+        }
+        return HIPTENSOR_STATUS_SUCCESS;
     }
 
     auto& instances = hiptensor::ReductionSolutionInstances::instance();
