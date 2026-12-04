@@ -58,6 +58,7 @@ ProblemType:
   MXBlockA: 32
   MXBlockB: 32
   MacDataTypeA: 16
+  MacDataTypeB: 19
   MetadataLayout: 0
   MirrorDimsA: []
   MirrorDimsB: []
