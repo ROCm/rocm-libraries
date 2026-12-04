@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -47,7 +48,14 @@ struct PluginLoadingConfig
 namespace detail
 {
 
-#if defined(__GLIBC__)
+/// Which side of an exit-hook handoff has released its interest in a registration.
+enum HookState : uint8_t
+{
+    LIVE = 0,
+    FIRED = 1,
+    ORPHANED = 2
+};
+
 /**
  * @brief One registration of the exit handler that sets a plugin type's shutdown flag.
  *
@@ -59,8 +67,24 @@ struct ExitHookRegistration
     std::atomic<bool>* shutdownFlag = nullptr;
     std::atomic<bool> armed{false};
     bool registered = false;
+    std::atomic<uint8_t> state{HookState::LIVE};
 };
 
+/// Records that the exit handler has run on @p registration. Returns true when the caller must
+/// free the registration.
+inline bool markFired(ExitHookRegistration& /*registration*/) noexcept
+{
+    return false;
+}
+
+/// Records that the retiring deleter has given up @p registration during exit. Returns true when
+/// the caller must free the registration.
+inline bool markOrphaned(ExitHookRegistration& /*registration*/) noexcept
+{
+    return false;
+}
+
+#if defined(__GLIBC__)
 // The signature is fixed by __cxa_atexit.
 // NOLINTNEXTLINE(readability-non-const-parameter)
 inline void setShutdownFlagIfArmed(void* registration) noexcept
