@@ -444,14 +444,14 @@ int main(int argc, char* argv[])
                 // should complete under 2 hours in the simulation environment (configuration parameters
                 // based on observations)
                 vramgb_limit   = 2;
-                emulation_prob = 0.002;
+                emulation_prob = 0.0553;
                 test_prob      = 0;
                 unittest_prob  = 0;
             }
             else if(emulationtype == emulation_smoke)
             {
                 vramgb_limit   = 2;
-                emulation_prob = 0.005;
+                emulation_prob = 0.1382;
                 test_prob      = 0;
                 unittest_prob  = 0;
             }
