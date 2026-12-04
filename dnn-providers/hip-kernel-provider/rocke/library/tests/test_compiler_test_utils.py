@@ -34,7 +34,7 @@ from rocke.tests.comgr import compile_kernel_or_skip
 from rocke.tests.compiler_tools import REQUIRE_COMPILER_TOOLS_ENV, require_hipcc
 from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
-from . import _attention_bwd_resources, _parallel_compile
+from . import _parallel_compile
 from ._attention_bwd_resources import compile_or_skip
 from ._compiler_test_utils import (
     skip_where_compiler_refuses_option,
@@ -127,11 +127,6 @@ def _vgpr_form_kernel() -> KernelDef:
 
 
 @pytest.mark.parametrize(
-    "toolchain_gap",
-    [None, "flavor llvm20"],
-    ids=["gate-toolchain", "other-toolchain"],
-)
-@pytest.mark.parametrize(
     ("required", "outcome", "reason"),
     [
         ("0", unittest.SkipTest, f"^{TOOLS_SKIP}"),
@@ -139,18 +134,13 @@ def _vgpr_form_kernel() -> KernelDef:
     ],
     ids=["skips", "fails-where-tools-are-required"],
 )
-def test_compile_or_skip_applies_the_policy(
-    monkeypatch, toolchain_gap, required, outcome, reason
-):
+def test_compile_or_skip_applies_the_policy(monkeypatch, required, outcome, reason):
     # The loaded compiler's identity, as the option check sees it, is replaced
     # by one the table records as refusing OPTION, so compile_kernel refuses
-    # before COMGR on any host. compile_or_skip's own rule depends on whether
-    # the host is the resource gate's toolchain, so both answers are pinned.
+    # before COMGR on any host.
     refusing = _compiler(_refusing_major())
     monkeypatch.setattr(comgr, "loaded_compiler_info", lambda: refusing)
-    monkeypatch.setattr(
-        _attention_bwd_resources, "gate_toolchain_gap", lambda arch: toolchain_gap
-    )
+    monkeypatch.setattr("rocke.tests.comgr.require_comgr_target", lambda arch: None)
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
     try:
         with pytest.raises(outcome, match=reason):
@@ -158,9 +148,23 @@ def test_compile_or_skip_applies_the_policy(
             # without needing the C++ engine.
             compile_or_skip(_vgpr_form_kernel(), arch="gfx942", backend="python")
     except pytest.skip.Exception as skipped:
-        # Its own toolchain-gap skip would hide the refusal here, and pytest
-        # would report this test as skipped rather than failed.
+        # Any other skip would hide the refusal here, and pytest would report
+        # this test as skipped rather than failed.
         pytest.fail(f"compile_or_skip skipped outside the shared policy: {skipped}")
+
+
+def test_compile_or_skip_raises_other_compile_errors(monkeypatch):
+    """A compile error that is not a compiler-option refusal is the kernel's,
+    on any compiler: it propagates."""
+    import rocke.helpers.compile as hc
+
+    def broken(*a, **kw):
+        raise RuntimeError("comgr: link failed")
+
+    monkeypatch.setattr("rocke.tests.comgr.require_comgr_target", lambda arch: None)
+    monkeypatch.setattr(hc, "compile_kernel", broken)
+    with pytest.raises(RuntimeError, match="link failed"):
+        compile_or_skip(_vgpr_form_kernel(), arch="gfx942", backend="python")
 
 
 # The ValueError rocke.core.arch.target raises for a processor the loaded

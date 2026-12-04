@@ -275,6 +275,7 @@ test_categories:
       - "rocke_library_gpu_pytest"
       - "rocke_library_attention_gpu_pytest"
       - "rocke_library_attention_bias_gpu_pytest"
+      - "rocke_library_attention_bwd_gpu_pytest"
       - "rocke_oracle_free_pytest"
     labels:
       - "standard"
@@ -371,3 +372,9 @@ test_categories:
       # GPU; the conv dgrad sweep's full sample (the first candidates of each
       # pipeline and epilogue class run in standard).
       - "rocke_library_conv_dgrad_sweep_gpu_pytest"
+      # Not registered on Windows. Attention backward exhaustive and tuning checks
+      # (the shipped behaviour runs in standard): whole files on the CPU, the
+      # exhaustive cases of aux and mirror, and the GPU's exhaustive device cases.
+      - "rocke_library_attention_bwd_comprehensive_pytest"
+      - "rocke_library_attention_bwd_exhaustive_pytest"
+      - "rocke_library_attention_bwd_gpu_exhaustive_pytest"

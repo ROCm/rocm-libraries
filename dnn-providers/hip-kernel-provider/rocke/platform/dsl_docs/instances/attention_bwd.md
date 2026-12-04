@@ -2295,7 +2295,7 @@ Runtime and aux values:
 | Barrier-fence parity (`tests/parity/barrier_fence_emit.py` with `tests/test_barrier_fence_parity_emit.py`; `platform/tests/core/test_barrier_fence.{py,cpp}`) | CPU; the cross-engine part with `rocke_engine` built | each barrier gets exactly its fence emission in both engines; the serialized IR keeps the fence; the C++ engine lowers the serialized backward kernels to the Python bytes | that LLVM keeps LDS accesses on their side of a barrier (next row) |
 | Fence in the code object (`tests/test_attention_bwd_barrier_fence.py`) | compile (comgr + `llvm-objdump`) | LDS bytes read and written between consecutive prologue barriers are the same in the ISA as in the IR; the unfenced kernel shows the crossing (negative control) | |
 | IR structure (`tests/test_attention_bwd_ir.py` and the family IR tests; list below) | CPU | ABI order, barrier placement, matrix-op and atomic counts, address widths, knob effects | numerics |
-| Resource gate (below) | compile, on its reference toolchain until AICK-3320 (other compilers skip) | zero scratch and spills, register and LDS budgets, AGPR copy budget on every enumerated instance | correctness, speed |
+| Resource gate (below) | compile, on the loaded compiler | zero scratch and spills, register and LDS budgets, AGPR copy budget on every enumerated instance | correctness, speed |
 | Device numerics (`tests/test_attention_bwd_numeric.py` and the family numeric tests) | gfx942, gfx950, gfx1151, gfx1201 | results within the declared per-dtype tolerance of an independent float64 oracle (`tests/_attention_bwd_harness.py`, `rocke.numeric.sdpa_reference`), bitwise claims of the bitwise levers, dead rows, negative controls | speed |
 | Mutation tests (`tests/test_attention_bwd_mutations.py`, `test_attention_bwd_unified_mutations.py`) | device | the numeric tests catch injected kernel defects | |
 | Host checks (`tests/test_attention_bwd_host_checks.py`) and the paged block-id guard (`tests/test_attention_bwd_paged_guard.py`) | CPU; the guard's canary runs on a device | every host-check code is reached by a malformed input and valid inputs pass (12.7); an out-of-range block id never addresses outside the caches | that a caller runs the checks (the run API trusts its pointers) |
@@ -2309,17 +2309,20 @@ Runtime and aux values:
   (read from the code object's metadata and the kernel descriptor's
   `accum_offset`), occupancy at least 1, LDS within the per-arch capacity and
   not above the planner's total, AGPR copies in every matrix loop within
-  `agpr_copy_budget`, and an SGPR watch level whose crossing is treated as a
-  failure. Tests use the loaded compiler
-  ([the test compiler rule](../reference/env_flags.md#compiler-detection-and-provenance));
-  this gate is the one exception left: its thresholds were calibrated on one
-  toolchain (`GATE_FLAVOR`, `GATE_COMGR_ROCM`) and a result counts only there,
-  until AICK-3320 unpins it. On any other compiler its cases skip, as their
-  `rocke.tests.pending_lanes` records say.
-  The gate tests compile through `compile_or_skip`: a compile error skips
-  only where the loaded toolchain is not the gate's (another flavor, another
-  comgr, or a comgr without the target); on the gate's toolchain a kernel the
-  validator admits must compile, so the error fails the test.
+  `agpr_copy_budget`, and an SGPR watch level whose crossing is recorded as
+  the warning `sgpr_margin` (not a failure). The gate judges the loaded
+  compiler
+  ([the test compiler rule](../reference/env_flags.md#compiler-detection-and-provenance)),
+  and its result records that compiler (`loaded_compiler_info().describe()`).
+  A known failure of one compiler build is a `MEASURED_BUDGETS` record in
+  `rocke.tests.pending_lanes` (scratch bytes or spilled SGPRs, keyed by
+  `Compilers`, with a ticket and an expiry), read through `gate_findings`;
+  every other failure fails the test.
+  The gate tests check their tools first (`require_gate_tools`: llvm-objdump
+  and a COMGR target for the arch, skipped locally and failed under
+  `ROCKE_REQUIRE_COMPILER_TOOLS=1`) and compile through `compile_or_skip`: a
+  compiler that refuses an option the kernel needs takes the shared policy,
+  and any other compile error of a kernel the validator admits fails the test.
   No compile-only path (IR checks, resource gate, pre-build, sweep candidate
   compile) imports torch, and none chooses the comgr: each uses the one
   rocKE's discovery loads. The library `conftest` and the compile cache's
@@ -2336,7 +2339,7 @@ Runtime and aux values:
   process's compile history; rocKE compiles such a kernel in a fresh process,
   section 3.5a).
   The resolved specs that fail the gate (or crash the code-object compiler)
-  on the gate's reference toolchain, found by compiling every gate row of the
+  on the compiler they were measured on, found by compiling every gate row of the
   suites (the IR suite's instances and knob instances, the schedule values
   over the gate variants, the knob value sets on the default tiles and on the
   device test's cases, the counted-wait and mirror-pairing rows and their
