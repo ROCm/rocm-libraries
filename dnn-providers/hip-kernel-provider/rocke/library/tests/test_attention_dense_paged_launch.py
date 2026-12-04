@@ -211,6 +211,24 @@ class TestDensePagedLaunch(unittest.TestCase):
                 self.assertIn("(256,", msg)  # the offending shape is reported
                 self.assertIn("OOB", msg)
 
+                # A larger cache, or wider rows, than the spec's kernel arguments
+                # describe would wrap the i32 cache bound.
+                for larger in (
+                    (1024,) + want[1:],
+                    want[:2] + (spec.num_kv_heads + 1, spec.head_size),
+                ):
+                    with self.assertRaisesRegex(ValueError, "paged k cache shape"):
+                        run_attention_dense_torch(
+                            spec=spec,
+                            q=q,
+                            k=CacheStandIn(shape=larger),
+                            v=CacheStandIn(shape=want),
+                            out=out,
+                            scale=1.0,
+                            block_tables=block_tables,
+                            kv_lens=kv_lens,
+                        )
+
                 # Negative (V): the same defect on the value cache is also caught.
                 with self.assertRaises(ValueError):
                     run_attention_dense_torch(

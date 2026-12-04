@@ -664,6 +664,7 @@ def test_one_tuning_spec_bound_to_a_small_then_a_large_cache(arch, spec_id):
             "out": q,
             "block_tables": I32DeviceTensor([top]),
             "kv_lens": I32DeviceTensor([_SQ]),
+            "cu_seqlens_q": I32DeviceTensor([0, _SQ]),
         }
         return _bind_until_compile(arch, result, tensors, **kw)["spec"]
 
