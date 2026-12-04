@@ -168,10 +168,10 @@ struct BlockFmhaSplitKVClusterCombine
 
     // Combines num_parts <= kParts partials of a tile: the workspace slots i_first + i * step.
     // This workgroup takes share i_share of the rows, split over num_shares (in (kShares / 2,
-    // kShares]) workgroups: kThreads threads per row with kDims head dims each (hdim_v is a
-    // multiple of kDims), a 16-byte store of the output. A thread issues all its loads before it
-    // uses one; partials past num_parts read the last one again and weigh nothing.
-    // The partials are of the output's type, in the leading bytes of the workspace's rows.
+    // kShares], or 1 with kShares 2) workgroups: kThreads threads per row with kDims head dims each
+    // (hdim_v is a multiple of kDims), a 16-byte store of the output. A thread issues all its loads
+    // before it uses one; partials past num_parts read the last one again and weigh nothing. The
+    // partials are of the output's type, in the leading bytes of the workspace's rows.
     // kDeviceScope: the partials were stored at device scope by other clusters.
     // kToOutput: into the final output, else into slot i_first at device scope.
     template <index_t kParts, index_t kShares, bool kDeviceScope, bool kToOutput>

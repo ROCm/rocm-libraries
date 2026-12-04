@@ -149,7 +149,7 @@ struct FmhaFwdSplitKVKernel
                   "split-kv dynamic Q needs a pipeline that quantizes Q (kDynamicQ)");
 
     // The kernel can combine its splits (ClusterCombine) when launched with the splits of a
-    // tile as one workgroup cluster; kargs.o_ptr selects it at launch.
+    // tile as one workgroup cluster; kargs.combine.o_ptr selects it at launch.
     static constexpr bool kClusterCombine = !std::is_void_v<FinalODataType_>;
     // the pipeline has a LoadQ entry for the kernel to call ahead of its operator()
     static constexpr bool kLoadsQAhead = []() {

@@ -305,7 +305,7 @@ struct BlockFmhaFwdSplitKVPipelineProblem
     static constexpr bool kDynamicQ       = QScaleEnum == BlockAttentionQuantScaleEnum::DYNAMIC_Q;
     using QInputDataType                  = std::conditional_t<kDynamicQ, bf16_t, QDataType>;
     static constexpr auto kKVMemoryLayout = Traits::kKVMemoryLayout;
-    // the vectorized paged KV (sglang's 5D shuffle), read by the pingpong pipeline
+    // the vectorized paged KV (sglang's 5D shuffle), read by the decode pagedkv pipeline
     // (detail::is_kv_vectorized_layout_v)
     static constexpr bool kIsVectorizedLayout =
         kKVMemoryLayout == BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;

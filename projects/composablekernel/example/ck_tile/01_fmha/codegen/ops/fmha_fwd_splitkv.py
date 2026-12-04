@@ -400,6 +400,8 @@ float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a
         std::cout
             << ", " << fmha_fwd_splitkv_get_name_<fmha_fwd_splitkv_traits_, Arch>()
             << ", " << fmha_fwd_splitkv_combine_get_name_<fmha_fwd_splitkv_combine_traits_, Arch>()
+            // the splits a workgroup cluster combines in the split kernel; 0: the combine kernel runs
+            << ", cluster_splits:" << fmha_fwd_splitkv_cluster_splits_<fmha_fwd_splitkv_traits_, Arch>(a)
             << std::flush;
 
     // the split kernel writes the output itself

@@ -3842,7 +3842,24 @@ struct VectorizedKVCase
     bool lse     = true;
     int rerun    = 0; // reruns on NaN outputs and workspace, each bitwise equal to the first
     int nhead    = 16;
+    // the splits a workgroup cluster combines in the split kernel, 0 for the combine kernel;
+    // -1: not checked
+    int cluster_splits = -1;
 };
+
+// The cluster_splits the api printed for the first launch; -1 without one.
+static int PrintedClusterSplits(const std::string& out)
+{
+    const std::string key = "cluster_splits:";
+    const auto pos        = out.find(key);
+    return pos == std::string::npos ? -1 : std::atoi(out.c_str() + pos + key.size());
+}
+
+// Whether the device takes a full cluster: fewer workgroups fall back to the combine kernel.
+static bool HasFullCluster()
+{
+    return ck_tile::kMaxClusterWorkgroups <= ck_tile::get_max_cluster_size();
+}
 
 static VectorizedKVCase VectorizedKV(std::string name,
                                      int batch,
@@ -3866,6 +3883,7 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
 {
     const std::string no_mask = "0";
     const std::string swa     = "b:2047,0"; // gpt-oss sliding window
+    const std::string causal  = "b";
     const std::vector<int> b4 = {1, 65, 2048, 9000};
     std::vector<int> b32(32);
     std::mt19937 gen(20261120);
@@ -3875,6 +3893,7 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
     const auto finite_tail = [](auto& c) { c.kv.tail_fill = "finite"; };
     const auto fault       = [](auto& c) { c.kv.bt_fill = "fault"; };
     const auto diff_linear = [](auto& c) { c.kv.diff_linear = true; };
+    const auto clusters    = [](int n) { return [n](auto& c) { c.cluster_splits = n; }; };
     return {
         // one sequence: 129 over 3 splits ends a split inside the last page, 2080 ends a tile at
         // 32 keys, 3000 starts the window mid page, ctx 1 over 32 splits leaves 31 empty
@@ -3887,8 +3906,8 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         VectorizedKV("ctx1000_ns7_swa", 1, 1, {1000}, 7, swa),
         VectorizedKV("ctx2049_ns8_swa", 1, 1, {2049}, 8, swa),
         VectorizedKV("ctx2080_ns3", 1, 1, {2080}, 3, no_mask),
-        VectorizedKV("ctx3000_ns16_swa", 1, 1, {3000}, 16, swa),
-        VectorizedKV("ctx8191_ns32", 1, 1, {8191}, 32, no_mask),
+        With(VectorizedKV("ctx3000_ns16_swa", 1, 1, {3000}, 16, swa), clusters(16)),
+        With(VectorizedKV("ctx8191_ns32", 1, 1, {8191}, 32, no_mask), clusters(0)),
         VectorizedKV("ctx1_ns32", 1, 1, {1}, 32, no_mask),
         VectorizedKV("ctx8191_ns0", 1, 1, {8191}, 0, no_mask), // the runner's split heuristic
         // finite slots past the end: only the S mask keeps them out
@@ -3897,7 +3916,7 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         // batches, a length per sequence; ctx 0 between two others, ctx 1 reads table[0]
         VectorizedKV("b4_ns8", 4, 1, b4, 8, no_mask),
         VectorizedKV("b4_ns3_swa", 4, 1, b4, 3, swa),
-        VectorizedKV("b32_ns16", 32, 1, b32, 16, swa),
+        With(VectorizedKV("b32_ns16", 32, 1, b32, 16, swa), clusters(16)),
         VectorizedKV("hk2_ns3", 2, 2, {65, 129}, 3, no_mask),
         VectorizedKV("hk2_ns8_swa", 2, 2, {2049, 3000}, 8, swa),
         VectorizedKV("ctx0_mixed_ns4", 3, 1, {70, 0, 1}, 4, no_mask),
@@ -3919,7 +3938,7 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
              [](auto& c) { c.pack_gqa = 0; }),
         With(VectorizedKV("ctx1000_ns3_nolse", 1, 1, {1000}, 3, no_mask),
              [](auto& c) { c.lse = false; }),
-        // bitwise equal to the linear split kernel on the same bytes
+        // equal to the linear split kernel on the same bytes, up to the rounding of P
         With(VectorizedKV("diff_ctx129_ns3", 1, 1, {129}, 3, no_mask), diff_linear),
         With(VectorizedKV("diff_b4_ns8_swa", 4, 1, b4, 8, swa), diff_linear),
         With(VectorizedKV("diff_hk2_ns3", 2, 2, {2049, 3000}, 3, no_mask), diff_linear),
@@ -3930,6 +3949,26 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         VectorizedKV("ctx448_ns1", 1, 1, {448}, 1, no_mask),
         With(VectorizedKV("diff_ctx192_ns1", 1, 1, {192}, 1, no_mask), diff_linear),
         With(VectorizedKV("diff_b2_ctx256_ns1_swa", 2, 1, {256, 130}, 1, swa), diff_linear),
+        // More splits than a cluster holds, with a mask (the Q heads are packed without one, and
+        // the combine kernel runs): several clusters a tile combine in the split kernel. The
+        // reruns take the counters the launch before left.
+        With(VectorizedKV("ctx20000_ns32_causal", 1, 1, {20000}, 32, causal),
+             [](auto& c) {
+                 c.cluster_splits = 16;
+                 c.rerun          = 2;
+             }),
+        With(VectorizedKV("ctx33000_ns128_causal", 1, 1, {33000}, 128, causal), clusters(16)),
+        With(VectorizedKV("b2_gqa32_ns64_causal", 2, 1, {20000, 9000}, 64, causal),
+             [](auto& c) {
+                 c.cluster_splits = 16;
+                 c.nhead          = 32;
+             }),
+        // one split without an LSE output writes the output itself
+        With(VectorizedKV("b2_ctx150_ns1_swa_nolse", 2, 1, {150, 64}, 1, swa),
+             [](auto& c) {
+                 c.cluster_splits = 1;
+                 c.lse            = false;
+             }),
         // head groups over one 16-row tile: several m tiles a kv head, the last one partial
         // for 34 and 40 heads; 32 splits of 20000 keys take two clusters a tile
         With(VectorizedKV("gqa32_ns3", 2, 1, {65, 3000}, 3, no_mask),
@@ -3937,8 +3976,11 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         With(VectorizedKV("gqa48_ns16_swa", 3, 1, {1000, 77, 3}, 16, swa),
              [](auto& c) { c.nhead = 48; }),
         With(VectorizedKV("gqa40_ns1", 2, 1, {65, 200}, 1, no_mask), [](auto& c) { c.nhead = 40; }),
-        With(VectorizedKV("gqa64_hk2_ns32", 1, 2, {20000}, 32, no_mask),
-             [](auto& c) { c.nhead = 128; }),
+        With(VectorizedKV("gqa64_hk2_ns32_causal", 1, 2, {20000}, 32, causal),
+             [](auto& c) {
+                 c.cluster_splits = 16;
+                 c.nhead          = 128;
+             }),
         With(VectorizedKV("gqa34_hk2_ns0_swa", 2, 2, {5000, 9000}, 0, swa),
              [](auto& c) { c.nhead = 68; }),
     };
@@ -4014,6 +4056,8 @@ TEST_P(SplitKVVectorizedKV, DataTypeConfig)
     // the vectorized instance ran, through the split-kv api even with one split
     EXPECT_NE(out.find("_b16x64x128x128x64x128_"), std::string::npos) << out;
     EXPECT_NE(out.find("_pagedkv_nsink_pertensor_vectorized"), std::string::npos) << out;
+    if(0 <= c.cluster_splits && HasFullCluster())
+        EXPECT_EQ(PrintedClusterSplits(out), c.cluster_splits) << out;
     if(c.kv.diff_linear)
     {
         EXPECT_NE(out.find("_npagedkv_nsink_pertensor, "), std::string::npos) << out;
@@ -4260,8 +4304,9 @@ struct DynQCase
     std::string mask;
     bool vectorized;
     fmha_fwd_dynq_options dynq{};
-    bool lse     = true;
-    float p_drop = 0.0f;
+    bool lse           = true;
+    float p_drop       = 0.0f;
+    int cluster_splits = -1; // see VectorizedKVCase
 };
 
 static DynQCase DynQ(std::string name,
@@ -4309,6 +4354,9 @@ static std::vector<DynQCase> DynQCases()
         DynQ("v5_ctx65_ns3_swa", 1, 1, {65}, 3, swa, true),
         DynQ("v5_ctx2049_ns8_swa", 1, 1, {2049}, 8, swa, true),
         DynQ("v5_ctx8191_ns32", 1, 1, {8191}, 32, no_mask, true),
+        // several clusters a tile combine in the split kernel
+        With(DynQ("v5_ctx20000_ns32_causal", 1, 1, {20000}, 32, "b", true),
+             [](auto& c) { c.cluster_splits = 16; }),
         DynQ("v5_hk2_ns3", 2, 2, {65, 129}, 3, no_mask, true),
         DynQ("v5_b8_mixed_ns8", 8, 1, {0, 1, 17, 33, 65, 129, 2049, 8192}, 8, swa, true),
         // the Q fills of dynq_fill_q_row
@@ -4406,6 +4454,8 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
     EXPECT_NE(out.find("_b16x64x128x128x64x128_"), std::string::npos) << out;
     const std::string kernel_tail = c.vectorized ? "_nsink_dynq_vectorized, " : "_nsink_dynq, ";
     EXPECT_NE(out.find(kernel_tail), std::string::npos) << out;
+    if(0 <= c.cluster_splits && HasFullCluster())
+        EXPECT_EQ(PrintedClusterSplits(out), c.cluster_splits) << out;
     if(c.dynq.diff_pt)
     {
         EXPECT_NE(out.find("_nsink_pertensor"), std::string::npos) << out;

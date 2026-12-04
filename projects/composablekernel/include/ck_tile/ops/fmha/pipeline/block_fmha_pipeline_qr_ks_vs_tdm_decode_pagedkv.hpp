@@ -354,8 +354,8 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         kRowMaxOffset + integer_least_multiple(kRowPartialBytes, 64);
     static_assert(kRowSumOffset + kRowPartialBytes <= Layout::kSBytes);
 
-    // Ranges of this many tiles and more take the wave-split loop. A warp may then have no
-    // tile; with two tiles the cooperative loop is as fast.
+    // Ranges of this many tiles and more take the wave-split loop, where a warp may have no
+    // tile; shorter ones take the cooperative loop.
     static constexpr index_t kNumWarps          = Layout::kNumWarps;
     static constexpr index_t kWaveSplitMinTiles = 3;
 
