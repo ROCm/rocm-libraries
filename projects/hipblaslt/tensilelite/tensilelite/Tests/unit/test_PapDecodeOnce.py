@@ -228,7 +228,7 @@ def test_decode_leaf_is_pure_and_reads_no_scratch_before_writing_it(monkeypatch,
 
 @pytest.mark.parametrize("change,reason", [
     (dict(PrefetchGlobalRead=1), "no no-global-load loop"),
-    (dict(ClusterDim=[2, 1]), "cluster"),
+    (dict(SuppressNoLoadLoop=1), "no no-global-load loop"),
     (dict(SpaceFillingAlgo=[1]), "space-filling"),
     (dict(enableTDMA=False, enableTDMB=False), "buffer-load"),
     (dict(WorkAssignment="DynamicWorkQueue"), "no next-tile record"),
@@ -242,6 +242,8 @@ def test_ngll_decode_reasons(monkeypatch, change, reason):
     monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: processing)
     writer = _RecordWriter(processing)
     assert writer.papNgllDecodeUnsupportedReason(base) is None
+    # A DataParallel cluster decodes branch-free.
+    assert writer.papNgllDecodeUnsupportedReason(dict(base, ClusterDim=[2, 1])) is None
     got = writer.papNgllDecodeUnsupportedReason(dict(base, **change))
     assert got and reason in got, got
 
