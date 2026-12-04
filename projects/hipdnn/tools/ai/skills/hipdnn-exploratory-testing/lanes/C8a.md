@@ -1,29 +1,29 @@
 ---
 id: C8a
 kind: white-box
-area: hip-kernel-provider core and the HIP MLops engine
+area: hip-kernel-provider core and HIP MLOps operations via the kernel ingestor engine
 paths:
   - dnn-providers/hip-kernel-provider/src/core/**
   - dnn-providers/hip-kernel-provider/src/compilation/**
   - dnn-providers/hip-kernel-provider/src/device/**
   - dnn-providers/hip-kernel-provider/src/utilities/**
-  - dnn-providers/hip-kernel-provider/src/engines/hip_mlops_engine/**
+  - dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/**
   - dnn-providers/hip-kernel-provider/include/**
 risk: 14
 start:
   - dnn-providers/hip-kernel-provider/README.md
   - dnn-providers/hip-kernel-provider/src/core/ApplicabilityManager.cpp
-  - dnn-providers/hip-kernel-provider/src/engines/hip_mlops_engine/plans/ApplicabilityChecks.cpp
+  - dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/KernelIngestorEngine.cpp
   - dnn-providers/hip-kernel-provider/src/compilation/KpackModuleCache.hpp
 checklist-source: brief
 ---
 
-# C8a: hip-kernel-provider core and HIP MLops engine
+# C8a: hip-kernel-provider core and HIP MLOps operations
 
-Review the provider's shared runtime and its general-purpose kernel engine, then reproduce each defect through a public
-surface with the engine forced. The engine serves batchnorm, layernorm, RMSNorm and resample; its applicability checks must
-cover every property its kernels depend on. Kernel launch limits, module caches and code-object loading are shared by every
-engine in the provider, so a defect there is high leverage.
+Review the provider's shared runtime and the HIP MLOps operations served through the kernel ingestor engine, then reproduce
+each defect through a public surface with the engine forced. Those operations cover batchnorm, layernorm, RMSNorm and
+resample; their applicability checks and descriptors must cover every property the kernels depend on. Kernel launch limits,
+module caches and code-object loading are shared by every engine in the provider, so a defect there is high leverage.
 
 ## Checklist
 
@@ -38,17 +38,18 @@ digest and hashing, cache keys that must include everything the kernel depends o
 ### C8a.3 Device layer
 Device property providers, scoped device selection, behavior with several devices or an unknown architecture.
 
-### C8a.4 MLops applicability checks
-The shared check helpers: for each operation, the graph properties the plan reads against the properties the check
-verifies (data types, strides, dimensions, optional tensors, epsilon forms).
+### C8a.4 Kernel-ingestor applicability checks
+For each HIP MLOps operation served through the kernel ingestor engine, the graph properties the kernel and plan read
+against the properties the applicability checks and descriptor constraints verify (data types, strides, dimensions, optional
+tensors, epsilon forms).
 
-### C8a.5 Batchnorm kernels and plans
-Training, inference, variance-extension and backward plans and their kernels: bounds, reductions, statistics, layout.
+### C8a.5 Batchnorm kernels and descriptors
+Training, inference, variance-extension and backward descriptors and kernels: bounds, reductions, statistics, layout.
 
-### C8a.6 Layernorm and RMSNorm kernels and plans
+### C8a.6 Layernorm and RMSNorm kernels and descriptors
 Forward and backward: normalized-dimension handling, dtype conversions, workspace, bias gradient flags.
 
-### C8a.7 Resample kernels and plans
+### C8a.7 Resample kernels and descriptors
 Forward and backward modes, window arithmetic, padding, index tensors, bounds.
 
 ### C8a.8 Kernel utilities

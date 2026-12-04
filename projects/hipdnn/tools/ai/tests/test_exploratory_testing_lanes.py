@@ -197,6 +197,31 @@ def test_fuzzer_sections_come_from_the_operation_support_fixture(
     assert sections and all(s.startswith(f"{lane}.") for s in sections)
 
 
+def _available_plugin_bullets(ops, provider):
+    inside = False
+    in_provider = False
+    second_indent = None
+    second_level = []
+    deeper = []
+    for ln in ops.read_text(encoding="utf-8").splitlines():
+        if re.match(r"#{1,3}\s+Available Plugins\s*$", ln):
+            inside = True
+        elif inside and re.match(r"#{1,6}\s", ln):
+            break
+        elif inside and re.match(r"[-*]\s", ln):
+            second_indent = None
+            in_provider = f"dnn-providers/{provider}/" in ln
+        elif inside and in_provider and (m := re.match(r"(\s+)[-*]\s+(.*\S)", ln)):
+            indent = len(m.group(1))
+            if second_indent is None:
+                second_indent = indent
+            if indent == second_indent:
+                second_level.append(m.group(2))
+            else:
+                deeper.append(m.group(2))
+    return second_level, deeper
+
+
 @pytest.mark.parametrize("lane", FUZZ)
 def test_fuzzer_sections_come_from_the_in_tree_operation_support(xs, lane):
     ops = REPO / "projects" / "hipdnn" / "docs" / "OperationSupport.md"
@@ -204,18 +229,16 @@ def test_fuzzer_sections_come_from_the_in_tree_operation_support(xs, lane):
         pytest.skip("projects/hipdnn/docs/OperationSupport.md is absent")
     sections = brief(xs, lane, operation_support=ops).sections
     assert sections and all(s.startswith(f"{lane}.") for s in sections)
+    second_level, deeper = _available_plugin_bullets(ops, FUZZ[lane])
+    assert len(sections) == len(second_level)
     if lane == "F-HKP":
-        assert len(sections) == 3
-        assert all(
-            s.startswith(
-                (
-                    "F-HKP.hip-mlops-engine",
-                    "F-HKP.asm-sdpa-engine",
-                    "F-HKP.optional-engines",
-                )
-            )
-            for s in sections
-        )
+        assert deeper
+    if deeper:
+        assert len(sections) < len(second_level) + len(deeper)
+        deeper_ids = {
+            f"{lane}.{xs.slug(re.split(r'[:(]', text, 1)[0])}" for text in deeper
+        }
+        assert deeper_ids.isdisjoint(sections)
 
 
 # Paths and visibility
