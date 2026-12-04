@@ -180,12 +180,29 @@ class WorkAssignment(Component):
         workgroup's LDS, so every wave drains its reads and the cluster
         completes one arrive/wait phase before the first prefetch is issued.
         """
-        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'cluster B-multicast requires the HasClusterBarrier asm capability'
         module = Module('Persistent cluster PAP handoff')
+        module.add(self.persistentClusterPrefetchRelease(writer, kernel))
+        module.add(self.persistentClusterPrefetchAcquire(writer, kernel))
+        return module
+
+    def persistentClusterPrefetchRelease(self, writer, kernel):
+        """First half of the PAP handoff: this workgroup releases the destination bank.
+
+        Every path that emits it must reach persistentClusterPrefetchAcquire
+        before it writes that bank.
+        """
+        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'cluster B-multicast requires the HasClusterBarrier asm capability'
+        module = Module('Persistent cluster PAP release')
         module.add(SWaitCnt(dscnt=0, comment='PAP: finish reads of the next-tile LDS bank'))
         module.add(SBarrier(comment='PAP: all waves release the multicast destination bank'))
         self._clusterElectArriveSignal(writer, module, labelBase='PersistentMC_SkipPapSignal',
-                                       electTag='PersistentMulticastPapElect', wait=True)
+                                       electTag='PersistentMulticastPapElect')
+        return module
+
+    def persistentClusterPrefetchAcquire(self, writer, kernel):
+        """Second half of the PAP handoff: every peer has released the bank."""
+        module = Module('Persistent cluster PAP acquire')
+        module.add(SBarrier(True, True, True, comment='cluster_barrier wait'))
         return module
 
     def persistentTileHandoff(self, writer, kernel):

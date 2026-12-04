@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SAndB32, SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SAndB32, SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCmpLeU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
 from math import ceil, log2
 from ..Component import Component
@@ -350,6 +350,45 @@ class PersistentKernelState:
       module.add(self.halfPlrPrefetchAcrossPersistentReturnLabel(loopCopy))
       return module
 
+    def halfPlrPapFoldsLoopExit(self, kernel, loopIdx, loopCopy, endCounter):
+      """Whether a copy boundary shares one test between the loop exit and PAP."""
+      if not (kernel["HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
+        return False
+      return loopIdx == self.states.unrollIdx and loopCopy >= 0 and endCounter == 0
+
+    def halfPlrPapMasksLastTripOutOfLine(self, kernel):
+      """Whether the shared PAP block applies HalfPLR's last-trip increment mask.
+
+      Every last unrolled trip is entered through that block at LoopCounter one
+      (the one-trip entry and every copy boundary test the counter there), so
+      the mask, conditional on PAP not having primed, runs once per tile instead
+      of on every trip.
+      """
+      if not (kernel["HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
+        return False
+      # Single-wave TDM masks each increment in a temporary (tdmIncrementAB).
+      if self.hplrMasksLoopIncrement(kernel, 0):
+        return False
+      # These main loops have no HalfPLR PAP block (subtile, custom schedule, RAP).
+      return not (kernel.get("UseSubtileImpl") or kernel["UseCustomMainLoopSchedule"]
+                  or kernel["ReuseAcrossPersistent"])
+
+    def callHalfPlrPrefetchAcrossPersistentOrExit(self, kernel, loopCopy, exitLabel):
+      """One hoistable test per trip: LoopCounter <= 1 leaves the loop body for an
+      out-of-line stub that exits at zero, else runs PAP and returns."""
+      module = Module("callHalfPlrPrefetchAcrossPersistentOrExit")
+      if not hasattr(self.states, "halfPlrPapExitLabels"):
+        self.states.halfPlrPapExitLabels = {}
+      self.states.halfPlrPapExitLabels[loopCopy] = exitLabel.getLabelName()
+      module.add(SCmpLeU32(
+          src0=self.loopCounter(kernel, self.states.unrollIdx), src1=1,
+          comment="last trips leave the loop body: exit at zero, else HalfPLR PAP"))
+      module.add(SCBranchSCC1(
+          labelName=self.halfPlrPrefetchAcrossPersistentEntryLabel(loopCopy).getLabelName(),
+          comment="out-of-line loop exit or HalfPLR PAP entry"))
+      module.add(self.halfPlrPrefetchAcrossPersistentReturnLabel(loopCopy))
+      return module
+
     def halfPlrPapDecodeLeaf(self, kernel):
       """The decode leaf at the HalfPLR unrolled-loop entry, once per tile.
 
@@ -388,13 +427,29 @@ class PersistentKernelState:
       assert entryLabels, "no HalfPLR loop copy registered a PAP entry"
       assert set(entryLabels) == set(returnLabels), \
           "every HalfPLR PAP entry needs its own return label"
+      if self.halfPlrPapMasksLastTripOutOfLine(kernel):
+        # The last-trip increment mask runs only here, so every trip that can be
+        # the last one must enter this block: the one-trip entry (0) and the
+        # boundary in front of each loop copy (1..unrollLoopCopies). A loop shape
+        # with a copy boundary but no PAP test would run that trip unmasked, e.g.
+        # UnrollLoopSwapGlobalReadOrder's two-body loop (unreachable today: the
+        # TDM loads HalfPLR requires leave one G2L VGPR per tensor, which it rejects).
+        assert set(entryLabels) == set(range(self.states.unrollLoopCopies + 1)), \
+            "HalfPLR PAP masks the last trip out of line, but only entries %s of %s exist" \
+            % (sorted(entryLabels), list(range(self.states.unrollLoopCopies + 1)))
       # The selector is live from an entry trampoline, through the shared body, to the
       # return dispatch, so hold it across all of them; nested PAP code then cannot
       # reuse it.
       with self.allocTmpSgpr(1, tag="HalfPlrPAPReturnSelector") as selector:
         returnSelector = selector.idx
+        exitLabels = getattr(self.states, "halfPlrPapExitLabels", {})
         for loopCopy in sorted(entryLabels):
           module.add(entryLabels[loopCopy])
+          if loopCopy in exitLabels:
+            module.add(SCmpEQU32(
+                src0=self.loopCounter(kernel, self.states.unrollIdx), src1=0,
+                comment="folded loop-exit test of HalfPLR loop copy %u" % loopCopy))
+            module.add(SCBranchSCC1(labelName=exitLabels[loopCopy], comment="exit unrolled loop"))
           module.add(SMovB32(
               dst=sgpr(returnSelector),
               src=loopCopy,
@@ -405,6 +460,7 @@ class PersistentKernelState:
         module.add(self.halfPlrPrefetchAcrossPersistentLabel())
         module.add(self.prefetchAcrossPersistent(
             kernel, tensorParametersA, tensorParametersB, skipBarrier=False))
+        module.add(self.papMaskLastTripIncrements(kernel, tensorParametersA, tensorParametersB))
 
         returnIds = sorted(returnLabels)
         for loopCopy in returnIds[:-1]:
@@ -417,7 +473,7 @@ class PersistentKernelState:
               comment="return to matching HalfPLR loop copy"))
         module.add(SBranch(
             labelName=returnLabels[returnIds[-1]].getLabelName(),
-            comment="return to one-trip HalfPLR loop entry"))
+            comment="return to the final HalfPLR loop copy"))
       module.add(afterLabel)
       return module
 
@@ -811,10 +867,30 @@ class PersistentLoop(Component):
             # The record-driven issue runs only in the NLL, after the head cleared the state.
             module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="Next assignment data already issued?"))
             module.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="Do not prefetch a reservation twice"))
-        if persistentSpatialCluster(kernel):
+        splitClusterHandoff = self.papSplitsClusterHandoff(writer, kernel, subtile, issueAfterSync)
+        if splitClusterHandoff:
+            # Release the bank now; the acquire goes in front of the issue, so the
+            # peers' arrivals overlap the next-tile setup.
+            module.add(assignment.persistentClusterPrefetchRelease(writer, kernel))
+        elif persistentSpatialCluster(kernel):
             module.add(assignment.persistentClusterPrefetchHandoff(writer, kernel))
         elif not skipBarrier:
             module.add(SBarrier(comment="Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
+        if splitClusterHandoff:
+            assert writer.states.papDeferredIssue is None, "nested PAP hold-back"
+            writer.states.papDeferredIssue = Module("PAP issue after the cluster acquire")
+            try:
+                module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule))
+                issue = writer.states.papDeferredIssue
+            finally:
+                writer.states.papDeferredIssue = None
+            assert writer._countTensorLoads(issue) > 0, "PAP cluster acquire: no tensor load held back"
+            assert not writer.papZeroIterGuard(kernel), \
+                "PAP cluster acquire: a K range's zero-iteration latch has no consumer here"
+            module.add(assignment.persistentClusterPrefetchAcquire(writer, kernel))
+            module.add(issue)
+            module.add(skip)
+            return module
         assert issueAfterSync is None or not subtile, "subtile PAP has no TDM group to hold back"
         if issueAfterSync is None:
             module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule))
@@ -831,6 +907,22 @@ class PersistentLoop(Component):
         # setupPrefetchAcrossPersistentLoads latched the zero-iteration skip exactly when this holds.
         module.add(self.deferredIssue(writer, kernel, issueAfterSync, issue, writer.papZeroIterGuard(kernel), skip))
         return module
+
+    @staticmethod
+    def papSplitsClusterHandoff(writer, kernel, subtile, issueAfterSync=None):
+        """Whether PAP splits its multicast handoff into a release before the
+        next-tile setup and an acquire right before the issue.
+
+        Only the HalfPLR block takes the split: its setup runs serially inside the
+        main loop. The NLL path keeps its combined handoff (layer C's placement),
+        and a StreamK cluster has its own handoff barrier.
+        """
+        if subtile or not kernel["HalfPLR"]:
+            return False
+        if not persistentSpatialCluster(kernel) or isStreamKSpatialCluster(kernel):
+            return False
+        # A load held back for the NLL's barrier has its own sync (papIssueSync).
+        return issueAfterSync is None
 
     def prefetchBody(self, writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule, saveBank=True):
         """Next-tile setup and first PGR group issue (or hold-back), without the skip label."""
