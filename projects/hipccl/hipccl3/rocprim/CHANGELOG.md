@@ -53,6 +53,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
 * Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
+* `rocprim::merge_inplace` asked for about 2 PiB of temporary storage when both input ranges were empty, so the allocation that follows the size query failed. It now asks for the same storage as any other small merge.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
