@@ -36,10 +36,10 @@
 #include "rocblaslt_mat_utils.hpp"
 #include "status.h"
 
+#include <atomic>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <rocblaslt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -725,77 +725,62 @@ namespace
 {
     // Device buffers whose rollback hipFree in hipblasLtCreate HIP refused because
     // a stream capture was in progress. HIP accepts the same free once the capture
-    // ends, so the next hipblasLtCreate or hipblasLtDestroy retries them. The list
-    // is reached through a pointer that is never deleted: nothing may call hipFree
-    // at unload, when HIP may already be shut down.
-    struct PendingRollbackFrees
-    {
-        std::mutex         mutex;
-        std::vector<void*> buffers;
-    };
+    // ends, so the next hipblasLtCreate or hipblasLtDestroy retries them. The slots
+    // are a fixed array of lock-free atomics, so keeping or retrying a buffer never
+    // allocates, locks or throws, and no failure can lose a buffer already kept.
+    // They need no cleanup: nothing may call hipFree at unload, when HIP may
+    // already be shut down. hipblaslt.h and the fault helper rely on the capacity.
+    constexpr size_t c_pendingRollbackSlots = 32;
+    static_assert(std::atomic<void*>::is_always_lock_free);
+    std::atomic<void*> pendingRollbackFrees[c_pendingRollbackSlots] = {};
 
-    PendingRollbackFrees& pendingRollbackFrees()
+    // Marks a slot whose buffer a retry is freeing. hipMalloc can't return the
+    // address of this object.
+    char        retryingMarker;
+    void* const retrying = &retryingMarker;
+
+    // Called from the rollback deleter, which can run during unwinding. Returns
+    // false when every slot is in use, and the buffer can't be kept.
+    bool keepRefusedRollbackFree(void* buffer) noexcept
     {
-        static PendingRollbackFrees* pending = new PendingRollbackFrees;
-        return *pending;
+        for(auto& slot : pendingRollbackFrees)
+        {
+            void* empty = nullptr;
+            if(slot.compare_exchange_strong(empty, buffer))
+                return true;
+        }
+        return false;
     }
 
-    // Called from the rollback deleter, which can run during unwinding.
-    void keepRefusedRollbackFree(void* buffer) noexcept
-    {
-        try
-        {
-            auto&                       pending = pendingRollbackFrees();
-            std::lock_guard<std::mutex> lock(pending.mutex);
-            pending.buffers.push_back(buffer);
-        }
-        catch(...)
-        {
-        }
-    }
-
-    // Best-effort: it never changes the caller's status, and it frees without
-    // holding the lock. A buffer HIP refuses again stays for a later call; any
-    // other error drops it, so a bad pointer can't stay on the list forever.
+    // Best-effort: it never changes the caller's status. A retry claims a slot
+    // before freeing its buffer, so two threads retrying at once never free the
+    // same buffer, and no lock is held during hipFree. A buffer HIP refuses again
+    // goes back in its slot; any other error drops it, so a bad pointer can't stay
+    // forever.
     void retryPendingRollbackFrees() noexcept
     {
-        try
+        for(auto& slot : pendingRollbackFrees)
         {
-            auto&              pending = pendingRollbackFrees();
-            std::vector<void*> buffers;
+            void* buffer = slot.load();
+            if(buffer == nullptr || buffer == retrying
+               || !slot.compare_exchange_strong(buffer, retrying))
+                continue;
+            const hipError_t e = hipFree(buffer);
+            slot.store(e == hipErrorStreamCaptureUnsupported ? buffer : nullptr);
+            if(e != hipSuccess && e != hipErrorStreamCaptureUnsupported)
             {
-                std::lock_guard<std::mutex> lock(pending.mutex);
-                buffers.swap(pending.buffers);
-            }
-            std::vector<void*> refused;
-            for(void* buffer : buffers)
-            {
-                const hipError_t e = hipFree(buffer);
-                if(e == hipErrorStreamCaptureUnsupported)
-                    refused.push_back(buffer);
-                else if(e != hipSuccess)
+                try
                 {
-                    try
-                    {
-                        log_error("hipblasLt",
-                                  "hipFree(refused rollback buffer)",
-                                  hipGetErrorString(e),
-                                  "hipError",
-                                  int(e));
-                    }
-                    catch(...)
-                    {
-                    }
+                    log_error("hipblasLt",
+                              "hipFree(refused rollback buffer)",
+                              hipGetErrorString(e),
+                              "hipError",
+                              int(e));
+                }
+                catch(...)
+                {
                 }
             }
-            if(!refused.empty())
-            {
-                std::lock_guard<std::mutex> lock(pending.mutex);
-                pending.buffers.insert(pending.buffers.end(), refused.begin(), refused.end());
-            }
-        }
-        catch(...)
-        {
         }
     }
 } // namespace
@@ -855,16 +840,17 @@ try
     // afford a private region per stream. Both are allocated here so that no
     // matmul path allocates device memory, which would break hipGraph capture.
     // The deleter can run while an exception unwinds, so it must not throw. A free
-    // HIP refuses because a capture started meanwhile is kept for a later call.
+    // HIP refuses because a capture started meanwhile is kept for a later call,
+    // unless every slot is in use; then the buffer leaks, as other failures do.
     auto freeDevice = [](void* p) {
         if(hipError_t e = hipFree(p); e != hipSuccess)
         {
-            if(e == hipErrorStreamCaptureUnsupported)
-                keepRefusedRollbackFree(p);
+            const bool kept = e == hipErrorStreamCaptureUnsupported && keepRefusedRollbackFree(p);
             try
             {
                 log_error("hipblasLtCreate",
-                          "hipFree during cleanup",
+                          kept ? "hipFree during cleanup (kept for a later retry)"
+                               : "hipFree during cleanup (buffer leaked)",
                           hipGetErrorString(e),
                           "hipError",
                           int(e));

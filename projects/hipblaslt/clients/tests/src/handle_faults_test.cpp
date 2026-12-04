@@ -19,10 +19,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -36,13 +40,15 @@ namespace
     constexpr const char* kLogChildMarker = "HIPBLASLT_TEST_HANDLE_FAULTS_LOG_CHILD";
 
     // A fault either returns `error` from the call or, when `throws` is set,
-    // throws std::bad_alloc out of it.
+    // throws std::bad_alloc out of it. It hits the nth call, or every call when
+    // `every` is set.
     struct Fault
     {
         const char* call   = nullptr;
         int         nth    = 0;
         hipError_t  error  = hipSuccess;
         bool        throws = false;
+        bool        every  = false;
     };
 
     // Only calls made on the test thread while `active` is set count, and only
@@ -91,7 +97,8 @@ namespace
             return hipSuccess;
         const int n = ++state.calls[call];
         for(const Fault& fault : state.faults)
-            if(fault.call != nullptr && std::strcmp(fault.call, call) == 0 && n == fault.nth)
+            if(fault.call != nullptr && std::strcmp(fault.call, call) == 0
+               && (fault.every || n == fault.nth))
             {
                 ++state.injected;
                 if(fault.throws)
@@ -99,6 +106,38 @@ namespace
                 return fault.error;
             }
         return hipSuccess;
+    }
+
+    // Lets the concurrent retry case hold two threads inside hipFree at once. A
+    // hipFree of a listed buffer, on any thread, counts the free and waits until
+    // `parties` such frees have started, or gives up after a timeout.
+    struct Rendezvous
+    {
+        std::atomic<bool>       on{false};
+        std::mutex              mutex;
+        std::condition_variable started;
+        std::vector<void*>      buffers;
+        std::map<void*, int>    frees;
+        int                     arrivals = 0;
+        int                     parties  = 0;
+        bool                    timedOut = false;
+    };
+    Rendezvous& rendezvous = *new Rendezvous;
+
+    void meetInFree(void* ptr)
+    {
+        if(!rendezvous.on.load())
+            return;
+        std::unique_lock<std::mutex> lock(rendezvous.mutex);
+        if(std::count(rendezvous.buffers.begin(), rendezvous.buffers.end(), ptr) == 0)
+            return;
+        ++rendezvous.frees[ptr];
+        ++rendezvous.arrivals;
+        rendezvous.started.notify_all();
+        if(!rendezvous.started.wait_for(lock, std::chrono::seconds(10), [] {
+               return rendezvous.arrivals >= rendezvous.parties;
+           }))
+            rendezvous.timedOut = true;
     }
 
     template <class Function>
@@ -130,6 +169,8 @@ extern "C" hipError_t hipFree(void* ptr)
 {
     Outermost   scope;
     static auto next = real<hipError_t (*)(void*)>("hipFree");
+    if(depth == 1)
+        meetInFree(ptr);
     if(hipError_t e = ptr == nullptr ? hipSuccess : inject(scope, "hipFree"); e != hipSuccess)
         return e;
     const hipError_t e = next(ptr);
@@ -348,24 +389,37 @@ namespace
 
     // A capture that another thread starts mid-create can make the rollback free of
     // the Synchronizer fail too. Create still returns its error and leaves the
-    // handle NULL, but the library keeps the buffer instead of dropping it. Returns
-    // that buffer, still allocated, or NULL after recording a failure.
+    // handle NULL, but the library keeps the buffer instead of dropping it. Every
+    // hipFree is refused, so the retry at the start of create keeps the buffers
+    // earlier calls left too. Returns the new buffer, still allocated, or NULL
+    // after recording a failure.
     void* refuseRollbackFree()
     {
         arm({"hipMalloc", 2, hipErrorMemoryAllocation},
-            {"hipFree", 1, hipErrorStreamCaptureUnsupported});
+            {"hipFree", 0, hipErrorStreamCaptureUnsupported, false, true});
         const std::vector<void*> before = state.live;
         state.active                    = true;
         hipblasLtHandle_t handle        = nullptr;
         EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_ALLOC_FAILED);
         EXPECT_EQ(handle, nullptr);
-        EXPECT_EQ(state.injected, 2);
+        EXPECT_EQ(state.calls["hipMalloc"], 2);
+        EXPECT_GE(state.calls["hipFree"], 1) << "the rollback free was never made";
         std::vector<void*> added;
         for(void* p : state.live)
             if(std::count(before.begin(), before.end(), p) == 0)
                 added.push_back(p);
         EXPECT_EQ(added.size(), 1u) << "the refused rollback buffer should still be allocated";
         return added.size() == 1 ? added[0] : nullptr;
+    }
+
+    // Lets the library free the rollback buffers a failed case left with it, so a
+    // later case doesn't retry pointers that releaseLive frees.
+    void freeKeptRollbackBuffers()
+    {
+        arm();
+        hipblasLtHandle_t handle = nullptr;
+        if(hipblasLtCreate(&handle) == HIPBLAS_STATUS_SUCCESS)
+            static_cast<void>(hipblasLtDestroy(handle));
     }
 
     // The next hipblasLtCreate frees the kept buffer before it allocates its own.
@@ -404,6 +458,90 @@ namespace
         EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), kept), 1)
             << "the next destroy should free the refused rollback buffer";
         EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) left";
+        releaseLive();
+    }
+
+    // The library keeps up to 32 refused rollback buffers, as hipblaslt.h says.
+    // One more is logged and leaked instead of replacing a kept one, every retry
+    // in between keeps all of them, and the next create frees exactly the 32.
+    TEST(HandleFaults_CreateRollback, FullTableLeaksOnlyTheExtraBuffer)
+    {
+        constexpr size_t kSlots = 32;
+        state                   = State{};
+        std::vector<void*> kept;
+        for(size_t i = 0; i <= kSlots; ++i)
+        {
+            void* const buffer = refuseRollbackFree();
+            if(buffer == nullptr)
+            {
+                freeKeptRollbackBuffers();
+                releaseLive();
+                return;
+            }
+            kept.push_back(buffer);
+        }
+        void* const extra = kept.back();
+        kept.pop_back();
+        arm();
+        hipblasLtHandle_t handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        std::vector<void*> freed = state.freed;
+        std::sort(freed.begin(), freed.end());
+        std::sort(kept.begin(), kept.end());
+        EXPECT_EQ(freed, kept) << "the next create should free the 32 kept buffers, and only them";
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.live, std::vector<void*>{extra})
+            << "only the buffer that didn't fit should be left allocated";
+        releaseLive();
+    }
+
+    // Two threads that retry at once free different kept buffers, at the same
+    // time, and neither frees a buffer twice. Each free waits inside hipFree until
+    // the other thread's free has started, so a retry that held a lock across
+    // hipFree, or freed a buffer without claiming it first, fails here.
+    TEST(HandleFaults_CreateRollback, ConcurrentRetriesFreeEachBufferOnce)
+    {
+        state              = State{};
+        void* const first  = refuseRollbackFree();
+        void* const second = first == nullptr ? nullptr : refuseRollbackFree();
+        if(second == nullptr)
+        {
+            freeKeptRollbackBuffers();
+            releaseLive();
+            return;
+        }
+        arm();
+        {
+            std::lock_guard<std::mutex> lock(rendezvous.mutex);
+            rendezvous.buffers  = {first, second};
+            rendezvous.frees    = {};
+            rendezvous.arrivals = 0;
+            rendezvous.parties  = 2;
+            rendezvous.timedOut = false;
+        }
+        rendezvous.on                 = true;
+        hipblasLtHandle_t other       = nullptr;
+        hipblasStatus_t   otherStatus = HIPBLAS_STATUS_SUCCESS;
+        std::thread       thread([&] { otherStatus = hipblasLtCreate(&other); });
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        thread.join();
+        rendezvous.on = false;
+
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(otherStatus, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_FALSE(rendezvous.timedOut) << "the two retries never freed at the same time";
+        EXPECT_EQ(rendezvous.frees[first], 1);
+        EXPECT_EQ(rendezvous.frees[second], 1);
+        // The other thread's free isn't recorded in `live`.
+        for(void* p : {first, second})
+            state.live.erase(std::remove(state.live.begin(), state.live.end(), p),
+                             state.live.end());
+        if(otherStatus == HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtDestroy(other), HIPBLAS_STATUS_SUCCESS);
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
         releaseLive();
     }
 

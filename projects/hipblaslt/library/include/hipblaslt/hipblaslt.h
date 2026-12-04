@@ -866,7 +866,10 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * leaves \p *handle NULL, and the call passes any device memory it allocated
  * to hipFree() before it returns. If HIP refuses that hipFree() because another
  * thread started a stream capture, the library keeps the memory and retries the
- * free at the start of the next hipblasLtCreate() or hipblasLtDestroy() call.
+ * free at the start of the next hipblasLtCreate() call, or hipblasLtDestroy()
+ * call with a handle that is not NULL. The library keeps up to 32 such buffers
+ * at a time. Beyond that it can't record the buffer, so it logs the failure,
+ * and the buffer leaks.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
