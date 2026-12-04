@@ -4199,15 +4199,19 @@ class LogicalScheduler:
 
     def build_nll(self, keepLastSync: bool = True) -> EmittedSchedule:
         """NLL (No Load Loop): mainloop without GR, LR(n+1), GR_INC, LR_INC,
-        WaitGR(n+1)+Sync. Keeps LR(n), MFMAs, WaitGR(n). WaitGR counts are
-        zeroed only when no LR(n) remains in the last subIterK slot.
+        WaitGR(n+1)+Sync. Keeps LR(n), MFMAs. WaitGR modules are removed
+        entirely (Option B): their counts are zeroed first, then the modules
+        themselves are excluded from the NLL schedule via ``_rewire_before``,
+        which redirects downstream before-links to each WaitGROp's own
+        predecessor. No spurious ``vmcnt(0)`` instruction is emitted at
+        runtime; ordering constraints are preserved through the rewired links.
 
-        Write-protection syncs — those whose before-link points to a zeroed
-        WaitGR — are removed preemptively. A WaitGR carries such a barrier
-        because an LR reading LDS needs every *other* wave's loads to have
-        landed, which vmcnt cannot say. GRs are absent in NLL by definition,
-        so the hazard cannot occur and the barrier is redundant. All such
-        syncs are removed unconditionally; they are identified by their
+        Write-protection syncs — those whose before-link points to a (now
+        removed) WaitGR — are also removed preemptively. A WaitGR carries
+        such a barrier because an LR reading LDS needs every *other* wave's
+        loads to have landed, which vmcnt cannot say. GRs are absent in NLL
+        by definition, so the hazard cannot occur and the barrier is
+        redundant. All such syncs are removed; they are identified by their
         before-link (``sync.before == wait_gr.moduleId``).
 
         The last write-protection sync is kept unless ``keepLastSync=False``.
@@ -4264,11 +4268,17 @@ class LogicalScheduler:
                              for em in new_emitted)
 
                 # GR path is removed in NLL — no new global loads are in flight.
+                # Zero the wait counts and remove the WaitGROp entirely from the
+                # emitted schedule (Option B).  _rewire_before will redirect any
+                # downstream before-links to the WaitGROp's own predecessor,
+                # preserving all ordering constraints without emitting a
+                # spurious vmcnt(0) instruction at runtime.
                 for em in new_emitted:
                     if em.opType == 'wait_gr' and em.moduleId not in removed:
                         em.source.wait_gr_counts = WaitGRCounts()
                         em.source.wait_gr_counts_by_unroll = None
                         all_zeroed_wait_gr_ids.add(em.moduleId)
+                        removed.add(em.moduleId)
 
                 # Find Sync modules paired with removed ops
                 for em in new_emitted:
@@ -8082,20 +8092,33 @@ class LogicalScheduler:
 
             def insert_after_drain(em_list):
                 wait_gr = next((em for em in em_list if em.opType == 'wait_gr'), None)
-                if wait_gr is None:
-                    return False
+                if wait_gr is not None:
+                    tail_id = wait_gr.moduleId
+                    sync = next((em for em in em_list
+                                 if em.opType == 'sync' and em.before == tail_id), None)
+                    if sync is not None:
+                        tail_id = sync.moduleId
+                    # skip_barrier if the write-protection sync was present in
+                    # the original loop — either it survived into NLL (sync is
+                    # not None) or it was preemptively removed by build_nll but
+                    # was originally emitted (wait_gr.source.has_sync == True).
+                    had_sync = sync is not None or wait_gr.source.has_sync
+                else:
+                    # Option B removed all WaitGROps from NLL.  Fall back to
+                    # the last remaining drain — the last sync or WaitLROp in
+                    # emission order — as the injection point.  had_sync is
+                    # True when a (write-protection or LDS/MFMA ordering) sync
+                    # follows the final WaitLROp; PAP can then skip its own
+                    # barrier because one already sits in the drain chain.
+                    tail_em = next(
+                        (em for em in reversed(em_list)
+                         if em.opType in ('sync', 'wait_lr')),
+                        None)
+                    if tail_em is None:
+                        return False
+                    tail_id = tail_em.moduleId
+                    had_sync = tail_em.opType == 'sync'
 
-                tail_id = wait_gr.moduleId
-                sync = next((em for em in em_list
-                             if em.opType == 'sync' and em.before == tail_id), None)
-                if sync is not None:
-                    tail_id = sync.moduleId
-
-                # skip_barrier if the write-protection sync was present in the
-                # original loop — either it survived into NLL (sync is not None)
-                # or it was preemptively removed by build_nll but was originally
-                # emitted (signalled by wait_gr.source.has_sync == True).
-                had_sync = sync is not None or wait_gr.source.has_sync
                 pap_module = make_subtile_pap_module(skip_barrier=had_sync)
                 if pap_module is None:
                     return False
