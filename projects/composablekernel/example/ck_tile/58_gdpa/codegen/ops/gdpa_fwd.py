@@ -107,6 +107,7 @@ using gdpa_traits = ck_tile::TileFmhaTraits<{F_spad},
                                             {F_occupancy},
                                             false,
                                             false,
+                                            false,
                                             {F_activation}>;
 
 using gdpa_variant = ck_tile::ComposedAttention<false * ck_tile::LOGITS_SOFT_CAP, CK_TILE_FMHA_FWD_FAST_EXP2>;

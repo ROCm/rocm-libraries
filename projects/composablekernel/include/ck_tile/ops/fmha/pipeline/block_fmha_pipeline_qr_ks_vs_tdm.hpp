@@ -4,10 +4,8 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/ops/fmha/block/block_attention_activation_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
-#include "ck_tile/ops/fmha/block/block_dropout.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "ck_tile/ops/fmha/block/cast_tile_mx.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_policy.hpp"
@@ -86,12 +84,8 @@ struct BlockFmhaPipelineQRKSVSTdm
 
     static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
     static constexpr bool kHasDropout       = Problem::kHasDropout;
-    // BlockDropout::Run walks P in the QK gemm's output layout; with QK warps on N, P comes
-    // back through LDS in another distribution
-    static_assert(!kHasDropout || BlockFmhaShape::Gemm0BlockWarps::at(number<1>{}) == 1,
-                  "qr_tdm: dropout needs the QK gemm warps on M");
-    static constexpr auto BiasEnum    = Problem::BiasEnum;
-    static constexpr auto QScaleEnum  = Problem::QScaleEnum;
+    static constexpr auto BiasEnum          = Problem::BiasEnum;
+    static constexpr auto QScaleEnum        = Problem::QScaleEnum;
     static constexpr bool kBlockScale = QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE;
     static constexpr bool kQuantized  = QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR ||
                                        QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD ||
@@ -100,33 +94,6 @@ struct BlockFmhaPipelineQRKSVSTdm
     static constexpr bool kStoreLSE        = Problem::kStoreLSE;
     static constexpr bool kHasUnevenSplits = true;
     static constexpr bool kHasSink         = Problem::kHasSink;
-
-    // Softmax, or a GDPA activation: P = act(scale_s * S) elementwise, O = P V with no
-    // normalization (see BlockAttentionActivationEnum)
-    static constexpr auto Activation      = Problem::Activation;
-    using ActivationTraits                = BlockAttentionActivationTraits<Activation>;
-    static constexpr bool kIsSoftmax      = ActivationTraits::is_softmax;
-    static constexpr bool kIgnoreFastExp2 = !kIsSoftmax; // GDPA: the kernel passes scale_s as is
-    static_assert(kIsSoftmax || (!kStoreLSE && !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
-                                 !kQuantized && BiasEnum == BlockAttentionBiasEnum::NO_BIAS),
-                  "qr_tdm GDPA: no LSE, dropout, sink, logits soft-cap, quantization or bias");
-
-    // The score a masked or padded key gets (see BlockAttentionActivationTraits)
-    static constexpr float kMaskedScore = ActivationTraits::masked_score;
-
-    // P = act(scale_s * S)
-    template <typename STile, typename PTile>
-    CK_TILE_DEVICE static void ApplyActivation(const STile& s, PTile& p, float scale_s)
-    {
-        constexpr auto spans = PTile::get_distributed_spans();
-        sweep_tile_span(spans[I0], [&](auto idx0) {
-            sweep_tile_span(spans[I1], [&](auto idx1) {
-                constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                p(i_j_idx) =
-                    attention_activation<Activation>(type_convert<float>(s[i_j_idx]), scale_s);
-            });
-        });
-    }
 
     // Select independent local-max chains from the tensor distribution; no
     // data type, pipeline feature, or physical register layout is assumed.
@@ -317,49 +284,23 @@ struct BlockFmhaPipelineQRKSVSTdm
                   "qr_tdm pipeline: FAST_EXP2=0 has no code path here - log2(e) is never folded "
                   "into scale_s, so the kernel would return 2^logit instead of e^logit");
 
-    // Bias, sink tokens, the logits soft cap and dropout are supported (mirrors baseline
-    // qr_ks_vs logic). The soft cap is applied here, not through an attention variant, and
-    // only in its tanh form (see detail::kQrTdmLogitsSoftCapIsTanh).
-    static_assert(!kHasLogitsSoftCap || detail::kQrTdmLogitsSoftCapIsTanh,
-                  "qr_tdm pipelines: the logits soft cap is implemented only as tanh; "
-                  "CK_TILE_ATTENTION_LOGITS_SOFT_CAP_DEFAULT must be "
-                  "CK_TILE_ATTENTION_LOGITS_SOFT_CAP_TANH");
-
-    // gemm_1's warps on K (the key split) leave partial sums in each warp's o_acc, which only
-    // a pipeline merging them (qr_tdm_pingpong) takes
-    static_assert(!Policy::template IsKeySplitOverWarps<Problem>() ||
-                      detail::qr_tdm_policy_quantizes_p_itself<Policy>::value,
-                  "qr_tdm pipeline: no warps on gemm_1's K");
-
-    // (a pipeline that quantizes P itself, qr_tdm_pingpong, also takes MX)
     static_assert(QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE ||
                       QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR ||
                       QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD ||
-                      QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE ||
-                      (QScaleEnum == BlockAttentionQuantScaleEnum::MX &&
-                       detail::qr_tdm_policy_quantizes_p_itself<Policy>::value),
+                      QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE,
                   "qr_tdm pipeline: unsupported quantization granularity");
 
-    // (a pipeline that quantizes P itself, qr_tdm_pingpong, applies v's block descale on O)
-    static_assert(!kBlockScale || kHwGemm1Scale ||
-                      detail::qr_tdm_policy_quantizes_p_itself<Policy>::value,
+    static_assert(!kBlockScale || kHwGemm1Scale,
                   "qr_tdm pipeline: BLOCKSCALE requires the scaled MMA in gemm1");
 
-    // Only the scaled MMA applies the dynamic P exponent; without it O is off by 2^k (unless
-    // the pipeline quantizes P itself).
-    static_assert(!kQuantized || kHwGemm1Scale ||
-                      detail::qr_tdm_policy_quantizes_p_itself<Policy>::value,
+    // Only the scaled MMA applies the dynamic P exponent; without it O is off by 2^k.
+    static_assert(!kQuantized || kHwGemm1Scale,
                   "qr_tdm pipeline: a quantized run needs the scaled MMA in gemm1");
 
-    // the quantized entry points take no soft cap or dropout arguments (a pipeline that
-    // quantizes P itself, qr_tdm_pingpong, has one entry taking all of them)
-    static_assert(!kQuantized || (!kHasLogitsSoftCap && !kHasDropout) ||
-                      detail::qr_tdm_policy_quantizes_p_itself<Policy>::value,
+    static_assert(!kQuantized || (!kHasLogitsSoftCap && !kHasDropout),
                   "qr_tdm pipeline: softcap/dropout require nonquantized Q/K/V");
 
-    // (a pipeline that quantizes P itself runs its own gemm1, see qr_tdm_pingpong)
-    static_assert(!kHwGemm1Scale || detail::qr_tdm_policy_quantizes_p_itself<Policy>::value ||
-                      kK1 == BlockFmhaShape::Gemm1WarpTile::at(number<2>{}),
+    static_assert(!kHwGemm1Scale || kK1 == BlockFmhaShape::Gemm1WarpTile::at(number<2>{}),
                   "qr_tdm pipeline: the scaled gemm1 assumes kK1 is one warp-GEMM K step");
 
     // last dimension vector length used to create tensor view(and decide buffer_load vector length)
@@ -381,33 +322,6 @@ struct BlockFmhaPipelineQRKSVSTdm
 
     static constexpr index_t kAlignmentBias =
         kPadSeqLenK ? 1 : Policy::template GetAlignmentBias<Problem>();
-    // V's sequence axis is its rows when row-major, its columns when column-major. A
-    // column-major V is staged [kN1][kN0] and is already K-contiguous for gemm_1's B
-    // operand, so it is read like K (no transposed LDS read).
-    static constexpr bool kVColMajor = !BlockFmhaShape::IsVLayoutRowMajor;
-    CK_TILE_HOST_DEVICE static constexpr auto VSeqOffset(index_t n)
-    {
-        if constexpr(kVColMajor)
-            return multi_index<2>{0, n};
-        else
-            return multi_index<2>{n, 0};
-    }
-    CK_TILE_HOST_DEVICE static constexpr auto VReadLengths()
-    {
-        if constexpr(kVColMajor)
-            return make_tuple(number<kN1>{}, number<kK1>{});
-        else
-            return make_tuple(number<kK1>{}, number<kN1>{});
-    }
-    template <typename VLdsReadWindow>
-    CK_TILE_DEVICE static auto LoadVTile(const VLdsReadWindow& window)
-    {
-        if constexpr(kVColMajor)
-            return load_tile(window);
-        else
-            return load_tile_transpose(window);
-    }
-
     static constexpr index_t kAlignmentRandVal =
         kPadSeqLenK ? 1 : Policy::template GetAlignmentRandVal<Problem>();
 
@@ -573,30 +487,9 @@ struct BlockFmhaPipelineQRKSVSTdm
         }
     }
 
-    // Re-pack P (gemm_0's C layout, already in PDataType) into gemm_1's A: C is M-outer
-    // (MIter,KIter), A is K-outer. Lanes already align (NWarp==1), so this is an in-thread
-    // block reorder; identity when MIterPerWarp==1.
-    template <typename Gemm1, typename PSrcTensor>
-    CK_TILE_DEVICE static auto RepackPForGemm1(const PSrcTensor& p_src)
-    {
-        constexpr index_t kPMI = Gemm1::MIterPerWarp;
-        constexpr index_t kPKI = kN0 / Gemm1::WarpGemm::kK;
-
-        auto p_tile = make_static_distributed_tensor<PDataType>(
-            Policy::template MakePRegTileDistribution<Problem>());
-        constexpr index_t kPSub = PSrcTensor::get_thread_buffer_size() / (kPMI * kPKI);
-        using p_bulk_t          = array<PDataType, kPSub>;
-        static_for<0, kPMI, 1>{}([&](auto mi) {
-            static_for<0, kPKI, 1>{}([&](auto ki) {
-                p_tile.get_thread_buffer().template set_as<p_bulk_t>(
-                    number<ki * kPMI + mi>{},
-                    p_src.get_thread_buffer().template get_as<p_bulk_t>(number<mi * kPKI + ki>{}));
-            });
-        });
-        return p_tile;
-    }
-
-    // P for gemm_1's A operand (see RepackPForGemm1); a quantized P takes its dynamic scale.
+    // Re-pack gemm_0 C into gemm_1 A: C is M-outer (MIter,KIter), A is K-outer.
+    // Lanes already align (NWarp==1), so this is an in-thread block reorder;
+    // identity when MIterPerWarp==1.
     template <typename Gemm1, typename PComputeTensor>
     CK_TILE_DEVICE static auto MakePForGemm1(PComputeTensor& p_compute, int32_t& p_scale)
     {
@@ -621,7 +514,18 @@ struct BlockFmhaPipelineQRKSVSTdm
         }
         else
         {
-            p_tile  = RepackPForGemm1<Gemm1>(cast_tile<PDataType>(p_compute));
+            const auto p_src        = cast_tile<PDataType>(p_compute);
+            constexpr index_t kPBuf = decltype(p_src)::get_thread_buffer_size();
+            constexpr index_t kPSub = kPBuf / (kPMI * kPKI);
+            using p_bulk_t          = array<PDataType, kPSub>;
+            static_for<0, kPMI, 1>{}([&](auto mi) {
+                static_for<0, kPKI, 1>{}([&](auto ki) {
+                    p_tile.get_thread_buffer().template set_as<p_bulk_t>(
+                        number<ki * kPMI + mi>{},
+                        p_src.get_thread_buffer().template get_as<p_bulk_t>(
+                            number<mi * kPKI + ki>{}));
+                });
+            });
             p_scale = e8m0_one();
         }
         return p_tile;
@@ -635,8 +539,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
-              typename RandValDramBlockWindowTmp = std::nullptr_t,
-              typename Dropout                   = NullBlockDropout>
+              typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto run_single_v_double_k_lds_buffer(
         const QDramBlockWindowTmp& q_dram_block_window_tmp,       // M0*K0 tile
         const KDramBlockWindowTmp& k_dram_block_window_tmp,       // N0*K0 tile
@@ -652,13 +555,15 @@ struct BlockFmhaPipelineQRKSVSTdm
         const float* v_descale_ptr,
         index_t block_scale_size_kv,
         float v_descale,
-        float logits_soft_cap                                   = 0.f,
-        float logits_soft_cap_rcp                               = 0.f,
-        RandValDramBlockWindowTmp randval_dram_block_window_tmp = {},
-        Dropout dropout                                         = {}) const
+        const Features& features = {}) const
     {
+        if constexpr(kHasLogitsSoftCap)
+            static_assert(!std::is_same_v<remove_cvref_t<decltype(features.at(I0))>, identity>,
+                          "qr_tdm softcap requires a logits transform callback");
+        if constexpr(kHasDropout)
+            static_assert(!std::is_same_v<remove_cvref_t<decltype(features.at(I1))>, identity>,
+                          "qr_tdm dropout requires a probability callback");
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
-        static_assert(kIsSoftmax, "qr_tdm: softmax only (GDPA runs on qr_tdm_gdpa_qloop)");
         auto* smem_ptrq =
             reinterpret_cast<QDataType*>(static_cast<char*>(smem_arena) + Layout::kQOffset);
         auto* smem_ptrk =
@@ -798,12 +703,28 @@ struct BlockFmhaPipelineQRKSVSTdm
         // as Q / K, with V dram dist switched to trivial tile-major and the
         // V LDS read view kept plain row-major (matches the write view).
         // ---------------------------------------------------------------------
-        TDMConfig tdm_config_q =
-            detail::make_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
-        TDMConfig tdm_config_k =
-            detail::make_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
-        TDMConfig tdm_config_v =
-            detail::make_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
+        TDMConfig tdm_config_q;
+        TDMConfig tdm_config_k;
+        TDMConfig tdm_config_v;
+        {
+            using QRaw =
+                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigQ<Problem>>;
+            tdm_config_q.pad_enable              = QRaw::kEnabled;
+            tdm_config_q.pad_config.pad_amount   = QRaw::kPadAmount;
+            tdm_config_q.pad_config.pad_interval = QRaw::kPadInterval;
+
+            using KRaw =
+                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigK<Problem>>;
+            tdm_config_k.pad_enable              = KRaw::kEnabled;
+            tdm_config_k.pad_config.pad_amount   = KRaw::kPadAmount;
+            tdm_config_k.pad_config.pad_interval = KRaw::kPadInterval;
+
+            using VRaw =
+                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigV<Problem>>;
+            tdm_config_v.pad_enable              = VRaw::kEnabled;
+            tdm_config_v.pad_config.pad_amount   = VRaw::kPadAmount;
+            tdm_config_v.pad_config.pad_interval = VRaw::kPadInterval;
+        }
 
         // Q tile in LDS
         auto q_dram_window = make_tile_window(
@@ -892,7 +813,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         // view kept plain row-major (matches the write view).
         auto v_dram_window =
             make_tile_window(v_dram_block_window_tmp,
-                             VSeqOffset(kv_load_start),
+                             {kv_load_start, 0},
                              Policy::template MakeVDramTileDistribution<Problem>());
 
         auto v_lds_write_view = make_tensor_view<address_space_enum::lds>(
@@ -915,7 +836,7 @@ struct BlockFmhaPipelineQRKSVSTdm
 
         auto v_lds_read_window =
             make_tile_window(v_lds_read_view,
-                             VReadLengths(),
+                             make_tuple(number<kK1>{}, number<kN1>{}),
                              {0, 0},
                              Policy::template MakeVRegTileDistribution<Problem>());
 
@@ -926,18 +847,6 @@ struct BlockFmhaPipelineQRKSVSTdm
             integer_divide_ceil(physical_seqlen_k_end - physical_seqlen_k_start, kN0) +
             num_sink_loop;
 
-        // dropout's randval window walks the keys with the loop (BlockDropout::Run moves it)
-        [[maybe_unused]] auto randval_dram_window = [&]() {
-            if constexpr(kHasDropout)
-                return dropout.template MakeRandvalDramWindow<decltype(gemm_0)>(
-                    randval_dram_block_window_tmp, kv_load_start);
-            else
-            {
-                ignore = randval_dram_block_window_tmp;
-                ignore = dropout;
-                return nullptr;
-            }
-        }();
         index_t i_total_loops      = 0;
         constexpr index_t k0_loops = kQKHeaddim / kK0;
         constexpr index_t k1_loops = kN0 / kK1;
@@ -1005,7 +914,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window); // prefetch load v tile
 
             // move V tile windows
-            move_tile_window(v_dram_window, VSeqOffset(kN0));
+            move_tile_window(v_dram_window, {kN0, 0});
 
             // The K load below prefetches the NEXT iteration's tile, so the
             // sink->normal jump has to be applied one iteration earlier than it
@@ -1118,22 +1027,10 @@ struct BlockFmhaPipelineQRKSVSTdm
             }
 
             // STAGE 2: scale_s, add bias (mirrors baseline qr_ks_vs line 715-776)
-            // the reference's order: scale_s, then the soft cap, then the bias.
-            if constexpr(kHasLogitsSoftCap)
-            {
-                detail::qr_tdm_apply_logits_soft_cap(
-                    s_acc, scale_s, logits_soft_cap, logits_soft_cap_rcp);
-            }
-            else
-            {
-                ignore = logits_soft_cap;
-                ignore = logits_soft_cap_rcp;
-            }
             if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
             {
                 // Pre-scale s_acc by scale_s before adding bias
-                if constexpr(!kHasLogitsSoftCap)
-                    tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
+                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
                 // No per-element OOB branch: padded scores are masked to -inf, padded rows are not
                 // stored, and the buffer range check returns 0 past the end.
                 const auto bias_tile =
@@ -1160,12 +1057,14 @@ struct BlockFmhaPipelineQRKSVSTdm
                         const auto row = q_origin.at(number<0>{}) + tile_idx.at(number<0>{});
                         const auto col = current_k_origin.at(I0) + tile_idx.at(number<1>{});
                         constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        if constexpr(!kHasLogitsSoftCap)
-                            s_acc(i_j_idx) *= scale_s;
+                        s_acc(i_j_idx) *= scale_s;
                         position_encoding.update(s_acc(i_j_idx), row, col);
                     });
                 });
             }
+
+            if constexpr(kHasLogitsSoftCap)
+                tile_elementwise_inout([&features](auto& x) { x = features.at(I0)(x); }, s_acc);
 
             const auto k_origin = make_tuple(kv_tile_start, 0);
 
@@ -1209,8 +1108,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             {
                 if(i_total_loops == num_sink_loop - 1)
                 {
-                    move_tile_window(v_dram_window,
-                                     VSeqOffset(physical_seqlen_k_start - sink_seq_end));
+                    move_tile_window(v_dram_window, {physical_seqlen_k_start - sink_seq_end, 0});
                     move_tile_window(bias_dram_window, {0, physical_seqlen_k_start - sink_seq_end});
                 }
             }
@@ -1295,26 +1193,10 @@ struct BlockFmhaPipelineQRKSVSTdm
 
             block_tile_reduce_sync(rowsum_p, f_sum, bool_constant<false>{});
 
+            // Normalize with the undropped mass; dropout changes only the PV numerator.
             if constexpr(kHasDropout)
-            {
-                // the row sum above is of the undropped P; dropout scales the kept P by
-                // 1/(1-p) before the PV gemm
-                if constexpr(kHasSink)
-                {
-                    // past the sink tiles the keys jump to physical_seqlen_k_start
-                    if(num_sink_loop > 0 && i_total_loops == num_sink_loop)
-                        move_tile_window(randval_dram_window,
-                                         {0, physical_seqlen_k_start - sink_seq_end});
-                }
-                // the randval shuffle's LDS, the arena's last region
-                static_assert(BlockDropout::MakeRandValLdsBlockDescriptor<decltype(gemm_0)>()
-                                  .get_element_space_size() <= Layout::kRandValBytes);
-                dropout.template Run<decltype(gemm_0), SMPLComputeDataType, RandValOutputDataType>(
-                    static_cast<char*>(smem_arena) + Layout::kRandValOffset,
-                    kv_tile_start,
-                    p_compute,
-                    randval_dram_window);
-            }
+                features.at(I1)(p_compute, q_origin.at(I0), kv_tile_start);
+
             int32_t p_scale = 0;
             auto p_tile     = MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
 
@@ -1366,7 +1248,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             // K prefetch is still outstanding, hence <1> rather than <0>.
             s_wait_tensorcnt_barrier<1>();
 
-            auto v_tile = LoadVTile(v_lds_read_window);
+            auto v_tile = load_tile_transpose(v_lds_read_window);
 
             const auto p_scale_arg = make_gemm1_scale<decltype(gemm_1)>(p_scale);
 
@@ -1395,11 +1277,11 @@ struct BlockFmhaPipelineQRKSVSTdm
                            v_scale(i_k1));
 
                     // loop over along the [V]alue Sequence length
-                    move_tile_window(v_lds_read_window, VSeqOffset(kK1));
-                    v_tile = LoadVTile(v_lds_read_window);
+                    move_tile_window(v_lds_read_window, {kK1, 0});
+                    v_tile = load_tile_transpose(v_lds_read_window);
                 });
                 // move back to the origin
-                move_tile_window(v_lds_read_window, VSeqOffset(-kK1 * (k1_loops - 1)));
+                move_tile_window(v_lds_read_window, {-kK1 * (k1_loops - 1), 0});
             }
 
             gemm_1(o_acc,
@@ -1496,8 +1378,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
-              typename RandValDramBlockWindowTmp = std::nullptr_t,
-              typename Dropout                   = NullBlockDropout>
+              typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto run_double_kv_lds_buffer(
         const QDramBlockWindowTmp& __restrict__ q_dram_block_window_tmp,       // M0*K0 tile
         const KDramBlockWindowTmp& __restrict__ k_dram_block_window_tmp,       // N0*K0 tile
@@ -1513,13 +1394,15 @@ struct BlockFmhaPipelineQRKSVSTdm
         const float* v_descale_ptr,
         index_t block_scale_size_kv,
         float v_descale,
-        float logits_soft_cap                                   = 0.f,
-        float logits_soft_cap_rcp                               = 0.f,
-        RandValDramBlockWindowTmp randval_dram_block_window_tmp = {},
-        Dropout dropout                                         = {}) const
+        const Features& features = {}) const
     {
+        if constexpr(kHasLogitsSoftCap)
+            static_assert(!std::is_same_v<remove_cvref_t<decltype(features.at(I0))>, identity>,
+                          "qr_tdm softcap requires a logits transform callback");
+        if constexpr(kHasDropout)
+            static_assert(!std::is_same_v<remove_cvref_t<decltype(features.at(I1))>, identity>,
+                          "qr_tdm dropout requires a probability callback");
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
-        static_assert(kIsSoftmax, "qr_tdm: softmax only (GDPA runs on qr_tdm_gdpa_qloop)");
         auto* smem_ptrq =
             reinterpret_cast<QDataType*>(static_cast<char*>(smem_arena) + Layout::kQOffset);
         auto* smem_ptrk0 =
@@ -1660,12 +1543,28 @@ struct BlockFmhaPipelineQRKSVSTdm
         // as Q / K, with V dram dist switched to trivial tile-major and the
         // V LDS read view kept plain row-major (matches the write view).
         // ---------------------------------------------------------------------
-        TDMConfig tdm_config_q =
-            detail::make_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
-        TDMConfig tdm_config_k =
-            detail::make_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
-        TDMConfig tdm_config_v =
-            detail::make_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
+        TDMConfig tdm_config_q;
+        TDMConfig tdm_config_k;
+        TDMConfig tdm_config_v;
+        {
+            using QRaw =
+                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigQ<Problem>>;
+            tdm_config_q.pad_enable              = QRaw::kEnabled;
+            tdm_config_q.pad_config.pad_amount   = QRaw::kPadAmount;
+            tdm_config_q.pad_config.pad_interval = QRaw::kPadInterval;
+
+            using KRaw =
+                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigK<Problem>>;
+            tdm_config_k.pad_enable              = KRaw::kEnabled;
+            tdm_config_k.pad_config.pad_amount   = KRaw::kPadAmount;
+            tdm_config_k.pad_config.pad_interval = KRaw::kPadInterval;
+
+            using VRaw =
+                detail::EncodedTdmPadding<typename Policy::template LdsPaddingConfigV<Problem>>;
+            tdm_config_v.pad_enable              = VRaw::kEnabled;
+            tdm_config_v.pad_config.pad_amount   = VRaw::kPadAmount;
+            tdm_config_v.pad_config.pad_interval = VRaw::kPadInterval;
+        }
 
         // Q tile in LDS
         auto q_dram_window = make_tile_window(
@@ -1750,7 +1649,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         // V tile in LDS (sink-aware start)
         auto v_dram_window =
             make_tile_window(v_dram_block_window_tmp,
-                             VSeqOffset(kv_load_start),
+                             {kv_load_start, 0},
                              Policy::template MakeVDramTileDistribution<Problem>());
 
         auto v_lds_write_view = make_tensor_view<address_space_enum::lds>(
@@ -1766,7 +1665,7 @@ struct BlockFmhaPipelineQRKSVSTdm
 
         auto v_lds_read_window =
             make_tile_window(v_lds_read_view,
-                             VReadLengths(),
+                             make_tuple(number<kK1>{}, number<kN1>{}),
                              {0, 0},
                              Policy::template MakeVRegTileDistribution<Problem>());
 
@@ -1774,18 +1673,6 @@ struct BlockFmhaPipelineQRKSVSTdm
             integer_divide_ceil(physical_seqlen_k_end - physical_seqlen_k_start, kN0) +
             num_sink_loop;
 
-        // dropout's randval window walks the keys with the loop (BlockDropout::Run moves it)
-        [[maybe_unused]] auto randval_dram_window = [&]() {
-            if constexpr(kHasDropout)
-                return dropout.template MakeRandvalDramWindow<decltype(gemm_0)>(
-                    randval_dram_block_window_tmp, kv_load_start);
-            else
-            {
-                ignore = randval_dram_block_window_tmp;
-                ignore = dropout;
-                return nullptr;
-            }
-        }();
         index_t i_total_loops      = 0;
         constexpr index_t k0_loops = kQKHeaddim / kK0;
         constexpr index_t k1_loops = kN0 / kK1;
@@ -1859,14 +1746,12 @@ struct BlockFmhaPipelineQRKSVSTdm
             {
                 if(i_total_loops == num_sink_loop - 1 && i_total_loops + 1 < num_total_loop)
                 {
-                    move_tile_window(v_dram_window,
-                                     VSeqOffset(physical_seqlen_k_start - sink_seq_end));
+                    move_tile_window(v_dram_window, {physical_seqlen_k_start - sink_seq_end, 0});
                 }
             }
             // Preserve the TDM counter schedule in the tail, but re-read the last
             // valid tile instead of forming an unused out-of-allocation address.
-            move_tile_window(v_dram_window,
-                             VSeqOffset(i_total_loops + 1 < num_total_loop ? kN0 : 0));
+            move_tile_window(v_dram_window, {i_total_loops + 1 < num_total_loop ? kN0 : 0, 0});
             v_lds_write_window.set_bottom_tensor_view_data_ptr(v_lds_write_ptr);
             LoadTdmFullTileOrPadded<true>(tdm_config_v, v_lds_write_window, v_dram_window);
 
@@ -2053,21 +1938,9 @@ struct BlockFmhaPipelineQRKSVSTdm
             }
 
             // STAGE 2: scale_s, add bias (prefill path, mirrors baseline)
-            // the reference's order: scale_s, then the soft cap, then the bias.
-            if constexpr(kHasLogitsSoftCap)
-            {
-                detail::qr_tdm_apply_logits_soft_cap(
-                    s_acc, scale_s, logits_soft_cap, logits_soft_cap_rcp);
-            }
-            else
-            {
-                ignore = logits_soft_cap;
-                ignore = logits_soft_cap_rcp;
-            }
             if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
             {
-                if constexpr(!kHasLogitsSoftCap)
-                    tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
+                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
                 // No per-element OOB branch: padded scores are masked to -inf, padded rows are not
                 // stored, and the buffer range check returns 0 past the end.
                 const auto bias_tile =
@@ -2094,8 +1967,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                         const auto row = q_origin.at(number<0>{}) + tile_idx.at(number<0>{});
                         const auto col = current_k_origin.at(I0) + tile_idx.at(number<1>{});
                         constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        if constexpr(!kHasLogitsSoftCap)
-                            s_acc(i_j_idx) *= scale_s;
+                        s_acc(i_j_idx) *= scale_s;
                         position_encoding.update(s_acc(i_j_idx), row, col);
                     });
                 });
@@ -2103,7 +1975,10 @@ struct BlockFmhaPipelineQRKSVSTdm
 
             s_wait_tensorcnt_barrier<1>();
             v_lds_read_window.set_bottom_tensor_view_data_ptr(v_lds_read_ptr);
-            auto v_tile = LoadVTile(v_lds_read_window);
+            auto v_tile = load_tile_transpose(v_lds_read_window);
+
+            if constexpr(kHasLogitsSoftCap)
+                tile_elementwise_inout([&features](auto& x) { x = features.at(I0)(x); }, s_acc);
 
             const auto k_origin = make_tuple(kv_tile_start, 0);
 
@@ -2272,26 +2147,10 @@ struct BlockFmhaPipelineQRKSVSTdm
             }();
             auto l_correction = m;
 
+            // Normalize with the undropped mass; dropout changes only the PV numerator.
             if constexpr(kHasDropout)
-            {
-                // the row sum above is of the undropped P; dropout scales the kept P by
-                // 1/(1-p) before the PV gemm
-                if constexpr(kHasSink)
-                {
-                    // past the sink tiles the keys jump to physical_seqlen_k_start
-                    if(num_sink_loop > 0 && i_total_loops == num_sink_loop)
-                        move_tile_window(randval_dram_window,
-                                         {0, physical_seqlen_k_start - sink_seq_end});
-                }
-                // the randval shuffle's LDS, the arena's last region
-                static_assert(BlockDropout::MakeRandValLdsBlockDescriptor<decltype(gemm_0)>()
-                                  .get_element_space_size() <= Layout::kRandValBytes);
-                dropout.template Run<decltype(gemm_0), SMPLComputeDataType, RandValOutputDataType>(
-                    static_cast<char*>(smem_arena) + Layout::kRandValOffset,
-                    kv_tile_start,
-                    p_compute,
-                    randval_dram_window);
-            }
+                features.at(I1)(p_compute, q_origin.at(I0), kv_tile_start);
+
             int32_t p_scale = 0;
             auto p_tile     = MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
 
@@ -2383,8 +2242,8 @@ struct BlockFmhaPipelineQRKSVSTdm
             {
                 static_for<0, k1_loops - 1, 1>{}([&](auto i_k1) {
                     // loop over along the [V]alue Sequence length
-                    move_tile_window(v_lds_read_window, VSeqOffset(kK1));
-                    auto v_tile_switch = LoadVTile(v_lds_read_window);
+                    move_tile_window(v_lds_read_window, {kK1, 0});
+                    auto v_tile_switch = load_tile_transpose(v_lds_read_window);
 
                     gemm_1(o_acc,
                            get_slice_tile(p_tile,
@@ -2397,7 +2256,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                     v_tile = v_tile_switch;
                 });
                 // move back to the origin
-                move_tile_window(v_lds_read_window, VSeqOffset(-kK1 * (k1_loops - 1)));
+                move_tile_window(v_lds_read_window, {-kK1 * (k1_loops - 1), 0});
             }
 
             gemm_1(o_acc,
@@ -2524,23 +2383,18 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
-              typename RandValDramBlockWindowTmp = std::nullptr_t,
-              typename Dropout                   = NullBlockDropout>
-    CK_TILE_HOST_DEVICE auto
-    operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
-               const KDramBlockWindowTmp& k_dram_block_window_tmp,
-               const VDramBlockWindowTmp& v_dram_block_window_tmp,
-               const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
-               LSEaccDramBlockWindowTmp& lse_acc_dram_window_tmp,
-               FmhaMask mask,
-               PositionEncoding position_encoding,
-               float scale_s,
-               void* smem_ptr,
-               float sink_v,
-               float logits_soft_cap                                   = 0.f,
-               float logits_soft_cap_rcp                               = 0.f,
-               RandValDramBlockWindowTmp randval_dram_block_window_tmp = {},
-               Dropout dropout                                         = {}) const
+              typename Features = tuple<identity, identity>>
+    CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
+                                        const KDramBlockWindowTmp& k_dram_block_window_tmp,
+                                        const VDramBlockWindowTmp& v_dram_block_window_tmp,
+                                        const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
+                                        LSEaccDramBlockWindowTmp& lse_acc_dram_window_tmp,
+                                        FmhaMask mask,
+                                        PositionEncoding position_encoding,
+                                        float scale_s,
+                                        void* smem_ptr,
+                                        float sink_v,
+                                        const Features& features = {}) const
     {
         static_assert(!kQuantized, "qr_tdm pipeline: this granularity needs the descale arguments");
         if constexpr(Problem::kUseDoubleKVLdsBuffer)
@@ -2558,10 +2412,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                             nullptr,
                                             1,
                                             1.0f,
-                                            logits_soft_cap,
-                                            logits_soft_cap_rcp,
-                                            randval_dram_block_window_tmp,
-                                            dropout);
+                                            features);
         else
             return run_single_v_double_k_lds_buffer(q_dram_block_window_tmp,
                                                     k_dram_block_window_tmp,
@@ -2577,10 +2428,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                                     nullptr,
                                                     1,
                                                     1.0f,
-                                                    logits_soft_cap,
-                                                    logits_soft_cap_rcp,
-                                                    randval_dram_block_window_tmp,
-                                                    dropout);
+                                                    features);
     }
 
     template <typename QDramBlockWindowTmp,
@@ -2588,7 +2436,8 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename PositionEncoding,
+              typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                         const VDramBlockWindowTmp& v_dram_block_window_tmp,
@@ -2602,7 +2451,8 @@ struct BlockFmhaPipelineQRKSVSTdm
                                         const float* k_descale_ptr,
                                         const float* v_descale_ptr,
                                         index_t block_scale_size_kv,
-                                        float v_descale) const
+                                        float v_descale,
+                                        const Features& features = {}) const
     {
         static_assert(kQuantized,
                       "qr_tdm pipeline: this granularity ignores the descale arguments");
@@ -2620,7 +2470,8 @@ struct BlockFmhaPipelineQRKSVSTdm
                                             k_descale_ptr,
                                             v_descale_ptr,
                                             block_scale_size_kv,
-                                            v_descale);
+                                            v_descale,
+                                            features);
         else
             return run_single_v_double_k_lds_buffer(q_dram_block_window_tmp,
                                                     k_dram_block_window_tmp,
@@ -2635,7 +2486,8 @@ struct BlockFmhaPipelineQRKSVSTdm
                                                     k_descale_ptr,
                                                     v_descale_ptr,
                                                     block_scale_size_kv,
-                                                    v_descale);
+                                                    v_descale,
+                                                    features);
     }
 
     template <typename QDramBlockWindowTmp,
@@ -2644,23 +2496,18 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
-              typename RandValDramBlockWindowTmp = std::nullptr_t,
-              typename Dropout                   = NullBlockDropout>
-    CK_TILE_HOST_DEVICE auto
-    operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
-               const KDramBlockWindowTmp& k_dram_block_window_tmp,
-               const VDramBlockWindowTmp& v_dram_block_window_tmp,
-               const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
-               LSEaccDramBlockWindowTmp& lse_acc_dram_window_tmp,
-               FmhaMask mask,
-               PositionEncoding position_encoding,
-               float scale_s,
-               float sink_v,
-               void* smem_arena,
-               float logits_soft_cap                                   = 0.f,
-               float logits_soft_cap_rcp                               = 0.f,
-               RandValDramBlockWindowTmp randval_dram_block_window_tmp = {},
-               Dropout dropout                                         = {}) const
+              typename Features = tuple<identity, identity>>
+    CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
+                                        const KDramBlockWindowTmp& k_dram_block_window_tmp,
+                                        const VDramBlockWindowTmp& v_dram_block_window_tmp,
+                                        const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
+                                        LSEaccDramBlockWindowTmp& lse_acc_dram_window_tmp,
+                                        FmhaMask mask,
+                                        PositionEncoding position_encoding,
+                                        float scale_s,
+                                        float sink_v,
+                                        void* smem_arena,
+                                        const Features& features = {}) const
     {
         static_assert(!kQuantized, "qr_tdm pipeline: this granularity needs the descale arguments");
         if constexpr(Problem::kUseDoubleKVLdsBuffer)
@@ -2678,10 +2525,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                             nullptr,
                                             1,
                                             1.0f,
-                                            logits_soft_cap,
-                                            logits_soft_cap_rcp,
-                                            randval_dram_block_window_tmp,
-                                            dropout);
+                                            features);
         else
             return run_single_v_double_k_lds_buffer(q_dram_block_window_tmp,
                                                     k_dram_block_window_tmp,
@@ -2697,10 +2541,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                                     nullptr,
                                                     1,
                                                     1.0f,
-                                                    logits_soft_cap,
-                                                    logits_soft_cap_rcp,
-                                                    randval_dram_block_window_tmp,
-                                                    dropout);
+                                                    features);
     }
 
     template <typename QDramBlockWindowTmp,
@@ -2708,7 +2549,8 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename PositionEncoding,
+              typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                         const VDramBlockWindowTmp& v_dram_block_window_tmp,
@@ -2722,7 +2564,8 @@ struct BlockFmhaPipelineQRKSVSTdm
                                         const float* k_descale_ptr,
                                         const float* v_descale_ptr,
                                         index_t block_scale_size_kv,
-                                        float v_descale) const
+                                        float v_descale,
+                                        const Features& features = {}) const
     {
         static_assert(kQuantized,
                       "qr_tdm pipeline: this granularity ignores the descale arguments");
@@ -2740,7 +2583,8 @@ struct BlockFmhaPipelineQRKSVSTdm
                                             k_descale_ptr,
                                             v_descale_ptr,
                                             block_scale_size_kv,
-                                            v_descale);
+                                            v_descale,
+                                            features);
         else
             return run_single_v_double_k_lds_buffer(q_dram_block_window_tmp,
                                                     k_dram_block_window_tmp,
@@ -2755,7 +2599,8 @@ struct BlockFmhaPipelineQRKSVSTdm
                                                     k_descale_ptr,
                                                     v_descale_ptr,
                                                     block_scale_size_kv,
-                                                    v_descale);
+                                                    v_descale,
+                                                    features);
     }
 };
 

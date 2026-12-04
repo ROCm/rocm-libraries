@@ -585,8 +585,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 attention_activation_x2<Base::Activation, kActFactorOnO>(
                     s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
-            [[maybe_unused]] int32_t p_scale = 0;
-            auto p_tile = Base::template MakePForGemm1<decltype(gemm_1)>(p_compute, p_scale);
+            auto p_tile = Base::template RepackPForGemm1<remove_cvref_t<decltype(gemm_1)>>(
+                cast_tile<typename Base::PDataType>(p_compute));
 
             // the next trip's first K slice, under this trip's PV gemm (past the last trip:
             // a landed tile, unused)
