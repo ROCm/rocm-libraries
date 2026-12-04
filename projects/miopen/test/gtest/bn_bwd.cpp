@@ -236,3 +236,63 @@ INSTANTIATE_TEST_SUITE_P(Full,
                                           testing::ValuesIn({testBNAPIV2}),
                                           testing::ValuesIn({miopenActivationPASTHRU})),
                          TestNameGenerator<BN2DTestCase>());
+
+// Backward without saved statistics recomputes mean and variance in the kernel. With a large input
+// offset and a small spread, E[x^2] - mean^2 loses all precision in FP32, while Welford does not.
+// The CPU reference is computed in double.
+struct GPU_BNBWDRecomputeStats_FP32 : testing::TestWithParam<size_t>
+{
+};
+
+TEST_P(GPU_BNBWDRecomputeStats_FP32, LargeOffsetSmallSpread)
+{
+    const size_t hw = GetParam();
+    const BN2DTestCase config{2, 4, hw, hw, miopen::batchnorm::Direction::Backward, false, false};
+
+    BNBwdTestData<float, float, float, float, float, float, double, BN2DTestCase> data;
+    data.SetUpImpl(config, miopenBNSpatial, miopenTensorNCHW);
+
+    // Offset 1000 with a spread of 0.5; dy keeps its random values.
+    for(size_t i = 0; i < data.input.data.size(); ++i)
+        data.input.data[i] = 1000.0f + 0.5f * (static_cast<float>((i * 37) % 101) / 101.0f - 0.5f);
+
+    auto&& handle = get_handle();
+    data.in_dev   = handle.Write(data.input.data);
+
+    ASSERT_EQ(miopenBatchNormalizationBackward(&handle,
+                                               miopenBNSpatial,
+                                               &data.alphaDataDiff,
+                                               &data.betaDataDiff,
+                                               &data.alphaParamDiff,
+                                               &data.betaParamDiff,
+                                               &data.input.desc,
+                                               data.in_dev.get(),
+                                               &data.dy.desc,
+                                               data.dy_dev.get(),
+                                               &data.output.desc,
+                                               data.out_dev.get(),
+                                               &data.bnScale.desc,
+                                               data.bnScale_dev.get(),
+                                               data.dScale_dev.get(),
+                                               data.dBias_dev.get(),
+                                               data.epsilon,
+                                               nullptr,
+                                               nullptr),
+              miopenStatusSuccess);
+
+    data.output.data = handle.Read<float>(data.out_dev, data.output.data.size());
+    data.dScale.data = handle.Read<float>(data.dScale_dev, data.dScale.data.size());
+    data.dBias.data  = handle.Read<float>(data.dBias_dev, data.dBias.data.size());
+
+    tensor<float> empty;
+    data.savedMean   = empty;
+    data.savedInvVar = empty;
+    test::ComputeCPUBNBwd(data);
+
+    constexpr double tol = 4e-3;
+    test::CompareTensor<float, double>(data.output, data.out_ref, tol);
+    test::CompareTensor<float, double>(data.dScale, data.dScale_ref, tol);
+    test::CompareTensor<float, double>(data.dBias, data.dBias_ref, tol);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_BNBWDRecomputeStats_FP32, testing::Values(64, 63));
