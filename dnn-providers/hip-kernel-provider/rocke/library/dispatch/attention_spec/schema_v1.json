@@ -327,7 +327,7 @@
               ]
             },
             "left": {
-              "description": "Keys kept ending at the diagonal (diagonal included); null = unbounded.",
+              "description": "Keys kept ending at the diagonal (diagonal included); required for sliding_window; null = unbounded.",
               "type": [
                 "integer",
                 "null"
@@ -349,7 +349,23 @@
               ],
               "default": "bottom_right"
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "sliding_window"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "left"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -456,7 +472,7 @@
       "properties": {
         "arch": {
           "type": "string",
-          "pattern": "^gfx[0-9a-fA-F]+(:.*)?$"
+          "description": "A gfx arch or target ID (e.g. gfx950, GFX950:sramecc+, gfx1250-strict); stored canonical, as canonical_arch does."
         },
         "num_cus": {
           "type": "integer",

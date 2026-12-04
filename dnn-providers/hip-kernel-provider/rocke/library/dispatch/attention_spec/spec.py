@@ -6,12 +6,14 @@
 A user writes a small JSON spec (only the fields that define the problem) and rocKE
 tailors the internal request (``AttentionRequest``, ``AttnBwdRequest``, ...) from
 it. This module owns the format only: loading, validation, defaults, the canonical
-form and the identity hash. It imports nothing but the standard library, so it can
-later move into the shipped ``rocke`` package unchanged (a test enforces this).
+form and the identity hash. It imports only the standard library and the shipped
+``rocke`` platform package (for the arch canonicalizer), never ``dispatch``,
+``kernels`` or ``torch``, so it can later move into ``rocke`` unchanged (a test
+enforces this).
 
 The format is documented in ``README.md`` beside this file and described for
-editors by ``schema_v1.json``; this module is the authority, and a test keeps the
-two in step.
+editors by ``schema_v1.json``; this module is the authority. A test checks that the
+schema's field names, required fields, enums, constants and defaults match it.
 
 One meaning has one spelling once a spec is constructed:
 
@@ -39,6 +41,8 @@ import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
+
+from rocke.core.arch.target import base_arch_from_target_id
 
 __all__ = [
     "ALIGNMENTS",
@@ -100,7 +104,9 @@ _DIRECTION_KEYS = {"lse": "fwd", "deterministic": "bwd", "dbias": "bwd"}
 # computation.
 _NON_PROBLEM_FIELDS = ("expert", "id", "label", "labels", "inputs")
 
-_ARCH_RE = re.compile(r"gfx[0-9a-f]+")
+# What a canonical arch looks like (gfx950, gfx1250, gfx11-generic); the
+# canonicalization itself is the platform's, the same one canonical_arch uses.
+_ARCH_RE = re.compile(r"gfx[0-9a-z]+(-[0-9a-z]+)*")
 
 
 # --------------------------------------------------------------------------- errors
@@ -396,7 +402,8 @@ class Mask:
       it at the first key. The two agree when ``seq_len.q == seq_len.kv``.
     - ``sliding_window``: query ``i`` sees the ``left`` keys ending at its diagonal
       (the diagonal included) plus ``right`` keys after it. ``None`` leaves that
-      side unbounded. In JSON an absent ``right`` is 0 and ``null`` is unbounded.
+      side unbounded. In JSON ``left`` must be written (``null`` = unbounded), and
+      an absent ``right`` is 0.
 
     Prefer the factories :meth:`causal` and :meth:`sliding_window` in Python.
     """
@@ -452,6 +459,12 @@ class Mask:
             return cls(_choice(obj, MASK_TYPES, ""))
         kwargs = dict(_object(obj, "", _field_names(cls), required=("type",)))
         if kwargs["type"] == "sliding_window":
+            # left must be written (null = unbounded), so a window never silently
+            # turns into causal; right defaults to 0.
+            if "left" not in kwargs:
+                raise SpecError(
+                    "left", "required for a sliding_window (null = unbounded)"
+                )
             kwargs.setdefault("right", 0)
         return cls(**kwargs)
 
@@ -597,15 +610,16 @@ class BwdBlock:
 @dataclass(frozen=True)
 class Target:
     """The device. Needed for GPU-less explain, CPU tests and reproducible benchmarks;
-    ``run()`` detects it when absent. ``arch`` is stored as its base name
-    (``gfx950:sramecc+`` → ``gfx950``)."""
+    ``run()`` detects it when absent. ``arch`` is stored canonical, exactly as
+    ``dispatch.attention.common.canonical_arch`` would store it (``GFX950:sramecc+``
+    → ``gfx950``, ``gfx1250-strict`` → ``gfx1250``)."""
 
     arch: str | None = None
     num_cus: int | None = None
 
     def __post_init__(self) -> None:
         if self.arch is not None:
-            arch = _str(self.arch, "arch").strip().lower().split(":", 1)[0]
+            arch = base_arch_from_target_id(_str(self.arch, "arch").strip().lower())
             if not _ARCH_RE.fullmatch(arch):
                 raise SpecError("arch", f"must be a gfx arch name, got {self.arch!r}")
             _set(self, "arch", arch)
@@ -727,6 +741,7 @@ class AttentionSpec:
     inputs: Inputs | None = None
 
     def __post_init__(self) -> None:
+        _int(self.schema_version, "schema_version")
         if self.schema_version != SCHEMA_VERSION:
             raise SpecError(
                 "schema_version",
@@ -976,14 +991,19 @@ class AttentionSpec:
         """The canonical problem: the cache and equality key.
 
         :meth:`to_json` with ``scale`` resolved and ``expert``, ``id``, ``label``,
-        ``labels`` and ``inputs`` dropped. With ``direction``, only that direction's
-        block is kept, so a direction's identity does not change when the other
-        direction is added to or removed from the spec.
+        ``labels`` and ``inputs`` dropped. ``target`` stays: routing depends on the
+        arch and CU count. When the spec also runs backward, the forward block
+        records ``lse: true``, because backward needs it and the forward then writes
+        it. With ``direction``, only that direction's block is kept, so a
+        direction's identity does not change when the other direction is added to
+        or removed from the spec (beyond that forced LSE).
         """
         out = self.to_json()
         for name in _NON_PROBLEM_FIELDS:
             out.pop(name, None)
         out["scale"] = self.softmax_scale
+        if self.fwd is not None and self.bwd is not None:
+            out["fwd"] = {"lse": True}
         if direction is not None:
             _choice(direction, DIRECTIONS, "direction")
             if getattr(self, direction) is None:
@@ -1018,7 +1038,9 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in pairs:
         if key in out:
-            raise SpecError(key, "duplicate key")
+            # The decoder does not know where in the document it is, so the error
+            # names the key rather than claiming a path.
+            raise SpecError("", f"duplicate key {key!r}")
         out[key] = value
     return out
 
@@ -1096,11 +1118,15 @@ def load_spec_list(source: str | Path | Mapping[str, Any]) -> SpecList:
         raise SpecError(
             "schema", f"must be {SPEC_LIST_SCHEMA!r}, got {obj.get('schema')!r}"
         )
-    meta = obj.get("meta") or {}
+    meta = obj.get("meta")
+    if meta is None:
+        meta = {}
     if not isinstance(meta, Mapping):
         raise SpecError("meta", f"must be an object, got {meta!r}")
     meta = _json_value(meta, "meta")
-    defaults = obj.get("defaults") or {}
+    defaults = obj.get("defaults")
+    if defaults is None:
+        defaults = {}
     if not isinstance(defaults, Mapping):
         raise SpecError("defaults", f"must be an object, got {defaults!r}")
     entries = obj.get("specs")

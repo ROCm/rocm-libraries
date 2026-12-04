@@ -15,6 +15,8 @@ import pytest
 
 import dispatch.attention_spec as attention_spec
 from dispatch.attention_spec import (
+    SCHEMA_VERSION,
+    SPEC_LIST_SCHEMA,
     AttentionSpec,
     Bias,
     BwdBlock,
@@ -35,6 +37,16 @@ from dispatch.attention_spec import (
     load_spec,
     load_spec_list,
     spec_identity,
+)
+from dispatch.attention_spec.spec import (
+    ALIGNMENTS,
+    BIAS_BROADCASTS,
+    BIAS_DTYPES,
+    DEFAULT_ALIGN,
+    DEFAULT_PAGE_SIZE,
+    DTYPES,
+    LAYOUTS,
+    MASK_TYPES,
 )
 
 _PACKAGE = Path(attention_spec.__file__).resolve().parent
@@ -124,34 +136,66 @@ class TestUnknownKeys:
     def test_duplicate_json_key_is_rejected(self):
         """json.loads keeps the last duplicate silently; the loader does not."""
         text = json.dumps(_base())[:-1] + ', "dtype": "fp16"}'
-        assert _error(text).path == "dtype"
+        error = _error(text)
+        assert (error.path, error.message) == ("", "duplicate key 'dtype'")
+
+    def test_nested_duplicate_key_does_not_claim_a_wrong_path(self):
+        """The decoder has no path context, so a nested duplicate names only the key."""
+        text = json.dumps(_base()).replace('{"q": 8}', '{"q": 8, "q": 4}')
+        error = _error(text)
+        assert (error.path, error.message) == ("", "duplicate key 'q'")
 
 
 class TestTypes:
     @pytest.mark.parametrize(
-        "overrides, path",
+        "overrides, path, message",
         [
-            ({"batch": True}, "batch"),
-            ({"batch": 2.0}, "batch"),
-            ({"batch": 0}, "batch"),
-            ({"heads": {"q": "8"}}, "heads.q"),
-            ({"head_dim": 0}, "head_dim.qk"),
-            ({"dtype": "fp32"}, "dtype"),
-            ({"scale": 0}, "scale"),
-            ({"scale": "0.1"}, "scale"),
-            ({"softcap": 0.0}, "softcap"),
-            ({"alibi": 1}, "alibi"),
-            ({"layout": "bsdh"}, "layout"),
-            ({"fwd": {"lse": "yes"}}, "fwd.lse"),
-            ({"dropout": {"p": 1.0}}, "dropout.p"),
-            ({"target": {"arch": "mi300"}}, "target.arch"),
-            ({"target": {"num_cus": 0}}, "target.num_cus"),
-            ({"labels": ["a"]}, "labels"),
+            ({"batch": True}, "batch", "must be an integer"),
+            ({"batch": 2.0}, "batch", "must be an integer"),
+            ({"batch": 0}, "batch", "must be >= 1"),
+            ({"schema_version": True}, "schema_version", "must be an integer"),
+            ({"schema_version": 1.0}, "schema_version", "must be an integer"),
+            ({"heads": 8}, "heads", "must be an object"),
+            ({"heads": {"q": "8"}}, "heads.q", "must be an integer"),
+            ({"head_dim": 0}, "head_dim.qk", "must be >= 1"),
+            ({"dtype": "fp32"}, "dtype", "must be one of"),
+            ({"scale": 0}, "scale", "must be > 0"),
+            ({"scale": "0.1"}, "scale", "must be a number"),
+            ({"scale": True}, "scale", "must be a number"),
+            ({"scale": float("inf")}, "scale", "must be finite"),
+            ({"softcap": 0.0}, "softcap", "must be > 0"),
+            ({"alibi": 1}, "alibi", "must be true or false"),
+            ({"layout": "bsdh"}, "layout", "must be one of"),
+            (
+                {"layout": {"strides": {k: [1, 2, 3] for k in "qkvo"}}},
+                "layout.strides.q",
+                "must be 4 strides",
+            ),
+            ({"fwd": {"lse": "yes"}}, "fwd.lse", "must be true or false"),
+            ({"dropout": {"p": 1.0}}, "dropout.p", "must be in [0, 1)"),
+            ({"target": {"arch": "mi300"}}, "target.arch", "must be a gfx arch"),
+            ({"target": {"num_cus": 0}}, "target.num_cus", "must be >= 1"),
+            ({"id": ""}, "id", "must be a non-empty string"),
+            ({"id": 5}, "id", "must be a non-empty string"),
+            ({"labels": ["a"]}, "labels", "must be an object"),
+            ({"labels": {"a": {1, 2}}}, "labels.a", "must be plain JSON"),
+            (
+                {"batch": None, "seq_len": None, "varlen": {"seq_lens_q": []}},
+                "varlen.seq_lens_q",
+                "must be a non-empty list",
+            ),
+            (
+                {"batch": None, "seq_len": None, "varlen": {"seq_lens_q": 3}},
+                "varlen.seq_lens_q",
+                "must be a non-empty list",
+            ),
         ],
     )
-    def test_malformed_value_names_its_path(self, overrides, path):
-        """A malformed value is rejected with its JSON path, never coerced."""
-        assert _error(_base(**overrides)).path == path
+    def test_malformed_value_names_its_path(self, overrides, path, message):
+        """A malformed value is rejected with its JSON path and reason, never coerced."""
+        error = _error(_base(**overrides))
+        assert error.path == path
+        assert message in error.message
 
     def test_nan_is_rejected(self):
         """NaN is not JSON; Python's decoder accepts it unless told not to."""
@@ -245,6 +289,11 @@ class TestMask:
             _base(mask={"type": "sliding_window", "left": None, "right": None})
         )
         assert spec.mask == Mask("none")
+
+    def test_window_object_without_left_is_rejected(self):
+        """A window must say its left bound; it never silently becomes causal."""
+        error = _error(_base(mask={"type": "sliding_window"}))
+        assert error.path == "mask.left"
 
     def test_bare_sliding_window_string_is_rejected(self):
         """A window without bounds is ambiguous as a string."""
@@ -352,10 +401,24 @@ class TestOffFeatures:
 
 
 class TestTarget:
-    def test_arch_is_canonicalized(self):
-        """A target-ID suffix and case do not split the identity."""
-        spec = load_spec(_base(target={"arch": "GFX950:sramecc+:xnack-"}))
-        assert spec.target.arch == "gfx950"
+    @pytest.mark.parametrize(
+        "arch",
+        [
+            "gfx950",
+            "GFX950",
+            "gfx950:sramecc+:xnack-",
+            "gfx1250-strict",
+            "gfx11-generic",
+            "gfx1151",
+        ],
+    )
+    def test_arch_matches_canonical_arch(self, arch):
+        """The spec stores the arch exactly as dispatch's canonical_arch does."""
+        from dispatch.attention.common import canonical_arch
+
+        assert load_spec(_base(target={"arch": arch})).target.arch == canonical_arch(
+            arch
+        )
 
 
 class TestRoundTrip:
@@ -485,12 +548,26 @@ class TestIdentity:
             load_spec(_base(scale=1.0))
         )
 
-    def test_direction_identity_ignores_the_other_block(self):
-        """Adding bwd to a case keeps its forward identity."""
-        fwd_only = load_spec(_base())
+    def test_backward_identity_ignores_the_forward_block(self):
+        """Adding fwd to a case keeps its backward identity."""
+        bwd_only = load_spec(_base(fwd=None, bwd={}))
         both = load_spec(_base(bwd={}))
-        assert spec_identity(fwd_only, "fwd") == spec_identity(both, "fwd")
-        assert spec_identity(fwd_only) != spec_identity(both)
+        assert spec_identity(bwd_only, "bwd") == spec_identity(both, "bwd")
+        assert spec_identity(bwd_only) != spec_identity(both)
+
+    def test_backward_turns_the_forward_lse_on(self):
+        """With bwd present the forward writes the LSE, so its identity says so."""
+        both = load_spec(_base(bwd={}))
+        assert both.normalized("fwd")["fwd"] == {"lse": True}
+        fwd_lse = load_spec(_base(fwd={"lse": True}))
+        assert spec_identity(fwd_lse, "fwd") == spec_identity(both, "fwd")
+        assert spec_identity(load_spec(_base()), "fwd") != spec_identity(both, "fwd")
+
+    def test_identity_includes_the_target(self):
+        """Routing depends on the device, so the target is part of the problem."""
+        plain = load_spec(_base())
+        pinned = load_spec(_base(target={"arch": "gfx950", "num_cus": 256}))
+        assert spec_identity(plain) != spec_identity(pinned)
 
     def test_direction_identity_needs_that_direction(self):
         with pytest.raises(SpecError):
@@ -543,6 +620,20 @@ class TestSpecList:
         with pytest.raises(SpecError) as info:
             load_spec_list(_list(schema="rocke_attention_specs/v2"))
         assert info.value.path == "schema"
+
+    @pytest.mark.parametrize("key", ["meta", "defaults"])
+    @pytest.mark.parametrize("value", [[], False, 0, ""])
+    def test_non_object_meta_or_defaults_is_rejected(self, key, value):
+        """A falsy non-object is malformed, not an empty object."""
+        with pytest.raises(SpecError) as info:
+            load_spec_list(_list(**{key: value}))
+        assert info.value.path == key
+
+    def test_null_meta_and_defaults_are_absent(self):
+        assert (
+            load_spec_list(_list(meta=None, specs=[_base(id="a")], defaults=None)).meta
+            == {}
+        )
 
     def test_list_round_trip(self):
         spec_list = load_spec_list(_list(meta={"m": 1}))
@@ -629,9 +720,150 @@ class TestSchemaMatchesDataclasses:
         }
 
 
+def _defs(name):
+    return _SCHEMA["$defs"][name]
+
+
+def _object_branch(node):
+    if "properties" in node:
+        return node
+    return next(b for b in node["oneOf"] if "properties" in b)
+
+
+class TestSchemaMatchesSpecFacts:
+    """Every enum, constant and default the schema states is spec.py's (stdlib only,
+    so it runs where jsonschema is not installed)."""
+
+    @pytest.mark.parametrize(
+        "schema_value, spec_value",
+        [
+            (lambda: _SCHEMA["properties"]["schema_version"]["const"], SCHEMA_VERSION),
+            (lambda: _SCHEMA["properties"]["dtype"]["enum"], list(DTYPES)),
+            (
+                lambda: _SCHEMA["properties"]["layout"]["oneOf"][0]["enum"],
+                list(LAYOUTS),
+            ),
+            (
+                lambda: _defs("mask")["oneOf"][0]["enum"],
+                [t for t in MASK_TYPES if t != "sliding_window"],
+            ),
+            (
+                lambda: _object_branch(_defs("mask"))["properties"]["type"]["enum"],
+                list(MASK_TYPES),
+            ),
+            (
+                lambda: _object_branch(_defs("mask"))["properties"]["align"]["enum"],
+                list(ALIGNMENTS),
+            ),
+            (
+                lambda: _object_branch(_defs("mask"))["properties"]["align"]["default"],
+                DEFAULT_ALIGN,
+            ),
+            (
+                lambda: _defs("kv_cache")["properties"]["page_size"]["default"],
+                DEFAULT_PAGE_SIZE,
+            ),
+            (
+                lambda: _defs("bias")["properties"]["broadcast"]["enum"],
+                list(BIAS_BROADCASTS),
+            ),
+            (lambda: _defs("bias")["properties"]["dtype"]["enum"], list(BIAS_DTYPES)),
+            (
+                lambda: _defs("spec_list")["properties"]["schema"]["const"],
+                SPEC_LIST_SCHEMA,
+            ),
+        ],
+        ids=[
+            "schema_version",
+            "dtype",
+            "layout",
+            "mask_string",
+            "mask_type",
+            "mask_align",
+            "mask_align_default",
+            "page_size_default",
+            "bias_broadcast",
+            "bias_dtype",
+            "spec_list_schema",
+        ],
+    )
+    def test_fact_matches(self, schema_value, spec_value):
+        assert schema_value() == spec_value
+
+    @pytest.mark.parametrize(
+        "cls, schema_node",
+        [
+            (AttentionSpec, None),
+            (KvCache, "kv_cache"),
+            (Bias, "bias"),
+            (Fp8, "fp8"),
+            (FwdBlock, "fwd"),
+            (BwdBlock, "bwd"),
+        ],
+        ids=lambda v: getattr(v, "__name__", v),
+    )
+    def test_defaults_match_the_dataclass(self, cls, schema_node):
+        """A default the schema states is the dataclass field's default."""
+        node = _SCHEMA if schema_node is None else _defs(schema_node)
+        field_defaults = {
+            f.name: f.default
+            for f in dataclasses.fields(cls)
+            if f.default is not dataclasses.MISSING and f.default is not None
+        }
+        stated = {
+            name: prop["default"]
+            for name, prop in node["properties"].items()
+            if "default" in prop and name in field_defaults
+        }
+        assert stated
+        assert stated == {name: field_defaults[name] for name in stated}
+
+    # One valid instance of each object; deleting a key must fail exactly when the
+    # schema lists it as required.
+    _SAMPLES = {
+        "heads": {"q": 8, "kv": 2},
+        "head_dim": {"qk": 64, "v": 32},
+        "seq_len": {"q": 4, "kv": 8},
+        "varlen": {"seq_lens_q": [4], "seq_lens_kv": [8]},
+        "mask": {"type": "causal", "align": "top_left"},
+        # page_size needs paged (a cross-field rule, not a required key), so the
+        # kv_cache sample carries only paged.
+        "kv_cache": {"paged": True},
+        "bias": {"broadcast": "per_head", "dtype": "fp32"},
+        "dropout": {"p": 0.1},
+        "target": {"arch": "gfx950", "num_cus": 256},
+    }
+
+    @pytest.mark.parametrize(
+        "node, key",
+        [(node, key) for node, sample in _SAMPLES.items() for key in sample],
+    )
+    def test_required_matches_the_validator(self, node, key):
+        required = set(_object_branch(_defs(node)).get("required", ()))
+        sample = dict(self._SAMPLES[node])
+        del sample[key]
+        # varlen replaces batch + seq_len.
+        shape = {"batch": None, "seq_len": None} if node == "varlen" else {}
+        try:
+            load_spec(_base(**{node: sample}, **shape))
+        except SpecError as error:
+            assert key in required, f"{node}.{key} is required by spec.py: {error}"
+        else:
+            assert (
+                key not in required
+            ), f"schema requires {node}.{key}; spec.py does not"
+
+    def test_schema_requires_left_on_a_window(self):
+        """spec.py requires mask.left on a sliding_window; the schema says so too."""
+        rule = _object_branch(_defs("mask"))["allOf"][0]
+        assert rule["if"]["properties"]["type"]["const"] == "sliding_window"
+        assert rule["then"]["required"] == ["left"]
+        assert _error(_base(mask={"type": "sliding_window"})).path == "mask.left"
+
+
 class TestStdlibOnly:
-    def test_spec_module_imports_only_the_stdlib(self):
-        """spec.py must stay shippable on its own: no dispatch, kernels, rocke or torch."""
+    def test_spec_module_imports_only_the_stdlib_and_rocke(self):
+        """spec.py must stay shippable in rocke: no dispatch, kernels or torch."""
         import sys
 
         tree = ast.parse((_PACKAGE / "spec.py").read_text())
@@ -642,7 +874,11 @@ class TestStdlibOnly:
             elif isinstance(node, ast.ImportFrom):
                 assert node.level == 0, f"relative import of {node.module}"
                 imported.add(node.module.split(".")[0])
-        non_stdlib = {name for name in imported if name not in sys.stdlib_module_names}
+        non_stdlib = {
+            name
+            for name in imported
+            if name not in sys.stdlib_module_names and name != "rocke"
+        }
         assert not non_stdlib, non_stdlib
 
 

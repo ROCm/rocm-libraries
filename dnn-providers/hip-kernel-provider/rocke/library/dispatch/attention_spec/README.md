@@ -26,12 +26,12 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 
 | Module | Contents |
 |---|---|
-| `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Standard library only. |
-| `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test keeps the two in step. |
+| `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
+| `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
 | `examples/` | Example specs; every one is loaded by the tests. |
 
-Tailoring (`tailor`, `supports`, `explain`), `run` and the CLI build on this
-package; they are tracked under AICK-3316.
+Tailoring (`tailor`, `supports`, `explain`), `run`, the CLI and the attention
+benchmark harness build on this package.
 
 ## Fields
 
@@ -66,7 +66,7 @@ package; they are tracked under AICK-3316.
 | `fp8` | `{"kv": true}` = K and V stored as FP8; FNUZ vs OCP follows the arch | off |
 | `fwd` | `{"lse": true}` also writes the row log-sum-exp | `lse` false |
 | `bwd` | `{"deterministic": bool, "dbias": bool}`; `dbias` needs a `bias` | both false |
-| `target` | `{"arch": "gfx950", "num_cus": 256}` | detected by `run()`; required for GPU-less `explain`, CPU tests and benchmarks |
+| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | detected by `run()`; required for GPU-less `explain`, CPU tests and benchmarks |
 | `expert` | `{"algorithm", "spec_id", "tuning_id", "knobs"}`: kernel pins, for benchmarks only | none |
 | `id`, `label` | Free text | none |
 | `labels` | Free-form object (`model`, `variant`, `suite`, `priority`, `requires_arch`, ...) | none |
@@ -81,6 +81,7 @@ bias), `per_head` = `[1, H, Sq, Skv]`, `shared` = `[1, 1, Sq, Skv]`.
   `deterministic`, `dbias`) are accepted only inside their block.
 - `null` means "absent" (and so "use the default"), except for `mask.left` and
   `mask.right`, where `null` means "unbounded".
+- Duplicate keys, `NaN` and `Infinity` are rejected.
 - Errors name the JSON path of the field at fault, e.g. `mask.left: must be >= 1, got 0`.
 - `varlen` tokens are packed token-major (`[total_tokens, heads, dim]`), so a
   varlen spec takes only `layout: bshd`.
@@ -93,7 +94,7 @@ bias), `per_head` = `[1, H, Sq, Skv]`, `shared` = `[1, 1, Sq, Skv]`.
 "none"                                           every query sees every key
 "causal"                                         = {"type": "causal", "align": "bottom_right"}
 {"type": "causal", "align": "top_left"}
-{"type": "sliding_window", "left": L}            right defaults to 0 (causal window)
+{"type": "sliding_window", "left": L}            left is required (null = unbounded); right defaults to 0
 {"type": "sliding_window", "left": L, "right": R, "align": "top_left"}
 ```
 
@@ -116,7 +117,8 @@ q2   x x x x x              q2   x x x . .
 `sliding_window`: query `i` sees the `left` keys that end at its diagonal (the
 diagonal key included) plus `right` keys after it. This is hipDNN's `left_bound`
 / `right_bound` and the same meaning as `AttentionRequest.sliding_window` /
-`right_bound`. In JSON an absent `right` is 0, and `null` leaves a side unbounded.
+`right_bound`. In JSON `left` must be written and an absent `right` is 0; `null`
+leaves a side unbounded.
 
 Sq = Skv = 6, `{"type": "sliding_window", "left": 3, "right": 1}` (`d` = diagonal):
 
@@ -142,12 +144,18 @@ because they never change the computation. A feature that is off is omitted rath
 than written as `false`, so adding a new optional feature to the schema does not
 change existing identities.
 
+`target` is part of the identity, because routing (and so the kernel) depends on
+the arch and CU count. A spec without `target` names the problem on any device; give
+`target` when results must be compared on one device. When a spec runs backward,
+its forward block counts as `lse: true`, because the forward then writes the LSE
+that backward reads.
+
 `spec_identity(spec, direction=None)` is the SHA-256 of the canonical JSON of
 `normalized()`. Two spellings of one problem (`"head_dim": 128` vs
 `{"qk": 128, "v": 128}`, an explicit default scale, a reordered key) have the same
-identity. With `direction`, only that direction's block counts, so the forward
-identity of a case does not change when a `bwd` block is added to it. Benchmark
-history keys on the per-direction identity.
+identity. With `direction`, only that direction's block counts, so a case keeps
+its identity when the other direction is added, except that adding `bwd` turns the
+forward's LSE on (above). Benchmark history keys on the per-direction identity.
 
 ## Spec-list files
 
