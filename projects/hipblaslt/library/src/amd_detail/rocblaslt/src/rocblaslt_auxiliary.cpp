@@ -3196,7 +3196,8 @@ rocblaslt_status
                 log_error(__func__, "invalid search_mode buf size", sizeInBytes);
                 return rocblaslt_status_invalid_value;
             }
-            *sizeWritten     = sizeof(uint32_t);
+            if(sizeWritten)
+                *sizeWritten = sizeof(uint32_t);
             *(uint32_t*)data = pref->search_mode;
             log_api(__func__,
                     "matmulPref",
@@ -3216,7 +3217,8 @@ rocblaslt_status
                 log_error(__func__, "invalid max_workspace_bytes buf size", sizeInBytes);
                 return rocblaslt_status_invalid_value;
             }
-            *sizeWritten     = sizeof(uint64_t);
+            if(sizeWritten)
+                *sizeWritten = sizeof(uint64_t);
             *(uint64_t*)data = pref->max_workspace_bytes;
             log_api(__func__,
                     "matmulPref",
@@ -3236,7 +3238,8 @@ rocblaslt_status
                 log_error(__func__, "invalid sm_count_target buf size", sizeInBytes);
                 return rocblaslt_status_invalid_value;
             }
-            *sizeWritten    = sizeof(int32_t);
+            if(sizeWritten)
+                *sizeWritten = sizeof(int32_t);
             *(int32_t*)data = pref->sm_count_target;
             log_api(__func__,
                     "matmulPref",
