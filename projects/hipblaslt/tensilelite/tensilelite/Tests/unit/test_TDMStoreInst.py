@@ -2552,13 +2552,18 @@ def test_noop_atomics_only_in_tdm_store_inst(gp_gfx1250, gfx1250_iim, assembler,
     assert not any(line.startswith("ds_or_b32 ") for line in lines)
 
 
-def test_noop_atomic_fences_only_where_stinkytofu_schedules():
+def test_noop_atomic_fences_only_where_stinkytofu_schedules(gfx1250_iim):
   """The scheduling fences around the no-op atomic go only into a kernel StinkyTofu reschedules, the only pipeline that
   consumes them; elsewhere the six instructions keep their emitted order and no fence reaches the assembler."""
+  from rocisa import rocIsa
+  from rocisa_test_state import preserve_rocisa_kernel_state
   from tensilelite.AsmMemoryHelpers import ldsNoopAtomic, stinkyTofuSchedules
   assert stinkyTofuSchedules({"_StinkyTofuOptLevel": 0}) and not stinkyTofuSchedules({"_StinkyTofuOptLevel": None})
   assert not stinkyTofuSchedules({}) and not stinkyTofuSchedules({"_StinkyTofuOptLevel": 0, "UseSubtileImpl": True})
-  text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, [0], "test", fences)) for fences in (False, True)}
+  # The exec register is spelled for rocisa's active kernel, which an earlier test may have left at any target.
+  with preserve_rocisa_kernel_state():
+    rocIsa.getInstance().setKernel((12, 5, 0), 32)
+    text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, [0], "test", fences)) for fences in (False, True)}
   assert text[True].count("scheduling_fence") == 4 and "scheduling_fence" not in text[False]
   for fences in (False, True):
     lines = [_code(line) for line in text[fences].splitlines() if _code(line) and _code(line) != "scheduling_fence"]
