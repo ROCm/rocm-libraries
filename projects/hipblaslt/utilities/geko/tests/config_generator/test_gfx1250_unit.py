@@ -608,6 +608,37 @@ def _cd(values: list, active: bool = True) -> ForkParameter:
     return ForkParameter(name="ClusterDim", values=values, active=active)
 
 
+def test_source_swap_per_mi_splits_non_square_only() -> None:
+    """Non-square MIs get [False] and [True] entries; square MIs keep no SourceSwap."""
+    pp = _ga_pp()
+    fork = {"SourceSwap": _ss([False, True])}
+    square = _mi_entry(_MI_SQUARE)
+    nonsquare = _mi_entry(_MI_32X16)
+    ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
+
+    new_fork, split = pp.pin_source_swap_per_mi(fork, [square, nonsquare], ctx)
+    assert "SourceSwap" not in new_fork
+    # Square MI: 1 entry, no SourceSwap key.
+    square_entries = [e for e in split if e["MatrixInstruction"].values[:2] == [16, 16]]
+    assert len(square_entries) == 1
+    assert "SourceSwap" not in square_entries[0]
+    # Non-square MI: 2 entries with [False] and [True].
+    nonsquare_entries = [e for e in split if e["MatrixInstruction"].values[:2] == [32, 16]]
+    assert len(nonsquare_entries) == 2
+    assert {e["SourceSwap"].values[0] for e in nonsquare_entries} == {False, True}
+
+
+def test_source_swap_per_mi_noop_all_square() -> None:
+    """When all MIs are square, SourceSwap stays flat."""
+    pp = _ga_pp()
+    fork = {"SourceSwap": _ss([False, True])}
+    groups = [_mi_entry(_MI_SQUARE)]
+    ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
+    new_fork, result = pp.pin_source_swap_per_mi(fork, groups, ctx)
+    assert "SourceSwap" in new_fork
+    assert result is groups
+
+
 def test_source_swap_split_noop_cases() -> None:
     pp = _ga_pp()
     ctx = SizeContext(M=4096, N=3072, B=1, K=65536)

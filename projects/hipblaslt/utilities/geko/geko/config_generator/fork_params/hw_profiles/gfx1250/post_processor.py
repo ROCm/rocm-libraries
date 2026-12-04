@@ -302,6 +302,48 @@ def _cluster_dim_is_coupled(fork_params: Dict[str, ForkParameter], config: dict 
     return fp is not None and fp.active and len(fp.values) >= 2
 
 
+class _GFX1250SourceSwapPerMI:
+    """Pin SourceSwap per MI: [False, True] for non-square MIs, remove from flat.
+
+    Non-square MIs (e.g. 32×16) produce different macro tiles under
+    SourceSwap=True vs False, so both must be searched.  Square MIs are
+    unaffected by SourceSwap; they keep the flat value (which Tensile
+    defaults to False).  This step removes SourceSwap from flat params and
+    attaches it only to the non-square MI entries, so the GA does not waste
+    budget benchmarking a no-op SourceSwap=True on square MIs.
+
+    Runs only when SourceSwap is active and some MI is non-square.
+    When ClusterDim coupling is active, the existing _GFX1250SourceSwapSplit
+    takes over instead (it also pairs SourceSwap with ClusterDim per tile).
+    """
+
+    @mark_post_process
+    def pin_source_swap_per_mi(
+        self,
+        fork_params: Dict[str, ForkParameter],
+        mi_groups: GroupDimension,
+        ctx: SizeContext,
+    ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
+        fp = fork_params.get("SourceSwap")
+        if fp is None or not fp.active or not isinstance(fp.values, list) or True not in fp.values:
+            return fork_params, mi_groups
+        # Skip when ClusterDim coupling is active — _GFX1250SourceSwapSplit handles it.
+        if _cluster_dim_is_coupled(fork_params, getattr(self, "config", None)):
+            return fork_params, mi_groups
+        if all(_mi_is_square(e) for e in mi_groups):
+            return fork_params, mi_groups
+
+        split = []
+        for entry in mi_groups:
+            if _mi_is_square(entry):
+                split.append(entry)
+            else:
+                for v in fp.values:
+                    split.append({**entry, "SourceSwap": self._make_param("SourceSwap", [v])})
+        del fork_params["SourceSwap"]
+        return fork_params, split
+
+
 class _GFX1250SourceSwapSplit:
     """Split SourceSwap into the MI groups so ClusterDim is ranked per tile.
 
@@ -444,13 +486,16 @@ class _GFX1250ClusterDimCoupling:
 # its steps FIRST. Run order:
 #   _GFX1250GeometryNarrowing, _GFX1250DropMIGroupGSU,
 #   _GFX1250TDMFuseNarrowing (flat TDMFuseHintPolicy only; no-op when grouped),
-#   _GFX1250SourceSwapSplit, _GFX1250ClusterDimCoupling.
+#   _GFX1250SourceSwapPerMI (flat ClusterDim policy, default),
+#   _GFX1250SourceSwapSplit (coupled ClusterDim policy only),
+#   _GFX1250ClusterDimCoupling (coupled ClusterDim policy only).
 # With the default "grouped" TDMFuseHintPolicy, TDMFuse/TH are emitted as a
 # separate group dimension by the profile's tdm_fuse_hint_group @group method.
 class GFX1250GAPostProcessor(
     GFX1250GAOrigamiPolicy,
     _GFX1250ClusterDimCoupling,
     _GFX1250SourceSwapSplit,
+    _GFX1250SourceSwapPerMI,
     _GFX1250TDMFuseNarrowing,
     _GFX1250DropMIGroupGSU,
     _GFX1250GeometryNarrowing,
