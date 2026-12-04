@@ -1244,6 +1244,14 @@ static hipError_t batch_memcpy_func(void*              temporary_storage,
                 return hipSuccess;
             }
 
+            // An empty batch has nothing to copy. Every launch below derives its grid size
+            // from num_blocks, which is zero here, and the block-level kernel would also be
+            // passed an underflowed `batch_memcpy_grid_size - 1`.
+            if(num_copies == 0)
+            {
+                return hipSuccess;
+            }
+
             // Compute launch parameters.
 
             int device_id;

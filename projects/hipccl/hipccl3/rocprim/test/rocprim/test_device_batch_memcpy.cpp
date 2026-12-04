@@ -482,6 +482,52 @@ TYPED_TEST(RocprimDeviceBatchMemcpyTests, SizeAndTypeVariation)
     }
 }
 
+// A batch with no copies in it must be accepted and do nothing. Every kernel the
+// implementation launches sizes its grid from the number of copies, so an empty batch
+// used to be rejected with hipErrorInvalidConfiguration.
+template<bool IsMemCpy>
+void test_batch_copy_no_copies()
+{
+    using value_type = unsigned int;
+    using size_type  = unsigned int;
+
+    // The buffer descriptors are never read, because there are no copies to make.
+    common::device_ptr<value_type*> d_sources(1);
+    common::device_ptr<value_type*> d_destinations(1);
+    common::device_ptr<size_type>   d_sizes(1);
+
+    size_t temp_storage_bytes = 0;
+    batch_copy<IsMemCpy>(nullptr,
+                         temp_storage_bytes,
+                         d_sources.get(),
+                         d_destinations.get(),
+                         d_sizes.get(),
+                         0,
+                         hipStreamDefault,
+                         false);
+
+    common::device_ptr<void> d_temp_storage(temp_storage_bytes);
+    batch_copy<IsMemCpy>(d_temp_storage.get(),
+                         temp_storage_bytes,
+                         d_sources.get(),
+                         d_destinations.get(),
+                         d_sizes.get(),
+                         0,
+                         hipStreamDefault,
+                         false);
+    HIP_CHECK(hipDeviceSynchronize());
+}
+
+TEST(RocprimDeviceBatchMemcpyNoCopiesTests, BatchMemcpy)
+{
+    test_batch_copy_no_copies<true>();
+}
+
+TEST(RocprimDeviceBatchMemcpyNoCopiesTests, BatchCopy)
+{
+    test_batch_copy_no_copies<false>();
+}
+
 struct GetIteratorToRange
 {
     __host__ __device__ __forceinline__
