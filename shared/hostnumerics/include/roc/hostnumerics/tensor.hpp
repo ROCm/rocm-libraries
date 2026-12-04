@@ -240,12 +240,29 @@ class Tensor {
     // destinationToSource[d] names the source dimension copied to destination dimension d.
     Tensor copyWithPermutedDimensions(const Permutation& destinationToSource) const;
 
+    // Converts logical values according to options. Matching scalar types preserve
+    // the encodings. A non-complex destination requires zero imaginary parts.
+    // Integer destinations reject NaN and accept infinity only with Saturate.
+    // With Identity, each rounded value must fit the destination. Finite values
+    // converted to Float32 or a ComplexFloat32 component must fit the float range.
+    // The unsigned E4M3, E5M3 and E8M0 formats reject negative values.
+    // Values outside these domains throw std::runtime_error.
     Tensor copyConvertedTo(ScalarType type, const ScalarConversionOptions& options) const;
 
+    // The destination must have the same shape. The source layout can be reused,
+    // including any repeated offsets. A different nonempty layout must pass a
+    // sufficient check for distinct offsets. Ignore singleton axes and visit the
+    // others in increasing absolute stride order. Each absolute stride must
+    // exceed the total offset difference spanned by the preceding axes.
     Tensor copyConvertedTo(ScalarType type, Layout layout,
                            const ScalarConversionOptions& options) const;
 
    private:
+    template <typename Indices>
+    void copySelectedElementsToEncodedStorageImpl(std::span<std::byte> destination,
+                                                  const Indices& indices,
+                                                  const Permutation& order) const;
+
     ptrdiff_t checkedElementOffset(std::span<const size_t> indices) const {
         const auto result = layout().elementOffset(indices);
         if (!result) throw std::runtime_error(result.error().message());

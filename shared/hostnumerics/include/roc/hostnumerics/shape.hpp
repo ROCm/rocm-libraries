@@ -155,11 +155,7 @@ class Shape {
     template <CoordinateVisitor Function>
     void forEachCoordinate(const IndexRange& range, const Permutation& order,
                            Function&& function) const {
-        validateOrder(order);
-        if (range.stop() > elementCount())
-            throw std::runtime_error("Index range stop " + std::to_string(range.stop()) +
-                                     " exceeds the element count " +
-                                     std::to_string(elementCount()) + ".");
+        validateCoordinateSelection(range, order);
         const size_t count = range.count();
         if (count == 0) return;
         std::vector<size_t> coordinates(rank());
@@ -187,12 +183,7 @@ class Shape {
                  std::same_as<std::ranges::range_value_t<const Indices>, size_t>
     void forEachCoordinate(const Indices& indices, const Permutation& order,
                            Function&& function) const {
-        validateOrder(order);
-        for (size_t index : indices)
-            if (index >= elementCount())
-                throw std::runtime_error("Tensor logical index " + std::to_string(index) +
-                                         " is outside [0, " + std::to_string(elementCount()) +
-                                         ").");
+        validateCoordinateSelection(indices, order);
         std::vector<size_t> coordinates(rank());
         for (size_t index : indices) {
             computeCoordinates(index, order, coordinates);
@@ -218,6 +209,26 @@ class Shape {
     }
 
    private:
+    friend class Tensor;
+
+    void validateCoordinateSelection(const IndexRange& range, const Permutation& order) const {
+        validateOrder(order);
+        if (range.stop() > elementCount())
+            throw std::runtime_error("Index range stop " + std::to_string(range.stop()) +
+                                     " exceeds the element count " +
+                                     std::to_string(elementCount()) + ".");
+    }
+
+    template <typename Indices>
+    void validateCoordinateSelection(const Indices& indices, const Permutation& order) const {
+        validateOrder(order);
+        for (size_t index : indices)
+            if (index >= elementCount())
+                throw std::runtime_error("Tensor logical index " + std::to_string(index) +
+                                         " is outside [0, " + std::to_string(elementCount()) +
+                                         ").");
+    }
+
     template <typename Function>
     static void visitCoordinate(Function& function, size_t index,
                                 std::span<const size_t> coordinates) {

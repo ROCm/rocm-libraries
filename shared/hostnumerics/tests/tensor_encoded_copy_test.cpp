@@ -10,6 +10,7 @@
 #include <roc/hostnumerics/tensor.hpp>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -169,5 +170,61 @@ TEST(TensorCore, CopiesOverlappingPackedBroadcastSource) {
     repeated.copyLogicalElementsToEncodedStorage(storage.subspan(1));
     const std::array<uint8_t, 4> shiftedExpected{0x32, 0x34, 0x24, 0xa7};
     EXPECT_TRUE(std::ranges::equal(storage, std::as_bytes(std::span(shiftedExpected))));
+}
+
+TEST(TensorCore, ShiftedSelectedCopyPreservesCrossByteEncodings) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 7> encoded{0xa5, 0x33, 0xfc, 0x99, 0x63, 0x28, 0x55};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Float6E3M2, Layout(Shape{4}, {2}, 1), std::as_bytes(std::span(encoded)));
+    const auto storage = source.rawEncodedBackingStorage();
+
+    // The shifted write of element 0 overwrites two bits needed for element 1.
+    source.copySelectedElementsToEncodedStorage(storage.subspan(1), std::set<size_t>{0, 1},
+                                                Permutation{0});
+    const std::array<uint8_t, 7> expected{0xa5, 0xb3, 0xf3, 0xfd, 0x63, 0x28, 0x55};
+    EXPECT_TRUE(std::ranges::equal(storage, std::as_bytes(std::span(expected))));
+}
+
+TEST(TensorCore, CopyOutValidatesEmptyAndSelfSelections) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 3> encoded{0x21, 0x43, 0x65};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Int4, Layout::contiguousLastDimensionFastest(Shape{4}),
+        std::as_bytes(std::span(encoded)));
+    const auto storage = source.rawEncodedBackingStorage();
+
+    EXPECT_THROW(source.copySelectedElementsToEncodedStorage(storage.subspan(1),
+                                                             IndexRange(5, 5, 1), Permutation{0}),
+                 std::runtime_error);
+    EXPECT_THROW(source.copySelectedElementsToEncodedStorage(storage, std::set<size_t>{1, 4},
+                                                             Permutation{0}),
+                 std::runtime_error);
+    EXPECT_THROW(
+        source.copySelectedElementsToEncodedStorage(storage, std::set<size_t>{}, Permutation{}),
+        std::runtime_error);
+    source.copySelectedElementsToEncodedStorage(storage.subspan(1), IndexRange::all(0),
+                                                Permutation{0});
+    source.copySelectedElementsToEncodedStorage(storage.first(2), std::set<size_t>{1, 3},
+                                                Permutation{0});
+    EXPECT_TRUE(std::ranges::equal(storage, std::as_bytes(std::span(encoded))));
+}
+
+TEST(TensorCore, SelectedTensorPreservesPackedOrderAndRepeats) {
+    using namespace roc::hostnumerics;
+    // C-order six-bit codes are 1, 18, 35, 52, 9, 46.
+    const std::array<uint8_t, 5> encoded{0x81, 0x34, 0xd2, 0x89, 0x0b};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Float6E3M2, Layout::contiguousLastDimensionFastest(Shape{2, 3}),
+        std::as_bytes(std::span(encoded)));
+    const std::array<size_t, 4> indices{3, 1, 3, 4};
+    const Tensor selected = source.copySelectedElements(indices, Permutation{1, 0});
+
+    // With axis 0 fastest, the selected codes are 9, 52, 9, 35.
+    const std::array<uint8_t, 3> expected{0x09, 0x9d, 0x8c};
+    EXPECT_EQ(selected.shape(), Shape{4});
+    EXPECT_EQ(selected.type(), ScalarType::Float6E3M2);
+    EXPECT_TRUE(std::ranges::equal(selected.rawEncodedBackingStorage(),
+                                   std::as_bytes(std::span(expected))));
 }
 }  // namespace
