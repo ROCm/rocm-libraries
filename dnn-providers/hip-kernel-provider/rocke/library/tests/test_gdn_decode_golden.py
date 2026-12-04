@@ -289,17 +289,18 @@ def _ir_modulo_name(spec):
 
 
 def _knob_changes_code(overrides, knob):
-    """True if the knob-on spec is legal and emits code other than the
-    knob-off kernel. The IR is compared with the kernel name normalized out,
+    """True if dispatch admits the knob-on spec and it emits code other than
+    the knob-off kernel. The IR is compared with the kernel name normalized out,
     and the name must follow it: a knob that changes nothing here keeps the
     name (one name per distinct kernel), and a predicate that names a knob
     whose emitter adds nothing fails here instead of pinning a renamed copy
     of the knob-off kernel."""
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = dc.replace(GdnDecodeSpec(), **overrides)
     off = dc.replace(spec, **{knob: GdnDecodeSpec.__dataclass_fields__[knob].default})
-    if not is_valid_spec(spec, arch=_ARCH)[0]:
+    if not is_dispatchable_spec(spec, arch=_ARCH)[0]:
         return False
     same_ir = _ir_modulo_name(spec) == _ir_modulo_name(off)
     same_name = spec.kernel_name() == off.kernel_name()
@@ -399,7 +400,7 @@ def _row_loads_cases():
     loads late (no ``conv_once``, WTK 8 / 16; ``conv_once`` under a
     ``waves_per_eu`` floor); per gate kind also at DK = DV = 64 and with an
     f16 state. Each is followed by its auto counterpart (an existing kernel
-    name is not hashed twice). At DK = DV = 256 is_valid_spec admits only auto
+    name is not hashed twice). At DK = DV = 256 dispatch admits only auto
     with ``stream_rows`` on one wave (the state fits one row at a time), so
     that kernel is hashed alone."""
     one_wave = dict(num_k_heads=16, num_v_heads=16, num_warps=1, blocks_per_v_dim=1)

@@ -510,10 +510,10 @@ Each gate kind registers the Cartesian product of:
 
 This produces 180 stable tile identities per gate kind:
 `nw<num_warps>_wtk<warp_threads_k>_bpv<blocks_per_v_dim>` for GDN and the same with a `kda_`
-prefix for KDA. `is_valid_spec()` is the only legality authority and admits 54 tiles for the
-default D128 shape. KDA accepts only `DK = DV = 128` today, so 54 of its 180 tiles are admissible
-and the other 126 stay registered but unselectable until that limit is lifted. A caller may pin an
-exact tile by its `spec_id`.
+prefix for KDA. `is_valid_spec()` is the only legality authority; with dispatch's register policy
+(`is_dispatchable_spec`, §4.8) 54 tiles are admitted for the default D128 shape. KDA accepts only
+`DK = DV = 128` today, so 54 of its 180 tiles are admissible and the other 126 stay registered but
+unselectable until that limit is lifted. A caller may pin an exact tile by its `spec_id`.
 
 Each registered tile is a tuned candidate on the shared `rocke.dispatch.tuning` template
 (`rocke/dispatch/ARCHITECTURE.md` §14): its knob space holds the §4.10 knobs (axes in
@@ -677,17 +677,20 @@ dimension that is not a multiple of `VPT = 8`, a workgroup over the target's thr
 across the workgroup's value lanes. The three §4.9 fusion rules are emitter limits, not hardware
 ones, and carry the family's `NOT_YET_IMPLEMENTED:` marker.
 
-Last, it refuses a warp-tiled spec whose registers cannot fit (`register_demand` over
-`register_budget`). A lane holds its `K = DK / WTK` columns of `q` and `k` in f32 for the whole
-recurrence (KDA adds a decay per column), and its `WTV_ITERS` state rows of `K` values at the
-state width, loaded ahead of the math (§4.3); only `stream_rows` with the late row order holds
-one f32 row instead. The budget is the wave's register file (`ArchTarget.limits.vgprs`, AGPRs
-included: the compiler parks values there for copies, not scratch), divided by a `waves_per_eu`
-floor. Such a kernel would still be correct, but it spills to scratch, and the compiler spends up
-to minutes per kernel evicting registers it cannot fit; the estimate is a floor, so a spec under it
-can still spill. At `DK = DV = 256` one wave owns 1024 state values per lane, so a single-wave tile
-fits only streaming its rows in the late order, and never at `WTK = 1`. The reference path (§4.7)
-is not modelled.
+A warp-tiled spec whose registers cannot fit (`register_demand` over `register_budget`) is not a
+kernel limit: `is_valid_spec` admits it and `build_gdn_decode` builds it. Dispatch declines it
+(`is_dispatchable_spec` in `dispatch/gdn/rules.py`, which runs `is_valid_spec` and then
+`register_error`), so no such spec is selected, swept or pinned. A lane holds its `K = DK / WTK`
+columns of `q` and `k` in f32 for the whole recurrence (KDA adds a decay per column), and its
+`WTV_ITERS` state rows of `K` values at the state width, loaded ahead of the math (§4.3); only
+`stream_rows` with the late row order holds one f32 row instead. The budget is the wave's register
+file (`ArchTarget.limits.vgprs`, AGPRs included: the compiler parks values there for copies, not
+scratch), divided by a `waves_per_eu` floor. Such a kernel is still correct, but it spills to
+scratch, and the compiler spends up to minutes per kernel evicting registers it cannot fit, which
+is why dispatch keeps it out; the estimate is a floor, so a spec under it can still spill. At
+`DK = DV = 256` one wave owns 1024 state values per lane, so a single-wave tile fits only
+streaming its rows in the late order, and never at `WTK = 1`. The reference path (§4.7) is not
+modelled.
 
 It also checks the performance knobs of §4.10: each flag must be a real `bool`, each state hint
 one of `default` / `streaming`, `waves_per_eu` an `int` in `[0, 8]`, and a fused-only knob needs
@@ -695,8 +698,9 @@ its fusion (`conv_once` needs `fuse_conv`; `norm_gate_once` and `out_lds` need `
 `norm_gate_once` without `conv_once` is an emitter limit, rejected as `NOT_YET_IMPLEMENTED:`: its
 products live in `conv_once`'s LDS block (§8, follow-up 8).
 
-The dispatcher's support check ends by calling this same validator, so "the spec the kernel can
-emit" and "the spec dispatch may select" are one rule rather than two copies that can drift.
+The dispatcher's support check ends by calling this same validator (through `is_dispatchable_spec`,
+which adds only the register policy), so "the spec the kernel can emit" and "the spec dispatch may
+select" are one rule rather than two copies that can drift.
 
 ### 4.9 Optional fusions: conv1d and gated RMSNorm
 

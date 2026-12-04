@@ -487,8 +487,9 @@ def register_demand(spec: "GdnDecodeSpec") -> int:
     It counts the values the algorithm keeps, not the working copies and
     addresses the compiler adds, nor the fused path's convolution and norm
     values, so it undercounts: a spec within its budget can still spill.
-    test_gdn_decode_spec.py compiles a sample of refused and admitted specs and
-    checks that each refused one fills its wave's registers and spills.
+    test_gdn_decode_spec.py compiles a sample of specs :func:`register_error`
+    flags and of specs it does not, and checks that each flagged one fills its
+    wave's registers and spills.
     """
     k_cols = spec.head_k_dim // spec.warp_threads_k
     qk = (3 if spec.gate_kind == "kda" else 2) * k_cols
@@ -515,8 +516,10 @@ def register_error(spec: "GdnDecodeSpec", arch: str = "gfx950") -> str | None:
     """Why ``spec``'s registers cannot fit a wave on ``arch``
     (:func:`register_demand` over :func:`register_budget`), or None when they
     can or the spec is the reference path, which is not modelled. ``spec``
-    must pass every other check of :func:`is_valid_spec` (a zero
-    ``warp_threads_k`` would divide by zero here)."""
+    must pass :func:`is_valid_spec` (a zero ``warp_threads_k`` would divide by
+    zero here). Not a correctness limit: such a spec builds and runs, spilling.
+    The rule is dispatch's compile-time policy
+    (``dispatch.gdn.rules.is_dispatchable_spec``)."""
     if spec.simple:
         return None
     demand, budget = register_demand(spec), register_budget(spec, arch)
@@ -1013,19 +1016,20 @@ def _knob_error(spec: GdnDecodeSpec) -> Optional[str]:
 
 
 def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]:
-    """Reject impossible/unsupported GDN decode configs before IR is built."""
+    """Reject impossible/unsupported GDN decode configs before IR is built.
+
+    Functional only: whether this emitter can build ``spec`` on ``arch``. A spec
+    whose registers do not fit a wave (:func:`register_error`) builds and runs,
+    spilling; dispatch declines it, since the compiler can spend minutes
+    evicting the registers it cannot fit (``dispatch.gdn.rules.is_dispatchable_spec``).
+    """
     why = _spec_error(spec, arch)
-    if why is None:
-        # Not a correctness limit: a spec over its register budget spills, and
-        # the compiler then spends up to minutes evicting registers it cannot
-        # fit, so it is refused before any IR is built.
-        why = register_error(spec, arch)
     return (why is None, why or "")
 
 
 def _spec_error(spec: GdnDecodeSpec, arch: str) -> str | None:
     """Why ``spec`` is not a configuration this emitter can build on ``arch``,
-    its registers aside (:func:`register_error`), or None."""
+    or None."""
     from rocke.core.arch import ArchTarget
 
     try:
@@ -1132,33 +1136,6 @@ def build_gdn_decode(spec: GdnDecodeSpec, arch: str = "gfx950") -> KernelDef:
     if not ok:
         raise ValueError(f"invalid gdn_decode spec for {arch}: {why}")
     return _build_simple(spec) if spec.simple else _build_warp_tiled(spec)
-
-
-def build_register_refused_gdn_decode(
-    spec: GdnDecodeSpec, arch: str = "gfx950"
-) -> KernelDef:
-    """A measurement hook, not a kernel entry point (it is not in ``__all__``):
-    build the IR of a spec that ``is_valid_spec`` refuses for its registers
-    alone, so its code object can be measured against the estimate
-    (:func:`register_demand`). Raises ``ValueError`` for a spec refused for
-    any other reason, for the reference path, which the estimate does not
-    model, and for a spec that is not refused (build that with
-    :func:`build_gdn_decode`)."""
-    why = _spec_error(spec, arch)
-    if why is not None:
-        raise ValueError(f"invalid gdn_decode spec for {arch}: {why}")
-    if spec.simple:
-        raise ValueError(
-            "build_register_refused_gdn_decode failed - simple=True, expected the "
-            "warp-tiled path: the register estimate does not model the reference path"
-        )
-    if register_error(spec, arch) is None:
-        raise ValueError(
-            "build_register_refused_gdn_decode failed - "
-            f"spec={spec.kernel_name()}, expected a spec whose registers do not fit "
-            f"on {arch}; build this one with build_gdn_decode"
-        )
-    return _build_warp_tiled(spec)
 
 
 def _build_simple(spec: GdnDecodeSpec) -> KernelDef:

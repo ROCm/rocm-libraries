@@ -14,8 +14,8 @@ pins byte for byte. Every knob in ``KNOBS`` also runs at DK = DV = 64 and 256,
 and ``out_lds`` at DV = 256 and 512 and with two store rounds. ``row_loads``,
 which only applies to single-wave ``fuse_conv`` tiles, has its own tests: each
 forced order on every such BPV=1 tile at DK = DV = 128, and on a set of them at
-DK = DV = 64 and with an f16 state; at DK = DV = 256, where is_valid_spec
-refuses every forced order (the state does not fit one wave's registers), the
+DK = DV = 64 and with an f16 state; at DK = DV = 256, where dispatch
+declines every forced order (the state does not fit one wave's registers), the
 single-wave kernels it admits run against the reference. All eleven knobs also
 run at once.
 
@@ -112,7 +112,8 @@ def _applies(spec, knob) -> bool:
 
 def _knob_specs(knob, gate, fused, state_dtype):
     """Every legal knob-on spec of one class where the knob changes code."""
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     base = dict(gate_kind=gate, state_dtype=state_dtype, **KNOBS[knob])
     if fused:
@@ -135,7 +136,7 @@ def _knob_specs(knob, gate, fused, state_dtype):
             fuse_conv=conv,
             fuse_out_norm=norm,
         )
-        if is_valid_spec(spec, arch=ARCH)[0] and _applies(spec, knob):
+        if is_dispatchable_spec(spec, arch=ARCH)[0] and _applies(spec, knob):
             specs.append(spec)
     return specs
 
@@ -174,7 +175,8 @@ def test_xcd_remap_on_a_grid_that_is_not_a_multiple_of_8(fused, batch):
     never. At 10, 20 and 65 (npid % 8 in 1..6, npid > 8) some XCDs get one
     workgroup fewer, so the remap's short-XCD correction is nonzero there;
     at 5, 15 and 80 it is always 0."""
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = dc.replace(
         GdnDecodeSpec(),
@@ -187,7 +189,9 @@ def test_xcd_remap_on_a_grid_that_is_not_a_multiple_of_8(fused, batch):
         fuse_out_norm=fused,
         xcd_remap=True,
     )
-    assert is_valid_spec(spec, arch=ARCH)[0], is_valid_spec(spec, arch=ARCH)[1]
+    assert is_dispatchable_spec(spec, arch=ARCH)[0], is_dispatchable_spec(
+        spec, arch=ARCH
+    )[1]
     _assert_exact(spec, batch)
 
 
@@ -199,7 +203,7 @@ def test_every_knob_together(gate, state_dtype):
     (``row_loads`` forces ``"first"``, the order auto does not choose there;
     it changes code only on the one-wave tile). The one wave's state, loaded
     first, does not fit the registers of a waves_per_eu=4 wave
-    (is_valid_spec refuses it), so its floor is 1."""
+    (dispatch declines it), so its floor is 1."""
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     for nw in (1, 4):
@@ -280,12 +284,12 @@ def _knob_off(spec, knob):
 
 
 def _has_knob_off_twin(spec, knob) -> bool:
-    """Whether is_valid_spec admits ``spec`` with ``knob`` off, the twin
+    """Whether dispatch admits ``spec`` with ``knob`` off, the twin
     ``_assert_bitwise`` compares it with. On one wave, stream_rows can fit a
     state that the knob-off kernel, loading every row first, cannot."""
-    from kernels.gfx950.gdn_decode import is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
 
-    return is_valid_spec(_knob_off(spec, knob), arch=ARCH)[0]
+    return is_dispatchable_spec(_knob_off(spec, knob), arch=ARCH)[0]
 
 
 def _assert_same_bits(off, spec, *, batch=3, out_ulps=0, state_ulps=0):
@@ -382,7 +386,8 @@ _HEAD_DIM_TILES = {
 def test_knob_at_other_head_dims(knob, head_dim, gate, state_dtype):
     """Every knob at DK = DV = 64 and 256, warp-tiled and in every fused
     mode it accepts; the bit-for-bit knobs also against the knob-off kernel."""
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     (pw, pk, pb), (fw, fk, fb) = _HEAD_DIM_TILES[head_dim]
     base = dc.replace(
@@ -405,7 +410,9 @@ def test_knob_at_other_head_dims(knob, head_dim, gate, state_dtype):
         )
         for conv, norm in ((True, False), (False, True), (True, True))
     ]
-    specs = [s for s in cands if is_valid_spec(s, arch=ARCH)[0] and _applies(s, knob)]
+    specs = [
+        s for s in cands if is_dispatchable_spec(s, arch=ARCH)[0] and _applies(s, knob)
+    ]
     assert specs or (knob == "interleave_cols" and state_dtype != "f32")
     for spec in specs:
         _assert_exact(spec, 3)
@@ -444,7 +451,8 @@ _WIDE_OUT_LDS = {
 @pytest.mark.parametrize("gate", ["gdn", "kda"])
 @pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
 def test_out_lds_wide_row_groups(case, mode, gate, state_dtype):
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = dc.replace(
         GdnDecodeSpec(),
@@ -455,7 +463,9 @@ def test_out_lds_wide_row_groups(case, mode, gate, state_dtype):
         **{"warp_threads_k": 16, **_WIDE_OUT_LDS[case]},
         **mode,
     )
-    assert is_valid_spec(spec, arch=ARCH)[0], is_valid_spec(spec, arch=ARCH)[1]
+    assert is_dispatchable_spec(spec, arch=ARCH)[0], is_dispatchable_spec(
+        spec, arch=ARCH
+    )[1]
     for batch in (1, 3):
         _assert_exact(spec, batch)
     _assert_bitwise(spec, "out_lds")
@@ -465,7 +475,8 @@ def _f16_io_specs(knob, gate, state_dtype):
     """Knob-on specs with f16 I/O where the knob changes code: the default
     tile, the reference path, and the fused (4,16,1) tile in every fusion
     mode the knob accepts."""
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     base = dc.replace(
         GdnDecodeSpec(),
@@ -486,7 +497,9 @@ def _f16_io_specs(knob, gate, state_dtype):
         )
         for conv, norm in ((True, False), (False, True), (True, True))
     ]
-    specs = [s for s in cands if is_valid_spec(s, arch=ARCH)[0] and _applies(s, knob)]
+    specs = [
+        s for s in cands if is_dispatchable_spec(s, arch=ARCH)[0] and _applies(s, knob)
+    ]
     assert specs, (knob, gate, state_dtype)
     return specs
 
@@ -530,7 +543,7 @@ def test_knob_with_f16_state(knob, gate):
 
 def _row_loads_pair(gate, state_dtype, head_dim, dtype, wtk, norm, variant):
     """(``row_loads_auto``, the same spec forced to the order auto does not
-    choose); None where is_valid_spec refuses either of them."""
+    choose); None where dispatch declines either of them."""
     return _row_loads_pair_of(
         row_loads_auto(gate, state_dtype, head_dim, dtype, wtk, norm, variant)
     )
@@ -538,13 +551,13 @@ def _row_loads_pair(gate, state_dtype, head_dim, dtype, wtk, norm, variant):
 
 def _row_loads_pair_of(auto):
     """(``auto``, ``auto`` forced to the order it does not choose); None where
-    is_valid_spec refuses either of them."""
-    from kernels.gfx950.gdn_decode import is_valid_spec
+    dispatch declines either of them."""
+    from dispatch.gdn.rules import is_dispatchable_spec
 
-    if not is_valid_spec(auto, arch=ARCH)[0]:
+    if not is_dispatchable_spec(auto, arch=ARCH)[0]:
         return None
     forced = row_loads_forced(auto)
-    if not is_valid_spec(forced, arch=ARCH)[0]:
+    if not is_dispatchable_spec(forced, arch=ARCH)[0]:
         return None
     return auto, forced
 
@@ -573,7 +586,7 @@ def _assert_row_loads_pair(auto, forced):
 
 
 # Pairs per (gate, state dtype) at DK = DV = 128: WTK 1, 2, 4, 8 and 16 (32
-# needs DK >= 256) x two fused modes x the variants is_valid_spec admits.
+# needs DK >= 256) x two fused modes x the variants dispatch admits.
 # conv_once_wpe4 is refused on every tile (its state, loaded ahead of the math,
 # does not fit the 128 registers a waves_per_eu=4 wave has), and with KDA and an
 # f32 state so is every variant at WTK 1 (test_gdn_decode_spec.py).
@@ -616,7 +629,7 @@ class _RowLoadsCase:
 # Auto loads late everywhere but at DK = DV = 128 with conv_once at WTK 4 / 8,
 # so only the f16 case, at DK = DV = 128, forces "late" too. Each case runs two
 # K lane counts x two fused modes x four variants less the conv_once_wpe4 pairs
-# is_valid_spec refuses: at WTK 1 for DK = DV = 64, at both K lane counts for
+# dispatch declines: at WTK 1 for DK = DV = 64, at both K lane counts for
 # the f16 case. No pair exists at DK = DV = 256: one wave cannot hold its
 # state there unless it streams the rows in auto's late order, so the forced
 # order is refused (test_one_wave_streams_rows_at_dk256 runs what remains).
@@ -664,19 +677,19 @@ def test_row_loads_at_other_head_dims_and_an_f16_state(case, gate):
 @pytest.mark.parametrize("gate", ["gdn", "kda"])
 @pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
 def test_one_wave_streams_rows_at_dk256(gate, state_dtype):
-    """The single-wave fuse_conv kernels is_valid_spec admits at DK = DV =
+    """The single-wave fuse_conv kernels dispatch admits at DK = DV =
     256, against the fp32 reference: auto with stream_rows, which loads each
     row's state late and holds one row at a time, alone and with the other
     register-heavy knobs (the ``heavy`` variant), at WTK 8, 16 and 32 (the
     xor-16 stage of the in-group sum), the norm off and on. The stream_rows-only
     kernels at WTK 32 are the gdn_decode golden's DK = DV = 256 cases."""
-    from kernels.gfx950.gdn_decode import is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
 
     for wtk, norm in product((8, 16, 32), (False, True)):
         plain = row_loads_auto(gate, state_dtype, 256, "bf16", wtk, norm, "plain")
         heavy = row_loads_auto(gate, state_dtype, 256, "bf16", wtk, norm, "heavy")
         for spec in (dc.replace(plain, stream_rows=True), heavy):
-            ok, why = is_valid_spec(spec, arch=ARCH)
+            ok, why = is_dispatchable_spec(spec, arch=ARCH)
             assert ok, why
             _assert_exact(spec, 3)
 

@@ -25,10 +25,10 @@ import unittest
 from itertools import product
 
 import pytest
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     build_gdn_decode,
-    build_register_refused_gdn_decode,
     gdn_decode_grid,
     gdn_decode_signature,
     is_valid_spec,
@@ -179,8 +179,10 @@ def _one_wave(**overrides) -> GdnDecodeSpec:
 
 
 class TestRegisterAdmission(unittest.TestCase):
-    """is_valid_spec refuses a warp-tiled spec whose live arrays cannot fit
-    its wave's registers (``register_demand`` over ``register_budget``)."""
+    """Dispatch declines a warp-tiled spec whose live arrays cannot fit its
+    wave's registers (``register_demand`` over ``register_budget``). It is
+    compile-time policy, not a kernel limit: ``is_valid_spec`` admits such a
+    spec and ``build_gdn_decode`` builds it."""
 
     def test_demand_counts_q_k_and_the_state_a_lane_holds(self):
         # K = head_k_dim / warp_threads_k columns per lane; rows_per_lane rows.
@@ -220,9 +222,9 @@ class TestRegisterAdmission(unittest.TestCase):
                 spec = dc.replace(GdnDecodeSpec(), waves_per_eu=floor)
                 self.assertEqual(register_budget(spec, ARCH), vgprs // max(floor, 1))
 
-    def test_a_spec_over_its_budget_is_refused_with_its_numbers(self):
+    def test_a_spec_over_its_budget_is_declined_with_its_numbers(self):
         spec = _one_wave(warp_threads_k=1)
-        ok, why = is_valid_spec(spec, arch=ARCH)
+        ok, why = is_dispatchable_spec(spec, arch=ARCH)
         self.assertFalse(ok)
         self.assertTrue(
             why.startswith(
@@ -231,11 +233,10 @@ class TestRegisterAdmission(unittest.TestCase):
             ),
             why,
         )
-        with self.assertRaisesRegex(ValueError, "register demand 1024 per lane"):
-            build_gdn_decode(spec, arch=ARCH)
+        self.assertEqual(why, register_error(spec, ARCH))
         # Under a floor the message names it: 64 rows x 16 bf16 values and q, k
         # need 544 registers, a floor of 4 leaves 128.
-        ok, why = is_valid_spec(_one_wave(warp_threads_k=16, waves_per_eu=4))
+        ok, why = is_dispatchable_spec(_one_wave(warp_threads_k=16, waves_per_eu=4))
         self.assertFalse(ok)
         self.assertIn(
             "exceeds the 128 registers a wave has on gfx950 at waves_per_eu=4", why
@@ -257,31 +258,24 @@ class TestRegisterAdmission(unittest.TestCase):
             stream_rows=True,
         )
         self.assertEqual(register_demand(spec), register_budget(spec, ARCH))
-        self.assertTrue(is_valid_spec(spec, arch=ARCH)[0], is_valid_spec(spec)[1])
+        self.assertTrue(
+            is_dispatchable_spec(spec, arch=ARCH)[0], is_dispatchable_spec(spec)[1]
+        )
 
     def test_the_reference_path_is_not_modelled(self):
-        self.assertTrue(is_valid_spec(_one_wave(simple=True), arch=ARCH)[0])
+        self.assertTrue(is_dispatchable_spec(_one_wave(simple=True), arch=ARCH)[0])
 
-    def test_only_a_spec_refused_for_its_registers_builds_for_measuring(self):
-        # The register refusal is register_error's message, and a spec it
-        # refuses builds through build_register_refused_gdn_decode only.
-        refused = _one_wave(warp_threads_k=1)
-        self.assertEqual(is_valid_spec(refused, arch=ARCH)[1], register_error(refused))
-        self.assertIn(
-            refused.kernel_name(), build_register_refused_gdn_decode(refused).name
-        )
-        with self.assertRaisesRegex(
-            ValueError,
-            "expected a spec whose registers do not fit on gfx950; build this one "
-            "with build_gdn_decode",
-        ):
-            build_register_refused_gdn_decode(GdnDecodeSpec())
-        with self.assertRaisesRegex(
-            ValueError, "simple=True, expected the warp-tiled path"
-        ):
-            build_register_refused_gdn_decode(dc.replace(refused, simple=True))
-        with self.assertRaisesRegex(ValueError, "invalid gdn_decode spec for gfx950"):
-            build_register_refused_gdn_decode(dc.replace(refused, head_k_dim=100))
+    def test_the_kernel_builds_a_spec_dispatch_declines_for_its_registers(self):
+        # The register rule is policy: the kernel validator admits the spec,
+        # the builder builds it, and dispatch alone declines it.
+        declined = _one_wave(warp_threads_k=1)
+        self.assertEqual(is_valid_spec(declined, arch=ARCH), (True, ""))
+        self.assertIn(declined.kernel_name(), build_gdn_decode(declined, ARCH).name)
+        self.assertFalse(is_dispatchable_spec(declined, arch=ARCH)[0])
+        # A spec the kernel refuses is refused for that reason first.
+        bad = dc.replace(declined, head_k_dim=100)
+        self.assertEqual(is_dispatchable_spec(bad, arch=ARCH), is_valid_spec(bad, ARCH))
+        self.assertFalse(is_valid_spec(bad, ARCH)[0])
 
     def test_at_dk256_one_wave_admits_only_auto_streaming_its_rows(self):
         """Every single-wave fuse_conv row_loads spec at DK = DV = 256 (WTK 1,
@@ -301,7 +295,7 @@ class TestRegisterAdmission(unittest.TestCase):
                         gate, state_dtype, 256, "bf16", wtk, norm, variant
                     )
                     for spec in (auto, row_loads_forced(auto)):
-                        ok, why = is_valid_spec(spec, arch=ARCH)
+                        ok, why = is_dispatchable_spec(spec, arch=ARCH)
                         fits = spec is auto and variant == "heavy" and wtk >= 8
                         self.assertIs(ok, fits, why)
                         if not ok:
@@ -636,11 +630,11 @@ class TestEmission(unittest.TestCase):
         for spec in refused:
             self.assertIsNotNone(register_error(spec), spec.kernel_name())
         for spec in admitted:
-            self.assertTrue(is_valid_spec(spec)[0], is_valid_spec(spec)[1])
+            self.assertTrue(
+                is_dispatchable_spec(spec)[0], is_dispatchable_spec(spec)[1]
+            )
         outcomes = compile_each(
-            [build_register_refused_gdn_decode(spec) for spec in refused]
-            + [build_gdn_decode(spec) for spec in admitted],
-            ARCH,
+            [build_gdn_decode(spec) for spec in refused + admitted], ARCH
         )
         for spec, outcome in zip(refused + admitted, outcomes):
             with self.subTest(spec=spec.kernel_name()):

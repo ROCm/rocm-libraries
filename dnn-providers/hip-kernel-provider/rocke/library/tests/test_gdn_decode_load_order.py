@@ -49,6 +49,7 @@ if sys.path and sys.path[0] != _LIB_ROOT:
 from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_bases  # noqa: E402
 from dispatch.gdn.axes import AUTO_DEFAULTS  # noqa: E402
 from dispatch.gdn.gfx950 import spec_id_for  # noqa: E402
+from dispatch.gdn.rules import is_dispatchable_spec  # noqa: E402
 from kernels.gfx950.gdn_decode import (  # noqa: E402
     GdnDecodeSpec,
     build_gdn_decode,
@@ -297,7 +298,7 @@ def test_late_row_inputs_predicate_and_load_order(case):
 def test_row_loads_forces_the_order_on_one_wave_with_fuse_conv(case, order):
     overrides, auto_late = _PREDICATE_CASES[case]
     spec = dc.replace(GdnDecodeSpec(), **dict(_ONE_WAVE, **overrides), row_loads=order)
-    ok, why = is_valid_spec(spec, arch=_ARCH)
+    ok, why = is_dispatchable_spec(spec, arch=_ARCH)
     if order == "first" and case in _FIRST_REFUSED:
         assert not ok and why.startswith("register demand"), why
         return
