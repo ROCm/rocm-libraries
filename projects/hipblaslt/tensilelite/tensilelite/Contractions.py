@@ -24,7 +24,7 @@
 
 from .ExecutionPolicy import isPersistent, isStreamK, isPersistentDataParallel, normalize_execution_policy
 
-from typing import Dict
+from typing import Dict, Optional, Sequence
 
 from .Activation import ActivationType
 from . import Hardware
@@ -1246,11 +1246,28 @@ class Solution:
         return rv
 
     @classmethod
-    def RecordFromOriginalState(cls, d, srcName="", deviceInfo=None):
+    def RecordFromOriginalState(
+        cls, d: dict, srcName: str = "", deviceInfo: Optional[Sequence] = None
+    ) -> "Solution":
         """The library record FromOriginalState writes, without the OriginalSolution.
 
         Fills in d['ISA'] and d['CUCount'] as FromOriginalState does, so the
-        OriginalSolution built from d afterwards sees the same state.
+        OriginalSolution built from d afterwards sees the same state. A state
+        without a SolutionUID gets one drawn for this build, and
+        ``solutionUidStored`` records which of the two the record holds.
+
+        Args:
+            d: Solution state from a logic file. Updated in place.
+            srcName: Logic file the state came from, used in error messages.
+            deviceInfo: Device entry of the logic file; element 1 names the
+                architecture when ``d`` has no ISA.
+
+        Returns:
+            The library record for ``d``.
+
+        Raises:
+            ValueError: If the stored SolutionUID is malformed.
+            KeyError: If ``d`` lacks a key the record needs, such as ProblemType.
         """
         rv = cls()
 
@@ -1281,6 +1298,7 @@ class Solution:
             rv.solutionUid = read_solution_uid(d)
         except (TypeError, ValueError) as error:
             raise ValueError(f"{srcName}: bad SolutionUID: {error}") from error
+        rv.solutionUidStored = "SolutionUID" in d
 
         info = cls.ReadOriginalInfo(d)
         rv.libraryLogicIndex = int(info.get("SolutionIndex", -1))

@@ -105,8 +105,11 @@ whose solution has no `SolutionUID`, it assigns a UID for that build only and
 does not write it back to the file. Uniqueness across the shipped logic tree
 is checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
 (`tox -e logic-corpus`), and `TensileCreateLibrary` fails when one
-architecture's assembled library holds a zero UID or maps a UID to two
-solution indices. The error names the logic file of each solution.
+architecture's assembled library holds a stored UID that is zero or maps to
+two solution indices. The error names the logic file of each solution. A UID
+assigned for the build that matches a UID already in that architecture's
+library is drawn again, so logic files without stored UIDs, such as
+hipSPARSELt's, build as before.
 
 ## Runtime lookup
 
