@@ -244,9 +244,9 @@ class Greedy {
         for (const AffinitySet& set : context_.constraints.affinitySets()) {
             for (size_t i = 1; i < set.members.size(); ++i) {
                 if (offsets.relate(set.members.front(), set.members[i], 0)) continue;
-                error_ = "a merge needs " + valueName(set.members[i]) + " and " +
-                         valueName(set.members.front()) +
-                         " on one register, but an operand needs them apart";
+                error_ = valueName(set.members[i]) + " and " + valueName(set.members.front()) +
+                         " need one register, as " + describeAffinity(set) +
+                         " do, but an operand needs them apart";
                 return false;
             }
         }

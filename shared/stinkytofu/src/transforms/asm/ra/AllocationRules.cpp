@@ -239,7 +239,13 @@ void AllocationRules::addRelations(const Function& function, std::vector<TupleRu
                                    std::vector<AffinitySet>& affinitySets) const {
     for (const AllocationRule& rule : rules_) {
         if (rule.status != RuleStatus::Active || !rule.addRelations) continue;
+        // Tagged here rather than by the rule, as pins and preferences are.
+        const size_t before = affinitySets.size();
         rule.addRelations(function, tupleRuns, affinitySets);
+        for (size_t i = before; i < affinitySets.size(); ++i) {
+            affinitySets[i].origin = AffinitySet::Origin::Rule;
+            affinitySets[i].rule = rule.name;
+        }
     }
 }
 

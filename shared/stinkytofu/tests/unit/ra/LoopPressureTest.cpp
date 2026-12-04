@@ -159,6 +159,25 @@ TEST_F(LoopPressureTest, AFieldWithNoBankSlotCountsAsAScale) {
     EXPECT_EQ(count(measured.front(), PressureKind::Scale), 4u);
 }
 
+TEST_F(LoopPressureTest, ASwmmacIndexIsAFragment) {
+    // A v_swmmac's accumulator is its read-write destination; its src2 is the
+    // sparse index, read as A and B are. The destination is carried round, so
+    // where the swmmac reads, A's 8, B's 16, the index and D's 8 are live.
+    singleLoop();
+    AsmIRBuilder builder(*loop, kRaTestArch);
+    StinkyInstruction* swmmac =
+        builder.create(getMCIDByUOp(GFX::v_swmmac_f32_16x16x64_f16, kRaTestArch));
+    swmmac->addDestReg(StinkyRegister("v", 0, 8));
+    swmmac->addSrcReg(StinkyRegister("v", 256, 8));
+    swmmac->addSrcReg(StinkyRegister("v", 512, 16));
+    swmmac->addSrcReg(StinkyRegister("v", 600, 1));
+
+    const std::vector<LoopPressure> measured = measure();
+    ASSERT_EQ(measured.size(), 1u);
+    EXPECT_EQ(count(measured.front(), PressureKind::Accumulator), 8u);
+    EXPECT_EQ(count(measured.front(), PressureKind::Fragment), 25u);
+}
+
 TEST_F(LoopPressureTest, AFragmentWrittenForTheNextTripIsAFragment) {
     // The WMMA reads A through the header's merge, and the loop then writes the
     // next trip's A. Those writes are named by no WMMA, but they flow into the

@@ -1315,6 +1315,46 @@ TEST_F(Gfx1250AllocationRulesTest, ASwmmacIndexIsNoAccumulatorToPair) {
     EXPECT_TRUE(setup.constraints().preferences().empty()) << setup.constraints().toString();
 }
 
+TEST_F(Gfx1250AllocationRulesTest, ProducerPinAccumulatorLeavesASwmmacIndexFree) {
+    // The pin finds the accumulator as the pairing does: a v_swmmac's is its
+    // read-write destination, and its src2 is the index, free like A and B.
+    BasicBlock* entry = block("entry");
+    defineTuple(entry, /*base=*/100);
+    AsmIRBuilder builder(*entry, kRaTestArch);
+    StinkyInstruction* index = builder.create(getMCIDByUOp(GFX::v_mov_b32, kRaTestArch));
+    index->addDestReg(StinkyRegister("v", 400, 1));
+    index->addSrcReg(StinkyRegister(0));
+    StinkyInstruction* swmmac = createSwmmacF16(entry, /*dst=*/100, /*a=*/300, /*b=*/320,
+                                                /*index=*/400);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {},
+                          gfx1250RulesWith({kPinAccumulatorRule}));
+    const StinkySSAValue* d = ssaDefinedValue(*swmmac, 0);
+    ASSERT_NE(d, nullptr);
+    EXPECT_TRUE(setup.constraints().isPinned(d->valueId()));
+    const StinkySSAValue* read = ssaDefinedValue(*index, 0);
+    ASSERT_NE(read, nullptr);
+    EXPECT_FALSE(setup.constraints().isPinned(read->valueId()));
+}
+
+TEST_F(Gfx1250AllocationRulesTest, AMatrixInstructionMissingAnOperandIsLeftAlone) {
+    // Fewer operands than fields leaves no way to be sure which is C, so the
+    // overlap rule says nothing of it rather than guess.
+    BasicBlock* entry = block("entry");
+    AsmIRBuilder builder(*entry, kRaTestArch);
+    StinkyInstruction* wmma =
+        builder.create(getMCIDByUOp(GFX::v_wmma_f32_16x16x32_bf16, kRaTestArch));
+    wmma->addDestReg(StinkyRegister("v", 100, 8));
+    wmma->addSrcReg(StinkyRegister("v", 300, 8));
+    wmma->addSrcReg(StinkyRegister("v", 320, 8));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    const OperandOverlap overlap = overlapOf(*func, *wmma);
+    EXPECT_TRUE(overlap.readLate.empty());
+    EXPECT_TRUE(overlap.inPlace.empty());
+}
+
 TEST_F(Gfx1250AllocationRulesTest, WithoutTheRuleCompactionWritesTheDestinationOverA) {
     // Why the rule exists, stated as a test. A, B and C are packed into
     // v[0:23] and all die at the WMMA, so half-open ranges let the destination
@@ -1416,7 +1456,11 @@ TEST_F(Gfx1250AllocationRulesTest, TheVerifierRefusesADestinationPartWayOverItsA
                        gfx1250RulesWithOnlyTheOverlapRule());
     const AllocationVerificationResult checked = verifyAllocation(*func, shifted, on.context());
     EXPECT_FALSE(checked.ok());
-    EXPECT_TRUE(contains(checked.toString(), "must share one colour")) << checked.toString();
+    // The refusal names the rule that tied them, not a merge.
+    EXPECT_TRUE(contains(checked.toString(),
+                         "; a source MatrixDestinationOverlap has written over in place and its "
+                         "destination must share one colour"))
+        << checked.toString();
 }
 
 TEST_F(Gfx1250AllocationRulesTest, TheAuditFindsAProducerThatWritesDOverA) {

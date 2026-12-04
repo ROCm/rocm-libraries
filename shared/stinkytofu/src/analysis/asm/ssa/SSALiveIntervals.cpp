@@ -539,18 +539,22 @@ SSALiveIntervals SSALiveIntervals::withEarlierStarts(
     for (const auto& [id, start] : earliestStart) {
         if (id == kInvalidSSAValueID || id >= adjusted.byValue_.size()) continue;
         const LiveRange& range = adjusted.byValue_[id];
-        if (range.empty()) continue;
+        if (range.empty() || range.covers(start)) continue;  // already live by then
 
+        // The definition's segment is the first to start after the slot. It
+        // need not be the first in slot order: a block that reads the value
+        // may be laid out before the one that defines it.
         const std::span<const LiveSegment> segments = range.segments();
-        if (start >= segments.front().start) continue;  // already live by then
+        const auto definition =
+            std::find_if(segments.begin(), segments.end(),
+                         [start](const LiveSegment& segment) { return segment.start > start; });
+        if (definition == segments.end()) continue;
 
-        // Segments are immutable once built, so rebuild the range with the
-        // first one reaching further back and the rest carried over.
+        // Segments are immutable once built, so rebuild the range with that
+        // one reaching further back and the rest carried over.
         LiveRange widened;
-        widened.addSegment(start, segments.front().end);
-        for (size_t i = 1; i < segments.size(); ++i) {
-            widened.addSegment(segments[i].start, segments[i].end);
-        }
+        for (auto segment = segments.begin(); segment != segments.end(); ++segment)
+            widened.addSegment(segment == definition ? start : segment->start, segment->end);
         widened.finalize();
         adjusted.byValue_[id] = std::move(widened);
         changed = true;
@@ -568,6 +572,8 @@ SSALiveIntervals SSALiveIntervals::withLiveAt(
     bool changed = false;
     for (const auto& [id, slot] : liveAt) {
         if (id == kInvalidSSAValueID || id >= adjusted.byValue_.size()) continue;
+        // A slot past the function names no point of it.
+        if (slot >= adjusted.slots_.slotCount()) continue;
         const LiveRange& range = adjusted.byValue_[id];
         if (range.empty() || range.covers(slot)) continue;
 

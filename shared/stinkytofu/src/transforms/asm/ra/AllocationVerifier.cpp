@@ -261,8 +261,7 @@ AllocationVerificationResult verifyAllocation(const Function& function,
             if (physical == first) continue;
             error(prefix + "affinity {" + joinIds(set.members) + "}: " + valueName(id) + " is " +
                   regKeyToString(physical) + " but " + valueName(firstId) + " is " +
-                  regKeyToString(first) +
-                  "; a merge and its incoming values must share one colour");
+                  regKeyToString(first) + "; " + describeAffinity(set) + " must share one colour");
             break;
         }
     }
