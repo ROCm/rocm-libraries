@@ -2053,7 +2053,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         s.raggedOffsetOf[FLYDSL_SDPA_RDNA_K_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_UID;
         s.raggedOffsetOf[FLYDSL_SDPA_RDNA_V_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_UID;
     });
-    add("HeadMajorPacking", [](SdpaGraphSpec& s) { s.layout = SdpaLayout::BHSD; });
+    add("OverlappingQuerySequenceStride", [](SdpaGraphSpec& s) {
+        s.querySequenceStride = 8;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    });
     // The LSE: dense beside packed operands, or packed other than Q is.
     add("DenseLse", [](SdpaGraphSpec& s) { s.packedStats = false; });
     add("LseThroughTheKeyTable",
@@ -2116,9 +2119,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         padThePackedSlots(s);
         s.raggedOffsetBatchStride = 2;
     });
-    add("HeadMajorPackingWithLengths", [](SdpaGraphSpec& s) {
+    add("OverlappingQuerySequenceStrideWithLengths", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);
-        s.layout = SdpaLayout::BHSD;
+        s.querySequenceStride = 8;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
     });
     add("LseHeadSeqOverlapWithLengths", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);

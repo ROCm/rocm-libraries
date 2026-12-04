@@ -6546,6 +6546,57 @@ TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPre
     EXPECT_TRUE(aiwMatches(padded, makeAiwKernel("bf16", 64, 0)));
 }
 
+TEST(TestFlydslSdpaPackedGraph, ServesHeadMajorPackedOperands)
+{
+    for(const bool withLengths : {false, true})
+    {
+        SCOPED_TRACE(withLengths ? "with lengths" : "compact");
+        auto spec = packedSpec();
+        spec.layout = SdpaLayout::BHSD;
+        if(withLengths)
+        {
+            setPadding(spec, {100, 37}, {90, 64});
+        }
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto rdnaBound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+        ASSERT_TRUE(rdnaBound.has_value());
+        EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_RDNA,
+                                  fixture.context(),
+                                  makeFlydslSdpaRdnaKernel("bf16", 64, 0),
+                                  *rdnaBound));
+        const auto aiwBound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+        ASSERT_TRUE(aiwBound.has_value());
+        EXPECT_EQ(matchesKernel(
+                      FLYDSL_SDPA_AIW, fixture.context(), makeAiwKernel("bf16", 64, 0), *aiwBound),
+                  !withLengths);
+    }
+    {
+        SCOPED_TRACE("seqused_k only");
+        auto spec = packedSpec();
+        spec.layout = SdpaLayout::BHSD;
+        setPadding(spec, {100, 37}, {90, 64});
+        spec.omitSeqLenQ = true;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto rdnaBound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+        ASSERT_TRUE(rdnaBound.has_value());
+        EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_RDNA,
+                                  fixture.context(),
+                                  makeFlydslSdpaRdnaKernel("bf16", 64, 0),
+                                  *rdnaBound));
+        const auto aiwBound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+        ASSERT_TRUE(aiwBound.has_value());
+        EXPECT_TRUE(matchesKernel(
+            FLYDSL_SDPA_AIW, fixture.context(), makeAiwKernel("bf16", 64, 0), *aiwBound));
+    }
+    auto overlapping = packedSpec();
+    overlapping.layout = SdpaLayout::BHSD;
+    overlapping.querySequenceStride = 8;
+    overlapping.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    const GraphFixture overlappingFixture(buildFlydslSdpaRdnaGraph(overlapping));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, overlappingFixture.context()).has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, overlappingFixture.context()).has_value());
+}
+
 /// The shared packed decline table (sdpaPackedDeclines), on a packed graph the matcher
 /// accepts.
 std::vector<SdpaFieldDecline> packedDeclines()
