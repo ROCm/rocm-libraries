@@ -102,10 +102,6 @@ def test_gfx1250_ga_profile_branches(combo: dict) -> None:
         assert params["LDSSegmentBRotate"].values == [0, 1]
         strict = combo["arch"].startswith("gfx1250-strict")
         assert params["PrefetchGL2SAddr"].values == ([False] if strict else [False, True])
-        if profile._mx_block():
-            assert params["MXScaleVgprInterleaveExtraVgpr"].values == [False, True]
-        else:
-            assert "MXScaleVgprInterleaveExtraVgpr" not in params
 
 
 _FLAT_CD_SHAPES = [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]]
