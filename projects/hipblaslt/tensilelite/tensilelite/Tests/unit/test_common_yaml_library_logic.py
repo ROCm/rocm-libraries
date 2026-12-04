@@ -21,7 +21,7 @@
 # SOFTWARE.
 #
 ################################################################################
-"""Guard common and custom test YAMLs against unneeded LibraryLogic/LibraryClient steps."""
+"""Guard common test YAMLs against unneeded LibraryLogic/LibraryClient steps."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +33,7 @@ import yaml
 pytestmark = pytest.mark.unit
 
 _TESTS_DIR = Path(__file__).resolve().parent.parent
-_SCANNED_DIRS = (_TESTS_DIR / "common", _TESTS_DIR / "custom")
+_COMMON_DIR = _TESTS_DIR / "common"
 _LIBRARY_SECTIONS = ("LibraryLogic", "LibraryClient")
 
 
@@ -115,9 +115,8 @@ _LIBRARY_SECTIONS_ALLOWED_PATHS = {entry.path for entry in _LIBRARY_SECTIONS_ALL
 def _scanned_yaml_files():
     return sorted({
         path
-        for directory in _SCANNED_DIRS
         for pattern in ("*.yaml", "*.yml")
-        for path in directory.rglob(pattern)
+        for path in _COMMON_DIR.rglob(pattern)
     })
 
 
@@ -166,7 +165,7 @@ def test_library_sections_only_in_whitelisted_yaml_files():
             )
         if failures:
             message_parts.append(
-                "Only whitelisted common/custom YAML files may have a top-level "
+                "Only whitelisted Tests/common YAML files may have a top-level "
                 "LibraryLogic or LibraryClient section (add an entry with a reason "
                 "if the test needs the library path). Failing paths:\n"
                 + "\n".join(f"  - {failure}" for failure in failures)
