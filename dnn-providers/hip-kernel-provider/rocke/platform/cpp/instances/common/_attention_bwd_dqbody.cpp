@@ -844,7 +844,7 @@ void softmax_grad_t(Step* t, B* b, V* s_acc, V* dp_acc, V k0, bool edge, V* out)
 
 void run_kv_step(Step* t,
                  B* b,
-                 V const* dq,
+                 const V* dq,
                  const rocke_attn_bwd_row_slab_t* k_slab,
                  const rocke_attn_bwd_row_slab_t* v_slab,
                  V k0,
@@ -940,7 +940,7 @@ void run_kv_step(Step* t,
 
 void store_dq(Step* t,
               B* b,
-              V const* dq,
+              const V* dq,
               V mult,
               const rocke_attn_bwd_row_slab_t* dq_slab,
               V head_step,
