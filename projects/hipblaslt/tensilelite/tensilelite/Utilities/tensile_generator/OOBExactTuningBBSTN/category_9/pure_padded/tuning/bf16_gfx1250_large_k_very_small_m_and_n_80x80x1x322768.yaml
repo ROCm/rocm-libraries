@@ -64,7 +64,7 @@ BenchmarkProblems:
     ForkParameters:
     - UseSgprForGRO: [0]
     - ForceDisableShadowInit: [true]
-    - MatrixInstruction: [[16, 16, 32, 1, 1, 5, 2, 1, 2]]
+    - MatrixInstruction: [[16, 16, 32, 1, 1, 5, 1, 1, 4]]
     - DepthU: [128]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
@@ -101,7 +101,8 @@ BenchmarkProblems:
     - AssertFree0ElementMultiple: [8]
     - GlobalSplitU: [-1]
     - GlobalSplitUAlgorithm: [MultipleBuffer]
-    - GlobalSplitUCoalesced: [true]
+    - GlobalSplitUCoalesced: [false]
+    - TDMStoreInst: [true]
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null
