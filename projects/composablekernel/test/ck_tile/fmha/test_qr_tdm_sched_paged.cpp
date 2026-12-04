@@ -21,29 +21,9 @@ namespace {
 
 using namespace ck_tile;
 
-// Instantiate both pipelines on the same problem so their names can be
-// compared. The geometry is the only one this release supports:
-// hdim=128, hdim_v=128, kM0=128, kN0=128, kK0=32, kN1=128, kK1=32.
-using TestProblem = ck_tile::test::Model<128, false, false, false, bf16_t, 128, 128>::Problem;
-using TestPolicy  = ck_tile::test::Policy<TestProblem>;
-
-using DensePipelineForTest = BlockFmhaPipelineQRKSVSTdmSched<TestProblem, TestPolicy>;
-using PagedPipelineForTest =
-    BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched<TestProblem, false, TestPolicy>;
-
-TEST(QrTdmSchedPaged, PipelineNameDiffersFromDense)
-{
-    constexpr const char* paged = PagedPipelineForTest::name;
-    constexpr const char* dense = DensePipelineForTest::name;
-    ASSERT_NE(paged, nullptr);
-    ASSERT_NE(dense, nullptr);
-    EXPECT_STRNE(paged, dense)
-        << "paged and dense qr_tdm_sched share a name; codegen blobs will collide";
-}
-
 // ---------------------------------------------------------------------------
-// Shared harness for Task 4/5/6/7/8: run the dense and paged qr_tdm_sched
-// kernels on identical logical Q/K/V content and compare the outputs.
+// Shared harness: run the dense and paged qr_tdm_sched kernels on identical
+// logical Q/K/V content and compare the outputs.
 // ---------------------------------------------------------------------------
 
 using Data              = ck_tile::bf16_t;
@@ -221,20 +201,19 @@ template <bool Group, bool Mask, bool Lse>
 using BaseModelFor =
     typename ck_tile::test::Model<kHeadDim, Group, Mask, Lse, Data, kHeadDim, kHeadDimV>::Problem;
 
-// ck_tile::test::Model has no Sink parameter of its own (every call site in
-// this file predates sink support) and always builds its Traits with
-// kHasSink=false. Reuse every other field off BaseModelFor via inheritance
-// and override only kHasSink, so the dense problem's own Traits (not just
-// the paged specialization below) actually compiles in the kHasSink==true
-// branches instead of silently leaving them dead code, which is exactly the
-// gap Task 6 found for masking one level removed.
-template <bool Group, bool Mask, bool Sink, bool Lse>
+// ck_tile::test::Model has no Sink or key-padding parameter and always builds
+// its Traits with kHasSink=false and kPadSeqLenK=true. Reuse every other field off BaseModelFor via
+// inheritance and override only kHasSink, so the dense problem's own Traits (not just the paged
+// specialization below) actually compiles in the kHasSink==true branches instead of silently
+// leaving them dead code.
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
 struct TraitsFor : BaseModelFor<Group, Mask, Lse>::Traits
 {
-    static constexpr bool kHasSink = Sink;
+    static constexpr bool kHasSink    = Sink;
+    static constexpr bool kPadSeqLenK = KPad;
 };
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
 using ProblemFor = ck_tile::BlockFmhaPipelineProblem<
     typename BaseModelFor<Group, Mask, Lse>::QDataType,
     typename BaseModelFor<Group, Mask, Lse>::KDataType,
@@ -252,78 +231,77 @@ using ProblemFor = ck_tile::BlockFmhaPipelineProblem<
     typename BaseModelFor<Group, Mask, Lse>::AttentionVariant,
     typename BaseModelFor<Group, Mask, Lse>::FmhaMask,
     BaseModelFor<Group, Mask, Lse>::kUseTrLoad,
-    TraitsFor<Group, Mask, Sink, Lse>>;
+    TraitsFor<Group, Mask, Sink, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
-using PolicyFor = ck_tile::test::Policy<ProblemFor<Group, Mask, Sink, Lse>>;
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+using PolicyFor = ck_tile::test::Policy<ProblemFor<Group, Mask, Sink, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
 using DensePipelineFor =
-    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<ProblemFor<Group, Mask, Sink, Lse>,
-                                             PolicyFor<Group, Mask, Sink, Lse>>;
+    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<ProblemFor<Group, Mask, Sink, Lse, KPad>,
+                                             PolicyFor<Group, Mask, Sink, Lse, KPad>>;
 
-// FmhaFwdPagedKVKernel reads FmhaPipeline::Problem::kIsPagedKV (and
-// ::kDoFp8StaticQuant) directly to pick its kargs layout (CommonPageBlockTableKargs
-// vs CacheBatchIdxKargs, etc). ProblemFor's Traits (TraitsFor above) does not
-// define either flag.
-//
-// TileFmhaFwdPagedKVTraits (the traits type the *other*, PageBlockNavigator-based
-// paged pipelines pair with BlockFmhaFwdPagedKVPipelineProblem) does define them,
-// but it is missing kHasDropout/QScaleEnum, which the generic BlockFmhaPipelineProblem
-// our dense Problem (and this pipeline) is built on reads unconditionally -- so it
-// cannot be dropped in as a straight replacement here. Instead, derive from the
-// dense Problem's own Traits type (which already carries kHasSink=Sink) and add
-// just the two extra flags on top; plain inheritance keeps every member
-// BlockFmhaPipelineProblem already relies on, and the derived class's own
-// kDoFp8StaticQuant/kIsPagedKV are picked up by BlockFmhaPipelineProblem's
-// detail::traits_has_* detection.
-template <bool Group, bool Mask, bool Sink, bool Lse>
-struct PagedTraitsFor : ProblemFor<Group, Mask, Sink, Lse>::Traits
-{
-    static constexpr bool kDoFp8StaticQuant = false;
-    static constexpr bool kIsPagedKV        = true;
-};
+// The problem and traits types the pagedkv_prefill codegen instantiates, with the flags of
+// ProblemFor.
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+using PagedTraitsFor =
+    ck_tile::TileFmhaFwdPagedKVTraits<ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadSeqLenQ,
+                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadSeqLenK,
+                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadHeadDimQ,
+                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadHeadDimV,
+                                      false, // kHasLogitsSoftCap
+                                      ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                                      false, // kHasBiasGrad
+                                      Lse,
+                                      true,  // kIsPagedKV
+                                      false, // kDoFp8StaticQuant
+                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kBlockPerCu,
+                                      false, // kSkipMinSeqlenQ
+                                      Sink>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
-using PagedProblemFor = ck_tile::BlockFmhaPipelineProblem<
-    typename ProblemFor<Group, Mask, Sink, Lse>::QDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::KDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::VDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::SaccDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::SMPLComputeDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::BiasDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::RandValOutputDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::LSEDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::PDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::OaccDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::ODataType,
-    typename ProblemFor<Group, Mask, Sink, Lse>::BlockFmhaShape,
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+using PagedProblemFor = ck_tile::BlockFmhaFwdPagedKVPipelineProblem<
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::QDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::KDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::VDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::SaccDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::SMPLComputeDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::BiasDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::LSEDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::PDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::OaccDataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::ODataType,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::BlockFmhaShape,
     Group,
-    typename ProblemFor<Group, Mask, Sink, Lse>::AttentionVariant,
-    typename ProblemFor<Group, Mask, Sink, Lse>::FmhaMask,
-    ProblemFor<Group, Mask, Sink, Lse>::kUseTrLoad,
-    PagedTraitsFor<Group, Mask, Sink, Lse>>;
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::AttentionVariant,
+    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::FmhaMask,
+    PagedTraitsFor<Group, Mask, Sink, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
-using PagedPolicyFor = ck_tile::test::Policy<PagedProblemFor<Group, Mask, Sink, Lse>>;
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+using PagedPolicyFor = ck_tile::test::Policy<PagedProblemFor<Group, Mask, Sink, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool Gappy = false>
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
 using PagedPipelineFor =
-    ck_tile::BlockFmhaFwdPagedKVPipelineQRKSVSTdmSched<PagedProblemFor<Group, Mask, Sink, Lse>,
-                                                       Gappy,
-                                                       PagedPolicyFor<Group, Mask, Sink, Lse>>;
+    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<PagedProblemFor<Group, Mask, Sink, Lse, KPad>,
+                                             PagedPolicyFor<Group, Mask, Sink, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
-using DenseKernelFor = ck_tile::FmhaFwdKernel<DensePipelineFor<Group, Mask, Sink, Lse>, Epilogue>;
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+using DenseKernelFor =
+    ck_tile::FmhaFwdKernel<DensePipelineFor<Group, Mask, Sink, Lse, KPad>, Epilogue>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse>
+template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
 using PagedKernelFor =
-    ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<Group, Mask, Sink, Lse>, Epilogue>;
+    ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<Group, Mask, Sink, Lse, KPad>, Epilogue>;
 
-// Gappy group mode runs the variant that accepts any kv_l2p_offset (no sink).
-template <bool Mask>
-using PagedGappyKernelFor =
-    ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<true, Mask, false, false, true>, Epilogue>;
+// The codegen blob name carries the pipeline name, so the paged instances must not share
+// the dense one.
+TEST(QrTdmSchedPaged, PipelineNameDiffersFromDense)
+{
+    constexpr const char* paged = PagedPipelineFor<false, false, false, false>::name;
+    constexpr const char* dense = DensePipelineFor<false, false, false, false>::name;
+    EXPECT_STREQ(paged, "qr_pagedkv_tdm_sched");
+    EXPECT_STREQ(dense, "qr_tdm_sched");
+}
 
 template <typename Kernel>
 void LaunchDirect(const typename Kernel::Kargs& kargs,
@@ -341,7 +319,7 @@ void LaunchDirect(const typename Kernel::Kargs& kargs,
 // on whether it should run the paged kernel, whether a mask is active,
 // whether the compile-time sink branches are present, and whether LSE is
 // written out.
-template <bool IsPaged, bool Mask, bool Sink, bool Lse>
+template <bool IsPaged, bool Mask, bool Sink, bool Lse, bool KPad = true>
 FwdResult LaunchBatch(int batch,
                       int nhead,
                       int seqlen_q,
@@ -524,7 +502,7 @@ FwdResult LaunchBatch(int batch,
         args.mask_type         = mask_type;
         args.min_seqlen_q      = 0;
 
-        using Kernel        = PagedKernelFor<false, Mask, Sink, Lse>;
+        using Kernel        = PagedKernelFor<false, Mask, Sink, Lse, KPad>;
         auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<Kernel>(args);
         LaunchDirect<Kernel>(kargs, stream, grids);
     }
@@ -577,7 +555,7 @@ FwdResult LaunchBatch(int batch,
         args.sink_size         = sink_size;
         args.mask_type         = mask_type;
 
-        using Kernel        = DenseKernelFor<false, Mask, Sink, Lse>;
+        using Kernel        = DenseKernelFor<false, Mask, Sink, Lse, KPad>;
         auto [kargs, grids] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
         LaunchDirect<Kernel>(kargs, stream, grids);
     }
@@ -614,10 +592,8 @@ FwdResult LaunchBatch(int batch,
     return result;
 }
 
-// Group-mode (variable seqlen per batch) dense/paged launcher. Fixed to a
-// single head (nhead=1) since the brief's group signatures take no nhead
-// argument; not exercised by any Task 4 test but kept functional for later
-// tasks.
+// Group-mode (variable seqlen per batch) dense/paged launcher, fixed to a
+// single head (nhead=1).
 template <bool IsPaged, bool Mask = false>
 FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
                       const std::vector<int>& seqlens_k,
@@ -948,224 +924,6 @@ FwdResult run_paged_tdm_sched_group(const std::vector<int>& seqlens_q,
     return LaunchGroup<true>(seqlens_q, seqlens_k, hdim, page_block_size, shuffle);
 }
 
-// Gappy group-mode paged launcher (the gappy pipeline variant). Under is_gappy,
-// seqstart_k_ptr[b] holds each batch's offset into its own page sequence (not a prefix
-// sum) and seqlen_k_ptr[b] its key count. Keys start at physical row l2p_offsets[b], which
-// may be any non-negative value; the gap before it holds finite data the kernel must mask,
-// and the rows after the last key hold NaN so an over-read shows in the output.
-template <bool Mask = false>
-FwdResult run_paged_tdm_sched_group_gappy(const std::vector<int>& seqlens_q,
-                                          const std::vector<int>& seqlens_k,
-                                          const std::vector<int>& l2p_offsets,
-                                          int hdim,
-                                          int page_block_size,
-                                          bool shuffle,
-                                          MaskKind mask_kind = MaskKind::None,
-                                          int window         = 0)
-{
-    if(hdim != kHeadDim)
-        throw std::invalid_argument("harness only supports hdim=128 (fixed tile geometry)");
-    if(seqlens_q.size() != seqlens_k.size() || seqlens_q.size() != l2p_offsets.size())
-        throw std::invalid_argument("seqlens_q/seqlens_k/l2p_offsets size mismatch");
-
-    const int batch      = static_cast<int>(seqlens_q.size());
-    constexpr int nhead  = 1;
-    constexpr int hdim_v = kHeadDimV;
-
-    for(int b = 0; b < batch; ++b)
-    {
-        if(l2p_offsets[b] < 0)
-            throw std::invalid_argument("l2p_offsets[b] must be non-negative");
-    }
-
-    std::vector<int> seqstart_q(static_cast<std::size_t>(batch) + 1, 0);
-    for(int b = 0; b < batch; ++b)
-        seqstart_q[b + 1] = seqstart_q[b] + seqlens_q[b];
-    const int total_q      = seqstart_q[batch];
-    const int max_seqlen_q = *std::max_element(seqlens_q.begin(), seqlens_q.end());
-
-    // Q (and O) stay packed in the ordinary running-prefix-sum convention --
-    // gappy only changes how K/V address into the page pool.
-    std::vector<Data> q(static_cast<std::size_t>(total_q) * kHeadDim);
-    for(int b = 0; b < batch; ++b)
-    {
-        const auto q_local = make_input(1, 1, seqlens_q[b], kHeadDim, b * 3 + 0);
-        std::copy(q_local.begin(),
-                  q_local.end(),
-                  q.begin() + static_cast<std::size_t>(seqstart_q[b]) * kHeadDim);
-    }
-    std::vector<Data> o(static_cast<std::size_t>(total_q) * hdim_v,
-                        ck_tile::type_convert<Data>(0.0f));
-
-    const float scale_s = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
-
-    Buffer<Data> qb(q.size()), ob(o.size());
-    qb.Upload(q);
-    ob.Upload(o);
-    std::vector<std::int32_t> seqstart_q32(seqstart_q.begin(), seqstart_q.end());
-    Buffer<std::int32_t> seqstart_q_buf(seqstart_q32.size());
-    seqstart_q_buf.Upload(seqstart_q32);
-
-    std::vector<std::int32_t> l2p_offset32(l2p_offsets.begin(), l2p_offsets.end());
-    std::vector<std::int32_t> seqlen_k32(seqlens_k.begin(), seqlens_k.end());
-    Buffer<std::int32_t> seqstart_k_buf(l2p_offset32.size()), seqlen_k_buf(seqlen_k32.size());
-    seqstart_k_buf.Upload(l2p_offset32);
-    seqlen_k_buf.Upload(seqlen_k32);
-
-    std::vector<int> pages_per_batch(static_cast<std::size_t>(batch));
-    for(int b = 0; b < batch; ++b)
-        pages_per_batch[b] =
-            (l2p_offsets[b] + seqlens_k[b] + page_block_size - 1) / page_block_size;
-    const int max_pages_per_batch =
-        *std::max_element(pages_per_batch.begin(), pages_per_batch.end());
-    std::vector<int> page_row_start(static_cast<std::size_t>(batch) + 1, 0);
-    for(int b = 0; b < batch; ++b)
-        page_row_start[b + 1] = page_row_start[b] + pages_per_batch[b];
-    const int total_pages = page_row_start[batch];
-
-    const std::vector<std::int32_t> flat_table = [&] {
-        if(shuffle)
-            return make_shuffled_block_table(total_pages);
-        std::vector<std::int32_t> identity(static_cast<std::size_t>(total_pages));
-        std::iota(identity.begin(), identity.end(), 0);
-        return identity;
-    }();
-
-    std::vector<std::int32_t> block_table(static_cast<std::size_t>(batch) * max_pages_per_batch, 0);
-    for(int b = 0; b < batch; ++b)
-        for(int lp = 0; lp < pages_per_batch[b]; ++lp)
-            block_table[static_cast<std::size_t>(b) * max_pages_per_batch + lp] =
-                flat_table[static_cast<std::size_t>(page_row_start[b]) + lp];
-
-    const std::size_t page_elems_k = static_cast<std::size_t>(page_block_size) * kHeadDim;
-    const std::size_t page_elems_v = static_cast<std::size_t>(page_block_size) * hdim_v;
-    // Rows past the end of a batch's keys hold NaN: they must never be read (the TDM view
-    // ends at l2p_offset + seqlen_k), and 0 * NaN == NaN would expose an over-read even
-    // where the score is masked. Gap rows before l2p_offset hold finite data unrelated to
-    // the keys: the first K/V tile may read them and must mask them out, so finite values
-    // are required (as for the generic qr_pagedkv), and leaking them changes the output.
-    const Data sentinel = ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN());
-    std::vector<Data> k_phys(static_cast<std::size_t>(total_pages) * page_elems_k, sentinel);
-    std::vector<Data> v_phys(static_cast<std::size_t>(total_pages) * page_elems_v, sentinel);
-
-    for(int b = 0; b < batch; ++b)
-    {
-        // Same deterministic generator and phase indices as LaunchGroup/the
-        // dense reference, so logical K/V content is bit-identical -- only
-        // its placement in the (gappy) page pool differs.
-        const auto k_local = make_input(1, 1, seqlens_k[b], kHeadDim, b * 3 + 1);
-        const auto v_local = make_input(1, 1, seqlens_k[b], hdim_v, b * 3 + 2);
-        const int gap_rows = std::max(l2p_offsets[b], 1);
-        const auto k_gap   = make_input(1, 1, gap_rows, kHeadDim, 1000 + b * 3 + 1);
-        // A large V makes any leaked gap column visible far above the comparison tolerance.
-        const std::vector<Data> v_gap(static_cast<std::size_t>(gap_rows) * hdim_v,
-                                      ck_tile::type_convert<Data>(64.0f));
-        for(int lp = 0; lp < pages_per_batch[b]; ++lp)
-        {
-            const std::int32_t physical =
-                block_table[static_cast<std::size_t>(b) * max_pages_per_batch + lp];
-            for(int row = 0; row < page_block_size; ++row)
-            {
-                const int phys_row = lp * page_block_size + row;
-                if(phys_row >= l2p_offsets[b] + seqlens_k[b])
-                    continue; // trailing pad: must never be read, left as NaN
-                const bool gap    = phys_row < l2p_offsets[b];
-                const int s       = gap ? phys_row : phys_row - l2p_offsets[b];
-                const auto& k_src = gap ? k_gap : k_local;
-                const auto& v_src = gap ? v_gap : v_local;
-                std::copy(k_src.begin() + static_cast<std::size_t>(s) * kHeadDim,
-                          k_src.begin() + static_cast<std::size_t>(s + 1) * kHeadDim,
-                          k_phys.begin() + static_cast<std::size_t>(physical) * page_elems_k +
-                              static_cast<std::size_t>(row) * kHeadDim);
-                std::copy(v_src.begin() + static_cast<std::size_t>(s) * hdim_v,
-                          v_src.begin() + static_cast<std::size_t>(s + 1) * hdim_v,
-                          v_phys.begin() + static_cast<std::size_t>(physical) * page_elems_v +
-                              static_cast<std::size_t>(row) * hdim_v);
-            }
-        }
-    }
-
-    Buffer<Data> kb(k_phys.size()), vb(v_phys.size());
-    kb.Upload(k_phys);
-    vb.Upload(v_phys);
-    Buffer<std::int32_t> table_buf(block_table.size());
-    table_buf.Upload(block_table);
-
-    const ck_tile::index_t mask_type =
-        static_cast<ck_tile::index_t>(ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
-    const ck_tile::stream_config stream{nullptr, false, 0, 0, 1};
-
-    fmha_fwd_pagedkv_args args{};
-    args.q_ptr    = qb.ptr;
-    args.k_ptr    = kb.ptr;
-    args.v_ptr    = vb.ptr;
-    args.bias_ptr = nullptr;
-    args.lse_ptr  = nullptr;
-    args.o_ptr    = ob.ptr;
-
-    args.block_table_ptr          = table_buf.ptr;
-    args.batch_stride_block_table = max_pages_per_batch;
-    args.page_block_size          = page_block_size;
-    args.is_gappy                 = true; // seqstart_k_ptr[b] is now a per-batch l2p_offset
-    args.cache_batch_idx          = nullptr;
-
-    args.seqstart_q_ptr = seqstart_q_buf.ptr;
-    args.seqstart_k_ptr = seqstart_k_buf.ptr; // per-batch l2p_offset, NOT a prefix sum
-    args.seqlen_k_ptr   = seqlen_k_buf.ptr;   // real per-batch key length
-    args.sink_ptr       = nullptr;
-
-    args.seqlen_q     = max_seqlen_q;
-    args.seqlen_k     = 0; // unused: is_gappy routes seqlen_k through seqlen_k_ptr
-    args.batch        = batch;
-    args.max_seqlen_q = max_seqlen_q;
-    args.hdim_q       = kHeadDim;
-    args.hdim_v       = hdim_v;
-    args.nhead_q      = nhead;
-    args.nhead_k      = nhead;
-
-    args.scale_s         = scale_s;
-    args.scale_p         = 1.0f;
-    args.scale_o         = 1.0f;
-    args.logits_soft_cap = 0.0f;
-
-    args.stride_q    = kHeadDim;
-    args.stride_k    = kHeadDim;
-    args.stride_v    = hdim_v;
-    args.stride_bias = 0;
-    args.stride_o    = hdim_v;
-
-    args.nhead_stride_q    = static_cast<ck_tile::index_t>(total_q) * kHeadDim;
-    args.nhead_stride_k    = static_cast<ck_tile::index_t>(page_block_size) * kHeadDim;
-    args.nhead_stride_v    = static_cast<ck_tile::index_t>(page_block_size) * hdim_v;
-    args.nhead_stride_bias = 0;
-    args.nhead_stride_lse  = 0;
-    args.nhead_stride_o    = static_cast<ck_tile::index_t>(total_q) * hdim_v;
-
-    args.batch_stride_q    = 0; // unused in group mode (addressed via seqstart_q_ptr)
-    args.batch_stride_k    = static_cast<ck_tile::index_t>(nhead) * args.nhead_stride_k;
-    args.batch_stride_v    = static_cast<ck_tile::index_t>(nhead) * args.nhead_stride_v;
-    args.batch_stride_bias = 0;
-    args.batch_stride_lse  = 0;
-    args.batch_stride_o    = 0;
-
-    args.window_size_left  = WindowFor(mask_kind, window).first;
-    args.window_size_right = WindowFor(mask_kind, window).second;
-    args.sink_size         = 0;
-    args.mask_type         = mask_type;
-    args.min_seqlen_q      = 0;
-
-    using Kernel        = PagedGappyKernelFor<Mask>;
-    auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<Kernel>(args);
-    LaunchDirect<Kernel>(kargs, stream, grids);
-
-    std::vector<Data> o_result(o.size());
-    ob.Download(o_result);
-
-    FwdResult result;
-    result.out = Decode(o_result);
-    return result;
-}
-
 FwdResult run_dense_tdm_sched_with_lse(int batch, int nhead, int seqlen_q, int seqlen_k, int hdim)
 {
     return LaunchBatch<false, false, false, true>(
@@ -1301,8 +1059,7 @@ TEST(QrTdmSchedPaged, AttentionSinkMatchesDense)
     // seqlen_q == seqlen_k on purpose. Under MASK_FROM_TOP_LEFT a query tile
     // reads K only up to x_end = min(i_y + kM0, seqlen_k), so with a smaller
     // seqlen_q the mask caps the K range well below seqlen_k and most pages are
-    // never read -- which would defeat the point of testing a paged walk. Task 6
-    // hit exactly that and had to be corrected.
+    // never read -- which would defeat the point of testing a paged walk.
     constexpr int batch = 2, nhead = 4, seqlen_q = 2048, seqlen_k = 2048, hdim = 128;
 
     // sink=128 gives num_sink_loop==1 (prologue jump site);
@@ -1342,9 +1099,8 @@ TEST(QrTdmSchedPaged, AttentionSinkMatchesDense)
     }
 }
 
-// Additive rigor beyond the brief: exercise the group-mode and LSE-output
-// harness paths too (the brief's Step 5/6 tests only cover batch mode without
-// LSE), so run_*_group/run_*_with_lse are not left as untested dead code.
+// Group mode with identical logical content, so the run_*_group harness path
+// is exercised as well.
 TEST(QrTdmSchedPaged, GroupModeMatchesDenseForIdenticalLogicalContent)
 {
     const std::vector<int> seqlens_q{64, 192, 128};
@@ -1366,13 +1122,9 @@ TEST(QrTdmSchedPaged, GroupModeMatchesDenseForIdenticalLogicalContent)
     }
 }
 
-// Group mode: variable seqlen per batch via seqstart_k_ptr. This mirrors the
-// task brief's Step 1 test, with one deviation: the brief's seqlens_k =
-// {128, 1024, 256, 768} includes 128, which is not divisible by
-// page_block_size=256, and this harness (deliberately, see LaunchGroup)
-// throws on that precondition rather than silently mis-sizing pages. Bumped
-// the first entry to 256 so every length is divisible by both page sizes
-// exercised below; the rest is unchanged from the brief.
+// Group mode: variable seqlen per batch via seqstart_k_ptr. Every length is
+// divisible by both page sizes exercised below; LaunchGroup throws otherwise
+// rather than silently mis-sizing pages.
 TEST(QrTdmSchedPaged, GroupModeMatchesDense)
 {
     const std::vector<int> seqlens_q = {64, 300, 128, 512};
@@ -1391,109 +1143,6 @@ TEST(QrTdmSchedPaged, GroupModeMatchesDense)
             ASSERT_EQ(dense.out[i], paged.out[i])
                 << "page_block_size=" << page_block_size << " elem=" << i;
     }
-}
-
-// Group mode, gappy variant: this is the only path in the whole suite that
-// drives kv_l2p_offset to a nonzero value (GroupModeMatchesDense above and
-// GroupModeMatchesDenseForIdenticalLogicalContent both hard-code
-// is_gappy=false, so kv_l2p_offset stays 0 for them and Task 5's new
-// seek()/refresh() shift is never actually exercised by either). Here
-// seqstart_k_ptr carries a nonzero per-batch l2p_offset -- the sequence
-// starts partway (0, 128, or 384 tokens) into its own page pool -- and
-// seqlen_k_ptr carries the real per-batch length. See
-// run_paged_tdm_sched_group_gappy for how the physical layout is built and
-// why the "gap" rows before the offset are provably never read.
-//
-// If kv_l2p_offset were silently dropped back to 0 (the pre-Task-5 bug this
-// test exists to catch), the tracker would read starting at physical row 0
-// of each batch's page pool instead of l2p_offsets[b], landing on the
-// zero-filled gap rows for the batches with a nonzero offset and producing
-// output that does not match dense -- so this test fails loudly rather than
-// vacuously passing on an untested zero offset.
-TEST(QrTdmSchedPaged, GroupModeGappyMatchesDenseWithNonzeroL2pOffset)
-{
-    const std::vector<int> seqlens_q   = {64, 128, 96};
-    const std::vector<int> seqlens_k   = {200, 384, 150};
-    const std::vector<int> l2p_offsets = {0, 128, 384}; // multiples of kN0=128; not all zero
-    constexpr int hdim                 = 128;
-
-    for(int page_block_size : {128, 256})
-    {
-        SCOPED_TRACE(page_block_size);
-        auto dense = run_dense_tdm_sched_group(seqlens_q, seqlens_k, hdim);
-        auto paged = run_paged_tdm_sched_group_gappy(
-            seqlens_q, seqlens_k, l2p_offsets, hdim, page_block_size, /*shuffle=*/true);
-
-        AssertNotAllZero(dense.out, "dense.out");
-        ASSERT_EQ(dense.out.size(), paged.out.size());
-        for(size_t i = 0; i < dense.out.size(); ++i)
-            ASSERT_EQ(dense.out[i], paged.out[i])
-                << "page_block_size=" << page_block_size << " elem=" << i;
-    }
-}
-
-// Gappy offsets are arbitrary in practice (xformers only requires 0 <= start < row length), so
-// the first key of a batch usually sits mid-tile. Covers offsets that are not multiples of
-// kN0 and all mask kinds. With a misaligned offset the KV tiles cover different key ranges
-// than dense, so the softmax accumulation order differs and the outputs match to bf16
-// rounding, not bitwise.
-template <bool Mask>
-void CheckGappyUnaligned(MaskKind mask_kind, int window)
-{
-    // l2p 37: the keys [37, 237) cross a page boundary (page 128) mid-tile.
-    // l2p 129: the first key sits past page 0 (page 128), or crosses 256 (page 256).
-    // l2p 255: one key row in the first page at page 256. 1 and 300: smallest and a
-    // multi-tile offset.
-    const std::vector<int> seqlens_q   = {64, 128, 96, 200, 33, 50};
-    const std::vector<int> seqlens_k   = {200, 384, 150, 700, 130, 90};
-    const std::vector<int> l2p_offsets = {37, 129, 300, 1, 255, 64};
-    constexpr int hdim                 = 128;
-
-    for(int page_block_size : {128, 256})
-    {
-        SCOPED_TRACE(page_block_size);
-        auto dense = LaunchGroup<false, Mask>(
-            seqlens_q, seqlens_k, hdim, page_block_size, false, mask_kind, window);
-        auto paged = run_paged_tdm_sched_group_gappy<Mask>(seqlens_q,
-                                                           seqlens_k,
-                                                           l2p_offsets,
-                                                           hdim,
-                                                           page_block_size,
-                                                           /*shuffle=*/true,
-                                                           mask_kind,
-                                                           window);
-        AssertNotAllZero(dense.out, "dense.out");
-        AssertAllFinite(paged.out, "paged.out");
-        ASSERT_EQ(dense.out.size(), paged.out.size());
-        constexpr float atol = 2e-3f;
-        constexpr float rtol = 1e-2f;
-        float max_abs_diff   = 0.0f;
-        for(size_t i = 0; i < dense.out.size(); ++i)
-        {
-            const float diff = std::abs(dense.out[i] - paged.out[i]);
-            max_abs_diff     = std::max(max_abs_diff, diff);
-            ASSERT_LE(diff, atol + rtol * std::abs(dense.out[i]))
-                << "page_block_size=" << page_block_size << " elem=" << i
-                << " dense=" << dense.out[i] << " paged=" << paged.out[i];
-        }
-        std::cout << "gappy unaligned page_block_size=" << page_block_size
-                  << " max_abs_diff=" << max_abs_diff << std::endl;
-    }
-}
-
-TEST(QrTdmSchedPaged, GroupModeGappyUnalignedL2pOffsetMatchesDense)
-{
-    CheckGappyUnaligned<false>(MaskKind::None, 0);
-}
-
-TEST(QrTdmSchedPaged, GroupModeGappyUnalignedL2pOffsetCausalMatchesDense)
-{
-    CheckGappyUnaligned<true>(MaskKind::Causal, 0);
-}
-
-TEST(QrTdmSchedPaged, GroupModeGappyUnalignedL2pOffsetSlidingWindowMatchesDense)
-{
-    CheckGappyUnaligned<true>(MaskKind::SlidingWindow, 100);
 }
 
 TEST(QrTdmSchedPaged, LseMatchesDenseForIdenticalLogicalContent)
@@ -1527,9 +1176,7 @@ TEST(QrTdmSchedPaged, LseMatchesDenseForIdenticalLogicalContent)
 // argument). Masking changes which logits enter the softmax normalization --
 // masked-out entries are excluded from the LSE sum -- so that test cannot
 // prove paging leaves LSE untouched once a mask is active. Call LaunchBatch
-// directly (Mask=true, Lse=true) to close that gap instead of duplicating the
-// brief's identical-content LSE test under a new name with different shape
-// numbers, which would add no new coverage.
+// directly (Mask=true, Lse=true) to close that gap.
 TEST(QrTdmSchedPaged, LseMatchesDenseUnderCausalMask)
 {
     // seqlen_q == seqlen_k for the same reason as CausalMaskMatchesDense: the
@@ -1644,8 +1291,8 @@ TEST(QrTdmSchedPaged, UnalignedOutputStrideMatchesAlignedLayout)
         ASSERT_EQ(aligned.out[i], unaligned.out[i]) << "elem " << i;
 }
 
-// Additive rigor beyond the brief: confirm the dense baseline itself is
-// numerically correct against the independent CPU reference oracle, so a
+// Confirm the dense baseline itself is numerically correct against the
+// independent CPU reference oracle, so a
 // bitwise dense==paged match above cannot hide both sides being equally
 // wrong. Uses -v=1 (CPU reference) semantics per project convention.
 TEST(QrTdmSchedPaged, DenseMatchesCpuReference)
@@ -1700,6 +1347,59 @@ TEST(QrTdmSchedPaged, DenseMatchesCpuReference)
     const auto metrics = reference::Compare(sequences, expected, outputs, {}, contract);
     EXPECT_TRUE(metrics.passed) << "max_abs_error=" << metrics.max_abs_error
                                 << " min_row_cosine=" << metrics.min_row_cosine;
+}
+
+// Instances without key padding (kPadSeqLenK == false) still need the per-element mask on
+// the tiles the causal diagonal crosses. Both kernels are checked against the CPU reference,
+// which a paged == dense comparison alone would not catch if both skipped the mask.
+TEST(QrTdmSchedPaged, CausalMaskWithoutKeyPaddingMatchesCpuReference)
+{
+    constexpr int batch = 1, nhead = 1, seqlen_q = 512, seqlen_k = 512, hdim = 128;
+    constexpr int page_block_size = 128;
+
+    const auto dense = LaunchBatch<false, true, false, false, false>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::Causal, 0, 0);
+    const auto paged = LaunchBatch<true, true, false, false, false>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, true, MaskKind::Causal, 0, 0);
+
+    const auto q_float = Decode(make_input(batch, nhead, seqlen_q, hdim, 0));
+    const auto k_float = Decode(make_input(batch, nhead, seqlen_k, hdim, 1));
+    const auto v_float = Decode(make_input(batch, nhead, seqlen_k, hdim, 2));
+
+    namespace reference = ck_tile::test::reference;
+    auto view           = [&](const std::vector<float>& values) {
+        return reference::FloatView{
+            values.data(), values.size(), 0, 0, static_cast<std::size_t>(hdim), 1};
+    };
+
+    reference::Sequence sequence;
+    sequence.q               = view(q_float);
+    sequence.k               = view(k_float);
+    sequence.v               = view(v_float);
+    sequence.query_length    = seqlen_q;
+    sequence.key_length      = seqlen_k;
+    sequence.query_heads     = nhead;
+    sequence.kv_heads        = nhead;
+    sequence.query_dimension = hdim;
+    sequence.value_dimension = hdim;
+    sequence.score_scale     = 1.0f / std::sqrt(static_cast<float>(hdim));
+    sequence.is_masked       = [](std::size_t q_row, std::size_t k_col) { return k_col > q_row; };
+
+    const std::vector<reference::Sequence> sequences{sequence};
+    const auto expected = reference::Compute(sequences);
+    const reference::AccuracyContract contract{7, 128};
+    for(const auto* result : {&dense, &paged})
+    {
+        std::vector<reference::Output> outputs(1);
+        outputs[0].o       = view(result->out);
+        const auto metrics = reference::Compare(sequences, expected, outputs, {}, contract);
+        EXPECT_TRUE(metrics.passed)
+            << (result == &paged ? "paged" : "dense") << " max_abs_error=" << metrics.max_abs_error
+            << " min_row_cosine=" << metrics.min_row_cosine;
+    }
+    ASSERT_EQ(dense.out.size(), paged.out.size());
+    for(std::size_t i = 0; i < dense.out.size(); ++i)
+        ASSERT_EQ(dense.out[i], paged.out[i]) << "elem " << i;
 }
 
 } // namespace

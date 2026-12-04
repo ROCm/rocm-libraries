@@ -25,28 +25,6 @@
 
 namespace ck_tile {
 
-namespace detail {
-
-// kUsesTdmAffineDramPath is detected with the shared uses_tdm_affine_dram_path_v
-// (fmha_fwd_kernel_path_markers.hpp). The fixed segmented LDS arena marker has no
-// shared detector; this one is kept in its own sub-namespace.
-namespace pagedkv_kernel {
-
-template <typename T>
-using has_fixed_segmented_lds_arena = decltype(T::kUsesFixedSegmentedLdsArena);
-
-template <typename T>
-static inline constexpr bool uses_fixed_segmented_lds_arena_v = []() {
-    if constexpr(is_detected<has_fixed_segmented_lds_arena, T>::value)
-        return static_cast<bool>(T::kUsesFixedSegmentedLdsArena);
-    else
-        return false;
-}();
-
-} // namespace pagedkv_kernel
-
-} // namespace detail
-
 // TODO: This class is a variant of the existing FmhaFwdSplitKVKernel pipeline.
 //       Refactoring to extract shared logic is recommended as future work.
 template <typename FmhaPipeline_, typename EpiloguePipeline_>
@@ -85,7 +63,7 @@ struct FmhaFwdPagedKVKernel
     static constexpr bool kUsesTdmAffineDramPath =
         detail::uses_tdm_affine_dram_path_v<FmhaPipeline>;
     static constexpr bool kUsesFixedSegmentedLdsArena =
-        detail::pagedkv_kernel::uses_fixed_segmented_lds_arena_v<FmhaPipeline>;
+        detail::uses_fixed_segmented_lds_arena_v<FmhaPipeline>;
     // O is staged in the K0 LDS slot and copied out with async LDS-to-global stores when the
     // O layout allows it (see operator()); other layouts use EpiloguePipeline.
     static constexpr bool kUseAsyncLdsOStore =
@@ -1439,23 +1417,21 @@ struct FmhaFwdPagedKVKernel
                               "qr_pagedkv_tdm_sched is only reachable with paged kv kargs");
 
                 // K/V go through TdmPageTrackers over unpadded per-page views (the TDM box
-                // clamp zero-fills past a view). Only the gappy variant applies
-                // kv_l2p_offset; the host gate sends gappy mode there, and this traps a
-                // direct launch of the default one (assert() is compiled out in Release).
-                constexpr bool kPhysicalRows = FmhaPipeline::kSupportsGappy;
-                if constexpr(kIsGroupMode && !kPhysicalRows)
+                // clamp zero-fills past a view). The pipeline takes no kv_l2p_offset; the
+                // host gate keeps gappy group mode away, and this traps a direct launch
+                // (assert() is compiled out in Release).
+                if constexpr(kIsGroupMode)
                 {
                     if(kargs.is_gappy)
                     {
-                        printf("%s:%d: error: gappy group mode needs the "
-                               "qr_pagedkv_tdm_sched gappy variant\n",
+                        printf("%s:%d: error: qr_pagedkv_tdm_sched does not support gappy "
+                               "group mode\n",
                                __FILE__,
                                __LINE__);
                         __builtin_trap();
                     }
                 }
-                const index_t l2p_offset    = kPhysicalRows ? kv_l2p_offset : 0;
-                const index_t kv_global_len = l2p_offset + kargs.seqlen_k;
+                const index_t kv_global_len = kargs.seqlen_k;
 
                 const auto make_k_view = [&](index_t rows) {
                     return make_naive_tensor_view<address_space_enum::global>(
@@ -1535,8 +1511,7 @@ struct FmhaFwdPagedKVKernel
                                       smem_ptr + Policy::GetLdsOffsetK0(),
                                       smem_ptr + Policy::GetLdsOffsetK1(),
                                       smem_ptr + Policy::GetLdsOffsetV0(),
-                                      smem_ptr + Policy::GetLdsOffsetV1(),
-                                      kv_l2p_offset);
+                                      smem_ptr + Policy::GetLdsOffsetV1());
             }
             else if constexpr(kDoFp8StaticQuant)
             {

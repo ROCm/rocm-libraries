@@ -1657,8 +1657,7 @@ template <ck_tile::index_t HDim_,
           bool kPadDv_,
           bool kSkipMinSeqlenQ_ = false,
           bool kHasSink_        = false,
-          int kOccupancy_       = -1,
-          bool kSupportsGappy_  = false>
+          int kOccupancy_       = -1>
 struct fmha_fwd_pagedkv_traits_
 {
     static constexpr ck_tile::index_t HDim           = HDim_;
@@ -1687,9 +1686,6 @@ struct fmha_fwd_pagedkv_traits_
     // See fmha_fwd_traits_::kOccupancy for rationale (per-tile symbol split
     // to keep occupancy-only variants from colliding at link time).
     static constexpr int kOccupancy = kOccupancy_;
-    // The qr_pagedkv_tdm_sched variant for gappy group mode; part of the traits so its
-    // dispatch symbol does not collide with the default variant's.
-    static constexpr bool kSupportsGappy = kSupportsGappy_;
 };
 
 template <typename Traits_, typename Arch = void>
@@ -1844,16 +1840,14 @@ ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
 
 // qr_pagedkv_tdm_sched loads each kN0 tile from a single page's view, so a tile
 // must not straddle two pages: the rows past the page would be zero-filled instead
-// of read from the next page. Gappy group mode runs the gappy variant
-// (gappy_variant), which accepts any kv_l2p_offset but is only generated
-// without a sink; everything else runs the default variant. Anything declined
-// falls back to the generic paged pipeline.
+// of read from the next page. It takes no kv_l2p_offset either, so gappy group mode
+// (is_gappy; pass false in batch mode, where the flag has no meaning) is declined.
+// Anything declined falls back to the generic paged pipeline.
 inline bool fmha_fwd_pagedkv_tdm_sched_applicable(ck_tile::index_t page_block_size,
                                                   bool is_gappy,
-                                                  bool gappy_variant,
                                                   ck_tile::index_t kN0)
 {
-    return 0 < page_block_size && (page_block_size % kN0) == 0 && is_gappy == gappy_variant;
+    return 0 < page_block_size && (page_block_size % kN0) == 0 && !is_gappy;
 }
 
 struct fmha_fwd_pagedkv_traits

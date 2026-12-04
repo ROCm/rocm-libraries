@@ -40,17 +40,18 @@ struct Fixture
     std::vector<std::int32_t> table{2, 0, 3};
     index_t last_len = 2; // the last page holds 2 of its 4 rows
 
-    auto tracker() const
+    auto tracker(index_t num_blocks) const
     {
         return ck_tile::make_tdm_page_tracker<const Elem>(pool.data(),
                                                           kStride,
                                                           kFixed,
                                                           table.data(),
-                                                          static_cast<index_t>(table.size()),
+                                                          num_blocks,
                                                           kPage,
                                                           make_view(kPage),
                                                           make_view(last_len));
     }
+    auto tracker() const { return tracker(static_cast<index_t>(table.size())); }
     const Elem* page_ptr(index_t logical_page) const
     {
         return pool.data() + table[logical_page] * kStride + kFixed;
@@ -103,5 +104,17 @@ TEST(TdmPageTracker, SaturatesPastLastPage)
         const auto local = t.to_local_window_origin(block, {row, 0});
         EXPECT_GE(local[ck_tile::number<0>{}], f.last_len) << row;
         EXPECT_EQ(t.to_global_window_origin(block, local)[ck_tile::number<0>{}], row) << row;
+    }
+}
+
+// An empty sequence has no pages: every row maps to page 0 instead of a negative page.
+TEST(TdmPageTracker, NoPagesMapsEveryRowToPageZero)
+{
+    const Fixture f;
+    const auto t = f.tracker(0);
+    for(index_t row : {0, 3, 4, 100})
+    {
+        EXPECT_EQ(t.get_block_index({row, 0}), 0) << row;
+        EXPECT_EQ(rows(t.view_of(0)), f.last_len) << row;
     }
 }
