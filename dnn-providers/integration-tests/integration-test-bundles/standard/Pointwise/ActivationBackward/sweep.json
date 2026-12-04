@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "import_mode": {
+    "grouping": [
+      "template-attributes"
+    ],
+    "format": "compact"
+  },
+  "cases": [
+    {
+      "id": "relu_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "sigmoid_fp32_nhwc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 1, 32, 4], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 1, 32, 4], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 1, 32, 4], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "sigmoid_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "sigmoid_fp16_nhwc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 1, 32, 4], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 1, 32, 4], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 1, 32, 4], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "sigmoid_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "tanh_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "tanh_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "tanh_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "tanh_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    }
+  ]
+}
