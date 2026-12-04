@@ -22,6 +22,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 ### Optimizations
 * Added autotuned gfx950 (MI355X) configs for the following device algorithms:
+  * `device_adjacent_difference`
   * `device_adjacent_difference_inplace`
   * `device_binary_search`
   * `device_find_first_of`
@@ -29,12 +30,15 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * `device_lower_bound`
   * `device_merge_sort_block_merge`
   * `device_merge_sort_block_sort`
-  * `device_onesweep`
+  * `device_radix_sort_onesweep`
   * `device_reduce_by_key`
   * `device_segmented_radix_sort`
   * `device_segmented_topk_air`
   * `device_topk_air`
   * `device_upper_bound`
+
+### Removed
+* Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
@@ -61,7 +65,6 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Removed
 
 * Deprecated `BUILD_CODE_COVERAGE`, use `ROCPRIM_ENABLE_COVERAGE` instead.
-* Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
 
 ### Known issues
 * TODO: Confirm on hardware that the gfx1030-tuned configurations outperform the generic fallback on gfx1031 to gfx1036. The change was validated on gfx1030 only.
