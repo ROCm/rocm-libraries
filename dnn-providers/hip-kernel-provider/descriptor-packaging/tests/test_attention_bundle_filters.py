@@ -7,7 +7,8 @@ hipkernel_*_test_categories_integration.yaml, from which the check's CTest suite
 theirs under YAML categorization, one per category. Both must name the same bundles, so
 editing one without the other fails here. Rows sharing a YAML must share a filter, and
 every attention categories YAML must be some row's. Each attention knob suite in
-src/integration_tests/CMakeLists.txt pins engines the table names.
+src/integration_tests/CMakeLists.txt pins engines the table names, or graph-less engines
+a shipped descriptor declares.
 
 A pattern is "<tier>_<bundle>", <tier> one of the four bundle tier directories or "*"
 for all of them. Each category selects every bundle the CMake filter does at each tier
@@ -16,6 +17,7 @@ Excludes are not compared: the CMake filters have none, and the YAMLs' (DISABLED
 SdpaBackward) reach no SdpaFwd bundle.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -32,6 +34,10 @@ KNOB_SUITES_DIR = PROVIDER / "src/integration_tests/kernel_ingestor_engine"
 PACKS = PROVIDER / "src/tests/engines/kernel_ingestor_engine/packs"
 TABLE = "HKP_PINNED_ATTENTION_ENGINES"
 ROW_FIELDS = 6
+DESCRIPTORS = PROVIDER / "src/engines/kernel_ingestor_engine/descriptors"
+# Knob-suite engines that match no SDPA graph, so no table row's lanes could serve them: the
+# dropout dump op, which a dense or unified plan launches.
+GRAPHLESS_ENGINES = ("AttentionDropoutDump",)
 
 
 def pinned_engines():
@@ -131,8 +137,18 @@ def test_each_knob_suite_pins_engines_the_table_names(source, engines):
     """A misspelt engine is offered by no product, so its suite compiles silently out."""
     assert (KNOB_SUITES_DIR / source).is_file(), f"{INTEGRATION_CMAKE}: no {source}"
     pinned = {local for _arch, _slug, local, *_ in pinned_engines()}
-    unknown = sorted(set(engines) - pinned)
+    unknown = sorted(set(engines) - pinned - set(GRAPHLESS_ENGINES))
     assert not unknown, f"{INTEGRATION_CMAKE}: {source} pins {unknown}, not in {TABLE}"
+
+
+@pytest.mark.parametrize("engine", GRAPHLESS_ENGINES)
+def test_each_graphless_engine_ships_a_descriptor(engine):
+    """The table check exempts these names, so a misspelt one is caught here instead."""
+    declared = {
+        json.loads(path.read_text(encoding="utf-8"))["name"]
+        for path in DESCRIPTORS.rglob("*.ued.json")
+    }
+    assert f"hipkernel:{engine}" in declared, f"no {DESCRIPTORS} UED names {engine}"
 
 
 def test_rows_sharing_a_categories_yaml_share_a_filter():

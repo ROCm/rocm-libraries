@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 
 import numpy as np
 from rocke.numeric.storage import decode, encode
@@ -42,6 +43,26 @@ __all__ = [
     "torch_caller_cases",
     "write_values",
 ]
+
+
+class AliasArray:
+    """An FP32 ``shape`` array over another array's memory."""
+
+    def __init__(self, array, shape):
+        base = array.info()
+        self._info = replace(
+            base,
+            shape=shape,
+            strides=tuple(int(n) for n in np.cumprod((1, *shape[:0:-1]))[::-1]),
+            dtype="fp32",
+            element_size=4,
+        )
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("not read")
 
 
 def strided_array(desc, *, misaligned: bool = False, values=None) -> DeviceArray:

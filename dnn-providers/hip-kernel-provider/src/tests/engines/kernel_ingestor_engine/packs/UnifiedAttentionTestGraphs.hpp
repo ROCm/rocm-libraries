@@ -138,6 +138,8 @@ struct BasicGraphSpec
 
     /// Operand uid (Q/K/V/O) that carries a ragged offsets tensor, if any.
     std::optional<int64_t> raggedOperand;
+    /// Operand uid (Q/K/V/O) that is a runtime pass-by-value scalar, if any.
+    std::optional<int64_t> passByValueOperand;
 
     bool twoNodes = false;
     bool overrideShape = false;
@@ -207,7 +209,8 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
                                                           isStats && spec.statsVirtual,
                                                           data_objects::TensorValue::NONE,
                                                           0,
-                                                          isStats && spec.statsPassByValue,
+                                                          (isStats && spec.statsPassByValue)
+                                                              || spec.passByValueOperand == uid,
                                                           ragged);
     };
 

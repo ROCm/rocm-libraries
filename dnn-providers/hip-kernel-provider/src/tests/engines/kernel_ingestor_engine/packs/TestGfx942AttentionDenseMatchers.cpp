@@ -533,12 +533,15 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAStatsTensorTheKernelDoesNotWri
     paddedBatch.strides = {int64_t{32} * 1024 + 64, 1024, 1, 1};
     TensorSpec virtualStats;
     virtualStats.isVirtual = true;
+    TensorSpec byValueStats;
+    byValueStats.passByValue = true;
     for(const auto& testCase : {Case{"BSHD-ordered strides", bshdOrdered},
                                 Case{"rank 3", rank3},
                                 Case{"kv heads", kvHeads},
                                 Case{"two columns", wideRow},
                                 Case{"padded batch stride", paddedBatch},
-                                Case{"virtual", virtualStats}})
+                                Case{"virtual", virtualStats},
+                                Case{"pass-by-value", byValueStats}})
     {
         SCOPED_TRACE(testCase.name);
         auto spec = statsGraph();

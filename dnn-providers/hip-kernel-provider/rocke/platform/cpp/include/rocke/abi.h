@@ -167,7 +167,9 @@ extern "C" {
  *     rocke_attention_tiled_2d_spec_t also gained dropout and dropout_mask,
  *     bools in its old tail padding, and rocke_gfx950_attention_dense_spec_t
  *     gained dropout and dropout_mask, bools after emit_lse in its old padding:
- *     sizes and offsets unchanged, but an old caller leaves those bytes unset. */
+ *     sizes and offsets unchanged, but an old caller leaves those bytes unset.
+ *     rocke_attention_dense_check_kv_segments takes bool dropout after
+ *     emit_lse, which changes its signature. */
 #define ROCKE_ABI_VERSION 21
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
