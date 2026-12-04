@@ -679,8 +679,6 @@ def test_odd_vidx_without_rotate_keeps_b_whole():
 
 def test_brotate_odd_vidx_rejects():
     assert "even" in b_rotate_reason(_brot_odd_state(4, 4))
-    mx = _brot_odd_state(5, 1, ProblemType=dict(MXBlockB=32))
-    assert "MX: odd" in b_rotate_reason(mx)
     s = _brot_odd_state(5, 1)
     o = s["LDSSegInterleaveOffsets"]
     S = o.get("readStrideBytesB", o["writeStrideBytes"])
@@ -1408,3 +1406,23 @@ def test_rows_without_scales_place_pieces_like_tdmfuse1(tdmFuse, layout):
     row, paired = _unscaled_tdmfuse_state(tdmFuse, layout), _unscaled_tdmfuse_state(1, layout)
     for tc in ("A", "B"):
         assert _piece_lds_addrs(row, tc) == _piece_lds_addrs(paired, tc), tc
+
+@pytest.mark.parametrize("miwt1, vwb, mid", [(5, 1, 2), (7, 1, 3), (6, 2, 1)])
+def test_brotate_mx_odd_vidx_uses_split_scales(miwt1, vwb, mid):
+    from tensilelite.Common.MxScaleLayout import mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+    s = _brot_odd_state(miwt1, vwb, ProblemType=dict(MXBlockA=32, MXBlockB=32),
+                        MXScaleFormat="InMemorySwizzle", WavefrontSize=32)
+    assert b_rotate_reason(s) is None
+    assert mxsbRotateMidGroup(s) == mid and mxsbRotateSplit(s) and mxsbRotateGroups(s) == 0
+    s2d = _brot_odd_state(miwt1, vwb, ProblemType=dict(MXBlockA=32, MXBlockB=32, MXBlockFreeB=2),
+                          MXScaleFormat="InMemorySwizzle", WavefrontSize=32)
+    assert "2D MXSB" in b_rotate_reason(s2d)
+    padded = _brot_odd_state(miwt1, vwb, ProblemType=dict(MXBlockA=32, MXBlockB=32),
+                             MXScaleFormat="InMemorySwizzle", WavefrontSize=32, LdsPadMXSB=16)
+    assert "padded MXSB" in b_rotate_reason(padded)
+
+def test_mxsb_split_unchanged_for_even_tilespan():
+    from tensilelite.Common.MxScaleLayout import mxsbRotateMidGroup, mxsbRotateSplit
+    s = _brot_odd_state(6, 1, ProblemType=dict(MXBlockA=32, MXBlockB=32),
+                        MXScaleFormat="InMemorySwizzle", WavefrontSize=32)
+    assert mxsbRotateMidGroup(s) == 0 and not mxsbRotateSplit(s)

@@ -35,14 +35,14 @@ def _gp_gfx1250(gfx1250_iim):
         target.update(state)
 
 
-def _params(iim, vwb, rotate, tilespan=False):
+def _params(iim, vwb, rotate, tilespan=False, miwt1=4):
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
         matrixInstructionToMIParameters,
     )
 
     isa = gfxToIsa("gfx1250")
-    mi = [16, 16, 128, 1, 1, 8, int(tilespan), 2, 2] if tilespan else [32, 16, 128, 1, 1, 8, 4, 2, 2]
+    mi = [16, 16, 128, 1, 1, 8, int(tilespan), 2, 2] if tilespan else [32, 16, 128, 1, 1, 8, miwt1, 2, 2]
     problem_type = {
         "OperationType": "GEMM", "DataType": "F4", "DestDataType": "s", "ComputeDataType": "s",
         "HighPrecisionAccumulate": True, "TransposeA": True, "TransposeB": False,
@@ -71,7 +71,7 @@ def _params(iim, vwb, rotate, tilespan=False):
     return params
 
 
-def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False):
+def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False, miwt1=4):
     import contextlib
     import sys
     import unittest.mock
@@ -87,7 +87,7 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False):
     solutionModule = sys.modules[Solution.__module__]
     with unittest.mock.patch.object(solutionModule, "tailFoldable", lambda state: False) if tail \
             else contextlib.nullcontext():
-        sol = Solution(_params(iim, vwb, rotate, tilespan), False, True, False, assembler, iim)
+        sol = Solution(_params(iim, vwb, rotate, tilespan, miwt1), False, True, False, assembler, iim)
     assert sol.get("Valid"), "solution did not validate"
     pieces = []
     with preserve_rocisa_kernel_state():
@@ -112,10 +112,10 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False):
 def asm_cache(_gp_gfx1250, gfx1250_iim, assembler):
     cache = {}
 
-    def get(vwb, rotate, tail=False, tilespan=False):
-        key = (vwb, rotate, tail, tilespan)
+    def get(vwb, rotate, tail=False, tilespan=False, miwt1=4):
+        key = (vwb, rotate, tail, tilespan, miwt1)
         if key not in cache:
-            cache[key] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail, tilespan)
+            cache[key] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail, tilespan, miwt1)
         return cache[key]
 
     return get
@@ -184,3 +184,39 @@ def test_tilespan_no_rotate_keeps_adjacent_pairing(asm_cache):
     asm = asm_cache(2, 0, tilespan=8)
     assert "(B-rotate) hiSel ^= wave id" not in asm
     assert set(_hi_offset(asm)) == {16 * 2 * 2 * (128 // 32)}
+
+
+def _mxsb_first_loads(asm, nV):
+    loads = re.findall(r"ds_load_b\d+ v\[vgprValuMXSB_X0_I0\+(\d+)[^\]]*\], v\[vgprLocalReadAddrMXSB\+(\d)[^\]]*\]"
+                       r"(?: offset:(\d+))?", asm)
+    first = {}
+    for dst, reg, off in loads:
+        first.setdefault(int(dst), (int(reg), int(off or 0)))
+    keys = sorted(first)
+    assert len(keys) == nV and len({keys[i + 1] - keys[i] for i in range(nV - 1)}) == 1
+    return {v: first[k] for v, k in enumerate(keys)}
+
+
+@pytest.mark.parametrize("vwb, tilespan, miwt1", [(1, False, 3), (1, False, 5), (1, 5, 4), (1, 7, 4), (2, 6, 4)])
+def test_split_mxsb_odd_vidx_rotation(asm_cache, vwb, tilespan, miwt1):
+    asm = asm_cache(vwb, 1, tilespan=tilespan, miwt1=miwt1)
+    nV = (int(tilespan) if tilespan else miwt1) // vwb
+    h = nV // 2
+    assert re.search(r"^\.set sgprMXSBRotateMidDelta,", asm, re.M)
+    H = int(re.search(r"s_mul_i32 s\S+, s\S+, (\d+) +// MXSB-rotate: pair \* H\s*$", asm, re.M).group(1))
+    assert int(re.search(r"s_mul_i32 s\[sgprMXSBRotateLRDelta\], \S+, (\d+) +// MXSB-rotate: pair \* 2H", asm).group(1)) == 2 * H
+    assert re.search(r"s_sub_u32 s\[sgprMXSBRotateMidDelta\], 0, s\S+ +// MXSB-rotate: middle group delta = -pair \* H", asm)
+    loads = _mxsb_first_loads(asm, nV)
+    assert [loads[v][0] for v in range(nV)] == [0] * h + [2] + [1] * h
+
+    def addr(pair, v):
+        reg, off = loads[v]
+        return {0: pair * H, 1: H - pair * H, 2: 0}[reg] + off
+
+    def rot(v):
+        return v if v == h else (v + h + 1 if v < h else v - h - 1)
+
+    vstep = loads[1][1] - loads[0][1]
+    for v in range(nV):
+        assert addr(0, v) == v * vstep
+        assert addr(1, v) == addr(0, rot(v))

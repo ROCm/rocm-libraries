@@ -622,7 +622,6 @@ def b_rotate_reason(state):
     if vwb <= 0 or wtb % vwb != 0 or ((wtb // vwb) % 2 != 0 and not b_rotate_mid_group(state)):
         return "MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3"
     if b_rotate_mid_group(state):
-        if pt.get("MXBlockA") or pt.get("MXBlockB"):         return "MX: odd MIWaveTile[1]/VectorWidthB not supported"
         if pt.get("SwizzleTensorB"):                          return "SwizzleTensorB: odd MIWaveTile[1]/VectorWidthB not supported"
         waveCols = state["MatrixInstN"] * state.get("MatrixInstBN", 1) * vwb
         if baseB < S - SEG + b_rotate_col_bytes(state, waveCols):
@@ -631,8 +630,8 @@ def b_rotate_reason(state):
         # MXSB must follow the rotation. MXSA needs nothing (A is not rotated).
         # - TileSpan (MatrixInstN == wave/2, G = nV/2 groups): group g holds vIdx g / g + G in the
         #   lower/upper half-wave of one ds_load, so pair 1 flips the half-wave select in LRA.
-        # - Full-wave tile (MatrixInstN == wave, e.g. 32x16 MI with SourceSwap): one ds_load per
-        #   vIdx; two MXSB read addresses swap the vIdx halves per pair, like B data.
+        # - Full-wave tile (MatrixInstN == wave, e.g. 32x16 MI with SourceSwap) or odd nV (no TileSpan):
+        #   one ds_load per vIdx; MXSB read addresses swap the vIdx halves per pair, like B data.
         # TileSpan (LocalRead.getMxsTileSpanInfo) is gated on exactly gfx1250.
         if tuple(state.get("ISA", ())) != (12, 5, 0):         return "MX: needs ISA (12, 5, 0)"
         if state.get("DirectToVgprMXSB"):                     return "MX: DirectToVgprMXSB not supported"

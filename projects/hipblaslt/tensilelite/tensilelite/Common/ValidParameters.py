@@ -447,8 +447,8 @@ validParameters = { # we need to make sure this matches develop
     # two N-halves in different LDS segments and let SIMD pair 1 (odd waves) read its B vIdx groups
     # rotated by half (v -> (v + nV/2) mod nV), so the two LDS read ports never read the same
     # segment at the same time. Pair 1's accumulator halves are swapped back before the epilogue.
-    # An odd nV = 2h + 1 (nV >= 3, no MX) swaps groups v and v + h + 1; the middle group h straddles
-    # the two halves and is read unrotated through a third B local-read address.
+    # An odd nV = 2h + 1 (nV >= 3) swaps groups v and v + h + 1; the middle group h straddles the
+    # two halves and is read unrotated through a third B (and MXSB) local-read address.
     #   0 = off (default), 1 = on.
     "LDSSegmentBRotate": [0, 1],
     # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave

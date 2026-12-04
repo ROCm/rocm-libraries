@@ -32,7 +32,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateSplit
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
@@ -184,7 +184,7 @@ class LocalReadMFMA(LocalRead):
         """
         mxUnit = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockB"]
         vStep = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]
-        half = kernel["MIWaveTile"][1] // kernel["VectorWidthB"] // 2
+        half = (kernel["MIWaveTile"][1] // kernel["VectorWidthB"] + 1) // 2
         return half * vStep * mxUnit
 
     @staticmethod
@@ -714,9 +714,10 @@ class LocalReadMFMA(LocalRead):
         if rotateSplit:
             # Logical half h of the vIdx range reads LocalReadAddrMXSB+h; per pair the two
             # registers are swapped in LRA, so the immediate carries only the in-half offset.
-            assert not mxsTileSpan and not mx2d and numVectorsPerTile % 2 == 0, \
+            rotateMid = mxsbRotateMidGroup(kernel)
+            assert not mxsTileSpan and not mx2d and (numVectorsPerTile % 2 == 0 or numVectorsPerTile == 2 * rotateMid + 1), \
                 "LDSSegmentBRotate: split MXSB needs a 1D non-TileSpan layout with even vIdx count"
-            rotateHalf = numVectorsPerTile // 2
+            rotateHalf = (numVectorsPerTile + 1) // 2
             rotateHalfStride = self.getMxsbRotateHalfStride(kernel)
         # 2D phase: each vector reads through its own LocalReadAddr+vIdx, which
         # already holds its scale row (mxPhaseLraFixup); no vIdx immediate.
@@ -805,7 +806,7 @@ class LocalReadMFMA(LocalRead):
                     half = vIdx // rotateHalf
                     paramList[0] -= half * rotateHalfStride
                     assert paramList[0] >= 0
-                    srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, half))
+                    srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, 2 if rotateMid and vIdx == rotateMid else half))
                 if mxPhase:
                     assert addrIdx == 0, "MXS 2D phase: LocalReadAddr+vIdx needs offsets below 64K"
                     srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, vIdx))
