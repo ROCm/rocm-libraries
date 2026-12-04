@@ -10,6 +10,7 @@
 #include <hipblaslt/hipblaslt.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -135,7 +136,8 @@ namespace
 
             // A non-NULL buf comes first, so a getter that writes to it fails here rather than
             // crashing on the NULL buf below.
-            std::array<uint8_t, 16> buf;
+            // Aligned because the getters store through typed pointers.
+            alignas(std::max_align_t) std::array<uint8_t, 16> buf;
             buf.fill(0xA5);
             const auto untouched   = buf;
             size_t     sizeWritten = 0;
