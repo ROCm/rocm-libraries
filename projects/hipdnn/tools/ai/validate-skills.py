@@ -48,6 +48,7 @@ EXPECTED_SCRIPTS = {
         "partition.py",
         "pin.py",
         "reviewlib.py",
+        "versions.py",
     ),
     "hipdnn-ingestor-impact": ("impact.py", "impact_emit.py"),
     "hipdnn-review-comments": ("review_comments.py",),
