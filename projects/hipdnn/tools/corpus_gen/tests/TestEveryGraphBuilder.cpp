@@ -741,6 +741,203 @@ TEST(TestSdpaForms, TheBiasTakesQsTypeAndOneScorePerQueryAndKey)
     }
 }
 
+namespace
+{
+
+/// The additive bias tensor of the graph @p built, or null when it binds none.
+const fb::TensorAttributes* biasTensor(const BuildResult& built)
+{
+    const auto* graph = asGraph(built.bytes);
+    const auto bound = operandsOf(*graph);
+    const auto found = bound.tensors.find("attn_mask");
+    return found == bound.tensors.end() ? nullptr : tensorWithUid(*graph, found->second);
+}
+
+Ints stridesOf(const fb::TensorAttributes* tensor)
+{
+    return tensor == nullptr ? Ints{} : Ints(tensor->strides()->begin(), tensor->strides()->end());
+}
+
+} // namespace
+
+TEST(TestSdpaForms, TheDefaultBiasIsOneQsTypedPlaneWithPackedStrides)
+{
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto defaulted = buildForm(metadata, "bias");
+    ASSERT_TRUE(defaulted.ok()) << defaulted.error;
+    const auto* bias = biasTensor(defaulted);
+    ASSERT_NE(bias, nullptr);
+    EXPECT_EQ(dimsOf(bias), (Ints{1, 1, SEQLEN_Q, SEQLEN_K}));
+    EXPECT_EQ(stridesOf(bias), (Ints{SEQLEN_Q * SEQLEN_K, SEQLEN_Q * SEQLEN_K, SEQLEN_K, 1}));
+    EXPECT_EQ(bias->data_type(), fb::DataType::HALF);
+
+    // The declared defaults are today's: the first value of each facet, and what a model-shapes
+    // file without the column reads.
+    for(const auto& [name, value] :
+        std::map<std::string, std::string>{{"bias_dtype", "same"}, {"bias_shape", "plane"}})
+    {
+        const auto* parameter = metadata.find(name);
+        ASSERT_NE(parameter, nullptr) << name;
+        EXPECT_EQ(parameter->values.front(), value) << name;
+        ASSERT_EQ(metadata.modelShapeDefaults.count(name), 1U) << name;
+        EXPECT_EQ(metadata.modelShapeDefaults.at(name), ParameterValue{value}) << name;
+    }
+
+    // A declaration that never heard of the dtype choice builds the same bytes, so an existing
+    // declaration (and its corpus ids) is untouched.
+    auto without = test::shippedOperation("sdpa_fwd");
+    auto& arguments = without.graphBuilder.arguments;
+    arguments.erase(std::remove_if(arguments.begin(),
+                                   arguments.end(),
+                                   [](const BuilderArgument& argument) {
+                                       return argument.name == "biasDtype";
+                                   }),
+                    arguments.end());
+    const auto unaware = buildForm(without, "bias");
+    ASSERT_TRUE(unaware.ok()) << unaware.error;
+    EXPECT_EQ(unaware.bytes, defaulted.bytes);
+    // Whatever dtype the point says: with no argument to read it, the bias keeps Q's type.
+    auto fp32Point = formPoint(without, "bias");
+    fp32Point["bias_dtype"] = std::string("fp32");
+    const auto ignored = buildGraphFor(without, fp32Point);
+    ASSERT_TRUE(ignored.ok()) << ignored.error;
+    EXPECT_EQ(ignored.bytes, defaulted.bytes);
+}
+
+TEST(TestSdpaForms, EveryBiasShapeIsBuiltAtItsDeclaredExtentsRowMajor)
+{
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto* declared = metadata.find("bias_shape");
+    ASSERT_NE(declared, nullptr);
+    const std::map<std::string, Ints> shapes{{"plane", {1, 1, SEQLEN_Q, SEQLEN_K}},
+                                             {"full", {BATCH, HEADS, SEQLEN_Q, SEQLEN_K}},
+                                             {"per_batch", {BATCH, 1, SEQLEN_Q, SEQLEN_K}},
+                                             {"per_head", {1, HEADS, SEQLEN_Q, SEQLEN_K}},
+                                             {"key_row", {1, 1, 1, SEQLEN_K}}};
+    ASSERT_EQ(declared->values.size(), shapes.size()) << "a bias shape untested";
+    for(const auto& entry : shapes)
+    {
+        const auto& name = entry.first;
+        const auto& dims = entry.second;
+        auto point = formPoint(metadata, "bias");
+        point["bias_shape"] = name;
+        const auto built = buildGraphFor(metadata, point);
+        ASSERT_TRUE(built.ok()) << name << ": " << built.error;
+        const auto* bias = biasTensor(built);
+        ASSERT_NE(bias, nullptr) << name;
+        EXPECT_EQ(dimsOf(bias), dims) << name;
+        EXPECT_EQ(stridesOf(bias),
+                  (Ints{dims[1] * dims[2] * dims[3], dims[2] * dims[3], dims[3], 1}))
+            << name;
+        EXPECT_EQ(bias->data_type(), fb::DataType::HALF) << name;
+    }
+}
+
+TEST(TestSdpaForms, AFloatBiasIsFloatWhateverQsTypeWhileTheDefaultFollowsQ)
+{
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const std::map<std::string, fb::DataType> followsQ{{"fp16", fb::DataType::HALF},
+                                                       {"bf16", fb::DataType::BFLOAT16},
+                                                       {"fp32", fb::DataType::FLOAT},
+                                                       {"fp8_e4m3_fnuz", fb::DataType::BFLOAT16}};
+    for(const auto& entry : followsQ)
+    {
+        const auto& dtype = entry.first;
+        const auto same = buildForm(metadata, "bias", true, dtype);
+        ASSERT_TRUE(same.ok()) << dtype << ": " << same.error;
+        ASSERT_NE(biasTensor(same), nullptr) << dtype;
+        EXPECT_EQ(biasTensor(same)->data_type(), entry.second) << dtype;
+
+        auto point = formPoint(metadata, "bias", true, dtype);
+        point["bias_dtype"] = std::string("fp32");
+        const auto fp32 = buildGraphFor(metadata, point);
+        ASSERT_TRUE(fp32.ok()) << dtype << ": " << fp32.error;
+        ASSERT_NE(biasTensor(fp32), nullptr) << dtype;
+        EXPECT_EQ(biasTensor(fp32)->data_type(), fb::DataType::FLOAT) << dtype;
+        // Only the bias moved: the graph's type, and every other tensor's, are as they were.
+        EXPECT_EQ(asGraph(fp32.bytes)->io_data_type(), asGraph(same.bytes)->io_data_type())
+            << dtype;
+        std::map<int64_t, fb::DataType> typeByUid;
+        for(const auto* tensor : *asGraph(same.bytes)->tensors())
+        {
+            typeByUid[tensor->uid()] = tensor->data_type();
+        }
+        for(const auto* tensor : *asGraph(fp32.bytes)->tensors())
+        {
+            if(tensor->uid() == biasTensor(fp32)->uid())
+            {
+                continue;
+            }
+            ASSERT_EQ(typeByUid.count(tensor->uid()), 1U) << dtype << " " << tensor->name()->str();
+            EXPECT_EQ(tensor->data_type(), typeByUid.at(tensor->uid()))
+                << dtype << " " << tensor->name()->str();
+        }
+    }
+}
+
+TEST(TestSdpaForms, ABiasDtypeThatIsNeitherSameNorFloatIsRefusedRatherThanReadAsSame)
+{
+    // A spelling the adapter does not know would otherwise build a Q-typed bias under a label that
+    // says something else.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    auto point = formPoint(metadata, "bias");
+    point["bias_dtype"] = std::string("nope");
+    const auto built = buildGraphFor(metadata, point);
+    EXPECT_FALSE(built.ok());
+    EXPECT_NE(built.error.find("biasDtype"), std::string::npos) << built.error;
+}
+
+TEST(TestSdpaForms, TheBiasFacetsAndTheBatchSliceAreDeclaredOnlyWhereTheyAreDistinctGraphs)
+{
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto admits = [&metadata](ProblemPoint point,
+                                    const std::string& form,
+                                    const std::string& facet,
+                                    const std::string& value) {
+        point["form"] = form;
+        point[facet] = value;
+        return detail::satisfiesConstraints(metadata, point);
+    };
+    const auto base = formPoint(metadata, "bias");
+    const auto with = [&base](const char* name, int64_t value) {
+        auto point = base;
+        point[name] = value;
+        return point;
+    };
+
+    // Only the bias form reads the dtype and the shape; every other form holds the defaults.
+    EXPECT_TRUE(admits(base, "bias", "bias_dtype", "fp32"));
+    EXPECT_TRUE(admits(base, "bias", "bias_shape", "full"));
+    for(const std::string form : {"plain", "scale_unset", "dropout", "padded", "sink"})
+    {
+        EXPECT_TRUE(admits(base, form, "bias_shape", "plane")) << form;
+        EXPECT_FALSE(admits(base, form, "bias_dtype", "fp32")) << form;
+        EXPECT_FALSE(admits(base, form, "bias_shape", "key_row")) << form;
+    }
+
+    // An axis of extent 1 makes a shape alias another, so it is declared under one name only.
+    EXPECT_TRUE(admits(base, "bias", "bias_shape", "per_batch"));
+    EXPECT_FALSE(admits(with("batch", 1), "bias", "bias_shape", "per_batch"));
+    EXPECT_FALSE(admits(with("batch", 1), "bias", "bias_shape", "full"));
+    EXPECT_TRUE(admits(with("batch", 1), "bias", "bias_shape", "per_head"));
+    auto oneHead = with("heads", 1);
+    oneHead["heads_kv"] = int64_t{1};
+    EXPECT_FALSE(admits(oneHead, "bias", "bias_shape", "per_head"));
+    EXPECT_FALSE(admits(oneHead, "bias", "bias_shape", "full"));
+    EXPECT_TRUE(admits(oneHead, "bias", "bias_shape", "per_batch"));
+    // Multi-query attention (4 query heads over 1 key/value head) has more than one query head, so
+    // per_head is a distinct bias there: the rule reads heads, not heads_kv.
+    EXPECT_TRUE(admits(with("heads_kv", 1), "bias", "bias_shape", "per_head"));
+    EXPECT_TRUE(admits(base, "bias", "bias_shape", "key_row"));
+    EXPECT_FALSE(admits(with("seqlen_q", 1), "bias", "bias_shape", "key_row"));
+    EXPECT_TRUE(admits(with("seqlen_q", 1), "bias", "bias_shape", "plane"));
+
+    // One batch has no gap to leave, so batch_slice is bshd there.
+    EXPECT_TRUE(admits(base, "plain", "layout", "batch_slice"));
+    EXPECT_FALSE(admits(with("batch", 1), "plain", "layout", "batch_slice"));
+    EXPECT_FALSE(admits(base, "ragged", "layout", "batch_slice"));
+}
+
 TEST(TestSdpaForms, TheSinkIsOneFloatLogitPerQueryHead)
 {
     const auto built = buildForm(test::shippedOperation("sdpa_fwd"), "sink");

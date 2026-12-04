@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "948543e3-03a7-4ff1-b8bc-50424275b002",
+  "id": "d156d5f5-74a4-4675-a25b-adb0e712b6a4",
   "name": "hipkernel:Gfx942AttentionDense kernel ranker (L2, gfx942, tflops)",
   "adapter": "tree_data",
   "features_signature": [
@@ -58,9 +58,39 @@
     "$graph.nodes[0].v.numel",
     "$graph.nodes[0].v.strides[0]",
     "$graph.nodes[0].v.strides[1]",
-    "$graph.nodes[0].v.strides[2]"
+    "$graph.nodes[0].v.strides[2]",
+    {
+      "value_or_default": [
+        "$gfx942_attention_dense.bias",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$gfx942_attention_dense.sliding_window",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$gfx942_attention_dense.bias.stride_batch",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$gfx942_attention_dense.bias.stride_head",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$gfx942_attention_dense.bias.stride_query",
+        -1
+      ]
+    }
   ],
-  "features_hash": "sha256:b939daf2b8502016",
+  "features_hash": "sha256:b39966b5c6860307",
   "trained_against": {
     "ued": {
       "id": "a74a5afb-30c0-41c2-8006-501d2961f808",
@@ -86,7 +116,7 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "894909cf5a6b4fa827f26aba42a785e2bbf7550ca975b4f8b8eae08dbb8d1c02"
+    "hash": "34e4e6c7a20b68cc0810e3a8ce8fdc9ad2eb87c98338d540a639e88648f33274"
   },
   "categorical_encoding": {
     "$kernel.nonpersist_decode": {

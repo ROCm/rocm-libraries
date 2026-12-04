@@ -71,9 +71,9 @@ engine:
   # (descriptors/rocKE/gfx942_attention_dense/README.md, "Models").
   heuristics:
     sort_kernel_catalog:
-      gfx942: [948543e3-03a7-4ff1-b8bc-50424275b002]
+      gfx942: [d156d5f5-74a4-4675-a25b-adb0e712b6a4]
   trained_catalog_sha256:
-    gfx942: 60c6e2fac82bc93cc3979d2d5de44a48ffca3d6febf604fbc1f46cf81cde3ea9
+    gfx942: 54e3d4223a702131c0913e0426557b59ed34e18cc5426246887010fe87d31517
 kmd_fields:
 - name: dtype
   type: string
@@ -345,12 +345,13 @@ enumerate:
   # is held at the cell's registry default, which keeps the full-space catalog within
   # reduction.aot_budget_per_arch (the plain cells sweep every knob). The tile decides
   # which sequence lengths a kernel serves (Sq % block_m, Skv % block_n), so it is the
-  # knob a bias cell needs. Every bias kernel stays on the qb_minor grid:
+  # knob a bias cell needs. Every bias kernel of this section stays on the qb_minor grid:
   # gfx942_dense_qbminor is the only pinned candidate that declares the
   # "attn_bias" feature (dispatch/attention/gfx942_dense.py). The persistent, bt_hkv_minor
   # and hq_minor_swz candidates do not, so the enumeration declines a bias cell for them
-  # (the shared pack could launch a bias on those grids, but the catalog ships none, and
-  # a candidate that declared the feature would admit them).
+  # (the shared pack launches a bias on those grids; the `also` section below adds the
+  # bias kernels at rocKE's own geometry, bt_hkv_minor under a causal mask, by pinning
+  # the gfx942_dense candidate).
   feature_fields:
     use_additive_bias: {name_token: _addb, free_fields: [block_m, block_n]}
   sweep_level: production
@@ -366,6 +367,38 @@ enumerate:
   # Frozen build cost of a `space: slice` enumeration (unused under `space: full`, whose
   # bound is reduction.aot_budget_per_arch).
   max_kernels: 1600
+  # The additive-bias kernels at rocKE's own geometry. The primary section above gives a
+  # bias cell the qb_minor block order only (gfx942_dense_qbminor is the one candidate that
+  # declares the "attn_bias" feature there). rocKE's dispatch serves a causal bias graph
+  # on bt_hkv_minor with a 128-row tile (128 x 32 at D128, 128 x 64 at D64); nothing above
+  # enumerates that. This section pins the gfx942_dense candidate, which picks that
+  # geometry, and holds the tile (block_m, block_n) at the candidate's own pick, so a cell
+  # yields one kernel per LSE value and every other field keeps the candidate's default:
+  # bt_hkv_minor under a causal mask, qb_minor with no mask. There is no spec_overrides.
+  # Five explicit cells: D64 bf16 causal, and D128 bf16 and fp16, causal and no mask
+  # (5 cells x LSE on/off = 10 kernels). D64 fp16 causal is left out: the candidate does not
+  # serve it with the bias geometry, so it keeps the primary section's default tile, as
+  # rocKE does. The D64 no-mask kernels at this geometry (128 x 64 qb_minor) are already
+  # enumerated above, so no cell here repeats them.
+  # waves_per_eu is in no name and no KMD field, so a kernel that differs from an
+  # enumerated one only by waves_per_eu is a duplicate: the enumerator rejects the repeated
+  # name, the generator raises on the repeated key, and the state manager throws (an
+  # unslotted engine), so the loader drops the engine. The D64 bf16 no-mask kernel that
+  # ships is the one above (waves_per_eu 4).
+  also:
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense}
+      fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+      cells:
+        - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, use_attn_bias]
+          values:
+            - [64, 64, bf16, TOP_LEFT_CAUSAL, 0, true]
+            - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, true]
+            - [128, 128, bf16, NO_MASK, 0, true]
+            - [128, 128, fp16, TOP_LEFT_CAUSAL, 0, true]
+            - [128, 128, fp16, NO_MASK, 0, true]
+        - fields: [emit_lse]
+          values: [false, true]
+      hold_fields: [block_m, block_n]
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
@@ -395,7 +428,10 @@ reduction:
     # pv_sched_fence_mask).
     ignored: [waves_per_eu, num_persistent, interleave, iglp, iglp_mode, pv_sched_fence_mask, v_row_pad, use_v_swizzle, kv_segments, window_wave_skip, chiplet_num_xcds]
   # Bounds the enumerated (swept) catalog; the shipped catalog is a reduced subset.
-  # 1500 bias-off kernels plus the bias cells' tile sweep (88 at the current dispatch).
+  # 1500 bias-off kernels plus the bias cells' tile sweep (98 with the `also` section). That
+  # is 1,598 of the 1,600 used: 2 kernels of headroom are left. One more `also` cell (2
+  # kernels) still fits; a bias cell in the primary section (about 5 to 6 kernels) needs a
+  # deliberate rise of this budget.
   aot_budget_per_arch: 1600
 
 # How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).

@@ -1344,12 +1344,12 @@ class TestQueryCsv:
     def test_a_window_width_sdpa_fwd_does_not_declare_is_dropped_and_counted(
         self, tmp_path
     ):
-        """Rounding 512 to a declared width would pass off a different shape as
+        """Rounding 256 to a declared width would pass off a different shape as
         recorded."""
         rc, log, lines = self._mine(
             tmp_path,
             "batch,heads_q,seqlen_q,seqlen_kv,head_dim,mask,window_size\n"
-            "1,32,4096,4096,128,swin,512\n"
+            "1,32,4096,4096,128,swin,256\n"
             "2,32,4096,4096,128,causal,\n",
         )
         assert rc == 0, log
@@ -1399,7 +1399,7 @@ class TestQueryCsv:
         rc, log, lines = self._mine(
             tmp_path,
             "batch,heads_q,seqlen_q,seqlen_kv,head_dim,mask,window_size\n"
-            "1,32,4096,4096,128,swin,512\n",
+            "1,32,4096,4096,128,swin,256\n",
         )
         assert rc != 0
         assert len(lines) == 1

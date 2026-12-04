@@ -71,8 +71,8 @@ inline ProblemPoint withDefaultCategoricals(const OperationMetadata& metadata, P
 }
 
 /// The facets a narrow `--keep` names on the shipped forward: one value of each of form, layout,
-/// scale, window, dtype and value_head_dim, which leaves is_causal x alignment x generate_stats
-/// (8 combinations, 6 of them able to hold a problem) of the 53760.
+/// scale, window, dtype, value_head_dim, bias_dtype and bias_shape, which leaves is_causal x
+/// alignment x generate_stats (8 combinations, 6 of them able to hold a problem) of the 967680.
 inline std::vector<KeepClause> narrowSdpaFwdKeeps()
 {
     return {{"form", "plain"},
@@ -80,7 +80,9 @@ inline std::vector<KeepClause> narrowSdpaFwdKeeps()
             {"scale", "inv_sqrt_d"},
             {"window", "none"},
             {"dtype", "fp16"},
-            {"value_head_dim", "same"}};
+            {"value_head_dim", "same"},
+            {"bias_dtype", "same"},
+            {"bias_shape", "plane"}};
 }
 
 /// What the tool's search admits for a keep: only the points the clauses keep. @p keep must

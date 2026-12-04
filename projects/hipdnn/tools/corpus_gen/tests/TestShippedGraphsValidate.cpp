@@ -153,11 +153,20 @@ TEST(TestShippedGraphsValidate, EverySdpaFormLayoutScaleWindowAndSequenceRelatio
         ASSERT_NE(windowParameter, nullptr) << operation;
         ASSERT_NE(valueHeads, nullptr) << operation;
         // The values below are the ones this certifies; one dropped from the declaration is a
-        // facet it would silently stop covering.
+        // facet it would silently stop covering. The forward also declares batch_slice, local_512
+        // and local_2048.
+        std::vector<std::string> certifiedLayouts{"bshd", "bhsd", "kv_bhsd", "sbhd", "qkv_packed"};
+        std::vector<std::string> certifiedWindows{"none", "local_128", "local_1024", "local_4096"};
+        if(operation == "sdpa_fwd")
+        {
+            certifiedLayouts.emplace_back("batch_slice");
+            certifiedWindows.emplace_back("local_512");
+            certifiedWindows.emplace_back("local_2048");
+        }
         const std::map<std::string, std::vector<std::string>> certified{
-            {"layout", {"bshd", "bhsd", "kv_bhsd", "sbhd", "qkv_packed"}},
+            {"layout", certifiedLayouts},
             {"scale", {"inv_sqrt_d", "unit", "jitter"}},
-            {"window", {"none", "local_128", "local_1024", "local_4096"}},
+            {"window", certifiedWindows},
             {"value_head_dim", {"same", "mla"}}};
         for(const auto& [name, values] : certified)
         {
@@ -323,7 +332,7 @@ TEST(TestShippedGraphsValidate, EverySdpaFormBuildsAGraphTheFrontendValidates)
                     {
                         for(const bool stats : {true, false})
                         {
-                            const ProblemPoint point{{"batch", int64_t{2}},
+                            const ProblemPoint given{{"batch", int64_t{2}},
                                                      {"heads", int64_t{4}},
                                                      {"heads_kv", int64_t{2}},
                                                      {"seqlen_q", int64_t{16}},
@@ -338,6 +347,10 @@ TEST(TestShippedGraphsValidate, EverySdpaFormBuildsAGraphTheFrontendValidates)
                                                      {"scale", std::string("inv_sqrt_d")},
                                                      {"window", std::string("none")},
                                                      {"value_head_dim", std::string("same")}};
+                            // The facets only some forms read (the bias's dtype and shape) take
+                            // the declaration's defaults: a point without them is neither
+                            // admitted nor buildable.
+                            const auto point = test::withDefaultCategoricals(metadata, given);
                             // The declaration pins the anchor where it makes no difference.
                             if(!detail::satisfiesConstraints(metadata, point))
                             {
@@ -363,6 +376,81 @@ TEST(TestShippedGraphsValidate, EverySdpaFormBuildsAGraphTheFrontendValidates)
         // Three admitted mask and anchor pairs, every declared element type, two statistics
         // settings.
         EXPECT_EQ(built, form->values.size() * dtypes->values.size() * 6U) << operation;
+    }
+}
+
+TEST(TestShippedGraphsValidate, EverySdpaBiasShapeAndDtypeBuildsAGraphTheFrontendValidates)
+{
+    // The bias form alone reads bias_dtype and bias_shape, so the sweeps above, which hold both at
+    // their defaults, never validate an fp32 bias or a shape but the one score plane. Each is
+    // crossed here with every declared element type (the fp8 ones, whose default bias is bf16,
+    // included) at a cross attention, a causal prefill and a two-token query, over a batch and a
+    // head count above one, where every shape is declared.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto* dtypes = metadata.find("dtype");
+    const auto* biasDtypes = metadata.find("bias_dtype");
+    const auto* biasShapes = metadata.find("bias_shape");
+    ASSERT_NE(dtypes, nullptr);
+    ASSERT_NE(biasDtypes, nullptr);
+    ASSERT_NE(biasShapes, nullptr);
+
+    struct Shape
+    {
+        int64_t seqlenQ;
+        int64_t seqlenK;
+        bool causal;
+    };
+    const std::vector<Shape> shapes{{4096, 77, false}, {1024, 1024, true}, {2, 4096, true}};
+
+    for(const auto& shape : shapes)
+    {
+        for(const auto& dtype : dtypes->values)
+        {
+            for(const auto& biasDtype : biasDtypes->values)
+            {
+                for(const auto& biasShape : biasShapes->values)
+                {
+                    const auto point
+                        = test::withDefaultCategoricals(metadata,
+                                                        ProblemPoint{{"batch", int64_t{2}},
+                                                                     {"heads", int64_t{8}},
+                                                                     {"heads_kv", int64_t{2}},
+                                                                     {"seqlen_q", shape.seqlenQ},
+                                                                     {"seqlen_k", shape.seqlenK},
+                                                                     {"head_dim", int64_t{64}},
+                                                                     {"is_causal", shape.causal},
+                                                                     {"dtype", dtype},
+                                                                     {"form", std::string("bias")},
+                                                                     {"bias_dtype", biasDtype},
+                                                                     {"bias_shape", biasShape}});
+                    const std::string where = "sdpa_fwd " + detail::describe(point);
+                    // A failed step skips the rest of this combination only, so one bad
+                    // combination does not hide the others.
+                    const bool admitted = detail::satisfiesConstraints(metadata, point);
+                    EXPECT_TRUE(admitted) << where << " is not a point the declaration admits";
+                    if(!admitted)
+                    {
+                        continue;
+                    }
+                    const auto built = buildGraphFor(metadata, point);
+                    EXPECT_TRUE(built.ok()) << where << ": " << built.error;
+                    if(!built.ok())
+                    {
+                        continue;
+                    }
+                    hipdnn_frontend::graph::Graph graph;
+                    const auto restored = graph.deserialize(built.bytes);
+                    EXPECT_TRUE(restored.is_good())
+                        << where << ": deserialize: " << restored.get_message();
+                    if(!restored.is_good())
+                    {
+                        continue;
+                    }
+                    const auto valid = graph.validate();
+                    EXPECT_TRUE(valid.is_good()) << where << ": validate: " << valid.get_message();
+                }
+            }
+        }
     }
 }
 
