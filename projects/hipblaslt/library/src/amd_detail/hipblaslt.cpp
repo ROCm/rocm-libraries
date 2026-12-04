@@ -34,13 +34,18 @@
 #include "hipblaslt_internal.hpp"
 #include "utility.hpp" /* fixedPointEmulatedComputeDataType */
 #include "rocblaslt_mat_utils.hpp"
+#include "status.h"
 
+#include <atomic>
+#include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
+#include <memory>
 #include <rocblaslt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Debug.hpp"
@@ -717,6 +722,75 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
 }
 #endif
 
+namespace
+{
+    // Device buffers whose rollback hipFree in hipblasLtCreate HIP refused because
+    // a stream capture was in progress. HIP accepts the same free once the capture
+    // ends, so the next hipblasLtCreate or hipblasLtDestroy retries them. The slots
+    // are a fixed array of lock-free atomics, so keeping or retrying a buffer never
+    // allocates, locks or throws, and no failure can lose a buffer already kept.
+    // They need no cleanup: nothing may call hipFree at unload, when HIP may
+    // already be shut down. hipblaslt.h and the fault helper rely on the capacity.
+    constexpr size_t c_pendingRollbackSlots = 32;
+    static_assert(std::atomic<void*>::is_always_lock_free);
+    std::atomic<void*> pendingRollbackFrees[c_pendingRollbackSlots] = {};
+
+    // Marks a slot whose buffer a retry is freeing. hipMalloc returns memory
+    // aligned for any type, so it can't return this odd value. A host object's
+    // address wouldn't do: on Windows, device addresses come from a GPU address
+    // space that need not be the process's CPU address space. It's a function
+    // rather than a constant so that it has its value during static initialization.
+    void* retrying() noexcept
+    {
+        return reinterpret_cast<void*>(std::uintptr_t{1});
+    }
+
+    // Called from the rollback deleter, which can run during unwinding. Returns
+    // false when every slot is in use, and the buffer can't be kept.
+    bool keepRefusedRollbackFree(void* buffer) noexcept
+    {
+        for(auto& slot : pendingRollbackFrees)
+        {
+            void* empty = nullptr;
+            if(slot.compare_exchange_strong(empty, buffer))
+                return true;
+        }
+        return false;
+    }
+
+    // Best-effort: it never changes the caller's status. A retry claims a slot
+    // before freeing its buffer, so two threads retrying at once never free the
+    // same buffer, and no lock is held during hipFree. A buffer HIP refuses again
+    // goes back in its slot; any other error drops it, so a bad pointer can't stay
+    // forever.
+    void retryPendingRollbackFrees() noexcept
+    {
+        for(auto& slot : pendingRollbackFrees)
+        {
+            void* buffer = slot.load();
+            if(buffer == nullptr || buffer == retrying()
+               || !slot.compare_exchange_strong(buffer, retrying()))
+                continue;
+            const hipError_t e = hipFree(buffer);
+            slot.store(e == hipErrorStreamCaptureUnsupported ? buffer : nullptr);
+            if(e != hipSuccess && e != hipErrorStreamCaptureUnsupported)
+            {
+                try
+                {
+                    log_error("hipblasLt",
+                              "hipFree(refused rollback buffer)",
+                              hipGetErrorString(e),
+                              "hipError",
+                              int(e));
+                }
+                catch(...)
+                {
+                }
+            }
+        }
+    }
+} // namespace
+
 extern "C" {
 
 #define RETURN_IF_HIPBLASLT_ERROR(INPUT_STATUS_FOR_CHECK)              \
@@ -737,19 +811,21 @@ extern "C" {
         }                                                               \
     }
 
-#ifndef CHECK_HIP_ERROR
-#define CHECK_HIP_ERROR(error)                    \
-    if(error != hipSuccess)                       \
-    {                                             \
-        fprintf(stderr,                           \
-                "Hip error: '%s'(%d) at %s:%d\n", \
-                hipGetErrorString(error),         \
-                error,                            \
-                __FILE__,                         \
-                __LINE__);                        \
-        exit(EXIT_FAILURE);                       \
+// Logs a failed HIP call and converts its error to the status the public function returns.
+static hipblasStatus_t
+    hip_error_to_hipblas_status(const char* caller, const char* call, hipError_t e)
+{
+    // The log stream can throw (HIPBLASLT_LOG_FILE is opened with exceptions on),
+    // and that must not skip the caller's cleanup or replace the HIP status.
+    try
+    {
+        log_error(caller, call, hipGetErrorString(e), "hipError", int(e));
     }
-#endif
+    catch(...)
+    {
+    }
+    return RocBlasLtStatusToHIPStatus(get_rocblaslt_status_for_hip_status(e));
+}
 
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle)
 try
@@ -762,44 +838,72 @@ try
         rocblaslt::Debug::Instance().markerStop();
         return HIPBLAS_STATUS_INVALID_VALUE;
     }
+    *handle = nullptr;
+    retryPendingRollbackFrees();
 
-    int             deviceId;
-    hipError_t      err;
-    hipblasStatus_t retval = HIPBLAS_STATUS_SUCCESS;
     // Two flag regions with different shapes: GSU reduction keeps the large
     // per-problem buffer it has always had, Stream-K gets a small one that can
     // afford a private region per stream. Both are allocated here so that no
     // matmul path allocates device memory, which would break hipGraph capture.
-    void*            d_Synchronizer = nullptr;
-    void*            d_StreamKFlags = nullptr;
+    // The deleter can run while an exception unwinds, so it must not throw. A free
+    // HIP refuses because a capture started meanwhile is kept for a later call,
+    // unless every slot is in use; then the buffer leaks, as other failures do.
+    auto freeDevice = [](void* p) {
+        if(hipError_t e = hipFree(p); e != hipSuccess)
+        {
+            const bool kept = e == hipErrorStreamCaptureUnsupported && keepRefusedRollbackFree(p);
+            try
+            {
+                log_error("hipblasLtCreate",
+                          kept ? "hipFree during cleanup (kept for a later retry)"
+                               : "hipFree during cleanup (buffer leaked)",
+                          hipGetErrorString(e),
+                          "hipError",
+                          int(e));
+            }
+            catch(...)
+            {
+            }
+        }
+    };
+    std::unique_ptr<void, decltype(freeDevice)> d_Synchronizer(nullptr, freeDevice);
+    std::unique_ptr<void, decltype(freeDevice)> d_StreamKFlags(nullptr, freeDevice);
     constexpr size_t gsuBytes = _rocblaslt_handle::c_syncGsuTotalElements * sizeof(int);
     constexpr size_t skBytes  = _rocblaslt_handle::c_syncSkTotalElements * sizeof(int);
-    CHECK_HIP_ERROR(hipMalloc(&d_Synchronizer, gsuBytes));
-    CHECK_HIP_ERROR(hipMemset(d_Synchronizer, 0, gsuBytes));
-    if(hipError_t e = hipMalloc(&d_StreamKFlags, skBytes); e != hipSuccess)
-    {
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
-    }
-    if(hipError_t e = hipMemset(d_StreamKFlags, 0, skBytes); e != hipSuccess)
-    {
-        static_cast<void>(hipFree(d_StreamKFlags));
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
-    }
 
-    err = hipGetDevice(&deviceId);
-    if(err == hipSuccess)
-    {
-        retval = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
-        (*(rocblaslt_handle*)handle)->Synchronizer = d_Synchronizer;
-        (*(rocblaslt_handle*)handle)->StreamKFlags = d_StreamKFlags;
-    }
+    auto fail = [](hipblasStatus_t status) {
+        rocblaslt::Debug::Instance().markerStop();
+        return status;
+    };
+    void* p = nullptr;
+    if(hipError_t e = hipMalloc(&p, gsuBytes); e != hipSuccess)
+        return fail(hip_error_to_hipblas_status(__func__, "hipMalloc(Synchronizer)", e));
+    d_Synchronizer.reset(p);
+    if(hipError_t e = hipMemset(d_Synchronizer.get(), 0, gsuBytes); e != hipSuccess)
+        return fail(hip_error_to_hipblas_status(__func__, "hipMemset(Synchronizer)", e));
+    p = nullptr;
+    if(hipError_t e = hipMalloc(&p, skBytes); e != hipSuccess)
+        return fail(hip_error_to_hipblas_status(__func__, "hipMalloc(StreamKFlags)", e));
+    d_StreamKFlags.reset(p);
+    if(hipError_t e = hipMemset(d_StreamKFlags.get(), 0, skBytes); e != hipSuccess)
+        return fail(hip_error_to_hipblas_status(__func__, "hipMemset(StreamKFlags)", e));
+
+    int deviceId;
+    if(hipError_t e = hipGetDevice(&deviceId); e != hipSuccess)
+        return fail(hip_error_to_hipblas_status(__func__, "hipGetDevice", e));
+
+    hipblasStatus_t retval
+        = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
+    if(retval != HIPBLAS_STATUS_SUCCESS)
+        return fail(retval);
+    (*(rocblaslt_handle*)handle)->Synchronizer = d_Synchronizer.release();
+    (*(rocblaslt_handle*)handle)->StreamKFlags = d_StreamKFlags.release();
     rocblaslt::Debug::Instance().markerStop();
     return retval;
 }
 catch(...)
 {
+    rocblaslt::Debug::Instance().markerStop();
     return exception_to_hipblas_status();
 }
 
@@ -807,21 +911,52 @@ hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtDestroy");
-    if(handle != nullptr and (*(rocblaslt_handle)handle).Synchronizer != nullptr)
+    // HIP refuses hipFree while a stream capture is in progress and accepts the
+    // same free once the capture ends. After such a refusal the handle is kept,
+    // still owning every buffer it couldn't free for any reason, and
+    // HIPBLAS_STATUS_NOT_SUPPORTED tells the caller to destroy it again later. Only
+    // freed buffers are cleared. Without a refusal the handle is destroyed, and a
+    // buffer that failed to free for another reason stays allocated.
+    hipblasStatus_t freeStatus     = HIPBLAS_STATUS_SUCCESS;
+    bool            captureRefused = false;
+    auto            freed          = [&, func = __func__](hipError_t e, const char* call) {
+        if(e == hipSuccess)
+            return true;
+        const auto status = hip_error_to_hipblas_status(func, call, e);
+        if(e == hipErrorStreamCaptureUnsupported)
+            captureRefused = true;
+        else if(freeStatus == HIPBLAS_STATUS_SUCCESS)
+            freeStatus = status;
+        return false;
+    };
+    if(handle != nullptr)
     {
-        CHECK_HIP_ERROR(hipFree((*(rocblaslt_handle)handle).Synchronizer));
-    }
-    if(handle != nullptr and (*(rocblaslt_handle)handle).StreamKFlags != nullptr)
-    {
-        CHECK_HIP_ERROR(hipFree((*(rocblaslt_handle)handle).StreamKFlags));
+        retryPendingRollbackFrees();
+        auto h = (rocblaslt_handle)handle;
+        for(auto [buffer, call] : {std::pair{&h->Synchronizer, "hipFree(Synchronizer)"},
+                                   std::pair{&h->StreamKFlags, "hipFree(StreamKFlags)"}})
+        {
+            if(*buffer != nullptr && freed(hipFree(*buffer), call))
+                *buffer = nullptr;
+        }
+        if(captureRefused)
+        {
+            rocblaslt::Debug::Instance().markerStop();
+            return HIPBLAS_STATUS_NOT_SUPPORTED;
+        }
     }
 
+    // rocblaslt_destroy returns NOT_SUPPORTED, and keeps the handle, when HIP refuses
+    // to free a check-numerics buffer for the same reason.
     auto status = RocBlasLtStatusToHIPStatus(rocblaslt_destroy((const rocblaslt_handle)handle));
     rocblaslt::Debug::Instance().markerStop();
-    return status;
+    if(status == HIPBLAS_STATUS_NOT_SUPPORTED || freeStatus == HIPBLAS_STATUS_SUCCESS)
+        return status;
+    return freeStatus;
 }
 catch(...)
 {
+    rocblaslt::Debug::Instance().markerStop();
     return exception_to_hipblas_status();
 }
 

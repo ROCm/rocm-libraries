@@ -335,23 +335,32 @@ inline void hipblaslt_log_check_numerics_window(uint32_t                       h
 // has fired -- the slot is sticky so re-drains keep returning the first id),
 // and log the per-window result. Returns the first NaN call_id (0 = none).
 // Errors swallowed: a benign drain failure must not take down the matmul stream.
-inline uint32_t hipblaslt_drain_check_numerics_window(uint32_t* d_flag,
-                                                     hipblaslt_check_numerics_mode mode,
-                                                     uint32_t    window_lo,
-                                                     uint32_t    window_hi,
-                                                     uint32_t    scan_every,
-                                                     uint32_t    scan_from,
-                                                     uint32_t    scan_until,
-                                                     const char* label,
-                                                     bool                   stop_on_first,
-                                                     std::atomic<bool>*     short_circuit_out)
+inline uint32_t hipblaslt_drain_check_numerics_window(uint32_t*                     d_flag,
+                                                      hipblaslt_check_numerics_mode mode,
+                                                      uint32_t                      window_lo,
+                                                      uint32_t                      window_hi,
+                                                      uint32_t                      scan_every,
+                                                      uint32_t                      scan_from,
+                                                      uint32_t                      scan_until,
+                                                      const char*                   label,
+                                                      bool                          stop_on_first,
+                                                      std::atomic<bool>* short_circuit_out,
+                                                      hipError_t*        read_status = nullptr)
 {
     if(!d_flag)
         return 0u;
 
     uint32_t h_flag = 0;
     static_cast<void>(hipDeviceSynchronize());
-    static_cast<void>(hipMemcpy(&h_flag, d_flag, sizeof(uint32_t), hipMemcpyDeviceToHost));
+    const hipError_t read = hipMemcpy(&h_flag, d_flag, sizeof(uint32_t), hipMemcpyDeviceToHost);
+    // A caller that asks for the read's status gets nothing logged or reset when
+    // the read fails, so it can drain again later.
+    if(read_status)
+    {
+        *read_status = read;
+        if(read != hipSuccess)
+            return 0u;
+    }
 
     // Sticky on STOP_ON_FIRST after the first NaN: don't reset, and trip the
     // cross-call short-circuit so subsequent scan_D calls bail immediately.

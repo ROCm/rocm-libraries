@@ -234,15 +234,19 @@ _rocblaslt_handle::_rocblaslt_handle()
 
 _rocblaslt_handle::~_rocblaslt_handle()
 {
-    if(!check_numerics_flag)
-        return;
+    try
+    {
+        static_cast<void>(releaseCheckNumerics());
+    }
+    catch(...)
+    {
+    }
+}
 
-    // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
-    // last.D pointer may already have been hipFree'd, making any kernel launch
-    // a use-after-free.
-    const uint32_t every = check_numerics_scan_every ? check_numerics_scan_every : 1u;
-    const uint32_t call_id_snapshot
-        = check_numerics_call_id.load(std::memory_order_relaxed);
+hipError_t _rocblaslt_handle::releaseCheckNumerics()
+{
+    if(!check_numerics_flag && !check_numerics_flag_host)
+        return hipSuccess;
 
     // Pin the thread to this handle's device: drain runs hipDeviceSynchronize
     // + hipMemcpy on the current device, and the dtor may run on any thread.
@@ -250,27 +254,74 @@ _rocblaslt_handle::~_rocblaslt_handle()
     static_cast<void>(hipGetDevice(&prev_device));
     if(prev_device != device)
         static_cast<void>(hipSetDevice(device));
-    const uint32_t first_nan
-        = hipblaslt_drain_check_numerics_window(check_numerics_flag,
-                                                check_numerics,
-                                                1u,
-                                                call_id_snapshot,
-                                                every,
-                                                check_numerics_scan_from,
-                                                check_numerics_scan_until,
-                                                "handle teardown",
-                                                check_numerics_stop_on_first,
-                                                &check_numerics_short_circuit);
-    // Free while this handle's device is current. The flag is device memory.
-    if(check_numerics_flag_host)
-        static_cast<void>(hipHostFree(check_numerics_flag_host));
-    static_cast<void>(hipFree(check_numerics_flag));
-    check_numerics_flag_host     = nullptr;
-    check_numerics_flag_host_dev = nullptr;
-    check_numerics_flag          = nullptr;
+
+    if(!check_numerics_drained && check_numerics_flag)
+    {
+        // Drained only once the flag has been read: a read that fails, for
+        // example during a stream capture, is retried by the next call while the
+        // handle still holds the flag.
+        hipError_t read = hipErrorUnknown;
+        // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
+        // last.D pointer may already have been hipFree'd, making any kernel launch
+        // a use-after-free. The drain and the report write to the log, and a
+        // failed write must not keep the buffers from being freed.
+        try
+        {
+            const uint32_t every = check_numerics_scan_every ? check_numerics_scan_every : 1u;
+            const uint32_t call_id_snapshot
+                = check_numerics_call_id.load(std::memory_order_relaxed);
+            const uint32_t first_nan
+                = hipblaslt_drain_check_numerics_window(check_numerics_flag,
+                                                        check_numerics,
+                                                        1u,
+                                                        call_id_snapshot,
+                                                        every,
+                                                        check_numerics_scan_from,
+                                                        check_numerics_scan_until,
+                                                        "handle teardown",
+                                                        check_numerics_stop_on_first,
+                                                        &check_numerics_short_circuit,
+                                                        &read);
+            if(read == hipSuccess)
+                reportCheckNumericsTail(call_id_snapshot, every, first_nan);
+        }
+        catch(...)
+        {
+        }
+        check_numerics_drained = read == hipSuccess;
+    }
+
+    // Free while this handle's device is current. The flag is device memory and
+    // the STOP_ON_FIRST mirror is pinned host memory. As in hipblasLtDestroy, a
+    // capture refusal on either keeps every buffer that didn't free for a later
+    // call, and without one the buffers are released whether or not they freed.
+    hipError_t refused = hipSuccess;
+    hipError_t failed  = hipSuccess;
+    auto       note    = [&](hipError_t e) {
+        if(e == hipErrorStreamCaptureUnsupported)
+            refused = e;
+        else if(e != hipSuccess && failed == hipSuccess)
+            failed = e;
+        return e == hipSuccess;
+    };
+    const bool hostFreed = !check_numerics_flag_host || note(hipHostFree(check_numerics_flag_host));
+    const bool deviceFreed = !check_numerics_flag || note(hipFree(check_numerics_flag));
+    if(hostFreed || refused == hipSuccess)
+    {
+        check_numerics_flag_host     = nullptr;
+        check_numerics_flag_host_dev = nullptr;
+    }
+    if(deviceFreed || refused == hipSuccess)
+        check_numerics_flag = nullptr;
     if(prev_device != -1 && prev_device != device)
         static_cast<void>(hipSetDevice(prev_device));
+    return refused != hipSuccess ? refused : failed;
+}
 
+void _rocblaslt_handle::reportCheckNumericsTail(uint32_t call_id_snapshot,
+                                                uint32_t every,
+                                                uint32_t first_nan)
+{
     // Tail report: the slice of [scan_from..min(call_id, scan_until)] that
     // never had a scanner fire. Under STOP_ON_FIRST we report the deliberately
     // skipped post-NaN range instead so the user isn't told to chase calls

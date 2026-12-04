@@ -992,6 +992,21 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
     return problem;
 }
 
+// The log stream can throw (HIPBLASLT_LOG_FILE is opened with exceptions on). In
+// create and destroy, a failed log write must not change who owns the handle or
+// what the caller gets back.
+template <typename F>
+static void log_best_effort(F&& log)
+{
+    try
+    {
+        log();
+    }
+    catch(...)
+    {
+    }
+}
+
 extern "C" {
 
 /********************************************************************************
@@ -1141,7 +1156,8 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
     // Check if handle is valid
     if(handle == nullptr)
     {
-        log_error(__func__, "invalid handle pointer", handle);
+        log_best_effort(
+            [&, func = __func__] { log_error(func, "invalid handle pointer", handle); });
         return rocblaslt_status_invalid_value;
     }
     else
@@ -1151,12 +1167,12 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
         try
         {
             *handle = new _rocblaslt_handle();
-            log_api(__func__, "handle[out]", *handle);
         }
         catch(const rocblaslt_status& status)
         {
             return status;
         }
+        log_best_effort([&, func = __func__] { log_api(func, "handle[out]", *handle); });
         return rocblaslt_status_success;
     }
 }
@@ -1168,10 +1184,25 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
 {
     if(handle == nullptr)
     {
-        log_error(__func__, "handle", handle);
+        log_best_effort([&, func = __func__] { log_error(func, "handle", handle); });
         return rocblaslt_status_invalid_value;
     }
-    log_api(__func__, "handle", handle);
+    log_best_effort([&, func = __func__] { log_api(func, "handle", handle); });
+    // HIP refuses hipFree and hipHostFree while a stream capture is in progress.
+    // The handle then keeps the check-numerics buffers it couldn't free for a later
+    // rocblaslt_destroy, and hipblasLtDestroy reports NOT_SUPPORTED. Any other
+    // failure is returned after the handle is destroyed.
+    const hipError_t freed = handle->releaseCheckNumerics();
+    if(freed != hipSuccess)
+        log_best_effort([&, func = __func__] {
+            log_error(func,
+                      "free(check_numerics buffers)",
+                      hipGetErrorString(freed),
+                      "hipError",
+                      int(freed));
+        });
+    if(freed == hipErrorStreamCaptureUnsupported)
+        return rocblaslt_status_not_supported;
 // Destruct
 #ifdef HIPBLASLT_USE_ROCROLLER
     if(handle->rocroller_handle)
@@ -1185,7 +1216,8 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
     {
         return status;
     }
-    return rocblaslt_status_success;
+    return freed == hipSuccess ? rocblaslt_status_success
+                               : get_rocblaslt_status_for_hip_status(freed);
 }
 
 /********************************************************************************

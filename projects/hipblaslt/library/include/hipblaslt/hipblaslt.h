@@ -855,6 +855,22 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  *
  *  \retval HIPBLAS_STATUS_SUCCESS The allocation completed successfully.
  *  \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ *  \retval HIPBLAS_STATUS_ALLOC_FAILED A device or host allocation failed.
+ *  \retval HIPBLAS_STATUS_NOT_INITIALIZED The current device is not valid.
+ *  \retval HIPBLAS_STATUS_INTERNAL_ERROR Another HIP call failed, for example
+ * because no device is visible. With \p HIPBLASLT_LOG_LEVEL=1 the error log
+ * names the failed operation and the HIP error.
+ *
+ *  When \p handle is not NULL and the status is not \p HIPBLAS_STATUS_SUCCESS,
+ * \p *handle must not be passed to hipblasLtDestroy(). A failed HIP call
+ * leaves \p *handle NULL, and the call passes any device memory it allocated
+ * to hipFree() before it returns. If HIP refuses that hipFree() because another
+ * thread started a stream capture, the library keeps the memory and retries the
+ * free at the start of the next hipblasLtCreate() call, or hipblasLtDestroy()
+ * call with a handle that is not NULL. The library keeps up to 32 such buffers
+ * at a time. If all 32 slots are occupied or temporarily claimed by concurrent
+ * retries, the library can't record another buffer; it attempts to log the
+ * failure, and the buffer leaks.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
@@ -876,6 +892,23 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  *  \retval HIPBLAS_STATUS_SUCCESS The hipBLASLt context was successfully
  * destroyed. \retval HIPBLAS_STATUS_NOT_INITIALIZED The hipBLASLt library was
  * not initialized. \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ *  \retval HIPBLAS_STATUS_NOT_SUPPORTED HIP refused to free some of the
+ * handle's memory because a stream capture was in progress: hipFree(), or
+ * hipHostFree() for the pinned host mirror that
+ * \p HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST adds, returned
+ * \p hipErrorStreamCaptureUnsupported. This status takes precedence over any
+ * other free failure in the same call. The handle is not destroyed and still
+ * owns every buffer it couldn't free, for any reason. Call hipblasLtDestroy() on
+ * it again after the capture ends, and make no other call with it. That call
+ * frees only what is left, so memory already freed is not freed again.
+ *  \retval HIPBLAS_STATUS_INTERNAL_ERROR Freeing the handle's memory failed for
+ * another reason. A HIP error that maps to a more specific status returns that
+ * status instead. With \p HIPBLASLT_LOG_LEVEL=1 the error log names the failed
+ * operation and the HIP error.
+ *
+ *  Any status other than \p HIPBLAS_STATUS_NOT_SUPPORTED means the handle is
+ * destroyed, so do not pass it to hipblasLtDestroy() again. Memory that failed
+ * to free for another reason stays allocated.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle);
