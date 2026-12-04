@@ -208,6 +208,30 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn(f"{expected}: must be a list", result.stderr)
 
+    def test_empty_string_and_null_list_values_exit_zero(self):
+        for key in (
+            "test_patterns",
+            "test_labels",
+            "exclude",
+            "labels",
+            "exclude_tests",
+        ):
+            for value in ('""', "null"):
+                with self.subTest(key=key, value=value):
+                    fields = {"test_patterns": "['a']"}
+                    fields[key] = value
+                    body = "".join(f"  {k}: {v}\n" for k, v in fields.items())
+                    result = self._run(f"quick:\n{body}")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_flat_form_with_general_exclude_is_not_read_as_a_category(self):
+        result = self._run(
+            "quick:\n  test_patterns: ['a']\ngeneral_exclude:\n  linux:\n    labels: [x]\n",
+            "--print-categories",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "quick")
+
     def test_invalid_regular_expression_when_expanded_against_known_tests(self):
         result = self._run(
             "quick:\n  test_patterns: ['(unclosed.*']\n", "--explicit-tests", "a;b"

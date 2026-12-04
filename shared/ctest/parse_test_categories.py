@@ -213,12 +213,13 @@ def validate_gtest_pattern(pattern):
 def _list_value(mapping, key, where, errors):
     """Return mapping[key] as a list.
 
-    An absent or null key reads as an empty list. Any other value that is not a list
-    (a string, a number, a mapping) is reported in ``errors`` and read as an empty
-    list: iterating a string would validate and emit it one character at a time.
+    An absent key, a null and an empty string read as an empty list, as they always
+    have. Any other value that is not a list (a non-empty string, a number, a mapping)
+    is reported in ``errors`` and read as an empty list: iterating a string would
+    validate and emit it one character at a time.
     """
     value = mapping.get(key)
-    if value is None:
+    if value is None or value == "":
         return []
     if not isinstance(value, list):
         errors.append(
@@ -638,10 +639,8 @@ def main():
                     file=sys.stderr,
                 )
                 continue
-            labels = category_info.get("labels", [])
-            exclude = category_info.get("exclude", [])
-            if exclude is None:
-                exclude = []
+            labels = category_info.get("labels") or []
+            exclude = category_info.get("exclude") or []
             extra_args = category_info.get("extra_args", []) or []
 
             # Add OS-specific exclusions
@@ -786,7 +785,7 @@ def main():
             if not exclude_gpu_key_applies(os_suffix, is_windows, is_linux):
                 print(f"# Skipping {gpu_key}: not applicable on {platform.system()}")
                 continue
-            gpu_labels = gpu_config.get("labels", [])
+            gpu_labels = gpu_config.get("labels") or []
             for label in gpu_labels:
                 if label.startswith("ex_gpu_"):
                     ex_gpu_labels_to_process.add(label)
@@ -830,7 +829,7 @@ def main():
                     )
 
                     # Collect applicable categories from this config
-                    gpu_labels = gpu_config.get("labels", [])
+                    gpu_labels = gpu_config.get("labels") or []
                     for label in gpu_labels:
                         if label in category_data:
                             all_applicable_categories.add(label)

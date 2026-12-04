@@ -350,6 +350,22 @@ class TestValidation(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(f"{key}: must be a list", errors[0])
 
+    def test_validate_config_reads_empty_string_and_null_as_empty_lists(self):
+        # `labels: ""` and `labels:` (null) were accepted before the list check existed.
+        for value in ("", None):
+            for key in ("exclude", "exclude_windows", "exclude_linux", "labels"):
+                with self.subTest(key=key, value=value):
+                    category = {"test_patterns": ["*quick*"], key: value}
+                    self.assertEqual(ptc.validate_config({"quick": category}, None), [])
+            with self.subTest(key="test_patterns", value=value):
+                category = {"test_patterns": value, "test_yaml": "smoke.yaml"}
+                self.assertEqual(ptc.validate_config({"quick": category}, None), [])
+            with self.subTest(key="exclude_gpu", value=value):
+                gpu = {"gfx942": {"test_patterns": value, "labels": value}}
+                self.assertEqual(
+                    ptc.validate_config({"quick": {"test_patterns": ["*q*"]}}, gpu), []
+                )
+
     def test_validate_config_requires_lists_in_exclude_gpu(self):
         for key in ("test_patterns", "labels"):
             with self.subTest(key=key):
@@ -539,6 +555,15 @@ class TestCliIntegration(unittest.TestCase):
                 result, _ = self._run_parser(f"test_categories:\n  quick:\n{body}")
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn(f"{key}: must be a list", result.stderr)
+
+    def test_cli_empty_string_and_null_list_values_exit_zero(self):
+        for key in ("exclude", "exclude_windows", "exclude_linux", "labels"):
+            for value in ('""', "null"):
+                with self.subTest(key=key, value=value):
+                    fields = {"test_patterns": "['*quick*']", key: value}
+                    body = "".join(f"    {k}: {v}\n" for k, v in fields.items())
+                    result, _ = self._run_parser(f"test_categories:\n  quick:\n{body}")
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_cli_yaml_syntax_error_exits_with_invalid_config_status(self):
         result, _ = self._run_parser("test_categories: [unterminated\n")

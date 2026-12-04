@@ -51,12 +51,13 @@ def validate_identifier(value):
 def _list_value(mapping, key, where, errors):
     """Return mapping[key] as a list.
 
-    An absent or null key reads as an empty list. Any other value that is not a list
-    (a string, a number, a mapping) is reported in ``errors`` and read as an empty
-    list: iterating a string would validate and emit it one character at a time.
+    An absent key, a null and an empty string read as an empty list, as they always
+    have. Any other value that is not a list (a non-empty string, a number, a mapping)
+    is reported in ``errors`` and read as an empty list: iterating a string would
+    validate and emit it one character at a time.
     """
     value = mapping.get(key)
-    if value is None:
+    if value is None or value == "":
         return []
     if not isinstance(value, list):
         errors.append(
@@ -260,10 +261,8 @@ def main():
         print(f"# Timeout multiplier: {timeout_multiplier}")
 
         for category_name, category_info in categories.items():
-            test_tags = category_info.get("test_tags", [])
-            exclude_tags = category_info.get("exclude_tags", [])
-            if exclude_tags is None:
-                exclude_tags = []
+            test_tags = category_info.get("test_tags") or []
+            exclude_tags = category_info.get("exclude_tags") or []
 
             if is_windows:
                 exclude_tags_win = category_info.get("exclude_tags_windows", [])
@@ -275,7 +274,7 @@ def main():
                 if exclude_tags_linux:
                     exclude_tags = exclude_tags + exclude_tags_linux
 
-            labels = category_info.get("labels", [])
+            labels = category_info.get("labels") or []
 
             base_timeout = timeouts.get(category_name, 300)
             timeout = int(base_timeout * timeout_multiplier)

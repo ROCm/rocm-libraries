@@ -79,12 +79,12 @@ _SECTION_LIST_KEYS = ("test_patterns", "labels")
 
 
 def _list_value_errors(entries, keys, kind):
-    """Return one error per key of ``entries`` whose value is neither absent, null nor a list."""
+    """Return one error per key whose value is not absent, null, an empty string or a list."""
     errors = []
     for name, config in entries.items():
         for key in keys:
             value = config.get(key)
-            if value is not None and not isinstance(value, list):
+            if value is not None and value != "" and not isinstance(value, list):
                 errors.append(
                     f"{kind} {name!r} {key}: must be a list, got "
                     f"{type(value).__name__}: {value!r}"
@@ -111,7 +111,12 @@ def parse_yaml(path):
     if "test_categories" in data and isinstance(data["test_categories"], dict):
         categories = data["test_categories"]
     else:
-        categories = data
+        # Flat form: every top-level key is a category, except the general_exclude
+        # section. Reading it as a category as well would make its own entries look like
+        # the list-valued keys of a category.
+        categories = {
+            key: value for key, value in data.items() if key != "general_exclude"
+        }
 
     for cat in categories:
         if not isinstance(categories[cat], dict):

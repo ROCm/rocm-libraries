@@ -76,6 +76,16 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn(f"{key}: must be a list", result.stderr)
 
+    def test_empty_string_and_null_list_values_exit_zero(self):
+        for key in ("test_tags", "exclude_tags", "exclude_tags_windows", "labels"):
+            for value in ('""', "null"):
+                with self.subTest(key=key, value=value):
+                    fields = {"test_tags": "['[smoke]']", "labels": "[quick]"}
+                    fields[key] = value
+                    body = "".join(f"    {k}: {v}\n" for k, v in fields.items())
+                    result = self._run(f"test_categories:\n  quick:\n{body}")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_yaml_syntax_error(self):
         result = self._run("test_categories: [unterminated\n")
         self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
