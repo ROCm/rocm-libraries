@@ -451,6 +451,31 @@ def test_gfx942_ragged_full_attention_decode_is_admitted():
     )
 
 
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+@pytest.mark.parametrize("left_bound", [-1, 32], ids=["no_window", "window"])
+@pytest.mark.parametrize("ragged", [False, True], ids=["fixed", "ragged"])
+def test_bottom_right_lookahead_decode_is_admitted(arch, left_bound, ragged):
+    """With one query row per sequence, a bottom-right lookahead keeps the keys
+    causal keeps, whatever each sequence's length: ``normalize_band`` folds it to
+    causal and the gate must accept that band for the request."""
+    from dispatch.sdpa.bind_unified import _computed_band
+
+    req = _unified_request(
+        arch=arch,
+        s_q=1,
+        s_kv=64,
+        left_bound=left_bound,
+        right_bound=16,
+        diagonal="bottom_right",
+    )
+    if ragged:
+        req = replace(
+            req, q=_ragged(req.q), k=_ragged(req.k), v=_ragged(req.v), o=_ragged(req.o)
+        )
+    assert _computed_band(req).right_bound == 0
+    _admitted(req)
+
+
 def test_gfx942_noncausal_band_is_admitted():
     req = replace(_unified_request(arch="gfx942"), left_bound=3, right_bound=1)
     _admitted(req)

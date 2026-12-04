@@ -4161,6 +4161,9 @@ GFX942_ATTENTION_TILED_2D += [
         "use_transposed_mask_once": True,
         "causal_top_left": True,
     },
+    # The causal mask phase split (rows 31 and 32) on the top-left diagonal.
+    {**GFX942_ATTENTION_TILED_2D[31], "causal_top_left": True},
+    {**GFX942_ATTENTION_TILED_2D[32], "causal_top_left": True},
 ]
 
 GFX942_ATTENTION_TILED_3D += [

@@ -135,10 +135,11 @@ def asked_band(req: SdpaRequest) -> AttentionBand:
 def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
     """Whether a kernel computing ``band`` keeps the keys ``req`` asks for.
 
-    Bands that differ in form but keep the same keys are equal: full vs
-    bottom-right causal at ``s_q == 1`` always, and any other pair (e.g.
-    top-left vs bottom-right at ``s_q == s_kv``) only for fixed lengths, since
-    with per-sequence lengths the diagonal moves per batch.
+    Bands that differ in form but keep the same keys are equal: at ``s_q == 1``
+    bottom-right causal vs full attention, or vs a bottom-right band with the
+    same left side and any right side (``normalize_band``'s fold), always; any
+    other pair (e.g. top-left vs bottom-right at ``s_q == s_kv``) only for fixed
+    lengths, since with per-sequence lengths the diagonal moves per batch.
     """
     asked = asked_band(req)
     if (band.left_bound, band.right_bound) == (
@@ -146,14 +147,16 @@ def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
         asked.right_bound,
     ) and (band.alignment == asked.alignment or asked.is_full):
         return True
-    # One query row per sequence: bottom-right causal keeps every key of each
-    # sequence, whatever its length, so it is full attention.
+    # One query row per sequence: it sits at the last key of its sequence,
+    # whatever its length, so no key lies past it and bottom-right causal keeps
+    # what full attention or a bottom-right lookahead (same left side) keeps.
     if (
-        asked.is_full
-        and req.s_q == 1
-        and band.left_bound is None
+        req.s_q == 1
         and band.right_bound == 0
         and band.alignment == Alignment.BOTTOM_RIGHT
+        and band.left_bound == asked.left_bound
+        and (asked.right_bound is None or asked.right_bound > 0)
+        and (asked.is_full or asked.alignment == Alignment.BOTTOM_RIGHT)
     ):
         return True
 

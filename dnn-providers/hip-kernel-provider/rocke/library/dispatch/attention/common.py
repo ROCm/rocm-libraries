@@ -61,7 +61,11 @@ from kernels.common._spec_checks import require_bool
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
-from kernels.common.attention_mask_type import AttentionMaskType
+from kernels.common.attention_mask_type import (
+    AttentionMaskType,
+    check_right_bound,
+    tiled_band_name_parts,
+)
 from kernels.common.attention_unified import (
     _BAND_KERNEL_ARCHES,
     UnifiedAttentionProblem,
@@ -759,8 +763,9 @@ def normalize_band(
     * Full attention ignores the alignment, and with one query row per sequence
       (``seqlen_q == 1``, single-token decode) it is the same computation as
       bottom-right causal, so it is normalised to that. Likewise a bottom-right
-      band with no right bound is causal at ``seqlen_q == 1``: the one query row
-      sits on the diagonal at its last key. A top-left one keeps its band.
+      band with any right side (unbounded or a lookahead) is causal at
+      ``seqlen_q == 1``: the one query row sits on the diagonal at its last key, so
+      no key lies past it. A top-left one keeps its band.
     * Top-left and bottom-right coincide when every sequence has ``q_len == kv_len``.
       ``uniform_lengths`` (the dense kernel, which takes uniform lengths) folds them at
       ``seqlen_q == seqlen_k``. The paged unified kernels do not: ``seqlen_q`` /
@@ -774,8 +779,7 @@ def normalize_band(
     right = int(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    if right < -1:
-        raise ValueError(f"right_bound must be >= -1 (-1 = unbounded), got {right}")
+    check_right_bound(right)
     if alignment is not None and int(alignment) not in (0, 1):
         raise ValueError(
             f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
@@ -816,13 +820,14 @@ def normalize_band(
     if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
         align = Alignment.BOTTOM_RIGHT
     if (
-        right_bound is None
+        right_bound != 0
         and align is Alignment.BOTTOM_RIGHT
         and sq == 1
         and not uniform_lengths
     ):
-        # One query row sits on the bottom-right diagonal at its last key, so an
-        # unbounded right side is the causal one (as for full attention above).
+        # One query row sits on the bottom-right diagonal at its last key, so any
+        # right side -- unbounded or a lookahead R > 0 -- reaches no key past it and
+        # is the causal one (as for full attention above).
         right_bound = 0
     return AttentionBand(left_bound, right_bound, align)
 
@@ -1006,10 +1011,7 @@ class AttentionSpec:
         ]
         if self.use_fp8:
             parts.append("fp8fnuz" if self.fp8_fnuz else "fp8")
-        if self.causal_top_left:
-            parts.append("tl")
-        if self.right_bound != 0:
-            parts.append("rbu" if self.right_bound < 0 else f"rb{self.right_bound}")
+        parts.extend(tiled_band_name_parts(self.causal_top_left, self.right_bound))
         if self.sliding_window > 0:
             parts.append(f"sw{self.sliding_window}")
         if self.emit_lse:

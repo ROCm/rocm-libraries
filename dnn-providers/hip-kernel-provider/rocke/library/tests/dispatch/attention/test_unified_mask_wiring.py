@@ -624,6 +624,31 @@ class TestBandNormalization(unittest.TestCase):
                 )
                 self.assertEqual(routed.candidate.name, "attention_strided_decode")
 
+    def test_strided_decode_serves_a_bottom_right_lookahead_decode(self):
+        """At seqlen_q == 1 a bottom-right row sits at its last key, so a lookahead
+        (right_bound > 0) reaches no further key: the band folds to causal and
+        strided decode serves it, with or without a window, as develop did."""
+        from dispatch.attention import strided_decode
+
+        candidate = strided_decode.make_candidate()
+        strided = dict(kv_layout="strided", kv_block_size=64, seqlen_q=1, seqlen_k=65)
+        for arch in ("gfx942", "gfx950"):
+            for kw in (
+                dict(mask_type=NO_MASK),
+                dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+            ):
+                band = dict(kw, right_bound=16, diagonal_alignment=BR_ALIGN)
+                with self.subTest(arch=arch, **kw):
+                    self.assertEqual(
+                        self._band(arch=arch, seqlen_q=1, **band), (False, 0)
+                    )
+                    ok, why = candidate.admits(_req(arch=arch, **band, **strided))
+                    self.assertTrue(ok, why)
+                    routed = dispatch_attention(
+                        _req(arch=arch, layout="dense", seqlen_q=1, **band)
+                    )
+                    self.assertEqual(routed.candidate.name, "attention_strided_decode")
+
     def test_strided_decode_refuses_a_top_left_causal_decode(self):
         """Strided decode bakes the bottom-right diagonal only, so a top-left causal
         band reached through NO_MASK / SLIDING_WINDOW + right_bound=0 is refused on
@@ -648,7 +673,10 @@ class TestBandNormalization(unittest.TestCase):
                 with self.subTest(arch=arch, **kw):
                     self.assertEqual(
                         candidate.admits(_req(arch=arch, **kw, **strided)),
-                        (False, "strided decode uses bottom-right causal alignment"),
+                        (
+                            False,
+                            "strided decode computes only the causal bottom-right band",
+                        ),
                     )
 
 

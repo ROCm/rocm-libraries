@@ -1091,6 +1091,14 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_scalar_state = true;
         s->use_transposed_mask_once = true;
         break;
+    case 59: /* cfg31 + causal_top_left (phase split clamped to the prefix). */
+        make_spec(31, s);
+        s->causal_top_left = true;
+        break;
+    case 60: /* cfg32 + causal_top_left (narrow phase split on TL). */
+        make_spec(32, s);
+        s->causal_top_left = true;
+        break;
     default:
         return -1;
     }

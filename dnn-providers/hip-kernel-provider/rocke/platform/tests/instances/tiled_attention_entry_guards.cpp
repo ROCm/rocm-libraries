@@ -17,6 +17,9 @@
  *     KQ pad otherwise laid out (the fp8 refusal comes first, as in Python);
  *   - the gfx942 3D spec with use_i64_kv_addr (its loaders have no i64 path, so a
  *     spec built that way would address a cache past 2 GiB with 32 bits);
+ *   - the gfx942 3D spec with a non-zero right_bound (the C builder has no band
+ *     body, so it refuses rather than silently building the causal kernel; this
+ *     text has no Python counterpart, as Python builds the band);
  *   - the gfx942 2D spec with use_i64_kv_addr where a wave's part of a K/V copy
  *     crosses a page (the pre-loop refusal), or where a conflict-free V store
  *     load call spans pages (the cfvst loader's refusal, inside the KV loop).
@@ -300,6 +303,35 @@ static int check_gfx942_3d_i64_kv_addr(void)
     return expect_refused("gfx942 3D use_i64_kv_addr", st, ll, err, GFX942_3D_I64);
 }
 
+static int check_gfx942_3d_right_bound(void)
+{
+    static const struct
+    {
+        bool causal_top_left;
+        int right_bound;
+        const char* reason;
+    } cases[] = {
+        {false, 5, "gfx942 tiled attention does not implement bottom-right/right_bound=5 masks"},
+        {true, -1, "gfx942 tiled attention does not implement top-left/unbounded masks"},
+    };
+    int failures = 0;
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        char err[512];
+        char what[64];
+        char* ll = NULL;
+        rocke_unified_attention_3d_tiled_spec_t s = spec_3d(32, 8);
+        s.causal_top_left = cases[i].causal_top_left;
+        s.right_bound = cases[i].right_bound;
+        err[0] = '\0';
+        const rocke_status_t st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+            &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 3D right_bound=%d", cases[i].right_bound);
+        failures += expect_refused(what, st, ll, err, cases[i].reason);
+    }
+    return failures;
+}
+
 /* The two gfx942 2D i64 page refusals, with the specs the pytest twin uses. */
 static int check_gfx942_2d_i64_pages(void)
 {
@@ -348,7 +380,7 @@ int main(void)
     const int failures = check_head_counts() + check_fastkv_arch()
                          + check_gfx950_staggered_early_v() + check_gfx950_kq_pad_staged_q()
                          + check_gfx950_fp8_qk_without_fp8_kv() + check_gfx942_3d_i64_kv_addr()
-                         + check_gfx942_2d_i64_pages();
+                         + check_gfx942_3d_right_bound() + check_gfx942_2d_i64_pages();
     if(failures != 0)
     {
         fprintf(stderr, "%d TILED ATTENTION ENTRY GUARD CHECK(S) FAILED\n", failures);

@@ -44,6 +44,7 @@
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
+#include "rocke/instance_attention_unified_internal.h" /* rocke_attn_unified_band_label */
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/instance_gfx942_attention_tiled_3d_internal.h"
 #include "rocke/ir.h"
@@ -143,19 +144,10 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
      * silently building the causal kernel. */
     if(s->right_bound != 0)
     {
-        const char* align = s->causal_top_left ? "top-left" : "bottom-right";
-        char upper[32];
-        if(s->right_bound == -1)
-            snprintf(upper, sizeof(upper), "unbounded");
-        else if(s->right_bound == 0)
-            snprintf(upper, sizeof(upper), "causal");
-        else
-            snprintf(upper, sizeof(upper), "right_bound=%d", s->right_bound);
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "gfx942 tiled attention does not implement %s/%s masks",
-                        align,
-                        upper);
+        char label[64];
+        rocke_attn_unified_band_label(s->causal_top_left, s->right_bound, label, sizeof(label));
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
         return false;
     }
     /* The gfx942 Python spec has no additive-bias field, so this message has no

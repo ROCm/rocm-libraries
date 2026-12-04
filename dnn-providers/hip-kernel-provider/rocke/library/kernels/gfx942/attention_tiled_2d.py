@@ -6205,17 +6205,23 @@ def _online_softmax_rescale(
     return m_new, alpha, l_new, Bp
 
 
+def _require_4warp_causal(spec: UnifiedAttention2DTiledSpec) -> None:
+    """Refuse a lookahead: the 4-warp GQA bodies compute the causal right side
+    only (top-left is their one band variant)."""
+    if spec.right_bound != 0:
+        raise ValueError(
+            "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
+            f"(got {spec.right_bound}) is not supported"
+        )
+
+
 def _build_gfx942_4warp_gqa_lean(
     spec: UnifiedAttention2DTiledSpec,
     *,
     arch: str = "gfx942",
 ) -> KernelDef:
     """Emit the gfx942 4-warp GQA lean natural-QK paged-attention ``KernelDef``."""
-    if spec.right_bound != 0:
-        raise ValueError(
-            "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
-            f"(got {spec.right_bound}) is not supported"
-        )
+    _require_4warp_causal(spec)
     from ..common.attention_arch import require_tiled_attention_arch
 
     require_tiled_attention_arch(arch)
@@ -6493,11 +6499,7 @@ def build_gfx942_4warp_gqa(
     arch: str = "gfx942",
 ) -> KernelDef:
     """Emit the gfx942 4-warp GQA D256 paged-attention ``KernelDef``."""
-    if spec.right_bound != 0:
-        raise ValueError(
-            "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
-            f"(got {spec.right_bound}) is not supported"
-        )
+    _require_4warp_causal(spec)
     from ..common.attention_arch import require_tiled_attention_arch
     from ..common.attention_unified import _GFX942_4WARP_LSE_REFUSAL
 

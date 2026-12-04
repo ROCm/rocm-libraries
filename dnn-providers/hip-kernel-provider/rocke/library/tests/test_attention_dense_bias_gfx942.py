@@ -442,6 +442,10 @@ def test_bias_is_refused_with_paged_kv():
     assert "paged" in _refusal(paged)
 
 
+# ``supports_attention_dense``'s refusal of a bias on the ragged body.
+_RAGGED_BIAS = "use_additive_bias is not supported with ragged lengths"
+
+
 @pytest.mark.parametrize(
     "spec_kw, request_kw, message",
     [
@@ -459,19 +463,23 @@ def test_bias_is_refused_with_paged_kv():
     ids=["q", "kv"],
 )
 def test_a_bias_needs_whole_tiles_on_gfx942(spec_kw, request_kw, message):
-    """gfx942 has no partial-tile body, so the bias never reads out of range: a spec
-    that is not ragged yet leaves a partial tile is refused when built, and a ragged one
-    is refused by ``supports_attention_dense``. The factory sets ``ragged`` only for
-    self-attention (``test_a_ragged_bias_request_is_still_refused``), so a request whose
-    lengths differ reaches the pin as the spec's own refusal."""
+    """The ragged body bounds Q, K and O but not the bias read, so a bias needs whole
+    tiles: a spec that is not ragged yet leaves a partial tile is refused when built,
+    and a ragged one is refused by ``supports_attention_dense``. The factory sets
+    ``ragged`` for any partial tile, cross-length included, so the pin refuses the
+    request for the bias and serves the same request without it."""
     from dispatch.attention import attention_tuning_spec
     from rocke.dispatch.core import PinRefused
 
     with pytest.raises(ValueError, match=message):
         _bias(**spec_kw)
-    assert "needs whole tiles" in _refusal({**spec_kw, "ragged": True})
-    with pytest.raises(PinRefused, match=message):
+    assert _RAGGED_BIAS in _refusal({**spec_kw, "ragged": True})
+    with pytest.raises(PinRefused, match=_RAGGED_BIAS):
         attention_tuning_spec(_request(**request_kw), "gfx942_dense")
+    plain = attention_tuning_spec(
+        _request(use_attn_bias=False, **request_kw), "gfx942_dense"
+    ).kernel_spec
+    assert plain.ragged and not plain.use_additive_bias
 
 
 @pytest.mark.parametrize(
@@ -480,15 +488,18 @@ def test_a_bias_needs_whole_tiles_on_gfx942(spec_kw, request_kw, message):
         ({"varlen": True}, "varlen"),
         (
             {"seqlen_q": 1000, "seqlen_kv": 1000, "ragged": True},
-            "needs whole tiles",
+            _RAGGED_BIAS,
         ),
     ],
     ids=["varlen", "ragged"],
 )
 def test_bias_is_refused_where_the_kernel_has_no_body(kw, marker):
-    """gfx942 has no varlen and no ragged body, with or without a bias: the bias
-    spec of each is refused for that, not served by a kernel that reads past it."""
+    """gfx942 has no varlen body, and its ragged body has no bound on the bias read:
+    the bias spec of each is refused for that, not served by a kernel that reads past
+    it. Without the bias, the ragged spec is served and the varlen one is not."""
     assert marker in _refusal(kw)
+    ok, why = supports_attention_dense(replace(_BASE, **kw), arch="gfx942")
+    assert ok is (marker == _RAGGED_BIAS), why
 
 
 @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
@@ -1264,20 +1275,29 @@ def _factory_spec(req):
 
 def test_the_bias_geometry_serves_lengths_the_default_tile_cannot():
     """A length that is a multiple of 128 but not of 256 is a whole number of tiles
-    for the bias geometry; the default 256-row tile would leave a partial one."""
+    for the bias geometry; the default 256-row tile leaves a partial one, which the
+    plain spec serves on the ragged body and the bias cannot use."""
     long = dict(batch=8, nhead_q=64, nhead_k=8, seqlen_q=1152, seqlen_k=1152)
     spec = _dense_spec(_request(**long))
     assert not spec.ragged
     assert supports_attention_dense(spec, arch="gfx942")[0]
     plain = _factory_spec(_request(use_attn_bias=False, **long))
-    assert plain.ragged and not supports_attention_dense(plain, arch="gfx942")[0]
+    assert plain.ragged and supports_attention_dense(plain, arch="gfx942")[0]
+    biased = replace(plain, use_additive_bias=True)
+    ok, why = supports_attention_dense(biased, arch="gfx942")
+    assert not ok and _RAGGED_BIAS in why
 
 
 @pytest.mark.parametrize("d", [64, 128])
 def test_a_ragged_bias_request_is_still_refused(d):
-    spec = _factory_spec(_request(hdim_q=d, hdim_v=d, seqlen_q=600, seqlen_k=600))
+    """A length no bias tile divides takes the ragged body, which serves the plain
+    request and refuses the bias."""
+    lens = dict(hdim_q=d, hdim_v=d, seqlen_q=600, seqlen_k=600)
+    spec = _factory_spec(_request(**lens))
     ok, why = supports_attention_dense(spec, arch="gfx942")
-    assert spec.ragged and not ok and "whole tiles" in why
+    assert spec.ragged and not ok and _RAGGED_BIAS in why
+    plain = _factory_spec(_request(use_attn_bias=False, **lens))
+    assert plain.ragged and supports_attention_dense(plain, arch="gfx942")[0]
 
 
 @pytest.mark.parametrize("d", [64, 128])

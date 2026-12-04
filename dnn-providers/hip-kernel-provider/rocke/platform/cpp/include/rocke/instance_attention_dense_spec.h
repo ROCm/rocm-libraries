@@ -25,12 +25,13 @@
  *     supported_nonpersist_decodes: rocke_attention_dense_traits_t, which holds
  *     only per-class answers.
  *   - The auto decode policies and the GQA-pair decode checks consult
- *     _aligned_causal, which gfx950 overrides with a per-spec value (right_bound
- *     == 0). That answer is the `lookahead` argument of validate, both
- *     resolved_*_decode functions and name_parts_base: true when the concrete
- *     spec sees keys ahead of its diagonal (gfx950: right_bound != 0), false for
- *     the base class and gfx942. It is an argument, not a traits field, so a
- *     caller cannot set it once for a type and get it wrong per spec.
+ *     _aligned_causal, which gfx942 and gfx950 override with a per-spec value
+ *     (right_bound == 0). That answer is the `lookahead` argument of validate,
+ *     both resolved_*_decode functions and name_parts_base: true when the
+ *     concrete spec sees keys ahead of its diagonal (gfx942 / gfx950:
+ *     right_bound != 0), false for the base class. It is an argument, not a
+ *     traits field, so a caller cannot set it once for a type and get it wrong
+ *     per spec.
  *   - kernel_name() consults the _*_name_parts methods:
  *     rocke_attention_dense_name_parts_t, which the concrete spec fills.
  *   - check_dense_spec_preflight re-runs the concrete type's validators: the
