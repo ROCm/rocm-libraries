@@ -8,9 +8,13 @@
 
 #include "origami/streamk.hpp"
 
+#include <stdexcept>
+
 int chooseStreamKGridSize(std::shared_ptr<GemmKernel> gemm, const RocblasltContractionProblem& prob)
 {
-    const origami::hardware_t analytical_hardware = origami::hardware_t::get_hardware_for_device(0);
+    if(!gemm->streamKHardware)
+        throw std::runtime_error("Stream-K kernel without an origami hardware model");
+    const origami::hardware_t& analytical_hardware = *gemm->streamKHardware;
 
     const origami::grid_selection_t DEFAULT_DYNAMIC_MODE = origami::grid_selection_t::k_split_aware;
 

@@ -4336,14 +4336,21 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                   rocblaslt_status_invalid_value);
     }
 
-    // Runs check on a handle whose architecture name is overwritten with arch.
-    auto onArch = [](const char* arch, const auto& check) {
-        hipblasLtHandle_t archHandle = nullptr;
-        ASSERT_EQ(hipblasLtCreate(&archHandle), HIPBLAS_STATUS_SUCCESS);
-        auto& archName = ((rocblaslt_handle)archHandle)->properties.gcnArchName;
-        strncpy(archName, arch, sizeof(archName));
-        check((rocblaslt_handle)archHandle);
-        EXPECT_EQ(hipblasLtDestroy(archHandle), HIPBLAS_STATUS_SUCCESS);
+    // Runs check on a handle whose device properties edit has changed. Such a handle stands
+    // in for one created on another GPU: it no longer matches what device 0 reports.
+    auto onProps = [](const auto& edit, const auto& check) {
+        hipblasLtHandle_t propsHandle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&propsHandle), HIPBLAS_STATUS_SUCCESS);
+        edit(((rocblaslt_handle)propsHandle)->properties);
+        check((rocblaslt_handle)propsHandle);
+        EXPECT_EQ(hipblasLtDestroy(propsHandle), HIPBLAS_STATUS_SUCCESS);
+    };
+    auto onArch = [&](const char* arch, const auto& check) {
+        onProps(
+            [&](hipDeviceProp_t& props) {
+                strncpy(props.gcnArchName, arch, sizeof(props.gcnArchName));
+            },
+            check);
     };
     auto countFor = [&](rocblaslt_handle archHandle, const RocblasltContractionProblem& prob) {
         int count = -1;
@@ -4380,6 +4387,40 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                       rocblaslt_status_invalid_value);
         });
     }
+
+    // Ranking and a Stream-K kernel's grid size model the handle's device, not device 0.
+    auto rankFor = [](rocblaslt_handle h, const RocblasltContractionProblem& prob) {
+        std::vector<int> indices;
+        for(const auto& params :
+            chooseSolutionIndexParameters(genKernelType(prob), prob, -1, h->device, h->properties))
+            indices.push_back(parametersToIndex(params));
+        return indices;
+    };
+    auto streamKWorkspace = [&](rocblaslt_handle h) {
+        auto   streamK   = algo_with_index(streamKIndex);
+        size_t workspace = 0;
+        EXPECT_EQ(isRocRollerSolutionSupported(h, tiled, &streamK, &workspace),
+                  rocblaslt_status_success);
+        return workspace;
+    };
+    RocblasltContractionProblem large = tiled;
+    large.m = large.n = large.k = 8192;
+    large.col_stride_a = large.col_stride_b = large.col_stride_c = large.col_stride_d
+        = large.col_stride_e                                     = 8192;
+
+    const std::vector<int> deviceRanking   = rankFor(roc_handle, large);
+    const size_t           deviceWorkspace = streamKWorkspace(roc_handle);
+    ASSERT_FALSE(deviceRanking.empty());
+
+    // A handle origami has no model for ranks nothing, though device 0 has a model.
+    onArch("gfx1103", [&](rocblaslt_handle h) { EXPECT_TRUE(rankFor(h, large).empty()); });
+
+    // A handle with far fewer compute units than device 0 ranks and sizes Stream-K for them.
+    onProps([](hipDeviceProp_t& props) { props.multiProcessorCount = 4; },
+            [&](rocblaslt_handle h) {
+                EXPECT_NE(rankFor(h, large), deviceRanking);
+                EXPECT_NE(streamKWorkspace(h), deviceWorkspace);
+            });
 
     // Free GPU memory allocations
     CHECK_HIP_ERROR(hipFree(A));

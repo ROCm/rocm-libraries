@@ -13,7 +13,6 @@
 #include <map>
 
 #include <sstream>
-#include <stdexcept>
 
 const int MAX_BITS_WORKGROUPTILE_M     = 8;
 const int MAX_BITS_WORKGROUPTILE_N     = 8;
@@ -334,18 +333,18 @@ KernelType genKernelType(const RocblasltContractionProblem& prob)
     return kernelType;
 }
 
-std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
-    const KernelType& kernelType, const RocblasltContractionProblem& prob, int requestedAlgoCount)
+std::vector<SolutionIndexParameters>
+    chooseSolutionIndexParameters(const KernelType&                  kernelType,
+                                  const RocblasltContractionProblem& prob,
+                                  int                                requestedAlgoCount,
+                                  int                                deviceId,
+                                  const hipDeviceProp_t&             deviceProp)
 {
     std::vector<SolutionIndexParameters> params;
     std::vector<SolutionIndexParameters> deferredParams;
     std::vector<SolutionIndexParameters> lastParams;
 
-    // The ranking models device 0, and origami throws for an architecture missing from its
-    // table.
-    hipDeviceProp_t deviceProp;
-    if(const hipError_t e = hipGetDeviceProperties(&deviceProp, 0); e != hipSuccess)
-        throw std::runtime_error(hipGetErrorString(e));
+    // origami throws for an architecture missing from its table.
     if(!origamiHasHardwareModel(deviceProp.gcnArchName))
         return params;
 
@@ -379,7 +378,7 @@ std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
     size_t elementSizeB_bits = elementBits(kernelType.typeB);
 
     const origami::hardware_t analytical_hardware
-        = origami::hardware_t::get_hardware_for_device(0, deviceProp);
+        = origami::hardware_t::get_hardware_for_device(deviceId, deviceProp);
 
     origami::problem_t origami_problem = {
         .size        = {prob.m, prob.n, prob.k},

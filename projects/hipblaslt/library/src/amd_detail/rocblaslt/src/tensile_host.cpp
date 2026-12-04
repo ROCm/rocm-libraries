@@ -8383,9 +8383,17 @@ static rocblaslt_status
                         int*                               returnAlgoCount)
 {
     std::vector<RocRollerSelectedTile> ranked;
-    rocblaslt_status     status = rankRocRollerSelectedTiles(prob, ranked);
+    rocblaslt_status                   status
+        = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, ranked);
     if(status != rocblaslt_status_success)
         return status;
+    if(ranked.empty())
+    {
+        *returnAlgoCount = 0;
+        for(int i = 0; i < requestedAlgoCount; i++)
+            heuristicResultsArray[i].state = rocblaslt_status_invalid_value;
+        return rocblaslt_status_success;
+    }
     const auto needed = rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType);
 
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
