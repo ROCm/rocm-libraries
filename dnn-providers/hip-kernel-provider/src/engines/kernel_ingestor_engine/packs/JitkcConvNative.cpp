@@ -982,7 +982,7 @@ bool kernelMatchesFor(const MatchContext& context, const KernelDefinition& kerne
         return false;
     }
     const auto args = problemArgs(*p, which);
-    return checkJitkcMatch(context, kernel, *args).empty();
+    return checkJitkcMatch(context, kernel, *args, /*requiresJit=*/!p->steps.empty()).empty();
 }
 
 bool kernelMatchesIgemm(const MatchContext& context,

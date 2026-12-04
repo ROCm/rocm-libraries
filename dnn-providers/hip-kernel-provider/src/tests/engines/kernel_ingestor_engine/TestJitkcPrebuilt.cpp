@@ -20,6 +20,7 @@
 #include <hipdnn_plugin_sdk/ingestor/DeviceProperties.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <jitkc/jitkc.h>
@@ -459,6 +460,26 @@ TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
     EXPECT_EQ(checkJitkcMatch(context.get(), aot, *problem), "");
     // The JIT twin shares the unfused key, which the fused failure did not touch.
     EXPECT_EQ(checkJitkcMatch(context.get(), jitDefinition(directory, 0x0C), *problem), "");
+}
+
+// When no compile worker is present, JIT-requiring and fused matches decline up front during
+// applicability, while unfused prebuilt AOT entries for the device target remain applicable.
+TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+        "JITKC_WORKER_PATH", (directory / "nonexistent-jitkc-worker").string());
+    const Context context("gfx942");
+    const auto problem = rmsnormProblem();
+    const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
+    const auto aotOtherArch = aotDefinition(directory, 0x21, "gfx950", defaultKnobs());
+    const auto jitOnly = jitDefinition(directory, 0x22);
+
+    EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/false), "");
+    EXPECT_NE(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
+    EXPECT_NE(checkJitkcMatch(context.get(), aotOtherArch, *problem, /*requiresJit=*/false), "");
+    EXPECT_NE(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
 }
 
 #endif // HKP_JITKC_KERNELS_DIR

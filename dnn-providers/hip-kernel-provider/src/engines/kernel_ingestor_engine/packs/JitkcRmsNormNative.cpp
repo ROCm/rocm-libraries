@@ -278,7 +278,11 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
     const auto args = problemArgs(bound);
-    return checkJitkcMatch(context, kernel, *args).empty();
+    return checkJitkcMatch(context,
+                           kernel,
+                           *args,
+                           /*requiresJit=*/tryGetBoundInt(bound, FUSED_OP_TOKEN).has_value())
+        .empty();
 }
 
 /// Widest vector, then about four strides of the row per thread.
