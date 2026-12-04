@@ -227,17 +227,6 @@ TEST_F(TestGpuMiopenLayernormFwdPlan, ExecutesOptionalStatistics)
     }
 }
 
-TEST_F(TestGpuMiopenLayernormFwdPlan, RejectsPresentNullStoredMean)
-{
-    const auto spec = graphSpec();
-    const auto plan = makePlan(spec);
-    Tensors tensors;
-    auto buffers = tensors.bindings(spec);
-    buffers[4].ptr = nullptr;
-    expectRejected(plan, buffers, HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
-    tensors.expectUnchanged();
-}
-
 TEST_F(TestGpuMiopenLayernormFwdPlan, RejectsMissingAndPresentNullRequiredBindings)
 {
     const auto spec = graphSpec();
@@ -253,10 +242,6 @@ TEST_F(TestGpuMiopenLayernormFwdPlan, RejectsMissingAndPresentNullRequiredBindin
             auto buffers = complete;
             if(presentNull)
             {
-                if(complete[i].uid == spec.mean->uid)
-                {
-                    continue; // Covered by RejectsPresentNullStoredMean.
-                }
                 buffers[i].ptr = nullptr;
             }
             else

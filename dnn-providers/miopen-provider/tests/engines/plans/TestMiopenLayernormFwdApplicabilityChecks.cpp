@@ -10,7 +10,6 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
-#include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 
 #include "engines/plans/MiopenLayernormFwdApplicabilityChecks.hpp"
 
@@ -648,26 +647,11 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, NullLayernormPayload)
     builder.Finish(data_objects::CreateGraphDirect(
         builder, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, nullptr, &nodes));
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    if(graph.isValid())
-    {
-        ASSERT_EQ(graph.nodeCount(), 1u);
-        const auto& node = graph.getNode(0);
-        ASSERT_EQ(node.compute_data_type(), DataType::FLOAT);
-        ASSERT_EQ(node.attributes_type(), TAG);
-        ASSERT_EQ(node.attributes_as_LayernormAttributes(), nullptr);
-        EXPECT_FALSE(applicability::isSupported(graph));
-        return;
-    }
-
-    // Some verifier versions reject a tagged union with an absent payload.
-    const auto* raw = data_objects::GetGraph(builder.GetBufferPointer());
-    ASSERT_EQ(raw->nodes()->size(), 1u);
-    const auto& node = *raw->nodes()->Get(0);
+    ASSERT_TRUE(graph.isValid());
+    ASSERT_EQ(graph.nodeCount(), 1u);
+    const auto& node = graph.getNode(0);
     ASSERT_EQ(node.compute_data_type(), DataType::FLOAT);
     ASSERT_EQ(node.attributes_type(), TAG);
     ASSERT_EQ(node.attributes_as_LayernormAttributes(), nullptr);
-    const ::testing::NiceMock<hipdnn_test_sdk::utilities::MockGraph> mock;
-    EXPECT_CALL(mock, nodeCount()).WillRepeatedly(::testing::Return(1u));
-    EXPECT_CALL(mock, getNode(0)).WillRepeatedly(::testing::ReturnRef(node));
-    EXPECT_FALSE(applicability::isSupported(mock));
+    EXPECT_FALSE(applicability::isSupported(graph));
 }
