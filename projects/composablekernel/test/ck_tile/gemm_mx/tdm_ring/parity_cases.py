@@ -222,7 +222,7 @@ def python_reason(row):
 
 def _cpp_traits(row):
     """The row's traits: the ring's MxTdmRingGemmTraits, or for a TailSteps that alias cannot
-    spell (a row of the traits rule) the shared MxTdmScheduledGemmTraits."""
+    spell (a row of the traits rule) the shared MxTdmGemmTraits."""
     ring = load_spec_module()
     spec = row_spec(row)
     if spec.tail_steps in (0, 1):
@@ -230,9 +230,7 @@ def _cpp_traits(row):
     flags = ", ".join(
         "true" if flag else "false" for flag in (spec.wide_a, spec.wide_b, spec.wide_d)
     )
-    return (
-        f"ck_tile::MxTdmScheduledGemmTraits<false, false, {flags}, {spec.tail_steps}>"
-    )
+    return f"ck_tile::MxTdmGemmTraits<false, false, {flags}, {spec.tail_steps}>"
 
 
 def _cpp_row(row):
@@ -245,7 +243,7 @@ def _cpp_row(row):
         f"ck_tile::sequence<{t['warp_tile_m']}, {t['warp_tile_n']}, {t['warp_tile_k']}>>"
     )
     problem = (
-        f"ck_tile::MxGemmTdmScheduledProblem<{_CPP_DTYPES[row['a']]}, "
+        f"ck_tile::MxGemmTdmProblem<{_CPP_DTYPES[row['a']]}, "
         f"{_CPP_DTYPES[row['b']]}, {_CPP_DTYPES[row['out']]}, {shape}, "
         f"{_cpp_traits(row)}, "
         f"{_CPP_SCHEDULERS[row['scheduler']]}>"

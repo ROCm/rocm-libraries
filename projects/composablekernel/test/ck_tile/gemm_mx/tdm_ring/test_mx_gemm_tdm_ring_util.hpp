@@ -26,15 +26,14 @@ template <typename O,
           index_t TileM   = 256,
           index_t TileN   = 256>
 using RingPipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMRing<
-    ck_tile::MxGemmTdmScheduledProblem<
-        ck_tile::pk_fp6x16_t,
-        ck_tile::pk_fp6x16_t,
-        O,
-        ck_tile::ClusterTileGemmShape<ck_tile::sequence<CY, CX, 1>,
-                                      ck_tile::sequence<TileM, TileN, 256>,
-                                      ck_tile::sequence<2, 2, 1>,
-                                      ck_tile::sequence<16, 16, 128>>,
-        Traits>,
+    ck_tile::MxGemmTdmProblem<ck_tile::pk_fp6x16_t,
+                              ck_tile::pk_fp6x16_t,
+                              O,
+                              ck_tile::ClusterTileGemmShape<ck_tile::sequence<CY, CX, 1>,
+                                                            ck_tile::sequence<TileM, TileN, 256>,
+                                                            ck_tile::sequence<2, 2, 1>,
+                                                            ck_tile::sequence<16, 16, 128>>,
+                              Traits>,
     ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<Gl2>>;
 
 template <typename O,

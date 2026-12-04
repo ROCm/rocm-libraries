@@ -465,13 +465,12 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
 };
 
 /**
- * @brief The traits of a MxGemmPipelineAgBgCrCompTDMRing instance: MxTdmScheduledGemmTraits without
+ * @brief The traits of a MxGemmPipelineAgBgCrCompTDMRing instance: MxTdmGemmTraits without
  *        the edge paths, KTail its TailSteps flag (true: any K that is a multiple of 16, the last
  *        period zero-filled past K; false: whole periods of K only).
  */
 template <bool WideA = false, bool WideB = false, bool WideD = false, bool KTail = false>
-using MxTdmRingGemmTraits =
-    MxTdmScheduledGemmTraits<false, false, WideA, WideB, WideD, KTail ? 1 : 0>;
+using MxTdmRingGemmTraits = MxTdmGemmTraits<false, false, WideA, WideB, WideD, KTail ? 1 : 0>;
 
 /// The MxTdmRingGemmTraits values of one M x N x K problem, as host values.
 struct MxTdmRingShapeTraits
@@ -484,13 +483,14 @@ struct MxTdmRingShapeTraits
 
 /**
  * @brief The MxTdmRingGemmTraits an M x N x K problem needs from an instance of Problem's tile and
- *        types: comp_tdm_scheduled's wide rules, and a K tail for a K that is not whole periods.
+ *        types: the shared wide rules (MxTdmSelectTraits), and a K tail for a K that is not whole
+ *        periods.
  */
 template <typename Problem>
 CK_TILE_HOST_DEVICE constexpr MxTdmRingShapeTraits
 MxTdmRingSelectTraits(long_index_t M, long_index_t N, long_index_t K)
 {
-    const auto need = MxTdmScheduledSelectTraits<Problem>(M, N, K);
+    const auto need = MxTdmSelectTraits<Problem>(M, N, K);
     return {need.wide_a,
             need.wide_b,
             need.wide_d,

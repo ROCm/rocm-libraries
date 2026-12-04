@@ -108,7 +108,7 @@ class TestTuning(unittest.TestCase):
                 self.assertEqual(sched.instance_name_suffix(spec, tuning), suffix)
                 self.assertEqual(
                     sched.cpp_kernel_traits(spec, tuning),
-                    f"ck_tile::MxTdmScheduledGemmTraits<{traits}, 0>",
+                    f"ck_tile::MxTdmGemmTraits<{traits}, 0>",
                 )
 
     def test_lds_buffers_must_be_an_integer(self):
@@ -221,7 +221,7 @@ class TestTuning(unittest.TestCase):
         )
         self.assertEqual(
             sched.cpp_kernel_traits(spec, {"edge": False, "tail_steps": 2}),
-            "ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 2>",
+            "ck_tile::MxTdmGemmTraits<false, false, false, false, false, 2>",
         )
         self.assertEqual(
             sched.instance_name_suffix(spec, {**t, "edge": False, "tail_steps": 2}),
@@ -468,7 +468,7 @@ class TestParity(unittest.TestCase):
     def test_ok_problem_rows_fit_their_instance(self):
         # GetUnsupportedReason also checks that the instance's traits cover the problem (edge,
         # wide, tail_steps); MxTdmScheduledSpec.validate does not, so the rows must. An ok row is
-        # wide exactly when its problem passes 2^31, as MxTdmScheduledSelectTraits picks, so a
+        # wide exactly when its problem passes 2^31, as MxTdmSelectTraits picks, so a
         # wide row runs the wide path.
         for row in parity_cases.PARITY_CASES:
             if row["mnk"] == (0, 0, 0) or row["reason"] != "ok":
@@ -718,7 +718,7 @@ class TestLdsLayout(unittest.TestCase):
     def test_wide_operands(self):
         # At M = N = 1024, A and B pass 2^31 bytes above K = 2^22 for FP4 (K / 2 bytes per row),
         # above K = 2796192 for FP6 (3 K / 4 bytes; the last multiple of 16 at most 2^23 / 3) and
-        # above K = 2^21 for the 8-bit types, as in MxTdmScheduledSelectTraits.
+        # above K = 2^21 for the 8-bit types, as in MxTdmSelectTraits.
         fp8 = {**TILE, "tile_m": 128, "tile_n": 128, "tile_k": 256, "warp_tile_m": 16}
         fp6 = {**TILE, "tile_m": 64, "tile_n": 128, "warp_tile_m": 16}
         for tile, a_dtype, k_max, k_step in (
@@ -1426,7 +1426,7 @@ class TestFp6(unittest.TestCase):
                         Path(out), found[0].to_codegen_config()
                     ).read_text()
                 self.assertIn(f"CompTDMScheduledPolicy{policy};", header)
-                self.assertIn(f"MxTdmScheduledGemmTraits{traits};", header)
+                self.assertIn(f"MxTdmGemmTraits{traits};", header)
                 self.assertIn("using CDataType = ck_tile::bf16_t;", header)
 
     def test_codec(self):

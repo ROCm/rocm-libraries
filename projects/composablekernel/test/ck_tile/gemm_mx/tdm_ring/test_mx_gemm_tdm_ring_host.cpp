@@ -120,16 +120,16 @@ template <typename A,
           index_t WarpN,
           index_t AtomM,
           index_t AtomN,
-          typename Traits = ck_tile::MxTdmScheduledGemmTraits<>>
-using Problem = ck_tile::MxGemmTdmScheduledProblem<
-    A,
-    B,
-    O,
-    ck_tile::ClusterTileGemmShape<ck_tile::sequence<1, 1, 1>,
-                                  ck_tile::sequence<TileM, TileN, TileK>,
-                                  ck_tile::sequence<WarpM, WarpN, 1>,
-                                  ck_tile::sequence<AtomM, AtomN, 128>>,
-    Traits>;
+          typename Traits = ck_tile::MxTdmGemmTraits<>>
+using Problem =
+    ck_tile::MxGemmTdmProblem<A,
+                              B,
+                              O,
+                              ck_tile::ClusterTileGemmShape<ck_tile::sequence<1, 1, 1>,
+                                                            ck_tile::sequence<TileM, TileN, TileK>,
+                                                            ck_tile::sequence<WarpM, WarpN, 1>,
+                                                            ck_tile::sequence<AtomM, AtomN, 128>>,
+                              Traits>;
 
 TEST(MxGemmTdmRingHost, PolicyRules)
 {
@@ -149,16 +149,16 @@ TEST(MxGemmTdmRingHost, PolicyRules)
               R::Tile);
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 64, 256, 256, 2, 2, 16, 16>>()),
               R::Tile);
-    using Interwave = ck_tile::MxGemmTdmScheduledProblem<
-        Fp6,
-        Fp6,
-        bf16_t,
-        ck_tile::ClusterTileGemmShape<ck_tile::sequence<1, 1, 1>,
-                                      ck_tile::sequence<256, 256, 256>,
-                                      ck_tile::sequence<2, 2, 1>,
-                                      ck_tile::sequence<16, 16, 128>>,
-        ck_tile::MxTdmScheduledGemmTraits<>,
-        ck_tile::GemmPipelineScheduler::Interwave>;
+    using Interwave =
+        ck_tile::MxGemmTdmProblem<Fp6,
+                                  Fp6,
+                                  bf16_t,
+                                  ck_tile::ClusterTileGemmShape<ck_tile::sequence<1, 1, 1>,
+                                                                ck_tile::sequence<256, 256, 256>,
+                                                                ck_tile::sequence<2, 2, 1>,
+                                                                ck_tile::sequence<16, 16, 128>>,
+                                  ck_tile::MxTdmGemmTraits<>,
+                                  ck_tile::GemmPipelineScheduler::Interwave>;
     EXPECT_EQ(Policy::GetReason<Interwave>(), R::Scheduler);
     // The GL2 prefetch distance (0 to 8 lines) and the cluster (2D, 1 to 16 workgroups).
     using P256 = Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16>;
@@ -169,7 +169,7 @@ TEST(MxGemmTdmRingHost, PolicyRules)
               R::Gl2Distance);
     auto cluster_reason = [](auto cluster) {
         using C = decltype(cluster);
-        return Policy::GetReason<ck_tile::MxGemmTdmScheduledProblem<
+        return Policy::GetReason<ck_tile::MxGemmTdmProblem<
             Fp6,
             Fp6,
             bf16_t,
@@ -177,7 +177,7 @@ TEST(MxGemmTdmRingHost, PolicyRules)
                                           ck_tile::sequence<256, 256, 256>,
                                           ck_tile::sequence<2, 2, 1>,
                                           ck_tile::sequence<16, 16, 128>>,
-            ck_tile::MxTdmScheduledGemmTraits<>>>();
+            ck_tile::MxTdmGemmTraits<>>>();
     };
     EXPECT_EQ(cluster_reason(ck_tile::sequence<4, 4, 1>{}), R::Ok);
     EXPECT_EQ(cluster_reason(ck_tile::sequence<0, 1, 1>{}), R::ClusterDim);
@@ -189,10 +189,10 @@ TEST(MxGemmTdmRingHost, PolicyRules)
               R::WaveGroup);
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 32, 16>>()),
               R::Mma);
-    using Edge  = ck_tile::MxTdmScheduledGemmTraits<true, false, false, false, false, 0>;
-    using Tail  = ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 1>;
-    using Tail2 = ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 2>;
-    using Wide  = ck_tile::MxTdmScheduledGemmTraits<false, false, true, true, true, 0>;
+    using Edge  = ck_tile::MxTdmGemmTraits<true, false, false, false, false, 0>;
+    using Tail  = ck_tile::MxTdmGemmTraits<false, false, false, false, false, 1>;
+    using Tail2 = ck_tile::MxTdmGemmTraits<false, false, false, false, false, 2>;
+    using Wide  = ck_tile::MxTdmGemmTraits<false, false, true, true, true, 0>;
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16, Edge>>()),
               R::Traits);
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16, Tail2>>()),
@@ -226,9 +226,8 @@ TEST(MxGemmTdmRingHost, TraitsRun)
 // M x N x K problem needs.
 TEST(MxGemmTdmRingHost, SelectTraits)
 {
-    EXPECT_TRUE(
-        (std::is_same_v<MxTdmRingGemmTraits<true, false, true, true>,
-                        ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, true, 1>>));
+    EXPECT_TRUE((std::is_same_v<MxTdmRingGemmTraits<true, false, true, true>,
+                                ck_tile::MxTdmGemmTraits<false, false, true, false, true, 1>>));
     using P        = typename RingPipeline<bf16_t, 1, 1>::Problem;
     const auto get = [](index_t M, index_t N, index_t K) {
         const auto t = ck_tile::MxTdmRingSelectTraits<P>(M, N, K);

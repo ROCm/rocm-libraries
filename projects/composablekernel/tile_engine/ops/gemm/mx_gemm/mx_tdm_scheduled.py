@@ -73,7 +73,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "register_scales": False,
 }
 
-#: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits, one key per
+#: Shape-dependent code paths of an instance (the Problem's MxTdmGemmTraits, one key per
 #: trait): an instance fixes them and runs every problem they cover. The defaults run any M and N
 #: with no K tail. Every instance runs any tile count (the pipeline's TailNumber picks the
 #: variant).
@@ -327,7 +327,7 @@ class MxTdmScheduledSpec:
 
     @property
     def tail_steps(self) -> int:
-        """The K steps of the K tail (MxTdmScheduledSelectTraits): 0 without one, and 0 for a
+        """The K steps of the K tail (MxTdmSelectTraits): 0 without one, and 0 for a
         partial tile of every K step, which the loop runs as a whole tile (full_tiles).
         """
         tail = self.K % self.tile_k
@@ -969,13 +969,13 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
 
 
 def cpp_kernel_traits(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:
-    """The MxTdmScheduledGemmTraits<...> spelling of a tuning's shape traits."""
+    """The MxTdmGemmTraits<...> spelling of a tuning's shape traits."""
     t = normalize_tuning(tuning)
     flags = ", ".join(
         "true" if t[key] else "false"
         for key in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")
     )
-    return f"ck_tile::MxTdmScheduledGemmTraits<{flags}, {t['tail_steps']}>"
+    return f"ck_tile::MxTdmGemmTraits<{flags}, {t['tail_steps']}>"
 
 
 __all__ = [

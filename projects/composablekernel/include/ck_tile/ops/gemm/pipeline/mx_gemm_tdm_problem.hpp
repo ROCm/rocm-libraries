@@ -1,0 +1,179 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <type_traits>
+
+#include "ck_tile/core.hpp"
+#include "ck_tile/ops/common/tensor_layout.hpp"
+#include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
+#include "ck_tile/ops/gemm/pipeline/gemm_pipeline_problem.hpp"
+#include "ck_tile/ops/gemm/pipeline/tile_gemm_traits.hpp"
+
+namespace ck_tile {
+
+/**
+ * @brief The GEMM traits of an MX TDM GEMM pipeline instance (comp_tdm_scheduled, comp_tdm_ring):
+ * RCR TileGemmUniversalTraits plus the code paths that depend on the problem's M, N and K.
+ *
+ * EdgeM / EdgeN (kPadM / kPadN): the last M (N) tile is partial, its TDM rows clipped and its D
+ * vectors masked. WideA / WideB / WideD: A's, B's or D's offsets pass 2^31, and the pipeline
+ * (A, B) and MxTdmStoreEpilogue (D) rebase their tiles' views at an i64 row offset. They are not
+ * LargeTensors: the kernel's views stay i32. TailSteps: the K steps of a last, partial tile of
+ * fewer K steps than a whole one, run after the loop (0 without one); a partial tile of every K
+ * step (K mod tile_k above tile_k - 128) runs in the loop as a whole tile, zero-filled past K.
+ * The edge and wide paths are
+ * supersets of the ones they replace (an edge kernel runs whole tiles, a wide one narrow offsets),
+ * so one instance serves every problem its traits cover; TailSteps must be the problem's. The
+ * loop's tile count modulo the LDS buffer count (its parity with 2 buffers) is the pipeline's
+ * TailNumber, chosen at run time.
+ * MxTdmSelectTraits gives the values an M x N x K problem needs. A pipeline may take a subset:
+ * comp_tdm_ring has no edges and reads TailSteps as a flag (MxTdmRingGemmTraits).
+ */
+template <bool EdgeM_        = false,
+          bool EdgeN_        = false,
+          bool WideA_        = false,
+          bool WideB_        = false,
+          bool WideD_        = false,
+          index_t TailSteps_ = 0>
+struct MxTdmGemmTraits : TileGemmUniversalTraits<EdgeM_,
+                                                 EdgeN_,
+                                                 false,
+                                                 true,
+                                                 tensor_layout::gemm::RowMajor,
+                                                 tensor_layout::gemm::ColumnMajor,
+                                                 tensor_layout::gemm::RowMajor,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 1,
+                                                 false,
+                                                 16,
+                                                 DataCachePrefetchKind::None,
+                                                 DataCachePrefetchKind::None,
+                                                 false,
+                                                 false>
+{
+    static constexpr bool kEdgeM        = EdgeM_;
+    static constexpr bool kEdgeN        = EdgeN_;
+    static constexpr bool kWideA        = WideA_;
+    static constexpr bool kWideB        = WideB_;
+    static constexpr bool kWideD        = WideD_;
+    static constexpr index_t kTailSteps = TailSteps_;
+    static constexpr bool kHasTail      = TailSteps_ != 0;
+};
+
+/// The MxTdmGemmTraits values of one M x N x K problem, as host values.
+struct MxTdmShapeTraits
+{
+    bool edge_m;
+    bool edge_n;
+    bool wide_a;
+    bool wide_b;
+    bool wide_d;
+    index_t tail_steps;
+};
+
+namespace mx_tdm {
+
+/// Bits per K value of an A or B type: 4 for pk_fp4_t, 6 for pk_fp6x16_t, else 8.
+template <typename T>
+CK_TILE_HOST_DEVICE constexpr index_t elem_bits()
+{
+    return std::is_same_v<T, pk_fp4_t> ? 4 : std::is_same_v<T, pk_fp6x16_t> ? 6 : 8;
+}
+
+} // namespace mx_tdm
+
+/**
+ * @brief The MxTdmGemmTraits an M x N x K problem needs from an instance of Problem's tile and
+ *        types.
+ */
+template <typename Problem>
+CK_TILE_HOST_DEVICE constexpr MxTdmShapeTraits
+MxTdmSelectTraits(long_index_t M, long_index_t N, long_index_t K)
+{
+    using Shape                 = typename Problem::BlockGemmShape;
+    constexpr long_index_t span = 1ll << 31;
+    constexpr index_t elem_bits = mx_tdm::elem_bits<remove_cvref_t<typename Problem::ADataType>>();
+    const long_index_t span_m   = integer_least_multiple(M, Shape::kM);
+    const long_index_t span_n   = integer_least_multiple(N, Shape::kN);
+    // Bytes of an A or B row, as the policy's GetKBytes in 64-bit arithmetic: 6-bit elements take
+    // 3 bytes per 4 K values.
+    const long_index_t packed_k = elem_bits == 6 ? K / 4 * 3 : K / (8 / elem_bits);
+    constexpr index_t atom_k    = Shape::WarpTile::at(number<2>{});
+    const long_index_t k_tail   = K % Shape::kK;
+    return {M % Shape::kM != 0,
+            N % Shape::kN != 0,
+            span_m * packed_k > span,
+            span_n * packed_k > span,
+            span_m * span_n > span,
+            // A partial tile of every K step runs in the loop (comp_tdm_scheduled's GetFullTiles).
+            k_tail > Shape::kK - atom_k
+                ? 0
+                : static_cast<index_t>(integer_divide_ceil(k_tail, atom_k))};
+}
+
+/**
+ * @brief Problem of an MX TDM GEMM pipeline (comp_tdm_scheduled, comp_tdm_ring): E = A @ B^T.
+ *
+ * A is M x K and B is N x K, both K-contiguous (RCR); E is M x N row-major. A and B are
+ * pk_fp4_t, pk_fp6x16_t, fp8_t or bf8_t of the same width, with one E8M0 scale per 32 K values in
+ * the K-major layout [ceil(K / 128)][M or N][4] (see mx_scale_to_kmajor in
+ * host/mx_processing.hpp). ODataType (E) is fp8_t (saturating), half_t or bf16_t. K is a multiple
+ * of 32 and at least tile_k; FP6 K is any multiple of 16 (whole 16-value packs). A partial last
+ * tile is zero-filled past K by the TDM, so the last FP6 scale may cover the K % 32 values left;
+ * every scale, padding included, must be finite. Each pipeline narrows these (its
+ * GetUnsupportedReason).
+ *
+ * BlockGemmShape is a TileGemmShape: block tile (tile_m, tile_n, tile_k), block warps 2x2x1,
+ * 4x1x1 or 1x4x1 and warp tile 32x16x128 (FP4) or 16x16x128: the scaled WMMA atom. A
+ * ClusterTileGemmShape adds the cluster (kclusterM M tiles by kclusterN N tiles, kclusterK 1):
+ * A tiles are multicast along N, B tiles along M. A TileGemmShape is no cluster launch.
+ *
+ * An MxGemmPipelineProblem with float accumulators, PassThrough element functions and E8M0
+ * scales per 32 K values, plus ODataType; kBlockSize follows its convention (warps x
+ * get_warp_size()). Traits is an MxTdmGemmTraits. Scheduler must be Intrawave: the pipeline is
+ * one explicitly scheduled loop in which every wave interleaves its LDS reads and WMMAs.
+ *
+ * TailNum is comp_tdm_scheduled's K loop variant, as in CK's GemmPipelineProblem: TailNumber N
+ * for a count of whole K tiles congruent to N modulo the policy's LdsBuffers (One and Two; Three
+ * with 3 buffers; with 2, One is odd and Two even), picked on the host by the pipeline's
+ * TailHandler, one kernel per variant; TailNumber::Full runs any count, its remainder chosen at
+ * run time.
+ */
+template <typename ADataType_,
+          typename BDataType_,
+          typename ODataType_,
+          typename BlockGemmShape_,
+          typename Traits_                 = MxTdmGemmTraits<>,
+          GemmPipelineScheduler Scheduler_ = GemmPipelineScheduler::Intrawave,
+          TailNumber TailNum_              = TailNumber::Full>
+struct MxGemmTdmProblem
+    : MxGemmPipelineProblem<ADataType_, BDataType_, float, BlockGemmShape_, Traits_, Scheduler_>
+{
+    using ODataType   = remove_cvref_t<ODataType_>;
+    using AccDataType = float;
+
+    static constexpr auto TailNum = TailNum_;
+    static_assert(TailNum == TailNumber::One || TailNum == TailNumber::Two ||
+                      TailNum == TailNumber::Three || TailNum == TailNumber::Full,
+                  "MX TDM GEMM: TailNum is TailNumber::One, Two, Three (3 LDS buffers) or Full");
+    /// This Problem with TailNum T.
+    template <TailNumber T>
+    using WithTailNum = MxGemmTdmProblem<ADataType_,
+                                         BDataType_,
+                                         ODataType_,
+                                         BlockGemmShape_,
+                                         Traits_,
+                                         Scheduler_,
+                                         T>;
+
+    static_assert(
+        std::is_same_v<typename MxGemmTdmProblem::ALayout, tensor_layout::gemm::RowMajor> &&
+            std::is_same_v<typename MxGemmTdmProblem::BLayout, tensor_layout::gemm::ColumnMajor> &&
+            std::is_same_v<typename MxGemmTdmProblem::CLayout, tensor_layout::gemm::RowMajor>,
+        "MX TDM GEMM: A and B are K-contiguous and C row-major (RCR)");
+};
+
+} // namespace ck_tile

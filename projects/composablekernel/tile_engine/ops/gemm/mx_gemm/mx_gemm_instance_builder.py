@@ -293,7 +293,7 @@ struct SelectedKernel {{
     using Policy = {module.cpp_policy_type(tuning)};
     using Traits = {module.cpp_kernel_traits(spec, tuning)};
     using Pipeline = {pipeline_class}<
-        ck_tile::MxGemmTdmScheduledProblem<
+        ck_tile::MxGemmTdmProblem<
             ADataType,
             BDataType,
             CDataType,

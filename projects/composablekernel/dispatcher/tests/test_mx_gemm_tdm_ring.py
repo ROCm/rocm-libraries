@@ -592,7 +592,7 @@ class TestDispatcher(unittest.TestCase):
         self.assertIn(
             "using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMRing<", header
         )
-        self.assertIn("ck_tile::MxGemmTdmScheduledProblem<", header)
+        self.assertIn("ck_tile::MxGemmTdmProblem<", header)
         self.assertIn("ck_tile::MxTdmStoreEpilogue<P>", header)
         self.assertIn("KMajorScales = true", header)
         self.assertIn("using ADataType = ck_tile::pk_fp6x16_t;", header)

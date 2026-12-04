@@ -54,30 +54,28 @@ template <typename A,
           typename Tuning,
           typename Traits>
 using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduled<
-    ck_tile::MxGemmTdmScheduledProblem<
-        A,
-        B,
-        O,
-        ck_tile::ClusterTileGemmShape<typename Tuning::Cluster,
-                                      ck_tile::sequence<TileM, TileN, TileK>,
-                                      ck_tile::sequence<WarpM, WarpN, 1>,
-                                      ck_tile::sequence<AtomM, 16, 128>>,
-        Traits>,
+    ck_tile::MxGemmTdmProblem<A,
+                              B,
+                              O,
+                              ck_tile::ClusterTileGemmShape<typename Tuning::Cluster,
+                                                            ck_tile::sequence<TileM, TileN, TileK>,
+                                                            ck_tile::sequence<WarpM, WarpN, 1>,
+                                                            ck_tile::sequence<AtomM, 16, 128>>,
+                              Traits>,
     typename Tuning::Policy>;
 
 /// The FP6 ring (MxGemmPipelineAgBgCrCompTDMRing): the 256x256x256 tile, 2x2 waves, the 16x16x128
 /// WMMA, on a cluster of CX N tiles by CY M tiles, with GL2 prefetch distance Gl2.
 template <typename O, index_t CX, index_t CY, index_t Gl2 = 4>
 using RingPipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMRing<
-    ck_tile::MxGemmTdmScheduledProblem<
-        ck_tile::pk_fp6x16_t,
-        ck_tile::pk_fp6x16_t,
-        O,
-        ck_tile::ClusterTileGemmShape<ck_tile::sequence<CY, CX, 1>,
-                                      ck_tile::sequence<256, 256, 256>,
-                                      ck_tile::sequence<2, 2, 1>,
-                                      ck_tile::sequence<16, 16, 128>>,
-        ck_tile::MxTdmRingGemmTraits<>>,
+    ck_tile::MxGemmTdmProblem<ck_tile::pk_fp6x16_t,
+                              ck_tile::pk_fp6x16_t,
+                              O,
+                              ck_tile::ClusterTileGemmShape<ck_tile::sequence<CY, CX, 1>,
+                                                            ck_tile::sequence<256, 256, 256>,
+                                                            ck_tile::sequence<2, 2, 1>,
+                                                            ck_tile::sequence<16, 16, 128>>,
+                              ck_tile::MxTdmRingGemmTraits<>>,
     ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<Gl2>>;
 
 template <typename P>
@@ -135,11 +133,11 @@ struct Tu
 };
 
 // Whole M and N tiles, no K tail.
-using Whole = ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 0>;
+using Whole = ck_tile::MxTdmGemmTraits<false, false, false, false, false, 0>;
 // Any M, N (edges), no K tail.
-using Any = ck_tile::MxTdmScheduledGemmTraits<true, true, false, false, false, 0>;
+using Any = ck_tile::MxTdmGemmTraits<true, true, false, false, false, 0>;
 // Whole M and N tiles, no K tail, A past 2^31 bytes (64-bit A offsets).
-using WholeWideA = ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, false, 0>;
+using WholeWideA = ck_tile::MxTdmGemmTraits<false, false, true, false, false, 0>;
 
 using ck_tile::bf16_t;
 using ck_tile::bf8_t;
