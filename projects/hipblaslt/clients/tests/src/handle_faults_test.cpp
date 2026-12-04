@@ -4,8 +4,9 @@
 // hipblaslt-test-handle-faults makes one chosen HIP call inside hipblasLtCreate or
 // hipblasLtDestroy fail, then checks the returned status and which buffers are
 // still allocated. This executable exports its own hipMalloc, hipMemset, hipFree,
-// hipHostMalloc, hipHostFree, hipGetDevice and hipGetDevicePropertiesR0600, and
-// libhipblaslt binds to them ahead of libamdhip64's. Keep these definitions out of
+// hipHostMalloc, hipHostFree, hipMemcpy, hipGetDevice and
+// hipGetDevicePropertiesR0600, and libhipblaslt binds to them ahead of
+// libamdhip64's. Keep these definitions out of
 // hipblaslt-test, which runs this binary from
 // HandleCreateErrors.smoke_FaultInjectionHelper.
 #include <dlfcn.h>
@@ -164,6 +165,15 @@ extern "C" hipError_t hipHostFree(void* ptr)
     return e;
 }
 
+extern "C" hipError_t hipMemcpy(void* dst, const void* src, size_t sizeBytes, hipMemcpyKind kind)
+{
+    Outermost   scope;
+    static auto next = real<hipError_t (*)(void*, const void*, size_t, hipMemcpyKind)>("hipMemcpy");
+    if(hipError_t e = inject(scope, "hipMemcpy"); e != hipSuccess)
+        return e;
+    return next(dst, src, sizeBytes, kind);
+}
+
 extern "C" hipError_t hipMemset(void* dst, int value, size_t sizeBytes)
 {
     Outermost   scope;
@@ -216,8 +226,9 @@ namespace
 
     // Creates a handle with every allocation recorded. With
     // HIPBLASLT_CHECK_NUMERICS=1 the handle owns a third device buffer, which
-    // rocblaslt_destroy frees only when it deletes the handle, so that buffer being
-    // freed shows that hipblasLtDestroy destroyed the host side of the handle too.
+    // rocblaslt_destroy frees only when it goes on to delete the handle. The
+    // recorded allocations show which buffers were freed; they don't show the
+    // host handle itself was deleted, which LeakSanitizer checks in the ASAN lanes.
     // Returns NULL, after recording a failure and releasing what was allocated,
     // when the handle or its three buffers can't be set up.
     hipblasLtHandle_t createTracked(size_t buffers = 3)
@@ -237,6 +248,19 @@ namespace
             static_cast<void>(hipblasLtDestroy(handle));
         releaseLive();
         return nullptr;
+    }
+
+    // Only NOT_SUPPORTED leaves the handle valid for another destroy. Any other
+    // status consumed it, so the case records the failure, frees what it tracked,
+    // and must not touch the handle again.
+    bool keptForRetry(hipblasStatus_t status)
+    {
+        if(status == HIPBLAS_STATUS_NOT_SUPPORTED)
+            return true;
+        ADD_FAILURE() << "hipblasLtDestroy returned " << int(status)
+                      << ", expected HIPBLAS_STATUS_NOT_SUPPORTED with the handle kept";
+        releaseLive();
+        return false;
     }
 
     struct CreateCase
@@ -357,8 +381,9 @@ namespace
 
     // A free that fails for any reason other than a capture leaves only that
     // buffer allocated, frees the others, and destroys the handle. The
-    // check-numerics buffer is freed only when the handle is deleted, so it being
-    // gone shows the host side was destroyed.
+    // check-numerics buffer being freed shows rocblaslt_destroy reached its delete
+    // step; LeakSanitizer in the ASAN lanes reports a host handle that wasn't
+    // deleted.
     TEST_P(HandleFaults_Destroy_Failed, LeavesOnlyThatBufferAndDestroysHandle)
     {
         const DestroyCase& c      = GetParam();
@@ -393,7 +418,8 @@ namespace
             return;
         void* const kept = state.allocated[c.nth - 1];
         arm({"hipFree", c.nth, hipErrorStreamCaptureUnsupported});
-        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return;
         EXPECT_EQ(state.injected, 1);
         std::vector<void*> owned{kept};
         if(kept != state.allocated[2])
@@ -418,7 +444,8 @@ namespace
         if(handle == nullptr)
             return nullptr;
         arm({"hipFree", 1, hipErrorStreamCaptureUnsupported}, {"hipFree", 2, hipErrorInvalidValue});
-        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return nullptr;
         EXPECT_EQ(state.injected, 2);
         EXPECT_EQ(state.live, state.allocated)
             << "the kept handle should still own every buffer it couldn't free";
@@ -475,7 +502,8 @@ namespace
             return;
         void* const mirror = state.allocated[3];
         arm({"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
-        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_SUPPORTED);
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return;
         EXPECT_EQ(state.injected, 1);
         EXPECT_EQ(state.live, std::vector<void*>{mirror})
             << "the kept handle should still own only the host mirror";
@@ -498,6 +526,33 @@ namespace
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
         EXPECT_EQ(state.injected, 1);
         EXPECT_EQ(state.live, std::vector<void*>{mirror});
+        releaseLive();
+    }
+
+    // The teardown drain reads the check-numerics flag before freeing it. If that
+    // read fails, for example during a capture, and the flag's free is refused,
+    // the retry must read the flag again instead of dropping its result. The flag
+    // is set nonzero, as the scanner sets it on a NaN.
+    TEST(HandleFaults_Destroy, DrainRetriedAfterFailedRead)
+    {
+        hipblasLtHandle_t handle = createTracked();
+        if(handle == nullptr)
+            return;
+        void* const flag = state.allocated[2];
+        state.active     = false;
+        ASSERT_EQ(hipMemset(flag, 1, sizeof(uint32_t)), hipSuccess);
+        arm({"hipMemcpy", 1, hipErrorStreamCaptureUnsupported},
+            {"hipFree", 3, hipErrorStreamCaptureUnsupported});
+        state.active = true;
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return;
+        EXPECT_EQ(state.injected, 2);
+        EXPECT_EQ(state.live, std::vector<void*>{flag});
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.calls["hipMemcpy"], 1) << "the retry should read the flag again";
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
         releaseLive();
     }
 
@@ -587,7 +642,10 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "hipblaslt-test-handle-faults: no visible device\n");
         return kNoDevice;
     }
-    if(setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1) != 0)
+    // The cases decide how many buffers a handle owns, so the parent's settings
+    // must not add the STOP_ON_FIRST host mirror; only the mirror cases enable it.
+    if(setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1) != 0
+       || unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST") != 0)
         return EXIT_FAILURE;
 
     // The first handle in a process also sets up state that lasts for the

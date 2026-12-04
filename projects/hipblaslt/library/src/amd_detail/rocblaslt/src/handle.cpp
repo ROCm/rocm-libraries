@@ -257,7 +257,10 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
 
     if(!check_numerics_drained && check_numerics_flag)
     {
-        check_numerics_drained = true;
+        // Drained only once the flag has been read: a read that fails, for
+        // example during a stream capture, is retried by the next call while the
+        // handle still holds the flag.
+        hipError_t read = hipErrorUnknown;
         // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
         // last.D pointer may already have been hipFree'd, making any kernel launch
         // a use-after-free. The drain and the report write to the log, and a
@@ -277,12 +280,15 @@ hipError_t _rocblaslt_handle::releaseCheckNumerics()
                                                         check_numerics_scan_until,
                                                         "handle teardown",
                                                         check_numerics_stop_on_first,
-                                                        &check_numerics_short_circuit);
-            reportCheckNumericsTail(call_id_snapshot, every, first_nan);
+                                                        &check_numerics_short_circuit,
+                                                        &read);
+            if(read == hipSuccess)
+                reportCheckNumericsTail(call_id_snapshot, every, first_nan);
         }
         catch(...)
         {
         }
+        check_numerics_drained = read == hipSuccess;
     }
 
     // Free while this handle's device is current. The flag is device memory and
