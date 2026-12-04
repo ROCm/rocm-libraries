@@ -1270,8 +1270,8 @@ public:
         // architecture is refused, before anything is enqueued, and it loads this device's
         // attention module on first use. The fill function for the same device then comes
         // from bytes prepare() compiled.
-        auto& segmentKernel = dispatch.segmentForStream(stream);
-        auto& reduceKernel = dispatch.reduceForStream(stream);
+        const auto& segmentKernel = dispatch.segmentForStream(stream);
+        const auto& reduceKernel = dispatch.reduceForStream(stream);
         launchMetadataFillOnStream(
             launchDeviceOrdinal(stream), state.fillArch, state.fillPlan, workspace, stream);
 

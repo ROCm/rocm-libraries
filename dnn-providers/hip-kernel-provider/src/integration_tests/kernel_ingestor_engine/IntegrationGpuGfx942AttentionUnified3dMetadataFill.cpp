@@ -120,7 +120,7 @@ protected:
     {
         for(const int64_t uid : run.gpuBundle.outputTensorIds)
         {
-            auto& tensor = run.gpuBundle.getTensor(uid);
+            const auto& tensor = run.gpuBundle.getTensor(uid);
             ASSERT_EQ(hipMemsetAsync(buffers.at(uid),
                                      0xFF,
                                      tensor.elementSpace() * tensor.elementSize(),
@@ -134,8 +134,8 @@ protected:
     {
         for(const auto& output : run.outputs)
         {
-            auto& cpuTensor = run.cpuBundle.tensors.at(output.uid);
-            auto& gpuTensor = run.gpuBundle.tensors.at(output.uid);
+            const auto& cpuTensor = run.cpuBundle.tensors.at(output.uid);
+            const auto& gpuTensor = run.gpuBundle.tensors.at(output.uid);
             gpuTensor->markDeviceModified();
             ASSERT_TRUE(output.validator->allClose(*cpuTensor, *gpuTensor))
                 << "Mismatch found in tensor with id: " << output.uid << ", name: " << output.name;
@@ -179,7 +179,7 @@ TEST_P(IntegrationGpuGfx942AttentionUnified3dMetadataFill,
        MatchesTheCpuReferenceWhenTheWorkspaceIsPoisonedBetweenExecutes)
 {
     const auto& testCase = GetParam();
-    auto sdpa = detail::buildSdpaGraph(testCase.name, decodeSpec(testCase.batch));
+    const auto sdpa = detail::buildSdpaGraph(testCase.name, decodeSpec(testCase.batch));
     ASSERT_NO_FATAL_FAILURE(buildThePlan(*sdpa.graph));
 
     GraphVerificationContext context(*sdpa.graph);
