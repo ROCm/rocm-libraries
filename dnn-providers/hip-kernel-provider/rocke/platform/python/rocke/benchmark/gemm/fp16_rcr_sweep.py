@@ -263,6 +263,8 @@ def compile_variant(
             warmup_iters=warmup_iters,
             timed_iters=timed_iters,
             args_signature=list(result.signature),
+            split_k=spec.trait.split_k,
+            c_accumulates=spec.output.accumulates,
             atoms=["dispatcher-gemm-fp16-rcr-sweep"],
             extra={"dispatcher_kernel_id": result.kernel_id.as_dict()},
         )

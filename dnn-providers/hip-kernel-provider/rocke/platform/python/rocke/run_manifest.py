@@ -19,6 +19,7 @@ compatibility target, but this module is the maintained runtime path.
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib
 import json
 from collections.abc import Iterator
@@ -79,8 +80,11 @@ class CheckSummary:
 
 
 # A problem builder turns (manifest, shape, verify) into the launch recipe
-# ``(make_args, grid, block, flop, bytes_xfer, check)``. See
-# :mod:`rocke.instances.common.manifest_runner.gemm` for the reference shape.
+# ``(make_args, grid, block, flop, bytes_xfer, check)``, optionally followed by
+# ``reset_outputs(rt, ptrs, stream)``: the reset of every output the kernel adds
+# into (``None`` or absent when every launch overwrites its outputs). See
+# :mod:`rocke.instances.common.manifest_runner.gemm` for the reference shape and
+# ``rocke.dispatch.core.ProblemBinding`` for the same recipe as a dataclass.
 ProblemBuilder = Callable[[dict, Optional[Tuple[int, int, int]], bool], tuple]
 
 _RUNNERS: Dict[str, ProblemBuilder] = {}
@@ -295,6 +299,10 @@ class _PreparedLaunch:
     flop: float
     bytes_xfer: float
     check: Callable[[Runtime, tuple[int, ...]], tuple[float, int, int]]
+    reset_outputs: Callable[[], None] | None
+    """Queues the reset of every output the kernel adds into, on the default
+    stream (the builder's ``reset_outputs`` on these pointers); ``None`` when
+    every launch overwrites its outputs."""
 
 
 @contextmanager
@@ -312,7 +320,16 @@ def _prepared_launch(
     step of the setup raises.
     """
     builder = resolve_manifest_runner(manifest)
-    make_args, grid, block, flop, bytes_xfer, check = builder(manifest, shape, verify)
+    recipe = builder(manifest, shape, verify)
+    if len(recipe) not in (6, 7):
+        raise TypeError(
+            f"manifest runner failed - problem builder for kind "
+            f"{manifest['kind']!r} returned {len(recipe)} elements, expected 6 "
+            "(make_args, grid, block, flop, bytes_xfer, check) or 7 (with "
+            "reset_outputs)"
+        )
+    make_args, grid, block, flop, bytes_xfer, check = recipe[:6]
+    reset_outputs = recipe[6] if len(recipe) == 7 else None
 
     rt = Runtime()
     with ExitStack() as release:
@@ -322,6 +339,7 @@ def _prepared_launch(
         args, ptrs = make_args(rt)
         for ptr in ptrs:
             release.callback(rt.free, ptr)
+        ptrs = tuple(ptrs)
         cluster = manifest.get("cluster_dims")
         yield _PreparedLaunch(
             rt=rt,
@@ -329,12 +347,27 @@ def _prepared_launch(
             grid=grid,
             block=block,
             args=args,
-            ptrs=tuple(ptrs),
+            ptrs=ptrs,
             cluster=None if cluster is None else tuple(cluster),
             flop=flop,
             bytes_xfer=bytes_xfer,
             check=check,
+            reset_outputs=(
+                None
+                if reset_outputs is None
+                else functools.partial(reset_outputs, rt, ptrs, 0)
+            ),
         )
+
+
+def _checked_launch(launch: _PreparedLaunch) -> None:
+    """One launch whose output ``check`` reads: reset what the kernel adds
+    into, then launch and wait."""
+    if launch.reset_outputs is not None:
+        launch.reset_outputs()
+    _launch_untimed(
+        launch.rt, launch.fn, launch.grid, launch.block, launch.args, launch.cluster
+    )
 
 
 def run_manifest(
@@ -358,6 +391,10 @@ def run_manifest(
             iters,
             launch.cluster,
         )
+        # The timed launches of a kernel that adds into its output piled up
+        # their sums; check reads one more launch, made from reset outputs.
+        if launch.reset_outputs is not None:
+            _checked_launch(launch)
         max_abs_diff, bad_count, total = launch.check(launch.rt, launch.ptrs)
     return RunSummary(
         ms=ms,
@@ -384,14 +421,7 @@ def check_manifest(
     """
     manifest, blob, _resolved = _load(manifest_path, hsaco_path)
     with _prepared_launch(manifest, blob, shape, verify) as launch:
-        _launch_untimed(
-            launch.rt,
-            launch.fn,
-            launch.grid,
-            launch.block,
-            launch.args,
-            launch.cluster,
-        )
+        _checked_launch(launch)
         max_abs_diff, bad_count, total = launch.check(launch.rt, launch.ptrs)
     return CheckSummary(max_abs_diff=max_abs_diff, bad_count=bad_count, total=total)
 

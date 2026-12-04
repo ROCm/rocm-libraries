@@ -173,6 +173,38 @@ class TestRunnerRegistry(unittest.TestCase):
             ):
                 entry(self._write_manifest(Path(tmp), refused))
 
+    def test_a_recipe_of_the_wrong_length_is_refused_before_the_device(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from rocke import run_manifest as rm
+
+        kind = "recipe_length_test_only_kind"
+
+        def eight_elements(manifest, shape, verify):
+            return (None,) * 8
+
+        register_manifest_runner(kind, eight_elements)
+        try:
+            for entry in (rm.run_manifest, rm.check_manifest):
+                with (
+                    self.subTest(entry=entry.__name__),
+                    tempfile.TemporaryDirectory() as tmp,
+                    mock.patch.object(
+                        rm, "Runtime", side_effect=AssertionError("device touched")
+                    ),
+                    self.assertRaisesRegex(
+                        TypeError,
+                        r"manifest runner failed - problem builder for kind "
+                        r"'recipe_length_test_only_kind' returned 8 elements, "
+                        r"expected 6",
+                    ),
+                ):
+                    entry(self._write_manifest(Path(tmp), {"kind": kind}))
+        finally:
+            rm._RUNNERS.pop(kind, None)
+
     def test_runner_module_is_imported_before_kind_lookup(self):
         import json
         import sys
