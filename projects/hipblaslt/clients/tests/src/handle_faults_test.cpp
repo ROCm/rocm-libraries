@@ -44,7 +44,8 @@ namespace
     // check-numerics flag.
     constexpr size_t kHandleBuffers = 3;
 
-    constexpr const char* kLogChildMarker = "HIPBLASLT_TEST_HANDLE_FAULTS_LOG_CHILD";
+    constexpr const char* kLogChildMarker      = "HIPBLASLT_TEST_HANDLE_FAULTS_LOG_CHILD";
+    constexpr const char* kAdaptiveChildMarker = "HIPBLASLT_TEST_HANDLE_FAULTS_ADAPTIVE_CHILD";
 
     // A fault either returns `error` from the call or, when `throws` is set,
     // throws std::bad_alloc out of it. It hits the nth call, or every call when
@@ -828,33 +829,175 @@ namespace
         releaseLive();
     }
 
+    // Runs this binary again with `assignments` added to the environment, after
+    // dropping the GTEST_ variables and any variable starting with one of
+    // `dropped`, and with `filter` as its gtest filter. Returns whether it passed.
+    bool passesInChild(std::vector<std::string>        assignments,
+                       const std::vector<std::string>& dropped,
+                       std::string                     filter)
+    {
+        std::vector<char*> envp;
+        for(std::string& a : assignments)
+            envp.push_back(a.data());
+        for(char** entry = environ; *entry != nullptr; ++entry)
+        {
+            bool keep = std::strncmp(*entry, "GTEST_", 6) != 0;
+            for(const std::string& prefix : dropped)
+                keep = keep && std::strncmp(*entry, prefix.c_str(), prefix.size()) != 0;
+            if(keep)
+                envp.push_back(*entry);
+        }
+        envp.push_back(nullptr);
+        filter             = "--gtest_filter=" + filter;
+        char        self[] = "/proc/self/exe";
+        char* const argv[] = {self, filter.data(), nullptr};
+        pid_t       pid    = -1;
+        int         status = 0;
+        if(posix_spawn(&pid, self, nullptr, nullptr, argv, envp.data()) != 0
+           || waitpid(pid, &status, 0) != pid)
+        {
+            ADD_FAILURE() << "couldn't run a copy of this binary";
+            return false;
+        }
+        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
     // Reruns every other case in a copy of this binary that logs at the API level
     // to /dev/full, where each log write throws. The statuses and the buffers left
-    // allocated must be the same as with logging off.
+    // allocated must be the same as with logging off. The adaptive SM cases run
+    // there too, in their own child, which keeps the logging variables.
     TEST(HandleFaults_Logging, ThrowingLogLeavesOutcomesUnchanged)
     {
         if(std::getenv(kLogChildMarker) != nullptr)
             GTEST_SKIP() << "already running with throwing logging";
-        std::vector<std::string> assignments = {std::string(kLogChildMarker) + "=1",
-                                                "HIPBLASLT_LOG_LEVEL=5",
-                                                "HIPBLASLT_LOG_FILE=/dev/full"};
-        std::vector<char*>       envp;
-        for(std::string& a : assignments)
-            envp.push_back(a.data());
-        for(char** entry = environ; *entry != nullptr; ++entry)
-            if(std::strncmp(*entry, "GTEST_", 6) != 0
-               && std::strncmp(*entry, "HIPBLASLT_LOG_", 14) != 0)
-                envp.push_back(*entry);
-        envp.push_back(nullptr);
-        std::string filter = "--gtest_filter=-HandleFaults_Logging.*";
-        char        self[] = "/proc/self/exe";
-        char* const argv[] = {self, filter.data(), nullptr};
-        pid_t       pid    = -1;
-        ASSERT_EQ(posix_spawn(&pid, self, nullptr, nullptr, argv, envp.data()), 0);
-        int status = 0;
-        ASSERT_EQ(waitpid(pid, &status, 0), pid);
-        EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        EXPECT_TRUE(passesInChild({std::string(kLogChildMarker) + "=1",
+                                   "HIPBLASLT_LOG_LEVEL=5",
+                                   "HIPBLASLT_LOG_FILE=/dev/full"},
+                                  {"HIPBLASLT_LOG_"},
+                                  "-HandleFaults_Logging.*"))
             << "the cases failed with every log write throwing; their output is above";
+    }
+
+    bool outsideAdaptiveChild()
+    {
+        return std::getenv(kAdaptiveChildMarker) == nullptr;
+    }
+
+    // The library reads HIPBLASLT_ADAPTIVE_SM_COUNT once per process, so the cases
+    // for the adaptive SM controller's pinned probe buffer run in a copy of this
+    // binary with it set. main() clears it everywhere else.
+    TEST(HandleFaults_AdaptiveSm, ProbeCasesPassInChild)
+    {
+        if(!outsideAdaptiveChild())
+            GTEST_SKIP() << "already running with HIPBLASLT_ADAPTIVE_SM_COUNT=1";
+        EXPECT_TRUE(passesInChild(
+            {std::string(kAdaptiveChildMarker) + "=1", "HIPBLASLT_ADAPTIVE_SM_COUNT=1"},
+            {"HIPBLASLT_ADAPTIVE_SM_"},
+            "HandleFaults_AdaptiveSmProbe.*"))
+            << "the adaptive SM probe cases failed; their output is above";
+    }
+
+    // With HIPBLASLT_ADAPTIVE_SM_COUNT=1 the handle also owns the controller's
+    // pinned probe buffer, allocated before the check-numerics flag and freed
+    // after it.
+    hipblasLtHandle_t createTrackedWithProbe()
+    {
+        hipblasLtHandle_t handle = createTracked(kHandleBuffers + 1);
+        if(handle != nullptr && state.host.size() != 1)
+        {
+            ADD_FAILURE() << "expected one pinned host buffer, the probe";
+            static_cast<void>(hipblasLtDestroy(handle));
+            releaseLive();
+            return nullptr;
+        }
+        return handle;
+    }
+
+    // HIP refuses the probe's free for a capture. Destroy returns NOT_SUPPORTED and
+    // keeps the handle, which still owns the probe, and the retry frees it.
+    TEST(HandleFaults_AdaptiveSmProbe, RefusedFreeKeepsHandle)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        hipblasLtHandle_t handle = createTrackedWithProbe();
+        if(handle == nullptr)
+            return;
+        void* const probe = state.host[0];
+        arm({"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return;
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{probe})
+            << "only the probe should be left, owned by the kept handle";
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // Any other failure to free the probe destroys the handle, leaves only the
+    // probe allocated, and returns the error.
+    TEST(HandleFaults_AdaptiveSmProbe, FailedFreeDestroysHandle)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        hipblasLtHandle_t handle = createTrackedWithProbe();
+        if(handle == nullptr)
+            return;
+        void* const probe = state.host[0];
+        arm({"hipHostFree", 1, hipErrorInvalidValue});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(state.live, std::vector<void*>{probe})
+            << "only the probe, whose free failed, should stay allocated";
+        releaseLive();
+    }
+
+    // A capture refusal on the check-numerics flag keeps the handle, so it also
+    // keeps the probe whose free failed for another reason in the same call, and
+    // the retry frees both.
+    TEST(HandleFaults_AdaptiveSmProbe, RefusalKeepsProbeThatFailedOtherwise)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        hipblasLtHandle_t handle = createTrackedWithProbe();
+        if(handle == nullptr)
+            return;
+        void* const probe = state.host[0];
+        void* const flag  = state.allocated.back();
+        arm({"hipFree", 3, hipErrorStreamCaptureUnsupported},
+            {"hipHostFree", 1, hipErrorInvalidValue});
+        if(!keptForRetry(hipblasLtDestroy(handle)))
+            return;
+        EXPECT_EQ(state.injected, 2);
+        EXPECT_EQ(state.live, (std::vector<void*>{probe, flag}))
+            << "the kept handle should still own the flag and the probe";
+
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // A failed probe allocation turns the controller off and still creates the
+    // handle, even when the controller's log write throws (in the /dev/full run).
+    TEST(HandleFaults_AdaptiveSmProbe, FailedAllocationStillCreatesHandle)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        state = State{};
+        arm({"hipHostMalloc", 1, hipErrorMemoryAllocation});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.live.size(), kHandleBuffers);
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
     }
 } // namespace
 
@@ -867,9 +1010,12 @@ int main(int argc, char** argv)
         return hipblaslt_handle_test_exit::kHelperNoDevice;
     }
     // The cases decide how many buffers a handle owns, so the parent's settings
-    // must not add the STOP_ON_FIRST host mirror; only the mirror cases enable it.
+    // must not add the STOP_ON_FIRST host mirror or the adaptive SM probe. Only the
+    // mirror cases enable the first, and only the adaptive child the second.
     if(setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1) != 0
-       || unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST") != 0)
+       || unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST") != 0
+       || (std::getenv(kAdaptiveChildMarker) == nullptr
+           && unsetenv("HIPBLASLT_ADAPTIVE_SM_COUNT") != 0))
         return EXIT_FAILURE;
 
     // The first handle in a process also sets up state that lasts for the
