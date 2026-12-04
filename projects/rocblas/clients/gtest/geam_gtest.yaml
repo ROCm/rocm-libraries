@@ -121,7 +121,7 @@ Tests:
 # contiguous (lda == ldb == ldc == m, transB == N) vector path, which overflows int32.
 #   M = N = 46341 : m * n = 2147488281 wraps negative, giving a bogus grid size.
 - name: geam_int_overflow_size
-  category: pre_checkin # stress
+  category: stress
   function: geam
   precision: *single_precision
   arguments:
@@ -141,7 +141,7 @@ Tests:
 # `int size = m * n` to 131073 and left the rest of C stale.
 # Needs about 52 GB of device memory.
 - name: geam_int_overflow_grid_stride
-  category: pre_checkin # stress
+  category: stress
   function: geam
   precision: *single_precision
   arguments:
