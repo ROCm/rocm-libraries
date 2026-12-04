@@ -1581,6 +1581,7 @@ inline void segmented_reduce_large_num_segments_test()
         offset_type size = full_segments_count * segment_length;
         SCOPED_TRACE(testing::Message() << "with segments_count = " << segments_count);
         SCOPED_TRACE(testing::Message() << "with size = " << size);
+        CHECK_SIZE_ENABLEMENT_WITH_CONTINUE(size);
 
         // Device inputs
         const InputIterator values_input{0};
@@ -1688,7 +1689,7 @@ inline void segmented_reduce_large_num_segments_test()
     }
 }
 
-TEST(HipcubDeviceSegmentedReduceLargeIndicesTests, LargeNumSegments)
+TEST_F(HipcubDeviceSegmentedReduceLargeIndicesTests, LargeNumSegments)
 {
     segmented_reduce_large_num_segments_test<>();
 }

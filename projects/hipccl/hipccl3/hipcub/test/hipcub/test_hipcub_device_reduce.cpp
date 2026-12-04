@@ -98,7 +98,10 @@ _HIPCUB_STD_NAMESPACE_END
 
 TYPED_TEST_SUITE(HipcubDeviceReduceTests, HipcubDeviceReduceTestsParams);
 
-TEST(HipcubDeviceReduceTests, EnvReduce)
+class HipcubDeviceReduceNonTypedTests : public test_controller::ControlledTest<>
+{};
+
+TEST_F(HipcubDeviceReduceNonTypedTests, EnvReduce)
 {
     int device_id = test_common_utils::obtain_device_from_ctest();
     SCOPED_TRACE(testing::Message() << "with device_id= " << device_id);
@@ -113,7 +116,7 @@ TEST(HipcubDeviceReduceTests, EnvReduce)
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
 
-        for(size_t size : test_utils::get_sizes(seed_value))
+        for(size_t size : CHECK_SIZE_FILTERS(test_utils::get_sizes(seed_value)))
         {
             SCOPED_TRACE(testing::Message() << "with size= " << size);
             if(test_utils::precision<U>::value * size > 0.5)
@@ -178,7 +181,7 @@ TEST(HipcubDeviceReduceTests, EnvReduce)
     }
 }
 
-TEST(HipcubDeviceReduceTests, EnvReduceSum)
+TEST_F(HipcubDeviceReduceNonTypedTests, EnvReduceSum)
 {
     int device_id = test_common_utils::obtain_device_from_ctest();
     SCOPED_TRACE(testing::Message() << "with device_id= " << device_id);
@@ -193,7 +196,7 @@ TEST(HipcubDeviceReduceTests, EnvReduceSum)
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
 
-        for(size_t size : test_utils::get_sizes(seed_value))
+        for(size_t size : CHECK_SIZE_FILTERS(test_utils::get_sizes(seed_value)))
         {
             SCOPED_TRACE(testing::Message() << "with size= " << size);
             if(test_utils::precision<U>::value * size > 0.5)

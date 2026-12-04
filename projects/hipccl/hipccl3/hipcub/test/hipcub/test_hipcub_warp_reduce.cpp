@@ -345,6 +345,7 @@ TYPED_TEST(HipcubWarpReduceTests, ReduceValid)
     const size_t block_size = current_device_warp_size == ws32 ? block_size_ws32 : block_size_ws64;
     unsigned int grid_size = 4;
     const size_t size = block_size * grid_size;
+    CHECK_SIZE_ENABLEMENT(size);
     const int valid = logical_warp_size - 1;
 
     // Check if warp size is supported
@@ -505,6 +506,7 @@ void warp_reduce_op_test()
     const size_t block_size = current_device_warp_size == ws32 ? block_size_ws32 : block_size_ws64;
     unsigned int grid_size  = 4;
     const size_t size       = block_size * grid_size;
+    CHECK_SIZE_ENABLEMENT(size);
 
     // Check if warp size is supported
     if((logical_warp_size > current_device_warp_size)
@@ -729,6 +731,7 @@ void warp_reduce_op_valid_test()
     const size_t block_size = current_device_warp_size == ws32 ? block_size_ws32 : block_size_ws64;
     unsigned int grid_size  = 4;
     const size_t size       = block_size * grid_size;
+    CHECK_SIZE_ENABLEMENT(size);
     const int    valid      = logical_warp_size - 1;
 
     // Check if warp size is supported

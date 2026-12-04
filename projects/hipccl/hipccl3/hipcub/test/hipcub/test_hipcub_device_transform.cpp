@@ -332,7 +332,7 @@ void test_large_indices()
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
 
-        for(const auto size : test_utils::get_large_sizes(seed_value))
+        for(const auto size : CHECK_SIZE_FILTERS(test_utils::get_large_sizes(seed_value)))
         {
             SCOPED_TRACE(testing::Message() << "with size = " << size);
 
@@ -374,12 +374,10 @@ void test_large_indices()
     }
 }
 
-TEST(RocprimDeviceTransformTests, LargeIndices)
+class HipcubDeviceTransformNonTypedTests : public test_controller::ControlledTest<>
+{};
+
+TEST_F(HipcubDeviceTransformNonTypedTests, LargeIndices)
 {
-#if HAS_VALGRIND_H
-    //Disable large tests to reduce valgrind run time
-    if(RUNNING_ON_VALGRIND)
-        GTEST_SKIP() << "Skipping LargeIndices test under Valgrind";
-#endif // HAS_VALGRIND_H
     test_large_indices();
 }

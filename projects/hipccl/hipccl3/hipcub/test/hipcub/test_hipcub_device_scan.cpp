@@ -1435,7 +1435,7 @@ struct InvalidDeviceScanParams
 // -----------------------------------------------------------------------
 
 template<class Params>
-class HipcubInvalidDeviceScanTests : public ::testing::Test
+class HipcubInvalidDeviceScanTests : public test_controller::ControlledTest<>
 {
 public:
     using segment_offset_type = typename Params::segment_offset_type;
@@ -1670,7 +1670,7 @@ void invalid_data_test()
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
 
-        for(size_t size : test_utils::get_sizes(seed_value))
+        for(size_t size : CHECK_SIZE_FILTERS(test_utils::get_sizes(seed_value)))
         {
             SCOPED_TRACE(testing::Message() << "with size= " << size);
 

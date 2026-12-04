@@ -504,7 +504,7 @@ void large_sizes_rle_test()
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
         std::default_random_engine gen(seed_value);
 
-        for(size_t size : test_utils::get_large_sizes(42))
+        for(size_t size : CHECK_SIZE_FILTERS(test_utils::get_large_sizes(42)))
         {
             std::uniform_int_distribution<unsigned int> run_length_distribution(
                 2,
@@ -636,24 +636,15 @@ void large_sizes_rle_test()
     }
 }
 
-TEST(RocprimDeviceRunLengthEncode, LargeSizesEncode)
-{
-#if HAS_VALGRIND_H
-    //Disable large tests to reduce valgrind run time
-    if(RUNNING_ON_VALGRIND)
-        GTEST_SKIP() << "Skipping LargeSizesEncode test under Valgrind";
-#endif // HAS_VALGRIND_H
+class HipcubDeviceRunLengthEncodeNonTypedTests : public test_controller::ControlledTest<>
+{};
 
+TEST_F(HipcubDeviceRunLengthEncodeNonTypedTests, LargeSizesEncode)
+{
     large_sizes_rle_test<>();
 }
 
-TEST(RocprimDeviceRunLengthEncode, LargeSizesNonTrivialRuns)
+TEST_F(HipcubDeviceRunLengthEncodeNonTypedTests, LargeSizesNonTrivialRuns)
 {
-#if HAS_VALGRIND_H
-    //Disable large tests to reduce valgrind run time
-    if(RUNNING_ON_VALGRIND)
-        GTEST_SKIP() << "Skipping LargeSizesEncode test under Valgrind";
-#endif // HAS_VALGRIND_H
-
     large_sizes_rle_test<true /*non_trivial_runs*/>();
 }

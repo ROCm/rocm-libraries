@@ -60,6 +60,9 @@ public:
     using params = Params;
 };
 
+class HipcubDeviceSegmentedRadixSortLargeInput : public test_controller::ControlledTest<>
+{};
+
 TYPED_TEST_SUITE_P(HipcubDeviceSegmentedRadixSort);
 
 template<typename TestFixture>
@@ -556,6 +559,7 @@ inline void sort_keys_large_num_segments()
         SCOPED_TRACE(testing::Message() << "with segment_length = " << segment_length);
         SCOPED_TRACE(testing::Message() << "with segments_count = " << segments_count);
         SCOPED_TRACE(testing::Message() << "with size= " << size);
+        CHECK_SIZE_ENABLEMENT_WITH_CONTINUE(size);
 
         // Generate data
         std::vector<key_type> keys_input;
