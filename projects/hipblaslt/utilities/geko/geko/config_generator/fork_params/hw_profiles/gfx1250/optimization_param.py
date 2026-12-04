@@ -622,19 +622,34 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
     @param
     def cluster_dim(self, ctx: SizeContext) -> ForkParameter:
-        """Every cluster shape the device can place whole; [[1, 1]] on A0.
+        """ClusterDim shapes to search.
 
-        A0 has no TDM multicast, which is what clusters are for, so there a
-        cluster would only add synchronization. Elsewhere the post-processor
-        narrows these shapes per MI to the ones worth tuning on its tile grid
-        (see ``cluster_dim.py``). The shapes follow the physical topology of the
-        ARCH key, not a ``CUs`` override, which only budgets work.
+        Two policies, selected by ``ClusterDimPolicy`` in the input config:
+
+        ``"flat"`` (default): a fixed list of seven shapes searched as a flat
+        fork parameter.  The post-processor does not couple ClusterDim into
+        the MI groups, so every MI is benchmarked with every shape.
+
+        ``"coupled"``: every hardware-legal shape whose size divides the WGPs
+        of a shader engine (13 on 16-WGP engines).  The post-processor moves
+        ClusterDim into the MI groups and, for each MI's tile grid, keeps only
+        the shapes with the least traffic per cluster size
+        (see ``cluster_dim.py``).
+
+        A0 (strict) has no TDM multicast and always uses ``[[1, 1]]``.
         """
         if self._is_strict():
             return self._make_param("ClusterDim", [[1, 1]])
-        hw = HARDWARE_MAP[self.config["ARCH"]]
-        shapes = hardware_cluster_dims(wgps_per_shader_engine(hw["CUs"], hw["XCC"]))
-        return self._make_param("ClusterDim", [list(shape) for shape in shapes])
+        policy = self.config.get("ClusterDimPolicy", "flat")
+        if policy == "coupled":
+            hw = HARDWARE_MAP[self.config["ARCH"]]
+            shapes = hardware_cluster_dims(wgps_per_shader_engine(hw["CUs"], hw["XCC"]))
+            return self._make_param("ClusterDim", [list(shape) for shape in shapes])
+        return self._make_param(
+            "ClusterDim",
+            [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]],
+            active=False,
+        )
 
     @param
     def prefetch_gl2(self, ctx: SizeContext) -> ForkParameter:

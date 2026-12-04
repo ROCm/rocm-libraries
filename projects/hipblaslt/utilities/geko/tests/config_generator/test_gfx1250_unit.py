@@ -109,6 +109,29 @@ def test_gfx1250_ga_profile_branches(combo: dict) -> None:
             assert "MXScaleVgprInterleaveExtraVgpr" not in params
 
 
+_FLAT_CD_SHAPES = [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]]
+
+
+def test_gfx1250_ga_cluster_dim_flat_by_default() -> None:
+    """Default policy emits a fixed flat list and marks it inactive (no coupling)."""
+    profile = g1250_opt.GFX1250GAParams(_cfg(dt="H"))
+    ctx = SizeContext(M=128, N=128, B=1, K=128)
+    fp = profile.cluster_dim(ctx)
+    assert fp.values == _FLAT_CD_SHAPES
+    assert not fp.active
+
+
+def test_gfx1250_ga_cluster_dim_coupled_policy_emits_hardware_shapes() -> None:
+    """Coupled policy emits all hardware-legal shapes, active for coupling."""
+    cfg = _cfg(dt="H")
+    cfg["ClusterDimPolicy"] = "coupled"
+    profile = g1250_opt.GFX1250GAParams(cfg)
+    ctx = SizeContext(M=128, N=128, B=1, K=128)
+    fp = profile.cluster_dim(ctx)
+    assert len(fp.values) == 13  # 16-WGP SE
+    assert fp.active
+
+
 def test_gfx1250_ga_origami_policy_equality_keeps_non_persistent_entry() -> None:
     profile = g1250_opt.GFX1250GAParams(
         _cfg(dt="H", trans_a="T", trans_b="N", streamk=True, library_type="Equality")
@@ -326,8 +349,10 @@ def _mx_f4_cfg(streamk: bool = False) -> dict:
 
 
 def _profile_cluster_shapes() -> list:
-    """The ClusterDim shapes the gfx1250 GA profile offers before coupling."""
-    params, _ = g1250_opt.GFX1250GAParams(_mx_f4_cfg()).generate_for_size(_SIZE_4096X3072)
+    """The ClusterDim shapes the gfx1250 GA profile offers under the coupled policy."""
+    cfg = _mx_f4_cfg()
+    cfg["ClusterDimPolicy"] = "coupled"
+    params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     return [list(s) for s in params["ClusterDim"].values]
 
 
@@ -434,6 +459,7 @@ def test_ga_postprocessor_ranks_each_source_swap_entry_on_its_own_tile(streamk: 
     ClusterDim coupling ranks every entry on the tile it builds, not a union.
     """
     cfg = _mx_f4_cfg(streamk)
+    cfg["ClusterDimPolicy"] = "coupled"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     assert True in params["SourceSwap"].values
     groups = [_mi_entry(_MI_SQUARE), _mi_entry(_MI_32X16)]
@@ -467,6 +493,7 @@ def test_ga_profile_and_postprocessor_offer_the_published_mxfp4_cluster(
     [2, 8] is the least-traffic shape of that cluster size at 4096x3072.
     """
     cfg = _cfg(arch="gfx1250_96cu", dt=dt, streamk=streamk, mx=True)
+    cfg["ClusterDimPolicy"] = "coupled"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     new_fork, groups = pp.apply(params, [_mi_entry(_MI_32X16)], _SIZE_4096X3072)
@@ -860,6 +887,7 @@ def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> 
     the combinations that cannot build.
     """
     cfg = _cfg(arch="gfx1250_96cu", dt="F4", streamk=streamk, mx=True)
+    cfg["ClusterDimPolicy"] = "coupled"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_LSI_SIZE)
     groups = [_mi_entry(_MI_32X16), _mi_entry(_MI_NO_INTERLEAVE), _mi_entry(_MI_ONE_WAVE)]
     f2, coupled = g1250_pp.GFX1250GAPostProcessor(cfg).apply(params, groups, _LSI_SIZE)
