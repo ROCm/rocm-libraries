@@ -90,6 +90,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         IntegrationGpuGfx942AttentionUnified3dKnobs.cpp Gfx942AttentionUnified3d
         IntegrationGpuGfx942AttentionUnified2DKnobs.cpp Gfx942AttentionUnified2D
         IntegrationGpuGfx942AttentionDenseKnobs.cpp Gfx942AttentionDense
+        IntegrationGpuAttentionDropoutDump.cpp
+            Gfx942AttentionDense,Gfx942AttentionUnified2D,Gfx950AttentionDense,Gfx950AttentionUnified2D,AttentionDropoutDump
     )
     while(_knob_suites)
         list(POP_FRONT _knob_suites _source _engines)
@@ -112,27 +114,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             )
         endif()
     endwhile()
-    # The dropout dump suite, gated like the knob suites but outside _knob_suites: the dump
-    # engine has no attention graph, so it is in no HKP_PINNED_ATTENTION_ENGINES row, which
-    # every _knob_suites engine must be (descriptor-packaging test_attention_bundle_filters.py).
-    set(_hkp_dropout_dump_offered TRUE)
-    foreach(_engine IN ITEMS Gfx942AttentionDense Gfx942AttentionUnified2D Gfx950AttentionDense
-                             Gfx950AttentionUnified2D AttentionDropoutDump)
-        hkp_product_offers_engine(_offers "hipkernel:${_engine}")
-        if(NOT _offers)
-            set(_hkp_dropout_dump_offered FALSE)
-        endif()
-    endforeach()
-    if(_hkp_dropout_dump_offered AND NOT HIPDNN_ENABLE_SDPA)
-        message(WARNING
-                "HIPDNN_ENABLE_KERNEL_INGESTOR is ON but hipDNN was built with "
-                "HIPDNN_ENABLE_SDPA=OFF. Skipping IntegrationGpuAttentionDropoutDump.cpp. Rebuild "
-                "hipDNN with -DHIPDNN_ENABLE_SDPA=ON to enable it.")
-    elseif(_hkp_dropout_dump_offered)
-        target_sources(hip_kernel_provider_integration_tests PRIVATE
-            kernel_ingestor_engine/IntegrationGpuAttentionDropoutDump.cpp
-        )
-    endif()
     # The HIP MLOps runtime suites, each a source and the comma-separated engines it runs on,
     # on the same rule as the knob suites above: compiled whenever the product root offers
     # every one of them, so a build whose root ships no HipMlops bundle (the superbuild CI's

@@ -31,6 +31,7 @@ from dispatch.sdpa.bind_unified import (
 from tests.sdpa import cases as C
 from tests.sdpa import helpers as H
 from tests.sdpa.binding_harness import (
+    AliasArray,
     bind_tensors,
     created_stream,
     host_float64,
@@ -579,20 +580,40 @@ class _HostInts:
 def test_rng_dump_is_served_with_host_lengths(monkeypatch, current_stream):
     from kernels.common import attention_dropout_dump
 
+    dumps = []
     monkeypatch.setattr(
-        attention_dropout_dump, "_dropout_dump_launcher", lambda arch: None
+        attention_dropout_dump,
+        "_dropout_dump_launcher",
+        lambda arch: lambda vals, config: dumps.append(vals),
     )
     req = _dropout_request(by_value=True)
     req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 12))))
-    tensors = _dropout_tensors(
-        req,
-        dropout_seed=1,
-        dropout_offset=2,
-        rng_dump=DeviceArray(np.zeros((2, 4, 8, 12), np.float32)),
-    )
+    rng_dump = DeviceArray(np.zeros((2, 4, 8, 12), np.float32))
+    tensors = _dropout_tensors(req, dropout_seed=1, dropout_offset=2, rng_dump=rng_dump)
     tensors["seq_len_q"] = _HostInts([5, 8])
     tensors["seq_len_kv"] = _HostInts([12, 3])
-    _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding, _ = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    assert [d["rng_dump"] for d in dumps] == [rng_dump]
+
+
+@pytest.mark.parametrize(
+    "name", ["q", "k", "v", "o", "stats", "dropout_seed", "dropout_offset"]
+)
+def test_rng_dump_overlapping_a_callers_array_is_refused_at_bind(
+    monkeypatch, current_stream, name
+):
+    req = replace(_dropout_request(), stats=packed((2, 4, 8, 1), "fp32"))
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 12))))
+    tensors = _dropout_tensors(
+        req,
+        stats=DeviceArray(np.zeros((2, 4, 8, 1), np.float32)),
+        dropout_seed=DeviceArray(np.array([5], np.int64)),
+        dropout_offset=DeviceArray(np.array([6], np.int64)),
+    )
+    tensors["rng_dump"] = AliasArray(tensors[name], (2, 4, 8, 12))
+    with pytest.raises(ValueError, match=f"rng_dump overlaps {name}"):
+        _bind_dropout(monkeypatch, current_stream, req, tensors)
 
 
 def test_dropout_without_its_seed_is_refused_at_bind(monkeypatch, current_stream):

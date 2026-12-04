@@ -247,15 +247,18 @@ def _binds_a_ranker(path: Path) -> bool:
     return bool((engine.get("heuristics") or {}).get("sort_kernel_catalog"))
 
 
-def _selections(*, satellites: bool) -> list[Path]:
+def _configs(*, satellites: bool) -> list[Path]:
     return [
         p
         for p in sorted((_ROOT / "configs").glob("*.yaml"))
         if not p.name.endswith(".engine.yaml")
-        and _binds_a_ranker(p)
         and satellites
         == is_satellite(yaml.safe_load(p.read_text()).get("authored_subpath"))
     ]
+
+
+def _selections(*, satellites: bool) -> list[Path]:
+    return [p for p in _configs(satellites=satellites) if _binds_a_ranker(p)]
 
 
 # A satellite's rankers rank its home's catalog, so they are checked there, and
@@ -269,9 +272,17 @@ def _ranker_block(path: Path) -> dict:
     return {k: engine.get(k) for k in ("name", *_RANKER_KEYS)}
 
 
-@pytest.mark.parametrize(
-    "satellite_path", _selections(satellites=True), ids=lambda p: p.name
-)
+# Either side binding a ranker selects the satellite, so dropping the binding from one
+# side fails the comparison instead of skipping it.
+_RANKED_ENGINES = {_ranker_block(p)["name"] for p in _SELECTIONS}
+_RANKED_SATELLITES = [
+    p
+    for p in _configs(satellites=True)
+    if _binds_a_ranker(p) or _ranker_block(p)["name"] in _RANKED_ENGINES
+]
+
+
+@pytest.mark.parametrize("satellite_path", _RANKED_SATELLITES, ids=lambda p: p.name)
 def test_satellite_rankers_are_its_homes(satellite_path):
     """generate.py compares only a satellite's native fallback with its home's,
     not a promoted ranker, so a stale ranker copy would ship unchecked."""

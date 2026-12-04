@@ -248,6 +248,21 @@ TEST(TestGfx942AttentionUnified2DMatchers, DeclinesARaggedOperand)
     expectEveryCaseDeclines(cases);
 }
 
+/// A runtime pass-by-value operand is a host scalar, not a buffer the kernel can address.
+TEST(TestGfx942AttentionUnified2DMatchers, DeclinesAPassByValueOperand)
+{
+    ASSERT_TRUE(graphMatches(GraphSpec{}));
+    std::vector<DeclineCase> cases;
+    for(const auto& [role, uid] : std::vector<std::pair<std::string, int64_t>>{
+            {"Q", Q_UID}, {"K", K_UID}, {"V", V_UID}, {"O", O_UID}})
+    {
+        GraphSpec spec;
+        spec.passByValueOperand = uid;
+        cases.push_back({"pass-by-value " + role, spec});
+    }
+    expectEveryCaseDeclines(cases);
+}
+
 /// A single head is byte-identically BSHD and BHSD while the two spellings disagree on the head
 /// stride, so declining it would refuse a graph the kernel serves perfectly.
 TEST(TestGfx942AttentionUnified2DMatchers, AcceptsASingleHeadInEitherSpelling)

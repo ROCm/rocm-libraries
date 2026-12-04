@@ -152,9 +152,53 @@ TEST_P(IntegrationGpuAttentionDropoutDump, WritesTheDumpTheCpuReferenceDropsBy)
     validateServeAndVerify(sdpa, spec.dataType);
 }
 
+namespace
+{
+
+/// The standard tier's cases, one per engine family: causal, so the dump covers elements the
+/// attention kernel never visits.
+bool isStandardCase(const DropoutDumpCase& testCase)
+{
+    return std::string(testCase.name) == "DenseCausal"
+           || std::string(testCase.name) == "Unified2DCausal";
+}
+
+std::vector<DropoutDumpCase> standardCases()
+{
+    std::vector<DropoutDumpCase> cases;
+    for(const auto& testCase : dropoutDumpCases())
+    {
+        if(isStandardCase(testCase))
+        {
+            cases.push_back(testCase);
+        }
+    }
+    return cases;
+}
+
+std::vector<DropoutDumpCase> comprehensiveCases()
+{
+    std::vector<DropoutDumpCase> cases;
+    for(const auto& testCase : dropoutDumpCases())
+    {
+        if(!isStandardCase(testCase))
+        {
+            cases.push_back(testCase);
+        }
+    }
+    return cases;
+}
+
+} // namespace
+
+INSTANTIATE_TEST_SUITE_P(StandardPhilox,
+                         IntegrationGpuAttentionDropoutDump,
+                         ::testing::ValuesIn(standardCases()),
+                         caseName);
+
 INSTANTIATE_TEST_SUITE_P(ComprehensivePhilox,
                          IntegrationGpuAttentionDropoutDump,
-                         ::testing::ValuesIn(dropoutDumpCases()),
+                         ::testing::ValuesIn(comprehensiveCases()),
                          caseName);
 
 using IntegrationGpuAttentionDropoutDumpSave = IntegrationGpuFlydslFrontendLane<DropoutDumpCase>;
