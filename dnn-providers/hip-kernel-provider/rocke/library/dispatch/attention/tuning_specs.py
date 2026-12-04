@@ -139,12 +139,14 @@ def additive_bias_geometry_ok(
     arch: str, knobs: Mapping[str, object], builder_kind: str = "tiled"
 ) -> bool:
     """Whether a tiled geometry, named by its fixed codepath ``knobs``, has an
-    additive-bias site. The one rule behind both the candidate's declared
+    additive-bias site. The per-codepath rule behind both the candidate's declared
     ``attn_bias`` feature and the spec build: an arch of
     ``ADDITIVE_BIAS_TILED_ARCHES``, not the 4-warp GQA builder, and not a 32x32
     atom path (gfx942's 32x32x8, or gfx950's non-transposed 32x32:
     ``use_mfma_32x32`` without ``use_transposed_qk_32x32``), nor register-PV
-    (neither arch's spec has a bias site there)."""
+    (neither arch's spec has a bias site there). Knobs a tuning stack sets on top
+    of the codepath (gfx950's hoist and mask-once variants) are not seen here: the
+    spec constructor refuses them with bias and the tuning space drops that stack."""
     if arch not in ADDITIVE_BIAS_TILED_ARCHES:
         return False
     if (

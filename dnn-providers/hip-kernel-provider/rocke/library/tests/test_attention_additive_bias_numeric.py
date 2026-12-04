@@ -364,6 +364,33 @@ def test_additive_bias_with_features_matches_reference(case, dtype, bias_mode, h
     _check_case(case, backend, seq_lens, features, dtype, bias_mode, heads)
 
 
+# Ragged shapes against an exactly sized bias (no Sq or Sk padding): the sequence
+# with the largest query and key lengths is last, and none of the lengths is a
+# multiple of a query-row or KV tile, so the padded rows of the last CTA and the
+# tail columns of the last KV tile index past the bias storage unless the load
+# is predicated. A single sequence leaves no longer sequence to hide them.
+_RAGGED_CASES = {
+    "ragged_tiled_1seq": ("tiled", [(37, 101)]),
+    "ragged_tiled_last_longest": ("tiled", [(5, 130), (21, 77), (37, 101)]),
+    "ragged_tiled_long_1seq": ("tiled", [(300, 421)]),
+    "ragged_3d_1seq": ("3d", [(1, 301)]),
+    "ragged_3d_last_longest": ("3d", [(1, 77), (2, 301), (3, 517)]),
+}
+
+
+@requires_bias_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("heads", sorted(_HEADS))
+@pytest.mark.parametrize("bias_mode", ("full", "bcast_b"))
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("case", list(_RAGGED_CASES))
+def test_additive_bias_ragged_exact_bias_matches_reference(
+    case, dtype, bias_mode, heads
+):
+    backend, seq_lens = _RAGGED_CASES[case]
+    _check_case(case, backend, seq_lens, {}, dtype, bias_mode, heads)
+
+
 @requires_gfx950_gpu
 @pytest.mark.gpu
 @pytest.mark.parametrize("bias_mode", _EXTRA_BIAS_MODES)
