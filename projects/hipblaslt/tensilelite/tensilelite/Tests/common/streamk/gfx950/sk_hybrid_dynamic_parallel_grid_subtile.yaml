@@ -1,0 +1,102 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# sk_hybrid_dynamic_parallel_grid.yaml with UseSubtileImpl (MXFP4), where the
+# GSU0 partial store is deferred after the persistent loop: the debug overrides
+# split every tile into 8 parts and a fixed grid of 8 workgroups leaves each one
+# several parallel items.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+  client_env:
+    TENSILE_STREAMK_TILES: 100
+    TENSILE_STREAMK_SPLIT: 8
+    TENSILE_STREAMK_FIXED_GRID: 8
+  # The launch summaries (TENSILE_DB=0x200000) must show every tile split into
+  # more items than the 8 workgroups.
+  streamk_launches:
+    - {tiles: 4, skTiles: 4, skSplit: 8, totalItems: 32, final: 8, reduction: "parallel(DP)"}
+    - {tiles: 9, skTiles: 9, skSplit: 8, totalItems: 72, final: 8, reduction: "parallel(DP)"}
+
+GlobalParameters:
+  Architecture: gfx950
+  HybridAssignmentPolicy: [DynamicWorkQueue]
+  UniformSummationOrder: 0
+  SyncsPerBenchmark: 1
+  EnqueuesPerSync: 3
+  ValidateAfterEnqueues: True
+  NumElementsToValidate: -1
+  BoundsCheck: 0
+  KernelTime: False
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  DataInitTypeA: 12
+  DataInitTypeB: 13
+  DataInitTypeC: 12
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MaxWorkspaceSize: 134217728
+  NumWarmups: 0
+  SleepPercent: 0
+  MXScaleFormat: 1
+
+BenchmarkProblems:
+  - # MXFP4 GEMM TN
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F4
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - # MXFP4 GEMM TN - Hybrid dynamic Stream-K
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - 1LDSBuffer: [0]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [64]
+        - ClusterLocalRead: [1]
+        - DepthU: [256]
+        - ForceDisableShadowInit: [True]
+        - GlobalReadPerMfma: [1.0]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - InnerUnroll: [1]
+        - LocalReadVectorWidth: [32]
+        - LocalWritePerMfma: [-1]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2,4, 2,2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - PreloadKernArgs: [True]
+        - ScheduleIterAlg: [3]
+        - SourceSwap: [true]
+        - StoreVectorWidth: [-1]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [Hybrid]
+        - TransposeLDS: [1]
+        - UseSgprForGRO: [0]
+        - UseSubtileImpl: [true]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WaveSeparateGlobalReadA: [0]
+        - WaveSeparateGlobalReadB: [0]
+        - WorkGroupMapping: [1]
+
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # 4 and 9 tiles of 64 iterations, where origami picks parallel.
+          - Exact: [128, 256, 1, 16384]
+          - Exact: [192, 384, 1, 16384]
