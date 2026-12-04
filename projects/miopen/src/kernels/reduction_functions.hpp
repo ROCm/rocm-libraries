@@ -433,7 +433,7 @@ welford_step_unroll(typename mapped_vector_type<FpPrecType, VecSize>::type& read
 
     FpPrecType delta = meanVec - mean;
     mean             = (meanVec * curNVec + mean * curN) / (curN + curNVec);
-    variance += varianceVec + delta * delta * curNVec * curN / (curN + curNVec);
+    variance += varianceVec + delta * delta * ((curNVec * curN) / (curN + curNVec));
     curN += curNVec;
 }
 

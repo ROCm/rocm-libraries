@@ -546,8 +546,8 @@ struct MIOpenBatchNormBwdSpatialHIPImpl<1, FpType, FpPrecType, FpAccumType>
             variance = FpPrecType{0};
         }
 
-        // unsafe: casting double to FpPrecType
-        invVariance = miopen::rsqrt(variance + static_cast<FpPrecType>(epsilon));
+        invVariance =
+            static_cast<FpPrecType>(miopen::rsqrt(static_cast<double>(variance) + epsilon));
 
 #else // MIO_BN_USESAVED == 1
         mean        = savedMean[grpid];
