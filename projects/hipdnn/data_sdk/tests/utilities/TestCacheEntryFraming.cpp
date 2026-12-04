@@ -1,0 +1,134 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+/// @file TestCacheEntryFraming.cpp
+/// @brief RFC 0026 §8.2: a framed entry is accepted only for the namespace, schema and full key
+/// it was written under, and any damage to it is a miss.
+namespace hipdnn_data_sdk::utilities::cache
+{
+namespace
+{
+
+const std::vector<uint8_t> KEY = {'k', 'e', 'y', 0, 1, 2};
+const std::vector<uint8_t> VALUE = {'c', 'o', 'd', 'e', 0, 0xFF};
+
+std::vector<uint8_t> frame(uint16_t flags = CACHE_ENTRY_PINNED)
+{
+    auto framed = frameCacheEntry("plugins/test/code", 3, flags, KEY, VALUE);
+    EXPECT_TRUE(framed.has_value());
+    return framed.value_or(std::vector<uint8_t>{});
+}
+
+TEST(TestCacheEntryFraming, RoundTripsTheValueAndFlags)
+{
+    const auto framed = frame(CACHE_ENTRY_PINNED | CACHE_ENTRY_REPLACEABLE);
+    const auto entry = readFramedCacheEntry(framed, "plugins/test/code", 3, KEY);
+
+    ASSERT_EQ(entry.check, FrameCheck::OK);
+    EXPECT_EQ(entry.flags, CACHE_ENTRY_PINNED | CACHE_ENTRY_REPLACEABLE);
+    EXPECT_EQ(std::vector<uint8_t>(entry.value.data, entry.value.data + entry.value.size), VALUE);
+}
+
+TEST(TestCacheEntryFraming, AnEmptyValueIsAnEntry)
+{
+    // A negative entry may carry no value at all; it is still a hit.
+    const auto framed = frameCacheEntry("ns", 1, CACHE_ENTRY_NEGATIVE, KEY, ConstBytes{});
+    ASSERT_TRUE(framed.has_value());
+    const auto entry = readFramedCacheEntry(*framed, "ns", 1, KEY);
+    EXPECT_EQ(entry.check, FrameCheck::OK);
+    EXPECT_EQ(entry.value.size, 0U);
+}
+
+TEST(TestCacheEntryFraming, EveryTruncationIsRefused)
+{
+    const auto framed = frame();
+    for(size_t length = 0; length < framed.size(); ++length)
+    {
+        const auto entry
+            = readFramedCacheEntry({framed.data(), length}, "plugins/test/code", 3, KEY);
+        EXPECT_NE(entry.check, FrameCheck::OK) << "accepted a frame cut to " << length << " bytes";
+    }
+}
+
+TEST(TestCacheEntryFraming, EveryFlippedBitIsRefused)
+{
+    const auto framed = frame();
+    for(size_t byte = 0; byte < framed.size(); ++byte)
+    {
+        for(uint8_t bit = 0; bit < 8; ++bit)
+        {
+            auto damaged = framed;
+            damaged[byte] = static_cast<uint8_t>(damaged[byte] ^ (1U << bit));
+            const auto entry = readFramedCacheEntry(damaged, "plugins/test/code", 3, KEY);
+            ASSERT_NE(entry.check, FrameCheck::OK) << "byte " << byte << " bit " << int{bit};
+        }
+    }
+}
+
+TEST(TestCacheEntryFraming, TrailingBytesAreRefused)
+{
+    auto framed = frame();
+    framed.push_back(0);
+    EXPECT_NE(readFramedCacheEntry(framed, "plugins/test/code", 3, KEY).check, FrameCheck::OK);
+}
+
+TEST(TestCacheEntryFraming, AnotherNamespaceSchemaOrKeyIsAMiss)
+{
+    const auto framed = frame();
+    // An intact entry read under a different address, as after a digest collision.
+    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/other/code", 3, KEY).check,
+              FrameCheck::NAMESPACE_MISMATCH);
+    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 4, KEY).check,
+              FrameCheck::SCHEMA_MISMATCH);
+    auto otherKey = KEY;
+    otherKey.back() = 3;
+    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, otherKey).check,
+              FrameCheck::KEY_MISMATCH);
+    // A key that is a prefix of the stored one is not the stored key.
+    const std::vector<uint8_t> prefix(KEY.begin(), KEY.end() - 1);
+    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, prefix).check,
+              FrameCheck::KEY_MISMATCH);
+}
+
+TEST(TestCacheEntryFraming, ForeignBytesAreRefused)
+{
+    const std::string_view foreign
+        = "{\"not\": \"a cache entry\"} padded to more than thirty-two bytes";
+    EXPECT_EQ(readFramedCacheEntry(foreign, "plugins/test/code", 3, KEY).check,
+              FrameCheck::BAD_MAGIC);
+}
+
+TEST(TestCacheEntryFraming, ANewerFormatIsRefusedNotMisread)
+{
+    auto framed = frame();
+    framed[4] = static_cast<uint8_t>(CACHE_FRAME_FORMAT_VERSION + 1);
+    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, KEY).check,
+              FrameCheck::UNSUPPORTED_FORMAT);
+}
+
+TEST(TestCacheEntryFraming, AnOversizedNamespaceIsNotFramed)
+{
+    const std::string huge(70000, 'n');
+    EXPECT_FALSE(frameCacheEntry(huge, 1, CACHE_ENTRY_FLAGS_NONE, KEY, VALUE).has_value());
+}
+
+TEST(TestCacheEntryFraming, TheDigestSeparatesEveryAddressField)
+{
+    const std::vector<uint8_t> c = {'c'};
+    const std::vector<uint8_t> bc = {'b', 'c'};
+    // Moving bytes between the namespace and the key must change the address.
+    EXPECT_NE(cacheEntryDigest("ab", 1, c), cacheEntryDigest("a", 1, bc));
+    EXPECT_NE(cacheEntryDigest("ns", 1, KEY), cacheEntryDigest("ns", 2, KEY));
+    EXPECT_EQ(cacheEntryDigest("ns", 1, KEY), cacheEntryDigest("ns", 1, KEY));
+}
+
+} // namespace
+} // namespace hipdnn_data_sdk::utilities::cache

@@ -284,7 +284,8 @@ inline nlohmann::json engineSelectorDocument(const DescriptorSet& set)
 /// digest of engineSelectorDocument().
 inline std::string engineSelectorRevision(const DescriptorSet& set)
 {
-    return "generic-untuned-v1/" + uhd::sha256(engineSelectorDocument(set).dump());
+    return "generic-untuned-v1/"
+           + hipdnn_data_sdk::utilities::sha256Hex(engineSelectorDocument(set).dump());
 }
 
 /// @brief Digest of the bytes of every code object @p set loads (RFC 0019 §8.1
@@ -307,7 +308,7 @@ inline std::string engineCodegenRevision(const DescriptorSet& set)
             codeObjects["slots"].push_back(std::move(described));
         }
     }
-    return "generic-codegen-v1/" + uhd::sha256(codeObjects.dump());
+    return "generic-codegen-v1/" + hipdnn_data_sdk::utilities::sha256Hex(codeObjects.dump());
 }
 
 /// @brief What an engine's L1 binding compares a model's `trained_against` to: the descriptor
@@ -383,7 +384,8 @@ inline std::string engineModelHash(const DescriptorSet& set)
     if(set.slots.empty())
     {
         const auto rankers = detail::rankersIdentity(set.heuristicsByMetric, set.heuristic);
-        return rankers.is_null() ? std::string{} : uhd::sha256(rankers.dump());
+        return rankers.is_null() ? std::string{}
+                                 : hipdnn_data_sdk::utilities::sha256Hex(rankers.dump());
     }
 
     auto slotRankers = nlohmann::json::array();
@@ -392,7 +394,7 @@ inline std::string engineModelHash(const DescriptorSet& set)
         auto rankers = detail::rankersIdentity(slot.heuristicsByMetric, slot.heuristic);
         slotRankers.push_back(nlohmann::json{{"slot", slot.name}, {"rankers", std::move(rankers)}});
     }
-    return uhd::sha256(slotRankers.dump());
+    return hipdnn_data_sdk::utilities::sha256Hex(slotRankers.dump());
 }
 
 /// @brief Whether every ranker @p set can resolve has a content identity.

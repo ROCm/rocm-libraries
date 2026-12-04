@@ -127,7 +127,7 @@ std::unique_ptr<LinearDataAdapter> load(LinearModelTestBuilder builder)
 TEST(TestLinearDataAdapter, ScoresTheSharedFixtureAsUhdGenDoes)
 {
     const auto bytes = fixtureBytes();
-    ASSERT_EQ(sha256(bytes.data(), bytes.size()), FIXTURE_SHA256)
+    ASSERT_EQ(hipdnn_data_sdk::utilities::sha256Hex(bytes.data(), bytes.size()), FIXTURE_SHA256)
         << "the embedded fixture is not the writer's output";
     const auto adapter
         = LinearDataAdapter::loadFromBuffer(bytes.data(), bytes.size(), TEST_HASH, FIXTURE_SHA256);
@@ -275,13 +275,19 @@ TEST(TestLinearDataAdapter, TheDeclaredModelHashIsVerifiedBeforeTheBytesAreRead)
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     EXPECT_EQ(LinearDataAdapter::loadFromBuffer(
-                  buffer.data(), buffer.size(), TEST_HASH, sha256(std::string("other bytes"))),
+                  buffer.data(),
+                  buffer.size(),
+                  TEST_HASH,
+                  hipdnn_data_sdk::utilities::sha256Hex(std::string("other bytes"))),
               nullptr);
     EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 1U)
         << recorder.getRecordedLogsAsString();
 
     EXPECT_NE(LinearDataAdapter::loadFromBuffer(
-                  buffer.data(), buffer.size(), TEST_HASH, sha256(buffer.data(), buffer.size())),
+                  buffer.data(),
+                  buffer.size(),
+                  TEST_HASH,
+                  hipdnn_data_sdk::utilities::sha256Hex(buffer.data(), buffer.size())),
               nullptr);
 }
 

@@ -161,7 +161,7 @@ protected:
         std::ifstream file(path, std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>(file),
                                 std::istreambuf_iterator<char>()};
-        return sha256(bytes);
+        return hipdnn_data_sdk::utilities::sha256Hex(bytes);
     }
 };
 
@@ -207,7 +207,7 @@ TEST_F(TestEnginePredictor, ACustomLibraryWhoseDeclaredHashIsNotItsBytesYieldsNo
     custom.adapterType = "custom_library";
     custom.modelArtifactPath = hipdnn_plugin_sdk::test::testScorerLibrary().string();
     custom.customLibrarySymbol = "testLinearScorer";
-    custom.modelHash = sha256(std::string("not this library"));
+    custom.modelHash = hipdnn_data_sdk::utilities::sha256Hex(std::string("not this library"));
 
     const auto result = predict(custom);
     // INVALID, not UNAVAILABLE (§11.2): reporting it as absent would hide a substituted library.
@@ -685,7 +685,7 @@ TEST_F(TestEnginePredictor, AModelDeclaringNoHashIsIdentifiedByTheBytesItWasPars
         std::ifstream file(path, std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>(file),
                                 std::istreambuf_iterator<char>()};
-        return sha256(bytes);
+        return hipdnn_data_sdk::utilities::sha256Hex(bytes);
     };
     ASSERT_TRUE(treeModel(42.0).buildToFile(path));
     const auto original = config(treeDocument("weights.fb"));
@@ -739,7 +739,7 @@ TEST_F(TestEnginePredictor, AGroupedTreeArtifactIsRefusedForTheEngineRole)
 /// digits, the form the adapters compute. Any other spelling could never match.
 TEST_F(TestEnginePredictor, AModelHashMustBeALowercaseSha256Digest)
 {
-    const auto digest = sha256(std::string("model bytes"));
+    const auto digest = hipdnn_data_sdk::utilities::sha256Hex(std::string("model bytes"));
     auto doc = treeDocument("weights.fb");
     doc["tree_data"]["hash"] = digest;
     EXPECT_EQ(config(doc).modelHash, digest);
@@ -764,10 +764,12 @@ TEST_F(TestEnginePredictor, ACustomLibraryMustDeclareItsHash)
     auto doc = document();
     doc["adapter"] = "custom_library";
     doc.erase("native");
-    doc["custom_library"] = {{"library", "lib/scorer.so"},
-                             {"symbol", "testLinearScorer"},
-                             {"hash", sha256(std::string("library bytes"))}};
-    EXPECT_EQ(config(doc).modelHash, sha256(std::string("library bytes")));
+    doc["custom_library"]
+        = {{"library", "lib/scorer.so"},
+           {"symbol", "testLinearScorer"},
+           {"hash", hipdnn_data_sdk::utilities::sha256Hex(std::string("library bytes"))}};
+    EXPECT_EQ(config(doc).modelHash,
+              hipdnn_data_sdk::utilities::sha256Hex(std::string("library bytes")));
 
     doc["custom_library"].erase("hash");
     EXPECT_THROW(config(doc), std::invalid_argument);
@@ -812,9 +814,10 @@ TEST_F(TestEnginePredictor, AModelPathMustNameAFileInsideTheDescriptorDirectory)
     auto custom = document();
     custom["adapter"] = "custom_library";
     custom.erase("native");
-    custom["custom_library"] = {{"library", R"(a\b/../../outside.so)"},
-                                {"symbol", "testLinearScorer"},
-                                {"hash", sha256(std::string("library bytes"))}};
+    custom["custom_library"]
+        = {{"library", R"(a\b/../../outside.so)"},
+           {"symbol", "testLinearScorer"},
+           {"hash", hipdnn_data_sdk::utilities::sha256Hex(std::string("library bytes"))}};
     EXPECT_THROW(config(custom), std::invalid_argument);
 }
 

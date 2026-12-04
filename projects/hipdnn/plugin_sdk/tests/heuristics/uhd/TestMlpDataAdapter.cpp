@@ -267,7 +267,7 @@ double referenceScore(const std::vector<uint8_t>& bytes, const std::vector<doubl
 TEST(TestMlpDataAdapter, ScoresTheSharedFixtureAsUhdGenDoes)
 {
     const auto bytes = fixtureBytes();
-    ASSERT_EQ(sha256(bytes.data(), bytes.size()), FIXTURE_SHA256)
+    ASSERT_EQ(hipdnn_data_sdk::utilities::sha256Hex(bytes.data(), bytes.size()), FIXTURE_SHA256)
         << "the embedded fixture is not the writer's output";
     const auto adapter = loadFixture();
     ASSERT_NE(adapter, nullptr);
@@ -426,10 +426,13 @@ TEST(TestMlpDataAdapter, TheDeclaredModelHashIsVerifiedBeforeTheBytesAreRead)
     const auto bytes = fixtureBytes();
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    EXPECT_EQ(
-        MlpDataAdapter::loadFromBuffer(
-            bytes.data(), bytes.size(), TEST_HASH, TEST_METRIC, sha256(std::string("other bytes"))),
-        nullptr);
+    EXPECT_EQ(MlpDataAdapter::loadFromBuffer(
+                  bytes.data(),
+                  bytes.size(),
+                  TEST_HASH,
+                  TEST_METRIC,
+                  hipdnn_data_sdk::utilities::sha256Hex(std::string("other bytes"))),
+              nullptr);
     EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 1U)
         << recorder.getRecordedLogsAsString();
 

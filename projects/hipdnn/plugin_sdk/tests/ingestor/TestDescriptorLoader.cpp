@@ -2705,7 +2705,7 @@ TEST(TestDescriptorLoader, ReadsTheWholeHeuristicHeader)
     // `calibrated: true` is not the default, so this proves the boolean is parsed.
     heuristic["objective"] = "max";
     heuristic["score"] = {{"metric", "tflops"}, {"calibrated", true}, {"transform", "log1p"}};
-    const auto modelHash = hipdnn_plugin_sdk::uhd::sha256(std::string(ARTIFACT_BYTES));
+    const auto modelHash = hipdnn_data_sdk::utilities::sha256Hex(std::string(ARTIFACT_BYTES));
     heuristic["tree_data"] = {{"artifact", "model.bin"}, {"hash", modelHash}};
     writeDocuments(dir.path(), documents);
     writeArtifact(dir.path() / "model.bin");
@@ -2850,7 +2850,7 @@ TEST(TestDescriptorLoader, ReplacingUndeclaredWeightsChangesTheEngineModelIdenti
     const auto original = loadWith("weights, first training");
     const auto retrained = loadWith("weights, second training");
     EXPECT_EQ(original.heuristic->modelHash,
-              hipdnn_plugin_sdk::uhd::sha256(std::string("weights, first training")));
+              hipdnn_data_sdk::utilities::sha256Hex(std::string("weights, first training")));
     EXPECT_TRUE(engineIdentity(original).contentIdentified);
     EXPECT_TRUE(engineIdentity(retrained).contentIdentified);
     EXPECT_NE(engineIdentity(original).modelHash, engineIdentity(retrained).modelHash);

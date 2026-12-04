@@ -1,9 +1,9 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/AdapterFactory.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/NativeScorerRegistry.hpp>
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdConfig.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/adapters/NativeAdapter.hpp>
 
@@ -112,7 +112,7 @@ std::string bytesHashOf(const std::string& path)
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
     file.seekg(0);
     EXPECT_TRUE(file.read(reinterpret_cast<char*>(bytes.data()), size));
-    return sha256(bytes.data(), bytes.size());
+    return hipdnn_data_sdk::utilities::sha256Hex(bytes.data(), bytes.size());
 }
 
 /// RFC 0019 §7.3: the adapter verifies a declared artifact digest before loading, so the check
@@ -133,7 +133,7 @@ TEST(TestIngestorUhdAdapters, TheFactoryRefusesACustomLibraryWhoseDeclaredHashIs
     EXPECT_EQ(makeUhdAdapter(config), nullptr);
 #else
     // A well-formed digest of other bytes: a substituted library, not a malformed field.
-    config.modelHash = sha256(std::string("a different library"));
+    config.modelHash = hipdnn_data_sdk::utilities::sha256Hex(std::string("a different library"));
     EXPECT_EQ(makeUhdAdapter(config), nullptr);
 
     // Control: the correct digest loads, so the refusal above is not unconditional.
@@ -164,7 +164,7 @@ std::string writeTableModel(const std::filesystem::path& path)
     std::ofstream(path, std::ios::binary)
         .write(reinterpret_cast<const char*>(builder.GetBufferPointer()),
                static_cast<std::streamsize>(builder.GetSize()));
-    return sha256(builder.GetBufferPointer(), builder.GetSize());
+    return hipdnn_data_sdk::utilities::sha256Hex(builder.GetBufferPointer(), builder.GetSize());
 }
 
 TEST(TestIngestorUhdAdapters, TheFactoryRefusesATableWhoseDeclaredHashIsNotItsBytes)
@@ -179,7 +179,7 @@ TEST(TestIngestorUhdAdapters, TheFactoryRefusesATableWhoseDeclaredHashIsNotItsBy
     config.featuresHash = FEATURES_HASH;
     const auto digest = writeTableModel(config.modelArtifactPath);
 
-    config.modelHash = sha256(std::string("a different table"));
+    config.modelHash = hipdnn_data_sdk::utilities::sha256Hex(std::string("a different table"));
     EXPECT_EQ(makeUhdAdapter(config), nullptr);
 
     config.modelHash = digest;
@@ -204,13 +204,13 @@ TEST(TestIngestorUhdAdapters, TheFactoryBuildsALinearDataAdapterAndVerifiesItsDe
     builder.setNumFeatures(1).setFeaturesHash(FEATURES_HASH).setGlobal({{}, {2.5}, 0.0});
     ASSERT_TRUE(builder.buildToFile(config.modelArtifactPath));
 
-    config.modelHash = sha256(std::string("a different model"));
+    config.modelHash = hipdnn_data_sdk::utilities::sha256Hex(std::string("a different model"));
     EXPECT_EQ(makeUhdAdapter(config), nullptr);
 
     std::ifstream file(config.modelArtifactPath, std::ios::binary);
     const std::string bytes((std::istreambuf_iterator<char>(file)),
                             std::istreambuf_iterator<char>());
-    config.modelHash = sha256(bytes);
+    config.modelHash = hipdnn_data_sdk::utilities::sha256Hex(bytes);
     const auto loaded = makeUhdAdapter(config);
     ASSERT_NE(loaded, nullptr);
     EXPECT_DOUBLE_EQ(loaded->score({0.0}), 2.5) << "not the linear model's global entry";
@@ -255,10 +255,11 @@ TEST(TestIngestorUhdAdapters, TheFactoryBuildsAnMlpDataAdapterAndVerifiesItsDecl
                static_cast<std::streamsize>(builder.GetSize()));
 
     // A well-formed digest of other bytes: the descriptor's hash is not this artifact's.
-    config.modelHash = sha256(std::string("a different model"));
+    config.modelHash = hipdnn_data_sdk::utilities::sha256Hex(std::string("a different model"));
     EXPECT_EQ(makeUhdAdapter(config), nullptr);
 
-    config.modelHash = sha256(builder.GetBufferPointer(), builder.GetSize());
+    config.modelHash
+        = hipdnn_data_sdk::utilities::sha256Hex(builder.GetBufferPointer(), builder.GetSize());
     const auto loaded = makeUhdAdapter(config);
     ASSERT_NE(loaded, nullptr);
     EXPECT_DOUBLE_EQ(loaded->score({0.0}), 2.5) << "not the mlp model's target mean";
