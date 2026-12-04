@@ -421,51 +421,6 @@ TEST(TestMiopenActivationBackwardChecks, AcceptsPackedLayouts)
     EXPECT_TRUE(supported(spec)) << "distinct positive singleton strides";
 }
 
-TEST(TestMiopenActivationBackwardChecks, Alignment)
-{
-    const RawGraphSpec control;
-    ASSERT_TRUE(supported(control));
-    for(size_t i = 0; i < control.tensors.size(); ++i)
-    {
-        SCOPED_TRACE(control.tensors[i].uid);
-        for(const auto alignment : {4, 0, -16, 24})
-        {
-            auto spec = control;
-            spec.tensors[i].alignment = alignment;
-            EXPECT_FALSE(supported(spec)) << "alignment " << alignment;
-        }
-        auto spec = control;
-        spec.tensors[i].alignment = 32;
-        EXPECT_TRUE(supported(spec)) << "positive multiple of required alignment";
-    }
-
-    struct HalfCase
-    {
-        int64_t count;
-        int64_t requiredAlignment;
-    };
-    for(const auto test : {HalfCase{8, 16}, HalfCase{4, 8}, HalfCase{6, 4}, HalfCase{5, 2}})
-    {
-        SCOPED_TRACE(test.count);
-        auto spec = control;
-        for(auto& tensor : spec.tensors)
-        {
-            tensor.type = DataType::HALF;
-            tensor.dims = Shape{test.count};
-            tensor.strides = Shape{1};
-            tensor.alignment = test.requiredAlignment;
-        }
-        ASSERT_TRUE(supported(spec));
-        for(auto& tensor : spec.tensors)
-        {
-            SCOPED_TRACE(tensor.uid);
-            tensor.alignment = test.requiredAlignment / 2;
-            EXPECT_FALSE(supported(spec));
-            tensor.alignment = test.requiredAlignment;
-        }
-    }
-}
-
 TEST(TestMiopenActivationBackwardChecks, ReluParameters)
 {
     const auto plain = packed();

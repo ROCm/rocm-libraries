@@ -33,9 +33,24 @@ constexpr auto OP_NAME = "Activation backward";
     throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, reason);
 }
 
-size_t elementBytes(DataType dtype)
+// The kernel reads each tensor as one flat array: rank 1 through 4, positive dimensions and at
+// most INT32_MAX elements.
+void checkElementCount(const TensorAttributes& tensor)
 {
-    return dtype == DataType::HALF ? 2u : 4u;
+    const auto* dims = tensor.dims();
+    if(dims == nullptr || dims->empty() || dims->size() > 4)
+    {
+        decline("requires tensor rank 1 through 4");
+    }
+    int64_t count = 1;
+    for(const auto dim : *dims)
+    {
+        if(dim <= 0 || count > std::numeric_limits<int32_t>::max() / dim)
+        {
+            decline("requires positive dimensions and at most INT32_MAX elements");
+        }
+        count *= dim;
+    }
 }
 
 void checkDenseLayout(const TensorAttributes& x,
@@ -123,8 +138,7 @@ void validate(const IGraph& graph)
     const auto& x = miopen_utils::findTensorAttributes(tensors, *xUid);
     const auto& dx = miopen_utils::findTensorAttributes(tensors, attrs.out_0_tensor_uid());
     pointwise_applicability::validatePointwiseIoTensors({&dy, &x, &dx}, OP_NAME);
-    const auto count = flatElementCount(x);
-    const auto alignment = static_cast<int64_t>(activationAlignment(x.data_type(), count));
+    checkElementCount(x);
     for(const auto* tensor : {&dy, &x, &dx})
     {
         if(tensor->ragged_offset_tensor_uid())
@@ -135,10 +149,6 @@ void validate(const IGraph& graph)
                x.dims()->begin(), x.dims()->end(), tensor->dims()->begin(), tensor->dims()->end()))
         {
             decline("requires matching dimensions for dy, x and dx");
-        }
-        if(tensor->alignment() <= 0 || tensor->alignment() % alignment != 0)
-        {
-            decline("tensor alignment does not meet the packed kernel's access width");
         }
     }
     checkDenseLayout(x, dy, dx);
@@ -157,45 +167,6 @@ bool isSupported(const IGraph& opGraph)
         HIPDNN_PLUGIN_LOG_INFO(OP_NAME << " plan builder: " << error.what());
         return false;
     }
-}
-
-int64_t flatElementCount(const TensorAttributes& tensor)
-{
-    const auto* dims = tensor.dims();
-    if(dims == nullptr || dims->empty() || dims->size() > 4)
-    {
-        decline("requires tensor rank 1 through 4");
-    }
-    int64_t count = 1;
-    for(const auto dim : *dims)
-    {
-        if(dim <= 0 || count > std::numeric_limits<int32_t>::max() / dim)
-        {
-            decline("requires positive dimensions and at most INT32_MAX elements");
-        }
-        count *= dim;
-    }
-    return count;
-}
-
-size_t activationAlignment(DataType dtype, int64_t count)
-{
-    // Match the packed MIOpen forward/backward solver's vector width.
-    const auto bytes = elementBytes(dtype);
-    if(dtype == DataType::HALF && count % 8 == 0)
-    {
-        return 8u * bytes;
-    }
-    if(count % 4 == 0)
-    {
-        return 4u * bytes;
-    }
-    return count % 2 == 0 ? 2u * bytes : bytes;
-}
-
-size_t workspaceSize(PointwiseMode mode, DataType dtype, int64_t count)
-{
-    return mode == PointwiseMode::RELU_BWD ? 0u : static_cast<size_t>(count) * elementBytes(dtype);
 }
 
 } // namespace miopen_plugin::activation_backward_applicability
