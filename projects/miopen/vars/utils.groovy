@@ -818,7 +818,6 @@ def buildHipClangJob(Map conf=[:]){
         def variant = env.STAGE_NAME
 
         def needs_gpu = conf.get("needs_gpu", true)
-        def dvc_pull = conf.get("dvc_pull", false)
         def build_timeout = conf.get("build_timeout", 420)
 
         def retimage
@@ -866,19 +865,6 @@ def buildHipClangJob(Map conf=[:]){
             withDockerContainer(image: image, args: dockerOpts + " -v=${remote_root}:${remote_root}") {
                 timeout(time: build_timeout, unit:'MINUTES')
                 {
-                    // We set LOGNAME here because under the hood dvc calls Python's getpass.getuser() object to
-                    // create a unique hash to store its local cache in. When Jenkins runs this Docker container, it
-                    // runs as a UID that doesn't have an entry in /etc/passwd within the container. getuser() throws
-                    // an exception if it can't get the user name for the current user's UID, but it will check the
-                    // LOGNAME environment variable and use that value if it's available.
-                    // https://github.com/iterative/dvc/blob/3915fa26aa7d95d5cbe345e62846bfd82dccbfc7/dvc/repo/__init__.py#L646
-                    // https://docs.python.org/3/library/getpass.html#getpass.getuser
-                    if (dvc_pull) {
-                        sh """
-                            cd ${env.WORKSPACE}/${env.MIOPEN_DIR}
-                            LOGNAME=temp-user dvc pull -v
-                           """.stripIndent()
-                    }
                     cmake_build(conf)
                 }
             }
