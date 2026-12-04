@@ -547,14 +547,14 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SlabCountsTheRowsTheKernelsAddressPastTheSeque
     const auto withBiasStride = [&](int64_t seqStride, bool dbias) {
         return longSequence().withEdit([seqStride, dbias](SdpaBwdGraph& g) {
             addBias(g);
-            if(!dbias)
-            {
-                g.tensor("bias").strides[2] = seqStride;
-            }
             addDbias(g);
             if(dbias)
             {
                 g.tensor("dbias").strides[2] = seqStride;
+            }
+            else
+            {
+                g.tensor("bias").strides[2] = seqStride;
             }
         });
     };

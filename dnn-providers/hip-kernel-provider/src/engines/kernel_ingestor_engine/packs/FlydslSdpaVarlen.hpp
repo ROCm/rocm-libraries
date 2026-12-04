@@ -310,8 +310,8 @@ inline bool isServableRaggedOffsetTensor(const MatchContext& context, int64_t ui
  * @brief Whether @p tensor, the LSE / stats, is packed through the table @p offsetUid in either
  *        token-major or head-major `(H, T)` layout.
  *
- * Its ragged offset is @p offsetUid and its `ragged_offset_multiplier` is its own (positive)
- * sequence stride, as for isPackedThrough. Unlike isPackedThrough, the sequence stride need not
+ * Its ragged offset is @p offsetUid, its sequence stride is positive, and its
+ * `ragged_offset_multiplier` is `>= 1`. Unlike isPackedThrough, the sequence stride need not
  * cover one token's span: a head-major `(H, T)` packing has a sequence stride of 1 and a head
  * stride of at least the token count.
  */
@@ -330,14 +330,13 @@ inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, i
 }
 
 /**
- * @brief Whether @p tensor is packed token by token through the table @p offsetUid, with
- *        offsets that count tokens.
+ * @brief Whether @p tensor is packed token by token through the table @p offsetUid.
  *
- * Its ragged offset is @p offsetUid; its `ragged_offset_multiplier` is its own sequence stride,
- * so `offset[b]` is sequence b's first token and `offset[b + 1] - offset[b]` its length, as the
- * kernels read them (AITER's and AOTriton's `cu_seqlens`); and one token's head x head-dim block
- * fits within a sequence stride (RFC 0014's token-major layout, which a BHSD tensor fails).
- * Its batch stride is not read: a packed sequence starts at its offset.
+ * Its ragged offset is @p offsetUid; its `ragged_offset_multiplier` is `>= 1`, scaling table
+ * entries into element offsets (when equal to sequence stride, offsets count tokens as in
+ * AITER's and AOTriton's `cu_seqlens`); and one token's head x head-dim block fits within a
+ * sequence stride (RFC 0014's token-major layout, which a BHSD tensor fails). Its batch stride
+ * is not read: a packed sequence starts at its offset.
  */
 inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
 {
@@ -364,14 +363,13 @@ inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_
 /**
  * @brief Packed (THD) sequences, or nullopt for a packing the kernels do not read.
  *
- * Served: compact THD, the form hipDNN's ragged reference runs -- Q and O packed through one
- * offset table, K and V through one (the same one, or another), each table
- * isServableRaggedOffsetTensor for the graph's @p batch, each operand isPackedThrough it, and
- * no per-batch lengths or `padding_mask` with it (the reference takes none; cuDNN's ragged
- * operands with lengths is later work). Which engines run it is each kernel matcher's to say.
- * Declined, each a wrong answer rather than an error if it were ignored: an operand left dense
- * beside ragged ones, Q and O (or K and V) through different tables, whose sequences the
- * kernels could not tell apart, offsets that do not count tokens, and a head-major packing.
+ * Served: compact THD -- Q, K, V, and O each packed through its own offset table
+ * (isPackedThrough, each table isServableRaggedOffsetTensor for @p batch, multiplier >= 1),
+ * optional LSE packed through its own table (isPackedStatsThrough, multiplier >= 1), and no
+ * per-batch lengths or `padding_mask` with it (cuDNN's ragged operands with lengths is
+ * handled by servablePackedVarlenWithLengths). Which engines run it is each kernel matcher's
+ * to say. Declined, each a wrong answer rather than an error if it were ignored: an operand
+ * left dense beside ragged ones, invalid multipliers (< 1), and a head-major Q/K/V/O packing.
  */
 inline std::optional<SdpaVarlen> servablePackedVarlen(
     const MatchContext& context, const data_objects::SdpaAttributes& attributes, int64_t batch)

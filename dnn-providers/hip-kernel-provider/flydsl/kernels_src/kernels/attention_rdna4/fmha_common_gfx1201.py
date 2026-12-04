@@ -1446,8 +1446,6 @@ def decode_addressing(varlen_bits, bits_shift, max_seqlen, s0, s1, z, mul, s_seq
 
     # For CUMULATIVE+REUSE (0x0B), RowOff is in `mul` units; convert to tokens
     # before clamping, with a `mul == s_seq` fast path to skip 64-bit division.
-    from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
-
     scale_if = _scf.IfOp(
         fx.as_ir_value(cumulative & reuse), results_=[T.i32], has_else=True
     )
@@ -1462,7 +1460,11 @@ def decode_addressing(varlen_bits, bits_shift, max_seqlen, s0, s1, z, mul, s_seq
             _scf.YieldOp([fx.as_ir_value(diff)])
         with ir.InsertionPoint(fast_if.else_block):
             scaled = (fx.Int64(diff) * fx.Int64(mul)) // fx.Int64(s_seq)
-            _scf.YieldOp([fx.as_ir_value(fx.Int32(scaled))])
+            zero64 = fx.Int64(0)
+            max64 = fx.Int64(max_seqlen)
+            low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+            clamped64 = fx.Int64((low64 < max64).select(low64, max64))
+            _scf.YieldOp([fx.as_ir_value(fx.Int32(clamped64))])
         _scf.YieldOp([fast_if.results[0]])
     with ir.InsertionPoint(scale_if.else_block):
         _scf.YieldOp([fx.as_ir_value(nxt - cur)])

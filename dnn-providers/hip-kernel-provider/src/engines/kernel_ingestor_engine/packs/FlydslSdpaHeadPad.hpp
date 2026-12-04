@@ -288,10 +288,10 @@ inline bool headPadOperandCumulative(const HeadPadLengths& lengths,
 /**
  * @brief Whether the copy can read (or, for O, write) @p tensor: a rank-4 device tensor in a
  *        dtype the objects take, head-dim stride 1, every other axis of more than one element at
- *        a positive stride, the offset of its last element within int64; packed, with offsets
- *        that count tokens (its multiplier its sequence stride, as the engines require) and a
- *        positive sequence stride even for one token. A packed tensor's batch stride is not
- *        read: its sequences start at their table entries.
+ *        a positive stride, the offset of its last element within int64; packed, with
+ *        `ragged_offset_multiplier >= 1` (when `mul != sequenceStride`, `TABLE_CONVERT` converts
+ *        the table) and a positive sequence stride even for one token. A packed tensor's batch
+ *        stride is not read: its sequences start at their table entries.
  */
 inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
 {
@@ -1294,7 +1294,7 @@ public:
                       buffers.data(),
                       static_cast<uint32_t>(buffers.size()),
                       base + plan.innerOffset);
-        // O's own columns back, and the LSE of a rebased Q, from the workspace.
+        // O's own columns back from the workspace (LSE passes straight through to inner engines).
         const auto copyBack = [&](size_t index, const HeadPadOperand& operand, void* source) {
             void* destination
                 = hipdnn_plugin_sdk::findDeviceBuffer(operand.uid, deviceBuffers, numDeviceBuffers)

@@ -208,11 +208,15 @@ def _load_varlen(
                 has_else=True,
             )
             with ir.InsertionPoint(fast_if.then_block):
-                _scf.YieldOp([as_mlir_value(diff)])
+                _scf.YieldOp([as_mlir_value(clamp(diff, full))])
             with ir.InsertionPoint(fast_if.else_block):
                 scaled = (fx.Int64(diff) * fx.Int64(mul_i32)) // fx.Int64(stride_i32)
-                _scf.YieldOp([as_mlir_value(fx.Int32(scaled))])
-            _scf.YieldOp([as_mlir_value(clamp(fx.Int32(fast_if.results[0]), full))])
+                zero64 = fx.Int64(0)
+                full64 = fx.Int64(full)
+                low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+                clamped64 = fx.Int64((low64 < full64).select(low64, full64))
+                _scf.YieldOp([as_mlir_value(fx.Int32(clamped64))])
+            _scf.YieldOp([fast_if.results[0]])
         with ir.InsertionPoint(len_if.else_block):
             _scf.YieldOp([as_mlir_value(full)])
         return fx.Int32(len_if.results[0])
@@ -3577,13 +3581,14 @@ class GenericFlashAttnContext:
     def init_bias(
         self, Bias, bias_stride0, stride_bias_b, stride_bias_h, kstrided=None
     ):
-        """The additive bias's descriptor (modification 12): one (batch, query head) slice,
-        rebased at batch * stride_bias_b + head * stride_bias_h and ending at its last
-        element, (seq_len - 1) * bias_stride0 + seq_len_kv, so rows and columns past the
-        scores read as zero; a stride of 0 broadcasts that axis.
+        """The additive bias's descriptor (modification 12): one query-tile slice,
+        rebased at batch * stride_bias_b + head * stride_bias_h + q_start * bias_stride0
+        and ending at its last element, (tile_q_rows - 1) * bias_stride0 + seq_len_kv,
+        so rows and columns past the scores read as zero; a stride of 0 broadcasts that
+        axis.
 
         A strided bias build (@p kstrided, its key stride and f32 switch; modification
-        31) reads one key at a time: its slice ends at (seq_len - 1) * bias_stride0 +
+        31) reads one key at a time: its slice ends at (tile_q_rows - 1) * bias_stride0 +
         (seq_len_kv - 1) * stride_k + 1 elements of 2 bytes, or 4 for an f32 bias.
 
         Under padding the vectorized slice's last row spans the launch's keys, not the
@@ -3594,12 +3599,13 @@ class GenericFlashAttnContext:
         on every other row."""
         self.bias_stride0_v = fx.Index(bias_stride0)
         self.bias_kstrided = kstrided is not None
-        rem_q = self.seqlen_q_b - self.q_start
+        rem_q = fx.Index(
+            (self.seqlen_q_b > self.q_start).select(
+                self.seqlen_q_b - self.q_start, fx.Index(0)
+            )
+        )
         block_m = fx.Index(self.traits.BLOCK_M)
         tile_q_rows = fx.Index((rem_q < block_m).select(rem_q, block_m))
-        tile_q_rows = fx.Index(
-            (tile_q_rows > fx.Index(0)).select(tile_q_rows, fx.Index(0))
-        )
         if kstrided is None:
             row_keys = (
                 self.seqlen_kv_b if self.varlen_flags is None else self.seq_len_kv_v
@@ -3625,6 +3631,8 @@ class GenericFlashAttnContext:
                 ),
                 span,
             )
+        else:
+            span = _rows_bytes(tile_q_rows, span)
         base = (
             fx.Index(self.batch_idx) * fx.Index(stride_bias_b)
             + self.q_head_idx * fx.Index(stride_bias_h)

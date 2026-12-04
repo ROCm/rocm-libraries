@@ -9629,7 +9629,7 @@ TEST(TestFlydslSdpaSequsedKKernelMatch, RunsOnTheRdnaPrefillAndAiwObjects)
     }
     auto both = sequsedKOnlySpec();
     both.seqLensQ = {100, 37};
-    EXPECT_FALSE(aiwMatches(both, makeAiwKernel("bf16", 64, 0)));
+    EXPECT_TRUE(aiwMatches(both, makeAiwKernel("bf16", 64, 0)));
 }
 
 TEST(TestFlydslSdpaSequsedKGraph, DeclinesWhatItCannotDeriveOrRead)

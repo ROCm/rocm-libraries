@@ -24,23 +24,27 @@ sequence's length does not exist and is neither read nor written. The length is 
 when ``LEN`` (an int32 ``[B]`` per-batch length array) is given -- cuDNN's per-batch origins
 and lengths, where the table may list the origins in any order and leave gaps, and its next
 entry bounds nothing -- and the table's difference ``ROW_OFF[b + 1] - ROW_OFF[b]`` when it is
-null. ``LEN`` is read only for a packed operand. Padding a row is ``copy_units`` = the head
-dim and ``dst_units`` = the padded width (the tail zeroed); unpadding is ``copy_units`` =
-``dst_units`` = the head dim.
+null. ``LEN`` is read only for a packed operand; when ``compact`` bit 2 is set, ``LEN`` is
+a cumulative ``[B + 1]`` offset table and the sequence length is ``LEN[b + 1] - LEN[b]``.
+Padding a row is ``copy_units`` = the head dim and ``dst_units`` = the padded width (the tail
+zeroed); unpadding is ``copy_units`` = ``dst_units`` = the head dim.
 
 A packed operand's side of the copy is addressed either through ``ROW_OFF`` as above or
 *compactly*: row ``(b, h, s)`` is then token ``b * seq_len + s`` of a dense ``[B, seq_len]``
 run, whatever ``ROW_OFF`` holds, at ``token * ss + h * sh`` with that side's own strides.
 ``compact`` selects the compact sides (bit 0 the source, bit 1 the destination) and is read only
-for a packed operand; 0 addresses both sides through ``ROW_OFF``. Which rows exist is the
+for a packed operand; 0 addresses both sides through ``ROW_OFF``. Bit 3 (``TABLE_CONVERT``)
+converts packed ``ROW_OFF`` entries from units to tokens via ``(entry * offset_mul) // src_ss``
+when building ``TABLE_OUT`` and indexing the converted table. Which rows exist is the
 ``LEN``/``ROW_OFF`` rule above on both sides. Gathering a packed tensor with gapped origins into
 the workspace sets bit 1 and the copy back sets bit 0, so the workspace holds each sequence at
 ``b * seq_len`` whatever the packed tensor's origins are.
 
 ``TABLE_OUT`` (an int32 ``[B + 1]`` array, or null) receives the compact token table
-``[0, seq_len, 2 * seq_len, ..., B * seq_len]``: the workgroup at grid position (0, 0, 0) writes it
-and no other workgroup does, and a null pointer writes nothing, so exactly one launch of those
-that share a table is given the pointer.
+``[0, seq_len, 2 * seq_len, ..., B * seq_len]`` (or converted ``ROW_OFF`` token offsets when bit 3
+is set): the workgroup at grid position (0, 0, 0) writes it and no other workgroup does, and a
+null pointer writes nothing, so exactly one launch of those that share a table is given the
+pointer.
 
 One thread per 8 destination units (a chunk): a grid of ``cdiv(S * cdiv(dst_units, 8),
 BLOCK_THREADS)`` by ``H`` by ``B`` workgroups, ``(grid_x, heads, batch)``, each (y, z) one
@@ -56,13 +60,14 @@ by unit otherwise, each unit below ``dst_units`` once.
 
 Arguments, in order: ``SRC``, ``DST``, ``ROW_OFF``, ``LEN``, ``TABLE_OUT`` (pointers),
 ``batch``, ``heads``, ``seq_len``, ``copy_units``, ``dst_units``, ``compact`` (Int32), the
-source's ``(batch, head, seq)`` strides and the destination's (Int64, in units), then the
-stream.
+source's ``(batch, head, seq)`` strides and the destination's (Int64, in units), ``offset_mul``
+(Int64), then the stream.
 """
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
+from flydsl._mlir.dialects import scf as _scf
 from flydsl.expr import gpu, range_constexpr
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
@@ -252,8 +257,6 @@ def build_sdpa_head_pad_module(block_threads=256):
                 fx.Int32(batch) + fx.Int32(1),
                 fx.Int32(BLOCK_THREADS),
             ):
-                from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
-
                 position = fx.Int32(entry)
                 tc_if = _scf.IfOp(
                     fx.as_ir_value(table_convert), results_=[T.i32], has_else=True
@@ -293,8 +296,6 @@ def build_sdpa_head_pad_module(block_threads=256):
                 src_ss,
             )
             if s < rows:
-                from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
-
                 addr_if = _scf.IfOp(
                     fx.as_ir_value(packed), results_=[T.i64, T.i64], has_else=True
                 )

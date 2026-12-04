@@ -17,7 +17,7 @@ tile and picks the schedule; the schedule it picked is recorded with the object 
 a ranker can read what each object was built with. The launcher's argument list is traced
 from placeholder CPU tensors under ``COMPILE_ONLY=1``; no GPU is needed.
 
-Every object's argument layout is asserted against the 50 parameters declared below before
+Every object's argument layout is asserted against the 58 parameters declared below before
 it is written, and their names are carried into the manifest.
 """
 

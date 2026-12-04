@@ -411,13 +411,15 @@ def load_sequence(
                     has_else=True,
                 )
                 with ir.InsertionPoint(fast_if.then_block):
-                    _scf.YieldOp([fx.as_ir_value(diff)])
+                    _scf.YieldOp([fx.as_ir_value(_clamp_i32(diff, high))])
                 with ir.InsertionPoint(fast_if.else_block):
                     scaled = (fx.Int64(diff) * mul) // stride_n
-                    _scf.YieldOp([fx.as_ir_value(fx.Int32(scaled))])
-                _scf.YieldOp(
-                    [fx.as_ir_value(_clamp_i32(fx.Int32(fast_if.results[0]), high))]
-                )
+                    zero64 = fx.Int64(0)
+                    high64 = fx.Int64(high)
+                    low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+                    clamped64 = fx.Int64((low64 < high64).select(low64, high64))
+                    _scf.YieldOp([fx.as_ir_value(fx.Int32(clamped64))])
+                _scf.YieldOp([fast_if.results[0]])
             with ir.InsertionPoint(len_if.else_block):
                 _scf.YieldOp([fx.as_ir_value(fx.Int32(high))])
             return fx.Int32(len_if.results[0])

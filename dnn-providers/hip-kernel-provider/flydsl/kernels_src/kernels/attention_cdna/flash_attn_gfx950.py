@@ -337,22 +337,26 @@ def build_flash_attn_dualwave_swp_module(
                 )
                 // 4
             ) * 4
-            # One (batch, query head) slice of the bias, rebased and bounded at its
-            # last element, (seq_len - 1) * bias_stride0 + seq_len_kv, so rows and
-            # columns past the scores read as zero; a stride of 0 broadcasts that
-            # axis (modification 8).
-            _rem_q = ctx.seqlen_q_v - ctx.q_start
+            # One query-tile slice of the bias, rebased at q_start * bias_stride0 and
+            # bounded at its last element, (_tile_q_rows - 1) * bias_stride0 +
+            # seq_len_kv, so rows and columns past the scores read as zero; a stride of
+            # 0 broadcasts that axis (modification 8).
+            _rem_q = fx.Index(
+                (ctx.seqlen_q_v > ctx.q_start).select(
+                    ctx.seqlen_q_v - ctx.q_start, fx.Index(0)
+                )
+            )
             _tile_q_rows = fx.Index(
                 (_rem_q < fx.Index(traits.BLOCK_M)).select(
                     _rem_q, fx.Index(traits.BLOCK_M)
                 )
             )
-            _tile_q_rows = fx.Index(
-                (_tile_q_rows > fx.Index(0)).select(_tile_q_rows, fx.Index(0))
-            )
-            _bias_elems = (_tile_q_rows - fx.Index(1)) * fx.Index(
+            _bias_span = (_tile_q_rows - fx.Index(1)) * fx.Index(
                 bias_stride0
             ) + ctx.seqlen_kv_v
+            _bias_elems = fx.Index(
+                (_tile_q_rows > fx.Index(0)).select(_bias_span, fx.Index(0))
+            )
             _bias_div = _make_rebased_view(
                 fx.get_iter(Bias),
                 (

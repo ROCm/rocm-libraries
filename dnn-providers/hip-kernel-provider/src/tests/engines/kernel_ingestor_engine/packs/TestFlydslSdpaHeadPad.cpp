@@ -270,10 +270,10 @@ TEST(TestFlydslSdpaHeadPad, DeclinesOperandsTheCopyCannotRead)
         EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
     }
     {
-        SCOPED_TRACE("packed offsets that do not count tokens");
+        SCOPED_TRACE("packed offsets with non-positive multiplier");
         auto spec = compactSpec(37);
         setPacked(spec, {37, 11}, {61, 29});
-        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 1;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 0;
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
         EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
     }
@@ -1736,10 +1736,14 @@ TEST(TestFlydslSdpaHeadPad, PassesLseStraightThroughToInnerEngines)
         expectLsePassedThroughAndServed(spec);
     }
     {
-        SCOPED_TRACE("dense, packed through no table (declined by inner matchers)");
+        SCOPED_TRACE("dense, packed through no table (declined by varlen and inner matchers)");
         auto spec = rebaseSpec(4, true);
         spec.packedStats = false;
-        expectLsePassedThroughAndDeclinedByEngines(spec);
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto context = fixture.context();
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
     }
     {
         SCOPED_TRACE("elements within a plane overlapping");
@@ -2030,7 +2034,7 @@ TEST(TestFlydslSdpaHeadPad, CopiesAnLseTheEnginesWouldDeclineOnItsOwnTableThroug
         SCOPED_TRACE("head-major [B, H, S]");
         auto spec = rebaseSpec(4, true);
         spec.statsSequenceMajor = false;
-        expectLseCopiedOut(spec);
+        expectLsePassedThroughAndServed(spec);
     }
     {
         SCOPED_TRACE("batches overlapping");

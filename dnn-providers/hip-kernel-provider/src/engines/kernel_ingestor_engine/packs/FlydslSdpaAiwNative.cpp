@@ -442,7 +442,7 @@ double flydslSdpaAiwScore(const MatchContext& /*context*/,
 // ---------------------------------------------------------------------------
 
 /**
- * @brief The kernel's 50 parameters, mirroring launch() one for one (generators/gen_sdpa_aiw.py
+ * @brief The kernel's 58 parameters, mirroring launch() one for one (generators/gen_sdpa_aiw.py
  *        `_PARAMS`, with their names in each object's manifest).
  *
  * Q, K, V, B, O, LSE and four varlen pointers; varlen_bits, num_seqlens, max_seqlen_q,
@@ -450,10 +450,11 @@ double flydslSdpaAiwScore(const MatchContext& /*context*/,
  * more pointers; idropout_p (i32), dropout_scale (f32), num_head_q, num_head_k, hdim_qk,
  * hdim_vo (i32), sm_scale (f32); the (batch, head, sequence) strides of Q, K, V and O and the
  * mask's batch, head and query strides (i64); SINK and its head stride; the mask's key
- * stride; num_head_v (i32); the LSE's batch, head and sequence strides (i64).
+ * stride; num_head_v (i32); the LSE's batch, head and sequence strides (i64); seqinfo_v1,
+ * seqinfo_o1, seqinfo_lse (pointers); and mul_q, mul_k, mul_v, mul_o, mul_lse (i64).
  */
 /// The fill kernel's argument list: O, LSE and the per-batch query lengths; Max_seqlen_q and
-/// V's head dim; O's and the LSE's (batch, head, sequence) strides.
+/// V's head dim; O's and the LSE's (batch, head, sequence) strides; and len_cumulative (i32).
 const std::vector<KernelArgument>& flydslSdpaAiwFillSignature()
 {
     static const std::vector<KernelArgument> s_signature = [] {

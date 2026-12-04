@@ -1114,9 +1114,9 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
             = stats == nullptr
                   ? std::nullopt
                   : servableStatsStrides(*stats, problem.batch, problem.numHeads, problem.seqLenQ);
-        // Under packed operands the LSE is packed through Q's own table, one row per query
-        // token in token-major [T, H] or head-major (H, T) order (a dense one would need each
-        // sequence's batch base, which a packed launch does not index); otherwise it is dense.
+        // Under packed operands the LSE uses its own RowOffLse table and multiplier (lse_off_mul),
+        // one row per query token in token-major [T, H] or head-major (H, T) order; otherwise it
+        // is dense.
         const bool lseLayoutServed
             = stats != nullptr
               && (varlen->packed() ? isPackedStatsThrough(*stats, varlen->raggedOffsetStats)
@@ -1999,10 +1999,11 @@ inline FlydslLayout4 bshdLayout(int64_t batch, int64_t sequence, int64_t heads, 
  * and the same seven strides (i32), then the window, the bias and its strides, V's strides,
  * the Q/K head dim, the split workspace and count, the sink and its stride and switch,
  * the LSE's batch, head and token strides, and the bias's key stride and f32 switch
- * (vendored-kernel modification 31) (i32); then RowOffQ, RowOffKv, DropoutSeed and
+ * (vendored-kernel modification 31) (i32); then RowOffQ, RowOffK, DropoutSeed and
  * DropoutOffset, the dropout offset's two by-value words and idropout_p (i32) and
  * dropout_scale (f32), appended once for the varlen and dropout changes
- * (modification 32); then v_group (i32, Hq / Hv: V's own head count, modification 42). A
+ * (modification 32); then v_group (i32, Hq / Hv: V's own head count, modification 42);
+ * then RowOffV, RowOffO, RowOffLse, and mul_q, mul_k, mul_v, mul_o, mul_lse (i32). A
  * 4-byte scalar slot is the same to the
  * signature check whichever type it holds, so each list is written as runs of tensors
  * and scalars.

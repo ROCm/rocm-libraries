@@ -445,9 +445,8 @@ public:
             biasStrides = ZERO_BIAS_STRIDES;
         }
 
-        // Packed (THD) sequences (kernel modification 29): a batch's base is its first
-        // token's row times the batch stride, so each operand's batch stride is its sequence
-        // stride (the LSE is packed through Q's table alike, as the graph match requires).
+        // Each operand keeps its own strides; launch() passes explicit mul_* arguments
+        // (ragged_offset_multiplier when packed, strides[i].batch when dense).
         std::array<OperandStrides, 5> strides{
             stridesOf(q),
             stridesOf(k),

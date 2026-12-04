@@ -363,9 +363,10 @@ TEST(TestRaggedSdpaFwdSupport, GateAppliesCuSeqLenRule)
     })));
 
     // Declined: padding_mask == false with cu_seq_len on Q, KV, or both.
-    for(const auto [q, kv] :
-        {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
+    for(const auto& pair : {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
     {
+        const bool q = pair.first;
+        const bool kv = pair.second;
         EXPECT_FALSE(nodeAccepted(makeStatsGraph([&](GraphT& g) { addCuSeqLens(g, 1, q, kv); })));
     }
 
