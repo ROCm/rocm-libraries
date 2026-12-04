@@ -22,8 +22,10 @@ All files live in `$OUT`; [scripts/review_comments.py](scripts/review_comments.p
 |---|---|
 | `FINDINGS.md` | A free preamble (head, sources, decisions that bind every stage), then one `## <ID>. <claim>` per item. An ID is `F<n>` or `<LANE>-<n>`. Free text may follow the heading. Labelled lines: `Tier:` (`BLOCKING`, `IMPORTANT`, `SUGGESTION` or `FUTURE WORK`; optional), `Evidence:` (required, except in ledger mode when the ledger cell is empty), `Decision:` (optional). Any other `## ` heading is an error |
 | `TRIAGE.md` | A table `ID \| Anchor (or -) \| Action \| Priority \| Reason`. Action: `KEEP`, `MERGE INTO <ID>`, `REVISE`, `UNANCHORED` or `DROP`. Priority: `P1` (must land before merge), `P2` (high value, low effort) or `P3` (not worth a comment now: listed for the user, never drafted). The outer pipes are optional; copy this header row: `\| ID \| Anchor (or -) \| Action \| Priority \| Reason \|` |
-| `COMMENTS.md` | Lines `Head:` and `Base:` (7-40 hex digits), then `### <n>. <P1\|P2> <path>:<line>[-<line>] (<IDs>)` and the exact body per comment, then an optional `## Review body`. A comment's IDs are its `KEEP` or `REVISE` ID plus every ID that TRIAGE merges into it |
+| `COMMENTS.md` | A full 40-digit `Head:` SHA and a `Base:` SHA, then `### <n>. <P1\|P2> <path>:<line>[-<line>] (<IDs>)` and the exact body per comment, then an optional `## Review body`. A comment's IDs are its `KEEP` or `REVISE` ID plus every ID that TRIAGE merges into it |
 | `comments.json` | One object per comment, in order: `commit_id`, `path`, `line`, `side` (`RIGHT`), `body`, `finding_ids` (the heading's IDs, stripped before posting); a range adds `start_line` and `start_side` (`RIGHT`) |
+| `APPROVAL.json` | Written by `check --prepare`: the target PR, full head SHA, exact inline payloads and optional review payload. Present and post from this file; retain the SHA-256 printed when prepared |
+| `POSTING.sha256` | Binds any resume to the digest of the original approved payload |
 | `POSTED.urls` | One line per posted item: `<n> <html_url>` for inline comment `n`, `review <html_url>` for the review body |
 | `POSTED.md`, `posted.tsv` | Written by `posted`. `POSTED.md` lists every posted comment and the review body. In ledger mode `posted.tsv` lists each comment's web URL with its ledger IDs, merged ones included, in [miopen-deep-review](../miopen-deep-review/report.md) *posted.tsv* format; comments with no ledger ID and the review body stay out |
 
@@ -77,7 +79,7 @@ fresh agent with the answer as a closed input.
    gh api --paginate repos/<owner>/<repo>/issues/<pr>/comments --jq 'map({user: .user.login, url: .html_url, body})'
    ```
 
-   Keep thread URL, author, location, resolved state and text; add the `COMMENTS.md` and `POSTED.md` of earlier runs beside `$OUT`. The first command saves the file patches that `check` reads when there is no `checkout:`.
+   Keep thread URL, author, location, resolved state and text; add the `COMMENTS.md` and `POSTED.md` of earlier runs beside `$OUT`. Pass `--files "$OUT/files.json"` even with `--checkout`: `check` prefers GitHub patches and uses the rename-aware checkout diff only when a patch is unavailable.
 3. With a `checkout:`, confirm it holds `$BASE` and `$HEAD`; otherwise agents read code through `gh api` at `$HEAD`.
 
 ## 2. Curate (fresh agent)
@@ -100,9 +102,11 @@ Input: `FINDINGS.md`, `EXISTING.md`. Write `$OUT/TRIAGE.md`.
 Input: `TRIAGE.md`, `FINDINGS.md`, `EXISTING.md`. Write `$OUT/COMMENTS.md` and `$OUT/comments.json`.
 
 1. One comment per `KEEP` or `REVISE` row at `P1` or `P2` (never `P3`; those are presented in stage 5), `P1` first, covering the rows merged into it; its heading lists every ID. Follow the comment standard.
+   A merged item uses the target's draft priority, even if its own row is P3.
+   A P3 item never gets a standalone draft.
 2. Anchor on the row's `path:line` or a range inside one hunk. When the issue sits outside the diff, anchor on the diff line that causes or exposes it and open with "Outside the diff (`path:line`):".
 3. Write a `## Review body` only when `FINDINGS.md` says one is wanted and which items it covers (for example `UNANCHORED` ones); never put an ID outside backticks in it.
-4. Run `python3 "$RC" check "$OUT" [--head <head>] [--checkout <dir> | --files "$OUT/files.json"] [--terms <file>] [--evidence "$EVIDENCE"]` and fix what it prints. It never replaces stage 4.
+4. Run `python3 "$RC" check "$OUT" --files "$OUT/files.json" [--head <head>] [--checkout <dir>] [--terms <file>] [--evidence "$EVIDENCE"]` and fix what it prints. It never replaces stage 4.
 
 ## 4. Review (fresh agent)
 
@@ -119,41 +123,30 @@ Per comment it verifies that every claim holds at the head, that the anchor is t
 ## 5. Present (orchestrator)
 
 1. Apply every `FIX` and `REMOVE` to `COMMENTS.md` and `comments.json` together; renumber. A removed item's TRIAGE row becomes `DROP` (or `UNANCHORED`) with the review's evidence as its reason. Verify each `FIX`ed comment against the code yourself, plus one claim per priority present.
-2. Run `python3 "$RC" check "$OUT" --head "$HEAD"` with `checkout:`/`--files`, `terms:` and `--evidence` as before, where `$HEAD` is the live head: it fails when the head moved.
-3. Present, in order: the head; each comment with number, priority, `path:line`, the exact body and a one-line verification note; the review body when present; then dropped, `P3`, removed, `UNANCHORED` and not-in-scope items, one line each with the reason.
-4. Discuss. Apply the user's edits to both files, run `check` again and re-present each changed comment verbatim. A later override of a `DROP` becomes `KEEP` in TRIAGE with a `Decision:` line on the item; re-run stages 3-4 in fresh agents for it. A review body the user asks for is likewise a `Decision:`, followed by stages 3-4.
+2. Check the live head again. Run `python3 "$RC" check "$OUT" --head "$HEAD" --prepare '<owner>/<repo>#<pr>'` with `--files`, optional `--checkout`, `--terms` and `--evidence` as before. Keep the printed approval SHA-256 alongside the presentation.
+3. Present the target and head, then each numbered inline anchor and exact decoded body from `APPROVAL.json`, followed by the exact review body if present. Use `COMMENTS.md` for priority labels and add a one-line verification note per comment. List dropped, `P3`, removed, `UNANCHORED` and out-of-scope items with their reasons.
+4. Discuss. Apply the user's edits to both draft files, regenerate `APPROVAL.json`, and re-present changed text verbatim. A later override of a `DROP` becomes `KEEP` in TRIAGE with a `Decision:` line; re-run stages 3-4 in fresh agents for it. Treat a new review body the same way.
 
 ## 6. Post (orchestrator, on explicit approval)
 
 Posting is a GitHub write; never reply to a thread. Skip this stage for a dry run.
 
-1. Ask the user to approve: the PR, the head, and every inline comment's `path:line` and exact body, plus the review body. Any later edit needs a new approval.
-2. Re-fetch the live PR head. If it differs from the approved head, stop and return to intake; do not replace the head in the approved draft. Run `check --head "$HEAD"` as in stage 5 and stop if it fails.
-3. Post each inline comment directly, one second apart, with `finding_ids` stripped, resuming from `POSTED.urls` and stopping at the first failure:
+1. Ask the user to approve the exact target PR, head, inline anchors and bodies, and optional review body. Retain the digest from that presentation; never compute a replacement digest at posting time. Any edit needs renewed approval.
+2. Post using only that digest. Run one posting process at a time per run directory.
 
    ```bash
-   set -o pipefail
-   N=$(python3 "$RC" payload "$OUT/comments.json" --count)
-   DONE=$(grep -c '^[0-9]' "$OUT/POSTED.urls" 2>/dev/null); DONE=${DONE:-0}
-   for i in $(seq $((DONE+1)) "$N"); do
-     url=$(python3 "$RC" payload "$OUT/comments.json" "$i" \
-       | gh api repos/<owner>/<repo>/pulls/<pr>/comments --method POST --input - --jq .html_url) \
-       || { echo "FAILED at comment $i of $N"; break; }
-     echo "$i $url" >> "$OUT/POSTED.urls"
-     sleep 1
-   done
+   python3 "$RC" post "$OUT" --approved "$APPROVED_SHA256"
    ```
 
-   After a failure, report the error and the comments already posted. Resume only on the user's word, after checking the PR for an anchor that posted although its call failed; add its line to `POSTED.urls` by hand.
-4. When the review body was approved, post it once, as a `COMMENT` review without inline comments:
+   The command checks the live head before each write, stops the entire stage on failure,
+   and posts the review body only after all inline comments are accounted for.
+3. On failure, report the error and recorded URLs. Before resuming, inspect GitHub for both inline
+   comments and the review body: a failed command may have posted successfully. Reconcile any
+   missing URLs in `POSTED.urls` and resume only on the user's word, with the original digest and
+   `--resume`. Recorded comments and the recorded review body are not reposted. If the head moved,
+   stop and return to intake instead.
 
-   ```bash
-   url=$(python3 "$RC" review-payload "$OUT" --head "$HEAD" \
-     | gh api repos/<owner>/<repo>/pulls/<pr>/reviews --method POST --input - --jq .html_url) \
-     && echo "review $url" >> "$OUT/POSTED.urls"
-   ```
-
-5. Record the result and print the follow-up command:
+4. Record the result and print the follow-up command:
 
    ```bash
    python3 "$RC" posted "$OUT"

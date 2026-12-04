@@ -309,6 +309,33 @@ def test_universe_exports_final_tiers_and_carried_fixes_without_pin(
     assert path.read_text() == original
 
 
+def test_universe_rejects_older_round_after_ledger_advances(
+    comments, repo, tmp_path, capsys
+):
+    ev = build(
+        tmp_path,
+        repo,
+        [("CORR-1", "BLOCKING", "a.txt:5", "old claim.", "OPEN", "defect")],
+    )
+    (ev / "r9").mkdir()
+    assert comments.main(["universe", str(ev), "9"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["claim"] == "old claim."
+
+    (ev / "r10").mkdir()  # Published without PIN.md or ID-MAP.md.
+    path = ev / "LEDGER.md"
+    path.write_text(path.read_text().replace("old claim.", "current claim."))
+
+    assert comments.main(["universe", str(ev), "9"]) == 1
+    stale = capsys.readouterr()
+    assert stale.out == ""
+    assert "r9 is not the latest round; use r10" in stale.err
+
+    assert comments.main(["universe", str(ev), "10"]) == 0
+    current = capsys.readouterr()
+    assert current.err == ""
+    assert json.loads(current.out)[0]["claim"] == "current claim."
+
+
 def test_draft_needs_the_rounds_id_map(comments, repo, tmp_path, capsys):
     ev = build(
         tmp_path, repo, [("CORR-1", "BLOCKING", "a.txt:5", "x.", "OPEN", "defect")]

@@ -158,5 +158,7 @@ provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
 `comments.py universe <evidence dir> <round>` prints a JSON array of the same eligible
 findings, in ledger order, for the sibling comments skill. Each object has `id`, `tier`
 (final), `kind`, `status`, `where`, `claim`, `evidence`, `fix` (the mapped lane report's
-`Fix`, or empty), and `lane` (the final ID prefix). It can read a saved round without `PIN.md`
-or a checkout and writes nothing.
+`Fix`, or empty), and `lane` (the final ID prefix). The root `LEDGER.md` holds current
+state, not per-round snapshots, so the command rejects any round other than the highest
+numbered `r<N>` directory. The newest published round can be exported without `PIN.md`
+or a checkout; the command writes nothing.

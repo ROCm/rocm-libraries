@@ -114,12 +114,17 @@ def selected_rows(tables):
 
 
 def cmd_universe(a):
-    """Print the draft's eligible findings as JSON, without pinning or writing a draft.
+    """Print the latest round's eligible findings as JSON, without pinning or writing.
 
     Each entry has id, tier (final), kind, status, where, claim, evidence, fix and lane.
     Fix comes from the newest mapped lane report, or is empty when none is available.
     """
-    rl.round_dir(a.evidence, a.round)
+    rp = rl.round_dir(a.evidence, a.round)
+    latest = rl.round_dirs(a.evidence)[-1]
+    if rp != latest:
+        raise rl.Fail(
+            f"{rp.name} is not the latest round; use {latest.name} for the current ledger"
+        )
     tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
     out = [

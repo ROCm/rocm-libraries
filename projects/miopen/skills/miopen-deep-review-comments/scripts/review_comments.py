@@ -6,9 +6,8 @@
 Usage: review_comments.py findings <evidence dir> <round> [--out DIR] [--head SHA]
                           [--universe FILE] [--deep-review DIR]
        review_comments.py check <out dir> [--head SHA] [--checkout DIR] [--files FILE]
-                          [--terms FILE] [--evidence DIR]
-       review_comments.py payload <comments.json> (<n> | --count)
-       review_comments.py review-payload <out dir> --head SHA
+                          [--terms FILE] [--evidence DIR] [--prepare OWNER/REPO#PR]
+       review_comments.py post <out dir> --approved SHA256 [--resume]
        review_comments.py posted <out dir>
 
 `<out dir>` holds FINDINGS.md, TRIAGE.md, COMMENTS.md and comments.json (grammar in
@@ -16,10 +15,12 @@ RUNBOOK.md *Formats*). Exits 1 with a one-line reason per failure.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SKILLS_DIR = Path(__file__).resolve().parents[2]
@@ -39,6 +40,8 @@ COMMENT_URL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+#discussion_r
 REVIEW_URL = re.compile(
     r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+#pullrequestreview-\d+"
 )
+FULL_SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
+PR_TARGET = re.compile(r"([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)#([1-9]\d*)")
 JSON_KEYS = {
     "commit_id",
     "path",
@@ -69,11 +72,6 @@ def read(path):
 
 def is_fence(line):
     return line.lstrip().startswith("```")
-
-
-def same_sha(a, b):
-    a, b = a.lower(), b.lower()
-    return a.startswith(b) or b.startswith(a)
 
 
 def id_in(fid, text):
@@ -143,7 +141,7 @@ def run_universe(evidence, rnd, deep_review):
     if not script.is_file():
         raise Fail(
             f"ledger mode needs the {SIBLING} skill next to this one (missing {script}); "
-            f"install it with `python3 tools/ai/install-skills.py --target <skills dir> {SIBLING}`, "
+            f"keep both skills in the same MIOpen checkout or pass --deep-review /path/to/{SIBLING}, "
             "or pass a FINDINGS.md instead of ledger:<evidence>:<round>"
         )
     p = subprocess.run(
@@ -364,12 +362,12 @@ def parse_comments(text):
             raise Fail(
                 f"COMMENTS.md: comment {c['n']} is out of sequence, expected {i}"
             )
-        c["body"] = "\n".join(c["body"]).strip()
+        c["body"] = "\n".join(c["body"]).strip("\n")
     return (
         head,
         base,
         comments,
-        ("\n".join(review).strip() if review is not None else None),
+        ("\n".join(review).strip("\n") if review is not None else None),
     )
 
 
@@ -430,13 +428,13 @@ def load_patches(path):
 
 
 class Diff:
-    """Hunks of one path at head, from `git diff -U3 <base>...<head>` in a checkout, else
-    from a pulls/<N>/files dump."""
+    """Hunks for a head-side path, preferring GitHub's patch over the checkout diff."""
 
     def __init__(self, base, head, checkout, files):
         self.base, self.head, self.checkout = base, head, checkout
         self.patches = load_patches(files) if files else None
         self.cache = {}
+        self.rename_sources = None
 
     def hunks(self, path):
         """(hunks, error)."""
@@ -444,39 +442,56 @@ class Diff:
             self.cache[path] = self._load(path)
         return self.cache[path]
 
-    def _load(self, path):
-        if self.checkout:
-            p = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(self.checkout),
-                    "-c",
-                    "core.quotepath=off",
-                    "diff",
-                    "-U3",
-                    "--no-renames",
-                    f"{self.base}...{self.head}",
-                    "--",
-                    path,
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
+    def _git_diff(self, path, *args, paths=()):
+        revs = f"{self.base}...{self.head}"
+        p = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.checkout),
+                "--literal-pathspecs",
+                "diff",
+                "-M",
+                *args,
+                revs,
+                "--",
+                *paths,
+            ],
+            capture_output=True,
+        )
+        if p.returncode:
+            stderr = p.stderr.decode("utf-8", errors="replace").strip()
+            return None, f"git diff {revs} failed for {path}: {stderr}"
+        return p.stdout.decode("utf-8", errors="surrogateescape"), None
+
+    def _checkout_hunks(self, path):
+        if self.rename_sources is None:
+            # Rename detection needs both sides visible before filtering by path.
+            names, error = self._git_diff(
+                path, "--name-status", "-z", "--diff-filter=R"
             )
-            if p.returncode:
-                return (
-                    None,
-                    f"git diff {self.base}...{self.head} failed for {path}: {p.stderr.strip()}",
-                )
-            return parse_hunks(p.stdout), None
+            if error:
+                return None, error
+            fields = names.split("\0")
+            self.rename_sources = dict(zip(fields[2::3], fields[1::3]))
+        source = self.rename_sources.get(path)
+        paths = (source, path) if source is not None else (path,)
+        patch, error = self._git_diff(path, "-U3", paths=paths)
+        if error:
+            return None, error
+        return parse_hunks(patch), None
+
+    def _load(self, path):
+        patch = self.patches.get(path) if self.patches is not None else None
+        if patch is not None:
+            return parse_hunks(patch), None
+        if self.checkout:
+            return self._checkout_hunks(path)
         if self.patches is None:
             return None, f"no checkout: or patch file to verify the anchor in {path}"
         if path not in self.patches:
             return [], None
-        if self.patches[path] is None:
-            return None, f"no patch for {path} (binary or too large); pass checkout:"
-        return parse_hunks(self.patches[path]), None
+        return None, f"no patch for {path} (binary or too large); pass checkout:"
 
 
 # check ----------------------------------------------------------------------
@@ -507,7 +522,7 @@ def check_comment_ids(comments, rows, errs):
                 errs.append(
                     f"comment {c['n']} cites {fid}, which TRIAGE marks UNANCHORED"
                 )
-            elif prio[fid] == "P3":
+            elif prio[fid] == "P3" and not target:
                 errs.append(
                     f"comment {c['n']} cites {fid}, which TRIAGE marks P3 (not drafted)"
                 )
@@ -561,8 +576,6 @@ def check_json(comments, data, head, errs):
             want |= {"start_line": c["start"], "start_side": "RIGHT"}
         for key, value in want.items():
             got = j.get(key)
-            if key == "body" and isinstance(got, str):
-                got = got.strip()
             if got != value:
                 errs.append(
                     f"comments.json comment {n}: {key} differs from COMMENTS.md"
@@ -573,9 +586,7 @@ def check_json(comments, data, head, errs):
                     errs.append(
                         f"comments.json comment {n}: {key} on a single-line comment"
                     )
-        if not isinstance(j.get("commit_id"), str) or not same_sha(
-            j["commit_id"], head
-        ):
+        if j.get("commit_id") != head:
             errs.append(f"comments.json comment {n}: commit_id is not the head {head}")
 
 
@@ -628,10 +639,10 @@ def collect_check(a):
     data = load_comments_json(out / "comments.json")
     ledger = load_ledger_run(out)
     head = (a.head or chead).lower()
-    if not re.fullmatch(r"[0-9a-f]{7,40}", head):
-        raise Fail(f"--head `{head}` is not 7-40 hex digits")
+    if not FULL_SHA.fullmatch(head):
+        raise Fail(f"head `{head}` is not a full 40-digit SHA")
     errs = []
-    if not same_sha(head, chead):
+    if head != chead:
         errs.append(
             f"COMMENTS.md Head: {chead} is not the head {head}; re-run from stage 2"
         )
@@ -684,40 +695,111 @@ def collect_check(a):
             f"comment {c['n']}", c["body"], ids, c["ids"], terms, a.evidence, errs
         )
     if review is not None:
-        if not review:
+        if not review.strip():
             errs.append("the Review body section is empty")
         check_text("review body", review, ids, [], terms, a.evidence, errs)
-    return errs, len(comments), len(findings)
+    return errs, data, review, head, len(findings)
 
 
 def cmd_check(a):
     """Run every gate rule over <out dir>; print each failure and exit 1, else print a summary."""
-    errs, ncomments, nitems = collect_check(a)
+    errs, data, review, head, nitems = collect_check(a)
     if errs:
         raise Fail("\n".join(errs))
-    print(f"check: ok, {ncomments} comments for {nitems} items")
+    if a.prepare:
+        if not a.head or not PR_TARGET.fullmatch(a.prepare):
+            raise Fail("--prepare requires --head and a target OWNER/REPO#PR")
+        bundle = {
+            "target": a.prepare,
+            "head": head,
+            "comments": [
+                {k: v for k, v in item.items() if k != "finding_ids"} for item in data
+            ],
+            "review": (
+                {"commit_id": head, "event": "COMMENT", "body": review}
+                if review is not None
+                else None
+            ),
+        }
+        raw = (json.dumps(bundle, indent=2) + "\n").encode("utf-8")
+        (Path(a.out) / "APPROVAL.json").write_bytes(raw)
+        print(f"approval SHA256: {hashlib.sha256(raw).hexdigest()}")
+    print(f"check: ok, {len(data)} comments for {nitems} items")
 
 
 # payloads and posted --------------------------------------------------------
 
 
-def cmd_payload(a):
-    """Print comment <n> (1-based) of comments.json without finding_ids, or the count."""
-    data = load_comments_json(a.comments)
-    if a.count:
-        print(len(data))
-        return
-    if a.n is None or not 1 <= a.n <= len(data):
-        raise Fail(f"give a comment number 1-{len(data)} or --count")
-    print(json.dumps({k: v for k, v in data[a.n - 1].items() if k != "finding_ids"}))
+def gh_api(*args, body=None):
+    result = subprocess.run(
+        ["gh", "api", "--hostname", "github.com", *args],
+        input=None if body is None else json.dumps(body),
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if result.returncode:
+        raise Fail(result.stderr.strip() or f"gh exited {result.returncode}")
+    return result.stdout.strip()
 
 
-def cmd_review_payload(a):
-    """Print the COMMENT review that posts the Review body."""
-    _, _, _, review = parse_comments(read(Path(a.out) / "COMMENTS.md"))
-    if not review:
-        raise Fail("COMMENTS.md has no Review body")
-    print(json.dumps({"commit_id": a.head, "event": "COMMENT", "body": review}))
+def cmd_post(a):
+    """Post only the exact approved payload and resume from recorded URLs."""
+    out = Path(a.out)
+    raw = (out / "APPROVAL.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != a.approved:
+        raise Fail("APPROVAL.json differs from the approved payload; do not post")
+    bundle = json.loads(raw)
+    repo, pr = PR_TARGET.fullmatch(bundle["target"]).groups()
+    endpoint = f"repos/{repo}/pulls/{pr}"
+    head = bundle["head"]
+    comments, review = bundle["comments"], bundle["review"]
+    log = out / "POSTED.urls"
+    marker = out / "POSTING.sha256"
+    urls, review_url = read_urls(log, len(comments))
+    prefix = f"https://github.com/{repo}/pull/{pr}#".lower()
+    if any(not url.lower().startswith(prefix) for url in urls.values()) or (
+        review_url and not review_url.lower().startswith(prefix)
+    ):
+        raise Fail("POSTED.urls contains a URL for a different PR")
+    if marker.exists():
+        if marker.read_text(encoding="utf-8").strip() != a.approved:
+            raise Fail("posting already started with a different approval")
+        if not a.resume:
+            raise Fail("posting already attempted; reconcile the PR before --resume")
+    else:
+        if a.resume or log.exists():
+            raise Fail("cannot resume without the original posting approval")
+        with marker.open("x", encoding="utf-8") as stream:
+            stream.write(a.approved + "\n")
+
+    def submit(label, resource, payload, url_pattern):
+        if gh_api(endpoint, "--jq", ".head.sha") != head:
+            raise Fail("live PR head differs from the approved head; do not post")
+        try:
+            url = gh_api(
+                f"{endpoint}/{resource}",
+                "--method",
+                "POST",
+                "--input",
+                "-",
+                "--jq",
+                ".html_url",
+                body=payload,
+            )
+            if not url_pattern.fullmatch(url) or not url.lower().startswith(prefix):
+                raise Fail("GitHub did not return a URL for the intended PR")
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(f"{label} {url}\n")
+        except (Fail, OSError) as exc:
+            raise Fail(f"{label}: {exc}; inspect the PR before resuming") from exc
+
+    for n, payload in enumerate(comments, 1):
+        if n not in urls:
+            submit(n, "comments", payload, COMMENT_URL)
+            time.sleep(1)
+    if review and not review_url:
+        submit("review", "reviews", review, REVIEW_URL)
+    print(f"post: complete; URLs recorded in {log}")
 
 
 def read_urls(path, count):
@@ -736,6 +818,8 @@ def read_urls(path, count):
                 raise Fail(
                     f"{path} line {n}: not a review web URL (.../pull/<N>#pullrequestreview-<id>)"
                 )
+            if review is not None:
+                raise Fail(f"{path} line {n}: review listed twice")
             review = url
         elif key.isdigit() and 1 <= int(key) <= count:
             if not COMMENT_URL.fullmatch(url):
@@ -832,19 +916,17 @@ def main(argv=None):
         "--terms", metavar="FILE", help="one fixed string per line that must not appear"
     )
     s.add_argument("--evidence", help="evidence dir whose path must not appear")
-    s = add("payload", cmd_payload)
-    s.add_argument("comments", metavar="comments.json")
-    s.add_argument("n", nargs="?", type=int)
-    s.add_argument("--count", action="store_true")
-    s = add("review-payload", cmd_review_payload)
+    s.add_argument("--prepare", metavar="OWNER/REPO#PR", help="write APPROVAL.json")
+    s = add("post", cmd_post)
     s.add_argument("out")
-    s.add_argument("--head", required=True)
+    s.add_argument("--approved", required=True, metavar="SHA256")
+    s.add_argument("--resume", action="store_true")
     s = add("posted", cmd_posted)
     s.add_argument("out")
     args = p.parse_args(argv)
     try:
         args.fn(args)
-    except Fail as e:
+    except (Fail, OSError) as e:
         print(f"review_comments.py {args.cmd}: {e}", file=sys.stderr)
         return 1
     return 0

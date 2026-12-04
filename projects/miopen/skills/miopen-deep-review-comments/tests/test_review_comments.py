@@ -107,7 +107,7 @@ def write_run(tmp, s):
     t = ["| ID | Anchor (or -) | Action | Priority | Reason |", "|---|---|---|---|---|"]
     t += ["| " + " | ".join(r) + " |" for r in s["triage"]]
     (out / "TRIAGE.md").write_text("\n".join(t) + "\n")
-    c = [f"Head: {HEAD[:12]}", f"Base: {BASE[:12]}", ""]
+    c = [f"Head: {HEAD}", f"Base: {BASE[:12]}", ""]
     data = []
     for i, cm in enumerate(s["comments"], 1):
         span = f"{cm['start']}-{cm['line']}" if cm["start"] else f"{cm['line']}"
@@ -343,21 +343,159 @@ def test_anchors_come_from_the_checkout_when_there_is_no_patch(rc, tmp_path, cap
     assert "comment 1: a.cpp:29 is not added or context" in capsys.readouterr().err
 
 
-def test_payload_has_no_finding_ids_and_the_review_is_one_comment_review(
-    rc, tmp_path, capsys
-):
+def test_renamed_checkout_anchors_prefer_github_patches(rc, tmp_path):
+    def git(*args):
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    old, new = "old.cpp", "renamed [file].cpp"
+    lines = [f"line{i}\n" for i in range(1, 31)]
+    (tmp_path / old).write_text("".join(lines))
+    (tmp_path / "unchanged.cpp").write_text("pure rename\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("mv", old, new)
+    git("mv", "unchanged.cpp", "moved.cpp")
+    lines.insert(14, "added\n")
+    (tmp_path / new).write_text("".join(lines))
+    git("commit", "-qam", "head")
+    head = git("rev-parse", "HEAD")
+
+    expected = ([set(range(12, 19))], None)
+    checkout = rc.Diff(base, head, tmp_path, None)
+    assert checkout.hunks(new) == expected
+    assert checkout.hunks("moved.cpp") == ([], None)
+
+    files = tmp_path / "files.json"
+    files.write_text(json.dumps([{"filename": new, "patch": None}]))
+    assert rc.Diff(base, head, tmp_path, files).hunks(new) == expected
+
+    patch = "@@ -29 +29 @@\n-old\n+new"
+    files.write_text(json.dumps([{"filename": new, "patch": patch}]))
+    assert rc.Diff(base, head, tmp_path, files).hunks(new) == ([{29}], None)
+
+
+@pytest.mark.parametrize("commit_id", ["", HEAD[:7], "c" * 40])
+def test_rejects_commit_id_other_than_full_head(rc, tmp_path, capsys, commit_id):
+    s = base_state()
+    out = write_run(tmp_path, s)
+    path = out / "comments.json"
+    data = json.loads(path.read_text())
+    data[0]["commit_id"] = commit_id
+    path.write_text(json.dumps(data))
+    assert rc.main(["check", str(out), "--files", str(tmp_path / "files.json")]) == 1
+    assert "commit_id" in capsys.readouterr().err
+
+
+def test_rejects_unapproved_body_indentation(rc, tmp_path, capsys):
     out = write_run(tmp_path, base_state())
-    capsys.readouterr()
-    assert rc.main(["payload", str(out / "comments.json"), "--count"]) == 0
-    assert capsys.readouterr().out.strip() == "2"
-    assert rc.main(["payload", str(out / "comments.json"), "1"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert "finding_ids" not in payload
-    assert payload["path"] == "a.cpp" and payload["commit_id"] == HEAD
-    assert rc.main(["review-payload", str(out), "--head", HEAD]) == 0
-    review = json.loads(capsys.readouterr().out)
-    assert review["event"] == "COMMENT" and "comments" not in review
-    assert review["body"].startswith("Two notes")
+    path = out / "comments.json"
+    data = json.loads(path.read_text())
+    data[0]["body"] = "    " + data[0]["body"]
+    path.write_text(json.dumps(data))
+    assert rc.main(["check", str(out), "--files", str(tmp_path / "files.json")]) == 1
+    assert "body differs" in capsys.readouterr().err
+
+
+def test_p3_can_merge_into_a_drafted_target(rc, tmp_path, capsys):
+    s = base_state()
+    s["triage"] = [
+        (*row[:3], "P3", row[4]) if row[0] == "CORR-2" else row for row in s["triage"]
+    ]
+    assert run_check(rc, tmp_path, s, capsys) == (0, "")
+
+
+def prepare_approval(rc, tmp_path, capsys):
+    out = write_run(tmp_path, base_state())
+    assert (
+        rc.main(
+            [
+                "check",
+                str(out),
+                "--files",
+                str(tmp_path / "files.json"),
+                "--head",
+                HEAD,
+                "--prepare",
+                "example/repo#7",
+            ]
+        )
+        == 0
+    )
+    digest = capsys.readouterr().out.split("approval SHA256: ")[1].splitlines()[0]
+    return out, ["post", str(out), "--approved", digest]
+
+
+def test_post_rejects_changed_payload_and_live_head(rc, tmp_path, capsys, monkeypatch):
+    out, command = prepare_approval(rc, tmp_path, capsys)
+    path = out / "APPROVAL.json"
+    raw = path.read_bytes()
+    calls = []
+
+    def gh(endpoint, *args, body=None):
+        calls.append(body)
+        return "c" * 40
+
+    monkeypatch.setattr(rc, "gh_api", gh)
+    path.write_bytes(raw + b"\n")
+    assert rc.main(command) == 1
+    assert calls == []
+    path.write_bytes(raw)
+    assert rc.main(command) == 1
+    assert calls == [None]  # read head only, no writes
+
+
+def test_post_stops_on_inline_failure_and_resumes_without_duplicates(
+    rc, tmp_path, capsys, monkeypatch
+):
+    out, command = prepare_approval(rc, tmp_path, capsys)
+    bundle = json.loads((out / "APPROVAL.json").read_text())
+    attempts = []
+    fail_second = True
+
+    def gh(endpoint, *args, body=None):
+        if body is None:
+            return HEAD
+        attempts.append((endpoint.rsplit("/", 1)[-1], body))
+        if body == bundle["comments"][0]:
+            return URL.format(1)
+        if body == bundle["comments"][1]:
+            if fail_second:
+                raise rc.Fail("inline request failed")
+            return URL.format(2)
+        return REVIEW_URL
+
+    monkeypatch.setattr(rc, "gh_api", gh)
+    monkeypatch.setattr(rc.time, "sleep", lambda _: None)
+    assert rc.main(command) == 1
+    assert [resource for resource, _ in attempts] == ["comments", "comments"]
+    assert (out / "POSTED.urls").read_text() == f"1 {URL.format(1)}\n"
+    assert rc.main(command) == 1  # explicit resume required
+    fail_second = False
+    assert rc.main([*command, "--resume"]) == 0
+    assert attempts[2:] == [
+        ("comments", bundle["comments"][1]),
+        ("reviews", bundle["review"]),
+    ]
+    assert "finding_ids" not in attempts[0][1]
+    assert attempts[-1][1]["event"] == "COMMENT"
+    assert rc.main([*command, "--resume"]) == 0
+    assert len(attempts) == 4
 
 
 # Ledger mode -----------------------------------------------------------------
@@ -543,7 +681,7 @@ def test_ledger_mode_fails_clearly_without_deep_review(
     monkeypatch.setattr(rc, "SKILLS_DIR", tmp_path / "no-skills")
     assert rc.main(["findings", str(tmp_path), "1", "--out", str(tmp_path / "o")]) == 1
     err = capsys.readouterr().err
-    assert "miopen-deep-review" in err and "install" in err
+    assert "--deep-review /path/to/miopen-deep-review" in err
     assert not (tmp_path / "o").exists()
 
 

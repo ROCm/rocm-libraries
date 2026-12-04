@@ -386,8 +386,9 @@ After this gate, if the user wants separate curation and fact-checking, hand off
 [miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with
 `<PR URL> findings:ledger:<evidence dir>:<N>`. Pass the same `terms:` file if set and
 optionally `checkout:<dir>` holding the pinned SHAs. If the PR head has moved since this
-round, start a new round before handing it off. The sibling reads the eligible findings
-with `comments.py universe`; it does not use the local `COMMENTS.md` as posting text.
+round, start a new round before handing it off. Use the latest round number: the sibling
+reads the current ledger with `comments.py universe`, which rejects older rounds.
+It does not use the local `COMMENTS.md` as posting text.
 Let the sibling handle presentation and posting instead of posting the local draft.
 The handoff is not approval to post: the user must approve the exact final inline
 bodies and any review body in the sibling workflow. There is no handoff for branch or
@@ -397,6 +398,8 @@ Once the sibling posts, its `posted.tsv` is the input for the next intake, or th
 can ask to link it immediately with `ledger.py link`. If `out:` places it outside the
 default `$EVIDENCE/r<N>/comments/c<k>/`, use `posted:<file>` at intake. Linking does not
 close, reopen or otherwise change a finding.
+An immediate link that rewrites `LEDGER.md` makes the previous LEAK sweep stale.
+Re-run the output sweep and `comments.py check-sweep` before treating the round as clean.
 
 ## Iterate
 

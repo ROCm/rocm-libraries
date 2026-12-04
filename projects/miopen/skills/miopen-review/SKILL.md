@@ -274,6 +274,8 @@ Show each draft with a line in the format `<number>. <priority> · <path:line or
 separate from the body. Use `General` for the summary and other unanchored drafts.
 Keep surviving numbers stable when drafts are dropped or edited. The line is local
 review metadata, not part of the approved comment body.
+Start an Optional or Nit comment body with `Optional:` or `Nit:` before presenting
+it for approval. Keep that prefix when posting.
 For example:
 
 ```text
