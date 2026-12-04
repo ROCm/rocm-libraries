@@ -85,6 +85,19 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
         file(WRITE "${_unlabelled_operations_dir}/pointwise.opmeta.json" "${_pointwise}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                      "${_operations_dir}/pointwise.opmeta.json")
+        # matmul with two archetypes that name one and the same point: whichever is drawn first
+        # takes it, and every draw of the other repeats a point its combination already judged.
+        set(_twin_operations_dir "${CMAKE_CURRENT_BINARY_DIR}/twin_operations")
+        file(READ "${_operations_dir}/matmul.opmeta.json" _matmul)
+        string(JSON _archetype_count LENGTH "${_matmul}" archetypes)
+        foreach(_twin IN ITEMS twin_first twin_second)
+            string(JSON _matmul SET "${_matmul}" archetypes ${_archetype_count}
+                   "{\"name\": \"${_twin}\", \"values\": {\"M\": [3000], \"N\": [3000], \"K\": [3000]}}")
+            math(EXPR _archetype_count "${_archetype_count} + 1")
+        endforeach()
+        file(WRITE "${_twin_operations_dir}/matmul.opmeta.json" "${_matmul}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                     "${_operations_dir}/matmul.opmeta.json")
         foreach(_run IN ITEMS
                 "without_engine|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,4|0|4"
                 # No --operations: the declarations staged beside the tool.
@@ -147,6 +160,11 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # 3-D convolution archetypes are never admitted, and the reason says the keep
                 # may be why.
                 "keep_leaves_out_an_archetype|--without-engine,--operations,${_operations_dir},--operation,conv_fwd,--keep,q.spatial=2d,--keep,q.dtype=fp32,--count,20|0|20|||reports.anchored_share.conv_fwd.archetypes.video_3x3x3.admitted=0|||archetype video_3x3x3 was never admitted .[0-9]+ drawn.: every draw broke a declared constraint .--keep may have left out every combination it fits."
+                # Two archetypes name one point in the one combination the keeps leave: the seed
+                # draws twin_first first, so it is admitted and every draw of twin_second repeats
+                # a point already judged. The manifest counts the repeats outside `drawn`, and
+                # the warning says that is why, not that no combination fits it.
+                "an_archetype_whose_point_another_drew|--without-engine,--operations,${_twin_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--count,20|0|20|||reports.anchored_share.matmul.archetypes.twin_first.admitted=1,reports.anchored_share.matmul.archetypes.twin_second.admitted=0,reports.anchored_share.matmul.archetypes.twin_second.drawn=0,reports.anchored_share.matmul.archetypes.twin_second.repeated>=1|||archetype twin_second was never admitted .0 drawn.: every draw repeated a point its combination had already judged"
                 # An archetype whose draws the recorded shapes already hold is
                 # in the corpus under them: counted held, not admitted. The
                 # search starts from the recorded shapes as well as its
