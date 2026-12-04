@@ -689,11 +689,22 @@ def test_brotate_mx_applies_on_tilespan_single_group():
     assert b_rotate_reason(_brot_mx_state()) is None
 
 def test_brotate_mx_rejects_unsupported_scale_layouts():
-    assert "MIWaveTile[1]/VectorWidthB == 2" in b_rotate_reason(_brot_mx_state(VectorWidthB=1))
-    assert "MIWaveTile[1]/VectorWidthB == 2" in b_rotate_reason(_brot_mx_state(VectorWidthB=2))
+    s = _brot_mx_state(VectorWidthB=2, LdsPadMXSB=16)
+    assert "padded MXSB" in b_rotate_reason(s)
     assert "DirectToVgprMXSB" in b_rotate_reason(_brot_mx_state(DirectToVgprMXSB=True))
     assert "InMemorySwizzle" in b_rotate_reason(_brot_mx_state(MXScaleFormat="NoSwizzle"))
     assert "(12, 5, 0)" in b_rotate_reason(_brot_mx_state(ISA=(12, 5, 1)))
+
+def test_brotate_mx_applies_on_tilespan_any_even_nv():
+    from tensilelite.Common.MxScaleLayout import mxsbRotateGroups, mxsbRotateSplit
+    for mt, vwb, groups in (([8, 8], 4, 1), ([8, 8], 2, 2), ([8, 8], 1, 4), ([8, 12], 2, 3), ([8, 6], 1, 3)):
+        s = _brot_mx_state(MIWaveTile=mt, VectorWidthB=vwb)
+        assert b_rotate_reason(s) is None, (mt, vwb)
+        assert mxsbRotateGroups(s) == groups
+        assert not mxsbRotateSplit(s)
+    s = _brot_mx_state(VectorWidthB=2)
+    s["ProblemType"] = {**s["ProblemType"], "MXBlockFreeB": 128}
+    assert "2D MXSB" in b_rotate_reason(s)
 
 def test_brotate_mx_applies_on_full_wave_split():
     # MatrixInstN == wave (32x16 MI with SourceSwap): one ds_load per vIdx, any even vIdx count.

@@ -76,7 +76,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
 from .Component import Component, TensorDataMover, GL2Prefetch
 from .Components.TensorDataMover import TensorDataMoverLoad
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
-  mxLraFreeShift, mxSegmentSplit, mxsbRotateSplit
+  mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups, mxsbRotateSplit
 from .Components.LraTileAssignment import mx2dFreeOffset
 from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
@@ -12768,6 +12768,10 @@ class KernelWriterAssembly(KernelWriter):
         return idxAB // vectorWidth, 0
       return idxAB, 0
     vectorWidth = info["vectorWidth"]
+    rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
+    if rotateGroups > 1:
+      vIdx = idxAB // vectorWidth
+      return (vIdx % rotateGroups) * vectorWidth + idxAB % vectorWidth, vIdx // rotateGroups
     groupSize   = 2 * vectorWidth
     group       = idxAB // groupSize
     within      = idxAB %  groupSize

@@ -32,7 +32,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateSplit
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
@@ -703,10 +703,13 @@ class LocalReadMFMA(LocalRead):
         tileSpanInfo = self.getMxsTileSpanInfo(kernel, tc, tile01, writer.states.asmCaps)
         mxsTileSpan = tileSpanInfo is not None
         rotateSplit = tc == "MXSB" and mxsbRotateSplit(kernel)
+        rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
         if tc == "MXSB" and kernel.get("LDSSegmentBRotate") and not rotateSplit:
-            # LRA rotates MXSB by flipping the half-wave select, which covers only one group.
-            assert mxsTileSpan and tileSpanInfo["numGroups"] == 1 and kernel["MIWaveGroup"][1] > 1, \
-                "LDSSegmentBRotate: MXSB needs the single-group TileSpan wave-split layout"
+            # LRA rotates MXSB by flipping the half-wave select; group g holds vectors g and g + G.
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and kernel["MIWaveGroup"][1] > 1, \
+                "LDSSegmentBRotate: MXSB needs the TileSpan wave-split layout"
+            assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
+                "LDSSegmentBRotate: MXSB with more than one TileSpan group needs unpadded 1D scales"
         numVectorsPerTile = self.getMxNumVectorsPerTile(kernel, tc, tile01, writer.states.asmCaps)
         if rotateSplit:
             # Logical half h of the vIdx range reads LocalReadAddrMXSB+h; per pair the two
@@ -774,7 +777,7 @@ class LocalReadMFMA(LocalRead):
                 # Each tile-span group spans 2 scale blocks (the lower half-wave reads block
                 # 2*vIdx; the upper half-wave grabs partner block 2*vIdx+1 via the LRA
                 # wave-split), so the per-group stride is twice the per-vector stride.
-                blockStep = (2 * vIdx) if mxsTileSpan else vIdx
+                blockStep = (2 * vIdx) if (mxsTileSpan and not rotateGroups) else vIdx
                 mStep = MIWaveGroupShape[tile01]
                 if contiguousA:
                     mStep = kernel["MatrixInstM"] * vectorWidth

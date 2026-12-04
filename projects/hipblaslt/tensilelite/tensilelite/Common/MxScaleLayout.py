@@ -73,6 +73,18 @@ def mxFreePhase(kernel: Mapping, tc: str) -> bool:
     return mt % mxTile != 0 and mxTile % mt != 0
 
 
+def mxsbRotateGroups(kernel: Mapping) -> int:
+    """LDSSegmentBRotate on a TileSpan MXSB tile (MatrixInstN == wave/2): number of TileSpan
+    groups G. Group g holds vectors g (lower half-wave) and g + G (upper half-wave), so the
+    rotation by G vectors swaps the half-waves. 0 when this pairing does not apply."""
+    if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
+        return 0
+    if kernel["MatrixInstN"] != kernel["WavefrontSize"] // 2:
+        return 0
+    vw = kernel.get("VectorWidthMXSB") or kernel["VectorWidthB"]
+    return kernel["MIWaveTile"][1] // vw // 2
+
+
 def mxsbRotateSplit(kernel: Mapping) -> bool:
     """LDSSegmentBRotate on a full-wave MXSB tile (no TileSpan): one ds_load per vIdx,
     and two MXSB read addresses that each SIMD pair orders by its rotation."""

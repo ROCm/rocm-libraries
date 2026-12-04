@@ -9,7 +9,8 @@ TestParameters:
 # generate unit scales, which cannot detect a scale read from the wrong column.
 # Group 1: MXF4 32x16x128 MI with SourceSwap (MatrixInstN == wave): one MXSB ds_load per
 #          vIdx; two MXSB read addresses swap the vIdx halves per SIMD pair (nV = 2 and 4).
-# Group 2: MXF4 16x16x128 MI: MXSB TileSpan half-wave select flipped per SIMD pair.
+# Group 2: MXF4 16x16x128 MI: MXSB TileSpan half-wave select flipped per SIMD pair. Under B-rotate
+#          TileSpan group g holds vIdx g / g + G (G = nV/2), so any even nV works (nV = 2, 4, 6, 8).
 # Group 3: MXF4 32x16x128 MI without SourceSwap (MatrixInstN == wave/2): MXSB TileSpan on a
 #          non-square MI; A uses MatrixInstM (32) for its LDS segment layout.
 # Group 4: as group 1 with MIWaveTile[0] = 4 (VWA = WaveTileA = 4), MT128x256.
@@ -118,6 +119,7 @@ BenchmarkProblems:
         - ForceDisableShadowInit: [True]
         - MatrixInstruction:
           - [16, 16, 128, 1,  1,  8, 8,  2, 2]  # MT256x256
+          - [16, 16, 128, 1,  1,  8, 6,  2, 2]  # MT256x192: nV = 6 with VWB = 1
         - DepthU: [256]
         - TDMInst: [3]
         - TDMIterateMode: [-1]
@@ -142,7 +144,7 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
         - VectorWidthA: [8]                     # WaveTileA (coarse A)
-        - VectorWidthB: [4]                     # WaveTileB/VWB = 2: TileSpan half-wave select
+        - VectorWidthB: [4, 2, 1]               # nV = WaveTileB/VWB = 2, 4, 8 (6 on MT256x192)
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
         - SourceSwap: [True]
@@ -194,7 +196,7 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
         - VectorWidthA: [4]                     # WaveTileA (coarse A)
-        - VectorWidthB: [4]                     # nV = 2: TileSpan half-wave select
+        - VectorWidthB: [4, 2, 1]               # nV = 2, 4, 8: TileSpan half-wave select
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
         - SourceSwap: [False]

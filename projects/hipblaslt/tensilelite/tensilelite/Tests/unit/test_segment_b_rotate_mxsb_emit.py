@@ -35,14 +35,14 @@ def _gp_gfx1250(gfx1250_iim):
         target.update(state)
 
 
-def _params(iim, vwb, rotate):
+def _params(iim, vwb, rotate, tilespan=False):
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
         matrixInstructionToMIParameters,
     )
 
     isa = gfxToIsa("gfx1250")
-    mi = [32, 16, 128, 1, 1, 8, 4, 2, 2]  # MT256x256, M/N swapped by SourceSwap
+    mi = [16, 16, 128, 1, 1, 8, int(tilespan), 2, 2] if tilespan else [32, 16, 128, 1, 1, 8, 4, 2, 2]
     problem_type = {
         "OperationType": "GEMM", "DataType": "F4", "DestDataType": "s", "ComputeDataType": "s",
         "HighPrecisionAccumulate": True, "TransposeA": True, "TransposeB": False,
@@ -58,7 +58,7 @@ def _params(iim, vwb, rotate):
         "LdsBlockSizePerPadA": -1, "LdsBlockSizePerPadB": -1, "1LDSBuffer": 0,
         "VectorWidthA": 8, "VectorWidthB": vwb, "StoreVectorWidth": -1,
         "GlobalReadVectorWidthA": -1, "GlobalReadVectorWidthB": -1, "LocalReadVectorWidth": -1,
-        "SourceSwap": True, "ExpandPointerSwap": False,
+        "SourceSwap": not tilespan, "ExpandPointerSwap": False,
         "GlobalSplitUAlgorithm": "MultipleBuffer", "TDMInst": 3, "TDMIterateMode": -1,
         "HalfPLR": 1, "TDMSplit": False, "LDSTrInst": False, "LDSSegmentInterleave": 1,
         "LDSSegmentBRotate": rotate, "StreamK": 0, "PrefetchAcrossPersistent": 0,
@@ -71,7 +71,7 @@ def _params(iim, vwb, rotate):
     return params
 
 
-def _emit_asm(iim, assembler, vwb, rotate, tail=False):
+def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False):
     import contextlib
     import sys
     import unittest.mock
@@ -87,7 +87,7 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False):
     solutionModule = sys.modules[Solution.__module__]
     with unittest.mock.patch.object(solutionModule, "tailFoldable", lambda state: False) if tail \
             else contextlib.nullcontext():
-        sol = Solution(_params(iim, vwb, rotate), False, True, False, assembler, iim)
+        sol = Solution(_params(iim, vwb, rotate, tilespan), False, True, False, assembler, iim)
     assert sol.get("Valid"), "solution did not validate"
     pieces = []
     with preserve_rocisa_kernel_state():
@@ -112,10 +112,11 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False):
 def asm_cache(_gp_gfx1250, gfx1250_iim, assembler):
     cache = {}
 
-    def get(vwb, rotate, tail=False):
-        if (vwb, rotate, tail) not in cache:
-            cache[(vwb, rotate, tail)] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail)
-        return cache[(vwb, rotate, tail)]
+    def get(vwb, rotate, tail=False, tilespan=False):
+        key = (vwb, rotate, tail, tilespan)
+        if key not in cache:
+            cache[key] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail, tilespan)
+        return cache[key]
 
     return get
 
@@ -156,3 +157,30 @@ def test_no_rotate_keeps_single_mxsb_address(asm_cache):
     asm = asm_cache(2, 0)
     assert "MXSBRotateLRDelta" not in asm
     assert "LocalReadAddrMXSB+1" not in asm
+
+
+def _hi_offset(asm):
+    return [int(x) for x in re.findall(r"wOffset \+= hi \* hiOffset\((\d+)\)", asm)]
+
+
+def _mxsb_imms(asm):
+    return re.findall(r"ds_load_\w+ v\[vgprValuMXSB_X0_I0[^\]]*\], v\[vgprLocalReadAddrMXSB[^\]]*\] offset:(\d+)", asm)
+
+
+@pytest.mark.parametrize("miwt1, vwb, groups", [(8, 4, 1), (8, 2, 2), (8, 1, 4), (6, 1, 3)])
+def test_tilespan_mxsb_rotate_flips_half_wave_for_any_group_count(asm_cache, miwt1, vwb, groups):
+    asm = asm_cache(vwb, 1, tilespan=miwt1)
+    assert "MXSBRotateLRDelta" not in asm
+    assert "LocalReadAddrMXSB+1" not in asm
+    assert "(B-rotate) hiSel ^= wave id" in asm
+    # Group g holds vectors g / g + G: the upper half-wave sits G vectors away and group g reads at g * U.
+    unit = 16 * 2 * vwb * (128 // 32)
+    assert set(_hi_offset(asm)) == {groups * unit}
+    imms = sorted({int(x) for x in _mxsb_imms(asm)})
+    assert imms == [g * unit for g in range(groups)]
+
+
+def test_tilespan_no_rotate_keeps_adjacent_pairing(asm_cache):
+    asm = asm_cache(2, 0, tilespan=8)
+    assert "(B-rotate) hiSel ^= wave id" not in asm
+    assert set(_hi_offset(asm)) == {16 * 2 * 2 * (128 // 32)}

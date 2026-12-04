@@ -33,7 +33,7 @@ from rocisa.functions import vectorStaticRemainder, \
 from ..Component import LraTileAssignment, LraTileProperties, LocalRead
 from ..Common import roundUp, log2, ceilDivide
 from ..Common.DataType import DataType
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents, wave_tile_span
 from ..Common.LdsReadPlan import local_read_input_per_thread
 from dataclasses import dataclass
@@ -1174,14 +1174,16 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     hiOffset = matrixInstT * num1DBlocks * num1DWaves * vectorWidth * strideTile
                     if contiguousA:
                         hiOffset = matrixInstT * vectorWidth * strideTile
+                    if tc == "MXSB" and mxsbRotateGroups(kernel) > 1:
+                        hiOffset *= mxsbRotateGroups(kernel)
                     # axis-neutral: tile01==0 -> M axis (MXSA), tile01==1 -> N axis (MXSB)
                     tileDim = "M" if tile01 == 0 else "N"
                     module.add(vectorStaticDivide(dummy, dividendReg, matrixInstTO, tmpVgprRes, \
                         "8. (TileSpan wave-split) hiSel = tid / MI_dim(%u)" % matrixInstTO))
                     if tc == "MXSB" and kernel.get("LDSSegmentBRotate"):
-                        # B-rotate: SIMD pair 1 reads B vIdx v from rot(v) = 1 - v (nV == 2, gated
-                        # in b_rotate_reason). Its scales must follow: flip the half-wave select so
-                        # lanes 0..MI-1 load the partner block and MI..2MI-1 the base block.
+                        # B-rotate: SIMD pair 1 reads B vIdx v from rot(v) = (v + G) mod 2G, and group g
+                        # holds vectors g / g + G (mxsbRotateGroups). Its scales must follow: flip the
+                        # half-wave select so lanes 0..MI-1 load the partner block and MI..2MI-1 the base block.
                         pairReg = writer.vgprPool.checkOut(1, tag="bRotatePair")
                         module.add(vectorStaticDivide(pairReg, dividendReg, waveWidth, tmpVgprRes, \
                             "8. (B-rotate) wave id = tid / wavelength(%u)" % waveWidth))
