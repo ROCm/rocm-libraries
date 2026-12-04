@@ -66,7 +66,7 @@ Tests:
   expected_kernel: RR_GEMM_TN_FP4_FP4_Half_Half_Float_SA_BE8M0_32_SB_BE8M0_32_WGT_16x16x128_UR_2
   gpu_arch: '950'
 
-# rocRoller-off build only. A rocRoller-routed GEMM runs rocRoller's own pick,
+# Both builds. The checked-in walk runs rocRoller's own pick,
 # taken from the checked-in kernels, or nothing. On gfx950 the host-unit test
 # smoke_RoutedProblemRanks128x128x128 pins that first tile. No such kernel is
 # checked in, so neither API may offer another kernel instead. A kernel for
@@ -74,7 +74,7 @@ Tests:
 - name: rocroller_pick_without_kernel_no_solution
   category: pre_checkin
   function:
-    rocroller_off_matmul:
+    rocroller_checked_in_matmul:
     - { a_type: bf6_r, b_type: bf8_r, c_type: f16_r, d_type: f16_r, compute_type: c_f32_r, scaleA: 3, scaleB: 3, scale_type: f32_r }
   M: [1024]
   N: [4096]
@@ -86,14 +86,14 @@ Tests:
   initialization: hpl
   gpu_arch: '950'
 
-# rocRoller-off build only. The object (hipblaslt_ext) API selects block-scaled
+# Both builds. The object (hipblaslt_ext) API selects block-scaled
 # GEMMs with the same walk as the C API, so this problem resolves to rocRoller's
 # pick among the checked-in RR_GEMM_* kernels, runs it, and gets the right
 # answer. Covers both the create-time and setProblem forms of the object API.
 - name: rocroller_ext_block_scaled
   category: pre_checkin
   function:
-    rocroller_off_matmul:
+    rocroller_checked_in_matmul:
     - { a_type: f8_r, b_type: f8_r, c_type: f16_r, d_type: f16_r, compute_type: c_f32_r, scaleA: 3, scaleB: 3, scale_type: f32_r }
   M: [256]
   N: [256]
