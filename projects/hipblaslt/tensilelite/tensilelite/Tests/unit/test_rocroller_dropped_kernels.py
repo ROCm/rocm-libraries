@@ -12,6 +12,11 @@ this test keeps them out. The rocRoller-off build returns no algorithm where
 rocRoller picks one. Remove a name only together with the rocRoller fix that
 makes the regenerated kernel correct, and the evidence for it.
 
+Tracked as ROCM-35507. Measured on gfx950 with rocRoller on: the tiles in this
+list were launched, and a shape whose norm error moved was repeated. NT is
+168 configurations and 1542 problems. The same wrong answer on every run is
+16x16x128 and 32x32x64 with an 8-bit B.
+
 In NT, kernels with an FP6 or BF6 A and an FP4, FP8 or BF8 B give wrong
 output at some tiles, for every output type: run-to-run different at most of
 them, the same wrong answer every run at 16x16x128 and 32x32x64 with an 8-bit
