@@ -102,6 +102,10 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             if (isFullMaskReset(*cur, execReg)) {
                 if (--depth == 0) break;
             } else if (isExecNarrowWrite(*cur, execReg)) {
+                // A narrow write at depth 1 directly replaces the current mask rather
+                // than opening a nested scope.  End the span here and let the outer
+                // loop restart from this instruction as the opening of its own span.
+                if (depth == 1) break;
                 ++depth;
             }
             // Other exec writes (s_or, s_and, saveexec, ...) are ignored as span
@@ -113,7 +117,12 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             ++it;
             continue;
         }
-        ++spanEnd;
+        // Advance past the closing instruction only when it was a full-mask reset.
+        // A sequential narrow write that ended the span must stay where it is so
+        // the outer loop restarts from it as the opening of the next span.
+        auto* closingInst = dyn_cast<StinkyInstruction>(spanEnd.getNodePtr());
+        if (!closingInst || isFullMaskReset(*closingInst, execReg))
+            ++spanEnd;
 
         std::vector<StinkyInstruction*> children;
         std::vector<StinkyRegister> unionSrc, unionDest;

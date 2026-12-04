@@ -160,6 +160,10 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_ChildSccWriteIsAnImplicit
 }
 
 TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_HandlesNesting) {
+    // Two consecutive narrow writes are treated as sequential spans: outerNarrow's
+    // span ends when innerNarrow directly replaces the mask (no exec=-1 between them).
+    // outerNarrow forms its own single-instruction group; innerNarrow + guarded +
+    // innerReset form a second group; guarded2 and outerReset are left ungrouped.
     StinkyInstruction* outerNarrow = createExecNarrow(10);
     StinkyInstruction* innerNarrow = createExecNarrow(11);
     StinkyInstruction* guarded = createVAddInBlock(bb, arch, 0, 1, 2);
@@ -167,20 +171,70 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_HandlesNesting) {
     StinkyInstruction* guarded2 = createVAddInBlock(bb, arch, 3, 4, 5);
     StinkyInstruction* outerReset = createExecReset();
 
+    const std::vector<StinkyInstruction*> original = {outerNarrow, innerNarrow, guarded,
+                                                      innerReset, guarded2, outerReset};
+
     AsmIRBuilder builder(*bb, arch);
     collapseExecMaskedRegions(*bb, builder, 32);
 
-    ASSERT_EQ(countStinkyInstructions(*bb), 1);
-    StinkyInstruction* group = collectInstructions(*bb)[0];
-    EXPECT_EQ(group->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    // 4 nodes: group1 (outerNarrow), group2 (innerNarrow+guarded+innerReset), guarded2, outerReset.
+    ASSERT_EQ(countStinkyInstructions(*bb), 4);
+    std::vector<StinkyInstruction*> collapsed = collectInstructions(*bb);
 
-    auto* groupData = group->getModifier<ExecGroupData>();
-    ASSERT_NE(groupData, nullptr);
-    const std::vector<StinkyInstruction*> expectedChildren = {outerNarrow, innerNarrow, guarded,
-                                                              innerReset,  guarded2,    outerReset};
-    EXPECT_EQ(groupData->children, expectedChildren);
+    StinkyInstruction* group1 = collapsed[0];
+    StinkyInstruction* group2 = collapsed[1];
+    EXPECT_EQ(group1->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    EXPECT_EQ(group2->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    EXPECT_EQ(collapsed[2], guarded2);
+    EXPECT_EQ(collapsed[3], outerReset);
+
+    auto* gd1 = group1->getModifier<ExecGroupData>();
+    ASSERT_NE(gd1, nullptr);
+    EXPECT_EQ(gd1->children, (std::vector<StinkyInstruction*>{outerNarrow}));
+
+    auto* gd2 = group2->getModifier<ExecGroupData>();
+    ASSERT_NE(gd2, nullptr);
+    EXPECT_EQ(gd2->children, (std::vector<StinkyInstruction*>{innerNarrow, guarded, innerReset}));
 
     expandExecMaskedGroups(*bb);
+    EXPECT_EQ(collectInstructions(*bb), original);
+}
+
+// A direct exec-mask replacement (narrow → narrow without an intervening exec=-1)
+// must group the first span and leave the second ungrouped when it has no reset.
+// This is the scenario from issue #17255.
+TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_DirectMaskReplacementGroupsFirstSpan) {
+    StinkyInstruction* narrow1 = createExecNarrow(10);  // exec_lo = lane 1
+    StinkyInstruction* valu1 = createVAddInBlock(bb, arch, 0, 1, 2);
+    StinkyInstruction* narrow2 = createExecNarrow(11);  // exec_lo = lane 0, replaces narrow1
+    StinkyInstruction* valu2 = createVAddInBlock(bb, arch, 3, 4, 5);
+    // No exec=-1 in the block; narrow2's span has no matching reset and stays ungrouped.
+
+    AsmIRBuilder builder(*bb, arch);
+    collapseExecMaskedRegions(*bb, builder, /*wavefrontSize=*/32);
+
+    // narrow1+valu1 collapse into one group; narrow2 and valu2 stay flat.
+    ASSERT_EQ(countStinkyInstructions(*bb), 3);
+    std::vector<StinkyInstruction*> insts = collectInstructions(*bb);
+
+    StinkyInstruction* group = insts[0];
+    EXPECT_EQ(group->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    auto* gd = group->getModifier<ExecGroupData>();
+    ASSERT_NE(gd, nullptr);
+    EXPECT_EQ(gd->children, (std::vector<StinkyInstruction*>{narrow1, valu1}));
+
+    EXPECT_EQ(insts[1], narrow2);
+    EXPECT_EQ(insts[2], valu2);
+    EXPECT_NE(insts[1]->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    EXPECT_NE(insts[2]->getUnifiedOpcode(), GFX::EXEC_GROUP);
+
+    expandExecMaskedGroups(*bb);
+    std::vector<StinkyInstruction*> expanded = collectInstructions(*bb);
+    ASSERT_EQ(expanded.size(), 4u);
+    EXPECT_EQ(expanded[0], narrow1);
+    EXPECT_EQ(expanded[1], valu1);
+    EXPECT_EQ(expanded[2], narrow2);
+    EXPECT_EQ(expanded[3], valu2);
 }
 
 TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_LeavesUnmatchedNarrowUngrouped) {
