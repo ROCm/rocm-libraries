@@ -1341,15 +1341,15 @@ def test_test_counts_add_the_tests_every_process_of_every_shard_ran(tmp_path) ->
     """A test runs in one shard and one process of a run, so the tests the
     entry's time covers are every process's ran tests, over every shard."""
     logs = _summary_logs(tmp_path)
-    assert check.test_counts_from_ctest_logs(logs) == {
+    assert check.entry_test_counts_from_ctest_logs(logs) == {
         "rocke_library_gpu_pytest": _SHARD_TESTS_RUN
     }
     # A run missing a shard does not show the whole selection: no count.
-    assert check.test_counts_from_ctest_logs(logs[:3]) == {}
+    assert check.entry_test_counts_from_ctest_logs(logs[:3]) == {}
     # A runner that prints no pytest summary has none either.
     shard_log = tmp_path / "shard3.log"
     shard_log.write_text(_SHARD_LOG, encoding="utf-8")
-    assert check.test_counts_from_ctest_logs([shard_log]) == {}
+    assert check.entry_test_counts_from_ctest_logs([shard_log]) == {}
 
 
 def test_record_keeps_each_count_with_the_time_it_covers(tmp_path) -> None:
@@ -1374,6 +1374,34 @@ def test_record_keeps_each_count_with_the_time_it_covers(tmp_path) -> None:
     assert check.main([*argv, "--source", "part of a run", *logs]) == 0
     recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]
     assert recorded["test_counts"] == {"rocke_not_in_logs": 5}
+
+
+def test_record_entry_takes_only_the_named_entries_from_the_logs(tmp_path) -> None:
+    """``--entry`` re-records one entry (an entry that grew, say) from logs that
+    show others, which keep their time, count and source."""
+    times = tmp_path / "entry_times.json"
+    column = _column(rocke_golden_static=250.0, rocke_library_gpu_pytest=40.0)
+    times.write_text(json.dumps(column), encoding="utf-8")
+    shard_log = tmp_path / "shard3.log"
+    shard_log.write_text(_SHARD_LOG, encoding="utf-8")
+    logs = [str(log) for log in _summary_logs(tmp_path)] + [str(shard_log)]
+    argv = ["--entry-times", str(times), "record", "--column", "linux"]
+    argv += ["--source", "one entry", "--entry", "rocke_library_gpu_pytest"]
+    assert check.main([*argv, *logs]) == 0
+    recorded = json.loads(times.read_text(encoding="utf-8"))["linux"]
+    assert recorded["seconds"] == {
+        "rocke_golden_static": 250.0,
+        "rocke_library_gpu_pytest": 40.0,
+    }
+    assert recorded["test_counts"] == {"rocke_library_gpu_pytest": _SHARD_TESTS_RUN}
+    assert recorded["sources"] == {
+        "one entry": ["rocke_library_gpu_pytest"],
+        "test data": ["rocke_golden_static"],
+    }
+    with pytest.raises(
+        ValueError, match=r"--entry=\['rocke_absent'\], expected entries"
+    ):
+        check.main([*argv[:-1], "rocke_absent", *logs])
 
 
 def _grown_sweep_check(tmp_path: Path, test_counts: dict | None) -> list[str]:

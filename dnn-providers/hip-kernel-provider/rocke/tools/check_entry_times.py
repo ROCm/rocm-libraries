@@ -71,7 +71,8 @@ own name, well inside the CI step.
 
 A projection divides an entry's recorded time over its shards, so tests added
 to an entry do not move it. So ``check`` also fails a collected split pytest
-entry that selects more tests than its recorded time covers: ``record`` keeps,
+entry (``check`` lists the cases of split entries only; an unsplit entry's
+growth is not judged) that selects more tests than its recorded time covers: ``record`` keeps,
 with each pytest entry's time, the number of tests the run it measured ran
 (``test_counts``: every process's summary line, over every shard of a whole
 run), and the grown entry fails until its time is re-recorded from a run of
@@ -116,6 +117,10 @@ complete for them (run the logged jobs with ``--durations=0
 
     python check_entry_times.py record --column linux --source "<what these are>" LOG...
 
+``--entry NAME`` (repeatable) records only the named entries from the logs, so
+an entry that outgrew its time can be re-recorded from a run of its current
+tests without re-sourcing the rest of the column.
+
 Drop one column's times for entries the registration no longer holds (a
 listing of that operating system's registration), so renamed or removed
 entries do not linger::
@@ -143,7 +148,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -189,6 +194,7 @@ __all__ = [
     "ceiling_breaches",
     "collect_entry_keys",
     "entry_seconds_from_ctest_logs",
+    "entry_test_counts_from_ctest_logs",
     "evaluate_tiers",
     "gpu_allowlist_breaches",
     "gpu_entry_breaches",
@@ -208,7 +214,6 @@ __all__ = [
     "slow_test_seconds_from_ctest_logs",
     "source_breaches",
     "split_entry_shard_seconds",
-    "test_counts_from_ctest_logs",
     "tier_breaches",
     "timeout_cap_breaches",
     "uncounted_entries",
@@ -933,8 +938,8 @@ def pruned_column(
     """``column`` (one operating system's data) without the entry times,
     slow-test times, test counts, measured marks and sources of entries that
     ``entries`` does not register, and the names it dropped from any of them,
-    sorted. A
-    source left with no entry is dropped; the ceilings are kept as they are.
+    sorted. A source left with no entry is dropped; the ceilings are kept as
+    they are.
     """
     registered = {entry.name for entry in entries}
     timed = (
@@ -1312,7 +1317,7 @@ def measured_entries_from_ctest_logs(logs: Iterable[Path]) -> list[str]:
     )
 
 
-def test_counts_from_ctest_logs(logs: Iterable[Path]) -> dict[str, int]:
+def entry_test_counts_from_ctest_logs(logs: Iterable[Path]) -> dict[str, int]:
     """Per ``rocke_*`` pytest entry, the number of tests one whole run of it ran:
     over the logs of every shard of a run, the tests each passed shard run
     reports (:func:`_tests_run_in_log`), added up; the median over the runs the
@@ -1514,9 +1519,48 @@ def _check(arguments: argparse.Namespace) -> int:
     return 1 if breaches else 0
 
 
+class _LoggedEntries(NamedTuple):
+    """What ``record`` takes from ``ctest -V`` logs, per ``rocke_*`` entry."""
+
+    seconds: dict[str, float]
+    test_counts: dict[str, int]
+    test_seconds: dict[str, dict[str, float]]
+    measured: list[str]
+
+
+def _recorded_from_logs(
+    logs: Sequence[Path], entries: Sequence[str] | None
+) -> _LoggedEntries:
+    """The :class:`_LoggedEntries` of every entry ``logs`` show, or of
+    ``entries`` alone (each must be in the logs)."""
+    logged = _LoggedEntries(
+        entry_seconds_from_ctest_logs(logs),
+        entry_test_counts_from_ctest_logs(logs),
+        slow_test_seconds_from_ctest_logs(logs),
+        measured_entries_from_ctest_logs(logs),
+    )
+    if entries is None:
+        return logged
+    missing = sorted(set(entries) - set(logged.seconds))
+    if missing:
+        raise ValueError(
+            f"record failed - --entry={missing}, expected entries the logs show "
+            "passing"
+        )
+    wanted = set(entries)
+    return _LoggedEntries(
+        {name: value for name, value in logged.seconds.items() if name in wanted},
+        {name: value for name, value in logged.test_counts.items() if name in wanted},
+        {name: value for name, value in logged.test_seconds.items() if name in wanted},
+        [name for name in logged.measured if name in wanted],
+    )
+
+
 def _record(arguments: argparse.Namespace) -> int:
     entry_times = load_entry_times(arguments.entry_times)
-    seconds = entry_seconds_from_ctest_logs(arguments.logs)
+    seconds, counts, test_seconds, measured = _recorded_from_logs(
+        arguments.logs, arguments.entries
+    )
     if not seconds:
         raise ValueError(
             "record failed - logs contain no rocke_* entry times, expected "
@@ -1536,16 +1580,12 @@ def _record(arguments: argparse.Namespace) -> int:
     column["sources"] = recorded_sources(
         column.get("sources", {}), arguments.source, seconds
     )
-    test_counts = recorded_test_counts(
-        column, seconds, test_counts_from_ctest_logs(arguments.logs)
-    )
+    test_counts = recorded_test_counts(column, seconds, counts)
     if test_counts:
         column["test_counts"] = test_counts
     else:
         column.pop("test_counts", None)
     column["seconds"] = dict(sorted({**column.get("seconds", {}), **seconds}.items()))
-    test_seconds = slow_test_seconds_from_ctest_logs(arguments.logs)
-    measured = measured_entries_from_ctest_logs(arguments.logs)
     tests, tests_measured = recorded_test_seconds(column, test_seconds, measured)
     for key, value in (("test_seconds", tests), ("tests_measured", tests_measured)):
         if value:
@@ -1680,6 +1720,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"record times below {RECORD_DROP_FRACTION:g} of their previous "
             "value too"
         ),
+    )
+    record.add_argument(
+        "--entry",
+        dest="entries",
+        action="append",
+        metavar="NAME",
+        help="record only this entry from the logs (repeat for more)",
     )
     record.add_argument("logs", type=Path, nargs="+", help="ctest -V logs (.gz ok)")
     record.set_defaults(run=_record)

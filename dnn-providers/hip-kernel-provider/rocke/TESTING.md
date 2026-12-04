@@ -1417,7 +1417,8 @@ show on that shard. It fails when:
 - the column's `sources` misdescribe its times: each timed entry sits under
   exactly one source, the description of the run that measured it;
 - a collected split pytest entry selects more tests than its recorded time
-  covers (the column's `test_counts`). The projection divides an entry's
+  covers (the column's `test_counts`; the check lists the cases of split
+  entries only, so an unsplit entry's growth is not judged). The projection divides an entry's
   recorded time over its shards, so tests added to an entry would not move it:
   the grown entry fails until its time is re-recorded from a run of its
   current tests. An entry without a recorded count (a column recorded before
@@ -1428,17 +1429,18 @@ It also prints the comprehensive tier's projection per shard against the 1800 s
 step and names the comprehensive entries with no time; that line fails nothing
 until the tier has a budget.
 
-`check_entry_times.py record --column <os> --source "<what these runs are>" LOG...`
-records times from `ctest -V` logs and moves each recorded entry under its
-`--source` text in the column's `sources`. With each pytest entry's time it
+`check_entry_times.py record --column <os> --source "<what these runs are>"
+LOG...` records times from `ctest -V` logs and moves each recorded entry under
+its `--source` text in the column's `sources`. With each pytest entry's time it
 records the tests that time covers, its `test_counts`: the tests every process
 of every shard of a whole run reports in its summary line (passed, failed,
-skipped, xfailed, xpassed, errors), added up. It refuses a time below half of the
-entry's previous time (by at least 1 s) and writes nothing, since a run that
-skipped most of an entry's tests still passes; pass `--accept-drops` when the
-entry really got cheaper. `check_entry_times.py prune` drops the times of
-entries no longer registered. The tool's docstring gives the `check`, `record`,
-`prune` and `lower-ceiling` commands.
+skipped, xfailed, xpassed, errors), added up; `--entry <name>` records only the
+named entries, so an entry that outgrew its time is re-recorded alone. It
+refuses a time below half of the entry's previous time (by at least 1 s) and
+writes nothing, since a run that skipped most of an entry's tests still passes;
+pass `--accept-drops` when the entry really got cheaper. `check_entry_times.py
+prune` drops the times of entries no longer registered. The tool's docstring
+gives the `check`, `record`, `prune` and `lower-ceiling` commands.
 
 A new entry gets its first time before it lands: run the installed entry with
 `ctest -V -R '^<entry>$'` in `<install>/bin/hip_kernel_provider` and record that
