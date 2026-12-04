@@ -68,6 +68,7 @@ using GPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1d_BFP16 = GPU_UnitTestCon
 
 using CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dDevApplicabilityBwd_NONE =
     CPU_UnitTestConvSolverDevApplicabilityBwd_NONE;
+using CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dBounds_NONE = testing::TestWithParam<int>;
 
 TEST_P(GPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1d_FP16, ConvHipImplicitGemmWmmaBwdData1d)
 {
@@ -86,8 +87,8 @@ TEST_P(CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dDevApplicabilityBwd_NON
 };
 
 // Both sides of each bound, on mocked devices so the result does not depend on the host GPU.
-TEST(CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dBounds_NONE,
-     ConvHipImplicitGemmWmmaBwdData1d)
+TEST_P(CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dBounds_NONE,
+       ConvHipImplicitGemmWmmaBwdData1d)
 {
     auto gfx1151 = MockHandle{DevDescription{"gfx1151", 20, 32}, true};
     auto gfx1201 = MockHandle{DevDescription{"gfx1201", 32, 32}, true};
@@ -130,21 +131,25 @@ TEST(CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dBounds_NONE,
         IsApplicableFor(ctx, {1, 64, 8, 512}, {64, 64, 3, 3}, {1, 1}, {1, 1}, {1, 1}, 1, bf16));
 }
 
-// Smoke tests
-INSTANTIATE_TEST_SUITE_P(Smoke,
+// Quick tests
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1d_FP16,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoImplicitGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenHalf))));
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1d_BFP16,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(miopenConvolutionAlgoImplicitGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenBFloat16))));
 
 // Device applicability test
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dDevApplicabilityBwd_NONE,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(GetConvTestCases(miopenHalf)[0])));
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         CPU_UnitTestConvSolverHipImplicitGemmWmmaBwdData1dBounds_NONE,
+                         testing::Values(0));
