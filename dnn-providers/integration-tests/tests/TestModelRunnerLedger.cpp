@@ -132,7 +132,7 @@ TEST(TestModelRunnerLedger, ProposesOnlyAnAcceptedOrUnclaimedSupportPinNotAlread
     EXPECT_FALSE(mr::shouldProposePinEngine("pin-a", false, "FAIL", "mismatch"));
 }
 
-// Required case (plan § 7 Stage 2): a declined pin case, verdict PASS, must never be proposed.
+// A declined pin case, verdict PASS, must never be proposed.
 TEST(TestModelRunnerLedger, NeverProposesADeclinedPinEvenWhenTheVerdictPassed)
 {
     EXPECT_FALSE(mr::shouldProposePinEngine("pin-declined", false, "PASS", "declined"));
