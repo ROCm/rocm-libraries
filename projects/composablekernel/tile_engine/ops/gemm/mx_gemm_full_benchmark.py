@@ -70,6 +70,32 @@ def resolve_configs(configs, arch):
     return [Path(c) if Path(c).exists() else _CONFIG_DIR / c for c in configs]
 
 
+def specialize_sweep(configs, problems):
+    """Fit the configs whose pipeline has shape traits to each problem (--shape-specialize).
+
+    Returns (build_configs, config_pairs, dropped, unrunnable): build_configs are the other
+    configs and then the fitted ones; config_pairs[i] lists the build_configs indexes that run
+    problems[i]; dropped[i] counts the configs fitting dropped for problems[i]; unrunnable
+    lists the problem indexes no config can run.
+    """
+    other = [c for c in configs if not has_shape_traits(c)]
+    fitted, shaped_pairs, dropped = specialize_configs(
+        [c for c in configs if has_shape_traits(c)], problems
+    )
+    build_configs = other + fitted
+    config_pairs = [
+        list(range(len(other))) + [len(other) + i for i in indices]
+        for indices in shaped_pairs
+    ]
+    unrunnable = [i for i, indices in enumerate(config_pairs) if not indices]
+    return build_configs, config_pairs, dropped, unrunnable
+
+
+def keep_first_kernels(build_configs, config_pairs, n):
+    """specialize_sweep's build_configs and config_pairs with only the first n kernels."""
+    return build_configs[:n], [[i for i in idx if i < n] for idx in config_pairs]
+
+
 def built_kernel_indices(configs, lib_paths, built_kernels):
     """The built_kernels index of each config's kernel (None for a failed build)."""
     index = {
@@ -126,14 +152,19 @@ def main():
         "--kernel-timeout", type=int, default=60, help="Per-kernel timeout (s)"
     )
     parser.add_argument(
-        "--max-kernels", type=int, default=0, help="Limit to first N kernels (0=all)"
+        "--max-kernels",
+        type=int,
+        default=0,
+        help="Limit to first N kernels (0=all); with --shape-specialize, the first N "
+        "kernels after fitting",
     )
     parser.add_argument(
         "--max-instances",
         type=int,
         default=None,
         help="Sample at most N kernels per config, like the Old-TE "
-        "MX_GEMM_MAX_INSTANCES CMake option (same Sobol/LHS sampler)",
+        "MX_GEMM_MAX_INSTANCES CMake option (same Sobol/LHS sampler); with "
+        "--shape-specialize, sampled before fitting, which can then build more or fewer",
     )
     parser.add_argument(
         "--seed", type=int, default=None, help="Sampling seed for --max-instances"
@@ -161,7 +192,8 @@ def main():
     parser.add_argument(
         "--compile-only",
         action="store_true",
-        help="Run Phase 1 only (compile all kernels, skip benchmarking)",
+        help="Run Phase 1 only (compile all kernels, skip benchmarking); with "
+        "--shape-specialize, only the kernels fitted to --problems",
     )
     parser.add_argument(
         "--shape-specialize",
@@ -220,7 +252,8 @@ def main():
                 seed=args.seed,
             )
         )
-    if args.max_kernels > 0:
+    specialize = args.shape_specialize and any(map(has_shape_traits, all_configs))
+    if args.max_kernels > 0 and not specialize:
         all_configs = all_configs[: args.max_kernels]
 
     print(f"  Expanded configs: {len(all_configs)}")
@@ -228,25 +261,41 @@ def main():
         print(f"  ERROR: 0 configs expanded for {args.dtype} on {arch}")
         return 1
 
-    shaped_configs = [c for c in all_configs if has_shape_traits(c)]
-    specialize = bool(shaped_configs) and args.shape_specialize
     problems = None
     build_configs = all_configs
+    dropped = []
     if specialize:
         problems = gfb.load_problems(args.problems, gfb.DEFAULT_VARIANT)
-        other_configs = [c for c in all_configs if not has_shape_traits(c)]
-        fitted, shaped_pairs, dropped = specialize_configs(shaped_configs, problems)
-        build_configs = other_configs + fitted
-        n_other = len(other_configs)
-        config_pairs = [
-            list(range(n_other)) + [n_other + i for i in indices]
-            for indices in shaped_pairs
-        ]
-        print(
-            f"  Shape-specialized for {len(problems)} problems: "
-            f"{len(shaped_configs)} configs -> {len(fitted)}, {sum(dropped)} "
-            "(config, problem) pairs dropped"
+        build_configs, config_pairs, dropped, unrunnable = specialize_sweep(
+            all_configs, problems
         )
+        n_pairs = len(all_configs) * len(problems)
+        print(
+            f"  Shape-specialized: {len(all_configs)} configs x {len(problems)} problems "
+            f"= {n_pairs} (config, problem) pairs, {n_pairs - sum(dropped)} run, "
+            f"{sum(dropped)} dropped"
+        )
+        print(
+            f"  Kernels to build: {len(build_configs)} (pairs that need the same shape "
+            "traits share a kernel)"
+        )
+        if 0 < args.max_kernels < len(build_configs):
+            print(
+                f"  --max-kernels {args.max_kernels}: building the first "
+                f"{args.max_kernels} of {len(build_configs)} kernels"
+            )
+            build_configs, config_pairs = keep_first_kernels(
+                build_configs, config_pairs, args.max_kernels
+            )
+        for i in unrunnable:
+            p = problems[i]
+            print(
+                f"  SKIPPED {p['M']}x{p['N']}x{p['K']}: no kernel can run it "
+                f"({dropped[i]} configs dropped by fitting)"
+            )
+        if not build_configs:
+            print("  No kernel to build for these problems")
+            return 0
     print(f"  Build workers: {args.workers}")
 
     t0 = time.perf_counter()
@@ -315,6 +364,8 @@ def main():
         csv_path,
         extra={"dtype": args.dtype, "arch": arch, "init": args.init},
     )
+    # A pair fitting dropped is the SKIPPED (unsupported problem) a kernel reports at run time.
+    stats["skipped"] += sum(dropped)
     gfb.print_summary(build_time, stats, devices, csv_path)
     if n_build_fail:
         print(f"  Build failures: {n_build_fail}")

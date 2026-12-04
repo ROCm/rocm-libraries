@@ -39,6 +39,7 @@ for _p in (_DISP / "python", _DISP / "codegen", _GEMM, _MX, _HOST_TEST):
     sys.path.insert(0, str(_p))
 
 import gemm_validation_utils as vu  # noqa: E402
+import mx_gemm_full_benchmark as driver  # noqa: E402
 import mx_gemm_shape_fit as shape_fit  # noqa: E402
 import mx_gemm_utils as mx  # noqa: E402
 import parity_cases  # noqa: E402
@@ -366,6 +367,49 @@ class TestShapeTuning(unittest.TestCase):
                 run = _run_sweep_driver(config, *flags)
                 self.assertEqual(run.returncode, 2, run.stderr)
                 self.assertIn(error, run.stderr)
+
+    def test_specialize_sweep(self):
+        configs = [_kernel_config(), _kernel_config(tuning={"cluster_dim": [1, 1]})]
+        problems = [
+            {"M": 4096, "N": 4096, "K": 65536},
+            {"M": 1024, "N": 1024, "K": 256},  # tile_k 512 > K: no config runs it
+            {"M": 1920, "N": 1024, "K": 6784},  # edge_m and a K tail
+        ]
+        build, pairs, dropped, unrunnable = driver.specialize_sweep(configs, problems)
+        self.assertEqual((len(build), dropped, unrunnable), (4, [0, 2, 0], [1]))
+        self.assertEqual(pairs, [[0, 1], [], [2, 3]])
+        # --max-kernels keeps the first N fitted kernels; the problems it empties are not
+        # unrunnable (a kernel could run them).
+        build, pairs = driver.keep_first_kernels(build, pairs, 2)
+        self.assertEqual(len(build), 2)
+        self.assertEqual(pairs, [[0, 1], [], []])
+
+    def test_sweep_reports_unrunnable_problems(self):
+        # The reviewer's maf case: 512x7168x2048 is a 2 x 28 tile grid, which no cluster of
+        # the sweep (4x4) divides. It is reported in Phase 1 (so with --compile-only too), and
+        # with nothing to build the driver stops there with exit code 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = Path(tmp) / "problems.json"
+            problems.write_text(
+                json.dumps({"problems": [{"M": 512, "N": 7168, "K": 2048}]})
+            )
+            run = _run_sweep_driver(
+                _maf_sweep(nested=True, shape_keys=False),
+                "--shape-specialize",
+                "--problems",
+                str(problems),
+            )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(
+            "1 configs x 1 problems = 1 (config, problem) pairs, 0 run, 1 dropped",
+            run.stdout,
+        )
+        self.assertIn("Kernels to build: 0", run.stdout)
+        self.assertIn(
+            "SKIPPED 512x7168x2048: no kernel can run it (1 configs dropped by fitting)",
+            run.stdout,
+        )
+        self.assertIn("No kernel to build", run.stdout)
 
 
 class TestParity(unittest.TestCase):
