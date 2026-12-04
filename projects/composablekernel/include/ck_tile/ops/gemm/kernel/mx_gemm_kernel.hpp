@@ -1101,7 +1101,19 @@ struct MxGemmKernel
 #endif
         auto c_block_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
             e_ptr, kargs, block_idx_m_, block_idx_n);
+#if defined(CK_TILE_EXP_TILES_PER_WG) // SCRATCH: the slabs in LDS stage 1 (see the pipeline's
+                                      // CK_TILE_EXP_TILES_PER_WG prologue drain)
+        static_assert(EpiloguePipeline::GetSmemSize() <= MxGemmPipeline::GetSmemSize() -
+                                                             MxGemmPipeline::kMxScaleRingBytes -
+                                                             MxGemmPipeline::kStageSmemBytes,
+                      "CK_TILE_EXP_TILES_PER_WG: the epilogue's LDS fits in stage 1");
+        EpiloguePipeline{}(c_block_window,
+                           c_block_tile,
+                           ds_block_window,
+                           static_cast<char*>(smem_ptr) + MxGemmPipeline::kStageSmemBytes);
+#else
         EpiloguePipeline{}(c_block_window, c_block_tile, ds_block_window, smem_ptr);
+#endif
         CK_EXP_STAMP(4);
     }
 
@@ -1691,6 +1703,30 @@ struct MxGemmKernel
     {
         if(!BaseKernel::kPipelineSupportsSplitK || kargs.k_batch == 1)
         {
+#if defined(CK_TILE_EXP_TILES_PER_WG) // SCRATCH: this many N tiles per workgroup, a grid apart
+            // (the host launches the grid of N / CK_TILE_EXP_TILES_PER_WG). The epilogue leaves
+            // its TDM stores in flight; the next tile's prologue drains them before it refills
+            // the stage they read, and the last tile's are drained here.
+            const index_t n_step = amd_wave_read_first_lane(static_cast<index_t>(gridDim.y) *
+                                                            TilePartitioner::NPerBlock);
+            for(index_t j = 0; j < CK_TILE_EXP_TILES_PER_WG; ++j)
+            {
+                const index_t n = amd_wave_read_first_lane(block_idx_n + j * n_step);
+                if(n >= kargs.N)
+                    break;
+                RunGemm<memory_operation_enum::set>(as_ptr,
+                                                    bs_ptr,
+                                                    ds_ptr,
+                                                    e_ptr,
+                                                    smem_ptr,
+                                                    kargs,
+                                                    splitk_batch_offset,
+                                                    block_idx_m,
+                                                    n);
+            }
+            s_wait_tensorcnt();
+            return;
+#endif
             RunGemm<memory_operation_enum::set>(as_ptr,
                                                 bs_ptr,
                                                 ds_ptr,

@@ -141,7 +141,9 @@ def kernel_table(exe: Path):
 
 def arm_kernel(table, arm):
     want_tdm = arm.get("epilogue", "tdm") == "tdm"
-    table = [t for t in table if ("TdmEpilogue" in t[0]) == want_tdm]
+    # (-DCK_EX55_EPI_DIRECT builds DefaultGemm2DEpilogue in the -epilogue=tdm slot)
+    table = [t for t in table
+             if ("TdmEpilogue" in t[0] or "DefaultGemm2DEpilogue" in t[0]) == want_tdm]
     return _arm_kernel(table, arm)
 
 

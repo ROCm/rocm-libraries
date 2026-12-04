@@ -819,7 +819,19 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
         return 2;
     }
     hipStream_t stream = nullptr;
-    dim3 grids         = Kernel::GridSize(p.M, p.N, k_batch);
+#if defined(CK_TILE_EXP_TILES_PER_WG) // SCRATCH: N tiles per workgroup (MxGemmKernel loops)
+    dim3 grids =
+        Kernel::GridSize(p.M,
+                         static_cast<ck_tile::index_t>(
+                             ck_tile::integer_divide_ceil(
+                                 p.N,
+                                 static_cast<ck_tile::index_t>(Inst::kTileN * Inst::kClusterN *
+                                                               CK_TILE_EXP_TILES_PER_WG)) *
+                             Inst::kTileN * Inst::kClusterN),
+                         k_batch);
+#else
+    dim3 grids = Kernel::GridSize(p.M, p.N, k_batch);
+#endif
     if constexpr(kStreamK)
     {
         // one cluster per CN rows of the grid; the decomposition must be one segment per cluster

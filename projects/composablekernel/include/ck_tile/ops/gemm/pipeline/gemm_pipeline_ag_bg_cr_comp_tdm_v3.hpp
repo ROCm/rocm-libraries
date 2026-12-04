@@ -171,6 +171,9 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                   (Problem::BlockGemmShape::kK / 128) * static_cast<index_t>(sizeof(int32_t))
             : 0;
 
+    // one LDS stage (A and B of one K tile)
+    static constexpr index_t kStageSmemBytes = Policy::template GetSmemSize<Problem>();
+
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {
         constexpr index_t smem_size = Policy::template GetSmemSize<Problem>();
@@ -1651,6 +1654,25 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // (kReadAheadStages = 4: tiles 0 to 3; issuer set 0 then waits for tile 0's fill
                 // with tile 2's still in flight. The host guarantees num_loop >= kNS.)
                 ra_fill(I0{});
+#if defined(CK_TILE_EXP_TILES_PER_WG) // SCRATCH (MxGemmKernel): the previous tile's epilogue
+                // left its TDM stores, which read LDS stage 1, in flight. Each wave retires its
+                // own (TENSORcnt retires in issue order: all but its tile-0 fill ops), and the
+                // barrier extends that to every wave, before stage 1's refill.
+                static_assert(kNS == 2, "CK_TILE_EXP_TILES_PER_WG: two LDS stages");
+                {
+                    const index_t own0 = (is_a_issuer0 ? 1 : 0) + (is_b_issuer0 ? 1 : 0);
+                    if(own0 == 0)
+                        s_wait_tensorcnt<0>();
+                    else if(own0 == 1)
+                        s_wait_tensorcnt<1>();
+                    else
+                        s_wait_tensorcnt<2>();
+                    asm volatile("" ::: "memory");
+                    __builtin_amdgcn_s_barrier_signal(-1);
+                    __builtin_amdgcn_s_barrier_wait(-1);
+                    asm volatile("" ::: "memory");
+                }
+#endif
                 if(num_loop > 1)
                 {
                     ra_fill(I1{});

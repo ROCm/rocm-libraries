@@ -546,6 +546,7 @@ struct TdmEpilogueStaged
         CK_EXP_STAMP(3);
         // The stores read p_smem asynchronously; retire them before the caller reuses LDS.
 #if !defined(CK_TILE_EXP_EPI_NOWAIT) // SCRATCH timing diagnostic: exit with the stores in flight
+                                     // (with CK_TILE_EXP_TILES_PER_WG the kernel drains them)
         s_wait_tensorcnt();
 #endif
         CK_EXP_STAMP(4);
