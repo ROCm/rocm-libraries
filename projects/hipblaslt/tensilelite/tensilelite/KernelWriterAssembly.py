@@ -101,9 +101,9 @@ from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
 from .Components.TDMStoreInst import storeRemapVectorWidth, storesWorkspace, tdmStoreBlocks, tdmStorePersistentFlush, \
-  tdmStoreSinglePath, tdmStoreWorkspaceFits
+  tdmStoreSinglePath, tdmStoreWorkspaceBatchFits
 from .SolutionStructs import isPackedIndex
-from .AsmStoreState import StoreState, VectorDataTypes, batchSgprCounts, storeSgprUsage
+from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
@@ -21861,15 +21861,11 @@ class KernelWriterAssembly(KernelWriter):
         emittedGateModes = (True, False) if gateAppliesToFinalD else (False,)
         gateTrees = {}
         # The buffer_store copy of the reduced tile keeps its cascade. A workspace store goes through the TDM block only
-        # where the registers that block takes fit here, and keeps buffer_store otherwise. The block is one store without
-        # edge masks, whose batch holds its SGPRs through the flush: at most those of a batch of every element.
+        # where the registers that block takes fit here, and keeps buffer_store otherwise.
         workspaceFits = True
         if kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic):
-          tempSgprs, maskSgprs, elementMaskSgprs = batchSgprCounts(self, kernel, storeSgprUsage(kernel, False, atomic))
-          batchSgprs = tempSgprs + maskSgprs + elementMaskSgprs * len(elements[0])
-          if activationLabelList and isInsertActFunctionCallAddrCalc and actPCMaxTempSgpr:
-            batchSgprs = max(batchSgprs, actPCMaxTempSgpr)
-          workspaceFits = tdmStoreWorkspaceFits(self, batchSgprs, ((1, 1),))
+          actPCSgprs = actPCMaxTempSgpr if activationLabelList and isInsertActFunctionCallAddrCalc else 0
+          workspaceFits = tdmStoreWorkspaceBatchFits(self, kernel, atomic, vectorWidths[0], len(elements[0]), actPCSgprs)
         singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic, workspaceFits)
         modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 
