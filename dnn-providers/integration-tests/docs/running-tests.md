@@ -278,6 +278,12 @@ build/bin/hipdnn_integration_tests \
   does not fail.
 - Neither capture flag can be combined with `--benchmark`: autotune
   synchronizes and times with events, which a capturing stream forbids.
+- Neither capture flag stages a bundle's [`start_offsets`](file-formats.md#tensors-that-start-past-an-aligned-address--start_offsets).
+  A normal run moves those tensors past the aligned address before the engine
+  runs. Under `--graph-capture` the eager run is staged in that way, but the
+  captured execute and its replays use aligned (unstaged) buffers. Under
+  `--graph-capture-first-execute` all three modes are captured on aligned
+  buffers.
 
 #### First execute (`--graph-capture-first-execute`)
 
@@ -329,10 +335,6 @@ build/bin/hipdnn_integration_tests \
   verification mismatch, with no capture tag and no `[ CAPTURE ] …: mismatch`
   line. A mismatch in the `ThreadLocal` or `Relaxed` capture is tagged
   `graph-capture first-execute replay` and prints `[ CAPTURE ] …: mismatch`.
-- This lane does not stage a bundle's [`start_offsets`](file-formats.md#tensors-that-start-past-an-aligned-address--start_offsets).
-  A bundle that has them is captured on aligned (unstaged) buffers in all three
-  modes, unlike a normal run, which moves those tensors past the aligned
-  address before the engine runs.
 - It cannot be combined with `--graph-capture`: that flag replays an
   already-executed plan, this one captures a freshly built plan. Run the two
   lanes separately. The other conflicts are those of `--graph-capture`.

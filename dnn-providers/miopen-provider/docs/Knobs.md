@@ -104,8 +104,9 @@ their find mode; PyTorch has no equivalent fused path.
 >   short pause or a synchronization between runs, before the capture, or use `FAST`.
 >
 > Batchnorm inference plans were captured on their first execute. Fused convolution, bias and
-> activation plans allocate at plan build, so keep plan builds and applicability queries outside
-> any capture (see the linked guide). This is a conditional workaround, not support. See
+> activation plans can allocate at plan build (when no fusion solver applies to the problem), so
+> keep plan builds and applicability queries outside any capture (see the linked guide). This is
+> a conditional workaround, not support. See
 > [Capture hipDNN graphs in a hipGraph](../../../projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst).
 
 **Caching**:

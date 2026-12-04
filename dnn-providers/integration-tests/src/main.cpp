@@ -220,7 +220,9 @@ int main(int argc, char** argv) noexcept
             .help("After a bundle test verifies the engine's outputs, capture the same "
                   "execution into a HIP graph on the handle's stream, replay it a few "
                   "times into reset outputs and verify the replayed outputs against the "
-                  "same oracle. The captured plan has already executed once. "
+                  "same oracle. The captured plan has already executed once. The "
+                  "capture does not stage a bundle's start_offsets: the eager run is "
+                  "staged, but its capture and replays use aligned (unstaged) buffers. "
                   "Engines that do not report the SUPPORTS_GRAPH_CAPTURE behavior note "
                   "are skipped. Needs a GPU; cannot be combined with --benchmark or "
                   "--graph-capture-first-execute.");

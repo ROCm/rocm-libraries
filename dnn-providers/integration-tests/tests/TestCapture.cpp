@@ -612,8 +612,11 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedReplayThatTheOracleRejectsFa
     runFirstExecuteWithFault(hipStreamCaptureModeRelaxed, Replay::WRITES_WRONG_VALUE, &results);
 
     EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_EQ(_modesSeen.size(), 3u);
     EXPECT_EQ(CaptureTally::get().counts().mismatch, 1u);
     EXPECT_EQ(CaptureTally::get().counts().replayed, 2u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "replayed");
+    EXPECT_EQ(recordedProperty("graph_capture_thread_local"), "replayed");
     EXPECT_EQ(recordedProperty("graph_capture_relaxed"), "mismatch");
 }
 
@@ -694,6 +697,77 @@ TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalCaptureFailureFailsAndNamesTh
     EXPECT_NE(testing_support::allMessages(results).find(FAILED_STEP), std::string::npos)
         << testing_support::allMessages(results);
     EXPECT_EQ(_modesSeen, std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal});
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
+}
+
+// The Global-mode plan is the engine run itself, so its build failing is the engine
+// failing: the test fails before any capture runs or is reported.
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalBuildFailureFailsBeforeAnyCapture)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithBuildFailure(1, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    const std::string messages = testing_support::allMessages(results);
+    EXPECT_NE(messages.find("Engine failed on bundle"), std::string::npos) << messages;
+    EXPECT_NE(messages.find(BUILD_FAILURE), std::string::npos) << messages;
+    EXPECT_EQ(_sessionsBuilt.size(), 1u);
+    EXPECT_EQ(_captureCalls, 0);
+    EXPECT_TRUE(_modesSeen.empty());
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.replayed, 0u);
+    EXPECT_EQ(counts.failed, 0u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
+}
+
+// An engine that declines while building the Global-mode plan is answering "not mine":
+// the test skips, and nothing is captured.
+TEST_P(TestBundleHarnessCapture, FirstExecuteGlobalBuildDeclineSkipsBeforeAnyCapture)
+{
+    using ::testing::_;
+    static constexpr const char* BUILD_DECLINE = "engine declined the fresh plan";
+    ON_CALL(_mocks.engineRunner, buildPlans(_, _))
+        .WillByDefault([this](GraphSession& session, const std::optional<LoadedEngine>&) {
+            _sessionsBuilt.push_back(sessionTag(session));
+            return EngineOpResult::declinedBy(BUILD_DECLINE);
+        });
+
+    ::testing::TestPartResultArray results;
+    run(fixtures::K_OUTPUT_VALUE, firstExecute(2), &results);
+
+    EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
+    EXPECT_TRUE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find(BUILD_DECLINE), std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_sessionsBuilt.size(), 1u);
+    EXPECT_EQ(_captureCalls, 0);
+    EXPECT_TRUE(_modesSeen.empty());
+    EXPECT_EQ(CaptureTally::get().counts().declined, 0u);
+    EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
+}
+
+// A graph no engine accepts is declined from openGraph()'s answer alone: no plan is
+// built and nothing is captured.
+TEST_P(TestBundleHarnessCapture, FirstExecuteDeclinedGraphSkipsWithoutBuildingAPlan)
+{
+    using ::testing::_;
+    ON_CALL(_mocks.engineRunner, openGraph(_, _))
+        .WillByDefault([](const IntegrationTestBundle&, const std::optional<LoadedEngine>&) {
+            return testing_support::declinedSession();
+        });
+    EXPECT_CALL(_mocks.engineRunner, buildPlans(_, _)).Times(0);
+
+    ::testing::TestPartResultArray results;
+    run(fixtures::K_OUTPUT_VALUE, firstExecute(2), &results);
+
+    EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
+    EXPECT_TRUE(testing_support::anySkipped(results));
+    EXPECT_NE(testing_support::allMessages(results).find("No engine supports this graph"),
+              std::string::npos)
+        << testing_support::allMessages(results);
+    EXPECT_EQ(_captureCalls, 0);
+    EXPECT_TRUE(_modesSeen.empty());
     EXPECT_EQ(recordedProperty("graph_capture_global"), "<absent>");
 }
 

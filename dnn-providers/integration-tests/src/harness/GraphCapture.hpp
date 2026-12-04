@@ -183,7 +183,9 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
         return CaptureResult::failed(detail::hipFailure("hipStreamBeginCapture", status));
     }
 
+    bool executeFailed = false;
     std::string executeError;
+    bool memoryFailed = false;
     std::string memoryError;
     size_t freeBefore = 0;
     size_t freeAfter = 0;
@@ -194,14 +196,16 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
         {
             if(const auto status = hipMemGetInfo(&freeBefore, &totalMemory); status != hipSuccess)
             {
+                memoryFailed = true;
                 memoryError = detail::hipFailure("hipMemGetInfo", status);
             }
         }
-        if(memoryError.empty())
+        if(!memoryFailed)
         {
             if(const auto status = graph.execute(handle, variantPack, workspace->get());
                !status.is_good())
             {
+                executeFailed = true;
                 executeError = status.get_message();
             }
             else if(settings.firstExecute)
@@ -209,6 +213,7 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
                 if(const auto memStatus = hipMemGetInfo(&freeAfter, &totalMemory);
                    memStatus != hipSuccess)
                 {
+                    memoryFailed = true;
                     memoryError = detail::hipFailure("hipMemGetInfo", memStatus);
                 }
             }
@@ -216,14 +221,20 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     }
     catch(const std::exception& e)
     {
+        executeFailed = true;
         executeError = e.what();
     }
-    if(!executeError.empty() || !memoryError.empty())
+    if(executeFailed)
     {
         detail::abandonCapture(stream);
         return CaptureResult::failed(
-            executeError.empty() ? memoryError
+            executeError.empty() ? std::string("graph.execute during stream capture failed")
                                  : "graph.execute during stream capture failed: " + executeError);
+    }
+    if(memoryFailed)
+    {
+        detail::abandonCapture(stream);
+        return CaptureResult::failed(memoryError);
     }
 
     if(const auto status = hipStreamEndCapture(stream, captured.out()); status != hipSuccess)
