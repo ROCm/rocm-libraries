@@ -138,11 +138,12 @@ and page tables; UINT8 for the block mask. The attention sink (forward and backw
 
 ## Compute precision
 
-By default the GPU reference computes in at least float. A node whose `compute_data_type` is FP16 or BFP16
-runs in FP32; FP32 and FP64 run as the node states them, and so does every other compute type. SDPA
-always computes in FP32, whatever the node says. The data-type rules therefore see the raised compute
-type: a node that names FP16 compute is accepted wherever the same node with FP32 compute is, even for a
-pointwise mode whose rule declines FP16 compute.
+By default the GPU reference computes in at least float. A node whose `compute_data_type` is a
+floating-point type narrower than FP32 (FP16, BFP16, or an FP8, FP6 or FP4 type) runs in FP32. FP32 and FP64
+run as the node states them, and so do the integer types, BOOLEAN and UNSET. SDPA always computes in FP32,
+whatever the node says. The data-type rules therefore see the raised compute type: a node that names FP16
+or FP8 compute is accepted wherever the same node with FP32 compute is, even for a pointwise mode whose
+rule declines FP16 compute.
 
 `ReferenceComputePolicy::GRAPH` keeps the node's compute type exactly. Choose the policy when you create
 the executor, or for a whole run with the harness flag:

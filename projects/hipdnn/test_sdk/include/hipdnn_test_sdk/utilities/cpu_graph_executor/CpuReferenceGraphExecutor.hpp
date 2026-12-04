@@ -19,8 +19,9 @@ class CpuReferenceGraphExecutor
 {
 
 public:
-    // `policy` decides the precision a node whose compute type is HALF or BFLOAT16 runs in
-    // (ReferenceComputePolicy.hpp): FLOAT by default, or the node's own with GRAPH.
+    // `policy` decides the precision a node whose compute type is a floating-point type narrower
+    // than FLOAT runs in (ReferenceComputePolicy.hpp): FLOAT by default, or the node's own with
+    // GRAPH.
     explicit CpuReferenceGraphExecutor(ReferenceComputePolicy policy
                                        = ReferenceComputePolicy::AT_LEAST_FLOAT)
         : _policy(policy)

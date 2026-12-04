@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -168,17 +169,28 @@ TEST(TestReferenceComputePolicy, EffectiveComputeTypeRaisesNarrowTypesByDefault)
     constexpr auto POLICY = ReferenceComputePolicy::AT_LEAST_FLOAT;
     static_assert(effectiveComputeType(DataType::HALF, POLICY) == DataType::FLOAT);
     static_assert(effectiveComputeType(DataType::BFLOAT16, POLICY) == DataType::FLOAT);
+    static_assert(effectiveComputeType(DataType::FP8_E4M3, POLICY) == DataType::FLOAT);
+    static_assert(effectiveComputeType(DataType::FP4_E2M1, POLICY) == DataType::FLOAT);
     static_assert(effectiveComputeType(DataType::FLOAT, POLICY) == DataType::FLOAT);
     static_assert(effectiveComputeType(DataType::DOUBLE, POLICY) == DataType::DOUBLE);
+    static_assert(effectiveComputeType(DataType::INT32, POLICY) == DataType::INT32);
 
-    // Every other type, the unset one included, is left for the rule to decide on.
+    // Every floating-point type narrower than FLOAT runs in FLOAT; FLOAT, DOUBLE, the integer
+    // types, BOOLEAN and UNSET are kept.
+    const std::set<DataType> raised = {DataType::HALF,
+                                       DataType::BFLOAT16,
+                                       DataType::FP8_E4M3,
+                                       DataType::FP8_E5M2,
+                                       DataType::FP8_E4M3_FNUZ,
+                                       DataType::FP8_E5M2_FNUZ,
+                                       DataType::FP8_E8M0,
+                                       DataType::FP6_E2M3,
+                                       DataType::FP6_E3M2,
+                                       DataType::FP4_E2M1};
     for(const auto type : EnumValuesDataType())
     {
-        if(type == DataType::HALF || type == DataType::BFLOAT16)
-        {
-            continue;
-        }
-        EXPECT_EQ(effectiveComputeType(type, POLICY), type) << EnumNameDataType(type);
+        const auto expected = raised.count(type) != 0 ? DataType::FLOAT : type;
+        EXPECT_EQ(effectiveComputeType(type, POLICY), expected) << EnumNameDataType(type);
     }
 }
 
@@ -226,7 +238,7 @@ TEST(TestReferenceComputePolicy, ApplyChangesNothingWithoutNarrowCompute)
         {std::vector<DataType>{},
          std::vector<DataType>{DataType::FLOAT},
          std::vector<DataType>{DataType::DOUBLE, DataType::FLOAT},
-         std::vector<DataType>{DataType::UNSET, DataType::INT32, DataType::FP8_E4M3}})
+         std::vector<DataType>{DataType::UNSET, DataType::INT32, DataType::BOOLEAN}})
     {
         const auto graph = pointwiseGraph(computeTypes);
         EXPECT_FALSE(applyReferenceComputePolicy(graph.GetBufferPointer(),
@@ -234,6 +246,21 @@ TEST(TestReferenceComputePolicy, ApplyChangesNothingWithoutNarrowCompute)
                                                  ReferenceComputePolicy::AT_LEAST_FLOAT)
                          .has_value());
     }
+}
+
+TEST(TestReferenceComputePolicy, ApplyRaisesQuantizedComputeAndKeepsIntegerCompute)
+{
+    const std::vector<DataType> computeTypes
+        = {DataType::FP8_E4M3, DataType::INT32, DataType::FP4_E2M1, DataType::UNSET};
+    const auto graph = pointwiseGraph(computeTypes);
+
+    const auto rewritten = applyReferenceComputePolicy(
+        graph.GetBufferPointer(), graph.GetSize(), ReferenceComputePolicy::AT_LEAST_FLOAT);
+
+    ASSERT_TRUE(rewritten.has_value());
+    EXPECT_EQ(nodeComputeTypes(rewritten->data()),
+              (std::vector<DataType>{
+                  DataType::FLOAT, DataType::INT32, DataType::FLOAT, DataType::UNSET}));
 }
 
 TEST(TestReferenceComputePolicy, ApplyRewritesNarrowNodesInACopyAndLeavesTheInput)
@@ -363,6 +390,22 @@ TEST(TestReferenceComputePolicy, ExecutorAcceptsTheGraphUnderBothPolicies)
         CpuReferenceGraphExecutor executor(policy);
         EXPECT_TRUE(executor.isApplicable(buffer.data(), buffer.size())) << toString(policy);
     }
+}
+
+// A node that asks for fp8 compute runs in FLOAT by default, bit for bit like its FLOAT twin; the
+// GRAPH policy keeps fp8 compute, which no reference implements, so the node is declined.
+TEST(TestReferenceComputePolicy, QuantizedComputeRunsInFloatByDefaultAndIsDeclinedUnderGraph)
+{
+    CpuReferenceGraphExecutor floatExecutor;
+    const auto wide = runConvFwd<half>(floatExecutor, DataType::HALF, DataType::FLOAT, 2048.0f);
+    EXPECT_TRUE(sameBits(
+        runConvFwd<half>(floatExecutor, DataType::HALF, DataType::FP8_E4M3, 2048.0f), wide));
+
+    const auto graph = convFwdGraph(DataType::HALF, DataType::FP8_E4M3);
+    auto buffer = bytesOf(graph);
+    EXPECT_TRUE(floatExecutor.isApplicable(buffer.data(), buffer.size()));
+    CpuReferenceGraphExecutor graphExecutor(ReferenceComputePolicy::GRAPH);
+    EXPECT_FALSE(graphExecutor.isApplicable(buffer.data(), buffer.size()));
 }
 
 // NOLINTEND(readability-identifier-naming)

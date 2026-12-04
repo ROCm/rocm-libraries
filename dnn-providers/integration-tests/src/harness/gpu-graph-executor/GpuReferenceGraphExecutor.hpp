@@ -21,9 +21,9 @@ namespace hipdnn_integration_tests::gpu_graph_executor
 // once (GpuReferenceGraphExecutor.cpp) instead of in every translation unit that
 // needs a GPU reference.
 //
-// `policy` decides the precision a node whose compute type is HALF or BFLOAT16 runs in
-// (hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp): FLOAT by default, or the node's own
-// with GRAPH. It is applied when a graph enters isApplicable() and execute().
+// `policy` decides the precision a node whose compute type is a floating-point type narrower than
+// FLOAT runs in (hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp): FLOAT by default, or the
+// node's own with GRAPH. It is applied when a graph enters isApplicable() and execute().
 class GpuReferenceGraphExecutor : public IReferenceGraphExecutor
 {
 public:

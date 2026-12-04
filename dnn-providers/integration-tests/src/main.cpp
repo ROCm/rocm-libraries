@@ -133,10 +133,11 @@ int main(int argc, char** argv) noexcept
                   "Can also be set via HIPDNN_TEST_REFERENCE_EXECUTOR env var.");
         parser.add_argument("--reference-compute")
             .help("Precision the reference executors compute in for nodes whose compute type is "
-                  "half or bfloat16: 'float' (default; computed in float, the references being "
-                  "the oracle the engines are compared against) or 'graph' (the node's own "
-                  "compute type). Float and double compute types are never changed. Can also be "
-                  "set via HIPDNN_TEST_REFERENCE_COMPUTE env var.");
+                  "a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): "
+                  "'float' (default; computed in float, the references being the oracle the "
+                  "engines are compared against) or 'graph' (the node's own compute type). "
+                  "Float, double, integer, boolean and unset compute types are never changed. "
+                  "Can also be set via HIPDNN_TEST_REFERENCE_COMPUTE env var.");
         parser.add_argument("--generate-support-matrix")
             .default_value(std::string("support_matrix.md"))
             .implicit_value(std::string("support_matrix.md"))

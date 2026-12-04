@@ -19,29 +19,54 @@
 namespace hipdnn_test_sdk::utilities
 {
 
-/// The precision a reference executor computes in for a node whose compute type is narrower than
-/// float. Both reference executors (CPU and GPU) take one; it is applied once, when a graph enters
-/// the executor, by rewriting the node compute types of a copy of the graph.
+/// The precision a reference executor computes in for a node whose compute type is a
+/// floating-point type narrower than float. Both reference executors (CPU and GPU) take one; it is
+/// applied once, when a graph enters the executor, by rewriting the node compute types of a copy of
+/// the graph.
 enum class ReferenceComputePolicy
 {
-    /// A node compute type of HALF or BFLOAT16 runs in FLOAT. FLOAT, DOUBLE and every other type
-    /// are kept as the node states them. The default: a reference is the oracle an engine is
-    /// compared against, and half-precision accumulation makes it noisier than the engines.
+    /// A node compute type that is a floating-point type narrower than FLOAT (HALF, BFLOAT16 and
+    /// the fp8, fp6 and fp4 types) runs in FLOAT. FLOAT and DOUBLE are kept, and so are the integer
+    /// types, BOOLEAN and UNSET, whose arithmetic is not a rounding question. The default: a
+    /// reference is the oracle an engine is compared against, and low-precision accumulation makes
+    /// it noisier than the engines.
     AT_LEAST_FLOAT,
     /// The node's compute type exactly as the graph states it.
     GRAPH,
 };
+
+/// True for the floating-point data types narrower than FLOAT: HALF, BFLOAT16 and the fp8, fp6 and
+/// fp4 types.
+constexpr bool isFloatingPointNarrowerThanFloat(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    switch(type)
+    {
+    case DataType::HALF:
+    case DataType::BFLOAT16:
+    case DataType::FP8_E4M3:
+    case DataType::FP8_E5M2:
+    case DataType::FP8_E4M3_FNUZ:
+    case DataType::FP8_E5M2_FNUZ:
+    case DataType::FP8_E8M0:
+    case DataType::FP6_E2M3:
+    case DataType::FP6_E3M2:
+    case DataType::FP4_E2M1:
+        return true;
+    default:
+        return false;
+    }
+}
 
 /// The compute type a node with compute type `compute` runs in under `policy`.
 constexpr hipdnn_flatbuffers_sdk::data_objects::DataType
     effectiveComputeType(hipdnn_flatbuffers_sdk::data_objects::DataType compute,
                          ReferenceComputePolicy policy)
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
     if(policy == ReferenceComputePolicy::AT_LEAST_FLOAT
-       && (compute == DataType::HALF || compute == DataType::BFLOAT16))
+       && isFloatingPointNarrowerThanFloat(compute))
     {
-        return DataType::FLOAT;
+        return hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
     }
     return compute;
 }
