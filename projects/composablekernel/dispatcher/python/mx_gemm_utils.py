@@ -403,7 +403,12 @@ class MxGemmKernelConfig:
             self.datatype,
             self.layout,
             pipeline,
-            self.epilogue or _default_epilogue(pipeline),
+            self.epilogue
+            or (
+                "tdm"
+                if pipeline in ("comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled")
+                else "cshuffle"
+            ),
             self.scheduler,
             str(self.pad_m),
             str(self.pad_n),
@@ -415,20 +420,30 @@ class MxGemmKernelConfig:
         parts.append(f"{self.warp_m}x{self.warp_n}x{self.warp_k}")
         parts.append(f"{self.warp_tile_m}x{self.warp_tile_n}x{self.warp_tile_k}")
         name = "_".join(parts)
-        extension = mx_pipeline_extension(pipeline)
-        if extension is not None:
+        try:
+            extension = mx_pipeline_extension(pipeline)
+        except Exception:  # noqa: BLE001  (the codegen, which loads the extensions, is absent)
+            extension = None
+        if extension is not None or self.tuning:
             name += self._fallback_tuning_suffix(extension)
         return name
 
     def _fallback_tuning_suffix(self, extension) -> str:
-        """The codegen's tuning suffix of the pipeline's extension, else a hash of the tuning."""
-        try:
-            return extension.name_suffix(
-                self._tile_config(), self.tuning, self.datatype, self.datatype, "fp16"
-            )
-        except Exception:  # noqa: BLE001
-            key = json.dumps(self.tuning or {}, sort_keys=True, default=list)
-            return "_t" + hashlib.sha1(key.encode()).hexdigest()[:8]
+        """The codegen's tuning suffix of the pipeline's extension, else (no extension loaded,
+        or its suffix fails) a hash of the tuning."""
+        if extension is not None:
+            try:
+                return extension.name_suffix(
+                    self._tile_config(),
+                    self.tuning,
+                    self.datatype,
+                    self.datatype,
+                    "fp16",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        key = json.dumps(self.tuning or {}, sort_keys=True, default=list)
+        return "_t" + hashlib.sha1(key.encode()).hexdigest()[:8]
 
     def is_valid(self) -> bool:
         # Unbound configs can be checked without detecting or selecting a device.
