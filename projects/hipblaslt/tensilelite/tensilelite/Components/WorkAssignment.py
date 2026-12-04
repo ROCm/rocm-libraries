@@ -197,6 +197,8 @@ class WorkAssignment(Component):
         queue = self.kernel["WorkAssignment"] == "DynamicWorkQueue" and not debug
         if not (multiWave or epilogue or cluster or queue):
             return always, beforeReentry
+        if cluster and self.earlyTileCloseArrive(writer, kernel):
+            return always, beforeReentry
 
         # Preserve the epilogue's exit fence; it also covers re-entry.
         fence = always if epilogue else beforeReentry
@@ -224,6 +226,47 @@ class WorkAssignment(Component):
             if debug:
                 beforeReentry.add(skipArrive)
         return always, beforeReentry
+
+    def earlyTileCloseArrive(self, writer, kernel):
+        """Move the tile handoff (LDS drain, local barrier, elected cluster arrive) to
+        right after endSummation, or return False to keep it at the tile close.
+
+        The arrive tells the peers this workgroup no longer reads the LDS their
+        multicast loads for the next tile write, and the local barrier hands this
+        workgroup's own banks to its next-tile loads. Every compute LDS read of a
+        tile is done by endSummation, so the handoff can go there unless the store
+        path still touches LDS (StreamK arrival mailbox, LocalSplitU reduction,
+        epilogue vectors, StoreRemap, TDM store), or a path reaches the close
+        without passing here: then it stays at the close. The arrive keeps the
+        close's guard, so each tile still arrives once, only when a next tile will
+        wait for it; the local fence runs on every tile, which also serves the debug
+        loop's re-entry after the last tile.
+        """
+        site = writer.states.tileCloseArriveSite
+        if site is None:
+            return False
+        body, early = site
+        if early.items():
+            return True
+        items = body.items()
+        at = next(i for i, item in enumerate(items) if item is early)
+        insts = lambda part: (inst for item in part
+                              for inst in (item.flatitems() if isinstance(item, Module) else [item]))
+        if any(str(inst).lstrip().startswith(("ds_", "tensor_")) for inst in insts(items[at + 1:])):
+            return False
+        # Every path into the close must pass here (StreamK cluster alpha-zero
+        # non-owners branch to it from the tile start).
+        if any("PersistentLoopClose" in str(inst) for inst in insts(items[:at])):
+            return False
+        partition = Component.TileProcessingStrategy.find(writer).staticPartition()
+        skip = Label(writer.labels.getNameInc('PersistentMC_SkipEarlyTileArrive'), '')
+        early.add(SWaitCnt(dscnt=0, comment="finish the tile's LDS reads"))
+        early.add(SBarrier(comment="hand compute LDS back to persistent TDM prefetch"))
+        early.add(SCmpGeU32(src0=sgpr(partition.cursor), src1=sgpr(partition.bound), comment='no next tile: nothing to arrive for'))
+        early.add(SCBranchSCC1(labelName=skip.getLabelName()))
+        self._clusterElectArriveSignal(writer, early, labelBase='PersistentMC_SkipTileSignal', electTag='PersistentMulticastTileElect')
+        early.add(skip)
+        return True
 
     def persistentPrimedEntryClusterWait(self, writer, kernel):
         """Pair the tile-close arrive on a primed tile, whose first-load wait is skipped."""
