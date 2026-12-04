@@ -147,6 +147,9 @@
       ],
       "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
         "rocke_library_conv_fwd_aot_packaging_pytest"
+      ],
+      "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
+        "rocke_conv_direct_pp_mfma_host"
       ]
     },
     "seconds": {
@@ -164,6 +167,7 @@
       "rocke_conv_direct_dw_dgrad_host": 0.01,
       "rocke_conv_direct_fwd_flex_mfma_host": 0.0,
       "rocke_conv_direct_fwd_pp_mfma_host": 0.0,
+      "rocke_conv_direct_pp_mfma_host": 0.0,
       "rocke_conv_direct_wgrad_refusals_host": 0.01,
       "rocke_conv_gpu_gfx942_pytest": 17.7,
       "rocke_conv_gpu_gfx950_pytest": 0.53,
@@ -993,6 +997,9 @@
       "Windows x64 installed host tests without pybind (Clang 22.1.8, Python 3.14), unsharded, 2026-11-28": [
         "rocke_gfx950_attention_dense_builder_host",
         "rocke_library_gfx950_dense_builder_pytest"
+      ],
+      "Windows hipdnn-superbuild-ci.yml HipDNN Windows Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
+        "rocke_conv_direct_pp_mfma_host"
       ]
     },
     "seconds": {
@@ -1010,6 +1017,7 @@
       "rocke_conv_direct_dw_dgrad_host": 0.14,
       "rocke_conv_direct_fwd_flex_mfma_host": 0.12,
       "rocke_conv_direct_fwd_pp_mfma_host": 0.12,
+      "rocke_conv_direct_pp_mfma_host": 0.08,
       "rocke_conv_direct_wgrad_refusals_host": 0.12,
       "rocke_conv_gpu_gfx942_pytest": 0.66,
       "rocke_conv_gpu_gfx950_pytest": 0.65,

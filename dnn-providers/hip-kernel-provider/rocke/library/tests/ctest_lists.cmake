@@ -125,6 +125,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_direct_depthwise_fwd_cpl.py"
     "test_conv_direct_grouped_backend_parity.py"
     "test_conv_engine_bridge_sched.py"
+    "test_conv_engine_bridge_python_lowerer.py"
+    "test_direct_lds_dma_mfma_caps.py"
     "test_direct_wgrad_specs.py"
     "test_conv_gradient_contract.py"
     "test_builder_signature_contract.py"
