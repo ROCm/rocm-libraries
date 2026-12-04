@@ -147,6 +147,29 @@ inline void forEachVgprOperandField(const StinkyInstruction& inst, Callback&& ca
     }
 }
 
+/// The source a matrix instruction adds into, src2, as the index into
+/// getSrcRegs() that forEachVgprOperandField gives it; none when C is not a
+/// source. A v_swmmac reads and writes its destination, which is its
+/// accumulator, and its src2 is the sparse index.
+///
+/// By encoding field rather than by operand number or mnemonic: the position
+/// of src2 is a property of the format, and a new matrix opcode should not
+/// need a rule edited.
+inline std::optional<size_t> matrixAccumulatorSource(const StinkyInstruction& inst) {
+    const HwInstDesc* desc = inst.getHwInstDesc();
+    if (desc == nullptr) return std::nullopt;
+    std::optional<size_t> accumulator;
+    size_t srcIdx = 0;
+    for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields) {
+        if (field.isReadWrite) return std::nullopt;
+        if (field.isDest) continue;
+        if (field.encodeField == EncodeField::src2) accumulator = srcIdx;
+        ++srcIdx;
+    }
+    if (accumulator.has_value() && *accumulator >= inst.getSrcRegs().size()) return std::nullopt;
+    return accumulator;
+}
+
 /// Calls \p callback with each VGPR operand of \p inst that its own field cannot
 /// name: the operand, its index, and whether it is a destination.
 ///

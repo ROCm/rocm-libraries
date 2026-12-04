@@ -157,8 +157,12 @@ class SSALiveIntervals {
     /// a destination starting at its instruction's 'u' point rather than its 'd'
     /// point makes it overlap the sources dying there.
     ///
-    /// Widening only -- a value already live at or before its override is left
-    /// alone -- so a segment can never be inverted and no range can shrink.
+    /// The segment widened is the first to start after the given slot, which
+    /// is the definition's when the slot is its instruction's 'u' point, as
+    /// early clobber gives it, whichever segment comes first in slot order.
+    ///
+    /// Widening only -- a value already live at its override is left alone --
+    /// so a segment can never be inverted and no range can shrink.
     static SSALiveIntervals withEarlierStarts(
         const SSALiveIntervals& base,
         std::span<const std::pair<SSAValueID, SlotIndex>> earliestStart);
@@ -171,7 +175,8 @@ class SSALiveIntervals {
     /// that instruction's 'd' point, the source overlaps every destination
     /// written there and nothing else.
     ///
-    /// Widening only -- a value already live at its slot is left alone.
+    /// Widening only -- a value already live at its slot is left alone, and
+    /// so is one listed at a slot past the function.
     static SSALiveIntervals withLiveAt(const SSALiveIntervals& base,
                                        std::span<const std::pair<SSAValueID, SlotIndex>> liveAt);
 

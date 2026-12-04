@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "stinkytofu/ir/asm/RegisterKey.hpp"
@@ -39,12 +40,33 @@ struct TupleRun {
 /// A block argument and the incoming values that must share its colour until
 /// copy insertion exists.
 struct AffinitySet {
-    std::vector<SSAValueID> members;
+    /// What asks the members for one register, for a refusal to name.
+    enum class Origin : uint8_t {
+        /// A merge and its incoming values.
+        Merge,
+        /// The value an operand reads and the one it writes.
+        ReadWrite,
+        /// A source \p rule's instruction writes over in place, and its
+        /// destination (limitsOverlap).
+        InPlace,
+        /// A tie \p rule adds (addRelations).
+        Rule,
+    };
 
+    std::vector<SSAValueID> members;
+    Origin origin = Origin::Merge;
+    /// The rule, for InPlace and Rule.
+    std::string_view rule;
+
+    /// The members are the constraint; where it came from changes nothing.
     bool operator==(const AffinitySet& other) const {
         return members == other.members;
     }
 };
+
+/// What asks \p set's members for one register, as a refusal names it: "a
+/// merge and its incoming values", or the rule that asked.
+STINKYTOFU_EXPORT std::string describeAffinity(const AffinitySet& set);
 
 /// Two values an architecture rule would rather see placed in some relation to
 /// each other: sharing a register, avoiding one, avoiding a bank.
