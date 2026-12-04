@@ -8,15 +8,11 @@
 #include <cstdint>
 #include <cstring>
 #include <roc/hostnumerics/scalar_storage.hpp>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
-#include <type_traits>
 
 namespace roc::hostnumerics::detail {
-// Internal codecs for offsets in a Tensor whose constructor has validated the
-// full layout and backing storage, or a fixed scalar scratch buffer. These omit
-// structural checks; numerical conversions follow decodeScalar's and
-// encodeScalar's caller preconditions.
+// Internal codecs for offsets in validated storage. The decode target must be
+// able to represent every value of the encoded type.
 // Copies one complete scalar encoding, including a packed element spanning two bytes.
 inline void preparedCopyBitRange(std::span<const std::byte> source, uint64_t sourceBitOffset,
                                  std::span<std::byte> destination, uint64_t destinationBitOffset,
@@ -47,22 +43,5 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
         std::memcpy(&code, storage.data() + static_cast<size_t>(bits / 8), sizeof(code));
     return decodeScalarCode<Tag, Target>(code, options);
 }
-template <typename Tag, NativeScalar Source>
-ScalarCode<Tag> encodeCheckedScalarCode(Source value, const ScalarConversionOptions& options) {
-    if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
-                  Tag::type == ScalarType::E8M0)
-        requireEncodableValue(Tag::type, value);
-    return encodeScalarCode<Tag>(value, options);
-}
 
-template <typename Tag, typename Source>
-void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value,
-                               const ScalarConversionOptions& options) {
-    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
-    const ScalarCode<Tag> code = encodeCheckedScalarCode<Tag>(value, options);
-    if constexpr (std::is_void_v<typename Tag::Storage>)
-        writePackedCode(storage, bits, Tag::storageBits, code);
-    else
-        std::memcpy(storage.data() + static_cast<size_t>(bits / 8), &code, sizeof(code));
-}
 }  // namespace roc::hostnumerics::detail

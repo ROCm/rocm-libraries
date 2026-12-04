@@ -4,12 +4,14 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <roc/hostnumerics/storage_size.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -21,31 +23,64 @@
 #include "detail/tensor_storage.hpp"
 
 namespace roc::hostnumerics {
-namespace {
 // Indices is an IndexRange or a std::set of flat indices.
 template <typename Indices>
-void copySelectedElementsToEncodedStorage(const Tensor& source, std::span<std::byte> destination,
-                                          const Indices& indices, const Permutation& order) {
-    const size_t required = storageBytesForLayout(source.type(), source.layout());
+void Tensor::copySelectedElementsToEncodedStorageImpl(std::span<std::byte> destination,
+                                                      const Indices& indices,
+                                                      const Permutation& order) const {
+    const size_t required = storageBytesForLayout(type(), layout());
     if (destination.size() < required)
         throw std::runtime_error("Tensor copy destination storage is too small.");
-    if (detail::byteRangesOverlap(source.rawEncodedBackingStorage(), destination)) {
-        const Tensor staged(source.type(), source.layout());
-        copySelectedElementsToEncodedStorage(source, staged.rawEncodedBackingStorage(), indices,
-                                             order);
-        copySelectedElementsToEncodedStorage(staged, destination, indices, order);
+    const size_t selectedCount = [&] {
+        if constexpr (std::is_same_v<Indices, IndexRange>)
+            return indices.count();
+        else
+            return indices.size();
+    }();
+    const auto source = rawEncodedBackingStorage().first(required);
+    destination = destination.first(required);
+    if (selectedCount == 0 || source.data() == destination.data()) {
+        shape().validateCoordinateSelection(indices, order);
         return;
     }
 
-    const uint16_t bits = scalarTypeInfo(source.type()).storageBits;
-    source.shape().forEachCoordinate(indices, order, [&](std::span<const size_t> coordinates) {
-        const uint64_t offset = detail::preparedBitOffset(
-            source.type(), detail::preparedElementOffset(source.layout(), coordinates));
-        detail::preparedCopyBitRange(source.rawEncodedBackingStorage(), offset, destination, offset,
+    const uint16_t bits = scalarTypeInfo(type()).storageBits;
+    const auto forEachBitOffset = [&](auto&& copyElement) {
+        shape().forEachCoordinate(indices, order, [&](std::span<const size_t> coordinates) {
+            copyElement(detail::preparedBitOffset(
+                type(), detail::preparedElementOffset(layout(), coordinates)));
+        });
+    };
+    if (!detail::byteRangesOverlap(source, destination)) {
+        forEachBitOffset([&](uint64_t offset) {
+            detail::preparedCopyBitRange(source, offset, destination, offset, bits);
+        });
+        return;
+    }
+
+    shape().validateCoordinateSelection(indices, order);
+    // Repeated offsets can make the selected encodings larger than the addressed span.
+    // Keep their original offsets in scratch when that uses less storage.
+    size_t scratchBytes = required;
+    if (selectedCount <= std::numeric_limits<uint64_t>::max() / bits) {
+        const uint64_t selectedBits = static_cast<uint64_t>(selectedCount) * bits;
+        const uint64_t selectedBytes = selectedBits / 8 + (selectedBits % 8 != 0);
+        if (selectedBytes < scratchBytes) scratchBytes = static_cast<size_t>(selectedBytes);
+    }
+    const bool compact = scratchBytes < required;
+    std::vector<std::byte> staged(scratchBytes);
+    uint64_t stagedOffset = 0;
+    forEachBitOffset([&](uint64_t offset) {
+        detail::preparedCopyBitRange(source, offset, staged, compact ? stagedOffset : offset, bits);
+        if (compact) stagedOffset += bits;
+    });
+    stagedOffset = 0;
+    forEachBitOffset([&](uint64_t offset) {
+        detail::preparedCopyBitRange(staged, compact ? stagedOffset : offset, destination, offset,
                                      bits);
+        if (compact) stagedOffset += bits;
     });
 }
-}  // namespace
 
 Tensor::Tensor(ScalarType type, Shape shape)
     : Tensor(type, Layout::contiguousLastDimensionFastest(shape)) {}
@@ -118,13 +153,13 @@ void Tensor::copyLogicalElementsToEncodedStorage(std::span<std::byte> destinatio
 void Tensor::copySelectedElementsToEncodedStorage(std::span<std::byte> destination,
                                                   const IndexRange& indices,
                                                   const Permutation& order) const {
-    ::roc::hostnumerics::copySelectedElementsToEncodedStorage(*this, destination, indices, order);
+    copySelectedElementsToEncodedStorageImpl(destination, indices, order);
 }
 
 void Tensor::copySelectedElementsToEncodedStorage(std::span<std::byte> destination,
                                                   const std::set<size_t>& indices,
                                                   const Permutation& order) const {
-    ::roc::hostnumerics::copySelectedElementsToEncodedStorage(*this, destination, indices, order);
+    copySelectedElementsToEncodedStorageImpl(destination, indices, order);
 }
 
 Tensor Tensor::copySelectedElements(std::span<const size_t> linearIndices,
@@ -153,7 +188,8 @@ void Tensor::copyLogicalElementsFrom(const Tensor& source) const {
     if (sameLayout && rawEncodedBackingStorage().data() == source.rawEncodedBackingStorage().data())
         return;
     if (!sameLayout && !detail::hasProvablyDistinctElementOffsets(layout()))
-        throw std::runtime_error("Tensor copy requires non-overlapping destination elements.");
+        throw std::runtime_error(
+            "Tensor copy cannot prove that the destination offsets are distinct.");
     if (detail::byteRangesOverlap(rawEncodedBackingStorage(), source.rawEncodedBackingStorage())) {
         Tensor staged(source.type(), source.layout());
         staged.copyLogicalElementsFrom(source);
@@ -247,7 +283,7 @@ Tensor Tensor::copyConvertedTo(ScalarType destinationType, Layout destinationLay
     if (destinationLayout != layout() &&
         !detail::hasProvablyDistinctElementOffsets(destinationLayout))
         throw std::runtime_error(
-            "Tensor conversion requires non-overlapping destination elements when relayouting.");
+            "Tensor conversion cannot prove that the destination offsets are distinct.");
 
     const bool fullyWritesBackingStorage =
         !scalarTypeInfo(destinationType).isPacked() && destinationLayout.offset() == 0 &&
