@@ -100,7 +100,7 @@ endif()
 # rocm-cmake contains common cmake code for rocm projects to help setup and install
 include(dependencies)
 
-set ( VERSION_STRING "3.9.0" )
+set ( VERSION_STRING "3.10.0" )
 rocm_setup_version( VERSION ${VERSION_STRING} )
 
 option( BUILD_VERBOSE "Output additional build information" OFF )
@@ -219,7 +219,7 @@ endif( )
 
 # Package specific CPACK vars
 if(NOT USE_CUDA)
-  set(rocblas_minimum 5.9.0)
+  set(rocblas_minimum 5.10.0)
   set(rocsolver_minimum 3.33.0)
   rocm_package_add_dependencies(SHARED_DEPENDS "rocblas >= ${rocblas_minimum}" "rocsolver >= ${rocsolver_minimum}")
   rocm_package_add_rpm_dependencies(STATIC_DEPENDS "rocblas-static-devel >= ${rocblas_minimum}" "rocsolver-static-devel >= ${rocsolver_minimum}")
