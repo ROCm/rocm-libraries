@@ -454,7 +454,6 @@ TEST_F(GreedyAllocatorTest, ARefusalAdvisesWhoHoldsEachRegisterItNeeded) {
     ASSERT_FALSE(advice.empty());
     EXPECT_EQ(advice.regClass, RegType::V);
     EXPECT_EQ(advice.width, 1u);
-    EXPECT_FALSE(advice.capped);
     EXPECT_FALSE(advice.ceiling.has_value());
     ASSERT_EQ(advice.members.size(), 1u);
     // The dispatch wrote v0, so the live-in there cannot move, while nothing
@@ -645,7 +644,7 @@ TEST_F(GreedyAllocatorTest, ACappedBlockTakesItsBankBeforeOthersCanFillIt) {
 TEST_F(GreedyAllocatorTest, ACappedRefusalIsAdvisedUnderItsCeiling) {
     // Two scale pairs need four registers of the first bank and two are left,
     // v251 and v252, so the pair placed second is refused in the capped phase.
-    // The advice says it was capped, and names the first pair as what holds
+    // The advice gives its ceiling, and names the first pair as what holds
     // the one base the second could take.
     BasicBlock* entry = block("entry");
     defineVgprs(entry, /*base=*/130, /*count=*/2);
@@ -660,12 +659,19 @@ TEST_F(GreedyAllocatorTest, ACappedRefusalIsAdvisedUnderItsCeiling) {
     SplitAdvice advice;
     advising.splitAdvice = &advice;
 
+    // The freedom order has no capped phase and refuses the pair in its queue,
+    // but its advice gives the same ceiling.
+    FreedomOrderedGreedyAllocator freedom;
+    const Expected<AllocationResult> queued = freedom.allocate(advising);
+    ASSERT_TRUE(queued.hasError());
+    EXPECT_FALSE(contains(queued.getError(), "at or below index 255")) << queued.getError();
+    EXPECT_EQ(advice.ceiling, std::optional<uint32_t>(kVgprBankSize - 1));
+
     GreedyAllocator allocator;
     const Expected<AllocationResult> result = allocator.allocate(advising);
     ASSERT_TRUE(result.hasError());
     EXPECT_TRUE(contains(result.getError(), "at or below index 255")) << result.getError();
     ASSERT_FALSE(advice.empty());
-    EXPECT_TRUE(advice.capped);
     EXPECT_EQ(advice.ceiling, std::optional<uint32_t>(kVgprBankSize - 1));
     EXPECT_EQ(advice.width, 2u);
     ASSERT_EQ(advice.bases.size(), 1u);

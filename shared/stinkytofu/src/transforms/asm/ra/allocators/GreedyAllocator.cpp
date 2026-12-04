@@ -817,20 +817,18 @@ class Greedy {
 
     /// Write down what stopped \p block for a split planner: at every base it
     /// could reach, which values hold the registers it needs and where they
-    /// meet it, the closest base first. \p capped says it was refused under its
-    /// ceiling.
+    /// meet it, the closest base first.
     ///
     /// Skipped for a run that folded, for the reason refusalDetail is: the
     /// caller retries it without folding, so the advice has to come from the
     /// run whose refusal is returned.
-    void adviseSplit(const Block& block, bool capped) const {
+    void adviseSplit(const Block& block) const {
         SplitAdvice* advice = context_.splitAdvice;
         if (advice == nullptr || foldedAny_) return;
         *advice = {};
         advice->regClass = block.regClass;
         advice->width = block.width;
         advice->ceiling = block.maxIndex;
-        advice->capped = capped;
         for (const Member& member : block.members)
             advice->members.emplace_back(member.value, member.offset);
 
@@ -1041,7 +1039,7 @@ class Greedy {
         for (size_t index : capped) {
             Block& block = blocks_[index];
             if (tryPlace(block)) continue;
-            adviseSplit(block, /*capped=*/true);
+            adviseSplit(block);
             // Distinct from the pressure refusal below: nothing has been placed
             // here except pinned blocks, so the reachable bank really is full
             // rather than merely full by the time this block was reached.
@@ -1103,7 +1101,7 @@ class Greedy {
 
             const std::optional<uint32_t> evictBase = findEvictableBase(block);
             if (!evictBase.has_value() || evictionBudget == 0) {
-                adviseSplit(block, /*capped=*/false);
+                adviseSplit(block);
                 return refuse(block,
                               "no " + regTypeToString(block.regClass) + " register is free for " +
                                   valueName(block.leader) +

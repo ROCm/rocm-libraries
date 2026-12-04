@@ -115,6 +115,21 @@ AllocationRule tieWritesOfV2() {
     return rule;
 }
 
+/// v_add_f32 reads its first source after it starts writing, as a matrix
+/// instruction reads A, so that source stays live through the write.
+AllocationRule addReadsLate() {
+    AllocationRule rule;
+    rule.name = "AddReadsLate";
+    rule.description = "v_add_f32 reads its first source after it writes";
+    rule.status = RuleStatus::Active;
+    rule.limitsOverlap = [](const StinkyInstruction& inst, const OperandValues& values,
+                            OperandOverlap& overlap) {
+        if (inst.getUnifiedOpcode() != GFX::v_add_f32) return;
+        for (const SSAValueID id : values(0, /*isDest=*/false)) overlap.readLate.push_back(id);
+    };
+    return rule;
+}
+
 StinkyInstruction* vMov(BasicBlock* bb, int dest) {
     AsmIRBuilder builder(*bb, kRaTestArch);
     StinkyInstruction* mov = builder.create(getMCIDByUOp(GFX::v_mov_b32, kRaTestArch));
@@ -432,6 +447,31 @@ TEST_F(LiveRangeSplitTest, AMergeSplitInsideALoopIsRefused) {
     EXPECT_TRUE(split.mergeRefused);
     EXPECT_TRUE(contains(
         split.refusal, "a merge split of v2 at the end of ^outer is refused: ^outer is in a loop"))
+        << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, AMergeSplitWhoseInputIsLiveIntoAnotherSuccessorIsRefused) {
+    // The tie across the edge, with the entry also branching to a block that
+    // reads x. Lifted again, the copy would take x's place on that edge too,
+    // and meet there what x meets, still tied to the loop's merge.
+    BasicBlock* entry = block("entry");
+    BasicBlock* loop = block("loop");
+    BasicBlock* side = block("side");
+    BasicBlock* exit = block("exit");
+    func->addEdge(entry, loop);
+    func->addEdge(entry, side);
+    func->addEdge(loop, loop);
+    func->addEdge(loop, exit);
+    buildTieAcrossTheEdge(entry, loop);
+    readLane(side, 7, 2);
+    readLane(exit, 6, 2);
+    const SplitPlan split = plan(AllocationRules({pinBelow(2)}));
+
+    ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
+    EXPECT_TRUE(contains(split.refusal,
+                         "is live into ^side too, where its copy would still be "
+                         "tied to the merge"))
         << split.refusal;
 }
 
@@ -850,6 +890,51 @@ TEST_F(LiveRangeSplitTest, ALocalSplitAfterASpanClosesIsPlaced) {
 
     EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
     EXPECT_EQ(split.where, entry);
+}
+
+TEST_F(LiveRangeSplitTest, APointThatCopiesNothingDoesNotRefuseALocalSplit) {
+    // The add reads x late, so x outlives y, which dies there, by the add's
+    // write. The point after their meeting is the read after the add, under the
+    // narrowed EXEC, but x is not live there: it copies nothing, so only the
+    // copy of x before y is planned.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* x = vMov(entry, 0);
+    const StinkyInstruction* y = vMov(entry, 1);
+    narrowExec(entry);
+    createVAddInBlock(entry, kRaTestArch, 5, 0, 1);
+    readLane(entry, 4, 5);
+    restoreExec(entry);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func, RegClassSet::only(RegType::V), {},
+                          AllocationRules({addReadsLate()}));
+    const SplitPlan split =
+        planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}, {2, {}}}), /*splitAll=*/true);
+
+    ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_EQ(*split.kind, SplitKind::Local);
+    EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
+    ASSERT_EQ(split.points.size(), 1u) << describeSplitPlan(split);
+    EXPECT_EQ(split.points.front().before, y);
+}
+
+TEST_F(LiveRangeSplitTest, AnAdviceWithACeilingIsCappedWhicheverPhaseRefusedIt) {
+    // greedy-compact-freedom refuses a capped block in its queue, as if by
+    // pressure. The ceiling still says what confines it, so the plan names it
+    // and, outside split=all, the use split that would lift the cap.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    const StinkyInstruction* x = vMov(entry, 2);
+    readLane(entry, 4, 2);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    SplitAdvice advice = adviceFor(idOf(x), {{0, {idOf(y)}}});
+    advice.ceiling = 255;
+    const SplitPlan split = planWith(setup, advice);
+
+    EXPECT_TRUE(contains(split.subject, "(1 unit, capped at v255)")) << split.subject;
+    ASSERT_TRUE(split.kind.has_value()) << describeSplitPlan(split);
+    EXPECT_EQ(*split.kind, SplitKind::Use) << describeSplitPlan(split);
 }
 
 TEST_F(LiveRangeSplitTest, ALocalCopyDoesNotSeparateAnSGetpcFromTheInstructionAfterIt) {

@@ -86,10 +86,9 @@ struct SplitAdvice {
     /// The failed block's members, each at its offset from the block's base.
     std::vector<std::pair<SSAValueID, uint32_t>> members;
     uint32_t width = 0;
-    /// The tightest index any member may occupy.
+    /// The tightest index any member may occupy. A block with one is capped,
+    /// whichever phase of an allocator refused it.
     std::optional<uint32_t> ceiling;
-    /// Refused under its ceiling, before the queue, rather than by pressure.
-    bool capped = false;
     /// Every base it could take that values only occupy, the closest first.
     /// Bases where a pinned value blocks a register come last; then fewest
     /// registers blocked, fewest values holding them, fewest points those
