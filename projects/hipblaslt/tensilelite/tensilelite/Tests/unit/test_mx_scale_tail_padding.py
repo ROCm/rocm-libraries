@@ -3,11 +3,11 @@
 
 import pytest
 
-from test_segment_interleave_policy import (
-    _execute_scale_addresses,
-    _gp_gfx1250,
-    derive,
-)
+import test_segment_interleave_policy as segment_interleave_policy
+
+# Expose the shared fixtures for pytest discovery in this module.
+_gp_gfx1250 = segment_interleave_policy._gp_gfx1250
+derive = segment_interleave_policy.derive
 
 
 @pytest.mark.parametrize("source_swap", [False, True])
@@ -22,6 +22,10 @@ def test_mx_scale_tail_crosses_padding_blocks(
 
     # One K step covers half a padding block, so the second increment must
     # include padding even when the generated tail body has only one iteration.
+    # The K tail loop is kept (no tail folding) so its increments can be read.
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
     stride = 128
     block = 2 * stride
     sol, out = derive(
@@ -54,7 +58,8 @@ def test_mx_scale_tail_crosses_padding_blocks(
         initial = f"s_mov_b32 s[sgprOrigLoopCounter], {step * 128}\n"
         for idx, offset in enumerate(offsets):
             initial += f"v_mov_b32 v[vgprLocalReadAddr{tc}+{idx}], {offset}\n"
-        registers, normalized = _execute_scale_addresses(initial + increments[0], 0)
+        registers, normalized = segment_interleave_policy._execute_scale_addresses(
+            initial + increments[0], 0)
         offsets = [registers[normalized(f"v[vgprLocalReadAddr{tc}+{idx}]")]
                    for idx in range(num_addresses)]
         # Independent writer layout: insert 16 bytes after each full block.
