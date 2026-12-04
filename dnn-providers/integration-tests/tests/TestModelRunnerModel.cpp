@@ -856,8 +856,8 @@ TEST(TestModelRunnerTiers, PinsCompleteFromPlainBaseAndRunInTheirTierAndHigher)
     const std::vector<mr::Pin> pins = mr::parsePins(model,
                                                     R"(
 pins:
-  - {id: P1, tier: standard, reason: r, ticket: T-1, values: {mask: present}}
-  - {id: P2, tier: quick, reason: r, ticket: T-2, engines: [E1], values: {dtype: fp16}}
+  - {id: P1, tier: standard, reason: r, values: {mask: present}}
+  - {id: P2, tier: quick, reason: r, engines: [E1], values: {dtype: fp16}}
 )",
                                                     "unit");
     ASSERT_EQ(pins.size(), 2u);
@@ -897,12 +897,10 @@ pins:
     EXPECT_EQ(early.size(), standardCount - 2 + 1);
     EXPECT_FALSE(early.generatedPosition(standardCount - 2));
     EXPECT_EQ(pins[early.pinIndex(standardCount - 2)].id, "P1");
-    EXPECT_THROW(
-        mr::parsePins(
-            model,
-            "pins: [{id: P, tier: quick, reason: r, ticket: t, values: {mask_kind: band}}]",
-            "unit"),
-        std::runtime_error);
+    EXPECT_THROW(mr::parsePins(model,
+                               "pins: [{id: P, tier: quick, reason: r, values: {mask_kind: band}}]",
+                               "unit"),
+                 std::runtime_error);
 }
 
 TEST(TestModelRunnerTiers, PinEnginesParsePlainListPerGpuAndPerGpuPlatformForms)
@@ -911,11 +909,11 @@ TEST(TestModelRunnerTiers, PinEnginesParsePlainListPerGpuAndPerGpuPlatformForms)
     const std::vector<mr::Pin> pins = mr::parsePins(model,
                                                     R"(
 pins:
-  - {id: P1, tier: quick, reason: r, ticket: T-1, engines: [E1, E2]}
-  - {id: P2, tier: quick, reason: r, ticket: T-2, engines: {E1: [gfx942, gfx950]}}
-  - {id: P3, tier: quick, reason: r, ticket: T-3,
+  - {id: P1, tier: quick, reason: r, engines: [E1, E2]}
+  - {id: P2, tier: quick, reason: r, engines: {E1: [gfx942, gfx950]}}
+  - {id: P3, tier: quick, reason: r,
      engines: {E1: {gpus: [gfx942], platforms: [linux]}}}
-  - {id: P4, tier: quick, reason: r, ticket: T-4, engines: {E1: {platforms: [windows]}}}
+  - {id: P4, tier: quick, reason: r, engines: {E1: {platforms: [windows]}}}
 )",
                                                     "unit");
     ASSERT_EQ(pins.size(), 4u);
@@ -944,10 +942,8 @@ TEST(TestModelRunnerTiers, PinEnginesRejectsUnrecognizedShapeOrKey)
 {
     const mr::Model model = mr::parseModel(modelText(), "unit");
     auto parse = [&](const std::string& engines) {
-        return mr::parsePins(model,
-                             "pins: [{id: P, tier: quick, reason: r, ticket: t, engines: " + engines
-                                 + "}]",
-                             "unit");
+        return mr::parsePins(
+            model, "pins: [{id: P, tier: quick, reason: r, engines: " + engines + "}]", "unit");
     };
     EXPECT_THROW(parse("5"), std::runtime_error);
     EXPECT_THROW(parse("{E1: 5}"), std::runtime_error);

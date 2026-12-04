@@ -130,7 +130,6 @@ std::vector<Pin> parsePins(const Model& model, const std::string& text, const st
         }
         pin.tier = tierIndex(entry.at("tier", pinWhere).asScalar(pinWhere + ".tier"), pinWhere);
         pin.reason = entry.at("reason", pinWhere).asScalar(pinWhere + ".reason");
-        pin.ticket = entry.at("ticket", pinWhere).asScalar(pinWhere + ".ticket");
         if(const YamlNode* engines = entry.find("engines"); engines != nullptr)
         {
             pin.engines = parsePinEngines(*engines, pinWhere + ".engines");

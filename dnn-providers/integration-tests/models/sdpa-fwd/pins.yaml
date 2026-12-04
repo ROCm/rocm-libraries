@@ -8,19 +8,16 @@ pins:
   - id: poc-targeted-X3b
     tier: standard
     reason: "max/sum-exp outputs may be ignored"
-    ticket: ALMIOPEN-3603
     values:
       max_sumexp_output: requested
   - id: poc-targeted-X6a
     tier: standard
     reason: "a scale tensor may be ignored (scale 1.0 used)"
-    ticket: ALMIOPEN-3603
     values:
       scale_source: by_value_constant_tensor
   - id: poc-targeted-X8a
     tier: standard
     reason: "bias format regression pin: the reference must read the attention mask with its declared dtype"
-    ticket: ALMIOPEN-3603
     values:
       bias: present
       bias_broadcast: none
@@ -28,7 +25,6 @@ pins:
   - id: poc-targeted-X8b
     tier: standard
     reason: "bias format regression pin: the reference must read the attention mask with its declared dtype"
-    ticket: ALMIOPEN-3603
     values:
       bias: present
       bias_broadcast: none
@@ -36,7 +32,6 @@ pins:
   - id: poc-targeted-X8c
     tier: standard
     reason: "bias format regression pin: the reference must read the attention mask with its declared dtype"
-    ticket: ALMIOPEN-3603
     values:
       bias: present
       bias_broadcast: none
@@ -44,7 +39,6 @@ pins:
   - id: poc-targeted-X9
     tier: standard
     reason: "fp8 descales that are not 1.0, with GQA"
-    ticket: ALMIOPEN-3603
     values:
       dtype_q: fp8_e4m3_fnuz
       dtype_o: bf16
@@ -56,7 +50,6 @@ pins:
   - id: poc-real-world-ragged-vllm-serving
     tier: quick
     reason: "vLLM-style serving: varlen queries token-major (THD) over a paged GQA K/V cache with shuffled pages, mixed lengths, bottom-right causal"
-    ticket: ALMIOPEN-3603
     values:
       batch_packing: ragged_q_side
       sequence_lengths: variable
@@ -74,7 +67,6 @@ pins:
   - id: poc-real-world-ragged-q-side-dense-kv
     tier: quick
     reason: "chunked prefill: token-major varlen queries over dense K/V slots, bottom-right causal"
-    ticket: ALMIOPEN-3603
     values:
       batch_packing: ragged_q_side
       sequence_lengths: variable
@@ -87,7 +79,6 @@ pins:
   - id: poc-real-world-llama3-8b-prefill
     tier: quick
     reason: "Llama 3 8B prompt processing: GQA, bottom-right causal"
-    ticket: ALMIOPEN-3603
     values:
       k_head_sharing: gqa
       v_head_sharing: gqa
@@ -96,7 +87,6 @@ pins:
   - id: poc-real-world-llama3-8b-prefill-bshd
     tier: quick
     reason: "as llama3-8b-prefill, BSHD layout"
-    ticket: ALMIOPEN-3603
     values:
       k_head_sharing: gqa
       v_head_sharing: gqa
@@ -109,7 +99,6 @@ pins:
   - id: poc-real-world-llama3-8b-decode
     tier: quick
     reason: "Llama 3 8B decode: one new token against the K/V cache"
-    ticket: ALMIOPEN-3603
     values:
       seq_q: one
       seq_q_vs_seq_kv: shorter
@@ -120,7 +109,6 @@ pins:
   - id: poc-real-world-llama31-8b-fp8-kv
     tier: quick
     reason: "Llama 3.1 8B FP8-KV: fp8 Q/K/V with per-tensor descales, bf16 output"
-    ticket: ALMIOPEN-3603
     values:
       dtype_q: fp8_e4m3_fnuz
       dtype_o: bf16
@@ -134,7 +122,6 @@ pins:
   - id: poc-real-world-mistral-7b-sliding-window
     tier: quick
     reason: "Mistral 7B: sliding window, causal through window_right zero"
-    ticket: ALMIOPEN-3603
     values:
       k_head_sharing: gqa
       v_head_sharing: gqa
@@ -145,7 +132,6 @@ pins:
   - id: poc-real-world-falcon-7b-mqa
     tier: quick
     reason: "Falcon 7B: multi-query attention, head size 64"
-    ticket: ALMIOPEN-3603
     values:
       k_head_sharing: mqa
       v_head_sharing: mqa
@@ -156,7 +142,6 @@ pins:
   - id: poc-real-world-deepseek-v3-mla-prefill
     tier: quick
     reason: "DeepSeek-V3 MLA prompt processing: Q/K head size 192, V 128"
-    ticket: ALMIOPEN-3603
     values:
       head_dim_qk: d192
       head_dim_v: d128
@@ -165,7 +150,6 @@ pins:
   - id: poc-real-world-bloom-560m-alibi
     tier: quick
     reason: "BLOOM 560M: ALiBi, head size 64. Top-left causal (cuDNN's ALiBi form, AK-ALIBI-TOP-LEFT-CAUSAL); the row has equal query and key lengths, so the mask is the same as bottom-right"
-    ticket: ALMIOPEN-3603
     values:
       head_dim_qk: d64
       head_dim_v: d64
@@ -175,7 +159,6 @@ pins:
   - id: poc-real-world-bert-base-encoder
     tier: quick
     reason: "BERT base encoder: fp16, head size 64, no mask"
-    ticket: ALMIOPEN-3603
     values:
       dtype_q: fp16
       dtype_o: fp16
@@ -184,7 +167,6 @@ pins:
   - id: poc-real-world-gpt-oss-20b-sliding-sinks
     tier: quick
     reason: "gpt-oss 20B sliding-window layer: GQA, head size 64, attention sinks"
-    ticket: ALMIOPEN-3603
     values:
       k_head_sharing: gqa
       v_head_sharing: gqa
@@ -198,7 +180,6 @@ pins:
   - id: poc-real-world-vllm-chunked-prefill-paged
     tier: quick
     reason: "vLLM chunked prefill (on by default, 2048-token budget): a later prompt chunk attends to the cached prefix, S_q < S_kv, bottom-right causal, paged K/V (block size 16)"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       seq_q_vs_seq_kv: shorter
@@ -211,7 +192,6 @@ pins:
   - id: poc-real-world-sglang-decode-page1
     tier: quick
     reason: "SGLang decode with its default page size of 1 token (non-MUSA platforms, including ROCm without the vectorized AITER layout): GQA, one query token, paged K/V"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       seq_q: one
@@ -225,7 +205,6 @@ pins:
   - id: poc-seed-S1-ragq-paged-stats
     tier: quick
     reason: "Stats wrong with ragged Q over paged GQA decode (FA#3039, cudnn-frontend#1083, FlashInfer#5258, FlashInfer#3114, FlashInfer#4452)"
-    ticket: ALMIOPEN-3603
     values:
       batch_packing: ragged_q_side
       sequence_lengths: variable
@@ -240,7 +219,6 @@ pins:
   - id: poc-seed-S2-ragq-paged-sinks
     tier: quick
     reason: "gpt-oss serving form: ragged Q, paged K/V, sinks, window (FlashInfer test_attention_sink.py, cudnn-frontend#1482)"
-    ticket: ALMIOPEN-3603
     values:
       batch_packing: ragged_q_side
       sequence_lengths: variable
@@ -257,7 +235,6 @@ pins:
   - id: poc-seed-S2b-ragq-paged-sinks-stats
     tier: quick
     reason: "as S2-ragq-paged-sinks, with Stats"
-    ticket: ALMIOPEN-3603
     values:
       batch_packing: ragged_q_side
       sequence_lengths: variable
@@ -275,7 +252,6 @@ pins:
   - id: poc-seed-S3-fp8-paged
     tier: quick
     reason: "fp8 descales over a paged K/V cache: missing Q descale (sglang#5700, FA#2996)"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       dtype_q: fp8_e4m3
@@ -291,7 +267,6 @@ pins:
   - id: poc-seed-S4-fp8-ragged
     tier: quick
     reason: "fp8 descales with ragged packing: crash, hang (cudnn-frontend#563)"
-    ticket: ALMIOPEN-3603
     values:
       batch_packing: ragged
       dtype_q: fp8_e4m3
@@ -306,7 +281,6 @@ pins:
   - id: poc-seed-S5-varlen-zero-stats
     tier: quick
     reason: "Stats on empty and fully masked rows (FA#2842, FlashInfer#4452; also seen by the case runner)"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       per_seq_len_kv: some_zero
@@ -314,7 +288,6 @@ pins:
   - id: poc-seed-S5b-varlen-zero-stats-maxsum
     tier: quick
     reason: "as S5-varlen-zero-stats, with Max and Sum_exp"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       per_seq_len_kv: some_zero
@@ -323,14 +296,12 @@ pins:
   - id: poc-seed-S6-sinks-stats
     tier: quick
     reason: "a large sink logit overflows the log-sum-exp (FA#2946)"
-    ticket: ALMIOPEN-3603
     values:
       attention_sinks: present
       stats_output: requested
   - id: poc-seed-S7-paged-callermask
     tier: quick
     reason: "gpu-ref/include/hipdnn-gpu-ref/GpuFpReferenceSdpa.hpp::dropoutMaskPointer checks the caller mask against the declared Skv (\"dropoutMask must be [B or 1, H or 1, Sq, Skv]\"), not the paged key/value length, at develop 4630e167ce1"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       dropout: caller_mask
@@ -338,14 +309,12 @@ pins:
   - id: poc-seed-S8-bias-varlen
     tier: quick
     reason: "bias with variable lengths (PyTorch#147460)"
-    ticket: ALMIOPEN-3603
     values:
       sequence_lengths: variable
       bias: present
   - id: poc-seed-S9-bias-scale-tensor
     tier: quick
     reason: "bias with a scale tensor"
-    ticket: ALMIOPEN-3603
     values:
       bias: present
       scale_source: by_value_constant_tensor

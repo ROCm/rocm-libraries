@@ -7,5 +7,4 @@ pins:
   - id: selftest-after-shortfall
     tier: full
     reason: "a pin runs after a generator shortfall"
-    ticket: ALMIOPEN-3603
     values: {mode: mixed}

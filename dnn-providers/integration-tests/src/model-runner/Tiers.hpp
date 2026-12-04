@@ -34,7 +34,6 @@ struct Pin
     std::string id;
     std::size_t tier = 0;
     std::string reason;
-    std::string ticket;
     // Engines that must accept the pin.
     std::vector<PinEngine> engines;
     Case values;
