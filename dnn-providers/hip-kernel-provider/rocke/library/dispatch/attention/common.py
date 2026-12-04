@@ -55,9 +55,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from enum import IntEnum
 from operator import index
-from typing import Any, Tuple
+from typing import Any, Optional, Tuple
 
-from kernels.common._spec_checks import require_bool
+from kernels.common._attention_dense_paged import paged_page_bytes
+from kernels.common._spec_checks import kv_cache_needs_i64_addr, require_bool
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
@@ -744,31 +745,34 @@ def _implied_alignment(mask_type) -> Alignment:
     )
 
 
-def normalize_band(
-    req: AttentionRequest, *, uniform_lengths: bool = False
-) -> AttentionBand:
-    """The one place a request's mask aliases are resolved. Raises ``ValueError``
-    (with the reason) for a request that names no valid band.
+def requested_alignment(req: AttentionRequest) -> Alignment:
+    """The diagonal alignment ``req`` names, whatever its lengths."""
+    alignment = req.diagonal_alignment
+    if alignment is None:
+        return _implied_alignment(req.mask_type)
+    return Alignment(int(alignment))
+
+
+_CAUSAL_KINDS = (
+    AttentionMaskType.TOP_LEFT_CAUSAL,
+    AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+)
+
+
+def requested_band(req: AttentionRequest) -> AttentionBand:
+    """The band ``req`` names, as an arch with a top-left body computes it: no arch
+    gap and no fold of the two diagonals. Raises ``ValueError`` (with the reason)
+    for a request that names no valid band.
 
     * Causal kinds fix the right bound at 0; the alignment comes from the kind.
     * ``NO_MASK`` / ``SLIDING_WINDOW`` read the ``(sliding_window, right_bound,
       diagonal_alignment)`` trio as given, so ``NO_MASK`` + window is a non-causal
       left-only band (cuDNN semantics). ``SLIDING_WINDOW`` needs at least one bound.
-    * Arches without the band kernels serve ``NO_MASK`` by the legacy causal body
-      (``_has_no_mask_kernel``); see the known gap above.
     * Full attention ignores the alignment, and with one query row per sequence
       (``seqlen_q == 1``, single-token decode) it is the same computation as
       bottom-right causal, so it is normalised to that.
-    * Top-left and bottom-right coincide when every sequence has ``q_len == kv_len``.
-      ``uniform_lengths`` (the dense kernel, which takes uniform lengths) folds them at
-      ``seqlen_q == seqlen_k``. The paged unified kernels do not: ``seqlen_q`` /
-      ``seqlen_k`` are batch maxima and the kernel derives ``context_len`` per
-      sequence at runtime. Arches without a top-left kernel
-      (``_has_no_mask_kernel``) fold regardless, which is only right for uniform
-      lengths: a known limitation.
     """
     mask_type = _parse_attention_mask_type(req.mask_type)
-    sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     right = int(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
@@ -779,10 +783,7 @@ def normalize_band(
             f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
         )
     left_bound = window if window > 0 else None
-    if mask_type in (
-        AttentionMaskType.TOP_LEFT_CAUSAL,
-        AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
-    ):
+    if mask_type in _CAUSAL_KINDS:
         if right not in (-1, 0):
             raise ValueError(
                 "right_bound applies only to NO_MASK / SLIDING_WINDOW; the causal "
@@ -798,22 +799,82 @@ def normalize_band(
     else:
         if mask_type == AttentionMaskType.SLIDING_WINDOW and window <= 0 and right <= 0:
             raise ValueError(_BAND_NEEDS_BOUND_ERROR)
-        if not _has_no_mask_kernel(req.arch):
-            if mask_type == AttentionMaskType.NO_MASK and right == -1:
-                # KNOWN GAP (see above): the legacy causal body, window included.
-                return AttentionBand(left_bound, 0, Alignment.BOTTOM_RIGHT)
-            if right != 0:
-                raise ValueError(_BAND_GFX950_ONLY_ERROR)
         right_bound = None if right < 0 else right
-        align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
+        align = requested_alignment(req)
     if left_bound is None and right_bound is None:
-        # Full attention: the alignment is moot; one query row sees every key.
         return AttentionBand(
-            None, 0 if sq == 1 and not uniform_lengths else None, Alignment.BOTTOM_RIGHT
+            None, 0 if int(req.seqlen_q) == 1 else None, Alignment.BOTTOM_RIGHT
         )
-    if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
-        align = Alignment.BOTTOM_RIGHT
     return AttentionBand(left_bound, right_bound, align)
+
+
+def normalize_band(
+    req: AttentionRequest, *, uniform_lengths: bool = False
+) -> AttentionBand:
+    """The band the kernels of ``req.arch`` compute: :func:`requested_band` plus
+    the arch gaps. The one place a request's mask aliases are resolved.
+
+    * Arches without the band kernels serve ``NO_MASK`` by the legacy causal body
+      (``_has_no_mask_kernel``); see the known gap above.
+    * Top-left and bottom-right coincide when every sequence has ``q_len == kv_len``.
+      ``uniform_lengths`` (the dense kernel, which takes uniform lengths) folds them at
+      ``seqlen_q == seqlen_k``, and keeps full attention unbounded at
+      ``seqlen_q == 1``. The paged unified kernels do not fold: ``seqlen_q`` /
+      ``seqlen_k`` are batch maxima and the kernel derives ``context_len`` per
+      sequence at runtime. Arches without a top-left kernel
+      (``_has_no_mask_kernel``) fold regardless, which is only right for uniform
+      lengths: a known limitation.
+    """
+    band = requested_band(req)
+    top_left_body = _has_no_mask_kernel(req.arch)
+    mask_type = _parse_attention_mask_type(req.mask_type)
+    right = int(req.right_bound)
+    if not top_left_body and mask_type not in _CAUSAL_KINDS:
+        if mask_type == AttentionMaskType.NO_MASK and right == -1:
+            # KNOWN GAP (see above): the legacy causal body, window included.
+            return AttentionBand(band.left_bound, 0, Alignment.BOTTOM_RIGHT)
+        if right != 0:
+            raise ValueError(_BAND_GFX950_ONLY_ERROR)
+    full = mask_type == AttentionMaskType.NO_MASK and right == -1
+    if uniform_lengths and full and band.left_bound is None:
+        # Full attention stays unbounded at one query row too.
+        return AttentionBand(None, None, Alignment.BOTTOM_RIGHT)
+    if int(req.seqlen_q) == int(req.seqlen_k) and (
+        uniform_lengths or not top_left_body
+    ):
+        return AttentionBand(band.left_bound, band.right_bound, Alignment.BOTTOM_RIGHT)
+    return band
+
+
+def _band_text(band: AttentionBand) -> str:
+    def bound(value: "int | None") -> str:
+        return "unbounded" if value is None else str(value)
+
+    return (
+        f"left_bound {bound(band.left_bound)}, right_bound {bound(band.right_bound)}, "
+        f"{band.alignment.name.lower()}"
+    )
+
+
+def unified_band_refusal(req: AttentionRequest) -> Optional[str]:
+    """Why the unified kernels would compute another mask than ``req`` names, or
+    ``None``. They differ where ``attention_band`` takes a gap (an arch without a
+    top-left body, or outside the band arches); with paged K/V the per-sequence
+    lengths are runtime data, so no fold can be assumed right. A request naming
+    no valid band is refused here too: outside the band arches the request
+    checks do not normalize the band, and ``attention_band`` would serve the
+    default mask."""
+    try:
+        served = attention_band(req)
+        requested = requested_band(req)
+    except ValueError as exc:
+        return str(exc)
+    if served == requested:
+        return None
+    return (
+        f"the {req.arch} unified kernels compute ({_band_text(served)}) for the "
+        f"requested ({_band_text(requested)})"
+    )
 
 
 def attention_band(req: AttentionRequest) -> AttentionBand:
@@ -1204,11 +1265,14 @@ class AttentionTuningSpec:
     def with_num_kv_blocks(self, num_kv_blocks: int) -> "AttentionTuningSpec":
         """Retarget a paged spec to the physical cache once it is known.
 
-        Unified paths pick i32/i64 K/V addressing from it; dense paged bakes the
-        cache extent itself as its K/V buffer bound, so each cache size is its own
-        binary. Either way this is a runtime specialization, not a configuration:
-        it changes :meth:`identity` (a different binary) but never ``tuning_id``,
-        so an id recorded after binding still replays from the request.
+        Both paths pick i32/i64 K/V addressing from it; dense paged also bounds its
+        K/V loads by the cache extent. The runtime-shape dense bodies take that
+        extent as a kernel argument, so one binary serves every cache size; a
+        baked-shape body bakes it, so there each size is its own binary. Either
+        way this is a runtime specialization, not a configuration: it can change
+        :meth:`identity` (i64 addressing, or a baked extent) but never
+        ``tuning_id``, so an id recorded after binding still replays from the
+        request.
         """
         count = int(num_kv_blocks)
         if count < 0:
@@ -1216,10 +1280,18 @@ class AttentionTuningSpec:
         if self.path == "dense":
             if not self.kernel_spec.paged:
                 return self  # contiguous K/V: nothing to retarget
-            # The paged kernel bakes the cache extent as its K/V buffer bound.
+            # The paged kernel bounds its loads by the cache extent: as its K/V
+            # buffer bound, or past the i32 range as the page-id clamp of its
+            # per-page resources. A spec forced onto the i64 path stays there on a
+            # small cache.
+            use_i64 = self.kernel_spec.use_i64_kv_addr or kv_cache_needs_i64_addr(
+                count, paged_page_bytes(self.kernel_spec)
+            )
             return replace(
                 self,
-                kernel_spec=replace(self.kernel_spec, num_kv_blocks=count),
+                kernel_spec=replace(
+                    self.kernel_spec, num_kv_blocks=count, use_i64_kv_addr=use_i64
+                ),
                 num_kv_blocks=count,
             )
         kernel_spec = self.kernel_spec

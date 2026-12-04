@@ -77,6 +77,8 @@ __all__ = [
     "unified_lse_offset",
     "validate_dense_lse",
     "validate_dense_varlen_offsets",
+    "packed_lengths",
+    "check_bottom_right_lengths",
     "zero_keyless_row",
 ]
 
@@ -204,9 +206,14 @@ def dense_row_has_key(
 
     ``right_bound`` is the causal lookahead: the last visible key is
     ``diagonal + query_row + right_bound`` (ignored when not ``causal``).
+    ``diagonal`` is a Python int when baked, or an i32 value when it differs per
+    sequence (varlen bottom-right).
     """
     last_key = b.sub(kv_length, b.const_i32(1))
-    shifted_q = b.add(query_row, b.const_i32(diagonal)) if diagonal else query_row
+    if isinstance(diagonal, int):
+        shifted_q = b.add(query_row, b.const_i32(diagonal)) if diagonal else query_row
+    else:
+        shifted_q = b.add(query_row, diagonal)
     upper_q = b.add(shifted_q, b.const_i32(right_bound)) if right_bound else shifted_q
     upper = b.smin(last_key, upper_q) if causal else last_key
     lower = (
@@ -415,6 +422,12 @@ def validate_dense_varlen_offsets(
       bias epilogues zero such a row; the plain one stores the mean of V. This
       raises ``NotImplementedError``.
 
+    With sinks and without LSE neither is refused: the sink seeds every row's
+    softmax (``m`` = sink logit, ``l`` = 1), so a keyless row comes out as 0, the
+    reference value. Under ``causal_bottom_right`` each sequence shifts its
+    diagonal by its own ``kv_len - q_len``, and the varlen bodies take only a
+    non-negative shift: ``q_len > kv_len`` raises ``ValueError``.
+
     A slot with no queries may have no keys, in every path: its workgroups return
     on the query-block bound before they load K/V or write a row."""
     lengths = []
@@ -433,24 +446,22 @@ def validate_dense_varlen_offsets(
             raise ValueError(f"{name} must be int32 [batch+1]")
         if not tensor.is_contiguous():
             raise ValueError(f"{name} must be contiguous")
-        offsets = tensor.tolist()
-        if offsets[0] != 0 or offsets[-1] != extent:
-            raise ValueError(f"{name} endpoints must span its packed tensor")
-        lengths.append([stop - start for start, stop in zip(offsets, offsets[1:])])
-        for length in lengths[-1]:
-            if length < 0 or length > maximum or length % tile:
-                raise ValueError(
-                    f"{name} lengths must be monotone, tile-aligned, and within spec"
-                )
+        lengths.append(packed_lengths(name, tensor.tolist(), extent, maximum, tile))
 
     window = spec.sliding_window
+    sinks_cover = spec.use_sinks and not spec.emit_lse
     check_window = (
-        window and not spec.emit_lse and not getattr(spec, "use_additive_bias", False)
+        window
+        and not spec.emit_lse
+        and not spec.use_sinks
+        and not getattr(spec, "use_additive_bias", False)
     )
     for i, (q_len, kv_len) in enumerate(zip(*lengths)):
         if q_len and not kv_len:
             if spec.emit_lse:
                 raise ValueError("LSE-enabled packed KV sequences must be nonempty")
+            if sinks_cover:
+                continue
             raise NotImplementedError(
                 f"NOT_YET_IMPLEMENTED: packed KV sequence {i} must be nonempty "
                 f"when it has queries (q_len={q_len})"
@@ -460,6 +471,46 @@ def validate_dense_varlen_offsets(
                 f"NOT_YET_IMPLEMENTED: sequence {i}: sliding_window={window} over "
                 f"q_len={q_len}, kv_len={kv_len} leaves query rows with no key; "
                 "use emit_lse"
+            )
+    if spec.causal_bottom_right:
+        check_bottom_right_lengths(*lengths)
+
+
+def packed_lengths(name: str, offsets, extent: int, maximum: int, tile: int = 1):
+    """Per-sequence lengths of the host offsets ``name`` (``cu_seqlens_q`` or
+    ``cu_seqlens_kv``) of a packed tensor of ``extent`` rows: the offsets span it
+    in order, and each length is a multiple of ``tile`` within ``maximum`` (the
+    spec's ``seqlen_q`` or ``seqlen_kv``). ``ValueError`` otherwise."""
+    offsets = [int(x) for x in offsets]
+    if offsets[0] != 0 or offsets[-1] != extent:
+        raise ValueError(
+            f"{name} endpoints must span its packed tensor: start at 0 and end at "
+            f"{extent}, got {offsets[0]} .. {offsets[-1]}"
+        )
+    lengths = [stop - start for start, stop in zip(offsets, offsets[1:])]
+    bound = name.replace("cu_seqlens", "seqlen")
+    for i, length in enumerate(lengths):
+        if not 0 <= length <= maximum:
+            why = f"outside [0, {bound}={maximum}]"
+        elif length % tile:
+            why = f"not a multiple of {tile}"
+        else:
+            continue
+        raise ValueError(
+            f"{name} lengths must be monotone, tile-aligned, and within spec: "
+            f"sequence {i} length {length} {why}"
+        )
+    return lengths
+
+
+def check_bottom_right_lengths(q_lens, kv_lens) -> None:
+    """Bottom-right causal shifts each sequence's diagonal by its own
+    ``kv_len - q_len``, and the varlen bodies take only a non-negative shift."""
+    for i, (q_len, kv_len) in enumerate(zip(q_lens, kv_lens)):
+        if q_len > kv_len:
+            raise ValueError(
+                f"varlen sequence {i}: q_len={q_len} > kv_len={kv_len}; "
+                "bottom-right causal needs q_len <= kv_len per sequence"
             )
 
 

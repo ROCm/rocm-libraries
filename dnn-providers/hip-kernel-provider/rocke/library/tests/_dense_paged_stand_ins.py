@@ -31,9 +31,17 @@ class I32DeviceTensor:
     dtype = "torch.int32"
 
     def __init__(
-        self, values, *, dtype=None, is_cuda=True, inner_stride=1, device="cuda:0"
+        self,
+        values,
+        *,
+        dtype=None,
+        is_cuda=True,
+        inner_stride=1,
+        row_stride=None,
+        device="cuda:0",
     ):
         self._values = values
+        self._row_stride = row_stride
         if dtype is not None:
             self.dtype = dtype
         self.is_cuda = is_cuda
@@ -49,7 +57,14 @@ class I32DeviceTensor:
 
     def stride(self, dim=None):
         strides = (
-            (self.shape[1] * self._inner_stride, self._inner_stride)
+            (
+                (
+                    self.shape[1] * self._inner_stride
+                    if self._row_stride is None
+                    else self._row_stride
+                ),
+                self._inner_stride,
+            )
             if len(self.shape) == 2
             else (self._inner_stride,)
         )
@@ -73,7 +88,8 @@ class I32DeviceTensor:
 
 
 class CacheStandIn:
-    """A paged K or V cache: only its shape, dtype, layout and device are read."""
+    """A paged K or V cache, or a packed Q/out: only its shape, dtype, layout and
+    device are read."""
 
     def __init__(
         self,
@@ -92,3 +108,19 @@ class CacheStandIn:
 
     def is_contiguous(self):
         return self._contiguous
+
+    def unsqueeze(self, dim):
+        shape = list(self.shape)
+        shape.insert(dim, 1)
+        return self._reshaped(shape)
+
+    def squeeze(self, dim):
+        shape = list(self.shape)
+        if shape[dim] == 1:
+            del shape[dim]
+        return self._reshaped(shape)
+
+    def _reshaped(self, shape):
+        return CacheStandIn(
+            shape, contiguous=self._contiguous, device=self.device, dtype=self.dtype
+        )
