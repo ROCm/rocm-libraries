@@ -1521,9 +1521,13 @@ bool CDNA5ReadyQueue::destOverlapsActiveWmmaSrc(DAGNode* node) const {
 
 // mode2 WAR gate relief: a gated load may issue before its pipe-op distance closes when its stage
 // is behind its even line (DsSpreadPacer), or when the region's last WMMA has issued, since no
-// later WMMA can close the gap.
+// later WMMA can close the gap. warGateStrictFirst: the first ds_load of a WMMA gap is not relieved
+// by being behind, so it waits out the gate; the ds_loads after it in the gap still are.
 bool CDNA5ReadyQueue::warGateRelieved(DAGNode* ds) const {
     if (wmmaTotalThisRegion_ > 0 && wmmaIssuedCountThisRegion_ >= wmmaTotalThisRegion_) return true;
+    if (dsIssuedThisGap_ == 0 &&
+        getPassContext().getPassFeatureConfig().dagFeatures.warGateStrictFirst)
+        return false;
     return dsSpreadOn() && dsSpread_.behind(ds->id, wmmaIssuedCountThisRegion_) > 0;
 }
 

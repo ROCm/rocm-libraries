@@ -206,6 +206,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;
                 passFeatureConfig.dagFeatures.dsCatchUpSkipWmma = moduleOptions.DsCatchUpSkipWmma;
                 passFeatureConfig.dagFeatures.dsMaxLoadsPerGap = moduleOptions.DsMaxLoadsPerGap;
+                passFeatureConfig.dagFeatures.warGateStrictFirst = moduleOptions.WarGateStrictFirst;
                 passFeatureConfig.dagFeatures.dsBatchWmmas = moduleOptions.DsBatchWmmas;
                 passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
                     moduleOptions.DsReadCyclesPerLoad;

@@ -154,6 +154,7 @@
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
     X(DsCatchUpSkipWmma, int, 0)          /* catching up skips N gaps after a ds_load gap */       \
+    X(WarGateStrictFirst, bool, false)  /* first ds_load of a WMMA gap is not WAR-gate relieved when behind */ \
     X(DsMaxLoadsPerGap, int, -1)          /* max ds_loads between two WMMAs; -1 = no limit */      \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
     X(WmmaGapMsbBudget, bool, false)      /* cap insts / MSB switches between WMMAs */              \

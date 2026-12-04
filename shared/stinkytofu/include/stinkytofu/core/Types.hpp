@@ -166,6 +166,12 @@ struct PassFeatureConfig {
         /// for the next WMMA; with no WMMA queued it still issues. Mirrors
         /// ModuleOptions::DsMaxLoadsPerGap. -1 (or any value <= 0) = no limit.
         int dsMaxLoadsPerGap = -1;
+        /// The mode2 WAR gate (warGateWmmas) is lifted for a ds_load whose stage is behind its
+        /// even line. With this on, the first ds_load of a WMMA gap is not lifted that way, so it
+        /// waits until warGateWmmas matrix ops have issued since the WMMA that read its dest; the
+        /// ds_loads after it in the same gap keep the relief. The region's last WMMA still lifts it.
+        /// Mirrors ModuleOptions::WarGateStrictFirst. Needs enableESM2TrackValuVsrc.
+        bool warGateStrictFirst = false;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
         /// Extra cycles kept between an after-barrier and the before-side

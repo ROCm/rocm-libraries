@@ -3793,6 +3793,42 @@ TEST_F(DAGSchedulerPassTest, DsMaxLoadsPerGap_CapsTheLoadsBetweenTwoWmmas) {
         EXPECT_LE(longestRun(shapes[v]), static_cast<size_t>(caps[v])) << shapes[v];
 }
 
+// WarGateStrictFirst: a ds_load overwrites a vgpr WMMA 0 read. The WAR gate (WarGateWmmas = 12
+// matrix ops) is lifted for a ds_load whose stage is behind; with the option on, the first ds_load
+// of a WMMA gap is not lifted, so it issues no earlier than 12 WMMAs after the reader.
+TEST_F(DAGSchedulerPassTest, WarGateStrictFirst_FirstLoadOfAGapWaitsOutTheGate) {
+    int firstDs[2] = {-1, -1};
+    for (int on = 0; on < 2; ++on) {
+        SetUp();
+        // WMMA 19 reads v100; WMMA 20 writes the ds_loads' address, so they are late (behind).
+        for (int i = 0; i < 40; i++) {
+            createWmmaF32_16x16x16_bf16(i == 20 ? 700 : 1000 + 8 * i, i == 19 ? 100 : 200 + 8 * i);
+            if (i == 20)
+                for (int j = 0; j < 12; j++)
+                    createMovableDsLoad(/*destReg=*/100 + 4 * j, /*addrReg=*/700, /*ldsToken=*/1);
+        }
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.enableESM2TrackValuVsrc = true;
+        pfc.dagFeatures.warGateWmmas = 12;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.dsBatchWmmas = 1;
+        pfc.dagFeatures.dsReadCyclesPerLoad = 24;
+        pfc.dagFeatures.warGateStrictFirst = on == 1;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        const std::string shape = wdShape(mnemonicSequence(*bb));
+        EXPECT_EQ(std::count(shape.begin(), shape.end(), 'd'), 12) << shape;
+        EXPECT_EQ(std::count(shape.begin(), shape.end(), 'W'), 40) << shape;
+        firstDs[on] =
+            static_cast<int>(std::count(shape.begin(), shape.begin() + shape.find('d'), 'W'));
+    }
+    EXPECT_LT(firstDs[0], 19 + 12);
+    EXPECT_GE(firstDs[1], 19 + 12);
+}
+
 // Fixed with batch size 1 is the one-WMMA-at-a-time refill the queue model always had.
 TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchOfOneMatchesTheDefault) {
     std::string shapes[2];
