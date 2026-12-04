@@ -8,17 +8,16 @@
 
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
+#include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/VgprMsbEncoding.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationConstraints.hpp"
 
 namespace stinkytofu {
 
-std::vector<LoopVgprMsbSwitches> predictLoopVgprMsbSwitches(const Function& function,
-                                                            const AllocationResult& colouring,
-                                                            const std::vector<Loop>& loops,
-                                                            uint32_t vgprIndexCount,
-                                                            VgprMsbPolicy policy) {
+std::vector<LoopVgprMsbSwitches> predictLoopVgprMsbSwitches(
+    const Function& function, const AllocationResult& colouring, const std::vector<Loop>& loops,
+    uint32_t vgprIndexCount, VgprMsbPolicy policy, SplitCopyCount copies) {
     std::vector<LoopVgprMsbSwitches> predicted(loops.size());
     std::unordered_map<const BasicBlock*, std::vector<size_t>> loopsOf;
     for (size_t index = 0; index < loops.size(); ++index) {
@@ -55,6 +54,15 @@ std::vector<LoopVgprMsbSwitches> predictLoopVgprMsbSwitches(const Function& func
 
             const OperandGroups groups =
                 inst->hasAttachedSSA() ? operandGroupsOf(*inst, lifted) : OperandGroups{};
+            if (copies != SplitCopyCount::Every && inst->getModifier<SplitCopyData>() != nullptr) {
+                if (copies == SplitCopyCount::None) continue;
+                const std::span<const SSAValueID> dest = groups.at(0, /*isDest=*/true);
+                const std::span<const SSAValueID> src = groups.at(0, /*isDest=*/false);
+                if (!dest.empty() && !src.empty() && colouring.isAssigned(dest.front()) &&
+                    colouring.isAssigned(src.front()) &&
+                    colouring.assignmentOf(dest.front()) == colouring.assignmentOf(src.front()))
+                    continue;
+            }
             bool encodable = true;
             const auto bankOf = [&](const StinkyRegister& reg, size_t operand, bool isDest) {
                 uint32_t idx = reg.reg.idx;

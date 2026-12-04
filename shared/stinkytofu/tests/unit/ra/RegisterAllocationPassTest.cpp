@@ -22,6 +22,7 @@
  * ************************************************************************ */
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -1787,6 +1788,47 @@ TEST_F(RegisterAllocationPassTest, QuadrantAutoNamesTheRefusalOfEachBankChoice) 
               "  quadrant=plan: no room in the banks");
 }
 
+TEST_F(RegisterAllocationPassTest, EachBankChoiceWritesItsOwnPlacementTables) {
+    // Under quadrant=auto each bank choice colours anew, so each names its
+    // tables, rather than writing over the one before.
+    inReachScaleOperand(*func, block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options;
+    options.allocate = RegClassSet::only(RegType::V);
+    options.blockDumpPrefix = "dump/blocks.";
+    options.quadrant = Quadrant::Auto;
+    options.caps = withVgprBanks();
+    AlwaysRefuses allocator;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options).hasError());
+
+    EXPECT_EQ(allocator.dumpPaths, (std::vector<std::string>{
+                                       "dump/blocks.always-refuses.any.hold.tsv",
+                                       "dump/blocks.always-refuses.any.allocate.tsv",
+                                       "dump/blocks.always-refuses.prefer.hold.tsv",
+                                       "dump/blocks.always-refuses.prefer.allocate.tsv",
+                                   }));
+}
+
+TEST_F(RegisterAllocationPassTest, TheScalarsColouredAloneWriteTablesOfTheirOwn) {
+    // Under classes=auto the SGPRs coloured alone are another attempt of the
+    // same allocator, so their tables are named apart.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "stinkytofu_sgprs_alone_tables";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.scalarsAlone = true;
+    options.blockDumpPrefix = (dir / "blocks.").string();
+    RefusesVectors allocator;
+    ASSERT_TRUE(allocateRegisters(*func, allocator, options).hasValue());
+    EXPECT_TRUE(std::filesystem::exists(dir / "blocks.sgprs.refuses-vectors.allocate.tsv"));
+    std::filesystem::remove_all(dir);
+}
+
 namespace {
 
 /// Colours as the producer did, except that the first value an instruction
@@ -1882,6 +1924,51 @@ TEST_F(RegisterAllocationPassTest,
     EXPECT_TRUE(contains(text, "colours-a-half")) << text;
     EXPECT_FALSE(func->hasAttachedSSA());
     EXPECT_EQ(physicalIR(*func), before);
+}
+
+TEST_F(RegisterAllocationPassTest, OccupancyBestSaysWhyItKeptTheFirstColouring) {
+    // The second allocator runs more waves, but its colouring cannot be applied,
+    // so the first is kept, and the summary says what it gave up.
+    AllocatorRegistry::registerAllocator("test-colours-high",
+                                         [] { return std::make_unique<ColoursHigh>(); });
+    AllocatorRegistry::registerAllocator("test-colours-a-half",
+                                         [] { return std::make_unique<ColoursAHalf>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-colours-high+test-colours-a-half";
+    options.occupancy = RegisterAllocationOptions::Occupancy::Best;
+    options.verify = false;
+
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text, "with colours-high, not the colouring for ")) << text;
+    EXPECT_TRUE(contains(text, " waves colours-a-half made, since applying it was refused: "))
+        << text;
+    EXPECT_TRUE(contains(physicalIR(*func), "v700")) << physicalIR(*func);
+}
+
+TEST_F(RegisterAllocationPassTest, OccupancyBestKeepsTheAdviceOfARefusalBeforeAColouringItDrops) {
+    // The second allocator colours as a trial and then cannot apply it, so the
+    // kernel is refused, and the first's refusal still says what to split.
+    AllocatorRegistry::registerAllocator("test-refuses-vectors",
+                                         [] { return std::make_unique<RefusesVectors>(); });
+    AllocatorRegistry::registerAllocator("test-colours-a-half",
+                                         [] { return std::make_unique<ColoursAHalf>(); });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-refuses-vectors+test-colours-a-half";
+    options.occupancy = RegisterAllocationOptions::Occupancy::Best;
+    options.split = RegisterAllocationOptions::Split::Report;
+    options.verify = false;
+
+    const std::string text = runPassCapturingRemarks(*func, options);
+    EXPECT_TRUE(contains(text,
+                         "every allocator in test-refuses-vectors+test-colours-a-half "
+                         "refused"))
+        << text;
+    EXPECT_TRUE(contains(text, "split advice for ")) << text;
+    EXPECT_FALSE(contains(text, "no refusal named a block")) << text;
 }
 
 TEST_F(RegisterAllocationPassTest, OccupancyFirstKeepsTheFirstColouring) {
