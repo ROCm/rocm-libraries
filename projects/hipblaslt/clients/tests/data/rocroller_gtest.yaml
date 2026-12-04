@@ -238,14 +238,14 @@ Tests:
   expect_no_solution: 1
   initialization: hpl
   gpu_arch: '950'
-# rocRoller-off build only. rocRoller's first ranked tile for this NT problem
+# Both builds. rocRoller's first ranked tile for this NT problem
 # is a 32x32x128 Stream-K tile, so both APIs must serve the checked-in NT
 # Stream-K kernel for it, at the default uniform-summation-order setting, and
 # get the right answer.
 - name: rocroller_nt_streamk_kernel
   category: pre_checkin
   function:
-    rocroller_off_matmul:
+    rocroller_checked_in_matmul:
     - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 3, scaleB: 3, scale_type: f32_r }
   M: [128]
   N: [1024]
