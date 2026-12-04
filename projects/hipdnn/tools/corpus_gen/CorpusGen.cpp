@@ -34,6 +34,7 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -932,10 +933,14 @@ std::string shortQuotaLine(const std::string& operation,
     return line;
 }
 
-/// One line per operation searched against an engine: its queries, and their cost per query.
+/// One line per operation searched against an engine: its queries, the time spent in them
+/// against the wall time since @p searchStart, and their cost per query. When @p threads
+/// searched at once, the query time is every thread's added up, thread-seconds that can exceed
+/// the wall time, and the line says so.
 void printQueryTiming(const std::string& operation,
                       const hipdnn_corpus_gen::OracleTiming& timing,
-                      std::chrono::steady_clock::time_point searchStart)
+                      std::chrono::steady_clock::time_point searchStart,
+                      size_t threads)
 {
     if(timing.queries == 0)
     {
@@ -945,12 +950,26 @@ void printQueryTiming(const std::string& operation,
         = std::chrono::duration<double>(std::chrono::steady_clock::now() - searchStart).count();
     const auto perQuery
         = [&timing](double seconds) { return seconds * 1e6 / static_cast<double>(timing.queries); };
+    const auto spent = timing.buildSeconds + timing.loadSeconds + timing.askSeconds;
+    std::array<char, 64> spentText{};
+    if(threads > 1)
+    {
+        std::snprintf(spentText.data(),
+                      spentText.size(),
+                      "%.1f thread-seconds (%zu threads)",
+                      spent,
+                      threads);
+    }
+    else
+    {
+        std::snprintf(spentText.data(), spentText.size(), "%.1f s", spent);
+    }
     std::fprintf(stderr,
-                 "%s: %lld engine queries in %.1f s of %.1f s -- per query: build %.0f us, "
+                 "%s: %lld engine queries in %s of %.1f s -- per query: build %.0f us, "
                  "load %.0f us, ask %.0f us\n",
                  operation.c_str(),
                  static_cast<long long>(timing.queries),
-                 timing.buildSeconds + timing.loadSeconds + timing.askSeconds,
+                 spentText.data(),
                  wall,
                  perQuery(timing.buildSeconds),
                  perQuery(timing.loadSeconds),
@@ -2101,7 +2120,7 @@ int runGenerator(const std::vector<std::string>& args)
         }
 
         const auto problems = result.corpus.problems();
-        printQueryTiming(result.operation, timing, searchStart);
+        printQueryTiming(result.operation, timing, searchStart, searched ? options.threads : 1);
         std::cerr << result.operation << ": " << problems.size() << " problems";
         if(result.buildFailures > 0)
         {
