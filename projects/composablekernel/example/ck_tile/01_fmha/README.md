@@ -100,9 +100,10 @@ It takes every forward call of its head dims except:
 
 - FP16/BF16 d64, d128 and d192/128 plain prefill on the grids `qr_tdm_sched`
   measured faster on (see "Scheduled TDM forward pipeline");
-- FP8 d128 with at least 128 query rows on fewer than two 128-row query blocks
-  per CU (`GFX125_QR_TDM_SCHED_SMALL_GRID`), and MX prefill (more than 16 query
-  rows) at d64, d128 and d256, which run `qr_tdm_fp8_sched`.
+- FP8 at d64, d128, d192/128 and d256 with at least 128 query rows on fewer
+  than two 128-row query blocks per CU (`GFX125_QR_TDM_SCHED_SMALL_GRID`), MX
+  prefill (more than 16 query rows) at d64, d128 and d256, and MX d192/128 on
+  the same small grids, which run `qr_tdm_fp8_sched`.
 
 The forward inventories hold no `qr_tdm`; generic `qr` is left only for FP8 head
 dims of partial 8-element rows. The split-KV API also has `qr_tdm_pingpong`

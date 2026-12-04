@@ -2464,11 +2464,12 @@ GFX125_TDM_PIPELINES_WITH_SOFT_CAP_BIAS = ("qr_tdm_pingpong",)
 
 # gfx1250 dispatch: qr_tdm_pingpong takes every query but fp16/bf16 prefill outside
 # gfx125_qr_tdm_pingpong_prefill_range (qr_tdm_sched) and two that run qr_tdm_fp8_sched:
-# - fp8 d128 small grids (GFX125_QR_TDM_SCHED_SMALL_GRID): fewer than two 128-row query blocks a
-#   CU leave pingpong no second block to overlap with, while the scheduled pipeline overlaps
-#   softmax and gemms inside one block (gfx1250 fp8 d128, 8/16 heads x 1..2 batches x 256..1024
-#   rows: pingpong -10..21%).
-# - MX prefill at d64/d128/d256 (qr_tdm_mx_sched_constraint): sched +2..22% at every length.
+# - fp8 small grids at d64 / d128 / d192 / d256 (GFX125_QR_TDM_SCHED_SMALL_GRID): fewer than two
+#   128-row query blocks a CU leave pingpong no second block to overlap with, while the
+#   scheduled pipeline overlaps softmax and gemms inside one block (gfx1250 fp8bf16: pingpong
+#   -7..29%, d256 to -44%).
+# - MX prefill at d64/d128/d256 (qr_tdm_mx_sched_constraint): sched +2..22% at every length;
+#   at d192 on the small grids only.
 # Longer rows stay on pingpong (bf16/fp8 d64..d256, 32k..128k keys: dense +3..15%, causal
 # +2..54%; fp8 d192 128k the one exception, -4..7%).
 GFX125_QR_TDM_SCHED_SMALL_GRID = "a.max_seqlen_q >= 128 && 1LL * a.batch * a.nhead_q * a.max_seqlen_q < 256LL * num_cus"
@@ -3125,13 +3126,26 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         ),
     }  # fmt: skip
 
-    # qr_tdm_fp8_sched's d128 tiles (GFX125_QR_TDM_SCHED_SMALL_GRID: fp8 small grids, where
-    # qr_tdm_pingpong trails it by 10..21%), one workgroup a CU with an elementwise bias. Must
-    # match kFmhaTdmSchedFp8{,Bias}BlockPerCu in the policy.
+    # qr_tdm_fp8_sched's tiles (develop's; GFX125_QR_TDM_SCHED_SMALL_GRID: fp8 small grids,
+    # where qr_tdm_pingpong trails it: gfx1250 fp8bf16 under two 128-row blocks a CU, dense /
+    # causal / windows of 512 keys: d64 1.07..1.17, d128 1.12..1.29, d192 1.09..1.21, d256
+    # 1.22..1.77), one workgroup a CU with an elementwise bias or at d256. Must match
+    # kFmhaTdmSchedFp8{,Bias,D256}BlockPerCu in the policy.
     _QR_TDM_SCHED_FP8_TILES = {
+        (64, 64): (
+            FmhaFwdTileSize(128, 128, 64, 64, 128, 64, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, 2),
+            FmhaFwdTileSize(128, 128, 64, 64, 128, 64, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, 1),
+        ),
         (128, 128): (
             FmhaFwdTileSize(128, 128, 128, 128, 128, 128, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, 2),
             FmhaFwdTileSize(128, 128, 128, 128, 128, 128, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, 1),
+        ),
+        (192, 128): (
+            FmhaFwdTileSize(128, 128, 192, 128, 128, 192, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, 1),
+            FmhaFwdTileSize(128, 128, 192, 128, 128, 192, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, 2),
+        ),
+        (256, 256): (
+            FmhaFwdTileSize(128, 128, 256, 256, 128, 256, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, 1),
         ),
     }  # fmt: skip
 
@@ -3149,6 +3163,12 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         (256, 256): (
             FmhaFwdTileSize(128, 128, 256, 256, 128, 256, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, 1),
         ),
+        # d192: its small grids only (GFX125_QR_TDM_SCHED_SMALL_GRID; gfx1250 MX, pingpong
+        # over the scheduled pipeline: under two blocks a CU 1.26..1.36, from two on
+        # 0.79..0.89), one workgroup a CU (kFmhaTdmSchedFp8D192MxBlockPerCu)
+        (192, 128): (
+            FmhaFwdTileSize(128, 128, 192, 128, 128, 192, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, 1),
+        ),
     }  # fmt: skip
 
     @classmethod
@@ -3160,13 +3180,17 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         return {}
 
     @classmethod
-    def qr_tdm_mx_sched_constraint(cls, hdim: int, sink: str) -> CppConstraint:
-        # MX prefill; Q/K E8M0 rows read an int16 per K64 step (d64), else int32s
+    def qr_tdm_mx_sched_constraint(
+        cls, hdim: int, hdim_v: int, sink: str
+    ) -> CppConstraint:
+        # MX prefill (d192: its small grids); Q/K E8M0 rows read an int16 per K64 step (d64,
+        # d192), else int32s
         row = 2 if hdim % 128 else 4
         sink_expr = "a.sink_ptr == nullptr && " if sink == "f" else ""
+        rows = GFX125_QR_TDM_SCHED_SMALL_GRID if hdim == 192 else "a.max_seqlen_q > 16"
         return CppConstraint(
-            f"a.hdim_q == {hdim} && a.hdim_v == {hdim} && {sink_expr}"
-            f"t.hdim_q == {hdim} && t.hdim_v == {hdim} && a.max_seqlen_q > 16"
+            f"a.hdim_q == {hdim} && a.hdim_v == {hdim_v} && {sink_expr}"
+            f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v} && {rows}"
             f" && reinterpret_cast<uintptr_t>(a.q_descale_ptr) % {row} == 0"
             f" && reinterpret_cast<uintptr_t>(a.k_descale_ptr) % {row} == 0"
             f" && a.stride_q_descale % {row} == 0 && a.stride_k_descale % {row} == 0"
@@ -3197,12 +3221,14 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         )
 
     @classmethod
-    def qr_tdm_fp8_sched_constraint(cls, qscale: str, sink: str) -> CppConstraint:
-        # d128's small grids (GFX125_QR_TDM_SCHED_SMALL_GRID); its sink and scale layouts
+    def qr_tdm_fp8_sched_constraint(
+        cls, hdim: int, hdim_v: int, qscale: str, sink: str
+    ) -> CppConstraint:
+        # the small grids (GFX125_QR_TDM_SCHED_SMALL_GRID); its sink and scale layouts
         sink_expr = "a.sink_ptr == nullptr && " if sink == "f" else ""
         expr = (
-            f"a.hdim_q == 128 && a.hdim_v == 128 && {sink_expr}"
-            f"t.hdim_q == 128 && t.hdim_v == 128 && {GFX125_QR_TDM_SCHED_SMALL_GRID}"
+            f"a.hdim_q == {hdim} && a.hdim_v == {hdim_v} && {sink_expr}"
+            f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v} && {GFX125_QR_TDM_SCHED_SMALL_GRID}"
         )
         if qscale == "blockscale":
             # IsSupportedArgument rejects q blocks that split an M tile, and k/v blocks of no
@@ -3283,7 +3309,11 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return not sched_tile
             if not sched_tile or p.F_vlayout != "row" or p.F_packgqa == "t":
                 return False
-            one_per_cu = p.F_bias == "bias" or problem_ctx.hdim == 256
+            one_per_cu = (
+                p.F_bias == "bias"
+                or problem_ctx.hdim == 256
+                or (problem_ctx.hdim == 192 and p.F_qscale == "mx")
+            )
             return kernel_ctx.tile.F_occupancy == (1 if one_per_cu else 2)
 
         def check_persistent_tile(
@@ -3435,6 +3465,14 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     for h in gfx125_qr_tdm_pingpong_hdims(dtype)
                 }
             )
+            if dtype in cls._DT_FP8_FP8BF16:
+                # (the generic qr fallback's tile among pingpong's, ahead of the scheduled
+                # ones)
+                for h, tile in cls._QR_FP8_FALLBACK_TILES.items():
+                    at = max(
+                        i for i, t in enumerate(result[h]) if t.F_bm0 <= tile.F_bm0
+                    )
+                    result[h].insert(at + 1, copy.deepcopy(tile))
             for h, tiles in cls._sched_tiles(dtype).items():
                 result[h] += copy.deepcopy(tiles)
             if dtype in cls._DT_FP16_BF16:
@@ -3443,12 +3481,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 for h, tiles in cls._QR_TDM_SCHED_TILES.items():
                     result[h] += copy.deepcopy(tiles)
                     result[h].sort(key=lambda tile: tile.F_bm0)
-            if dtype in cls._DT_FP8_FP8BF16:
-                for h, tile in cls._QR_FP8_FALLBACK_TILES.items():
-                    at = max(
-                        i for i, t in enumerate(result[h]) if t.F_bm0 <= tile.F_bm0
-                    )
-                    result[h].insert(at + 1, copy.deepcopy(tile))
             return result
         else:
             raise ValueError(f"unsupported dtype={dtype}")
@@ -3518,7 +3550,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             for mask, lse, sink in itertools.product(
                 get_mask_map(mask_impl).keys(), lses, ["f", "t"]
             ):
-                constraint = cls.qr_tdm_mx_sched_constraint(hdim, sink)
+                constraint = cls.qr_tdm_mx_sched_constraint(hdim, hdim_v, sink)
                 pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", lse, "f", "mx", mask, "f", "f", sink, F_constraint=constraint))  # fmt: skip
         if (
             dtype in cls._DT_FP8_FP8BF16
@@ -3530,9 +3562,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 ("no", "pertensor"), get_mask_map(mask_impl).keys()
             ):
                 pipelines.append(FmhaFwdPipeline("qr", "row", "t", "t", "t", "t", "f", "no", "f", "f", qscale, mask, "f", "f", "f"))  # fmt: skip
-        if (hdim, hdim_v) != (128, 128):
-            return pipelines
-        if dtype in cls._DT_FP8_FP8BF16:
+        if dtype in cls._DT_FP8_FP8BF16 and (hdim, hdim_v) in cls._QR_TDM_SCHED_FP8_TILES:
             # no dropout or ALiBi; an elementwise bias runs one workgroup a CU
             for mask, lse, qscale, sink, bias in itertools.product(
                 get_mask_map(mask_impl).keys(),
@@ -3541,7 +3571,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 ["f", "t"],
                 ["no", "bias"],
             ):
-                constraint = cls.qr_tdm_fp8_sched_constraint(qscale, sink)
+                constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, qscale, sink)
                 pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", bias, lse, "f", qscale, mask, "f", "f", sink, F_constraint=constraint))  # fmt: skip
         return pipelines
 

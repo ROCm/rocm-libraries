@@ -66,18 +66,18 @@ _SUPPORTED_FEATURE_FILTER = (
     "fmha_fwd_d*_bf16_*_nlogits*_nbias*_nmask*_nlse*_ndropout*_nskip*_nqscale*"
 )
 _SCHED_PIPELINE = "qr_tdm_sched"
-# gfx125's FP8-family scheduled pipeline: qr_tdm_fp8_sched at fp8 (d128 small grids) and MX
-# (prefill at d64/d128/d256). fp16/bf16 run qr_tdm_sched (_SCHED_PIPELINE) on the prefill at
+# gfx125's FP8-family scheduled pipeline: qr_tdm_fp8_sched at fp8 (small grids) and MX
+# (prefill at d64/d128/d256, d192's small grids), by (hdim, hdim_v). fp16/bf16 run qr_tdm_sched (_SCHED_PIPELINE) on the prefill at
 # d64, d128 and d192/128 that qr_tdm_pingpong does not keep
 # (gfx125_qr_tdm_pingpong_prefill_range).
 _SCHED_DTYPES = {
     "qr_tdm_fp8_sched": ("fp8", "fp8bf16", "mxfp8", "mxfp8bf16"),
 }
 _SCHED_HDIMS = {
-    "fp8": {128},
-    "fp8bf16": {128},
-    "mxfp8": {64, 128, 256},
-    "mxfp8bf16": {64, 128, 256},
+    "fp8": {(64, 64), (128, 128), (192, 128), (256, 256)},
+    "fp8bf16": {(64, 64), (128, 128), (192, 128), (256, 256)},
+    "mxfp8": {(64, 64), (128, 128), (192, 128), (256, 256)},
+    "mxfp8bf16": {(64, 64), (128, 128), (192, 128), (256, 256)},
 }
 _GFX125_DTYPES = ("fp16", "bf16", "fp8", "fp8bf16", "mxfp8", "mxfp8bf16")
 _D192_PIPELINE = "qr_tdm_pingpong"
@@ -1295,7 +1295,7 @@ message(\"options:${{options}}\")
                                 for k in kernels
                                 if k.F_dtype == dtype
                             },
-                            {(h, h) for h in _SCHED_HDIMS[dtype]},
+                            _SCHED_HDIMS[dtype],
                         )
                     self.assertEqual({k.F_pipeline.F_packgqa for k in kernels}, {"f"})
                     self.assertEqual({k.F_pipeline.F_skip for k in kernels}, {"f"})
@@ -2588,7 +2588,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         }
         for dtype in _GFX125_DTYPES:
             sched_tags = {tag for tag, dts in _SCHED_DTYPES.items() if dtype in dts}
-            sched_hdims = {(h, h) for h in _SCHED_HDIMS.get(dtype, ())}
+            sched_hdims = set(_SCHED_HDIMS.get(dtype, ()))
             sched16 = factory._QR_TDM_SCHED_TILES if dtype in ("fp16", "bf16") else {}
             if sched16:
                 sched_tags, sched_hdims = {"qr_tdm_sched"}, set(sched16)
@@ -2705,7 +2705,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 self.assertEqual(
                     {k.F_mode for k in kernels if k.F_pipeline.F_skip == "t"}, {"group"}
                 )
-                # fp8 sched: d128 small grids; MX sched: its prefill (more than 16 rows);
+                # fp8 sched: small grids; MX sched: its prefill (more than 16 rows; d192: small
+                # grids);
                 # fp16/bf16 sched: prefill outside qr_tdm_pingpong's range
                 for k in kernels:
                     if k.F_pipeline.tag in sched_tags:
@@ -2717,7 +2718,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                                 f"!({gfx125_qr_tdm_pingpong_prefill_range(hdim_pair)})",
                                 constraint,
                             )
-                        elif dtype.startswith("mx"):
+                        elif dtype.startswith("mx") and k.F_hdim != 192:
                             self.assertIn("a.max_seqlen_q > 16", constraint)
                             self.assertNotIn(GFX125_QR_TDM_SCHED_SMALL_GRID, constraint)
                         else:
@@ -2979,7 +2980,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
         whose trips take 64 keys; QK on the widest WMMA K
         dividing the Q/K row (64-deep slices zero padded in registers), rows padded to
         whole 64-deep slices, or 128-deep ones where that takes fewer scaled WMMAs (d192:
-        2 for 3); prefill at d64/d128/d256 also has qr_tdm_fp8_sched."""
+        2 for 3); prefill at d64/d128/d256, and d192's small grids, also has
+        qr_tdm_fp8_sched."""
         for dtype in ("mxfp8", "mxfp8bf16"):
             for hdim, hdim_v in gfx125_qr_tdm_pingpong_hdims(dtype):
                 with self.subTest(dtype=dtype, hdim=hdim):
@@ -2992,7 +2994,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         {"qr_tdm_pingpong"}
                         | (
                             {"qr_tdm_fp8_sched"}
-                            if hdim in _SCHED_HDIMS[dtype]
+                            if (hdim, hdim_v) in _SCHED_HDIMS[dtype]
                             else set()
                         ),
                     )
@@ -3063,8 +3065,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
             self.assertEqual(at, sorted(at))
 
     def test_d192_bias_exception_is_tdm_pingpong(self):
-        # (192, 128) emits an elementwise bias for qr_tdm_pingpong at either width; no
-        # other bias, no dropout.
+        # (192, 128) emits an elementwise bias for qr_tdm_pingpong at either width (and for
+        # qr_tdm_fp8_sched's small grids at fp8); no other bias, no dropout.
         for dtype in ("fp16", "bf16", "fp8", "fp8bf16"):
             with self.subTest(dtype=dtype):
                 _, kernels = get_fwd_blobs(
@@ -3075,7 +3077,12 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     any(k.F_pipeline.tag == "qr_tdm_pingpong" for k in biased)
                 )
                 for k in biased:
-                    self.assertEqual(k.F_pipeline.tag, "qr_tdm_pingpong")
+                    self.assertIn(
+                        k.F_pipeline.tag,
+                        ("qr_tdm_pingpong", "qr_tdm_fp8_sched")
+                        if dtype.startswith("fp8")
+                        else ("qr_tdm_pingpong",),
+                    )
                     self.assertEqual(k.F_pipeline.F_bias, "bias")
                 self.assertFalse(any(k.F_pipeline.F_dropout == "t" for k in kernels))
 
@@ -3553,6 +3560,7 @@ int main() {
             self, pool, kernels, filter_fn=lambda trait: True
         )
         pertensor, blockscale = 1, 2
+        # (8 CUs: two 128-row blocks a CU, past qr_tdm_fp8_sched's small grids)
         # d64 fp8 takes qr_tdm_pingpong's tiles at any query length, as fp16/bf16 do: 16
         # rows (decode, 256-key trips under 512 keys), 64 rows below 128, the 128-row tile
         # from 128 dense rows on; the smaller head dims of whole 8-element vectors on its
@@ -3598,6 +3606,7 @@ int main() {
                 features.update(tile)
                 self.assertEqual(
                     dispatch.run(
+                        num_cus=8,
                         dtype="fp8",
                         hdim_q=hdim_q,
                         hdim_v=hdim_v,
