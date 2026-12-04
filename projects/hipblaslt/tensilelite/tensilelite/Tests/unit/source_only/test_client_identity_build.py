@@ -307,9 +307,20 @@ hipblaslt_add_tensilelite_release_wheel("${CMAKE_CURRENT_SOURCE_DIR}/tensilelite
     _git(src, "commit", "-qm", "wheel fixture")
 
 
-@pytest.mark.parametrize("rocm_identity", [None, "7.12.0rc1", "7.12.0.dev0+abcdef.asan"])
+@pytest.mark.parametrize(
+    "rocm_identity,expected_version",
+    [
+        pytest.param(None, None, id="unversioned"),
+        pytest.param("7.12.0rc1", "5.0.0+rocm7.12.0rc1", id="release-candidate"),
+        pytest.param(
+            "7.12.0.dev0+abcdef.asan",
+            "5.0.0+devrocm7.12.0.dev0.abcdef.asan",
+            id="therock-ci",
+        ),
+    ],
+)
 def test_canonical_wheel_and_client_stay_paired_through_incremental_builds(
-    project, rocm_identity
+    project, rocm_identity, expected_version
 ):
     src, build = project
     _add_canonical_wheel(src)
@@ -337,13 +348,11 @@ def test_canonical_wheel_and_client_stay_paired_through_incremental_builds(
         revision = _query(build)
         assert revision == _current(src)
         assert publication["metadata"]["source_revision"] == revision
-        assert publication["metadata"]["distribution_version"] == _query(
-            build, "--version"
-        )
-        assert (
-            wheel.name
-            == "tensilelite-" + _query(build, "--version") + "-py3-none-any.whl"
-        )
+        version = _query(build, "--version")
+        if expected_version is not None:
+            assert version == expected_version
+        assert publication["metadata"]["distribution_version"] == version
+        assert wheel.name == f"tensilelite-{version}-py3-none-any.whl"
         assert list(manifest.parent.glob("*.whl")) == [wheel]
         with zipfile.ZipFile(wheel) as archive:
             stamp = archive.read("tensilelite/_build_info.py").decode()
