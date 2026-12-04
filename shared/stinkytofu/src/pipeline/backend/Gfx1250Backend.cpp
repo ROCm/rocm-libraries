@@ -320,7 +320,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 resolvedKnobs.clusterBarrierRule3SignalLeadCycles,
                 /*splitWaveLoop=*/moduleOptions.ClusterBarrierSplitWaveLoop,
                 /*reduceClusterBarrierPerLoop=*/resolvedKnobs.reduceClusterBarrierPerLoop,
-                /*signalCmpLead=*/moduleOptions.ClusterBarrierSignalCmpLead));
+                /*signalCmpLead=*/moduleOptions.ClusterBarrierSignalCmpLead,
+                /*signalCleanWindow=*/moduleOptions.ClusterBarrierSignalCleanWindow));
         }
 
         // Build the CFG after the flat region splice-backs so RegionClonePass can

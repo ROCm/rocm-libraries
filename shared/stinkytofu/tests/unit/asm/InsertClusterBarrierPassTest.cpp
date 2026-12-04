@@ -613,14 +613,16 @@ class InsertClusterBarrierPassTest : public ::testing::Test {
     // Run with STINKY_TEST_DUMP=1 to print the block before and after the pass.
     void runPass(int rule3SignalLeadCycles = 100, bool splitWaveLoop = false,
                  bool streamKMulticast = false, int pgrValue = 1,
-                 bool reduceClusterBarrierPerLoop = false, bool signalCmpLead = false) {
+                 bool reduceClusterBarrierPerLoop = false, bool signalCmpLead = false,
+                 bool signalCleanWindow = false) {
         PassContext ctx;
         ctx.setGemmTileConfig(config);
         auto pass = createInsertClusterBarrierPass(
             streamKMulticast, pgrValue, rule3SignalLeadCycles,
             /*splitWaveLoop=*/splitWaveLoop,
             /*reduceClusterBarrierPerLoop=*/reduceClusterBarrierPerLoop,
-            /*signalCmpLead=*/signalCmpLead);
+            /*signalCmpLead=*/signalCmpLead,
+            /*signalCleanWindow=*/signalCleanWindow);
         if (testDumpEnabled()) {
             std::cerr << "\n=== INPUT (before InsertClusterBarrierPass):" << blockListing(*bb)
                       << "\n";
@@ -1824,6 +1826,85 @@ TEST_F(InsertClusterBarrierPassTest, SignalCmpLeadOffKeepsWaveIdxCmpWithBranch) 
     ASSERT_NE(afterCmp, nullptr);
     EXPECT_EQ(afterCmp->getUnifiedOpcode(), GFX::s_cbranch_scc0)
         << "default must keep s_cmp contiguous with s_cbranch:" << blockListing(*bb);
+}
+
+// ClusterBarrierSignalCleanWindow: the branch / signal / label leave the window
+// the ds_loads fill and go in front of the nearest WMMA whose window is empty;
+// the compare still leads them by two WMMAs.
+//
+//     v_wmma(w0) / s_cmp / v_wmma(w1) / v_wmma(wA) / s_cbranch / signal / label /
+//     v_wmma(wB) / ds / v_wmma(wC) / ds / trigger
+TEST_F(InsertClusterBarrierPassTest, SignalCleanWindowMovesBranchToEmptyWmmaWindow) {
+    appendGsu1Preheader();
+    openLoop();
+    StinkyInstruction* w0 = createWMMA(8, 0, 8);
+    createWMMA(16, 8, 16);
+    StinkyInstruction* wA = createWMMA(24, 16, 24);
+    StinkyInstruction* wB = createWMMA(32, 24, 32);
+    createDsRead(/*destReg=*/200, /*addrReg=*/300);
+    createWMMA(40, 32, 40);
+    createDsRead(/*destReg=*/204, /*addrReg=*/304);
+    StinkyInstruction* trigger = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    closeLoop();
+
+    runPass(/*rule3SignalLeadCycles=*/0, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/false, /*signalCmpLead=*/true,
+            /*signalCleanWindow=*/true);
+
+    StinkyInstruction* loopHead = findLabelNamed("label_TestLoop");
+    ASSERT_NE(loopHead, nullptr);
+    StinkyInstruction* handshakeCmp = findClusterWaveCmpAfter(indexOf(loopHead));
+    ASSERT_NE(handshakeCmp, nullptr) << blockListing(*bb);
+    StinkyInstruction* signal = findClusterSignalBetween(indexOf(handshakeCmp), indexOf(trigger) + 1);
+    ASSERT_NE(signal, nullptr) << blockListing(*bb);
+    StinkyInstruction* branch = realInstBefore(signal);
+    ASSERT_NE(branch, nullptr);
+    EXPECT_EQ(branch->getUnifiedOpcode(), GFX::s_cbranch_scc0) << blockListing(*bb);
+    EXPECT_EQ(realInstBefore(branch), wA)
+        << "the branch must open the window behind wA:" << blockListing(*bb);
+    EXPECT_EQ(firstRealInstAfter(signal), wB)
+        << "nothing but the skip label may sit between the signal and wB:" << blockListing(*bb);
+    EXPECT_EQ(realInstBefore(handshakeCmp), w0)
+        << "the compare still leads the moved branch by two WMMAs:" << blockListing(*bb);
+    EXPECT_LT(indexOf(signal), indexOf(trigger)) << blockListing(*bb);
+}
+
+// No WMMA window within reach is empty, so the signal keeps its cycle-lead
+// anchor, as it does with the option off.
+TEST_F(InsertClusterBarrierPassTest, SignalCleanWindowKeepsAnchorWithoutEmptyWindow) {
+    auto build = [&]() {
+        appendGsu1Preheader();
+        openLoop();
+        for (int i = 0; i < 4; ++i) {
+            createWMMA(8 + 8 * i, 8 * i, 8 + 8 * i);
+            createDsRead(/*destReg=*/200 + 4 * i, /*addrReg=*/300 + 4 * i);
+        }
+        StinkyInstruction* trigger = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        closeLoop();
+        return trigger;
+    };
+    auto signalNeighbours = [&](StinkyInstruction* trigger) {
+        StinkyInstruction* loopHead = findLabelNamed("label_TestLoop");
+        EXPECT_NE(loopHead, nullptr);
+        StinkyInstruction* signal =
+            findClusterSignalBetween(indexOf(loopHead), indexOf(trigger) + 1);
+        EXPECT_NE(signal, nullptr) << blockListing(*bb);
+        StinkyInstruction* branch = signal != nullptr ? realInstBefore(signal) : nullptr;
+        return branch != nullptr ? realInstBefore(branch) : nullptr;
+    };
+
+    StinkyInstruction* trigger = build();
+    runPass(/*rule3SignalLeadCycles=*/0, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/false, /*signalCmpLead=*/false,
+            /*signalCleanWindow=*/true);
+    StinkyInstruction* before = signalNeighbours(trigger);
+    ASSERT_NE(before, nullptr) << blockListing(*bb);
+    EXPECT_EQ(before->getUnifiedOpcode(), GFX::s_cmp_eq_u32)
+        << "the gate must stay together at the anchor:" << blockListing(*bb);
+    EXPECT_TRUE(isDSRead(*realInstBefore(before)))
+        << "the signal must stay behind the last ds_load, at the trigger:" << blockListing(*bb);
 }
 
 // The signal goes in front of the drain, which stays next to the WMMA it was

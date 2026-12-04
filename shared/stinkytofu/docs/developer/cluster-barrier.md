@@ -186,6 +186,31 @@ SCC read/write sits between it and the branch; the next nearer WMMA is tried,
 and with none left the four instructions stay consecutive. The LoopCounterL
 outer gate of Rule 1 is unchanged.
 
+### Clean signal window (`ClusterBarrierSignalCleanWindow`)
+
+With `ClusterBarrierSignalCleanWindow: true`, a Rule 3 gated signal moves in
+front of the nearest matrix instruction whose window is otherwise empty, so the
+WMMA before it issues only the `s_cbranch`, the cluster signal, and the skip
+label (`s_set_vgpr_msb`, inserted later, may still join them):
+
+```asm
+    v_wmma ...
+    s_cmp_eq_u32 s[sgprWaveIdx], 0        ; with ClusterBarrierSignalCmpLead
+    v_wmma ...
+    v_wmma ...
+    s_cbranch_scc0 label_skipCBPreSignal_<HASH>
+    s_barrier_signal -3
+  label_skipCBPreSignal_<HASH>:
+    v_wmma ...
+```
+
+The search starts at the cycle-lead anchor and looks up to four WMMA windows
+either way, the earlier spot winning a tie. It stops at segment boundaries,
+barriers, and the wait anchor, and skips a spot where SCC is live. When no spot
+qualifies the anchor is unchanged. The WaveIdx compare is then placed from the
+moved anchor exactly as `ClusterBarrierSignalCmpLead` describes. Bare signals of
+split-wave loops, Rule 1, and the tail-loop signal are not moved.
+
 ### SCC
 
 The signal block opens with `s_cmp_eq_u32 s[sgprWaveIdx], 0`, so wherever it

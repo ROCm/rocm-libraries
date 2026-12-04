@@ -382,6 +382,71 @@ IRBase* findWaveIdxCmpLeadInsertBefore(IRBase* branchAnchor) {
     return nullptr;
 }
 
+/// How many WMMA windows either way \c findCleanWmmaWindowAnchor may move a gated signal.
+constexpr int kSignalCleanWindowSearchWmmas = 4;
+
+/// Whether a handshake planted in front of \p wmma is all that sits between it and the matrix
+/// instruction before it. Only `s_set_vgpr_msb` and non-label pseudo instructions may share that
+/// window; any other IR, raw text included, makes it unclean.
+bool startsCleanWmmaWindow(StinkyInstruction* wmma) {
+    if (!isMatrixInstruction(*wmma) || isSccLiveIn(wmma)) return false;
+    BasicBlock* parent = wmma->getParent();
+    auto it = BasicBlock::iterator(wmma);
+    while (it != parent->begin()) {
+        --it;
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst == nullptr) return false;
+        if (isMatrixInstruction(*inst)) return true;
+        if (inst->getUnifiedOpcode() == GFX::s_set_vgpr_msb) continue;
+        if (isPseudoInst(inst) && !isLabel(*inst)) continue;
+        return false;
+    }
+    return false;
+}
+
+/// When \p signalCleanWindow is on, the gated signal (`s_cbranch` / signal / label) moves in front
+/// of the nearest matrix instruction whose window is otherwise empty, so the WMMA before it issues
+/// nothing else. Distance counts WMMA windows from \p anchor, the earlier spot winning a tie, up
+/// to \c kSignalCleanWindowSearchWmmas either way. Neither walk crosses a segment boundary, a
+/// barrier, or \p waitAnchor, so the signal stays in its segment ahead of its wait, and SCC must
+/// be dead at the new spot. Returns \p anchor when no spot qualifies.
+IRBase* findCleanWmmaWindowAnchor(IRBase* anchor, IRBase* waitAnchor) {
+    auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
+    if (anchorInst == nullptr || anchorInst->getParent() == nullptr) return anchor;
+    BasicBlock* parent = anchorInst->getParent();
+    auto stops = [&](IRBase* node) {
+        if (node == waitAnchor) return true;
+        auto* inst = dyn_cast<StinkyInstruction>(node);
+        return inst != nullptr && (isSegmentBoundary(*inst) || isBarrier(*inst));
+    };
+    // The matrix instructions at or below the anchor (the first opens the anchor's own window)
+    // and above it, nearest first.
+    std::vector<StinkyInstruction*> below;
+    for (auto it = BasicBlock::iterator(anchorInst);
+         it != parent->end() && static_cast<int>(below.size()) <= kSignalCleanWindowSearchWmmas;
+         ++it) {
+        if (stops(it.getNodePtr())) break;
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst != nullptr && isMatrixInstruction(*inst)) below.push_back(inst);
+    }
+    std::vector<StinkyInstruction*> above;
+    for (auto it = BasicBlock::iterator(anchorInst);
+         it != parent->begin() && static_cast<int>(above.size()) < kSignalCleanWindowSearchWmmas;) {
+        --it;
+        if (stops(it.getNodePtr())) break;
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst != nullptr && isMatrixInstruction(*inst)) above.push_back(inst);
+    }
+    if (!below.empty() && startsCleanWmmaWindow(below[0])) return below[0];
+    for (int distance = 1; distance <= kSignalCleanWindowSearchWmmas; ++distance) {
+        if (distance <= static_cast<int>(above.size()) && startsCleanWmmaWindow(above[distance - 1]))
+            return above[distance - 1];
+        if (distance < static_cast<int>(below.size()) && startsCleanWmmaWindow(below[distance]))
+            return below[distance];
+    }
+    return anchor;
+}
+
 /// The signal goes above the `s_wait_dscnt` run in front of \p anchor.
 /// With \p signalCmpLead the WaveIdx compare may move earlier, leaving up to two
 /// WMMAs between it and the branch. The branch, signal, and skip label stay at
@@ -1810,13 +1875,14 @@ class InsertClusterBarrierPassImpl : public Pass {
 
     InsertClusterBarrierPassImpl(bool streamKMulticast, int pgrValue, int rule3SignalLeadCycles,
                                  bool splitWaveLoop, bool reduceClusterBarrierPerLoop,
-                                 bool signalCmpLead)
+                                 bool signalCmpLead, bool signalCleanWindow)
         : streamKMulticast_(streamKMulticast),
           pgrValue_(pgrValue),
           rule3SignalLeadCycles_(std::max(0, rule3SignalLeadCycles)),
           splitWaveLoop_(splitWaveLoop),
           reduceClusterBarrierPerLoop_(reduceClusterBarrierPerLoop),
-          signalCmpLead_(signalCmpLead) {}
+          signalCmpLead_(signalCmpLead),
+          signalCleanWindow_(signalCleanWindow) {}
 
     const char* getName() const override {
         return "Insert Cluster Barrier";
@@ -2147,7 +2213,13 @@ class InsertClusterBarrierPassImpl : public Pass {
                     insertClusterBarrierWaitBefore(waitAnchor, "cluster barrier wait", irBuilder,
                                                    archId);
                 } else {
-                    insertRule3HandshakeBefore(signalAnchor, waitAnchor, irBuilder, archId,
+                    IRBase* anchor = signalCleanWindow_
+                                         ? findCleanWmmaWindowAnchor(signalAnchor, waitAnchor)
+                                         : signalAnchor;
+                    PASS_DEBUG(std::cerr << "[InsertClusterBarrier] signalCleanWindow trigger="
+                                         << trigger << " anchor=" << signalAnchor
+                                         << " moved=" << (anchor != signalAnchor) << "\n");
+                    insertRule3HandshakeBefore(anchor, waitAnchor, irBuilder, archId,
                                                signalCmpLead_);
                 }
                 (void)trigger;
@@ -2210,6 +2282,7 @@ class InsertClusterBarrierPassImpl : public Pass {
     const bool splitWaveLoop_ = false;
     const bool reduceClusterBarrierPerLoop_ = false;
     const bool signalCmpLead_ = false;
+    const bool signalCleanWindow_ = false;
 };
 
 char InsertClusterBarrierPassImpl::ID = 0;
@@ -2219,10 +2292,11 @@ char InsertClusterBarrierPassImpl::ID = 0;
 std::unique_ptr<Pass> createInsertClusterBarrierPass(bool streamKMulticast, int pgrValue,
                                                      int rule3SignalLeadCycles, bool splitWaveLoop,
                                                      bool reduceClusterBarrierPerLoop,
-                                                     bool signalCmpLead) {
+                                                     bool signalCmpLead,
+                                                     bool signalCleanWindow) {
     return std::make_unique<InsertClusterBarrierPassImpl>(
         streamKMulticast, pgrValue, rule3SignalLeadCycles, splitWaveLoop,
-        reduceClusterBarrierPerLoop, signalCmpLead);
+        reduceClusterBarrierPerLoop, signalCmpLead, signalCleanWindow);
 }
 
 namespace cluster_barrier {

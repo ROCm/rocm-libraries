@@ -78,9 +78,13 @@ class Pass;
 /// in that window is used; a nearer one is the fallback when the further span
 /// touches SCC. Off by default: the four instructions stay consecutive at the
 /// anchor.
+/// \p signalCleanWindow moves a Rule 3 gated signal's `s_cbranch` / signal / label in front of the
+/// nearest matrix instruction whose window holds nothing else (`s_set_vgpr_msb` aside), within
+/// four WMMA windows either way, in the same segment and ahead of the wait; the earlier spot wins a
+/// tie. The WaveIdx `s_cmp` is placed relative to the moved anchor. Off by default.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertClusterBarrierPass(
     bool streamKMulticast = false, int pgrValue = 1, int rule3SignalLeadCycles = 100,
     bool splitWaveLoop = false, bool reduceClusterBarrierPerLoop = false,
-    bool signalCmpLead = false);
+    bool signalCmpLead = false, bool signalCleanWindow = false);
 
 }  // namespace stinkytofu
