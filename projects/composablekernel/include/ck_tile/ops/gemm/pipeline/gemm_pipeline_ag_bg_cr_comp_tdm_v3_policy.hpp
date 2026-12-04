@@ -110,6 +110,9 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// kReadAhead: LDS stages in the ring (2 or 4). With 4, tile t lives in stage t % 4 and three
     /// fills are in flight; the K tile count must be a multiple of 4 (no kReadAheadAnyK).
     static constexpr index_t kReadAheadStages = 2;
+    /// kReadAhead, kReadAheadStages = 4, no cluster barriers: each tile end's barrier publishes
+    /// the tile two ahead and is split around the next K atom's first WMMA half.
+    static constexpr bool kReadAheadPublishAhead = false;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.

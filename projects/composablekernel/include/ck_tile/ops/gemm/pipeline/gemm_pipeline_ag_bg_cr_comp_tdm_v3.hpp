@@ -1021,6 +1021,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 };
                 // own fills landed (TDM and, MX, the scale words' async loads)
                 constexpr index_t kNS = kRaStages;
+                // Policy::kReadAheadPublishAhead (4 stages, no cluster barriers): the barrier at
+                // the end of tile t publishes tile t + 2 and is split, its wait after the next
+                // K atom's first WMMA half, before the refill of tile t's stage. Tile t + 1 was
+                // published by the previous tile's barrier, so its reads need no barrier.
+                constexpr bool kPA = Policy::kReadAheadPublishAhead;
+                static_assert(!kPA ||
+                                  (kNS == 4 && !(Policy::kReadAheadCluster && UseClusterLaunch)),
+                              "kReadAheadPublishAhead: four stages, no cluster barriers");
                 // async scale loads per fill of an issuer wave (the smaller of A's and B's, so a
                 // wait never lets the fill it waits for through)
                 constexpr index_t kScaleAsyncOps = [&]() {
@@ -1620,7 +1628,12 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     ra_fill(number<2>{});
                     ra_fill(number<3>{});
                 }
-                if(is_a_issuer0 || is_b_issuer0)
+                if constexpr(kPA)
+                {
+                    // tiles 0 and 1 (each issuer set's oldest fill; the next is in flight)
+                    wait_own_fills(I1{});
+                }
+                else if(is_a_issuer0 || is_b_issuer0)
                 {
                     wait_own_fills(number<kNS / 2 - 1>{});
                 }
@@ -1656,7 +1669,30 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             constexpr auto sp = number < kLast ? (pi + 1) % kNS : pi > {};
                             constexpr auto sk = number < kLast ? 0 : s.value + 1 > {};
                             __builtin_amdgcn_sched_barrier(0);
-                            if constexpr(kLast)
+                            // kPA: the split barrier of this tile end (tile t + 2 published,
+                            // stage p free) is signalled here and waited after the first half
+                            const bool pa_sync = kPA && kLast && (t + 2 < num_loop);
+                            if constexpr(kLast && kPA)
+                            {
+                                asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                                if(pa_sync)
+                                {
+                                    // tile t + 2's fill: issuer set p % 2 has nothing newer in
+                                    // flight; the other set may have tile t + 3's (its tile
+                                    // t + 1 fill is already done)
+                                    const bool set_p = (pi % 2 == 0)
+                                                           ? (is_a_issuer0 || is_b_issuer0)
+                                                           : (is_a_issuer1 || is_b_issuer1);
+                                    if(set_p || !(t + 3 < num_loop))
+                                        wait_own_fills(I0{});
+                                    else
+                                        wait_own_fills(I1{});
+                                    asm volatile("" ::: "memory");
+                                    __builtin_amdgcn_s_barrier_signal(-1);
+                                }
+                                __builtin_amdgcn_sched_barrier(0);
+                            }
+                            else if constexpr(kLast)
                             {
                                 asm volatile("s_wait_dscnt 0x0" ::: "memory");
                                 // tile t + 1's fill; kReadAheadStages = 4: tile t + 3's (same
@@ -1703,6 +1739,19 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             __builtin_amdgcn_sched_barrier(0);
                             wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
                             __builtin_amdgcn_sched_barrier(0);
+                            if constexpr(kLast && kPA)
+                            {
+                                if(pa_sync)
+                                {
+                                    __builtin_amdgcn_s_barrier_wait(-1);
+                                    asm volatile("" ::: "memory");
+                                    if(t + kNS < num_loop)
+                                    {
+                                        ra_fill(p);
+                                    }
+                                }
+                                __builtin_amdgcn_sched_barrier(0);
+                            }
                             // Policy::kReadAheadBlockB: all of the next K atom's B before the
                             // second half; otherwise its first half here, its second after
                             auto b0_nxt = rd_b_half(sp, sk, I0{});
