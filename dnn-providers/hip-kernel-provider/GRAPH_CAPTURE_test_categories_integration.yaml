@@ -9,7 +9,9 @@
 # captured into a HIP graph, replayed, and checked again with the same oracle.
 #
 # The patterns name a few quick bundle suites that each claiming engine serves: the
-# HIP_MLOPS_ENGINE batchnorm, layernorm and RMSNorm suites, the FlyDSL RMSNorm forward
+# resample, batchnorm, layernorm and RMSNorm suites of the nine HIP MLOps engines
+# (hipkernel:ResampleFwd, ResampleBwd, LayernormFwd, LayernormBwd, RmsNormFwd, RmsNormBwd,
+# BatchnormInference, BatchnormTraining and BatchnormBackward), the FlyDSL RMSNorm forward
 # and backward suites, and the SDPA forward and backward suites of the attention
 # engines. A pinned engine declines the suites it does not serve, and an unclaimed
 # decline skips, so one list serves every lane.
@@ -22,19 +24,24 @@
 _graph_capture_patterns: &graph_capture_patterns
   - "quick_Batchnorm_Default.*"
   - "quick_BatchnormBackward_Default.*"
+  - "quick_BatchnormInference_Default.*"
   - "quick_Layernorm_Default.*"
+  - "quick_LayernormBackward_Default.*"
+  - "quick_ResampleFwd_Default.*"
+  - "quick_ResampleBwd_Default.*"
   - "quick_RMSNorm_Default.*"
   - "quick_RMSNorm_Variant2.*"
   - "quick_RMSNorm_Variant3.*"
   - "quick_RMSNormBackward_Variant2.*"
   - "quick_SdpaFwd_*.*"
-  - "quick_SdpaBackward_Default.*"
+  - "quick_SdpaBackward_*.*"
 
 # The two 4096-token fp16 causal bhsd cases cost about two minutes each in the GPU
 # reference on an RDNA iGPU. hipkernel_flydsl_sdpa_test_categories_integration.yaml
 # keeps them out of its fast tiers for the same reason.
 _graph_capture_excludes: &graph_capture_excludes
   - "*DISABLED*"
+  - "quick_SdpaBackward_*_fwd_pair*"
   - "*_SdpaFwd_bhsd_fp16_hd128_causal_gqa4_Small.*"
   - "*_SdpaFwd_bhsd_fp16_hd128_causal_mha_Small.*"
 
