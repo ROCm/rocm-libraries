@@ -376,6 +376,7 @@ b.shl(a, b) # arith.shl; logical left shift
 # : extra integer ops + packed bf16 atomic (for FMHA / RNG)
 b.lshr(a, b) # arith.lshr; logical right shift
 b.umul_hi_i32(a, b) # high 32 bits of u32*u32 (Philox mulhilo32)
+b.bitop3_b32(a, b, c, table) # arith.bitop3_b32; i32 3-input truth table (v_bitop3_b32)
 b.global_atomic_add_pk_bf16(ptr, idx, vec2_bf16)
  # llvm.amdgcn.global.atomic.fadd.v2bf16 -- packed
  # bf16 atomic for FMHA-bwd dQ direct-bf16 path

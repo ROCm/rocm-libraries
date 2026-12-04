@@ -152,6 +152,11 @@ _CONFIGS = (
     dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 93
     dict(dropout=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 94
     dict(dropout=True, **_WIDE),  # 95
+    # The mask hook in the forms rows 84, 86 and 93 leave out.
+    dict(dropout_mask=True, varlen=True, batch=2),  # 96
+    dict(dropout_mask=True, **_PAGED),  # 97
+    dict(dropout_mask=True, **_WIDE),  # 98
+    dict(dropout_mask=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 99
 )
 
 

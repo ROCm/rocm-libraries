@@ -1131,8 +1131,12 @@ bool rocke_attention_dense_fastdiv_values(const rocke_attention_dense_spec_t* s,
     return true;
 }
 
-bool rocke_attention_dense_check_kv_segments(
-    const rocke_attention_dense_spec_t* s, int segments, bool emit_lse, char* reason, size_t cap)
+bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t* s,
+                                             int segments,
+                                             bool emit_lse,
+                                             bool dropout,
+                                             char* reason,
+                                             size_t cap)
 {
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
@@ -1143,8 +1147,8 @@ bool rocke_attention_dense_check_kv_segments(
                         ROCKE_DENSE_MAX_KV_SEGMENTS,
                         segments);
     if(segments > 1
-       && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || s->ragged || s->varlen
-           || s->paged))
+       && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || dropout || s->ragged
+           || s->varlen || s->paged))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "kv_segments > 1 runs on the default grid only, without sliding window, "

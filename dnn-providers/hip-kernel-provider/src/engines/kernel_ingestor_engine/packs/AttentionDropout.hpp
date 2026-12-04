@@ -340,7 +340,8 @@ inline std::string maskProblem(const hipdnn_plugin_sdk::ingestor::MatchContext& 
  * @brief What the graph's dropout fields ask of the kernels, or why they cannot serve it.
  *
  * A probability of 0 with no mask, scale or RNG dump is the undropped result: hipDNN's
- * register leaves the seed and offset unread then, so they are not checked. A seed or
+ * register leaves the seed and offset unread then, so they are not checked. With an RNG dump
+ * it declines, as rocKE's Python binder and FlyDSL's forward do. A seed or
  * offset with no probability is a request hipDNN does not define, and a mask with a
  * probability, seed or offset names two forms. @p problem is the graph's declared extents,
  * which the Philox counters use also for ragged and padded graphs.
@@ -397,8 +398,12 @@ inline DropoutAdmission admitDropout(const hipdnn_plugin_sdk::ingestor::MatchCon
         return decline("the kernels take a dropout probability in [0, 1), got "
                        + std::to_string(probability));
     }
-    if(probability == 0.0F && !attributes.rng_dump_tensor_uid().has_value())
+    if(probability == 0.0F)
     {
+        if(attributes.rng_dump_tensor_uid().has_value())
+        {
+            return decline("the kernels write no rng_dump at dropout probability 0");
+        }
         return admission;
     }
     if(!hasSeed || !hasOffset)
@@ -624,10 +629,18 @@ inline DropoutArguments resolveDropoutArguments(const AttentionDropout& dropout,
                                                 uint32_t numDeviceBuffers,
                                                 std::string_view errorPrefix)
 {
-    const auto devicePointer = [&](const DropoutScalar& scalar) {
-        return hipdnn_plugin_sdk::findDeviceBuffer(
-                   scalar.operand.uid, deviceBuffers, numDeviceBuffers)
-            .ptr;
+    // The kernels take a null seed, offset or scale pointer to mean "use the value argument",
+    // so a null device buffer would draw the seed-0 mask or scale by 0 without an error.
+    const auto devicePointer = [&](int64_t uid, const char* name) {
+        void* pointer
+            = hipdnn_plugin_sdk::findDeviceBuffer(uid, deviceBuffers, numDeviceBuffers).ptr;
+        if(pointer == nullptr)
+        {
+            refuseDropout(errorPrefix,
+                          std::string("the device ") + name + " (uid " + std::to_string(uid)
+                              + ") has a null pointer");
+        }
+        return pointer;
     };
     const auto value = [&](const DropoutScalar& scalar) {
         return hipdnn_plugin_sdk::resolveScalarOperand(
@@ -645,13 +658,14 @@ inline DropoutArguments resolveDropoutArguments(const AttentionDropout& dropout,
     DropoutArguments arguments;
     if(dropout.form == DropoutForm::PHILOX)
     {
-        for(auto [scalar, pointer, slot] :
-            {std::tuple{&launch.seed, &arguments.seedPointer, &arguments.seed},
-             std::tuple{&launch.offset, &arguments.offsetPointer, &arguments.offset}})
+        for(auto [scalar, pointer, slot, name] :
+            {std::tuple{&launch.seed, &arguments.seedPointer, &arguments.seed, "dropout seed"},
+             std::tuple{
+                 &launch.offset, &arguments.offsetPointer, &arguments.offset, "dropout offset"}})
         {
             if(scalar->onDevice)
             {
-                *pointer = devicePointer(*scalar);
+                *pointer = devicePointer(scalar->operand.uid, name);
             }
             else
             {
@@ -663,13 +677,11 @@ inline DropoutArguments resolveDropoutArguments(const AttentionDropout& dropout,
     }
     else if(dropout.form == DropoutForm::MASK)
     {
-        arguments.mask
-            = hipdnn_plugin_sdk::findDeviceBuffer(dropout.mask, deviceBuffers, numDeviceBuffers)
-                  .ptr;
+        arguments.mask = devicePointer(dropout.mask, "dropout mask");
         arguments.maskStrides = launch.maskStrides;
         if(launch.scale.onDevice)
         {
-            arguments.scalePointer = devicePointer(launch.scale);
+            arguments.scalePointer = devicePointer(launch.scale.operand.uid, "dropout scale");
         }
         else
         {

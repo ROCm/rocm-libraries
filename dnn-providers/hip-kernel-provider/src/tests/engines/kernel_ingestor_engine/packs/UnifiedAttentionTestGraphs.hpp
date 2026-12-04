@@ -118,12 +118,14 @@ struct BasicGraphSpec
     std::function<void(data_objects::SdpaAttributesBuilder&)> extra;
 
     /// A stats output (generate_stats with a stats tensor, uid STATS_UID): FP32
-    /// [B, Hq, Sq, 1], head-major unless statsTokenMajor. statsDataType and statsHeads
-    /// perturb it.
+    /// [B, Hq, Sq, 1], head-major unless statsTokenMajor. statsDataType, statsHeads,
+    /// statsVirtual and statsPassByValue perturb it.
     bool stats = false;
     bool statsTokenMajor = false;
     data_objects::DataType statsDataType = data_objects::DataType::FLOAT;
     std::optional<int64_t> statsHeads;
+    bool statsVirtual = false;
+    bool statsPassByValue = false;
 
     /// PHILOX: dropoutProbability with an INT64 seed and offset, on the device or given by
     /// value (dropoutByValue). MASK: a FLOAT [B, 1, Sq, Skv] mask with its scale given by
@@ -195,16 +197,17 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
         const ::flatbuffers::Optional<int64_t> ragged
             = spec.raggedOperand == uid ? ::flatbuffers::Optional<int64_t>(RAGGED_OFFSET_UID)
                                         : ::flatbuffers::nullopt;
+        const bool isStats = spec.stats && uid == STATS_UID;
         return data_objects::CreateTensorAttributesDirect(builder,
                                                           uid,
                                                           nullptr,
                                                           dataType,
                                                           &strides,
                                                           &dims,
-                                                          false,
+                                                          isStats && spec.statsVirtual,
                                                           data_objects::TensorValue::NONE,
                                                           0,
-                                                          false,
+                                                          isStats && spec.statsPassByValue,
                                                           ragged);
     };
 

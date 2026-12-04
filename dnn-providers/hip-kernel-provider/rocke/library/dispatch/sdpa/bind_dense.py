@@ -51,6 +51,7 @@ from .bind_shared import (
     declined_table,
     dropout_launch_inputs,
     dropout_dump_input,
+    dropout_dump_others,
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
@@ -359,6 +360,12 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     _, probe, spec = served[0]
     dropout_launch_inputs(req, tensors)
     rng_dump = dropout_dump_input(req, tensors)
+    if rng_dump is not None:
+        from kernels.common.attention_dropout_dump import check_dropout_dump
+
+        # The launch checks the dump against the kernel's arrays, which are
+        # BSHD workspaces for a copied operand: check the caller's here.
+        check_dropout_dump(rng_dump, others=dropout_dump_others(tensors))
     plan = _DensePlan(req, tensors)
     kernel_tensors = plan.kernel_tensors()
     if rng_dump is not None:

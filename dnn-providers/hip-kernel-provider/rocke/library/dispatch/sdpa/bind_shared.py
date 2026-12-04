@@ -578,6 +578,21 @@ def dropout_dump_input(req: SdpaRequest, tensors: Mapping[str, Any]):
     return dump
 
 
+# The caller's arrays the attention launch touches on the device. The lengths
+# and ragged offsets are read on the host at bind, so they may live anywhere.
+_DROPOUT_DUMP_DISJOINT = (
+    *("q", "k", "v", "o", "stats"),
+    *("dropout_seed", "dropout_offset", "dropout_mask", "dropout_scale"),
+)
+
+
+def dropout_dump_others(tensors: Mapping[str, Any]) -> dict[str, Any]:
+    """The caller's arrays ``rng_dump`` must share a device with and not
+    overlap (``others`` of
+    :func:`~kernels.common.attention_dropout_dump.check_dropout_dump`)."""
+    return {n: tensors.get(n) for n in _DROPOUT_DUMP_DISJOINT}
+
+
 # --- operands ------------------------------------------------------------------
 
 

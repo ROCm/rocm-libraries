@@ -295,6 +295,39 @@ def test_device_dropout_offset_of_another_dtype_is_refused_at_bind(
         _bind_dropout(monkeypatch, current_stream, req, tensors)
 
 
+class _Alias:
+    """An FP32 ``shape`` array over another array's memory."""
+
+    def __init__(self, array, shape):
+        base = array.info()
+        self._info = replace(
+            base,
+            shape=shape,
+            strides=tuple(int(n) for n in np.cumprod((1, *shape[:0:-1]))[::-1]),
+            dtype="fp32",
+            element_size=4,
+        )
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("not read")
+
+
+def test_rng_dump_overlapping_the_callers_output_is_refused_at_bind(
+    monkeypatch, current_stream
+):
+    """The inner binding sees the kernel's arrays, which may be workspaces in
+    place of the caller's: the caller's are checked at bind."""
+    req = make_request(d=64, dropout=seeded_dropout(0.3, by_value=True))
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 8))))
+    tensors = _dropout_tensors(req, dropout_seed=5, dropout_offset=6)
+    tensors["rng_dump"] = _Alias(tensors["o"], (2, 4, 8, 8))
+    with pytest.raises(ValueError, match="rng_dump overlaps o"):
+        _bind_dropout(monkeypatch, current_stream, req, tensors)
+
+
 def test_explicit_mask_reaches_the_spec_and_each_launch(monkeypatch, current_stream):
     req = make_request(d=64, dropout=explicit_dropout((2, 1, 8, 8), by_value=False))
     mask = DeviceArray(np.ones((2, 1, 8, 8), np.float32))
