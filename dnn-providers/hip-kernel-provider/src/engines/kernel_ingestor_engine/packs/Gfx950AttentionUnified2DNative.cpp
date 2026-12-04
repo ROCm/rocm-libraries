@@ -52,7 +52,7 @@ constexpr std::string_view KERNEL_MATCHER_SYMBOL
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx950_attention_unified_2d.score";
 constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx950_attention_unified_2d.dispatch";
 
-// KMD fields (14-field schema). Fields a shipped variant holds at one value across the whole
+// KMD fields (the descriptor's field list). Fields a shipped variant holds at one value across the whole
 // catalog (waves_per_eu, kv_storage_dtype, the sink/qq-bias/softcap switches) are absent:
 // a variant that moved one of them would have to add it here first, or the candidates collide
 // on the catalog key and the loader drops one. `num_seqs` is declared but not read: the kernel

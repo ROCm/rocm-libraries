@@ -255,7 +255,8 @@ std::string maskName(Mask mask)
 /// Every Unified2D kernel class -- geometry x dtype x mask -- forced once, on a prefill shape
 /// with B > 1 and Sq != Skv: the default geometry cycling through the head configurations
 /// (every cell ships it), the others on a cell that ships them; then two cold cases, one at
-/// B 512, which the engine's ranking serves with the default geometry.
+/// B 512, which the engine's ranking serves with the default geometry. The ALiBi classes are
+/// alibiKnobCases().
 std::vector<KnobCase> knobCases2D()
 {
     std::vector<KnobCase> cases;
@@ -300,29 +301,6 @@ std::vector<KnobCase> knobCases2D()
     cases.push_back({"Unified2D_Cold_BatchPastTheOldBakedSearch",
                      ENGINE_2D,
                      {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 512, 16, 64},
-                     {},
-                     knobsOf(NARROW_4X16)});
-    // ALiBi (top-left causal): both dtypes, MHA and GQA, Sq < Skv and Sq == Skv; Hq 12 and 40
-    // take hipDNN's second slope series for the heads past the largest power of two. The
-    // decode case checks routing only (Unified3D ships no ALiBi kernels): a single top-left
-    // query sees key 0 alone, where the ALiBi term is 0. Then one cold case.
-    const auto addAlibi = [&cases](const std::string& name, const GraphShape& shape) {
-        cases.push_back({"Unified2D_Alibi_" + name,
-                         ENGINE_2D,
-                         shape,
-                         knobsOf(NARROW_4X16),
-                         knobsOf(NARROW_4X16)});
-    };
-    addAlibi("Bf16_Hq8Hkv2_Sq96Skv256",
-             {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 96, 256, true});
-    addAlibi("Fp16_D64Hq12_Sq256", {DataType::HALF, 64, 12, 12, Mask::TOP_LEFT, 1, 256, 256, true});
-    addAlibi("Bf16_Hq40Hkv8_Sq128Skv384",
-             {DataType::BFLOAT16, 128, 40, 8, Mask::TOP_LEFT, 2, 128, 384, true});
-    addAlibi("Bf16_Hq8Hkv2_Decode",
-             {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 1, 512, true});
-    cases.push_back({"Unified2D_Alibi_Cold_Fp16_D64Hq32Hkv4",
-                     ENGINE_2D,
-                     {DataType::HALF, 64, 32, 4, Mask::TOP_LEFT, 3, 192, 320, true},
                      {},
                      knobsOf(NARROW_4X16)});
     return cases;
@@ -377,6 +355,46 @@ std::vector<KnobCase> knobCases()
     return cases;
 }
 
+/// The ALiBi rows, apart so they instantiate as StandardAlibi: the test categories YAML tiers
+/// a case by its instantiation prefix, and these device cases belong in standard, not quick.
+std::vector<KnobCase> alibiKnobCases()
+{
+    std::vector<KnobCase> cases;
+    // ALiBi (top-left causal): both dtypes, MHA and GQA, Sq < Skv and Sq == Skv; Hq 12 and 40
+    // take hipDNN's second slope series for the heads past the largest power of two. The
+    // decode case checks routing only (Unified3D ships no ALiBi kernels): a single top-left
+    // query sees key 0 alone, where the ALiBi term is 0. Then one cold case.
+    const auto addAlibi = [&cases](const std::string& name, const GraphShape& shape) {
+        cases.push_back({"Unified2D_Alibi_" + name,
+                         ENGINE_2D,
+                         shape,
+                         knobsOf(NARROW_4X16),
+                         knobsOf(NARROW_4X16)});
+    };
+    addAlibi("Bf16_Hq8Hkv2_Sq96Skv256",
+             {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 96, 256, true});
+    addAlibi("Fp16_D64Hq12_Sq256", {DataType::HALF, 64, 12, 12, Mask::TOP_LEFT, 1, 256, 256, true});
+    addAlibi("Bf16_Hq40Hkv8_Sq128Skv384",
+             {DataType::BFLOAT16, 128, 40, 8, Mask::TOP_LEFT, 2, 128, 384, true});
+    addAlibi("Bf16_Hq8Hkv2_Decode",
+             {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 1, 512, true});
+    cases.push_back({"Unified2D_Alibi_Cold_Fp16_D64Hq32Hkv4",
+                     ENGINE_2D,
+                     {DataType::HALF, 64, 32, 4, Mask::TOP_LEFT, 3, 192, 320, true},
+                     {},
+                     knobsOf(NARROW_4X16)});
+    return cases;
+}
+
+/// Both tables: the coverage check reads the union.
+std::vector<KnobCase> allKnobCases()
+{
+    auto cases = knobCases();
+    auto alibi = alibiKnobCases();
+    cases.insert(cases.end(), alibi.begin(), alibi.end());
+    return cases;
+}
+
 /// Shapes each engine must refuse at graph or kernel match, so it is not offered at all.
 std::vector<DeclineCase> declineCases()
 {
@@ -396,6 +414,13 @@ std::vector<DeclineCase> declineCases()
         {"Unified3D_SeqKvNotAWholeNumberOfBlocks",
          ENGINE_3D,
          {DataType::BFLOAT16, 128, 8, 2, Mask::BOTTOM_RIGHT, 2, 1, 264}},
+    };
+}
+
+/// The ALiBi declines, apart for the same reason as alibiKnobCases().
+std::vector<DeclineCase> alibiDeclineCases()
+{
+    return {
         // hipDNN defines ALiBi only with a top-left causal mask.
         {"Unified2D_AlibiNoMask",
          ENGINE_2D,
@@ -745,7 +770,7 @@ TEST_F(IntegrationGpuGfx950AttentionUnifiedKnobCoverage, CoversEveryCatalogKerne
     };
 
     std::set<KernelClass> tableClasses;
-    for(const auto& knobCase : knobCases())
+    for(const auto& knobCase : allKnobCases())
     {
         if(!knobCase.knobs.empty())
         {
@@ -904,6 +929,20 @@ INSTANTIATE_TEST_SUITE_P(Quick,
 INSTANTIATE_TEST_SUITE_P(Quick,
                          IntegrationGpuGfx950AttentionUnifiedDeclines,
                          ::testing::ValuesIn(declineCases()),
+                         [](const ::testing::TestParamInfo<DeclineCase>& info) {
+                             return info.param.name;
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx950AttentionUnifiedKnobs,
+                         ::testing::ValuesIn(alibiKnobCases()),
+                         [](const ::testing::TestParamInfo<KnobCase>& info) {
+                             return info.param.name;
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx950AttentionUnifiedDeclines,
+                         ::testing::ValuesIn(alibiDeclineCases()),
                          [](const ::testing::TestParamInfo<DeclineCase>& info) {
                              return info.param.name;
                          });

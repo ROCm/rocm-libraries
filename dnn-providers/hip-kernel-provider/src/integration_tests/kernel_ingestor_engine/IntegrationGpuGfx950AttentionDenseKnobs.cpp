@@ -176,8 +176,8 @@ GraphShape withBias(GraphShape shape, BiasLayout bias)
 /// then further cases until every (head size, dtype, causal, tile) class the catalog compiles
 /// runs at least once; then cold cases of an fp16 graph with an explicit mma_core_mode; then
 /// two forced cases with no attn_scale_value and one with a non-default attn_scale_value;
-/// then one ALiBi case per ALiBi class, then one case per additive-bias class, each bias
-/// layout twice. Within them: bounds on both corners and both deprecated flags, fp16 and bf16,
+/// then one case per additive-bias class, each bias layout twice (the ALiBi rows are
+/// alibiKnobCases()). Within them: bounds on both corners and both deprecated flags, fp16 and bf16,
 /// MHA, GQA and MQA, and forced cases with B > 1 and Sq != Skv.
 std::vector<KnobCase> knobCases()
 {
@@ -491,6 +491,67 @@ std::vector<KnobCase> knobCases()
          withScale(makeShape(FP16, 128, 8, 8, Mask::NO_MASK, MMA_UNSET, 1, 256, 256), 2.0F),
          FORCED,
          Tile{256, 64}},
+        // Additive bias: the catalog compiles it at 128/64 for every head size, dtype and
+        // mask, so one case per class, each bias layout twice, forced and cold, with B > 1
+        // and Sq != Skv among them, plus an Sq (384) that no 256 tile divides.
+        {"Bias_D64_Bf16Causal_Full",
+         withBias(makeShape(BF16, 64, 8, 8, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 2, 256, 256),
+                  BiasLayout::FULL),
+         FORCED,
+         Tile{128, 64}},
+        {"Bias_D64_Bf16NoMask_PerBatch",
+         withBias(makeShape(BF16, 64, 16, 2, Mask::NO_MASK, MMA_UNSET, 2, 256, 512),
+                  BiasLayout::PER_BATCH),
+         COLD,
+         Tile{128, 64}},
+        {"Bias_D64_Fp16Causal_PerHead",
+         withBias(makeShape(FP16, 64, 8, 1, Mask::CAUSAL_MASK_FLAG, MMA_UNSET, 1, 256, 256),
+                  BiasLayout::PER_HEAD),
+         COLD,
+         Tile{128, 64}},
+        {"Bias_D64_Fp16NoMask_KeyRow",
+         withBias(makeShape(FP16, 64, 32, 8, Mask::NO_MASK, MMA_UNSET, 1, 512, 256),
+                  BiasLayout::KEY_ROW),
+         FORCED,
+         Tile{128, 64}},
+        {"Bias_D128_Bf16Causal_KeyRow",
+         withBias(makeShape(BF16, 128, 16, 2, Mask::BOUNDS_BOTTOM_RIGHT, MMA_UNSET, 1, 256, 256),
+                  BiasLayout::KEY_ROW),
+         COLD,
+         Tile{128, 64}},
+        {"Bias_D128_Bf16NoMask_Full",
+         withBias(makeShape(BF16, 128, 8, 8, Mask::NO_MASK, MMA_UNSET, 1, 256, 256),
+                  BiasLayout::FULL),
+         FORCED,
+         Tile{128, 64}},
+        {"Bias_D128_Fp16Causal_PerBatch",
+         withBias(makeShape(FP16, 128, 32, 4, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 2, 256, 512),
+                  BiasLayout::PER_BATCH),
+         FORCED,
+         Tile{128, 64}},
+        {"Bias_D128_Fp16NoMask_PerHead",
+         withBias(makeShape(FP16, 128, 4, 4, Mask::NO_MASK, MMA_UNSET, 1, 256, 768),
+                  BiasLayout::PER_HEAD),
+         COLD,
+         Tile{128, 64}},
+        {"Bias_D128_Bf16Causal_Sq384_Full",
+         withBias(makeShape(BF16, 128, 8, 2, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 1, 384, 640),
+                  BiasLayout::FULL),
+         COLD,
+         Tile{128, 64}},
+    };
+}
+
+/// The ALiBi rows, apart so they instantiate as StandardAlibi: the test categories YAML tiers
+/// a case by its instantiation prefix, and these device cases belong in standard, not quick.
+std::vector<KnobCase> alibiKnobCases()
+{
+    constexpr auto FP16 = DataType::HALF;
+    constexpr auto BF16 = DataType::BFLOAT16;
+    constexpr auto MMA_UNSET = DataType::NOT_SET;
+    constexpr bool FORCED = true;
+    constexpr bool COLD = false;
+    return {
         // ALiBi: one forced case per (head size, dtype, tile) class of the ALiBi satellite, plus
         // two cold cases. Non-power-of-two Hq takes hipDNN's second slope series for the heads
         // past the largest power of two. Both top-left causal spellings (bounds and the flag)
@@ -611,55 +672,30 @@ std::vector<KnobCase> knobCases()
          withAlibi(makeShape(FP16, 128, 9, 9, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 1, 128, 128)),
          COLD,
          Tile{128, 64}},
-        // Additive bias: the catalog compiles it at 128/64 for every head size, dtype and
-        // mask, so one case per class, each bias layout twice, forced and cold, with B > 1
-        // and Sq != Skv among them, plus an Sq (384) that no 256 tile divides.
-        {"Bias_D64_Bf16Causal_Full",
-         withBias(makeShape(BF16, 64, 8, 8, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 2, 256, 256),
-                  BiasLayout::FULL),
-         FORCED,
-         Tile{128, 64}},
-        {"Bias_D64_Bf16NoMask_PerBatch",
-         withBias(makeShape(BF16, 64, 16, 2, Mask::NO_MASK, MMA_UNSET, 2, 256, 512),
-                  BiasLayout::PER_BATCH),
-         COLD,
-         Tile{128, 64}},
-        {"Bias_D64_Fp16Causal_PerHead",
-         withBias(makeShape(FP16, 64, 8, 1, Mask::CAUSAL_MASK_FLAG, MMA_UNSET, 1, 256, 256),
-                  BiasLayout::PER_HEAD),
-         COLD,
-         Tile{128, 64}},
-        {"Bias_D64_Fp16NoMask_KeyRow",
-         withBias(makeShape(FP16, 64, 32, 8, Mask::NO_MASK, MMA_UNSET, 1, 512, 256),
-                  BiasLayout::KEY_ROW),
-         FORCED,
-         Tile{128, 64}},
-        {"Bias_D128_Bf16Causal_KeyRow",
-         withBias(makeShape(BF16, 128, 16, 2, Mask::BOUNDS_BOTTOM_RIGHT, MMA_UNSET, 1, 256, 256),
-                  BiasLayout::KEY_ROW),
-         COLD,
-         Tile{128, 64}},
-        {"Bias_D128_Bf16NoMask_Full",
-         withBias(makeShape(BF16, 128, 8, 8, Mask::NO_MASK, MMA_UNSET, 1, 256, 256),
-                  BiasLayout::FULL),
-         FORCED,
-         Tile{128, 64}},
-        {"Bias_D128_Fp16Causal_PerBatch",
-         withBias(makeShape(FP16, 128, 32, 4, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 2, 256, 512),
-                  BiasLayout::PER_BATCH),
-         FORCED,
-         Tile{128, 64}},
-        {"Bias_D128_Fp16NoMask_PerHead",
-         withBias(makeShape(FP16, 128, 4, 4, Mask::NO_MASK, MMA_UNSET, 1, 256, 768),
-                  BiasLayout::PER_HEAD),
-         COLD,
-         Tile{128, 64}},
-        {"Bias_D128_Bf16Causal_Sq384_Full",
-         withBias(makeShape(BF16, 128, 8, 2, Mask::BOUNDS_TOP_LEFT, MMA_UNSET, 1, 384, 640),
-                  BiasLayout::FULL),
-         COLD,
-         Tile{128, 64}},
     };
+}
+
+/// Both tables: the coverage checks and the save and load cases read the union.
+std::vector<KnobCase> allKnobCases()
+{
+    auto cases = knobCases();
+    auto alibi = alibiKnobCases();
+    cases.insert(cases.end(), alibi.begin(), alibi.end());
+    return cases;
+}
+
+/// The ALiBi rows the save and load cases build.
+std::vector<KnobCase> alibiSaveLoadCases()
+{
+    std::vector<KnobCase> cases;
+    for(const auto& knobCase : alibiKnobCases())
+    {
+        if(std::string(knobCase.name) == ALIBI_SAVE_LOAD_CASE)
+        {
+            cases.push_back(knobCase);
+        }
+    }
+    return cases;
 }
 
 /// The D64 tiles this graph admits are 128/32, 128/64, 128/128, 256/32, 256/64, 256/128
@@ -722,7 +758,7 @@ using IntegrationGpuGfx950AttentionDenseKnobFilter
 using IntegrationGpuGfx950AttentionDenseKnobCoverage
     = IntegrationGpuGfx950AttentionDenseBase<KnobCase>;
 
-/// knobCases() is a static table because its cases register before main() names the
+/// The knob tables are static because their cases register before main() names the
 /// descriptor root. What this check keeps honest is the (head size, dtype, mask, tile)
 /// classes the table covers, which must be exactly those the shipped catalog carries.
 /// Head configurations are not among them, which is the point below.
@@ -751,13 +787,13 @@ TEST_F(IntegrationGpuGfx950AttentionDenseKnobCoverage, ServesEveryHeadConfigurat
 
     // Head configurations per head size, as the knob table runs them.
     std::map<int64_t, std::set<std::pair<int64_t, int64_t>>> tableConfigs;
-    for(const auto& knobCase : knobCases())
+    for(const auto& knobCase : allKnobCases())
     {
         tableConfigs[knobCase.shape.headSize].emplace(knobCase.shape.queryHeads,
                                                       knobCase.shape.kvHeads);
     }
 
-    ASSERT_FALSE(tableConfigs.empty()) << "knobCases() ran no shape";
+    ASSERT_FALSE(tableConfigs.empty()) << "the knob tables ran no shape";
     for(const auto& [headSize, configs] : tableConfigs)
     {
         // Several configurations, and both GQA (Hq != Hkv) and MHA (Hq == Hkv): a kernel
@@ -789,7 +825,7 @@ TEST_F(IntegrationGpuGfx950AttentionDenseKnobCoverage, CoversEveryCatalogKernelC
         = std::tuple<int64_t, std::string, int64_t, int64_t, int64_t, int64_t, int64_t>;
 
     std::set<KernelClass> tableClasses;
-    for(const auto& knobCase : knobCases())
+    for(const auto& knobCase : allKnobCases())
     {
         tableClasses.emplace(knobCase.shape.headSize,
                              detail::catalogDtypeName(knobCase.shape.dataType),
@@ -849,8 +885,8 @@ TEST_F(IntegrationGpuGfx950AttentionDenseKnobCoverage, CoversEveryCatalogKernelC
         return text.empty() ? std::string(" none") : text;
     };
     EXPECT_EQ(tableClasses, catalogClasses)
-        << "in the catalog but not knobCases():" << onlyIn(catalogClasses, tableClasses)
-        << "\nin knobCases() but not the catalog:" << onlyIn(tableClasses, catalogClasses)
+        << "in the catalog but not the knob tables:" << onlyIn(catalogClasses, tableClasses)
+        << "\nin the knob tables but not the catalog:" << onlyIn(tableClasses, catalogClasses)
         << "\nunder HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
         << hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR") << "'";
 }
@@ -961,20 +997,23 @@ class IntegrationGpuGfx950AttentionDenseSaveLoad
     : public IntegrationGpuGfx950AttentionDenseBase<KnobCase>
 {
 protected:
-    // Builds the forced-tile graph of the knob case caseName, validates one run and saves the
-    // plan in form. Then it destroys the graph, loads the plan with a new handle and
-    // validates two runs of the loaded plan. Every run uses the CPU reference of the original
-    // graph.
     void roundTripInAFreshHandle(const char* caseName, SaveForm form)
     {
-        const auto cases = knobCases();
+        const auto cases = allKnobCases();
         const auto found
             = std::find_if(cases.begin(), cases.end(), [caseName](const KnobCase& candidate) {
                   return std::string(candidate.name) == caseName;
               });
         ASSERT_NE(found, cases.end()) << "no knob case is named " << caseName;
-        ASSERT_TRUE(found->forced);
-        const KnobCase& knobCase = *found;
+        roundTripInAFreshHandle(*found, form);
+    }
+
+    // Builds the forced-tile graph of knobCase, validates one run and saves the plan in form.
+    // Then it destroys the graph, loads the plan with a new handle and validates two runs of
+    // the loaded plan. Every run uses the CPU reference of the original graph.
+    void roundTripInAFreshHandle(const KnobCase& knobCase, SaveForm form)
+    {
+        ASSERT_TRUE(knobCase.forced);
 
         auto sdpa = detail::buildSdpaGraph(knobCase.name, knobCase.shape);
         {
@@ -1085,13 +1124,20 @@ TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresPlanOnlyInAFreshHandl
     roundTripInAFreshHandle(SAVE_LOAD_CASE, SaveForm::PLAN_ONLY);
 }
 
+/// A suite of its own because gtest does not mix TEST_F and TEST_P in one suite; the
+/// parameter gives each ALiBi graph its own StandardAlibi test.
+class IntegrationGpuGfx950AttentionDenseAlibiSaveLoad
+    : public IntegrationGpuGfx950AttentionDenseSaveLoad
+{
+};
+
 /// An ALiBi plan carries no ALiBi launch value; only its contract name restores the flag.
 /// A loaded plan that launched without ALiBi, or with v2's ten arguments, fails the
 /// comparison or the load.
-TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresAnAlibiPlanInAFreshHandle)
+TEST_P(IntegrationGpuGfx950AttentionDenseAlibiSaveLoad, RestoresAnAlibiPlanInAFreshHandle)
 {
-    roundTripInAFreshHandle(ALIBI_SAVE_LOAD_CASE, SaveForm::GRAPH_AND_PLAN);
-    roundTripInAFreshHandle(ALIBI_SAVE_LOAD_CASE, SaveForm::PLAN_ONLY);
+    roundTripInAFreshHandle(GetParam(), SaveForm::GRAPH_AND_PLAN);
+    roundTripInAFreshHandle(GetParam(), SaveForm::PLAN_ONLY);
 }
 
 /// A bias plan saves under dispatch v3, which adds the bias uid and its strides. A loaded
@@ -1120,6 +1166,20 @@ TEST_F(IntegrationGpuGfx950AttentionDenseSaveLoad, RestoresABroadcastBiasPlanOnl
 INSTANTIATE_TEST_SUITE_P(Quick,
                          IntegrationGpuGfx950AttentionDenseKnobs,
                          ::testing::ValuesIn(knobCases()),
+                         [](const ::testing::TestParamInfo<KnobCase>& info) {
+                             return std::string(info.param.name);
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx950AttentionDenseKnobs,
+                         ::testing::ValuesIn(alibiKnobCases()),
+                         [](const ::testing::TestParamInfo<KnobCase>& info) {
+                             return std::string(info.param.name);
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx950AttentionDenseAlibiSaveLoad,
+                         ::testing::ValuesIn(alibiSaveLoadCases()),
                          [](const ::testing::TestParamInfo<KnobCase>& info) {
                              return std::string(info.param.name);
                          });

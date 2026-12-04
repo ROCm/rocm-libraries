@@ -92,9 +92,11 @@ using namespace hip_kernel_provider::test_utilities;
  * again. A bias plan saves the bias uid and its three strides, and a broadcast bias saves a
  * stride of 0 on each extent-1 axis, so the loaded plan must read each stride of its own axis.
  *
- * Tiers: the per-kernel rows (about 400 s on MI300X) are instantiated as `Comprehensive/`,
- * which HIP_KERNEL_PROVIDER_test_categories.yaml keeps out of the quick, standard and ffm-quick
- * tiers; the coverage, filter, swizzle-legality and save/load cases run in every tier.
+ * Tiers: the per-kernel rows, the longest part of this file, are instantiated as
+ * `Comprehensive/`, which HIP_KERNEL_PROVIDER_test_categories.yaml keeps out of the quick,
+ * standard and ffm-quick tiers; the ALiBi save/load cases as `StandardAlibi/`, which it keeps
+ * out of quick; the coverage, filter, swizzle-legality and other save/load cases run in every
+ * tier.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {
@@ -134,7 +136,6 @@ constexpr const char* SAVE_LOAD_PERSISTENT_LSE_CASE = "Persist_Gqa40x8WNotAMulti
 // contract, and only that name restores the flag: a plan restored without it would launch
 // the ALiBi kernel one argument short and score without the bias.
 constexpr const char* ALIBI_SAVE_LOAD_CASE = "Alibi_D128_Bf16Hq40Kv8_Sq256Skv384";
-constexpr const char* ALIBI_SAVE_LOAD_PERSISTENT_LSE_CASE = "Alibi_Persist_D128_Fp16Hq40Kv8_Lse";
 // A windowed ALiBi plan, plain and with LSE: restored under the alibi contract, it must launch
 // the windowed ALiBi kernel with the slopes pointer and match the reference.
 constexpr const char* ALIBI_WINDOW_SAVE_LOAD_CASE = "Alibi_Window512_D64_Fp16Hq12Kv4_Sq640Skv1024";
@@ -666,6 +667,31 @@ std::vector<KnobCase> knobCases()
             names.insert(knobCase.name);
         }
     }
+    return cases;
+}
+
+/// The ALiBi rows the save and load cases build.
+std::vector<KnobCase> alibiSaveLoadCases()
+{
+    std::vector<KnobCase> cases;
+    for(const auto& knobCase : knobCases())
+    {
+        if(knobCase.name == ALIBI_SAVE_LOAD_CASE || knobCase.name == ALIBI_WINDOW_SAVE_LOAD_CASE
+           || knobCase.name == ALIBI_WINDOW_SAVE_LOAD_LSE_CASE)
+        {
+            cases.push_back(knobCase);
+        }
+    }
+    // The persistent ALiBi LSE class on a small graph of its own: at the knob row's shape the
+    // CPU reference takes most of each round trip.
+    auto persistentLse = lseTwin(
+        {"Alibi_Persist_D128_Fp16Hq40Kv8_B1Sq256",
+         withAlibi(makeShape(DataType::HALF, 128, 40, 8, Mask::BOUNDS_TOP_LEFT, 0, 1, 256, 256)),
+         true,
+         Tile{128, 64},
+         persistentGrid("bt_hkv_minor")});
+    persistentLse.levers = classLevers(persistentLse);
+    cases.push_back(persistentLse);
     return cases;
 }
 
@@ -1369,10 +1395,6 @@ class IntegrationGpuGfx942AttentionDenseSaveLoad
     : public IntegrationGpuGfx942AttentionDenseBase<KnobCase>
 {
 protected:
-    // Builds the forced-tile graph of the knob case named caseName, validates one run and
-    // saves the plan in form. Then it destroys the graph, loads the plan with a new handle and
-    // validates two runs of the loaded plan. Every run uses the CPU reference of the original
-    // graph, for O and, where the case binds one, the stats output.
     void roundTripInAFreshHandle(SaveForm form, const std::string& caseName)
     {
         const auto cases = knobCases();
@@ -1381,8 +1403,16 @@ protected:
                   return candidate.name == caseName;
               });
         ASSERT_NE(found, cases.end()) << "no knob case is named " << caseName;
-        ASSERT_TRUE(found->forced);
-        const KnobCase& knobCase = *found;
+        roundTripInAFreshHandle(form, *found);
+    }
+
+    // Builds the forced-tile graph of knobCase, validates one run and saves the plan in form.
+    // Then it destroys the graph, loads the plan with a new handle and validates two runs of
+    // the loaded plan. Every run uses the CPU reference of the original graph, for O and,
+    // where the case binds one, the stats output.
+    void roundTripInAFreshHandle(SaveForm form, const KnobCase& knobCase)
+    {
+        ASSERT_TRUE(knobCase.forced);
 
         auto sdpa = detail::buildSdpaGraph(knobCase.name, knobCase.shape);
         {
@@ -1427,7 +1457,7 @@ protected:
             if(sdpa.stats != nullptr)
             {
                 ASSERT_NO_FATAL_FAILURE(this->registerValidator(
-                    context, sdpa.stats, std::make_unique<RecordingLseValidator>(caseName)));
+                    context, sdpa.stats, std::make_unique<RecordingLseValidator>(knobCase.name)));
             }
             ASSERT_NO_FATAL_FAILURE(this->prepareVerification(context, /*seed=*/0, run));
         }
@@ -1529,19 +1559,19 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAPersistentLsePlanInA
     roundTripInAFreshHandle(SaveForm::PLAN_ONLY, SAVE_LOAD_PERSISTENT_LSE_CASE);
 }
 
+// A suite of its own because gtest does not mix TEST_F and TEST_P in one suite; the parameter
+// gives each ALiBi graph its own StandardAlibi test.
+class IntegrationGpuGfx942AttentionDenseAlibiSaveLoad
+    : public IntegrationGpuGfx942AttentionDenseSaveLoad
+{
+};
+
 // An ALiBi plan carries no ALiBi launch value; only its contract name restores the flag. A
 // loaded plan that launched without ALiBi, or with v1's argument list, fails the reference.
-TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAnAlibiPlanInAFreshHandle)
+TEST_P(IntegrationGpuGfx942AttentionDenseAlibiSaveLoad, RestoresAnAlibiPlanInAFreshHandle)
 {
-    for(const auto* name : {ALIBI_SAVE_LOAD_CASE,
-                            ALIBI_SAVE_LOAD_PERSISTENT_LSE_CASE,
-                            ALIBI_WINDOW_SAVE_LOAD_CASE,
-                            ALIBI_WINDOW_SAVE_LOAD_LSE_CASE})
-    {
-        SCOPED_TRACE(name);
-        roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, name);
-        roundTripInAFreshHandle(SaveForm::PLAN_ONLY, name);
-    }
+    roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, GetParam());
+    roundTripInAFreshHandle(SaveForm::PLAN_ONLY, GetParam());
 }
 
 // A bias plan saves the bias uid and its strides, and restores the 14-argument kernel (the
@@ -1585,6 +1615,13 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresABroadcastBiasLsePlan
 INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          IntegrationGpuGfx942AttentionDenseKnobs,
                          ::testing::ValuesIn(knobCases()),
+                         [](const ::testing::TestParamInfo<KnobCase>& info) {
+                             return info.param.name;
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx942AttentionDenseAlibiSaveLoad,
+                         ::testing::ValuesIn(alibiSaveLoadCases()),
                          [](const ::testing::TestParamInfo<KnobCase>& info) {
                              return info.param.name;
                          });

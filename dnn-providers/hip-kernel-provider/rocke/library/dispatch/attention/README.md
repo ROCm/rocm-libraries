@@ -375,6 +375,14 @@ Selection pins a spec the same way for dense and unified:
   The caller passes the buffer to `bind_torch` as `tensors["lse"]`; the runner
   validates its shape, dtype, device and overlap. The unified layout is
   `[total_q, Hq, 1]`.
+- `use_alibi=True` asks for hipDNN's ALiBi term with the built-in slopes (the `alibi` request
+  feature, `SdpaSemanticsRegister` SEM-021); `use_alibi_external_slopes=True` with it asks for
+  caller slopes (feature `alibi_external_slopes`, `tensors["alibi_slopes"]`, fp32, one per
+  query head). `bind_torch` refuses a tensor without the flag and the flag without a tensor, so a
+  forgotten tensor cannot silently turn into the built-in slopes. On gfx942/gfx950 the
+  dense candidates and the unified tuning candidates declare both features (the generic
+  tiled 2D/3D candidates too). `alibi_mode` is a kernel field left out of the
+  defaults fingerprint, like the LSE outputs, so tuning ids stay as before.
 - `use_attn_bias=True` (fp32 `attn_bias_dtype` only) is served on gfx950 dense by
   the grid candidates alone (`gfx950_dense_grid` and `gfx950_dense_qbminor`, the
   one the hipDNN ingestor pins); the persistent ones do not

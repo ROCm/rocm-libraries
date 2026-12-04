@@ -2889,9 +2889,9 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     """Enable register-resident P for the existing 16x16x32 2D path.
 
     P73: enable for ``dtype == "bf16"`` when the gate conditions hold
-    (no sinks, no sliding window, no softcap, no alibi, no qq_bias,
-    no kv_storage_dtype). The lane-XOR + bit-transpose register
-    permutation in ``attention_tiled_2d.py:1020-1078`` is now stable
+    (no sinks, no sliding window, no softcap, no qq_bias, no
+    kv_storage_dtype; on gfx950 ALiBi is allowed, additive bias is
+    not). The lane-XOR + bit-transpose register permutation in ``attention_tiled_2d.py:1020-1078`` is now stable
     enough to flip on for bf16; the f16 path stays disabled until the
     same parity sweep validates it. Other configurations stay on the
     P_LDS publish path.
@@ -6411,7 +6411,8 @@ def run_unified_attention_torch(
 
     ``alibi_slopes`` is the optional `[num_query_heads]` f32 tensor of ALiBi
     slopes (``problem.use_alibi`` only); ``None`` selects hipDNN's built-in
-    slopes, which the gfx1250 kernels do not implement.
+    slopes. No gfx1250 kernel implements ALiBi, so any ``use_alibi`` call is
+    refused there.
     ``qq_bias`` is an optional 2D f32 query-to-query bias; ``qq_bias_stride_0``
     is its first-axis stride (in elements). It follows AITER's Triton semantics
     exactly and requires ``problem.use_qq_bias``.

@@ -917,19 +917,8 @@ def _reject_sites() -> tuple[set, set]:
             if not isinstance(node, ast.FunctionDef):
                 continue
             if mod is spec_mod and node.name == "__post_init__":
-                # Rejects of a non-mirrored field sit under an ``if`` on that field.
-                skip = {
-                    n.lineno
-                    for branch in ast.walk(node)
-                    if isinstance(branch, ast.If)
-                    and any(f in ast.unparse(branch.test) for f in _NON_MIRRORED_FIELDS)
-                    for n in ast.walk(branch)
-                    if isinstance(n, ast.Raise)
-                }
                 sites |= {
-                    (path, n.lineno)
-                    for n in ast.walk(node)
-                    if isinstance(n, ast.Raise) and n.lineno not in skip
+                    (path, n.lineno) for n in ast.walk(node) if isinstance(n, ast.Raise)
                 }
             elif mod is paged_mod and node.name == "paged_tile_check":
                 sites |= {

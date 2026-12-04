@@ -788,7 +788,8 @@ TEST_P(TestAttentionDenseMatch, BindsAlibiWithTopLeftCausal)
     EXPECT_EQ(bind(*bound, ".causal"), 1);
     if(arch().servesSlidingWindow)
     {
-        // gfx950 binds no window token: its graph match declines every window.
+        // Only arches that serve windows are checked: gfx950 binds the token as 0 anyway and
+        // its graph match declines every window (TestGfx950AttentionDenseMatchers.cpp).
         EXPECT_EQ(bind(*bound, ".sliding_window"), 0);
     }
 }

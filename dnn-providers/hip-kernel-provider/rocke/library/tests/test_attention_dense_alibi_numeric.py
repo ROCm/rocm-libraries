@@ -202,7 +202,8 @@ def test_external_slopes():
     "sq,skv", [(512, 1024), (1024, 512)], ids=["sq_lt_skv", "sq_gt_skv"]
 )
 def test_top_left_cross_length(sq, skv):
-    # sq > skv: the rows past the last key see every key; the anchor is the last one.
+    # sq > skv: the rows past the last key see every key; the causal anchor is not clamped
+    # to the last key (each row anchors at its own diagonal), see _attention_alibi.
     _check(_run_case(sq=sq, skv=skv, heads=(8, 2)), "bf16")
 
 

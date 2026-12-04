@@ -681,6 +681,18 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
        "  TIMEOUT 1200)\n")
 
+# ALiBi numeric lane (dense and unified, gfx942 and gfx950). Its own entry so the
+# categories can start it at the standard tier: GPU numerics of one feature are not
+# quick-tier smoke (TESTING.md 5.0.3).
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "add_test(rocke_library_attention_alibi_gpu_pytest ${_ROCKE_INSTALLED_PYTEST} \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_dense_alibi_numeric.py\" \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_attention_unified_alibi_numeric.py\" -v -rs --rocke-exit-77-if-gpu-skipped)\n")
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "set_tests_properties(rocke_library_attention_alibi_gpu_pytest PROPERTIES\n"
+       "  LABELS \"ckc\\;python\\;attention\\;gpu\"\n"
+       "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
+       "  SKIP_RETURN_CODE 77\n"
+       "  TIMEOUT 1200)\n")
+
 # Library GPU numeric suites: convolution, attention, KDA, and GDN. The gfx950
 # dense numeric and extended-parity attention tests run only in
 # rocke_library_attention_gpu_pytest above, not again here; the exception is
@@ -720,8 +732,6 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "tests/library/tests/test_attention_dense_gfx942_numeric.py"
     "tests/library/tests/test_attention_scalar_block_table_numeric.py"
-    "tests/library/tests/test_attention_dense_alibi_numeric.py"
-    "tests/library/tests/test_attention_unified_alibi_numeric.py"
     "tests/library/tests/test_attention_dense_bias_gfx942_gpu.py"
     "tests/library/tests/test_attention_dense_bias_gfx950_gpu.py"
     "tests/library/tests/test_attention_unified_lse_numeric.py"

@@ -242,13 +242,13 @@ order. Release builds set `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON`, which 
   (the kernel reads the head counts and the strides at runtime), or `.v4` for a plan that
   serves a bias kernel (v3 plus the bias uid and its batch, query-head and query-row
   strides). Plans saved under `.v1` (this engine's first contract: head counts at runtime)
-  and `.v2` (its bias contract before the strides) still load. All four stay registered so
-  saved plans keep loading. The four are one table, `GFX942_ATTENTION_DENSE_CONTRACTS` in
+  and `.v2` (its bias contract before the strides) still load; `.alibi.v1` is the ALiBi
+  contract (ALiBi above). All five stay registered so saved plans keep loading. The five are one table, `GFX942_ATTENTION_DENSE_CONTRACTS` in
   `packs/Gfx942AttentionDenseLaunchValues.hpp` (symbol, kernel arguments, role); the
   descriptor, the dispatch handlers and the restore's name lookup derive from it. A new
   version is a new versioned name, one new row, and the row it supersedes turned `LEGACY`.
-  The bias contract is versioned with the current one, so a new current version needs a new
-  bias version too: two new names, two new rows with the bias row after the current one
+  The bias and ALiBi contracts are versioned with the current one, so a new current version
+  needs a new bias and a new ALiBi version too: three new names, three new rows, the bias and ALiBi rows after the current one
   (`isContractTable` refuses a table whose bias row comes first), and both superseded rows
   turned `LEGACY`. A table holds at most 8 legacy rows (`ATTENTION_DENSE_MAX_LEGACY_CONTRACTS`).
   A change of the
