@@ -55,6 +55,7 @@ def _legacy_factors():
 
 @pytest.mark.parametrize('label,factor', sorted(_legacy_factors().items()))
 def test_model_matches_legacy_factors(label, factor):
+    """perf_model.intensity() gives the same FLOP/byte as the L1/L2 theo_max factors in benchmark.py."""
     prec = PREFIX_TO_PREC[label[0]]
     func = label[1:]
     params = LARGE_VECTOR if func in ('axpy', 'dot', 'scal', 'nrm2', 'iamax') else LARGE
@@ -62,6 +63,7 @@ def test_model_matches_legacy_factors(label, factor):
 
 
 def test_fp64_compute_peak_binds_on_low_fp64_parts():
+    """The ceiling is the lower of bandwidth x intensity and the compute peak, so a low FP64 peak caps FP64 gemv/hemv."""
     gbps, peaks = 10000, {'f32': 100000, 'f64': 2000}
     assert perf_model.ceiling_gflops('gemv', 'f64_r', LARGE, gbps, peaks) == 2000
     assert perf_model.ceiling_gflops('hemv', 'f64_c', LARGE, gbps, peaks) == 2000
@@ -70,6 +72,7 @@ def test_fp64_compute_peak_binds_on_low_fp64_parts():
 
 
 def test_ceiling_terms_are_optional():
+    """A ceiling uses whichever of bandwidth and compute peak is given, and is None without either or for an unknown function."""
     assert perf_model.ceiling_gflops('gemm', 'f32_r', LARGE, None, {'f32': 1000}) == 1000
     assert perf_model.ceiling_gflops('axpy', 'f32_r', LARGE_VECTOR, 600, None) == pytest.approx(100, rel=1e-6)
     assert perf_model.ceiling_gflops('axpy', 'f32_r', LARGE_VECTOR, None, None) is None
@@ -77,6 +80,7 @@ def test_ceiling_terms_are_optional():
 
 
 def test_banded_intensity_depends_on_bandwidth():
+    """Banded functions' intensity grows with the band width (KL, KU, K) towards the dense value."""
     narrow = perf_model.intensity('gbmv', 'f32_r', dict(LARGE, KL=1, KU=1))
     wide = perf_model.intensity('gbmv', 'f32_r', dict(LARGE, KL=4096, KU=4096))
     # wide band approaches gemv (1/2); a tridiagonal band is dominated by vector traffic
@@ -86,6 +90,7 @@ def test_banded_intensity_depends_on_bandwidth():
 
 
 def test_parse_peak_gflops():
+    """--peak-gflops parses 'f32=..., f64=...' and rejects unknown precision names."""
     assert perf_model.parse_peak_gflops('f32=100000, f64=2000') == {'f32': 100000.0, 'f64': 2000.0}
     with pytest.raises(ValueError):
         perf_model.parse_peak_gflops('fp32=1')
@@ -99,6 +104,7 @@ def _args(**overrides):
 
 
 def test_resolve_settings_cli_overrides_machine_file():
+    """Command-line values override --machine-file values key by key; scales default to 1 and partitions to 1."""
     machine_file = {'gbps': 1000, 'peak_gflops': {'f32': 10, 'f64': 5}, 'l2_mb': 8}
     settings = benchmark.resolve_settings(_args(gbps=2000, peak_gflops='f64=7'), machine_file)
     assert settings['gbps'] == 2000
@@ -109,6 +115,7 @@ def test_resolve_settings_cli_overrides_machine_file():
 
 
 def test_resolve_settings_auto_clock_scale():
+    """--auto-clock-scale derives the scales from the reported clocks, an explicit --clock-scale wins, and no reference clock leaves 1."""
     sclk = {'median': 1500.0}
     mclk = {'median': 900.0}
     settings = benchmark.resolve_settings(_args(sclk_peak_mhz=2000, mclk_max_mhz=1000), {}, sclk, mclk)
@@ -127,6 +134,7 @@ def test_resolve_settings_auto_clock_scale():
 
 
 def test_write_machine_spec_effective_values(tmp_path, monkeypatch):
+    """machine_spec.yaml records the raw and clock/partition-scaled ceilings, the telemetry and the per-result clock flags."""
     monkeypatch.setattr(benchmark, 'detect_cuda', lambda: False)
     monkeypatch.setattr(benchmark.getspecs, 'getgfx', lambda dev, cuda: 'gfx_test')
     settings = {'gbps': 20000, 'peak_gflops': {'f64': 4000}, 'clock_scale': 0.9,
@@ -146,6 +154,7 @@ def test_write_machine_spec_effective_values(tmp_path, monkeypatch):
 
 
 def test_write_machine_spec_unknown_arch_without_gbps(tmp_path, monkeypatch):
+    """Without a bandwidth for the architecture, machine_spec.yaml sets theo_max: false and writes no GBps."""
     monkeypatch.setattr(benchmark, 'detect_cuda', lambda: False)
     monkeypatch.setattr(benchmark.getspecs, 'getgfx', lambda dev, cuda: 'gfx_test')
     spec_file = tmp_path / 'machine_spec.yaml'
@@ -156,6 +165,7 @@ def test_write_machine_spec_unknown_arch_without_gbps(tmp_path, monkeypatch):
 
 
 def test_load_machine_file_rejects_unknown_keys(tmp_path):
+    """--machine-file loads known keys and exits on an unknown key such as a misspelling."""
     good = tmp_path / 'good.yaml'
     good.write_text('gbps: 100\npeak_gflops: {f32: 1}\n')
     assert benchmark.load_machine_file(str(good))['gbps'] == 100
@@ -166,12 +176,14 @@ def test_load_machine_file_rejects_unknown_keys(tmp_path):
 
 
 def test_clock_summary():
+    """clock_summary() gives the median and count of the clock samples, and None when there are none."""
     summary = benchmark.clock_summary([1.0, 3.0, 2.0])
     assert summary['median'] == 2.0 and summary['count'] == 3
     assert benchmark.clock_summary([]) is None
 
 
 def test_result_clocks():
+    """result_clocks() reads the engine and memory clocks from a CSV row, treating 0, unparsable or missing values as None."""
     assert perf_model.result_clocks({'lowest-avg-freq': '1500.5', 'avg-MCLK': '1900'}) == (1500.5, 1900.0)
     # hipblas-bench prints 0 when amd-smi had no reading
     assert perf_model.result_clocks({'lowest-avg-freq': '0', 'avg-MCLK': 'nan?'}) == (None, None)
@@ -190,6 +202,7 @@ BENCH_WITH_CLOCKS = (
 
 
 def test_bench_clocks_reads_every_result(tmp_path):
+    """bench_clocks() collects the clocks of every result in the CSVs, skipping missing files and zero readings."""
     out = tmp_path / 'axpy.csv'
     out.write_text(BENCH_WITH_CLOCKS)
     sclk, mclk = benchmark.bench_clocks([str(out), str(tmp_path / 'missing.csv')])
@@ -198,6 +211,7 @@ def test_bench_clocks_reads_every_result(tmp_path):
 
 
 def test_machine_ceilings_use_the_clocks_of_each_result():
+    """plot.machine_ceilings() scales the ceilings by each result's clocks when enabled, else uses the run-wide values."""
     import plot
     spec = {'GBps': 2000, 'GBps_effective': 1000, 'peak_gflops': {'f32': 20000},
             'peak_gflops_effective': {'f32': 7500}, 'sclk_peak_mhz': 2000, 'mclk_max_mhz': 1000,
@@ -213,6 +227,7 @@ def test_machine_ceilings_use_the_clocks_of_each_result():
 
 
 def test_flush_yaml_injection(tmp_path):
+    """--flush-mb writes a .flush.yaml copy with flush_memory_size on every test; 0 keeps the original file."""
     src = tmp_path / 'axpy.yaml'
     src.write_text('Tests:\n  - name: axpy_bench\n    function: axpy\n  - name: other\n    function: dot\n')
     out = benchmark.bench_yaml_for_run(str(src), 1048576)
@@ -223,6 +238,7 @@ def test_flush_yaml_injection(tmp_path):
 
 
 def test_flush_yaml_injection_matches_sweep_files(tmp_path):
+    """flush_memory_size is added to every test of the checked-in BLAS1/2/3 sweep files."""
     for level, func in (('blas1', 'axpy'), ('blas2', 'gbmv'), ('blas3', 'gemm')):
         src = os.path.join(MULTIPLOT_DIR, level, func + '.yaml')
         dst = tmp_path / (func + '.yaml')
@@ -235,12 +251,14 @@ def test_flush_yaml_injection_matches_sweep_files(tmp_path):
 
 @pytest.mark.parametrize('prefix', ['s', 'd', 'c', 'z'])
 def test_level1_theo_max_covers_the_level1_sweep(prefix):
+    """L1_theo_max() has a factor for every BLAS1 function in the sweep, in every precision."""
     factors = benchmark.L1_theo_max(1.0)
     for func in ('axpy', 'dot', 'scal', 'nrm2', 'iamax'):
         assert prefix + func in factors
 
 
 def test_large_sweeps_include_the_shared_definitions():
+    """Every --sizes large sweep file includes hipblas_common.yaml with the right relative path."""
     for level in ('blas1', 'blas2'):
         large_dir = os.path.join(MULTIPLOT_DIR, level, 'large')
         files = sorted(f for f in os.listdir(large_dir) if f.endswith('.yaml'))
@@ -271,6 +289,7 @@ def _argument_names():
 
 @pytest.mark.parametrize('sweep', list(_sweep_files()))
 def test_sweep_sets_the_size_arguments_its_test_reads(sweep):
+    """Each sweep spells its arguments as hipblas_common.yaml does and sets every size argument its testing_*.hpp reads."""
     # hipblas_gentest.py ignores unknown keys, so a misspelled or missing size argument makes every
     # case quick-return and the CSV comes out empty
     text = open(os.path.join(MULTIPLOT_DIR, sweep)).read()
@@ -314,6 +333,7 @@ def _plot(data_root, *args):
 
 
 def test_plot_theo_max_includes_functions_that_used_to_crash(data_root):
+    """plot.py --theo_max draws nrm2 and tbmv, which used to raise KeyError."""
     # nrm2 (level 1) and tbmv (level 2) had no theoretical maximum and raised KeyError
     r = _plot(data_root, '-l', 'blas1', '--theo_max', '-f', 'dot', '-f', 'axpy', '-f', 'scal', '-f', 'nrm2')
     assert r.returncode == 0, r.stderr
@@ -324,6 +344,7 @@ def test_plot_theo_max_includes_functions_that_used_to_crash(data_root):
 
 
 def test_plot_roofline_writes_csv_and_figures(data_root):
+    """plot.py --roofline writes a chart per precision and a CSV with the expected ceilings, cache flags and clock columns."""
     spec_file = data_root / 'blas2' / 'gfx90a' / 'machine_spec.yaml'
     spec = yaml.safe_load(spec_file.read_text())
     spec.update({'peak_gflops': {'f32': 23000, 'f64': 300}, 'peak_gflops_effective': {'f32': 23000, 'f64': 300},
@@ -346,6 +367,7 @@ def test_plot_roofline_writes_csv_and_figures(data_root):
 
 
 def test_plot_draws_every_precision_any_function_has(tmp_path):
+    """plot.py draws every precision that any listed function has, not only the first function's."""
     # hemm is complex only; listed first it used to hide the real precisions of the other functions
     shutil.copytree(os.path.join(MULTIPLOT_DIR, 'blas3', 'gfx90a'), tmp_path / 'blas3' / 'gfx90a')
     r = _plot(tmp_path, '-l', 'blas3', '--label1', 'M', '--label2', 'N', '-f', 'hemm', '-f', 'symm')
@@ -356,6 +378,7 @@ def test_plot_draws_every_precision_any_function_has(tmp_path):
 
 
 def test_cache_resident_only_for_bandwidth_bound_results():
+    """Results are flagged cache-resident only when they fit in L2 and are bandwidth-bound."""
     import plot
     spec = {'GBps': 1000, 'peak_gflops_effective': {'f32': 10000}, 'l2_mb': 1000}
     small_axpy = {'N': 1000}
@@ -369,6 +392,7 @@ def test_cache_resident_only_for_bandwidth_bound_results():
 
 
 def test_roofline_legend_has_one_entry_per_function(data_root, monkeypatch):
+    """The roofline legend lists each function once, even when all its results are cache-resident."""
     import matplotlib.figure
     import plot
     labels = []
@@ -387,6 +411,7 @@ def test_roofline_legend_has_one_entry_per_function(data_root, monkeypatch):
 
 
 def test_roofline_splits_gemm_by_transpose(tmp_path, monkeypatch):
+    """The roofline draws one gemm series per transA/transB combination and records them in the CSV."""
     import csv
     import matplotlib.figure
     import plot
@@ -423,6 +448,7 @@ def test_roofline_splits_gemm_by_transpose(tmp_path, monkeypatch):
 
 
 def test_plot_modes_are_exclusive_and_need_a_ceiling(data_root):
+    """plot.py rejects --theo_max with --roofline, and --theo_max when machine_spec.yaml has no theoretical maximum."""
     r = _plot(data_root, '-l', 'blas1', '--theo_max', '--roofline', '-f', 'axpy')
     assert r.returncode != 0
     spec_file = data_root / 'blas1' / 'gfx90a' / 'machine_spec.yaml'
