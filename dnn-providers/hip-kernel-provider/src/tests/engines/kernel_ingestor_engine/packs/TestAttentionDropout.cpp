@@ -5,12 +5,16 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
+
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDropoutDump.hpp"
@@ -20,8 +24,8 @@
 /**
  * @file TestAttentionDropout.cpp
  * @brief The dropout admission rocKE's dense and unified attention packs share: the keep
- *        threshold and scale the kernels take, which dropout fields a graph may carry, and
- *        which candidates serve a graph's dropout.
+ *        threshold and scale the kernels take, which dropout fields a graph may carry, which
+ *        candidates serve a graph's dropout, and the device buffers a launch may resolve.
  *
  * The threshold and scale constants are `rocke.numeric.philox_dropout.dropout_threshold` and
  * `dropout_scale` at the f32 probabilities a graph carries (the threshold in f32, as FlyDSL's),
@@ -252,6 +256,146 @@ TEST(TestAttentionDropout, DeclinesAMaskWithAnRngDump)
     auto spec = explicitMask();
     spec.rngDumpUid = DROPOUT_DUMP_UID;
     expectDeclined(spec, "no rng_dump");
+}
+
+/// The kernels index the mask as one dense plane per batch and head from its device base.
+TEST(TestAttentionDropout, DeclinesAMaskThatIsNotAPlainDeviceTensor)
+{
+    auto ragged = explicitMask();
+    ragged.unnamedTensors.at(0).raggedOffsetUid = graphs::EXTRA_UID;
+    auto isVirtual = explicitMask();
+    isVirtual.unnamedTensors.at(0).isVirtual = true;
+    auto byValue = explicitMask();
+    byValue.unnamedTensors.at(0).passByValue = true;
+    for(const auto& spec : {ragged, isVirtual, byValue})
+    {
+        expectDeclined(spec, "rank-4 device tensor");
+    }
+}
+
+/// A lane loads its consecutive keys as one vector, and the launch passes no key stride.
+TEST(TestAttentionDropout, DeclinesAMaskWithAKeyStrideOtherThanOne)
+{
+    auto spec = explicitMask();
+    constexpr int64_t KEY_STRIDE = 2;
+    spec.unnamedTensors.at(0).strides = {graphs::SEQ * graphs::SEQ * KEY_STRIDE,
+                                         graphs::SEQ * graphs::SEQ * KEY_STRIDE,
+                                         graphs::SEQ * KEY_STRIDE,
+                                         KEY_STRIDE};
+    expectDeclined(spec, "key stride 1");
+
+    // One key is never stepped over.
+    GraphSpec oneKey;
+    oneKey.seqLenKv = 1;
+    oneKey = graphs::withMaskDropout(oneKey);
+    oneKey.unnamedTensors.at(0).strides
+        = {graphs::SEQ * KEY_STRIDE, graphs::SEQ * KEY_STRIDE, KEY_STRIDE, KEY_STRIDE};
+    const auto admission = admit(oneKey);
+    EXPECT_TRUE(admission.served()) << admission.declineReason;
+}
+
+/// The kernels read the scale as f32 bits, by value or through its device pointer.
+TEST(TestAttentionDropout, DeclinesAScaleThatIsNotOneFloatElement)
+{
+    for(const bool byValue : {false, true})
+    {
+        auto spec = explicitMask();
+        auto& scale = spec.unnamedTensors.at(1);
+        scale.passByValue = byValue;
+        const auto admission = admit(spec);
+        EXPECT_TRUE(admission.served()) << admission.declineReason;
+
+        scale.dataType = data_objects::DataType::INT32;
+        expectDeclined(spec, "dropout scale must be one FLOAT element");
+        scale.dataType = data_objects::DataType::HALF;
+        expectDeclined(spec, "dropout scale must be one FLOAT element");
+        scale.dataType = data_objects::DataType::FLOAT;
+        scale.dims = {1, 1, 1, 2};
+        expectDeclined(spec, "dropout scale must be one FLOAT element");
+    }
+}
+
+/// The kernels read a seed or offset as one i64; a by-value one is widened on the host only
+/// from an integer.
+TEST(TestAttentionDropout, DeclinesASeedOrOffsetThatIsNotOneIntegerElement)
+{
+    for(const std::size_t slot : {std::size_t{0}, std::size_t{1}})
+    {
+        for(const bool byValue : {false, true})
+        {
+            auto floating = philox(0.2F, byValue);
+            floating.unnamedTensors.at(slot).dataType = data_objects::DataType::FLOAT;
+            expectDeclined(floating, "must be one INT64 or INT32 element");
+
+            auto twoElements = philox(0.2F, byValue);
+            twoElements.unnamedTensors.at(slot).dims = {1, 1, 1, 2};
+            expectDeclined(twoElements, "must be one INT64 or INT32 element");
+        }
+    }
+}
+
+TEST(TestAttentionDropout, DeclinesASeedOrOffsetUidNamingNoTensor)
+{
+    auto noSeed = philox(0.2F);
+    noSeed.unnamedTensors.erase(noSeed.unnamedTensors.begin());
+    expectDeclined(noSeed, "the seed tensor is not in the graph");
+
+    auto noOffset = philox(0.2F);
+    noOffset.unnamedTensors.erase(noOffset.unnamedTensors.begin() + 1);
+    expectDeclined(noOffset, "the offset tensor is not in the graph");
+}
+
+/// The kernel-argument error resolveDropoutArguments throws over @p spec's admitted dropout
+/// when the device buffer of @p nullUid has a null pointer, or empty when it throws none.
+std::string nullBufferError(const GraphSpec& spec, int64_t nullUid)
+{
+    const graphs::Graph graph(testing::GFX950_ATTENTION_DENSE, spec);
+    const auto admission = admit(spec);
+    EXPECT_TRUE(admission.served()) << admission.declineReason;
+    const auto launch
+        = attention_dropout::dropoutLaunchFor(graph.context(), admission.dropout, "test: ");
+    // The host never dereferences a device buffer, so any non-null address stands in.
+    std::array<int64_t, 1> storage{};
+    std::vector<hipdnnPluginDeviceBuffer_t> buffers;
+    for(const int64_t uid :
+        {DROPOUT_SEED_UID, DROPOUT_OFFSET_UID, DROPOUT_MASK_UID, DROPOUT_SCALE_UID})
+    {
+        buffers.push_back({uid, uid == nullUid ? nullptr : storage.data()});
+    }
+    try
+    {
+        static_cast<void>(
+            attention_dropout::resolveDropoutArguments(admission.dropout,
+                                                       launch,
+                                                       buffers.data(),
+                                                       static_cast<uint32_t>(buffers.size()),
+                                                       "test: "));
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM) << error.what();
+        return error.what();
+    }
+    return {};
+}
+
+/// The kernels read a null seed, offset or scale pointer as "take the value argument", so a
+/// missing buffer would draw another mask rather than fail.
+TEST(TestAttentionDropout, RefusesANullDeviceSeedOrOffset)
+{
+    const auto spec = philox(0.2F);
+    EXPECT_EQ(nullBufferError(spec, attention_dropout::NO_DROPOUT_TENSOR), "");
+    EXPECT_NE(nullBufferError(spec, DROPOUT_SEED_UID).find("dropout seed"), std::string::npos);
+    EXPECT_NE(nullBufferError(spec, DROPOUT_OFFSET_UID).find("dropout offset"), std::string::npos);
+}
+
+TEST(TestAttentionDropout, RefusesANullDeviceMaskOrScale)
+{
+    auto spec = explicitMask();
+    spec.unnamedTensors.at(1).passByValue = false;
+    EXPECT_EQ(nullBufferError(spec, attention_dropout::NO_DROPOUT_TENSOR), "");
+    EXPECT_NE(nullBufferError(spec, DROPOUT_MASK_UID).find("dropout mask"), std::string::npos);
+    EXPECT_NE(nullBufferError(spec, DROPOUT_SCALE_UID).find("dropout scale"), std::string::npos);
 }
 
 constexpr std::array<DropoutForm, 3> ALL_FORMS{

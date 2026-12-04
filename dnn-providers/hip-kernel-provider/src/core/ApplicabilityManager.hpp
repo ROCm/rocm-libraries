@@ -47,6 +47,8 @@ std::size_t minOffloadVariantsFromEnv();
 /// MAX_APPLICABILITY_THREADS). Never less than 1.
 std::size_t resolveTotalThreads(std::size_t pending, std::size_t cpus) noexcept;
 
+/// Whether any SDPA node of @p opGraph names an rng_dump, whose plan getEngineDetails marks
+/// as not serializable: the dump is a second launch that a saved plan cannot restore.
 bool graphWritesDropoutDump(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR

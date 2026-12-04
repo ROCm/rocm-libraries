@@ -54,6 +54,28 @@ Extents extentsOf(const GraphSpec& spec)
     return {spec.batch, spec.numQueryHeads, spec.seqLenQ, spec.seqLenKv};
 }
 
+sdpa_graph::SdpaShape problemOf(const GraphSpec& spec)
+{
+    sdpa_graph::SdpaShape problem;
+    problem.batch = spec.batch;
+    problem.numQueryHeads = spec.numQueryHeads;
+    problem.numKvHeads = spec.numKvHeads;
+    problem.seqLenQ = spec.seqLenQ;
+    problem.seqLenKv = spec.seqLenKv;
+    problem.headSize = spec.headSize;
+    return problem;
+}
+
+/// The dropout admission of @p spec, which every matcher runs before the dump's rules.
+attention_dropout::DropoutAdmission admitted(const GraphSpec& spec)
+{
+    const graphs::Graph graph(GFX950_ATTENTION_DENSE, spec);
+    const auto context = graph.context();
+    const auto* node = sdpa_graph::sdpaNode(context);
+    EXPECT_NE(node, nullptr);
+    return admitDropout(context, *node, problemOf(spec));
+}
+
 /// dropoutDumpProblem() over @p spec, after the dropout admission it follows in every
 /// matcher, at @p extents (the graph's own by default).
 std::string dumpProblem(const GraphSpec& spec, std::optional<Extents> extents = std::nullopt)
@@ -62,14 +84,7 @@ std::string dumpProblem(const GraphSpec& spec, std::optional<Extents> extents = 
     const auto context = graph.context();
     const auto* node = sdpa_graph::sdpaNode(context);
     EXPECT_NE(node, nullptr);
-    sdpa_graph::SdpaShape problem;
-    problem.batch = spec.batch;
-    problem.numQueryHeads = spec.numQueryHeads;
-    problem.numKvHeads = spec.numKvHeads;
-    problem.seqLenQ = spec.seqLenQ;
-    problem.seqLenKv = spec.seqLenKv;
-    problem.headSize = spec.headSize;
-    const auto admission = admitDropout(context, *node, problem);
+    const auto admission = admitDropout(context, *node, problemOf(spec));
     EXPECT_TRUE(admission.served()) << admission.declineReason;
     const auto [batch, heads, seqLenQ, seqLenKv] = extents.value_or(extentsOf(spec));
     return dropoutDumpProblem(context, *node, admission.dropout, batch, heads, seqLenQ, seqLenKv);
@@ -102,11 +117,18 @@ TEST(TestAttentionDropoutDump, WritesAPackedFloatDumpOfAPhiloxDropout)
     EXPECT_EQ(dumpProblem(withPhiloxDropout(GraphSpec{})), "");
 }
 
-/// hipDNN draws the mask at probability 0 when a dump is named, so the dump (all ones) is
-/// written by a Philox launch.
-TEST(TestAttentionDropoutDump, WritesTheDumpOfAZeroProbability)
+/// Probability 0 runs the undropped launch, which draws no mask. rocKE's Python binder and
+/// FlyDSL's forward decline this dump too, and the C++ engines serve what Python serves.
+TEST(TestAttentionDropoutDump, DeclinesTheDumpOfAZeroProbability)
 {
-    EXPECT_EQ(dumpProblem(philoxWithDump(false, 0.0F)), "");
+    for(const bool byValue : {false, true})
+    {
+        const auto admission = admitted(philoxWithDump(byValue, 0.0F));
+        EXPECT_FALSE(admission.served()) << "byValue " << byValue;
+        EXPECT_NE(admission.declineReason.find("no rng_dump at dropout probability 0"),
+                  std::string::npos)
+            << admission.declineReason;
+    }
 }
 
 TEST(TestAttentionDropoutDump, DeclinesADumpWithoutAProbability)

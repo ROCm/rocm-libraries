@@ -152,7 +152,7 @@ TEST_P(IntegrationGpuAttentionDropoutDump, WritesTheDumpTheCpuReferenceDropsBy)
     validateServeAndVerify(sdpa, spec.dataType);
 }
 
-INSTANTIATE_TEST_SUITE_P(Philox,
+INSTANTIATE_TEST_SUITE_P(ComprehensivePhilox,
                          IntegrationGpuAttentionDropoutDump,
                          ::testing::ValuesIn(dropoutDumpCases()),
                          caseName);
@@ -185,7 +185,7 @@ TEST_P(IntegrationGpuAttentionDropoutDumpSave, SavesTheDenseGraphWithoutItsPlan)
         << "a plan that writes an rng_dump was saved (" << planSave.first.size() << " bytes)";
 }
 
-INSTANTIATE_TEST_SUITE_P(Philox,
+INSTANTIATE_TEST_SUITE_P(ComprehensivePhilox,
                          IntegrationGpuAttentionDropoutDumpSave,
                          ::testing::ValuesIn(denseCases()),
                          caseName);
@@ -242,7 +242,7 @@ TEST_P(IntegrationGpuAttentionDropoutDumpAtExecute, DrawsTheMaskOfTheSeedGivenAt
         << "the dump of the seed and offset given at execute differs from the device one's";
 }
 
-INSTANTIATE_TEST_SUITE_P(Philox,
+INSTANTIATE_TEST_SUITE_P(ComprehensivePhilox,
                          IntegrationGpuAttentionDropoutDumpAtExecute,
                          ::testing::ValuesIn(deviceSeedCausalCases()),
                          caseName);

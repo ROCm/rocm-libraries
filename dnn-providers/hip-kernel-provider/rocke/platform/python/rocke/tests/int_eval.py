@@ -103,10 +103,11 @@ def evaluate_int_ops(
             out = a ^ c
         elif op.name == "arith.and":
             out = a & c
-        elif op.name == "arith.shl":
-            out = (a << c) & mask
-        elif op.name == "arith.lshr":
-            out = a >> c
+        elif op.name in ("arith.shl", "arith.lshr"):
+            # shl / lshr by the bit width or more is poison, not 0.
+            if c >= bits:
+                raise IntPoison(f"{op.name} by {c} >= {bits} bits")
+            out = (a << c) & mask if op.name == "arith.shl" else a >> c
         elif op.name == "arith.bitop3_b32":
             t, d = op.attrs["table"], val(op.operands[2])
             # Bit i of the result is table bit (a_i << 2 | b_i << 1 | d_i).

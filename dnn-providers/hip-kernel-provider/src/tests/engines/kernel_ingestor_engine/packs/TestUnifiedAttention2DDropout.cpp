@@ -53,6 +53,7 @@ struct Gfx950
     using Graph = unified2d::Graph;
     using KernelSpec = unified2d::KernelSpec;
     static constexpr const char* NAME = "gfx950";
+    static constexpr const char* SUITE_NAME = "TestUnifiedAttention2DDropoutGfx950";
     static constexpr std::string_view DISPATCH_SYMBOL = unified2d::DISPATCH_SYMBOL;
     static constexpr bool SERVES_STATS = true;
     static constexpr std::string_view FORM_TOKEN = unified2d::DROPOUT_FORM_TOKEN;
@@ -109,6 +110,7 @@ struct Gfx942
     using Graph = gfx942_unified2d::Graph;
     using KernelSpec = gfx942_unified2d::KernelSpec;
     static constexpr const char* NAME = "gfx942";
+    static constexpr const char* SUITE_NAME = "TestUnifiedAttention2DDropoutGfx942";
     static constexpr std::string_view DISPATCH_SYMBOL = gfx942_unified2d::DISPATCH_SYMBOL;
     static constexpr bool SERVES_STATS = false;
     static constexpr std::string_view FORM_TOKEN = gfx942_unified2d::DROPOUT_FORM_TOKEN;
@@ -192,25 +194,27 @@ constexpr std::array<DropoutForm, 3> ALL_FORMS{
     DropoutForm::NONE, DropoutForm::PHILOX, DropoutForm::MASK};
 
 template <typename Arch>
-class TestUnifiedAttention2DDropout : public ::testing::Test
+class UnifiedAttention2DDropoutByArch : public ::testing::Test
 {
 };
 
-/// Names each typed case by its arch.
+/// Names each typed case by its arch. gtest lists a typed case as "Fixture/TypeName.Case", and
+/// the hipDNN test name validation reads the type name as the suite, so it carries the Test
+/// prefix and PascalCase.
 struct ArchName
 {
     template <typename Arch>
     // gtest calls the name generator by this name.
     static std::string GetName(int /*index*/) // NOLINT(readability-identifier-naming)
     {
-        return Arch::NAME;
+        return Arch::SUITE_NAME;
     }
 };
 
 using Arches = ::testing::Types<Gfx950, Gfx942>;
-TYPED_TEST_SUITE(TestUnifiedAttention2DDropout, Arches, ArchName);
+TYPED_TEST_SUITE(UnifiedAttention2DDropoutByArch, Arches, ArchName);
 
-TYPED_TEST(TestUnifiedAttention2DDropout, ServesPhiloxWithADeviceSeedAndOffset)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, ServesPhiloxWithADeviceSeedAndOffset)
 {
     const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(DropoutForm::PHILOX));
     const auto bound = TypeParam::match(graph);
@@ -223,7 +227,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, ServesPhiloxWithADeviceSeedAndOffset)
         graph, unified_attention::withDropoutForm(TypeParam::kernel(), DropoutForm::PHILOX)));
 }
 
-TYPED_TEST(TestUnifiedAttention2DDropout, ServesPhiloxGivenByValue)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, ServesPhiloxGivenByValue)
 {
     const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(DropoutForm::PHILOX, true));
     const auto bound = TypeParam::match(graph);
@@ -231,7 +235,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, ServesPhiloxGivenByValue)
     EXPECT_EQ(tokenValue(*bound, TypeParam::FORM_TOKEN), 1);
 }
 
-TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesAnOverrideShapeGraph)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesAnOverrideShapeGraph)
 {
     auto spec = dropoutSpec<TypeParam>(DropoutForm::PHILOX, true);
     ASSERT_TRUE(TypeParam::match(typename TypeParam::Graph(spec)).has_value());
@@ -239,7 +243,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesAnOverrideShapeGraph)
     EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value());
 }
 
-TYPED_TEST(TestUnifiedAttention2DDropout, ServesAnExplicitMask)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, ServesAnExplicitMask)
 {
     const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(DropoutForm::MASK));
     const auto bound = TypeParam::match(graph);
@@ -252,7 +256,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, ServesAnExplicitMask)
 }
 
 /// hipDNN leaves the seed and offset unread at probability 0, so the plain kernels serve it.
-TYPED_TEST(TestUnifiedAttention2DDropout, AZeroProbabilityIsServedWithoutDropout)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, AZeroProbabilityIsServedWithoutDropout)
 {
     auto spec = dropoutSpec<TypeParam>(DropoutForm::PHILOX);
     spec.dropoutProbability = 0.0F;
@@ -263,7 +267,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, AZeroProbabilityIsServedWithoutDropout
     EXPECT_TRUE(TypeParam::kernelMatches(graph, TypeParam::kernel()));
 }
 
-TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutTheKernelsCannotTake)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesADropoutTheKernelsCannotTake)
 {
     auto withoutSeed = typename TypeParam::GraphSpec{};
     withoutSeed.extra = [](auto& b) { b.add_dropout_probability(0.1F); };
@@ -279,7 +283,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutTheKernelsCannotTake)
 
 /// The split-KV engine, which takes decode without dropout, has no dropout kernels, so a
 /// dropout decode stays here.
-TYPED_TEST(TestUnifiedAttention2DDropout, KeepsADropoutDecode)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, KeepsADropoutDecode)
 {
     for(const auto form : {DropoutForm::PHILOX, DropoutForm::MASK})
     {
@@ -298,7 +302,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, KeepsADropoutDecode)
 }
 
 /// The pairing rules are TestAttentionDropout.cpp's; this checks the matcher applies them.
-TYPED_TEST(TestUnifiedAttention2DDropout, KernelMatchPairsTheDropoutForm)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, KernelMatchPairsTheDropoutForm)
 {
     const typename TypeParam::Graph graph(dropoutSpec<TypeParam>(DropoutForm::PHILOX));
     EXPECT_FALSE(TypeParam::kernelMatches(
@@ -307,7 +311,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, KernelMatchPairsTheDropoutForm)
 
 /// The builder refuses dropout on the non-transposed 32x32 body, so its record is declined
 /// with dropout and matched without.
-TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutCandidateOnTheNonTransposedWideBody)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesADropoutCandidateOnTheNonTransposedWideBody)
 {
     const typename TypeParam::Graph plain;
     EXPECT_TRUE(TypeParam::kernelMatches(plain, TypeParam::nonTransposedWideKernel()));
@@ -320,7 +324,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutCandidateOnTheNonTrans
 
 /// gfx950 serves the stats output with dropout (LSE before dropout); gfx942 ships no LSE-on
 /// kernel and declines stats with or without it.
-TYPED_TEST(TestUnifiedAttention2DDropout, StatsWithDropoutWhereTheArchServesStats)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, StatsWithDropoutWhereTheArchServesStats)
 {
     auto spec = dropoutSpec<TypeParam>(DropoutForm::PHILOX);
     spec.stats = true;
@@ -339,7 +343,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, StatsWithDropoutWhereTheArchServesStat
 /// The dump op writes the rng_dump after the attention launch (its rules are
 /// TestAttentionDropoutDump.cpp's): the match binds it, and a candidate serves it only from a
 /// shard that ships the dump op.
-TYPED_TEST(TestUnifiedAttention2DDropout, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
 {
     auto spec = dropoutSpec<TypeParam>(DropoutForm::PHILOX);
     const typename TypeParam::Graph philox(spec);
@@ -359,7 +363,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, BindsTheDropoutDumpAndNeedsTheDumpOpIn
 }
 
 /// A dump needs a mask drawn from Philox: no dropout and an explicit mask draw none.
-TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutDumpWithoutPhilox)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesADropoutDumpWithoutPhilox)
 {
     for(const auto form : {DropoutForm::NONE, DropoutForm::MASK})
     {
@@ -373,7 +377,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, DeclinesADropoutDumpWithoutPhilox)
 /// prepare() over a graph of each form and a candidate of the same form accepts exactly the
 /// argument list rocKE declares for that form (and reaches the absent archive), and refuses
 /// the other forms' lists by signature.
-TYPED_TEST(TestUnifiedAttention2DDropout, PrepareAcceptsOnlyTheFormsArgumentList)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, PrepareAcceptsOnlyTheFormsArgumentList)
 {
     for(const bool lse : {false, true})
     {
@@ -410,7 +414,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, PrepareAcceptsOnlyTheFormsArgumentList
 }
 
 /// A candidate of another form than the graph's is refused before its arguments are read.
-TYPED_TEST(TestUnifiedAttention2DDropout, PrepareRefusesACandidateOfAnotherForm)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, PrepareRefusesACandidateOfAnotherForm)
 {
     const typename TypeParam::Graph plain;
     const auto plainBound = TypeParam::match(plain);
@@ -431,7 +435,7 @@ TYPED_TEST(TestUnifiedAttention2DDropout, PrepareRefusesACandidateOfAnotherForm)
 /// A dropout plan launches another argument list under the same dispatch symbol, which is
 /// sound only while these handlers save no plans: one that starts saving must give dropout
 /// plans contracts of their own (as the dense packs do).
-TYPED_TEST(TestUnifiedAttention2DDropout, HandlersSaveNoPlans)
+TYPED_TEST(UnifiedAttention2DDropoutByArch, HandlersSaveNoPlans)
 {
     registerNativeIngestorSymbols();
     const auto* handler = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::resolve(
@@ -459,7 +463,10 @@ TEST(TestUnifiedAttention3DDropout, Gfx950DeclinesDropoutAndServesAZeroProbabili
 
 TEST(TestUnifiedAttention3DDropout, Gfx942DeclinesDropoutAndServesAZeroProbability)
 {
+    // With a seed and offset the Philox admission passes, so only the pack's own refusal of a
+    // served dropout form declines it.
     gfx942_unified_3d::GraphSpec philox;
+    philox.philoxTensors = true;
     philox.extra = [](auto& b) { b.add_dropout_probability(0.1F); };
     EXPECT_FALSE(gfx942_unified_3d::graphMatches(philox));
 

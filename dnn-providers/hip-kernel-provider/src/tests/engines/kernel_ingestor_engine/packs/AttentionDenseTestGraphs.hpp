@@ -121,6 +121,8 @@ struct TensorSpec
     /// A FLOAT host scalar's value baked into the graph.
     std::optional<float> bakedFloat;
     int64_t alignmentBytes = DEFAULT_ALIGNMENT_BYTES;
+    /// The ragged offset tensor it names (packed sequences).
+    std::optional<int64_t> raggedOffsetUid;
 };
 
 /// An SDPA-forward graph. The defaults are a top-left causal graph both arches serve; each
@@ -402,19 +404,19 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
             = tensor.bakedFloat.has_value()
                   ? builder.CreateStruct(data_objects::Float32Value(*tensor.bakedFloat)).Union()
                   : ::flatbuffers::Offset<void>();
-        tensors.push_back(
-            data_objects::CreateTensorAttributesDirect(builder,
-                                                       tensor.uid,
-                                                       nullptr,
-                                                       tensor.dataType,
-                                                       &strides,
-                                                       &dims,
-                                                       tensor.isVirtual,
-                                                       valueType,
-                                                       value,
-                                                       tensor.passByValue && !tensor.bakedFloat,
-                                                       ::flatbuffers::Optional<int64_t>(),
-                                                       tensor.alignmentBytes));
+        tensors.push_back(data_objects::CreateTensorAttributesDirect(
+            builder,
+            tensor.uid,
+            nullptr,
+            tensor.dataType,
+            &strides,
+            &dims,
+            tensor.isVirtual,
+            valueType,
+            value,
+            tensor.passByValue && !tensor.bakedFloat,
+            ::flatbuffers::Optional<int64_t>(tensor.raggedOffsetUid),
+            tensor.alignmentBytes));
     };
     for(const auto& tensor : spec.unnamedTensors)
     {

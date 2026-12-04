@@ -562,6 +562,39 @@ def test_device_dropout_seed_and_offset_reach_the_kernel_as_arrays(
     assert calls[0]["dropout_seed"] is seed and calls[0]["dropout_offset"] is offset
 
 
+class _HostInts:
+    """Host-memory lengths, as hipDNN may pass them: the binder reads them on
+    the host, so they need not share the dump's device."""
+
+    def __init__(self, values):
+        self._values = np.asarray(values, np.int32)
+
+    def info(self):
+        return replace(_ints(self._values).info(), device=None)
+
+    def values(self):
+        return self._values
+
+
+def test_rng_dump_is_served_with_host_lengths(monkeypatch, current_stream):
+    from kernels.common import attention_dropout_dump
+
+    monkeypatch.setattr(
+        attention_dropout_dump, "_dropout_dump_launcher", lambda arch: None
+    )
+    req = _dropout_request(by_value=True)
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 12))))
+    tensors = _dropout_tensors(
+        req,
+        dropout_seed=1,
+        dropout_offset=2,
+        rng_dump=DeviceArray(np.zeros((2, 4, 8, 12), np.float32)),
+    )
+    tensors["seq_len_q"] = _HostInts([5, 8])
+    tensors["seq_len_kv"] = _HostInts([12, 3])
+    _bind_dropout(monkeypatch, current_stream, req, tensors)
+
+
 def test_dropout_without_its_seed_is_refused_at_bind(monkeypatch, current_stream):
     req = _dropout_request(by_value=True)
     with pytest.raises(ValueError, match=r"dropout_seed: the request has dropout"):

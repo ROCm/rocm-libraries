@@ -792,6 +792,24 @@ TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAStatsOutputTheKernelCannotWr
     expectEveryCaseDeclines(cases);
 }
 
+/// The kernel writes the stats through a device pointer: a pass-by-value stats tensor would
+/// bind a host scalar's address as lse_ptr, and a virtual one has no buffer.
+TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAStatsOutputThatIsNotADeviceTensor)
+{
+    GraphSpec served;
+    served.stats = true;
+    ASSERT_TRUE(graphMatches(served));
+
+    std::vector<DeclineCase> cases;
+    GraphSpec byValue = served;
+    byValue.statsPassByValue = true;
+    cases.push_back({"pass-by-value stats", byValue});
+    GraphSpec isVirtual = served;
+    isVirtual.statsVirtual = true;
+    cases.push_back({"virtual stats", isVirtual});
+    expectEveryCaseDeclines(cases);
+}
+
 /// Only an LSE-on kernel serves a graph that asks for stats, and it serves no other: its
 /// kernarg list ends in lse_ptr.
 TEST(TestGfx950AttentionUnified2DMatchers, PairsTheLseOnKernelWithTheStatsGraph)

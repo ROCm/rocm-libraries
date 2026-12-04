@@ -179,6 +179,16 @@ class IRHelperTest(unittest.TestCase):
         with self.assertRaises(IntPoison):
             evaluate_int_ops(b, {"x": 1, "y": 0}, outs)
 
+    def test_evaluator_shift_by_the_width_is_poison(self):
+        """LLVM's ``shl`` / ``lshr`` by the bit width or more is poison, not 0."""
+        b = IRBuilder("shift")
+        x, y = b.param("x", I32), b.param("y", I32)
+        outs = [b.shl(x, y), b.lshr(x, y)]
+        self.assertEqual(evaluate_int_ops(b, {"x": 5, "y": 31}, outs), [1 << 31, 0])
+        for out in outs:
+            with self.assertRaises(IntPoison):
+                evaluate_int_ops(b, {"x": 5, "y": 32}, [out])
+
     def test_row_keep_matches_oracle(self):
         """The per-element path a kernel runs: row counter, ``+ kv // 4``, words, compare,
         in each form a kernel may select (``xor3`` = gfx950 ``v_bitop3_b32``, ``mad64``).

@@ -60,6 +60,7 @@ from .bind_shared import (
     declined_table,
     dropout_launch_inputs,
     dropout_dump_input,
+    dropout_dump_others,
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
@@ -552,7 +553,7 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
             rng_dump,
             arch=req.arch,
             mask_shape=dropout_mask_shape(problem),
-            others={n: t for n, t in tensors.items() if n != "rng_dump"},
+            others=dropout_dump_others(tensors),
         )
 
     def launch(*, stream: Any = None) -> None:

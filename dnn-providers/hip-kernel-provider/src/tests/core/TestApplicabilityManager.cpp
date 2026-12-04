@@ -2119,13 +2119,58 @@ constexpr int32_t SERIALIZATION_NOTE
 constexpr int32_t OTHER_NOTE = SERIALIZATION_NOTE + 1;
 constexpr int64_t SAVING_ENGINE = 0x5001;
 
+/// A knob with a default and a constraint, as the attention engines declare.
+hipdnn_flatbuffers_sdk::data_objects::KnobT tuningKnob()
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    data_objects::KnobT knob;
+    knob.knob_id = "test.tile";
+    knob.description = "tile rows";
+    data_objects::IntValueT defaultValue;
+    defaultValue.value = 64;
+    knob.default_value.Set(defaultValue);
+    data_objects::IntConstraintT constraint;
+    constraint.min_value = 16;
+    constraint.max_value = 256;
+    constraint.step = 16;
+    knob.constraint.Set(constraint);
+    return knob;
+}
+
+/// A candidate page past its first entry, with one candidate naming a knob setting.
+hipdnn_flatbuffers_sdk::data_objects::EngineCandidatePageT candidatePage()
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    data_objects::EngineCandidatePageT page;
+    page.graph_id = "graph";
+    page.device_id = "device";
+    page.device_arch = "gfx950";
+    page.problem_features = "{\"s_q\":128}";
+    page.device_features = "{\"cu\":256}";
+    page.total_count = 3;
+    page.offset = 1;
+    page.engine_name = "saving";
+    auto candidate = std::make_unique<data_objects::EngineCandidateT>();
+    candidate->id = "candidate-1";
+    candidate->kernel_features = "{\"tile\":128}";
+    auto setting = std::make_unique<data_objects::KnobSettingT>();
+    setting->knob_id = "test.tile";
+    data_objects::IntValueT value;
+    value.value = 128;
+    setting->value.Set(value);
+    candidate->knob_settings.push_back(std::move(setting));
+    page.candidates.push_back(std::move(candidate));
+    return page;
+}
+
 /// An engine that writes the same notes for every graph, as the SDK's engines do.
 class FakeDetailsEngine : public FakeEngineBase
 {
 public:
-    explicit FakeDetailsEngine(std::optional<std::vector<int32_t>> numericalNotes)
+    FakeDetailsEngine(std::optional<std::vector<int32_t>> numericalNotes, bool withKnobsAndPage)
         : FakeEngineBase(SAVING_ENGINE)
         , _numericalNotes(std::move(numericalNotes))
+        , _withKnobsAndPage(withKnobsAndPage)
     {
     }
 
@@ -2138,15 +2183,25 @@ public:
                     const IGraph& /*graph*/,
                     hipdnnPluginConstData_t& details) const override
     {
+        namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
         flatbuffers::FlatBufferBuilder builder;
         const std::vector<int32_t> notes{OTHER_NOTE, SERIALIZATION_NOTE};
-        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetailsDirect(
+        std::vector<flatbuffers::Offset<data_objects::Knob>> knobs;
+        flatbuffers::Offset<data_objects::EngineCandidatePage> page;
+        if(_withKnobsAndPage)
+        {
+            const auto knob = tuningKnob();
+            knobs.push_back(data_objects::Knob::Pack(builder, &knob));
+            const auto candidates = candidatePage();
+            page = data_objects::EngineCandidatePage::Pack(builder, &candidates);
+        }
+        builder.Finish(data_objects::CreateEngineDetailsDirect(
             builder,
             id(),
-            nullptr,
+            _withKnobsAndPage ? &knobs : nullptr,
             &notes,
             "saving",
-            0,
+            page,
             _numericalNotes.has_value() ? &*_numericalNotes : nullptr));
         auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
         details.ptr = buffer->data();
@@ -2156,6 +2211,7 @@ public:
 
 private:
     std::optional<std::vector<int32_t>> _numericalNotes;
+    bool _withKnobsAndPage;
 };
 
 flatbuffers::FlatBufferBuilder sdpaGraph(bool withDump)
@@ -2186,14 +2242,19 @@ struct DetailsRead
     std::vector<int32_t> behaviorNotes;
     /// Absent when the details carry no numerical_notes field.
     std::optional<std::vector<int32_t>> numericalNotes;
+    std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> knobs;
+    std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::EngineCandidatePageT> candidatePage;
 };
 
-DetailsRead detailsFor(bool withDump, std::optional<std::vector<int32_t>> numericalNotes = {})
+DetailsRead detailsFor(bool withDump,
+                       std::optional<std::vector<int32_t>> numericalNotes = {},
+                       bool withKnobsAndPage = false)
 {
     WorkerBudget budget{1};
     ApplicabilityPool pool{budget};
     ApplicabilityManager manager{pool};
-    manager.addEngine(std::make_unique<FakeDetailsEngine>(std::move(numericalNotes)));
+    manager.addEngine(
+        std::make_unique<FakeDetailsEngine>(std::move(numericalNotes), withKnobsAndPage));
     const auto buffer = sdpaGraph(withDump);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         buffer.GetBufferPointer(), buffer.GetSize());
@@ -2213,6 +2274,19 @@ DetailsRead detailsFor(bool withDump, std::optional<std::vector<int32_t>> numeri
     if(const auto* numerical = read->numerical_notes())
     {
         result.numericalNotes.emplace(numerical->begin(), numerical->end());
+    }
+    if(const auto* knobs = read->knobs())
+    {
+        for(const auto* knob : *knobs)
+        {
+            const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::KnobT> unpacked(
+                knob->UnPack());
+            result.knobs.push_back(*unpacked);
+        }
+    }
+    if(const auto* page = read->candidate_page())
+    {
+        result.candidatePage.reset(page->UnPack());
     }
     handle.removeEngineDetailsDetachedBuffer(details.ptr);
     return result;
@@ -2237,6 +2311,18 @@ TEST(TestEngineDetailsNotes, DroppingTheNoteKeepsTheNumericalNotesPresentOrAbsen
     EXPECT_EQ(detailsFor(true, std::vector<int32_t>{}).numericalNotes, std::vector<int32_t>{});
     EXPECT_EQ(detailsFor(true, std::vector<int32_t>{7}).numericalNotes, std::vector<int32_t>{7});
     EXPECT_FALSE(detailsFor(true).numericalNotes.has_value());
+}
+
+// The rebuild writes every field anew, and an engine's knobs and candidate page are what a
+// caller tunes and enumerates the plan with.
+TEST(TestEngineDetailsNotes, DroppingTheNoteKeepsTheKnobsAndTheCandidatePage)
+{
+    const auto read = detailsFor(true, std::nullopt, true);
+    EXPECT_EQ(read.behaviorNotes, std::vector<int32_t>{OTHER_NOTE});
+    ASSERT_EQ(read.knobs.size(), 1U);
+    EXPECT_TRUE(read.knobs.front() == tuningKnob());
+    ASSERT_NE(read.candidatePage, nullptr);
+    EXPECT_TRUE(*read.candidatePage == candidatePage());
 }
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

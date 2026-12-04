@@ -258,7 +258,8 @@ def test_scale_value_one_is_the_default_scale():
 
 @pytest.mark.parametrize("probability", [None, 0.0, 0])
 def test_zero_dropout_probability_is_no_dropout(probability):
-    """The asm SDPA engine gates on "unset or zero", so 0.0 is not a dropout request."""
+    """SdpaRequest drops a dropout group whose probability is unset or zero and
+    that names no tensor, as the asm SDPA engine gates on "unset or zero"."""
     req = _request(attributes={"dropout_probability": probability})
     assert req.dropout is None and "dropout" not in req.features()
     assert req == _request()
@@ -307,8 +308,8 @@ def test_seed_or_offset_without_a_probability_stays_a_dropout_request(inputs):
 def test_zero_probability_with_a_mask_scale_or_dump_is_still_dropout(
     where, key, dims, feature
 ):
-    """Those tensors configure a dropout no kernel takes yet, so a candidate must
-    still decline it."""
+    """A mask, scale or dump keeps the group a dropout request at p = 0, so
+    admission still decides whether a kernel serves it."""
     req = _request(
         attributes={"dropout_probability": 0.0},
         tensors=[_tensor(10, dims, "float")],
