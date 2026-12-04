@@ -50,4 +50,24 @@ struct PointwiseBinaryTensorBundle : public hipdnn_test_sdk::utilities::GraphTen
     }
 };
 
+struct PointwiseTernaryTensorBundle : public hipdnn_test_sdk::utilities::GraphTensorBundle
+{
+    PointwiseTernaryTensorBundle(
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::INodeWrapper& node,
+        const std::unordered_map<int64_t,
+                                 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+            tensorMap,
+        unsigned int seed)
+        : hipdnn_test_sdk::utilities::GraphTensorBundle(tensorMap)
+    {
+        const auto& attributes
+            = node.attributesAs<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>();
+
+        randomizeTensor(attributes.in_0_tensor_uid(), -1.0f, 1.0f, seed);
+        randomizeTensor(attributes.in_1_tensor_uid().value(), -1.0f, 1.0f, seed + 1);
+        randomizeTensor(attributes.in_2_tensor_uid().value(), -1.0f, 1.0f, seed + 2);
+        // Output tensor not randomized - computed by operation
+    }
+};
+
 }

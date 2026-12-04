@@ -1476,6 +1476,12 @@ struct PointwiseGraphSpec
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
         std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> secondInputDataType
         = std::nullopt,
+        std::optional<float> reluLowerClip = std::nullopt,
+        std::optional<float> reluUpperClip = std::nullopt,
+        std::optional<float> reluLowerClipSlope = std::nullopt,
+        std::optional<float> swishBeta = std::nullopt,
+        std::optional<float> eluAlpha = std::nullopt,
+        std::optional<float> softplusBeta = std::nullopt,
         bool virtualInput = false,
         bool virtualOutput = false,
         bool virtualSecondInput = false,
@@ -1491,10 +1497,90 @@ struct PointwiseGraphSpec
         spec.secondInputStrides = std::move(secondInputStrides);
         spec.ioDataType = ioDataType;
         spec.computeDataType = computeDataType;
+        spec.reluLowerClip = reluLowerClip;
+        spec.reluUpperClip = reluUpperClip;
+        spec.reluLowerClipSlope = reluLowerClipSlope;
+        spec.swishBeta = swishBeta;
+        spec.eluAlpha = eluAlpha;
+        spec.softplusBeta = softplusBeta;
         spec.secondInputDataType = secondInputDataType;
         spec.virtualInput = virtualInput;
         spec.virtualOutput = virtualOutput;
         spec.virtualSecondInput = virtualSecondInput;
+        spec.overrideShapeEnabled = overrideShapeEnabled;
+        return spec;
+    }
+
+    // Ternary pointwise graph: a second and third input is always present (in_1 uid 3, in_2 uid 4).
+    static PointwiseGraphSpec ternary(
+        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
+        = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::BINARY_SELECT,
+        const std::vector<int64_t>& inputDims = {1, 3, 4, 4},
+        std::optional<std::vector<int64_t>> inputStrides = std::vector<int64_t>{48, 16, 4, 1},
+        const std::vector<int64_t>& outputDims = {1, 3, 4, 4},
+        std::optional<std::vector<int64_t>> outputStrides = std::vector<int64_t>{48, 16, 4, 1},
+        const std::vector<int64_t>& secondInputDims = {1, 3, 1, 1},
+        std::optional<std::vector<int64_t>> secondInputStrides = std::vector<int64_t>{3, 1, 1, 1},
+        const std::vector<int64_t>& thirdInputDims = {1, 3, 1, 1},
+        std::optional<std::vector<int64_t>> thirdInputStrides = std::vector<int64_t>{3, 1, 1, 1},
+        hipdnn_flatbuffers_sdk::data_objects::DataType ioDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> secondInputDataType
+        = std::nullopt,
+        std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> thirdInputDataType
+        = std::nullopt,
+        bool virtualInput = false,
+        bool virtualOutput = false,
+        bool virtualSecondInput = false,
+        bool virtualThirdInput = false,
+        bool overrideShapeEnabled = false)
+    {
+        PointwiseGraphSpec spec;
+        spec.mode = mode;
+        spec.inputDims = inputDims;
+        spec.inputStrides = std::move(inputStrides);
+        spec.outputDims = outputDims;
+        spec.outputStrides = std::move(outputStrides);
+        spec.secondInputDims = secondInputDims;
+        spec.secondInputStrides = std::move(secondInputStrides);
+        spec.thirdInputDims = thirdInputDims;
+        spec.thirdInputStrides = std::move(thirdInputStrides);
+        spec.ioDataType = ioDataType;
+        spec.computeDataType = computeDataType;
+        spec.secondInputDataType = secondInputDataType;
+        spec.thirdInputDataType = thirdInputDataType;
+        spec.virtualInput = virtualInput;
+        spec.virtualOutput = virtualOutput;
+        spec.virtualSecondInput = virtualSecondInput;
+        spec.virtualThirdInput = virtualThirdInput;
+        spec.overrideShapeEnabled = overrideShapeEnabled;
+        return spec;
+    }
+
+    // Unary pointwise graph: a single input/output, no second or third operand.
+    static PointwiseGraphSpec
+        genIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
+                 = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX,
+                 const std::vector<int64_t>& outputDims = {1, 3, 4, 4},
+                 std::optional<std::vector<int64_t>> outputStrides
+                 = std::vector<int64_t>{48, 16, 4, 1},
+                 const int64_t axis = 0,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType ioDataType
+                 = hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
+                 bool virtualOutput = false,
+                 bool overrideShapeEnabled = false)
+    {
+        PointwiseGraphSpec spec;
+        spec.mode = mode;
+        spec.inputDims = std::nullopt;
+        spec.inputStrides = std::nullopt;
+        spec.outputDims = outputDims;
+        spec.outputStrides = std::move(outputStrides);
+        spec.axis = axis;
+        spec.ioDataType = ioDataType;
+        spec.virtualOutput = virtualOutput;
         spec.overrideShapeEnabled = overrideShapeEnabled;
         return spec;
     }
@@ -1507,13 +1593,13 @@ struct PointwiseGraphSpec
         spec.mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV;
         spec.inputDims = {1, 2, 3, 4};
         spec.inputStrides = std::vector<int64_t>{5, 6, 7, 8};
-        spec.outputDims = spec.inputDims;
+        spec.outputDims = spec.inputDims.value();
         spec.outputStrides = spec.inputStrides;
         spec.secondInputDims = spec.inputDims;
         spec.secondInputStrides = spec.inputStrides;
         spec.thirdInputDims = spec.inputDims;
         spec.thirdInputStrides = spec.inputStrides;
-        spec.axisTensorUid = 0;
+        spec.axis = 0;
         spec.ioDataType = hipdnn_flatbuffers_sdk::data_objects::DataType::UINT8;
         spec.reluLowerClip = 1.f;
         spec.reluUpperClip = 2.f;
@@ -1527,7 +1613,8 @@ struct PointwiseGraphSpec
     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
         = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
 
-    std::vector<int64_t> inputDims{1, 3, 4, 4};
+    std::optional<std::vector<int64_t>> inputDims{
+        std::make_optional<std::vector<int64_t>>({1, 3, 4, 4})};
     std::optional<std::vector<int64_t>> inputStrides{std::vector<int64_t>{48, 16, 4, 1}};
     std::vector<int64_t> outputDims{1, 3, 4, 4};
     std::optional<std::vector<int64_t>> outputStrides{std::vector<int64_t>{48, 16, 4, 1}};
@@ -1537,7 +1624,7 @@ struct PointwiseGraphSpec
     std::optional<std::vector<int64_t>> thirdInputDims;
     std::optional<std::vector<int64_t>> thirdInputStrides{std::vector<int64_t>{48, 16, 4, 1}};
     // Emitted as the node's axis_tensor_uid; no tensor is created for it.
-    std::optional<int64_t> axisTensorUid;
+    std::optional<int64_t> axis;
 
     hipdnn_flatbuffers_sdk::data_objects::DataType ioDataType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
@@ -1576,7 +1663,13 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
         = spec.outputStrides ? &spec.outputStrides.value() : nullptr;
 
     tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(
-        builder, 1, "input", spec.ioDataType, inputStridesPtr, &spec.inputDims, spec.virtualInput));
+        builder,
+        1,
+        "input",
+        spec.ioDataType,
+        inputStridesPtr,
+        spec.inputDims.has_value() ? &spec.inputDims.value() : nullptr,
+        spec.virtualInput));
 
     tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(builder,
                                                                           2,
@@ -1623,7 +1716,7 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
                                                                 spec.reluLowerClip,
                                                                 spec.reluUpperClip,
                                                                 spec.reluLowerClipSlope,
-                                                                spec.axisTensorUid,
+                                                                spec.axis,
                                                                 1,
                                                                 in1Uid,
                                                                 in2Uid,

@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "DescriptorTestUtils.hpp"
-#include "HipdnnException.hpp"
 #include "TensorDescriptorTestUtils.hpp"
 #include "TestMacros.hpp"
-#include "descriptors/IGraphOperation.hpp"
 #include "descriptors/PointwiseOperationDescriptor.hpp"
 #include "descriptors/TensorDescriptor.hpp"
 #include "hipdnn_backend.h"
@@ -685,6 +683,9 @@ TEST_F(TestPointwiseOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 4);
     ASSERT_EQ(tensors[0]->getData().uid, K_PW_TENSOR_IN0_UID);
+    ASSERT_EQ(tensors[1]->getData().uid, K_PW_TENSOR_OUT0_UID);
+    ASSERT_EQ(tensors[2]->getData().uid, K_PW_TENSOR_IN1_UID);
+    ASSERT_EQ(tensors[3]->getData().uid, K_PW_TENSOR_IN2_UID);
 }
 
 TEST_F(TestPointwiseOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)

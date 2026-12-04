@@ -1359,6 +1359,16 @@ TEST(TestGpuPointwiseOwnTypeComputeBfp16, Unary)
     }
 }
 
+TEST(TestGpuPointwiseOwnTypeComputeBool, Unary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::LOGICAL_NOT})
+    {
+        runGpuVsCpuPointwiseUnary<bool, bool>(operation, {1, 3, 4, 4});
+    }
+}
+
 TEST(TestGpuPointwiseOwnTypeComputeFp64, Binary)
 {
     SKIP_IF_NO_DEVICES();
@@ -1440,6 +1450,16 @@ TEST(TestGpuPointwiseOwnTypeComputeBfp16, Binary)
                                 PointwiseMode::SOFTPLUS_BWD})
     {
         runGpuVsCpuPointwiseBinary<BFloat16Type, BFloat16Type>(operation, {1, 3, 4, 4});
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeBool, Binary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR})
+    {
+        runGpuVsCpuPointwiseBinary<bool, bool>(operation, {1, 3, 4, 4});
     }
 }
 

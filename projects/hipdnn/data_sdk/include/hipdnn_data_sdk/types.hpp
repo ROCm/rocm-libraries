@@ -65,6 +65,7 @@
 #include "types/Fp8E8M0.hpp"
 #include "types/Half.hpp"
 #include "types/Int32.hpp"
+#include "types/Int64.hpp"
 #include "types/Int8.hpp"
 #include "types/Uint8.hpp"
 

@@ -137,6 +137,8 @@ PointwiseDataTypes typesOf(PointwiseMode mode, const ref_types::TypeCombo& combo
 {
     switch(pointwiseArity(mode))
     {
+    case 0:
+        return {NONE, NONE, NONE, combo[0], combo[1]};
     case 1:
         return {combo[0], NONE, NONE, combo[1], combo[2]};
     case 2:
@@ -204,7 +206,7 @@ std::optional<PointwiseDataTypes> firstAcceptedTypes(PointwiseMode mode)
 } // namespace
 
 // The probe reaches accepted combinations, not only declines, for one mode of every class: the
-// representatives span the unary, binary and ternary modes and each rule branch.
+// representatives span the unary, binary, ternary and gen index modes and each rule branch.
 TEST(TestGpuPointwiseDataTypeParity, ExecutorsFollowTheRuleForEveryModeClass)
 {
     for(const auto mode : {PointwiseMode::ABS,
@@ -307,7 +309,7 @@ TEST(TestPointwiseReferenceParity, RequiredOpSetIncludesPointwiseExactlyWhenNoth
     {
         // The CPU reference runs every implemented mode.
         gpuLacksSomething = gpuLacksSomething
-                            || (mode != PointwiseMode::UNSET && pointwiseArity(mode) != 0
+                            || (mode != PointwiseMode::UNSET && pointwiseArity(mode) >= 0
                                 && !isGpuPointwiseMode(mode));
     }
     const auto& gpuRequiredOps = referenceSupportedOps(ReferenceExecutorType::GPU);

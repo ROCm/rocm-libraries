@@ -6,6 +6,7 @@
 #include <hipdnn_data_sdk/types/Double.hpp>
 #include <hipdnn_data_sdk/types/Float.hpp>
 #include <hipdnn_data_sdk/types/Int32.hpp>
+#include <hipdnn_data_sdk/types/Int64.hpp>
 #include <hipdnn_data_sdk/types/Int8.hpp>
 #include <hipdnn_data_sdk/types/Uint8.hpp>
 
@@ -479,6 +480,19 @@ TEST_F(TestForwardingFunctions, Int32AbsOfMinimumIsUnchanged)
     EXPECT_EQ(hipdnn_data_sdk::types::abs(MINIMUM + 1), std::numeric_limits<int32_t>::max());
 }
 
+TEST_F(TestForwardingFunctions, Int64Abs)
+{
+    EXPECT_EQ(hipdnn_data_sdk::types::abs(int64_t{-1000}), 1000);
+    EXPECT_EQ(hipdnn_data_sdk::types::abs(int64_t{1000}), 1000);
+}
+
+TEST_F(TestForwardingFunctions, Int64AbsOfMinimuIsUnchanged)
+{
+    constexpr int64_t MINIMUM = std::numeric_limits<int64_t>::min();
+    EXPECT_EQ(hipdnn_data_sdk::types::abs(MINIMUM), MINIMUM);
+    EXPECT_EQ(hipdnn_data_sdk::types::abs(MINIMUM + 1), std::numeric_limits<int64_t>::max());
+}
+
 TEST_F(TestForwardingFunctions, Int32Sqrt)
 {
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int32_t{16}), 4);
@@ -491,6 +505,20 @@ TEST_F(TestForwardingFunctions, Int32SqrtOfNegativeIsZero)
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int32_t{-1}), 0);
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int32_t{-16}), 0);
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(std::numeric_limits<int32_t>::min()), 0);
+}
+
+TEST_F(TestForwardingFunctions, Int64Sqrt)
+{
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{16}), 4);
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{17}), 4);
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{0}), 0);
+}
+
+TEST_F(TestForwardingFunctions, Int64SqrtOfNegativeIsZero)
+{
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{-1}), 0);
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{-16}), 0);
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(std::numeric_limits<int64_t>::min()), 0);
 }
 
 TEST_F(TestForwardingFunctions, Uint8Max)
@@ -515,4 +543,16 @@ TEST_F(TestForwardingFunctions, Int32Min)
 {
     EXPECT_EQ(hipdnn_data_sdk::types::min(int32_t{-100}, int32_t{100}), -100);
     EXPECT_EQ(hipdnn_data_sdk::types::min(int32_t{100}, int32_t{-100}), -100);
+}
+
+TEST_F(TestForwardingFunctions, Int64Max)
+{
+    EXPECT_EQ(hipdnn_data_sdk::types::max(int64_t{-100}, int64_t{100}), 100);
+    EXPECT_EQ(hipdnn_data_sdk::types::max(int64_t{100}, int64_t{-100}), 100);
+}
+
+TEST_F(TestForwardingFunctions, Int64Min)
+{
+    EXPECT_EQ(hipdnn_data_sdk::types::min(int64_t{-100}, int64_t{100}), -100);
+    EXPECT_EQ(hipdnn_data_sdk::types::min(int64_t{100}, int64_t{-100}), -100);
 }

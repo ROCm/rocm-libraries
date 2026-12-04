@@ -239,7 +239,7 @@ public:
     /// Input tensor identifiers
     enum class InputNames
     {
-        IN_0 = 0, ///< First input tensor (required)
+        IN_0 = 0, ///< First input tensor (for unary ops)
         IN_1 = 1, ///< Second input tensor (for binary ops)
         IN_2 = 2, ///< Third input tensor (for ternary ops)
     };

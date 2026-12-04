@@ -490,7 +490,8 @@ private:
     // combinations are accepted is decided by the shared pointwise rule and the plan builder.
     template <class T>
     static constexpr bool IS_SUPPORTED_DATA_TYPE
-        = IS_FP_DATA_TYPE<T> || std::is_same_v<T, int32_t> || std::is_same_v<T, bool>;
+        = IS_FP_DATA_TYPE<T> || std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t>
+          || std::is_same_v<T, bool>;
 
     template <typename OutputType, typename Input0Type, typename Input1Type, typename MaskType>
     static void validateTernaryTensors(hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
@@ -515,13 +516,16 @@ private:
         checkBroadcast(input1.dims(), "input1");
         checkBroadcast(mask.dims(), "mask");
 
-        static_assert(IS_SUPPORTED_DATA_TYPE<Input0Type> && !std::is_same_v<Input0Type, bool>,
+        static_assert(IS_SUPPORTED_DATA_TYPE<Input0Type> && !std::is_same_v<Input0Type, bool>
+                          && !std::is_same_v<Input0Type, int64_t>,
                       "Ternary pointwise supports only double, float, half, bfloat16 and int32 "
                       "input0 data types.");
-        static_assert(IS_SUPPORTED_DATA_TYPE<Input1Type> && !std::is_same_v<Input1Type, bool>,
+        static_assert(IS_SUPPORTED_DATA_TYPE<Input1Type> && !std::is_same_v<Input1Type, bool>
+                          && !std::is_same_v<Input1Type, int64_t>,
                       "Ternary pointwise supports only double, float, half, bfloat16 and int32 "
                       "input1 data types.");
-        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<OutputType, bool>,
+        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<OutputType, bool>
+                          && !std::is_same_v<OutputType, int64_t>,
                       "Ternary pointwise supports only double, float, half, bfloat16 and int32 "
                       "output data types.");
         static_assert(std::is_same_v<MaskType, bool>, "Ternary pointwise requires a bool mask.");
@@ -545,14 +549,17 @@ private:
         }
 
         static_assert(
-            IS_FP_DATA_TYPE<InputType>,
-            "Pointwise supports only double, float, half, and bfloat16 input data types.");
+            IS_SUPPORTED_DATA_TYPE<InputType> && !std::is_same_v<InputType, int32_t>
+                && !std::is_same_v<InputType, int64_t>,
+            "Pointwise supports only double, float, half, bfloat16, and bool input data types.");
         static_assert(
-            IS_FP_DATA_TYPE<OutputType>,
-            "Pointwise supports only double, float, half, and bfloat16 output data types.");
+            IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<InputType, int32_t>
+                && !std::is_same_v<OutputType, int64_t>,
+            "Pointwise supports only double, float, half, bfloat16, and bool output data types.");
         static_assert(
-            IS_FP_DATA_TYPE<ComputeType>,
-            "Pointwise supports only double, float, half, and bfloat16 compute data types.");
+            IS_SUPPORTED_DATA_TYPE<ComputeType> && !std::is_same_v<InputType, int32_t>
+                && !std::is_same_v<ComputeType, int64_t>,
+            "Pointwise supports only double, float, half, bfloat16, and bool compute data types.");
     }
 
     template <typename OutputType, typename Input0Type, typename Input1Type, typename ComputeType>
@@ -580,20 +587,20 @@ private:
                                         "to be broadcastable to dimensions of output tensor.");
         }
         static_assert(
-            IS_SUPPORTED_DATA_TYPE<Input0Type>,
+            IS_SUPPORTED_DATA_TYPE<Input0Type> && !std::is_same_v<Input0Type, int64_t>,
             "Pointwise supports only double, float, half, bfloat16, int32 and bool input0 data "
             "types.");
         static_assert(
-            IS_SUPPORTED_DATA_TYPE<Input1Type>,
+            IS_SUPPORTED_DATA_TYPE<Input1Type> && !std::is_same_v<Input1Type, int64_t>,
             "Pointwise supports only double, float, half, bfloat16, int32 and bool input1 data "
             "types.");
         static_assert(
-            IS_SUPPORTED_DATA_TYPE<OutputType>,
+            IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<OutputType, int64_t>,
             "Pointwise supports only double, float, half, bfloat16, int32 and bool output data "
             "types.");
-        static_assert(
-            IS_FP_DATA_TYPE<ComputeType>,
-            "Pointwise supports only double, float, half, and bfloat16 compute data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<ComputeType> && !std::is_same_v<ComputeType, int64_t>,
+                      "Pointwise supports only double, float, half, bfloat16, int32 and bool "
+                      "compute data types.");
     }
 
     template <typename OutputType, typename ComputeType>
@@ -612,11 +619,13 @@ private:
         }
 
         static_assert(
-            IS_FP_DATA_TYPE<OutputType>,
-            "Pointwise supports only double, float, half, and bfloat16 output data types.");
+            IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<OutputType, bool>
+                && !std::is_same_v<OutputType, int32_t>,
+            "Pointwise supports only double, float, half, bfloat16 and int64 output data types.");
         static_assert(
-            IS_FP_DATA_TYPE<ComputeType>,
-            "Pointwise supports only double, float, half, and bfloat16 compute data types.");
+            IS_SUPPORTED_DATA_TYPE<ComputeType> && !std::is_same_v<ComputeType, bool>
+                && !std::is_same_v<ComputeType, int32_t>,
+            "Pointwise supports only double, float, half, bfloat16 and int64 compute data types.");
     }
 
     // --- Kernel launchers (defined in GpuReferencePointwise.cpp) ---

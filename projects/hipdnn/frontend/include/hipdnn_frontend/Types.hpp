@@ -1675,7 +1675,6 @@ inline bool isUnaryPointwiseMode(PointwiseMode mode)
     case PointwiseMode::FLOOR:
     case PointwiseMode::GELU_APPROX_TANH_FWD:
     case PointwiseMode::GELU_FWD:
-    case PointwiseMode::GEN_INDEX:
     case PointwiseMode::IDENTITY:
     case PointwiseMode::LOG:
     case PointwiseMode::LOGICAL_NOT:
@@ -1745,6 +1744,16 @@ inline bool isBinaryPointwiseMode(PointwiseMode mode)
 inline bool isTernaryPointwiseMode(PointwiseMode mode)
 {
     return mode == PointwiseMode::BINARY_SELECT;
+}
+
+/**
+ * @brief Check if a pointwise mode is a gen index operation (0 inputs)
+ * @param mode The pointwise mode to check
+ * @return true if the mode is gen index, false otherwise
+ */
+inline bool isGenIndexPointwiseMode(PointwiseMode mode)
+{
+    return mode == PointwiseMode::GEN_INDEX;
 }
 
 /**

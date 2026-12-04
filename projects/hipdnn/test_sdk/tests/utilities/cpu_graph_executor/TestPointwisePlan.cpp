@@ -1159,21 +1159,11 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnaryExp)
 TEST(TestPointwisePlanBuilder, PlanConstructionGenIndex)
 {
     auto [graph, tensorBundle, variantPack]
-        = buildPointwiseUnaryGraph({1, 3, 4, 4},
-                                   {1, 3, 4, 4},
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::INT32,
-                                   hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                   1,
-                                   TensorLayout::NCHW,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   int64_t{1});
+        = buildPointwiseGenIndexGraph({1, 3, 4, 4},
+                                      DataType::INT32,
+                                      hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                      TensorLayout::NCHW,
+                                      int64_t{1});
 
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
@@ -1190,40 +1180,49 @@ TEST(TestPointwisePlanBuilder, PlanConstructionGenIndex)
 TEST(TestPointwisePlanBuilder, IsApplicableGenIndexWithoutAxisIsDeclined)
 {
     auto [graph, tensorBundle, variantPack]
-        = buildPointwiseUnaryGraph({1, 3, 4, 4},
-                                   {1, 3, 4, 4},
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::INT32,
-                                   hipdnn_frontend::PointwiseMode::GEN_INDEX);
+        = buildPointwiseGenIndexGraph({1, 3, 4, 4},
+                                      DataType::INT32,
+                                      hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                      TensorLayout::NCHW,
+                                      1); // Valid axis_tensor_uid that is to be removed
 
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
+    // A GEN_INDEX graph cannot be built without an axis_tensor_uid (i.e. the axis; the parameter is misnamed and not actually a tensor UID)
+    // Remove axis_tensor_uid from attributes and repack attributes
+    auto& node = graphWrap.getNode(0);
+    auto* nodeAttrs = node.attributes_as_PointwiseAttributes();
+    std::unique_ptr<PointwiseAttributesT> unpackedAttrs(nodeAttrs->UnPack());
+    unpackedAttrs->axis_tensor_uid = ::flatbuffers::nullopt;
+    flatbuffers::FlatBufferBuilder attrsBuilder;
+    attrsBuilder.Finish(CreatePointwiseAttributes(attrsBuilder, unpackedAttrs.get()));
+    auto repackedAttrs = attrsBuilder.Release();
+
+    // Set node attributes in graph to repacked attributes and repack graph
+    std::unique_ptr<GraphT> unpackedGraph(GetGraph(serializedGraph.data())->UnPack());
+    unpackedGraph->nodes[0]->attributes.Set(std::move(repackedAttrs));
+    flatbuffers::FlatBufferBuilder graphBuilder;
+    graphBuilder.Finish(CreateGraph(graphBuilder, unpackedGraph.get()));
+    auto repackedGraph = graphBuilder.Release();
+    auto repackedGraphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        repackedGraph.data(), repackedGraph.size());
+
     const PointwisePlanBuilder planBuilder;
-    EXPECT_FALSE(planBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    EXPECT_FALSE(
+        planBuilder.isApplicable(repackedGraphWrap.getNode(0), repackedGraphWrap.getTensorMap()));
 }
 
 TEST(TestPointwisePlanBuilder, IsApplicableGenIndex)
 {
     auto [graph, tensorBundle, variantPack]
-        = buildPointwiseUnaryGraph({1, 3, 4, 4},
-                                   {1, 3, 4, 4},
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::INT32,
-                                   hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                   1,
-                                   TensorLayout::NCHW,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   int64_t{1});
+        = buildPointwiseGenIndexGraph({1, 3, 4, 4},
+                                      DataType::INT32,
+                                      hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                      TensorLayout::NCHW,
+                                      int64_t{1});
 
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
@@ -1922,21 +1921,11 @@ TEST_F(TestPointwisePlan, SoftplusBwdWithoutBetaUsesDefaultBetaOfOne)
 TEST_F(TestPointwisePlan, GenIndexProducesCoordinateAlongAxis)
 {
     auto [graph, tensorBundle, variantPack]
-        = buildPointwiseUnaryGraph({1, 3, 2, 2},
-                                   {1, 3, 2, 2},
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::INT32,
-                                   hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                   1,
-                                   TensorLayout::NCHW,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   int64_t{1});
+        = buildPointwiseGenIndexGraph({1, 3, 2, 2},
+                                      DataType::INT32,
+                                      hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                      TensorLayout::NCHW,
+                                      int64_t{1});
 
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
@@ -1958,41 +1947,6 @@ TEST_F(TestPointwisePlan, GenIndexProducesCoordinateAlongAxis)
                           static_cast<int32_t>(channel));
             }
         }
-    }
-}
-
-TEST_F(TestPointwisePlan, GenIndexAcceptsDoubleInput)
-{
-    auto [graph, tensorBundle, variantPack]
-        = buildPointwiseUnaryGraph({1, 3, 2, 2},
-                                   {1, 3, 2, 2},
-                                   DataType::DOUBLE,
-                                   DataType::DOUBLE,
-                                   DataType::INT32,
-                                   hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                   1,
-                                   TensorLayout::NCHW,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   std::nullopt,
-                                   int64_t{1});
-
-    auto [serializedGraph, serErr] = graph->to_binary();
-    ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
-    const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
-    const auto& attributes = graphWrapper.getNodeWrapper(0).attributesAs<PointwiseAttributes>();
-    auto* output
-        = static_cast<Tensor<int32_t>*>(&tensorBundle.getTensor(attributes.out_0_tensor_uid()));
-
-    CpuReferenceGraphExecutor{}.execute(
-        serializedGraph.data(), serializedGraph.size(), variantPack);
-
-    for(int64_t channel = 0; channel < 3; ++channel)
-    {
-        EXPECT_EQ(output->getHostValue(0, channel, 1, 1), static_cast<int32_t>(channel));
     }
 }
 
@@ -2043,6 +1997,7 @@ TEST_F(TestPointwisePlan, ParametersOnTernaryModeAreIgnored)
                                          DataType::FLOAT,
                                          DataType::FLOAT,
                                          hipdnn_frontend::PointwiseMode::BINARY_SELECT,
+                                         1,
                                          TensorLayout::NCHW,
                                          reluLowerClip,
                                          swishBeta,
@@ -2154,21 +2109,11 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexAxisOutsideOutputRankIsDeclin
     for(const int64_t axis : {int64_t{4}, int64_t{-1}})
     {
         auto [graph, tensorBundle, variantPack]
-            = buildPointwiseUnaryGraph({1, 3, 4, 4},
-                                       {1, 3, 4, 4},
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::INT32,
-                                       hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                       1,
-                                       TensorLayout::NCHW,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       axis);
+            = buildPointwiseGenIndexGraph({1, 3, 4, 4},
+                                          DataType::INT32,
+                                          hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                          TensorLayout::NCHW,
+                                          axis);
 
         auto [serializedGraph, serErr] = graph->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
@@ -2185,21 +2130,11 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexAcceptsFirstAndLastAxis)
     for(const int64_t axis : {int64_t{0}, int64_t{3}})
     {
         auto [graph, tensorBundle, variantPack]
-            = buildPointwiseUnaryGraph({2, 3, 2, 4},
-                                       {2, 3, 2, 4},
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::INT32,
-                                       hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                       1,
-                                       TensorLayout::NCHW,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       axis);
+            = buildPointwiseGenIndexGraph({2, 3, 2, 4},
+                                          DataType::INT32,
+                                          hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                          TensorLayout::NCHW,
+                                          axis);
 
         auto [serializedGraph, serErr] = graph->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
@@ -2216,21 +2151,11 @@ TEST_F(TestPointwisePlan, GenIndexProducesCoordinateAlongFirstAndThirdAxis)
     for(const int64_t axis : {int64_t{0}, int64_t{2}})
     {
         auto [graph, tensorBundle, variantPack]
-            = buildPointwiseUnaryGraph({2, 3, 2, 4},
-                                       {2, 3, 2, 4},
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::INT32,
-                                       hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                       1,
-                                       TensorLayout::NCHW,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       std::nullopt,
-                                       axis);
+            = buildPointwiseGenIndexGraph({2, 3, 2, 4},
+                                          DataType::INT32,
+                                          hipdnn_frontend::PointwiseMode::GEN_INDEX,
+                                          TensorLayout::NCHW,
+                                          axis);
 
         auto [serializedGraph, serErr] = graph->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
@@ -2392,53 +2317,6 @@ TEST_F(TestPointwisePlan, ForeignScalarLeavesTheModeDefaultsInPlace)
     EXPECT_FLOAT_EQ(
         runBackwardOnSingleValue(Mode::RELU_BWD, 2.0f, -1.0f, onlyScalar(SWISH_BETA, FOREIGN)),
         0.0f);
-}
-
-TEST_F(TestPointwisePlan, GenIndexIgnoresEveryScalarAttribute)
-{
-    for(size_t scalarIndex = 0; scalarIndex < 6; ++scalarIndex)
-    {
-        const auto scalars = onlyScalar(scalarIndex, 0.5f);
-        auto [graph, tensorBundle, variantPack]
-            = buildPointwiseUnaryGraph({1, 3, 2, 2},
-                                       {1, 3, 2, 2},
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::INT32,
-                                       hipdnn_frontend::PointwiseMode::GEN_INDEX,
-                                       1,
-                                       TensorLayout::NCHW,
-                                       scalars[0],
-                                       scalars[1],
-                                       scalars[2],
-                                       scalars[3],
-                                       scalars[4],
-                                       scalars[5],
-                                       int64_t{1});
-
-        auto [serializedGraph, serErr] = graph->to_binary();
-        ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
-        const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
-        const auto& attributes = graphWrapper.getNodeWrapper(0).attributesAs<PointwiseAttributes>();
-        const auto* output
-            = static_cast<Tensor<int32_t>*>(&tensorBundle.getTensor(attributes.out_0_tensor_uid()));
-
-        CpuReferenceGraphExecutor{}.execute(
-            serializedGraph.data(), serializedGraph.size(), variantPack);
-
-        for(int64_t channel = 0; channel < 3; ++channel)
-        {
-            for(int64_t height = 0; height < 2; ++height)
-            {
-                for(int64_t width = 0; width < 2; ++width)
-                {
-                    EXPECT_EQ(output->getHostValue(0, channel, height, width),
-                              static_cast<int32_t>(channel))
-                        << "scalar " << scalarIndex;
-                }
-            }
-        }
-    }
 }
 
 TEST(TestPointwisePlanBuilder, DeclinesNonBroadcastableShapes)

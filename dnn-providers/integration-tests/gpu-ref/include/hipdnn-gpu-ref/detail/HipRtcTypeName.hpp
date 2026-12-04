@@ -74,6 +74,12 @@ struct HipRtcTypeName<int32_t>
     static constexpr const char* VALUE = "int";
 };
 
+template <>
+struct HipRtcTypeName<int64_t>
+{
+    static constexpr const char* VALUE = "long long";
+};
+
 // fp8 E4M3 (OCP) maps to the device type gpu_ref::GpuRefFp8E4M3 from GpuRefTypes.h. The SDPA
 // kernel's `using namespace gpu_ref` brings it into scope.
 template <>

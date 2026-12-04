@@ -120,9 +120,10 @@ static void
     }
 
     // For bfloat16 and half, we use float as the source type as we generate random
-    // floats and then convert them to the target type
+    // floats and then convert them to the target type. For bool, we generate floats in [0, 1] and turn them into bools by comparing to 0.5.
     using SrcType = std::conditional_t<std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>
-                                           || std::is_same_v<T, hipdnn_data_sdk::types::half>,
+                                           || std::is_same_v<T, hipdnn_data_sdk::types::half>
+                                           || std::is_same_v<T, bool>,
                                        float,
                                        T>;
 
@@ -240,6 +241,22 @@ static void gpuFillWithRandomValues(hipdnn_data_sdk::utilities::TensorBase<T>& t
         {
             launchScaleUniform<T>(dstPtr, dstPtr, count, minValue, maxValue);
         }
+    }
+    else if constexpr(std::is_same_v<T, bool>)
+    {
+        // Drawn as full-precision floats and converted by the scaling kernel.
+        // rocrand_generate_uniform generates uniformly in [0, 1] and is converted to booleans by comparing whether the values are greater than 0.5
+        const detail::HipDeviceBuffer<float> scratch(count);
+
+        detail::throwOnRocRandError(
+            rocrand_generate_uniform(generator.generator, scratch.data, count),
+            "rocrand_generate_uniform");
+
+        launchScaleUniform<T>(scratch.data, dstPtr, count, minValue, maxValue);
+
+        // Not deferred: the scaling kernel is still reading `scratch`, which is freed
+        // when this block ends.
+        throwOnHipError(hipDeviceSynchronize(), "hipDeviceSynchronize failed");
     }
     else // float or other unsupported types
     {

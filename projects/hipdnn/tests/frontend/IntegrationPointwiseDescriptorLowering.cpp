@@ -4,9 +4,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <memory>
-#include <unordered_map>
 #include <unordered_set>
-#include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
@@ -347,10 +345,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    const auto in0 = std::make_shared<TensorAttributes>();
-    in0->set_uid(K_PW_TENSOR_IN0_UID).set_name("IN0").set_data_type(DataType::FLOAT);
-    in0->set_dim(toVec(K_PW_TENSOR_DIMS)).set_stride(toVec(K_PW_TENSOR_STRIDES));
-
     constexpr int64_t K_AXIS = 2;
 
     PointwiseAttributes pwAttrs;
@@ -358,8 +352,12 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip
     pwAttrs.set_mode(PointwiseMode::GEN_INDEX);
     pwAttrs.set_axis(K_AXIS);
 
-    const auto out0 = graph->pointwise(in0, pwAttrs);
-    out0->set_uid(K_PW_TENSOR_OUT0_UID).set_output(true).set_name("OUT0");
+    const auto out0 = graph->pointwise(pwAttrs);
+    out0->set_uid(K_PW_TENSOR_OUT0_UID)
+        .set_dim(toVec(K_PW_TENSOR_DIMS))
+        .set_stride(toVec(K_PW_TENSOR_STRIDES))
+        .set_output(true)
+        .set_name("OUT0");
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 

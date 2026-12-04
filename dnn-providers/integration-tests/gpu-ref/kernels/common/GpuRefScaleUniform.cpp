@@ -9,6 +9,18 @@
 
 using namespace gpu_ref;
 
+template <typename T>
+__forceinline__ __device__ T impl(double val, double minValue, double maxValue)
+{
+    return safeConvert<T>(minValue + val * (maxValue - minValue));
+}
+
+template <>
+__forceinline__ __device__ bool impl<bool>(double val, double, double)
+{
+    return val >= 0.5;
+}
+
 extern "C" __global__ void ScaleUniform(ScaleUniformArgs args)
 {
     auto* src = static_cast<const SOURCE_TYPE*>(args.src);
@@ -23,5 +35,5 @@ extern "C" __global__ void ScaleUniform(ScaleUniformArgs args)
     }
 
     const auto val = static_cast<double>(src[idx]);
-    dst[idx] = safeConvert<TARGET_TYPE>(args.minValue + val * (args.maxValue - args.minValue));
+    dst[idx] = impl<TARGET_TYPE>(val, args.minValue, args.maxValue);
 }

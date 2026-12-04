@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <hipdnn_flatbuffers_sdk/utilities/PointwiseValidation.hpp>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -39,15 +41,31 @@ const std::vector<int64_t> DIMS = {2, 3, 4, 4};
 
 flatbuffers::FlatBufferBuilder createUnaryGraph(PointwiseMode mode = PointwiseMode::ABS)
 {
-    return createPointwiseGraph(
-        PointwiseGraphSpec::unary(mode, DIMS, generateStrides(DIMS), DIMS, generateStrides(DIMS)));
+    return createPointwiseGraph(PointwiseGraphSpec::unary(
+        mode,
+        DIMS,
+        generateStrides(DIMS),
+        DIMS,
+        generateStrides(DIMS),
+        reference_rules::pointwiseModeClass(mode) == reference_rules::PointwiseModeClass::LOGICAL
+            ? DataType::BOOLEAN
+            : DataType::FLOAT));
 }
 
 flatbuffers::FlatBufferBuilder createBinaryGraph(PointwiseMode mode = PointwiseMode::MAX_OP)
 {
     const auto strides = generateStrides(DIMS);
-    return createPointwiseGraph(
-        PointwiseGraphSpec::binary(mode, DIMS, strides, DIMS, strides, DIMS, strides));
+    return createPointwiseGraph(PointwiseGraphSpec::binary(
+        mode,
+        DIMS,
+        strides,
+        DIMS,
+        strides,
+        DIMS,
+        strides,
+        reference_rules::pointwiseModeClass(mode) == reference_rules::PointwiseModeClass::LOGICAL
+            ? DataType::BOOLEAN
+            : DataType::FLOAT));
 }
 
 flatbuffers::FlatBufferBuilder createTernaryGraph(DataType maskDataType = DataType::BOOLEAN,
@@ -61,8 +79,15 @@ flatbuffers::FlatBufferBuilder createTernaryGraph(DataType maskDataType = DataTy
     return createPointwiseGraph(spec);
 }
 
-// The graph spec uses one data type for the input and output, so a comparison with its boolean
-// output is built here.
+flatbuffers::FlatBufferBuilder createGenIndexGraph(PointwiseMode mode = PointwiseMode::GEN_INDEX)
+{
+    const auto strides = generateStrides(DIMS);
+    auto spec = PointwiseGraphSpec::genIndex(mode, DIMS, strides);
+    return createPointwiseGraph(spec);
+}
+
+// The graph spec uses one data type for the input and output, so a comparison with its boolean output
+// is built here.
 flatbuffers::FlatBufferBuilder createCompareGraph(PointwiseMode mode = PointwiseMode::CMP_GT,
                                                   DataType outputDataType = DataType::BOOLEAN)
 {
@@ -125,8 +150,11 @@ TEST(TestGpuPointwisePlanBuilder, PlanConstruction)
 {
     const GpuPointwisePlanBuilder patient;
 
-    for(const auto& builder :
-        {createUnaryGraph(), createBinaryGraph(), createTernaryGraph(), createCompareGraph()})
+    for(const auto& builder : {createUnaryGraph(),
+                               createBinaryGraph(),
+                               createTernaryGraph(),
+                               createCompareGraph(),
+                               createGenIndexGraph()})
     {
         const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             builder.GetBufferPointer(), builder.GetSize());
@@ -145,6 +173,7 @@ TEST(TestGpuPointwisePlanBuilder, IsApplicable)
     EXPECT_TRUE(isApplicable(patient, createBinaryGraph()));
     EXPECT_TRUE(isApplicable(patient, createTernaryGraph()));
     EXPECT_TRUE(isApplicable(patient, createCompareGraph()));
+    EXPECT_TRUE(isApplicable(patient, createGenIndexGraph()));
 }
 
 TEST(TestGpuPointwisePlanBuilder, IsNotApplicableWithAMissingTensor)
@@ -153,16 +182,20 @@ TEST(TestGpuPointwisePlanBuilder, IsNotApplicableWithAMissingTensor)
     const auto unary = createUnaryGraph();
     const auto binary = createBinaryGraph();
     const auto ternary = createTernaryGraph();
+    const auto genIndex = createGenIndexGraph();
 
-    for(const auto* builder : {&unary, &binary, &ternary})
+    for(const auto* builder : {&unary, &binary, &ternary, &genIndex})
     {
         const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             builder->GetBufferPointer(), builder->GetSize());
         const auto* nodeAttributes = graph.getNode(0).attributes_as_PointwiseAttributes();
         ASSERT_NE(nodeAttributes, nullptr);
 
-        std::vector<int64_t> uids
-            = {nodeAttributes->in_0_tensor_uid(), nodeAttributes->out_0_tensor_uid()};
+        std::vector<int64_t> uids = {nodeAttributes->out_0_tensor_uid()};
+        if(!hipdnn_flatbuffers_sdk::utilities::isGenIndexPointwiseMode(nodeAttributes->operation()))
+        {
+            uids.push_back(nodeAttributes->in_0_tensor_uid());
+        }
         if(nodeAttributes->in_1_tensor_uid().has_value())
         {
             uids.push_back(nodeAttributes->in_1_tensor_uid().value());
@@ -184,7 +217,8 @@ TEST(TestGpuPointwisePlanBuilder, IsNotApplicableForRaggedTensors)
 {
     const GpuPointwisePlanBuilder patient;
 
-    for(const auto& builder : {createUnaryGraph(), createBinaryGraph(), createTernaryGraph()})
+    for(const auto& builder :
+        {createUnaryGraph(), createBinaryGraph(), createTernaryGraph(), createGenIndexGraph()})
     {
         const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             builder.GetBufferPointer(), builder.GetSize());
@@ -212,17 +246,17 @@ TEST(TestGpuPointwisePlanBuilder, IsApplicableForSupportedModes)
 {
     const GpuPointwisePlanBuilder patient;
 
-    for(const auto mode : {PointwiseMode::IDENTITY,    PointwiseMode::ABS,
-                           PointwiseMode::NEG,         PointwiseMode::RELU_FWD,
-                           PointwiseMode::SIGMOID_FWD, PointwiseMode::TANH_FWD,
-                           PointwiseMode::GELU_FWD,    PointwiseMode::GELU_APPROX_TANH_FWD,
-                           PointwiseMode::SWISH_FWD,   PointwiseMode::EXP,
-                           PointwiseMode::LOG,         PointwiseMode::SQRT,
-                           PointwiseMode::RSQRT,       PointwiseMode::RECIPROCAL,
-                           PointwiseMode::SIN,         PointwiseMode::TAN,
-                           PointwiseMode::ERF,         PointwiseMode::CEIL,
-                           PointwiseMode::FLOOR,       PointwiseMode::ELU_FWD,
-                           PointwiseMode::SOFTPLUS_FWD})
+    for(const auto mode : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
+                           PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
+                           PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
+                           PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
+                           PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
+                           PointwiseMode::LOG,          PointwiseMode::SQRT,
+                           PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
+                           PointwiseMode::SIN,          PointwiseMode::TAN,
+                           PointwiseMode::ERF,          PointwiseMode::CEIL,
+                           PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
+                           PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
     {
         EXPECT_TRUE(isApplicable(patient, createUnaryGraph(mode))) << EnumNamePointwiseMode(mode);
     }
@@ -234,57 +268,18 @@ TEST(TestGpuPointwisePlanBuilder, IsApplicableForSupportedModes)
                            PointwiseMode::MIN_OP,
                            PointwiseMode::SIGMOID_BWD,
                            PointwiseMode::TANH_BWD,
-                           PointwiseMode::RELU_BWD})
+                           PointwiseMode::RELU_BWD,
+                           PointwiseMode::DIV,
+                           PointwiseMode::ADD_SQUARE,
+                           PointwiseMode::LOGICAL_AND,
+                           PointwiseMode::LOGICAL_OR,
+                           PointwiseMode::GELU_BWD,
+                           PointwiseMode::GELU_APPROX_TANH_BWD,
+                           PointwiseMode::SWISH_BWD,
+                           PointwiseMode::ELU_BWD,
+                           PointwiseMode::SOFTPLUS_BWD})
     {
         EXPECT_TRUE(isApplicable(patient, createBinaryGraph(mode))) << EnumNamePointwiseMode(mode);
-    }
-}
-
-// The modes the GPU lacks are a capability limit of the executor (ALMIOPEN-3085): the shared rule
-// accepts every one of these graphs for the CPU reference, so only the builder declines them.
-TEST(TestGpuPointwisePlanBuilder, ModesWithoutAKernelAreDeclinedWhateverTheDataTypes)
-{
-    const GpuPointwisePlanBuilder patient;
-    const std::set<PointwiseMode> withoutKernel = {PointwiseMode::LOGICAL_NOT,
-                                                   PointwiseMode::LOGICAL_AND,
-                                                   PointwiseMode::LOGICAL_OR,
-                                                   PointwiseMode::GEN_INDEX,
-                                                   PointwiseMode::DIV,
-                                                   PointwiseMode::ADD_SQUARE,
-                                                   PointwiseMode::CMP_EQ,
-                                                   PointwiseMode::CMP_NEQ,
-                                                   PointwiseMode::CMP_GE,
-                                                   PointwiseMode::CMP_LT,
-                                                   PointwiseMode::CMP_LE,
-                                                   PointwiseMode::GELU_BWD,
-                                                   PointwiseMode::GELU_APPROX_TANH_BWD,
-                                                   PointwiseMode::SWISH_BWD,
-                                                   PointwiseMode::ELU_BWD,
-                                                   PointwiseMode::SOFTPLUS_BWD};
-    EXPECT_EQ(withoutKernel.size(), 16U);
-
-    for(const auto mode : EnumValuesPointwiseMode())
-    {
-        if(mode == PointwiseMode::UNSET)
-        {
-            continue;
-        }
-        EXPECT_EQ(isGpuPointwiseMode(mode), withoutKernel.count(mode) == 0)
-            << EnumNamePointwiseMode(mode);
-    }
-
-    // The same graphs a CPU-accepted tuple would give: only the mode decides.
-    EXPECT_FALSE(isApplicable(patient, createBinaryGraph(PointwiseMode::DIV)));
-    EXPECT_FALSE(isApplicable(patient, createBinaryGraph(PointwiseMode::ADD_SQUARE)));
-    EXPECT_FALSE(isApplicable(patient, createBinaryGraph(PointwiseMode::ELU_BWD)));
-    for(const auto mode : {PointwiseMode::CMP_EQ,
-                           PointwiseMode::CMP_NEQ,
-                           PointwiseMode::CMP_GE,
-                           PointwiseMode::CMP_LT,
-                           PointwiseMode::CMP_LE})
-    {
-        EXPECT_FALSE(isApplicable(patient, createCompareGraph(mode)))
-            << EnumNamePointwiseMode(mode);
     }
 }
 
@@ -318,6 +313,34 @@ TEST(TestGpuPointwisePlanBuilder, BinarySelectRequiresABooleanMask)
 
     EXPECT_TRUE(isApplicable(patient, createTernaryGraph(DataType::BOOLEAN)));
     EXPECT_FALSE(isApplicable(patient, createTernaryGraph(DataType::FLOAT)));
+}
+
+TEST(TestGpuPointwisePlanBuilder, GenIndexRequiresAnAxis)
+{
+    const GpuPointwisePlanBuilder patient;
+
+    auto builder = createGenIndexGraph();
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    // Missing axis tensor must make the plan inapplicable
+    // A GEN_INDEX graph cannot be built without an axis_tensor_uid (i.e. the axis; the parameter is misnamed and not actually a tensor UID)
+    // Remove axis_tensor_uid from attributes and repack attributes
+    auto& node = graph.getNode(0);
+    auto* nodeAttrs = node.attributes_as_PointwiseAttributes();
+    std::unique_ptr<PointwiseAttributesT> unpackedAttrs(nodeAttrs->UnPack());
+    unpackedAttrs->axis_tensor_uid = ::flatbuffers::nullopt;
+    flatbuffers::FlatBufferBuilder attrsBuilder;
+    attrsBuilder.Finish(CreatePointwiseAttributes(attrsBuilder, unpackedAttrs.get()));
+    auto repackedAttrs = attrsBuilder.Release();
+
+    // Set node attributes in graph to repacked attributes and repack graph
+    std::unique_ptr<GraphT> unpackedGraph(GetGraph(builder.GetBufferPointer())->UnPack());
+    unpackedGraph->nodes[0]->attributes.Set(std::move(repackedAttrs));
+    flatbuffers::FlatBufferBuilder graphBuilder;
+    graphBuilder.Finish(CreateGraph(graphBuilder, unpackedGraph.get()));
+
+    EXPECT_FALSE(isApplicable(patient, graphBuilder));
 }
 
 // =============================================================
@@ -545,7 +568,7 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpGt)
 {
     SKIP_IF_NO_DEVICES();
 
-    const auto builder = createCompareGraph();
+    const auto builder = createCompareGraph(PointwiseMode::CMP_GT);
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -576,6 +599,402 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpGt)
         const bool expected = static_cast<float*>(input0Tensor.rawHostData())[i]
                               > static_cast<float*>(input1Tensor.rawHostData())[i];
         EXPECT_EQ(expected, static_cast<bool*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpEq)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto builder = createCompareGraph(PointwiseMode::CMP_EQ);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<bool> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(false);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const bool expected = static_cast<float*>(input0Tensor.rawHostData())[i]
+                              == static_cast<float*>(input1Tensor.rawHostData())[i];
+        EXPECT_EQ(expected, static_cast<bool*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpGe)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto builder = createCompareGraph(PointwiseMode::CMP_GE);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<bool> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(false);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const bool expected = static_cast<float*>(input0Tensor.rawHostData())[i]
+                              >= static_cast<float*>(input1Tensor.rawHostData())[i];
+        EXPECT_EQ(expected, static_cast<bool*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpLe)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto builder = createCompareGraph(PointwiseMode::CMP_LE);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<bool> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(false);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const bool expected = static_cast<float*>(input0Tensor.rawHostData())[i]
+                              <= static_cast<float*>(input1Tensor.rawHostData())[i];
+        EXPECT_EQ(expected, static_cast<bool*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpLt)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto builder = createCompareGraph(PointwiseMode::CMP_LT);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<bool> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(false);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const bool expected = static_cast<float*>(input0Tensor.rawHostData())[i]
+                              < static_cast<float*>(input1Tensor.rawHostData())[i];
+        EXPECT_EQ(expected, static_cast<bool*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpNeq)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto builder = createCompareGraph(PointwiseMode::CMP_NEQ);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<bool> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(false);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const bool expected = static_cast<float*>(input0Tensor.rawHostData())[i]
+                              != static_cast<float*>(input1Tensor.rawHostData())[i];
+        EXPECT_EQ(expected, static_cast<bool*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanBackwardEluWithAlpha)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // The alpha attribute on the node must reach the kernel
+    const float alpha = 2.5f;
+    auto builder = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::ELU_BWD,
+                                                                   DIMS,
+                                                                   generateStrides(DIMS),
+                                                                   DIMS,
+                                                                   generateStrides(DIMS),
+                                                                   DIMS,
+                                                                   generateStrides(DIMS),
+                                                                   DataType::FLOAT,
+                                                                   DataType::FLOAT,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   alpha));
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<float> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -3.0f, 3.0f, 1U);
+    fillWithRandomValues(input1Tensor, -3.0f, 3.0f, 2U);
+    outputTensor.fillWithValue(0);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const float dy = static_cast<float*>(input0Tensor.rawHostData())[i];
+        const float x = static_cast<float*>(input1Tensor.rawHostData())[i];
+        const float localGradient = x > 0.0f ? 1.0f : alpha * std::exp(x);
+        const float expected = dy * localGradient;
+        EXPECT_NEAR(expected, static_cast<float*>(outputTensor.rawHostData())[i], 1e-5f)
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseUnaryPlanDeviceFp32, ExecutePlanBackwardSoftplusWithBeta)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // The beta attribute on the node must reach the kernel
+    const float beta = 2.0f;
+    auto builder = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::SOFTPLUS_BWD,
+                                                                   DIMS,
+                                                                   generateStrides(DIMS),
+                                                                   DIMS,
+                                                                   generateStrides(DIMS),
+                                                                   DIMS,
+                                                                   generateStrides(DIMS),
+                                                                   DataType::FLOAT,
+                                                                   DataType::FLOAT,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   std::nullopt,
+                                                                   beta));
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<float> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -3.0f, 3.0f, 1U);
+    fillWithRandomValues(input1Tensor, -3.0f, 3.0f, 2U);
+    outputTensor.fillWithValue(0);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const auto dy = static_cast<double>(static_cast<float*>(input0Tensor.rawHostData())[i]);
+        const auto x = static_cast<double>(static_cast<float*>(input1Tensor.rawHostData())[i]);
+        const auto betaDouble = static_cast<double>(beta);
+        const auto expected = dy / (1.0 + std::exp(-betaDouble * x));
+        EXPECT_NEAR(expected, static_cast<float*>(outputTensor.rawHostData())[i], 1e-5f)
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanBackwardSoftplusWithDefaultBeta)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Without a beta attribute on the node, the kernel uses the default of 1
+    const float beta = 1.0f;
+    auto builder = createBinaryGraph(PointwiseMode::SOFTPLUS_BWD);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<float> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -3.0f, 3.0f, 1U);
+    fillWithRandomValues(input1Tensor, -3.0f, 3.0f, 2U);
+    outputTensor.fillWithValue(0);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const auto dy = static_cast<double>(static_cast<float*>(input0Tensor.rawHostData())[i]);
+        const auto x = static_cast<double>(static_cast<float*>(input1Tensor.rawHostData())[i]);
+        const auto betaDouble = static_cast<double>(beta);
+        const auto expected = dy / (1.0 + std::exp(-betaDouble * x));
+        EXPECT_NEAR(expected, static_cast<float*>(outputTensor.rawHostData())[i], 1e-5f)
+            << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanEluBackwardWithDefaultAlpha)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Without an alpha attribute on the node, the kernel uses the default of 1
+    const float alpha = 1.0f;
+    auto builder = createBinaryGraph(PointwiseMode::ELU_BWD);
+    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<float> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -3.0f, 3.0f, 1U);
+    fillWithRandomValues(input1Tensor, -3.0f, 3.0f, 2U);
+    outputTensor.fillWithValue(0);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const float dy = static_cast<float*>(input0Tensor.rawHostData())[i];
+        const float x = static_cast<float*>(input1Tensor.rawHostData())[i];
+        const float localGradient = x > 0.0f ? 1.0f : alpha * std::exp(x);
+        const float expected = dy * localGradient;
+        EXPECT_NEAR(expected, static_cast<float*>(outputTensor.rawHostData())[i], 1e-5f)
             << "Mismatch at index " << i;
     }
 }
