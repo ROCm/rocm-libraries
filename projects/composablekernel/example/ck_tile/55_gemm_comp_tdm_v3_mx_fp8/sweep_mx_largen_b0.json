@@ -1,5 +1,5 @@
 {
- "_comment": "MX FP8 512x65536x1536 (large N), B0: staged TDM epilogue (2-M-iteration slabs) with 2 / 3 / 4 LDS slab buffers on the read-ahead loop without cluster barriers (cb0, GL2 prefetch 6); ra_pf6 (cluster barriers, full-tile epilogue) as the anchor; cb0_es2b4_pad8: the same with padded LDS slab rows (CK_TILE_EXP_EPI_PAD=8, the large-N best).",
+ "_comment": "MX FP8 512x65536x1536 (large N), B0: staged TDM epilogue (2-M-iteration slabs) with 2 / 3 / 4 LDS slab buffers on the read-ahead loop without cluster barriers (cb0, GL2 prefetch 6); ra_pf6 (cluster barriers, full-tile epilogue) as the anchor; cb0_es2b4_pad8: the same with padded LDS slab rows (CK_TILE_EXP_EPI_PAD=8, the large-N best); cb0_es2b4_pad8_gl0_et: no GL2 prefetch and TDM early_timeout on multicast loads, the large-N best with the 2x4 cluster.",
  "default_defines": [
   "-DCK_EX55_WMMA_K16=1",
   "-DCK_EX55_MX_SCALE_WIDE=1",
@@ -75,12 +75,38 @@
     "-DCK_EX55_EPI_BUFS=4",
     "-DCK_TILE_EXP_EPI_PAD=8"
    ]
+  },
+  {
+   "name": "cb0_es2b4_pad8_gl0_et",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_EPI_STAGE=2",
+    "-DCK_EX55_EPI_BUFS=4",
+    "-DCK_TILE_EXP_EPI_PAD=8",
+    "-DCK_TILE_EXP_TDM_EARLY_TIMEOUT=1"
+   ]
   }
  ],
  "arms": [
   {
    "wt": 16,
    "cluster": "2x2",
+   "shapes": [
+    [
+     512,
+     65536,
+     1536
+    ]
+   ]
+  },
+  {
+   "wt": 16,
+   "cluster": "2x4",
    "shapes": [
     [
      512,
