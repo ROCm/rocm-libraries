@@ -136,7 +136,9 @@ def generate_rankings(arch_name: str, kernel_set: str) -> dict[str, list[list[in
         # As hipBLASLt's size assertions do: a decode kernel only for its token count.
         configs = [config for config, tokens in kernels if tokens in (0, n)]
         problem = create_problem(m, n, k, SET_DTYPE[kernel_set])
-        ranked = origami.select_topk_configs(problem, hardware, configs, TOP_K, origami.model_t.gemm)
+        ranked = origami.select_topk_configs(
+            problem, hardware, configs, TOP_K, origami.model_t.gemm
+        )
         if ranked:
             rankings[f"{m}x{n}x{k}x1"] = [result_to_config_tuple(r) for r in ranked]
     return rankings
@@ -147,7 +149,9 @@ class TestW4A16RankingRegression:
     """Ranking regression of the W4A16 kernel sets."""
 
     @pytest.mark.parametrize("arch_name,kernel_set", sorted(W4A16_CONFIGS))
-    def test_ranking_stability(self, arch_name: str, kernel_set: str, generate_baseline: bool):
+    def test_ranking_stability(
+        self, arch_name: str, kernel_set: str, generate_baseline: bool
+    ):
         """Test that the W4A16 rankings remain stable compared to baseline."""
         current = generate_rankings(arch_name, kernel_set)
         assert current, f"No ranking for {arch_name}/{kernel_set}"
@@ -168,4 +172,6 @@ class TestW4A16RankingRegression:
             diff_summary = "\n".join(differences[:10])
             if len(differences) > 10:
                 diff_summary += f"\n... and {len(differences) - 10} more differences"
-            pytest.fail(f"Ranking regression detected for {arch_name}/{kernel_set}:\n{diff_summary}")
+            pytest.fail(
+                f"Ranking regression detected for {arch_name}/{kernel_set}:\n{diff_summary}"
+            )
