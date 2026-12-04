@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <set>
@@ -18,6 +19,7 @@
 #include <variant>
 
 #include <hip/hip_runtime_api.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
@@ -49,6 +51,33 @@ struct PackSymbols
     std::string_view inputBToken;
     std::string_view outputToken;
 };
+
+/// Whether this install staged a product shard for @p arch: a directory named for it
+/// under the additive descriptor root main() points at the product tree. A root that holds
+/// no architecture's shard at all is a mis-pointed or empty root rather than a build that
+/// left this one out, so it counts as staged and the cases that need objects fail.
+inline bool shardStagedFor(const std::string& arch)
+{
+    const std::filesystem::path root
+        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
+    std::error_code failed;
+    if(root.empty() || !std::filesystem::is_directory(root, failed))
+    {
+        return true;
+    }
+    if(std::filesystem::is_directory(root / arch, failed))
+    {
+        return true;
+    }
+    for(const auto& entry : std::filesystem::directory_iterator(root, failed))
+    {
+        if(entry.is_directory() && entry.path().filename().string().rfind("gfx", 0) == 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 /// The descriptor set loaded for @p engineName, or nullptr when this build staged none --
 /// the normal answer for an engine that ships no objects for any of the build's GPU

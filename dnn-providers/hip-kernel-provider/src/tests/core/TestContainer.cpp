@@ -36,6 +36,9 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
+#ifdef HIPDNN_ENGINE_JITKC
+#include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#endif
 #ifdef HIPDNN_ENGINE_FLYDSL
 #include "tests/engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
@@ -100,6 +103,25 @@ static std::vector<std::string> expectedEngineNames()
 #endif
     return names;
 }
+
+#ifdef HIPDNN_ENGINE_JITKC
+/// Whether this install ships jitkc:flydsl_sdpa_cdna for @p arch: the engine has a catalog for
+/// it (HKP_JITKC_CONTENT_ARCHS_FLYDSL_SDPA_CDNA, from cmake/HkpJitkcAot.cmake) and the install
+/// staged the arch's shard.
+static bool jitkcFlydslSdpaCdnaShipsFor(const std::string& arch)
+{
+    const std::string_view archs = HKP_JITKC_CONTENT_ARCHS_FLYDSL_SDPA_CDNA;
+    std::size_t start = 0;
+    bool listed = false;
+    while(start <= archs.size() && !listed)
+    {
+        const std::size_t end = std::min(archs.find(',', start), archs.size());
+        listed = archs.substr(start, end - start) == arch;
+        start = end + 1;
+    }
+    return listed && kernel_ingestor_engine::testing::shardStagedFor(arch);
+}
+#endif
 
 /// Upper bound for the fixed-size buffers below. Raise it when a configuration exposes
 /// more engines than this. FlyDSL alone adds one engine per kernel family, and the HIP MLOps
@@ -525,7 +547,13 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
         {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"},
+#ifdef HIPDNN_ENGINE_JITKC
+        // jitkc's port of the FlyDSL CDNA SDPA forward engine: the same graph matcher, so the
+        // same 1.6.0 claim. The other jitkc engines stay at the baseline.
+        {"jitkc:flydsl_sdpa_cdna", "1.6.0"},
+#endif
+    };
     Container container;
     const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();
@@ -625,6 +653,20 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
         }
     }
 #endif
+#ifdef HIPDNN_ENGINE_JITKC
+    // jitkc's port of FlyDSL's CDNA SDPA forward: its catalog has a bf16 head-dim-128 non-causal
+    // kernel for every arch it covers, so it serves this graph wherever it ships.
+    {
+        const bool ships = jitkcFlydslSdpaCdnaShipsFor(deviceString);
+        EXPECT_EQ(applies(hipdnn_data_sdk::utilities::engineNameToId("jitkc:flydsl_sdpa_cdna")),
+                  ships)
+            << "jitkc:flydsl_sdpa_cdna";
+        if(ships)
+        {
+            ++expected;
+        }
+    }
+#endif
     EXPECT_EQ(applicableEngines.size(), expected);
 }
 
@@ -694,7 +736,9 @@ TEST(TestContainer, RoutesAPackedSdpaGraphOnlyToTheFlydslEngines)
     {
         const char* name = nullptr;
         ASSERT_EQ(Container::getEngineName(engineId, &name), HIPDNN_PLUGIN_STATUS_SUCCESS);
-        EXPECT_EQ(std::string_view(name).rfind("hipkernel:flydsl_sdpa", 0), 0U)
+        // FlyDSL's engines and jitkc's port of its CDNA forward, which shares their matcher.
+        EXPECT_TRUE(std::string_view(name).rfind("hipkernel:flydsl_sdpa", 0) == 0
+                    || std::string_view(name) == "jitkc:flydsl_sdpa_cdna")
             << name << " claims a graph past its schema";
         rdna = rdna || std::string_view(name) == FLYDSL_SDPA_RDNA.engineName;
     }

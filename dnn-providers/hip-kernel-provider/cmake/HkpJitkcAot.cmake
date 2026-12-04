@@ -25,6 +25,11 @@
 #     HKP_PRODUCT_EXTRA_DEPENDS  each catalog's manifest and target
 #     HKP_JITKC_AOT_ARCHS_<name> the arches each engine compiled for (empty when none);
 #                                the integration lanes read it
+#     HKP_JITKC_CONTENT_ARCHS_<name> the arches each engine has a catalog for in any build:
+#                                its own set and JITKC_TARGETS, not this build's GPU_TARGETS.
+#                                The unit tests read it: a multi-arch build compiles them in one
+#                                architecture's shard and runs them on every other, so whether
+#                                the device's shard is staged is a run-time question
 # ============================================================================
 
 # The gfx11 processors with WMMA (the igemm descriptor's `target.wmma_layout == "gfx11"`).
@@ -77,6 +82,18 @@ function(_hkp_jitkc_sdpa_generator_checks out_var)
     set(${out_var} hkp_jitkc_flydsl_sdpa_cdna_generated_check PARENT_SCOPE)
 endfunction()
 
+# _hkp_jitkc_content_archs(<out_var> <arch set variable or ALL>)
+#   The arches of JITKC_TARGETS in the engine's set: what it has a catalog for in any build.
+function(_hkp_jitkc_content_archs out_var set_name)
+    set(_content "")
+    foreach(_arch IN LISTS JITKC_TARGETS)
+        if(set_name STREQUAL "ALL" OR _arch IN_LIST ${set_name})
+            list(APPEND _content "${_arch}")
+        endif()
+    endforeach()
+    set(${out_var} "${_content}" PARENT_SCOPE)
+endfunction()
+
 # hkp_add_jitkc_aot()
 #   Adds one jitkc AOT catalog per engine in HKP_JITKC_AOT_ENGINES for the arches this
 #   build, jitkc and the engine all have, and sets HKP_PRODUCT_EXTRA_ROOTS,
@@ -103,6 +120,9 @@ function(hkp_add_jitkc_aot)
         list(GET _fields 2 _select)
         list(GET _fields 3 _artifact_fields)
         list(GET _fields 4 _set)
+
+        _hkp_jitkc_content_archs(_content "${_set}")
+        set(HKP_JITKC_CONTENT_ARCHS_${_name} "${_content}" PARENT_SCOPE)
 
         set(_archs "")
         foreach(_arch IN LISTS _selected)
