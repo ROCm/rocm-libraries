@@ -712,11 +712,18 @@ class TDMDescriptor
     {
         group1.workgroup_mask = m_tdmCfg.workgroup_mask;
 
-        group1.data_size              = ElementTraits::data_size_code;
-        group1.atomic_barrier_enable  = m_tdmCfg.atomic_barrier_enable;
-        group1.iterate_enable         = m_tdmCfg.iterate_enable;
-        group1.pad_enable             = m_tdmCfg.pad_enable;
-        group1.early_timeout          = 0; // not used now
+        group1.data_size             = ElementTraits::data_size_code;
+        group1.atomic_barrier_enable = m_tdmCfg.atomic_barrier_enable;
+        group1.iterate_enable        = m_tdmCfg.iterate_enable;
+        group1.pad_enable            = m_tdmCfg.pad_enable;
+#if defined(CK_TILE_EXP_TDM_EARLY_TIMEOUT) // SCRATCH: multicast loads (more than one workgroup
+        // in the mask) return to the requesters present when the data arrives; latecomers get a
+        // re-broadcast (default 0: the wider merge timeout)
+        group1.early_timeout =
+            (m_tdmCfg.workgroup_mask & (m_tdmCfg.workgroup_mask - 1)) != 0 ? 1 : 0;
+#else
+        group1.early_timeout = 0; // not used now
+#endif
         group1.pad_interval           = m_tdmCfg.pad_config.pad_interval;
         group1.pad_amount             = m_tdmCfg.pad_config.pad_amount;
         group1.atomic_barrier_address = m_tdmCfg.atomic_barrier_address;
