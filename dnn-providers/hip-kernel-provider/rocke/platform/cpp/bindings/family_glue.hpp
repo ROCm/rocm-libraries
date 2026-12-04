@@ -25,7 +25,7 @@
  * verify_kernel live in namespace rocke_bind with the other helpers every
  * binding translation unit shares (dict_int / dict_bool / dict_spec_flag /
  * dict_spec_optional_flag / dict_spec_real / dict_spec_optional_real /
- * dict_str / take_lowered), and a file that uses
+ * dict_str / refuse_not_implemented / take_lowered), and a file that uses
  * the macros brings them into scope with using-declarations. They are
  * namespaced rather than global so a file that defines its own same-named
  * readers (winograd_glue.hpp's rocke_wino_bind, pulled in with a
@@ -120,20 +120,33 @@ inline bool dict_bool(const pybind11::dict& d, const char* key, bool dflt)
                                 + expected);
 }
 
-/* A flag of the Python spec `owner` that the spec refuses unless it is exactly
- * a bool (rocke.helpers.spec.require_bool). Absent keeps `dflt`. Present, it
- * must be a Python bool -- an int, None, a string or a numpy.bool_ is refused --
- * and the refusal is the Python one (refuse_spec_value, "expected a bool").
- * dict_bool's cast would instead read 1 as true and raise a RuntimeError on
- * "false". */
+/* A path the C++ engine has not written for a valid input: a NotImplementedError
+ * (the Python style guide's type for it) with `message`. */
+[[noreturn]] inline void refuse_not_implemented(const std::string& message)
+{
+    PyErr_SetString(PyExc_NotImplementedError, message.c_str());
+    throw pybind11::error_already_set();
+}
+
+/* The flag `key` of the Python spec `owner`, which the spec refuses unless it
+ * is exactly a bool (rocke.helpers.spec.require_bool): an int, None, a string
+ * or a numpy.bool_ is refused as Python refuses it (refuse_spec_value,
+ * "expected a bool"). A cast would instead read 1 as true and raise a
+ * RuntimeError on "false". */
+inline bool spec_flag(const char* owner, const char* key, const pybind11::handle value)
+{
+    if(!pybind11::isinstance<pybind11::bool_>(value))
+        refuse_spec_value(owner, key, value, "a bool");
+    return value.cast<bool>();
+}
+
+/* The flag `key` of the Python spec `owner` read from its dict (spec_flag);
+ * absent keeps `dflt`. */
 inline bool dict_spec_flag(const pybind11::dict& d, const char* owner, const char* key, bool dflt)
 {
     if(!d.contains(key))
         return dflt;
-    const pybind11::object value = d[key];
-    if(!pybind11::isinstance<pybind11::bool_>(value))
-        refuse_spec_value(owner, key, value, "a bool");
-    return value.cast<bool>();
+    return spec_flag(owner, key, d[key]);
 }
 
 /* A `bool | None` flag of the Python spec `owner` (require_bool with
@@ -162,7 +175,11 @@ inline double spec_real(const char* owner,
                         const pybind11::handle value,
                         const char* expected)
 {
-    const pybind11::object real = pybind11::module_::import("numbers").attr("Real");
+    /* Looked up once; the reference is kept for the life of the process (the
+     * class outlives every caller, and no destructor runs after Python is
+     * finalized). */
+    static const pybind11::handle real
+        = pybind11::object(pybind11::module_::import("numbers").attr("Real")).release();
     if(PyBool_Check(value.ptr()) || !pybind11::isinstance(value, real))
         refuse_spec_value(owner, key, value, expected);
     return value.cast<double>();

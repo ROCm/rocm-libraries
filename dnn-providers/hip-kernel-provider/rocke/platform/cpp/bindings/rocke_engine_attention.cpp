@@ -812,11 +812,10 @@ rocke_attention_tiled_2d_spec_t t2d_build(const py::dict& d, Store& st)
     {
         if(dict_spec_flag(d, TILED_2D_SPEC_OWNER, python_only, false))
         {
-            const std::string message = std::string("rocke_engine tiled-2d: ") + python_only
-                                        + "=True is not implemented in the C++ engine; build"
-                                          " this spec with the Python engine or set it to False";
-            PyErr_SetString(PyExc_NotImplementedError, message.c_str());
-            throw py::error_already_set();
+            rocke_bind::refuse_not_implemented(
+                std::string("rocke_engine tiled-2d: ") + python_only
+                + "=True is not implemented in the C++ engine; build this spec with the Python "
+                  "engine or set it to False");
         }
     }
     rocke_attention_tiled_2d_spec_t s = rocke_attention_tiled_2d_spec_default();
@@ -1176,6 +1175,16 @@ std::vector<std::string> fkv_verify(const py::dict& d, const std::string& arch)
     return out;
 }
 
+/* The split-KV reduce spec's emit_lse, which the dict carries as
+ * reduce_emit_lse; absent, it is the segment's (production pairs them). A
+ * non-bool is refused as UnifiedAttentionReduceTiledSpec refuses its emit_lse. */
+bool reduce_emit_lse_of(const py::dict& d, bool segment_emit_lse)
+{
+    if(!d.contains("reduce_emit_lse"))
+        return segment_emit_lse;
+    return rocke_bind::spec_flag(REDUCE_SPEC_OWNER, "emit_lse", d["reduce_emit_lse"]);
+}
+
 /* ===================== gfx942 / gfx950 tiled-3d ======================== */
 
 rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
@@ -1282,8 +1291,7 @@ std::string t3d942_lower(const py::dict& d, const std::string& arch)
     r.num_segments = s.num_segments;
     r.has_waves_per_eu = s.has_waves_per_eu;
     r.waves_per_eu = s.waves_per_eu;
-    /* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). */
-    r.emit_lse = dict_spec_flag(d, REDUCE_SPEC_OWNER, "reduce_emit_lse", s.emit_lse);
+    r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
     char* ll = nullptr;
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
@@ -1383,8 +1391,7 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
         r.num_segments = s.num_segments;
         r.has_waves_per_eu = s.has_waves_per_eu;
         r.waves_per_eu = s.waves_per_eu;
-        /* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). */
-        r.emit_lse = dict_spec_flag(d, REDUCE_SPEC_OWNER, "reduce_emit_lse", s.emit_lse);
+        r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
         rocke_ir_builder_t b;
         rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
         rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx950(&b, &r, a);
@@ -1494,12 +1501,10 @@ static void require_c_representable_problem(const py::dict& d)
     std::string fields;
     for(const std::string& field : unsupported)
         fields += (fields.empty() ? "" : ", ") + field;
-    const std::string message
-        = "NOT_YET_IMPLEMENTED: gfx950_attn_tiled_spec_from_problem failed - " + fields
-          + ": rocke_unified_attn_problem_t cannot carry this, so the C++ selector would "
-            "pick a different spec than Python; select this problem with the Python engine";
-    PyErr_SetString(PyExc_NotImplementedError, message.c_str());
-    throw py::error_already_set();
+    rocke_bind::refuse_not_implemented(
+        "NOT_YET_IMPLEMENTED: gfx950_attn_tiled_spec_from_problem failed - " + fields
+        + ": rocke_unified_attn_problem_t cannot carry this, so the C++ selector would pick a "
+          "different spec than Python; select this problem with the Python engine");
 }
 
 /* Convert a Python UnifiedAttentionProblem dict to the C struct. */

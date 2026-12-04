@@ -80,7 +80,9 @@ struct DenseSpec
                 if(!*has)
                     return;
             }
-            out = scalar<T>(key, v, has != nullptr);
+            // A field that tracks its presence is a `T | None` field.
+            const bool nullable = has != nullptr;
+            out = scalar<T>(key, v, nullable);
         };
         auto text = [&](const char* key, const char*& out, bool nullable = false) -> py::object {
             auto v = get(key);

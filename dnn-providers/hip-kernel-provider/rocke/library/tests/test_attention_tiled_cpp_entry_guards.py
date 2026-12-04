@@ -44,6 +44,9 @@ from kernels.gfx942.attention_tiled_2d import (
 from kernels.gfx942.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx942Spec3D,
 )
+from kernels.gfx942.attention_tiled_3d import (
+    UnifiedAttentionReduceTiledSpec as Gfx942ReduceSpec,
+)
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950Spec2D,
 )
@@ -53,6 +56,9 @@ from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
 )
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx950Spec3D,
+)
+from kernels.gfx950.attention_tiled_3d import (
+    UnifiedAttentionReduceTiledSpec as Gfx950ReduceSpec,
 )
 from kernels.gfx1151.wmma_fmha_decode import WmmaFmhaDecodeSpec
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
@@ -794,62 +800,135 @@ def _flags_read_natively(spec, native_flags):
     return [flag for flag in flags + optional_flags if flag in native_flags]
 
 
+# Each C++ entry, the Python spec its dict carries, the arches it builds for, the
+# flags its reader takes, and the spec's flags it does not read (the C struct has
+# no member for them, so its entry cannot refuse them). Every flag of the spec
+# is in one of the two sets (test_every_spec_flag_is_read_or_named_unread), so a
+# new flag cannot go untested without a decision.
+_FLAG_ENTRY_TABLE = (
+    (
+        Gfx942Spec2D(**_PROBLEM_64_8),
+        "gfx942_attention_tiled_2d",
+        ("gfx942", "gfx950"),
+        _TILED_2D_NATIVE_FLAGS,
+        frozenset(("use_causal_mask_phase_split",)),
+    ),
+    (
+        Gfx950Spec2D(**_GFX950_GKV2),
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        _TILED_2D_NATIVE_FLAGS,
+        frozenset(("causal_top_left", "use_additive_bias", "use_mask_phase_split")),
+    ),
+    (
+        Gfx950Spec2D(**_FASTKV_GKV2),
+        "gfx950_attention_tiled_2d_fastkv_regp",
+        ("gfx950",),
+        _FASTKV_NATIVE_FLAGS,
+        # The fastKV register-P builder fixes these itself.
+        frozenset(
+            (
+                "causal_top_left",
+                "use_additive_bias",
+                "use_alibi",
+                "use_early_v_schedule",
+                "use_fp8_mfma_pv",
+                "use_fp8_mfma_qk",
+                "use_i64_kv_addr",
+                "use_k_single_buffer",
+                "use_kq_lds_pad",
+                "use_mask_phase_split",
+                "use_q_direct_reg",
+                "use_q_reread",
+                "use_qblock_reverse",
+                "use_qq_bias",
+                "use_register_pv",
+                "use_sched_barrier",
+                "use_softmax_mfma_interleave",
+                "use_staggered_iter_wait",
+                "use_transposed_invariant_hoist",
+                "use_transposed_mask_limit",
+                "use_v_double_buffer",
+            )
+        ),
+    ),
+    (
+        Gfx942Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),
+        "gfx942_attention_tiled_3d",
+        ("gfx942",),
+        _TILED_3D_NATIVE_FLAGS,
+        frozenset(),
+    ),
+    (
+        Gfx950Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),
+        "gfx950_attention_tiled_3d",
+        ("gfx950",),
+        _TILED_3D_NATIVE_FLAGS,
+        frozenset(("causal_top_left", "use_additive_bias")),
+    ),
+    (
+        _UNIFIED_PROBLEM,
+        "attention_unified",
+        ("gfx942", "gfx950"),
+        _UNIFIED_SCALAR_NATIVE_FLAGS,
+        frozenset(
+            (
+                "causal_top_left",
+                "emit_lse",
+                "fp8_fnuz",
+                "use_additive_bias",
+                "use_alibi",
+                "use_fp8",
+                "use_qq_bias",
+            )
+        ),
+    ),
+    (
+        WmmaFmhaFwdV2Spec(layout="paged", page_block_size=16),
+        "gfx1151_wmma_fmha_fwd_v2",
+        ("gfx1151",),
+        _WMMA_FMHA_FWD_V2_NATIVE_FLAGS,
+        frozenset(),
+    ),
+    (
+        WmmaFmhaDecodeSpec(head_size=128),
+        "gfx1151_wmma_fmha_decode",
+        ("gfx1151",),
+        _WMMA_FMHA_DECODE_NATIVE_FLAGS,
+        frozenset(),
+    ),
+    (
+        _UNIFIED_PROBLEM,
+        "gfx950_attn_tiled_spec_from_problem",
+        ("gfx950",),
+        _SELECTOR_PROBLEM_NATIVE_FLAGS,
+        frozenset(("fp8_fnuz",)),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "spec, binding, native_flags, unread",
+    [
+        pytest.param(spec, binding, native, unread, id=binding)
+        for spec, binding, _, native, unread in _FLAG_ENTRY_TABLE
+    ],
+)
+def test_every_spec_flag_is_read_or_named_unread(spec, binding, native_flags, unread):
+    flags, optional_flags = annotated_bool_fields(type(spec))
+    every = set(flags + optional_flags)
+    assert unread <= every, f"{binding}: not flags of the spec: {unread - every}"
+    assert not unread & native_flags, f"{binding}: both read and unread"
+    assert every - native_flags == unread, (
+        f"{binding}: decide whether the C++ reader takes "
+        f"{sorted(every - native_flags - unread)} (a new flag)"
+    )
+
+
 _SPEC_FLAG_ENTRIES = [
     pytest.param(spec, binding, arch, flag, id=f"{binding} on {arch}: {flag}")
-    for spec, binding, archs, native_flags in (
-        (
-            Gfx942Spec2D(**_PROBLEM_64_8),
-            "gfx942_attention_tiled_2d",
-            ("gfx942", "gfx950"),
-            _TILED_2D_NATIVE_FLAGS,
-        ),
-        (
-            Gfx950Spec2D(**_GFX950_GKV2),
-            "gfx950_attention_tiled_2d",
-            ("gfx950",),
-            _TILED_2D_NATIVE_FLAGS,
-        ),
-        (
-            Gfx950Spec2D(**_FASTKV_GKV2),
-            "gfx950_attention_tiled_2d_fastkv_regp",
-            ("gfx950",),
-            _FASTKV_NATIVE_FLAGS,
-        ),
-        (
-            Gfx942Spec3D(
-                num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
-            ),
-            "gfx942_attention_tiled_3d",
-            ("gfx942",),
-            _TILED_3D_NATIVE_FLAGS,
-        ),
-        (
-            Gfx950Spec3D(
-                num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
-            ),
-            "gfx950_attention_tiled_3d",
-            ("gfx950",),
-            _TILED_3D_NATIVE_FLAGS,
-        ),
-        (
-            _UNIFIED_PROBLEM,
-            "attention_unified",
-            ("gfx942", "gfx950"),
-            _UNIFIED_SCALAR_NATIVE_FLAGS,
-        ),
-        (
-            WmmaFmhaFwdV2Spec(layout="paged", page_block_size=16),
-            "gfx1151_wmma_fmha_fwd_v2",
-            ("gfx1151",),
-            _WMMA_FMHA_FWD_V2_NATIVE_FLAGS,
-        ),
-        (
-            WmmaFmhaDecodeSpec(head_size=128),
-            "gfx1151_wmma_fmha_decode",
-            ("gfx1151",),
-            _WMMA_FMHA_DECODE_NATIVE_FLAGS,
-        ),
-    )
+    for spec, binding, archs, native_flags, _ in _FLAG_ENTRY_TABLE
+    if binding != "gfx950_attn_tiled_spec_from_problem"
     for arch in archs
     for flag in _flags_read_natively(spec, native_flags)
 ]
@@ -875,6 +954,40 @@ def test_cpp_selector_refuses_a_non_bool_problem_flag_like_python(rocke_engine, 
         flag,
         "gfx950",
     )
+
+
+@pytest.mark.parametrize("bad", _NOT_BOOLS)
+@pytest.mark.parametrize(
+    "binding, spec_cls, reduce_cls",
+    [
+        ("gfx942_attention_tiled_3d", Gfx942Spec3D, Gfx942ReduceSpec),
+        ("gfx950_attention_tiled_3d", Gfx950Spec3D, Gfx950ReduceSpec),
+    ],
+    ids=["gfx942", "gfx950"],
+)
+def test_3d_entries_refuse_a_non_bool_reduce_emit_lse_like_python(
+    rocke_engine, binding, spec_cls, reduce_cls, bad
+):
+    """The dict carries the split-KV reduce spec's ``emit_lse`` as
+    ``reduce_emit_lse``; a non-bool is refused as that spec refuses its own."""
+    arch = binding.split("_", 1)[0]
+    segment = spec_cls(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM)
+    with pytest.raises(ValueError) as py_err:
+        reduce_cls(
+            head_size=segment.head_size,
+            num_query_heads=segment.num_query_heads,
+            num_kv_heads=segment.num_kv_heads,
+            dtype=segment.dtype,
+            num_segments=segment.num_segments,
+            emit_lse=bad,
+        )
+    assert str(py_err.value) == bool_flag_refusal(
+        "emit_lse", bad, what=reduce_cls.__name__
+    )
+    fields = {**dataclasses.asdict(segment), "reduce_emit_lse": bad}
+    with pytest.raises(ValueError) as cpp_err:
+        getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
+    assert str(cpp_err.value) == str(py_err.value)
 
 
 # The FMHA entries take the common spec's fields flattened beside the shape.
