@@ -201,6 +201,8 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--tensor-load-ds-load-gap-cycles=") ||
                 arg.starts_with("--wmma-queue-depth=") ||
                 arg.starts_with("--wmma-queue-cover-cycles=") || arg == "--wmma-gap-msb-budget" ||
+                arg.starts_with("--wmma-gap-max-insts=") ||
+                arg.starts_with("--wmma-gap-max-msb-switches=") ||
                 arg.starts_with("--wmma-refill-mode=") || arg.starts_with("--wmma-batch-size=") ||
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
                 arg.starts_with("--ds-catch-up-skip-wmma=") ||
@@ -611,6 +613,12 @@ int main(int argc, char** argv) {
                 std::stoi(a.substr(std::string("--wmma-queue-cover-cycles=").size()));
         } else if (a == "--wmma-gap-msb-budget") {
             passFeatureConfig.dagFeatures.wmmaGapMsbBudget = true;
+        } else if (a.starts_with("--wmma-gap-max-insts=")) {
+            passFeatureConfig.dagFeatures.wmmaGapMaxInsts =
+                std::stoi(a.substr(std::string("--wmma-gap-max-insts=").size()));
+        } else if (a.starts_with("--wmma-gap-max-msb-switches=")) {
+            passFeatureConfig.dagFeatures.wmmaGapMaxMsbSwitches =
+                std::stoi(a.substr(std::string("--wmma-gap-max-msb-switches=").size()));
         } else if (a == "--wmma-barrier-cover-cycles" ||
                    a.starts_with("--wmma-barrier-cover-cycles=")) {
             std::cerr << "warning: --wmma-barrier-cover-cycles was removed; a barrier issues "

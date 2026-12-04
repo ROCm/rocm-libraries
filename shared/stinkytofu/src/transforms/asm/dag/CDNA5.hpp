@@ -720,8 +720,6 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // WMMA gap budget (wmmaGapMsbBudget): non-WMMA picks and VGPR-MSB switches since the
     // last WMMA, and the MSB the issued order leaves in effect. Per BB, not per region:
     // InsertVgprMsbPass carries its MSB across region cuts.
-    static constexpr int kWmmaGapMaxInsts = 6;
-    static constexpr int kWmmaGapMaxMsbSwitches = 3;
     int wmmaGapInsts_ = 0;
     int wmmaGapMsbSwitches_ = 0;
     int wmmaGapMsb_ = -1;
@@ -731,10 +729,22 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool wmmaGapSwitchesMsb(const DAGNode* n) const {
         return n->requiredMsb != -1 && n->requiredMsb != wmmaGapMsb_;
     }
-    // Whether issuing \p n keeps the gap within budget: <= 6 instructions and <= 3 MSB switches.
+    // Negative = no instruction cap.
+    int wmmaGapMaxInsts() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.wmmaGapMaxInsts;
+    }
+    // Negative = no switch cap.
+    int wmmaGapMaxMsbSwitches() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.wmmaGapMaxMsbSwitches;
+    }
+    // Whether issuing \p n keeps the gap within budget: <= wmmaGapMaxInsts instructions and
+    // <= wmmaGapMaxMsbSwitches MSB switches.
     bool wmmaGapAllows(const DAGNode* n) const {
+        const int maxInsts = wmmaGapMaxInsts();
+        if (maxInsts >= 0 && wmmaGapInsts_ + 1 > maxInsts) return false;
+        const int maxSwitches = wmmaGapMaxMsbSwitches();
         const int switches = wmmaGapMsbSwitches_ + (wmmaGapSwitchesMsb(n) ? 1 : 0);
-        return wmmaGapInsts_ + 1 <= kWmmaGapMaxInsts && switches <= kWmmaGapMaxMsbSwitches;
+        return maxSwitches < 0 || switches <= maxSwitches;
     }
     void noteWmmaGapPick(const DAGNode* n) {
         if (isMatrixInstruction(*n->inst)) {

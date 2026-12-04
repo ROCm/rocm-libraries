@@ -3104,6 +3104,40 @@ TEST_F(DAGSchedulerPassTest, WmmaGapMsbBudget_CapsMsbSwitchesBetweenWmmas) {
     EXPECT_EQ(gaps[1].front(), std::make_pair(3, 3)) << dumpWmmaGaps(gaps[1]);
 }
 
+// WmmaGapMaxMsbSwitches sets the MSB-switch cap. With every ds_load switching banks, the first
+// gap takes as many loads as the cap allows, and no gap goes over it. -1 = no switch cap, so
+// only the 6-instruction cap binds.
+TEST_F(DAGSchedulerPassTest, WmmaGapMaxMsbSwitches_SetsTheSwitchCap) {
+    for (int cap : {1, 2, 5, -1}) {
+        const int expected = cap < 0 ? 6 : cap;
+        SetUp();
+        for (int i = 0; i < 24; i++)
+            createMovableDsLoad(/*destReg=*/(i % 2 == 0 ? 0 : 256) + 100 + i * 4,
+                                /*addrReg=*/80, /*ldsToken=*/i + 1);
+        for (int i = 0; i < 6; i++) createWmmaF32_16x16x16_bf16(8 * i, 1000 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.dsReadQueueDepth = 32;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 0;
+        pfc.dagFeatures.wmmaGapMsbBudget = true;
+        pfc.dagFeatures.wmmaGapMaxMsbSwitches = cap;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        const auto gaps = wmmaGapMsbStats(*bb);
+        EXPECT_EQ(countStinkyInstructions(*bb), 30);
+        ASSERT_EQ(gaps.size(), 5u) << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+        EXPECT_EQ(gaps.front(), std::make_pair(expected, expected))
+            << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+        for (const auto& [insts, switches] : gaps) {
+            EXPECT_LE(insts, 6) << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+            EXPECT_LE(switches, expected) << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+        }
+    }
+}
+
 // WmmaGapMsbBudget with every ds_load in one VGPR bank: only the first load of a gap switches
 // the MSB, so the instruction cap binds. Off, a WMMA window takes 7 of them; on, at most 6.
 TEST_F(DAGSchedulerPassTest, WmmaGapMsbBudget_CapsInstructionsBetweenWmmas) {
@@ -3135,6 +3169,40 @@ TEST_F(DAGSchedulerPassTest, WmmaGapMsbBudget_CapsInstructionsBetweenWmmas) {
     EXPECT_EQ(maxInsts(gaps[1]), 6) << dumpWmmaGaps(gaps[1]);
     EXPECT_TRUE(std::all_of(gaps[1].begin(), gaps[1].end(), wmmaGapWithinMsbBudget))
         << dumpWmmaGaps(gaps[1]);
+}
+
+// WmmaGapMaxInsts sets the instruction cap. With every ds_load in one bank the switch cap never
+// binds, so the first gap takes exactly the cap. -1 = no instruction cap: a window takes 7, as
+// with the budget off.
+TEST_F(DAGSchedulerPassTest, WmmaGapMaxInsts_SetsTheInstructionCap) {
+    for (int cap : {2, 4, -1}) {
+        SetUp();
+        for (int i = 0; i < 24; i++)
+            createMovableDsLoad(/*destReg=*/100 + i * 4, /*addrReg=*/80, /*ldsToken=*/i + 1);
+        for (int i = 0; i < 6; i++) createWmmaF32_16x16x16_bf16(8 * i, 1000 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.dsReadQueueDepth = 32;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 0;
+        pfc.dagFeatures.wmmaGapMsbBudget = true;
+        pfc.dagFeatures.wmmaGapMaxInsts = cap;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        const auto gaps = wmmaGapMsbStats(*bb);
+        EXPECT_EQ(countStinkyInstructions(*bb), 30);
+        ASSERT_FALSE(gaps.empty()) << "cap " << cap;
+        int maxInsts = 0;
+        for (const auto& gap : gaps) maxInsts = std::max(maxInsts, gap.first);
+        if (cap < 0) {
+            EXPECT_GT(maxInsts, 6) << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+        } else {
+            EXPECT_EQ(gaps.front().first, cap) << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+            EXPECT_LE(maxInsts, cap) << "cap " << cap << ": " << dumpWmmaGaps(gaps);
+        }
+    }
 }
 
 // The queue model needs a cover other than 0. With cover 0 the schedule is the original

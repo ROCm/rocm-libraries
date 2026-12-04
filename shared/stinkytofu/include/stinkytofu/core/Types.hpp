@@ -107,12 +107,19 @@ struct PassFeatureConfig {
         /// each matrix opcode's hardware descriptor. 0 = the queue model is off (the
         /// single-window model: a WMMA waits for the previous one to finish).
         int wmmaQueueCoverCycles = 0;
-        /// Cap the work scheduled between two WMMAs: at most 6 non-WMMA instructions and at
-        /// most 3 VGPR MSB switches (s_set_vgpr_msb). The switch into the next WMMA is not
+        /// Cap the work scheduled between two WMMAs: at most wmmaGapMaxInsts non-WMMA
+        /// instructions and at most wmmaGapMaxMsbSwitches VGPR MSB switches (s_set_vgpr_msb). The switch into the next WMMA is not
         /// counted. A pick that would break the cap issues the next ready WMMA instead; with no
         /// WMMA ready, or for a promoted pick, the cap is relaxed. Waits inserted after
         /// scheduling are not counted. false = no cap.
         bool wmmaGapMsbBudget = false;
+        /// Mirrors ModuleOptions::WmmaGapMaxInsts. The non-WMMA instruction cap of
+        /// wmmaGapMsbBudget; only read when that is on. Negative (-1) = no instruction cap.
+        int wmmaGapMaxInsts = 6;
+        /// Mirrors ModuleOptions::WmmaGapMaxMsbSwitches. The MSB-switch cap of
+        /// wmmaGapMsbBudget; only read when that is on. 0 = no switch inside a gap;
+        /// negative (-1) = no switch cap.
+        int wmmaGapMaxMsbSwitches = 3;
         /// How many WMMAs one refill issues once the queue drops below the refill line
         /// (wmmaQueueCoverCycles). Fixed: wmmaBatchSize of them. Dynamic: as many as it takes
         /// for the queued cover to reach wmmaRefillToCycles, counted from the live timeline.

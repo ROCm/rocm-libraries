@@ -153,7 +153,9 @@
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
     X(DsCatchUpSkipWmma, int, 0)          /* catching up skips N gaps after a ds_load gap */       \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
-    X(WmmaGapMsbBudget, bool, false)      /* <= 6 insts / 3 MSB switches between WMMAs */          \
+    X(WmmaGapMsbBudget, bool, false)      /* cap insts / MSB switches between WMMAs */              \
+    X(WmmaGapMaxInsts, int, 6)            /* instruction cap of WmmaGapMsbBudget; -1 = none */     \
+    X(WmmaGapMaxMsbSwitches, int, 3)      /* MSB-switch cap of WmmaGapMsbBudget; -1 = none */      \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
     X(DsReadCreditLifetimeB64, int, 0)    /* b64 ds_read credit lifetime; 0 = shared lifetime */   \
     X(DsReadBarrierDelayWmmas, int, 0) /* shift dscnt-to-tensor barrier window by N WMMAs */      \
