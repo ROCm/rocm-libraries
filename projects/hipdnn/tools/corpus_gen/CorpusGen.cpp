@@ -1040,10 +1040,7 @@ void addSearchTallies(const std::vector<SearchTally>& tallies,
         {
             result.firstBuildError = apart.firstBuildError;
         }
-        timing.queries += apart.timing.queries;
-        timing.buildSeconds += apart.timing.buildSeconds;
-        timing.loadSeconds += apart.timing.loadSeconds;
-        timing.askSeconds += apart.timing.askSeconds;
+        timing += apart.timing;
     }
 }
 

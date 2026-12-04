@@ -58,6 +58,17 @@ struct OracleTiming
     double buildSeconds = 0.0; ///< declaration -> graph bytes
     double loadSeconds = 0.0; ///< frontend deserialize + build_operation_graph
     double askSeconds = 0.0; ///< engine descriptor finalize (the engine's applicability check)
+
+    /// Adds @p other's queries and times: the one place the fields are summed, so a new field
+    /// is merged by adding it here.
+    OracleTiming& operator+=(const OracleTiming& other)
+    {
+        queries += other.queries;
+        buildSeconds += other.buildSeconds;
+        loadSeconds += other.loadSeconds;
+        askSeconds += other.askSeconds;
+        return *this;
+    }
 };
 
 /// @brief An oracle that asks each of @p engineIds, in order, about the graph @p metadata
