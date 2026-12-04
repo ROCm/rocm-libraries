@@ -12,6 +12,7 @@
 #include <hipdnn_corpus_gen/CorpusManifest.hpp>
 #include <hipdnn_corpus_gen/CorpusOutput.hpp>
 #include <hipdnn_corpus_gen/EngineCoverage.hpp>
+#include <hipdnn_corpus_gen/EngineSelection.hpp>
 #include <hipdnn_corpus_gen/GraphIdentity.hpp>
 #include <hipdnn_corpus_gen/KernelCatalogSource.hpp>
 #include <hipdnn_corpus_gen/MetadataCorpus.hpp>
@@ -1383,6 +1384,52 @@ int runGenerator(const std::vector<std::string>& args)
                 return 1;
             }
             options.alsoEngineIds.push_back(also->first);
+        }
+
+        // A plugin answers one engine's applicability by evaluating every engine it
+        // registered, so leave the engines this run does not ask out of the load: name them
+        // in HIPDNN_DISABLE_ENGINES (keeping the caller's own entries) and reload the plugins.
+        // Eager unloading releases them now that no handle holds them; lazy is the default.
+        std::vector<std::string> loadedNames;
+        loadedNames.reserve(engines.size());
+        for(const auto& engine : engines)
+        {
+            loadedNames.push_back(engine.second);
+        }
+        std::vector<std::string> askedNames{resolvedEngine};
+        askedNames.insert(
+            askedNames.end(), options.alsoEngineNames.begin(), options.alsoEngineNames.end());
+        const auto callerDisabled
+            = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DISABLE_ENGINES", "");
+        const auto disabled
+            = hipdnn_corpus_gen::disabledEngines(loadedNames, askedNames, callerDisabled);
+        if(disabled != callerDisabled)
+        {
+            hipdnnDestroy(handle);
+            handle = nullptr;
+            hipdnn_data_sdk::utilities::setEnv("HIPDNN_DISABLE_ENGINES", disabled.c_str());
+            if(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER) != HIPDNN_STATUS_SUCCESS
+               || hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_LAZY) != HIPDNN_STATUS_SUCCESS
+               || hipdnnCreate(&handle) != HIPDNN_STATUS_SUCCESS)
+            {
+                std::cerr << "Failed to reload the engine plugins with only the asked engines\n";
+                release();
+                return 1;
+            }
+            const auto reloaded = loadedEngines(handle);
+            for(const auto& name : askedNames)
+            {
+                if(std::none_of(reloaded.begin(), reloaded.end(), [&](const auto& e) {
+                       return e.second == name;
+                   }))
+                {
+                    std::cerr << "Engine '" << name
+                              << "' is not registered once the plugins are reloaded; is it "
+                                 "listed in HIPDNN_DISABLE_ENGINES?\n";
+                    release();
+                    return 1;
+                }
+            }
         }
     }
     else if(!options.alsoEngineNames.empty())
