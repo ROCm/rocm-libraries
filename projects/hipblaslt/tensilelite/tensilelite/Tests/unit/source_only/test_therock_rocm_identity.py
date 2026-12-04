@@ -46,7 +46,7 @@ def test_therock_forwards_its_package_version(tmp_path, package_version):
 
 @pytest.mark.parametrize("package_version", [None, "", "git"])
 def test_therock_without_a_real_version_is_a_development_build(tmp_path, package_version):
-    """TheRock main passes nothing and local TheRock builds pass "git"."""
+    """A missing value or TheRock's local "git" marker leaves the wheel unstamped."""
     assert _resolve_version(tmp_path, package_version=package_version) == ""
 
 

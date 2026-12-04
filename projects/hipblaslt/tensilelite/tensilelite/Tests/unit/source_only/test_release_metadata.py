@@ -3,8 +3,8 @@
 
 """release_metadata.py: the version and commit CMake gives the native client."""
 
-import os
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -25,10 +25,8 @@ def _copy_metadata(dest, version="5.0.0"):
     """The files release_metadata.py needs, outside any git repository."""
     (dest / "tensilelite").mkdir(parents=True)
     shutil.copyfile(_SOURCE_ROOT / "release_metadata.py", dest / "release_metadata.py")
-    shutil.copyfile(
-        _SOURCE_ROOT / "tensilelite" / "_source_revision.py",
-        dest / "tensilelite" / "_source_revision.py",
-    )
+    for helper in ("_build_rocm.py", "_source_revision.py"):
+        shutil.copyfile(_SOURCE_ROOT / "tensilelite" / helper, dest / "tensilelite" / helper)
     (dest / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     return dest / "release_metadata.py"
 
@@ -122,33 +120,8 @@ def test_combined_metadata_preserves_explicit_rocm_identity(tmp_path, identity, 
     assert json.loads(result.stdout) == {
         "distribution_version": "5.0.0+" + label,
         "source_revision": revision,
-        "rocm_identity": identity.replace("+", "."),
+        "rocm_identity": identity,
     }
-
-
-@pytest.mark.parametrize(
-    "therock,version,expected",
-    [
-        ("OFF", "7.12.0", ""),
-        ("ON", "git", ""),
-        ("ON", "", ""),
-        ("ON", "7.12.0rc1", "7.12.0rc1"),
-        ("ON", "7.12.0.dev0+abcdef", "7.12.0.dev0+abcdef"),
-    ],
-)
-def test_cmake_selects_only_real_therock_package_identity(tmp_path, therock, version, expected):
-    output = tmp_path / "identity.txt"
-    script = tmp_path / "resolve.cmake"
-    module = _SOURCE_ROOT.parent / "cmake/hipblaslt_python.cmake"
-    script.write_text(f"""include("{module}")
-set(HIPBLASLT_ENABLE_THEROCK {therock})
-set(THEROCK_PACKAGE_VERSION "{version}")
-hipblaslt_resolve_build_rocm_version(identity)
-file(WRITE "{output}" "${{identity}}")
-""")
-    result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert output.read_text() == expected
 
 
 def test_cli_ignores_the_rocm_environment(tmp_path):
@@ -182,7 +155,7 @@ def test_rocm_identity_replaces_the_commit_label(tmp_path, identity, label):
     assert result.stdout == f"5.0.0+{label}\n", result.stderr
 
 
-@pytest.mark.parametrize("identity", ["git", "seven", "7.12", ""])
+@pytest.mark.parametrize("identity", ["git", "seven", "7.12", "7.12.0foo", ""])
 def test_rocm_identity_must_be_a_version(tmp_path, identity):
     metadata = runpy.run_path(str(_copy_metadata(tmp_path / "src")))
 

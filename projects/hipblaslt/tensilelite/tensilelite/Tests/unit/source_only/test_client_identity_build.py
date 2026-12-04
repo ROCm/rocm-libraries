@@ -307,7 +307,7 @@ hipblaslt_add_tensilelite_release_wheel("${CMAKE_CURRENT_SOURCE_DIR}/tensilelite
     _git(src, "commit", "-qm", "wheel fixture")
 
 
-@pytest.mark.parametrize("rocm_identity", [None, "7.12.0rc1"])
+@pytest.mark.parametrize("rocm_identity", [None, "7.12.0rc1", "7.12.0.dev0+abcdef.asan"])
 def test_canonical_wheel_and_client_stay_paired_through_incremental_builds(
     project, rocm_identity
 ):

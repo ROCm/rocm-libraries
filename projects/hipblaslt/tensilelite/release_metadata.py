@@ -34,21 +34,19 @@ import sys
 from typing import Optional
 
 _COMPONENT_RELEASE_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){2}$")
-_ROCM_IDENTITY_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){2}(?:[a-z0-9.]+)?$")
 _SOURCE_ROOT = Path(__file__).resolve().parent
+_is_therock_package_version = runpy.run_path(
+    str(_SOURCE_ROOT / "tensilelite" / "_build_rocm.py")
+)["is_therock_package_version"]
 _source_revision = runpy.run_path(
     str(_SOURCE_ROOT / "tensilelite" / "_source_revision.py")
 )
 
 
 def canonical_rocm_identity(value: str) -> str:
-    """Normalize a ROCm identity for a PEP 440 local version label.
-
-    A wheel version has one ``+``, so TheRock's ``7.12.0.dev0+<sha>.asan``
-    becomes ``7.12.0.dev0.<sha>.asan``.
-    """
-    value = re.sub(r"[-_+]+", ".", value.strip().lower()).strip(".")
-    if not _ROCM_IDENTITY_RE.fullmatch(value):
+    """Validate a TheRock package version and preserve its ``+`` separator."""
+    value = value.strip().lower()
+    if not _is_therock_package_version(value):
         raise RuntimeError(
             "A ROCm identity must look like '7.2.4', '7.12.0rc1', '7.12.0a20261110' or "
             f"'7.12.0.dev0+<commit>'; got {value!r}"
@@ -85,8 +83,10 @@ def distribution_version(
     """
     if rocm_identity:
         identity = canonical_rocm_identity(rocm_identity)
-        tag = "devrocm" if ".dev" in identity else "rocm"
-        version = f"{component_version()}+{tag}{identity}"
+        tag = "devrocm" if ".dev" in identity.partition("+")[0] else "rocm"
+        # A PEP 440 version can contain only one '+'; keep the original
+        # separator in the metadata passed to the wheel backend.
+        version = f"{component_version()}+{tag}{identity.replace('+', '.')}"
     else:
         version = _source_revision["distribution_version"](
             component_version(), revision
