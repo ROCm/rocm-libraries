@@ -647,7 +647,6 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     const std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
-        "hipkernel.standalone_pointwise.dispatch.v2",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
         // The HIP MLOps engines, one pack table row each.
         "hipkernel.resample_fwd.dispatch",
@@ -663,6 +662,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx950_conv_dgrad_aot.dispatch",
         "hipkernel.gfx1250_conv_dgrad_aot.dispatch",
         "hipkernel.gfx942_attention_unified3d.dispatch",
+        "hipkernel.standalone_pointwise.dispatch.v2",
 
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
