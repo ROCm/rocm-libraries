@@ -583,8 +583,9 @@ TEST(HostUnitRocRollerKernelSelect, smoke_SelectionProblemAppliesUniformSummatio
 #ifndef _WIN32
 // rocroller_pick_without_kernel_no_solution. The ranker reads device 0, the
 // same call the heuristic makes. 1024x4096x512 TN bf6 x bf8, block-scaled,
-// is the yaml problem. On gfx950 its first tile is 128x128x128. With no
-// kernel for that tile the walk stops there.
+// is the yaml problem. On gfx950 its first tile is 128x128x128, and that tile
+// is in the unbuildable record, so the walk passes over it. The walk stops at
+// the first tile that is not recorded and has no checked-in kernel.
 TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
 {
     int device = 0;
@@ -616,12 +617,19 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
     EXPECT_EQ(tiles.front().m, 128);
     EXPECT_EQ(tiles.front().n, 128);
     EXPECT_EQ(tiles.front().k, 128);
+    EXPECT_TRUE(tiles.front().unbuildable);
+
+    size_t firstOpen = 0;
+    while(firstOpen < tiles.size() && tiles[firstOpen].unbuildable)
+        ++firstOpen;
+    ASSERT_LT(firstOpen, tiles.size());
+    EXPECT_GT(firstOpen, 0u);
 
     const auto walked = walkRocRollerTiles(
         tiles, prob.m, prob.n, prob.k, {}, -1, always, never);
     EXPECT_TRUE(walked.picks.empty());
     EXPECT_EQ(walked.stop, RocRollerWalkStop::NoKernel);
-    EXPECT_EQ(walked.stopTile, 0u);
+    EXPECT_EQ(walked.stopTile, firstOpen);
 
     int bias = 1;
     prob.bias = &bias;
