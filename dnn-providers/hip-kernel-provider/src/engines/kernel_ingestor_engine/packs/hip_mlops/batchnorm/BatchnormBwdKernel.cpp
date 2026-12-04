@@ -215,6 +215,7 @@ bool isBatchnormBwdConfigApplicable(const BatchnormBwdParams& params,
 
 BatchnormKernelBuild buildBatchnormBwdKernel(const BatchnormBwdParams& params,
                                              const std::string& gcnArchName,
+                                             int warpSize,
                                              const BatchnormSpatialConfig& config)
 {
     const auto problem = extractProblemDescription(params);
@@ -268,6 +269,10 @@ BatchnormKernelBuild buildBatchnormBwdKernel(const BatchnormBwdParams& params,
         options.update("HIP_PLUGIN_BN_GRP1", ylocalsize);
         options.update("HIP_PLUGIN_BN_GRP2", zlocalsize);
         options.update("HIP_PLUGIN_BN_LDS_SIZE", ldsSize);
+        if(!usesSavedStats)
+        {
+            options.update("HIP_PLUGIN_BN_LDSGCN_SIZE", xlocalsize / static_cast<size_t>(warpSize));
+        }
         options.update("HIP_PLUGIN_BN_VEC_SIZE", kernelConfig.vectorsize);
 
         std::vector<BatchnormLaunch> launches{
