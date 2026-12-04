@@ -1256,9 +1256,9 @@ bool IsPingPongPrefill(const ForwardCase& c,
         return true;
     if(left >= 0 && right >= 0 && left + right <= 256)
         return true;
-    // D128 and D192 batch mode on a grid of fewer M128 blocks than CUs, without a left window or
-    // under a causal one of 2048 keys or more, run the M64 N128 tile.
-    if((c.dimension == 128 || c.dimension == 192) && !group && m128_blocks < cus &&
+    // D192, and D128 in batch mode, on a grid of fewer M128 blocks than CUs, without a left
+    // window or under a causal one of 2048 keys or more, run the M64 N128 tile.
+    if((c.dimension == 192 || (c.dimension == 128 && !group)) && m128_blocks < cus &&
        max_seqlen_q >= 128 && (left < 0 || (right == 0 && left + 1 >= 2048)))
         return true;
     // D64 group mode's one-tile batches run the persistent tile.

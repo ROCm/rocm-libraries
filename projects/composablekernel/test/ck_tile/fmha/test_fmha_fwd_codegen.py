@@ -361,7 +361,7 @@ class _CompiledDispatcher:
     def __init__(
         self, test, pool, kernels, filter_fn=None, mutate=None, fill_cus=False
     ):
-        # fill_cus: a batch-mode fp16/bf16 d128 or d192 call of 128 rows or more whose
+        # fill_cus: a fp16/bf16 d192 or batch-mode d128 call of 128 rows or more whose
         # grid would leave CUs idle (fewer 128-row blocks than the default 256 CUs, which
         # runs qr_tdm_pingpong: GFX125_QR_TDM_PINGPONG_IDLE_GRID) runs on a device of as
         # many CUs as blocks instead, unless the call names its num_cus. The tests of
@@ -535,9 +535,11 @@ class _CompiledDispatcher:
             hdim_q = case["hdim_q"] if case["arg_q"] < 0 else case["arg_q"]
             if (
                 self.fill_cus
-                and not case["group"]
                 and case["dtype"] in ("fp16", "bf16")
-                and (hdim_q, hdim_v) in ((128, 128), (192, 128))
+                and (
+                    (hdim_q, hdim_v) == (192, 128)
+                    or ((hdim_q, hdim_v) == (128, 128) and not case["group"])
+                )
                 and max_q >= 128
             ):
                 blocks = case["batch"] * case["nhead_q"] * -(-max_q // 128)
@@ -1959,6 +1961,21 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         [self.d256_id(dispatch, mode, dpad="t")],
                     )
 
+    def test_d192_idle_grid_in_either_mode(self):
+        # d192 on a grid of fewer 128-row blocks than CUs (the default 2 x 8 heads x 128
+        # rows: 16) is qr_tdm_pingpong's 64-row 128-key-trip tile in batch and group mode
+        # (GFX125_QR_TDM_PINGPONG_IDLE_GRID); from as many blocks as CUs on, qr_tdm_sched's.
+        dispatch, _ = self.compile()
+        for mode, group in (("batch", 0), ("group", 1)):
+            self.assertEqual(
+                dispatch.run(group=group, num_cus=17),
+                [self.pingpong_id(dispatch, mode, bm0=64, bn0=128)],
+            )
+            self.assertEqual(
+                dispatch.run(group=group, num_cus=16),
+                [self.candidate_id(dispatch, mode)],
+            )
+
     def test_real_dispatch_candidate_only_filter_is_strict(self):
         for receipt in (0, 100, 200, 600):
             with self.subTest(receipt=receipt):
@@ -1977,12 +1994,8 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 modes = sorted({kernel.F_mode for kernel in kernels})
                 for mode in modes:
                     group = int(mode == "group")
-                    # (group mode's 2 x 8 heads leave CUs idle: the 64-row 128-key-trip
-                    # tile; the batch-mode calls run on as many CUs as blocks, fill_cus)
-                    idle = dict(bm0=64, bn0=128) if group else {}
                     self.assertEqual(
-                        dispatch.run(group=group),
-                        [self.pingpong_id(dispatch, mode, **idle)],
+                        dispatch.run(group=group), [self.pingpong_id(dispatch, mode)]
                     )
                     self.assertEqual(
                         dispatch.run(group=group, seqlen_q=127),
@@ -2002,8 +2015,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                                 mode=mode,
                                 hdim=192,
                                 pipeline="qr_tdm_pingpong",
-                                bm0=64,
-                                bn0=128,
+                                bm0=128,
                                 mask="s_no",
                                 lse="f",
                                 spad="t",
@@ -3577,7 +3589,7 @@ int main() {
             [128, 192, 256],
             "simplified",
         )
-        dispatch = _CompiledDispatcher(self, pool, kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels, fill_cus=True)
         for dim in (128, 192):
             for mask, lse in ((0, 0), (0, 1), (1, 0), (1, 1)):
                 features = dict(
@@ -3678,9 +3690,8 @@ int main() {
                         )
                         args = dict(hdim_q=dim, group=group, mask=mask, lse=lse)
                         self.assertEqual(dispatch.run(**args), [candidate])
-                        # pingpong takes a sink pointer without sink tokens (group mode's
-                        # 2 x 8 heads leave CUs idle: d128 and d192 on the 64-row
-                        # 128-key-trip tile)
+                        # pingpong takes a sink pointer without sink tokens (d128 group
+                        # mode's 2 x 8 heads leave CUs idle: the 64-row 128-key-trip tile)
                         with_sink = (
                             dispatch.expected_id(
                                 hdim=dim,
@@ -3691,7 +3702,7 @@ int main() {
                                 dpad="f",
                                 **features,
                             )
-                            if group and dim in (128, 192)
+                            if group and dim == 128
                             else pingpong
                         )
                         self.assertEqual(
@@ -4654,9 +4665,9 @@ int main() {
                     )
                     if bm0 == 16:
                         features["bn0"] = _short_q_bn0(256, (hdim, hdim_v))
-                    elif bm0 == 128 and hdim != 64:
-                        # 2 x 8 heads x 4 query tiles leave CUs idle: d128 and d192 on the
-                        # 64-row 128-key-trip tile
+                    elif bm0 == 128 and hdim == 128:
+                        # 2 x 8 heads x 4 query tiles leave CUs idle: d128 on the 64-row
+                        # 128-key-trip tile (d192 runs on as many CUs as blocks, fill_cus)
                         features.update(bm0=64, bn0=128)
                     self.assertEqual(
                         dispatch.run(group=1, skip=1, **args),

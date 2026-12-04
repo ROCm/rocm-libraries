@@ -165,7 +165,7 @@ in `codegen/ops/fmha_fwd.py`):
 
 | FP16/BF16 d64, d128, d192/128, `max_seqlen_q >= 128`, plain features | pipeline |
 |---|---|
-| fewer 128-row query blocks than CUs, batch mode, d128 / d192 | `qr_tdm_pingpong` (0.86..0.99 / 0.71..0.98) |
+| fewer 128-row query blocks than CUs: d192, and d128 in batch mode | `qr_tdm_pingpong` (d128 0.86..0.99, d192 0.71..0.98) |
 | at least four blocks per CU and `max_seqlen_q >= 2048` | `qr_tdm_pingpong` (0.79..1.01) |
 | any other grid | `qr_tdm_sched` (pingpong 1.00..1.34) |
 

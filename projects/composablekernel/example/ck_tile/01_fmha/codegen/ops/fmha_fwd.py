@@ -2711,8 +2711,9 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
 # grids. gfx1250 bf16 against #14826's qr_tdm_sched, pingpong's time over sched's:
 #
 #   grid (128-row query blocks)             pingpong / sched             runs
-#   fewer blocks than CUs, batch mode       d128 0.86..0.99, d192 0.71..0.98   pingpong
-#     (d64, and group mode)                 1.00..1.34                   sched
+#   fewer blocks than CUs: d192, and d128   d128 0.86..0.99, d192 0.71..0.98   pingpong
+#     in batch mode
+#     (d64, and d128 in group mode)         1.00..1.34                   sched
 #   one to four blocks a CU                 1.00..1.15                   sched
 #   four blocks a CU and more, < 2048 rows  1.02..1.14                   sched
 #   four blocks a CU and more, 2048+ rows   0.79..1.01                   pingpong
@@ -2749,7 +2750,9 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
             f"{GFX125_QR_TDM_PINGPONG_PERSISTENT}"
         )
     if hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
-        ranges.append(f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}")
+        # (d128 group mode: qr_tdm_sched's own 64-row tile, pingpong 1.02..1.15)
+        group = "" if hdim_pair == (192, 128) else "!t.is_group_mode && "
+        ranges.append(f"{group}{GFX125_QR_TDM_PINGPONG_IDLE_GRID}")
     if hdim_pair == (128, 128):
         n = GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER
         ranges += [
