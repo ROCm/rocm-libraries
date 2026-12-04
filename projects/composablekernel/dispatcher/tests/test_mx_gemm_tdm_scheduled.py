@@ -207,11 +207,28 @@ class TestShapeTuning(unittest.TestCase):
         )
 
     def test_configured_traits(self):
-        # An edge or wide trait already on stays on; tail_steps becomes the problem's.
+        # The tuning's shape traits are replaced by the problem's; its knobs are kept.
+        tuning = {
+            "cluster_dim": [2, 2],
+            "edge_m": True,
+            "wide_b": True,
+            "tail_steps": 2,
+        }
+        self.assertEqual(self.traits(4096, 4096, 65536, tuning=tuning), self.on())
         self.assertEqual(
-            self.traits(4096, 4096, 65536, tuning={"edge_m": True, "tail_steps": 2}),
-            self.on("edge_m"),
+            self.traits(1920, 512, 6784, tuning=tuning), self.on("edge_m", tail_steps=1)
         )
+        spec = sched.spec_from_tile(TILE, tuning, M=4096, N=4096, K=65536)
+        self.assertEqual(sched.shape_tuning(spec, tuning)["cluster_dim"], (2, 2, 1))
+
+    def test_short_k_rejected_by_validate(self):
+        # tile_k 512 > K 256: shape_tuning still fits it; validate() rejects it as k_short.
+        spec = sched.spec_from_tile(TILE, None, M=1024, N=1024, K=256)
+        shaped = sched.spec_from_tile(
+            TILE, sched.shape_tuning(spec, None), M=1024, N=1024, K=256
+        )
+        self.assertEqual(shaped.validate(), "k_short")
+        self.assertIsNone(shape_fit.fit_to_problem(_kernel_config(), 1024, 1024, 256))
 
     def test_cluster_must_divide_the_tile_grid(self):
         # 7040x6528 in 256x256 tiles is a 26 (N) x 28 (M) grid: cluster_dim (x, y) runs

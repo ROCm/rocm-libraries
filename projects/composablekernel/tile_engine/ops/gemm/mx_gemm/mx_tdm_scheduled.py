@@ -785,19 +785,14 @@ def instance_name_suffix(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> st
     return suffix
 
 
-def shape_tuning(
-    spec: MxTdmScheduledSpec, tuning: Optional[Dict]
-) -> Optional[Dict[str, object]]:
+def shape_tuning(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> Dict[str, object]:
     """The tuning of the instance that runs spec's M x N x K problem (MxTdmScheduledSelectTraits):
-    None if the tile is longer than K, else the tuning with the problem's tail_steps and the
-    edge and wide traits it needs turned on. Traits already on stay on (an edge or wide kernel
-    also runs problems that do not need them); tail_steps must be the problem's, so it is
-    replaced."""
-    if spec.tile_k > spec.K:
-        return None
+    the tuning's knobs with exactly the edge and wide traits and the tail_steps the problem
+    needs. The tuning's own shape traits are replaced, not kept. Whether the instance runs
+    the problem at all is spec.validate()'s (k_short, k_long, ...)."""
     t = normalize_tuning(tuning)
     for key in (*_EDGE_KEYS, *_WIDE_KEYS):
-        t[key] = t[key] or getattr(spec, key)
+        t[key] = bool(getattr(spec, key))
     t["tail_steps"] = spec.tail_steps
     return t
 

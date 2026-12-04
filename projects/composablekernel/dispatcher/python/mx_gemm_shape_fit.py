@@ -46,8 +46,8 @@ def fit_to_problem(
     cfg: MxGemmKernelConfig, M: int, N: int, K: int
 ) -> Optional[MxGemmKernelConfig]:
     """The config that runs an M x N x K problem: None if the instance cannot run it, else a
-    copy with the problem's shape traits (the extension's fit_to_problem). Configs whose
-    pipeline has no shape traits raise ValueError."""
+    copy with exactly the problem's shape traits, replacing the config's own (the extension's
+    fit_to_problem). Configs whose pipeline has no shape traits raise ValueError."""
     if not has_shape_traits(cfg):
         raise ValueError(
             f"fit_to_problem: pipeline {cfg.pipeline!r} has no shape traits"
