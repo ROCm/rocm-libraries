@@ -4,6 +4,7 @@
 #include "stinkytofu/transforms/asm/ra/RegisterAllocationConfig.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
 #include "stinkytofu/support/PassArguments.hpp"
+#include "stinkytofu/transforms/asm/ra/AllocationRules.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 
@@ -26,11 +28,6 @@ using Occupancy = RegisterAllocationOptions::Occupancy;
 using Matrix = RegisterAllocationOptions::Matrix;
 using Split = RegisterAllocationOptions::Split;
 
-// What a kernel gets when its configuration names no classes or allocator.
-constexpr RegClassSet kKernelClasses = RegClassSet::all();
-constexpr const char* kKernelAllocator =
-    "greedy-compact+greedy-compact-largest+greedy-compact-program";
-
 // What a kernel gets for every key its configuration does not name: both
 // classes; the compacting chain; matrix operands placed by shape, pinned when
 // that is refused (and pinned outright when the configuration names a matrix
@@ -39,12 +36,31 @@ constexpr const char* kKernelAllocator =
 // canonical spelling leaves these out.
 RegisterAllocationOptions kernelDefaults() {
     RegisterAllocationOptions options;
-    options.allocate = kKernelClasses;
-    options.allocator = kKernelAllocator;
+    options.allocate = RegClassSet::all();
+    options.allocator = "greedy-compact+greedy-compact-largest+greedy-compact-program";
     options.matrix = Matrix::Auto;
     options.quadrant = Quadrant::Auto;
     options.split = Split::All;
     return options;
+}
+
+// The values of each key that takes one of a few names, in the order an error
+// lists them.
+constexpr std::array kUnbankables{Unbankable::Hold, Unbankable::Allocate, Unbankable::Auto};
+constexpr std::array kQuadrants{Quadrant::Any, Quadrant::Prefer, Quadrant::Plan, Quadrant::Auto};
+constexpr std::array kOccupancies{Occupancy::First, Occupancy::Best};
+constexpr std::array kMatrices{Matrix::Pin, Matrix::Accumulators, Matrix::Shape, Matrix::Auto};
+constexpr std::array kSplits{Split::Off, Split::Report, Split::Merges, Split::All};
+
+/// \p candidates' names as an error lists them: "a, b or c".
+template <typename Enum, size_t N>
+std::string namesOf(const std::array<Enum, N>& candidates, const char* (*name)(Enum)) {
+    std::string text;
+    for (size_t i = 0; i < N; ++i) {
+        if (i > 0) text += i + 1 == N ? " or " : ", ";
+        text += name(candidates[i]);
+    }
+    return text;
 }
 
 std::string_view trimmed(std::string_view text) {
@@ -149,15 +165,20 @@ bool isToolOnlyKey(std::string_view key) {
            key == "dumpBlocks";
 }
 
-/// \p text as a whole number of at most nine digits, so it cannot wrap, or
-/// nullopt.
+/// What the counts take, as an error says it.
+constexpr const char* kCountFrom0 = "a whole number from 0 to 999999999";
+constexpr const char* kCountFrom1 = "a whole number from 1 to 999999999";
+
+/// \p text as a whole number of at most nine digits after any leading zeros,
+/// so it cannot wrap, or nullopt.
 std::optional<uint32_t> wholeCount(std::string_view text) {
-    if (text.empty() || text.size() > 9) return std::nullopt;
+    if (text.empty() || text.find_first_not_of("0123456789") != std::string_view::npos)
+        return std::nullopt;
+    const size_t first = std::min(text.find_first_not_of('0'), text.size() - 1);
+    const std::string_view digits = text.substr(first);
+    if (digits.size() > 9) return std::nullopt;
     uint32_t count = 0;
-    for (const char c : text) {
-        if (c < '0' || c > '9') return std::nullopt;
-        count = count * 10 + static_cast<uint32_t>(c - '0');
-    }
+    for (const char c : digits) count = count * 10 + static_cast<uint32_t>(c - '0');
     return count;
 }
 
@@ -341,13 +362,24 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
         }
 
         const std::string_view value = trimmed(token.substr(equals + 1));
-        const auto badValue = [&](const char* accepted) {
-            return Result::Error("'" + std::string(key) + "' takes " + accepted + ", not '" +
-                                 std::string(value) + "'");
+        const auto badValue = [&](std::string_view accepted, std::string_view given) {
+            return Result::Error("'" + std::string(key) + "' takes " + std::string(accepted) +
+                                 ", not '" + std::string(given) + "'");
+        };
+        // Sets \p field to the candidate \p value names; otherwise the names the
+        // key takes.
+        const auto choose = [&](auto& field, const auto& candidates,
+                                auto name) -> std::optional<std::string> {
+            for (const auto candidate : candidates) {
+                if (value != name(candidate)) continue;
+                field = candidate;
+                return std::nullopt;
+            }
+            return namesOf(candidates, name);
         };
         if (key == "mode") {
             const std::optional<Mode> mode = modeNamed(value);
-            if (!mode.has_value()) return badValue("off, shadow, apply, force or 0..3");
+            if (!mode.has_value()) return badValue("off, shadow, apply, force or 0..3", value);
             if (std::optional<std::string> problem = setMode(*mode, value))
                 return Result::Error(*problem);
         } else if (key == "classes") {
@@ -356,72 +388,55 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
                 options.scalarsAlone = true;
             } else {
                 const std::optional<RegClassSet> classes = parseRegClasses(value);
-                if (!classes.has_value()) return badValue("s, v, vs or auto");
+                if (!classes.has_value()) return badValue("s, v, vs or auto", value);
                 options.allocate = *classes;
                 options.scalarsAlone = false;
             }
         } else if (key == "allocator") {
             const std::vector<std::string> chain = plusList(value);
-            if (chain.empty()) return badValue("an allocator name, or several joined with '+'");
+            if (chain.empty())
+                return badValue("an allocator name, or several joined with '+'", value);
             if (std::optional<std::string> problem = unregisteredAllocator(chain))
                 return Result::Error(*problem);
             options.allocator = joined(chain, "+");
         } else if (key == "unbankable") {
-            std::optional<Unbankable> policy;
-            for (const Unbankable candidate :
-                 {Unbankable::Hold, Unbankable::Allocate, Unbankable::Auto}) {
-                if (value == unbankableOperandsName(candidate)) policy = candidate;
-            }
-            if (!policy.has_value()) return badValue("hold, allocate or auto");
-            options.unbankableOperands = *policy;
+            if (const auto accepted =
+                    choose(options.unbankableOperands, kUnbankables, unbankableOperandsName))
+                return badValue(*accepted, value);
         } else if (key == "quadrant") {
-            std::optional<Quadrant> quadrant;
-            for (const Quadrant candidate :
-                 {Quadrant::Any, Quadrant::Prefer, Quadrant::Plan, Quadrant::Auto}) {
-                if (value == quadrantName(candidate)) quadrant = candidate;
-            }
-            if (!quadrant.has_value()) return badValue("any, prefer, plan or auto");
-            options.quadrant = *quadrant;
+            if (const auto accepted = choose(options.quadrant, kQuadrants, quadrantName))
+                return badValue(*accepted, value);
         } else if (key == "occupancy") {
-            if (value == "first")
-                options.occupancy = Occupancy::First;
-            else if (value == "best")
-                options.occupancy = Occupancy::Best;
-            else
-                return badValue("first or best");
+            if (const auto accepted = choose(options.occupancy, kOccupancies, occupancyName))
+                return badValue(*accepted, value);
         } else if (key == "matrix") {
             matrixNamed = true;
-            std::optional<Matrix> placement;
-            for (const Matrix candidate :
-                 {Matrix::Pin, Matrix::Accumulators, Matrix::Shape, Matrix::Auto}) {
-                if (value == matrixPlacementName(candidate)) placement = candidate;
-            }
-            if (!placement.has_value()) return badValue("pin, accumulators, shape or auto");
-            options.matrix = *placement;
+            if (const auto accepted = choose(options.matrix, kMatrices, matrixPlacementName))
+                return badValue(*accepted, value);
         } else if (key == "split") {
-            std::optional<Split> split;
-            for (const Split candidate : {Split::Off, Split::Report, Split::Merges, Split::All}) {
-                if (value == splitName(candidate)) split = candidate;
-            }
-            if (!split.has_value() && value == "loops") {
+            if (value == "loops") {
                 return Result::Error(
                     "'split=loops' is designed but not built yet; split=report says what "
                     "it would do");
             }
-            if (!split.has_value()) return badValue("off, report, merges or all");
-            options.split = *split;
+            if (const auto accepted = choose(options.split, kSplits, splitName))
+                return badValue(*accepted, value);
         } else if (key == "splitRounds" || key == "splitCopies") {
             const std::optional<uint32_t> count = positiveCount(value);
-            if (!count.has_value()) return badValue("a whole number from 1");
+            if (!count.has_value()) return badValue(kCountFrom1, value);
             (key == "splitRounds" ? options.splitRounds : options.splitCopies) = *count;
         } else if (key == "splitLoopCopies") {
             const std::optional<uint32_t> count = wholeCount(value);
-            if (!count.has_value()) return badValue("a whole number from 0");
+            if (!count.has_value()) return badValue(kCountFrom0, value);
             options.splitLoopCopies = *count;
         } else if (key == "rules" || key == "noRule") {
             const std::vector<std::string> names = plusList(value);
-            if (names.empty()) return badValue("rule names joined with '+'");
+            if (names.empty()) return badValue("rule names joined with '+'", value);
             for (const std::string& name : names) {
+                if (key == "noRule" && name == "all") {
+                    return Result::Error(
+                        "'noRule=all' names no rule; noRules turns every rule off");
+                }
                 if (key == "noRule")
                     options.rules.disable.push_back(name);
                 else if (name == "all")
@@ -431,17 +446,25 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
             }
         } else if (key == "pinReg") {
             const std::vector<std::string> ranges = plusList(value);
-            if (ranges.empty()) return badValue("registers such as s0 or s0:19, joined with '+'");
+            if (ranges.empty())
+                return badValue("registers such as s0 or s0:19, joined with '+'", value);
             for (const std::string& spec : ranges) {
                 const std::optional<AllocationScope::HeldRange> range = parseHeldRange(spec);
-                if (!range.has_value()) return badValue("registers such as s0 or s0:19");
+                if (!range.has_value()) return badValue("registers such as s0 or s0:19", spec);
                 options.pinRegisters.push_back(*range);
             }
         } else if (key == "regionEnd") {
-            if (value.empty()) return badValue("a block label");
-            options.regionEnd = std::string(value);
+            // The block's label, with or without the caret printed IR gives it,
+            // so the canonical spelling, which drops the caret, names the same
+            // block.
+            const std::string_view label =
+                trimmed(value.starts_with('^') ? value.substr(1) : value);
+            if (label.empty() || label.starts_with('^') ||
+                label.find_first_of(" \t") != std::string_view::npos)
+                return badValue("a block label", value);
+            options.regionEnd = std::string(label);
         } else if (key == "dumpBlocks") {
-            if (value.empty()) return badValue("a path prefix");
+            if (value.empty()) return badValue("a path prefix", value);
             options.blockDumpPrefix = std::string(value);
         } else {
             return unknown();
@@ -450,22 +473,30 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
 
     if (!kernel && config.mode == Mode::Off)
         return Result::Error("mode off runs no register allocation; leave the pass out instead");
+    // The pass refuses these, and a kernel it refuses keeps the producer's
+    // registers, so the configuration is refused where TensileLite reads it.
+    if (const std::vector<std::string> both = AllocationRules::contradictoryNames(options.rules);
+        !both.empty()) {
+        return Result::Error("rules= and noRule= both name " + joined(sortedUnique(both), ", "));
+    }
     // Setting a matrix rule, by name or with every rule at once, is the
     // spelling from before matrix=, which works under the pin, so a kernel
     // that does so keeps the pin unless it names a placement as well.
-    if (kernel && !matrixNamed && setsMatrixRules(options.rules)) options.matrix = Matrix::Pin;
+    const std::vector<std::string> namedRules = namedMatrixRules(options.rules);
+    const std::vector<std::string> tableWords = wholeTableWords(options.rules);
+    if (kernel && !matrixNamed && (!namedRules.empty() || !tableWords.empty()))
+        options.matrix = Matrix::Pin;
     if (options.matrix != Matrix::Pin) {
-        if (const std::vector<std::string> named = namedMatrixRules(options.rules);
-            !named.empty()) {
+        if (!namedRules.empty()) {
             return Result::Error(std::string("matrix=") + matrixPlacementName(options.matrix) +
                                  " sets the matrix rules itself, so rules= and noRule= cannot "
                                  "name " +
-                                 joined(named, ", "));
+                                 joined(namedRules, ", "));
         }
-        if (const std::vector<std::string> words = wholeTableWords(options.rules); !words.empty()) {
+        if (!tableWords.empty()) {
             return Result::Error(std::string("matrix=") + matrixPlacementName(options.matrix) +
                                  " sets the matrix rules itself, so it cannot be combined with " +
-                                 joined(words, " or "));
+                                 joined(tableWords, " or "));
         }
     }
     setModeOf(config, config.mode);
@@ -534,12 +565,19 @@ std::string canonicalRegisterAllocationConfig(const RegisterAllocationConfig& co
         };
         std::sort(ranges.begin(), ranges.end(),
                   [&](const auto& a, const auto& b) { return key(a) < key(b); });
-        ranges.erase(std::unique(ranges.begin(), ranges.end(),
-                                 [&](const auto& a, const auto& b) { return key(a) == key(b); }),
-                     ranges.end());
+        // Ranges that overlap or touch hold the registers one range would.
+        std::vector<AllocationScope::HeldRange> merged;
+        for (const AllocationScope::HeldRange& range : ranges) {
+            if (!merged.empty() && merged.back().regClass == range.regClass &&
+                range.start <= merged.back().end + 1) {
+                merged.back().end = std::max(merged.back().end, range.end);
+                continue;
+            }
+            merged.push_back(range);
+        }
         std::vector<std::string> names;
-        names.reserve(ranges.size());
-        for (const AllocationScope::HeldRange& range : ranges)
+        names.reserve(merged.size());
+        for (const AllocationScope::HeldRange& range : merged)
             names.push_back(heldRangeName(range));
         words.push_back("pinReg=" + joined(names, "+"));
     }
