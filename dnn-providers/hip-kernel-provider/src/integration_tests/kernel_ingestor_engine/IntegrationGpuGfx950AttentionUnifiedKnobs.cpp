@@ -568,7 +568,7 @@ SdpaGraph buildSdpaGraph(const std::string& name, const GraphShape& shape)
                                         fullHeads ? shape.queryHeads : 1,
                                         shape.bias == Bias::KEY_ROW ? 1 : shape.seqQ,
                                         shape.seqKv};
-        auto bias = std::make_shared<TensorAttributes>();
+        const auto bias = std::make_shared<TensorAttributes>();
         bias->set_uid(BIAS_UID)
             .set_name("Bias")
             .set_dim(dims)
