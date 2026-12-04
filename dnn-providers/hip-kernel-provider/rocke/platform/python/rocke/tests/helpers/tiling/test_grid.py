@@ -35,20 +35,52 @@ class Num(NumBuilder):
         return min(int(a), int(b))
 
 
-def control_tile_order(tiles_m, tiles_n, group_m, xcds, x, y):
-    """The tile-order code of the four baseline kernels (tiling_gemm_gfx942 K32 and K64,
-    tiling_gemm_general build_dma_gemm, tiling_gemm_general_f8), transcribed."""
-    if not group_m:
-        return y, x
-    total = tiles_n * tiles_m
-    pid = y * tiles_n + x
-    if xcds > 1 and total % xcds == 0:
-        pid = (pid % xcds) * (total // xcds) + pid // xcds
-    width = group_m * tiles_n
-    first_m = (pid // width) * group_m
-    group_rows = min(tiles_m - first_m, group_m)
-    within = pid % width
-    return first_m + within % group_rows, within // group_rows
+KERNELS = (
+    "tiling_gemm_gfx942.py",
+    "tiling_gemm_general.py",
+    "tiling_gemm_general_f8.py",
+)
+
+
+def _control_blocks():
+    """The tile-order blocks of the hand-written kernels, as source: `if group_m:` ... `else:`."""
+    import pathlib
+    import re
+    import textwrap
+
+    root = (
+        pathlib.Path(__file__).resolve().parents[3] / "helpers" / "tiling" / "kernels"
+    )
+    pattern = (
+        r"\n( +)if group_m:\n(.*?)\n\1else:\n\1    tile_m_idx, tile_n_idx = "
+        r"b\.block_id_y\(\), b\.block_id_x\(\)"
+    )
+    blocks = []
+    for name in KERNELS:
+        text = (root / name).read_text()
+        for m in re.finditer(pattern, text, re.S):
+            line = text[: m.start()].count("\n") + 2
+            blocks.append((f"{name}:{line}", textwrap.dedent(m.group(2))))
+    return blocks
+
+
+CONTROL_BLOCKS = _control_blocks()
+
+
+def run_control_block(code, tiles_m, tiles_n, group_m, xcds, x, y):
+    """Run the kernel's own tile-order source with a numeric builder."""
+    b = Num(x, y)
+    scope = dict(
+        b=b, c=b.const_i32, tiles_m=tiles_m, tiles_n=tiles_n, group_m=group_m, xcds=xcds
+    )
+    # build_plr3_gemm computes the launch pid one line before its block
+    scope["pid"] = y * tiles_n + x
+    exec(code, scope)  # noqa: S102 - the source is a file of this repository
+    return scope["tile_m_idx"], scope["tile_n_idx"]
+
+
+def test_the_control_kernels_have_five_tile_order_blocks():
+    assert len(CONTROL_BLOCKS) == 5, [where for where, _ in CONTROL_BLOCKS]
 
 
 GRIDS = [
@@ -57,27 +89,61 @@ GRIDS = [
     (13, 7, 4),
     (32, 32, 2),
     (5, 5, 8),
-    (8, 8, 0),
+    (12, 12, 3),
     (3, 64, 8),
 ]
+DEVICES = {
+    "8 dies": GFX942,
+    "1 die": ONE_DIE,
+    "4 dies (DPX)": DeviceProfile(152, 4),
+    "6 dies (MI300A)": DeviceProfile(228, 6),
+}
 
 
-@pytest.mark.parametrize("device", [GFX942, ONE_DIE], ids=["8 dies", "1 die"])
+@pytest.mark.parametrize(
+    "where,code", CONTROL_BLOCKS, ids=[w for w, _ in CONTROL_BLOCKS]
+)
+@pytest.mark.parametrize("dev", sorted(DEVICES))
 @pytest.mark.parametrize("tiles_m,tiles_n,group_m", GRIDS)
-def test_block_map_is_the_control_order_and_a_permutation(
-    tiles_m, tiles_n, group_m, device
+def test_block_map_is_the_order_of_every_control_kernel(
+    where, code, dev, tiles_m, tiles_n, group_m
 ):
+    device = DEVICES[dev]
     bm = BlockMap(tiles_m, tiles_n, group_m, device)
-    seen = set()
     for y in range(tiles_m):
         for x in range(tiles_n):
-            host = bm.tile_of(x, y)
-            assert host == control_tile_order(
-                tiles_m, tiles_n, group_m, device.xcd_count, x, y
+            expect = run_control_block(
+                code, tiles_m, tiles_n, group_m, device.xcd_count, x, y
             )
-            assert bm.emit(Num(x, y)) == host
-            seen.add(host)
+            assert bm.tile_of(x, y) == expect
+            assert bm.emit(Num(x, y)) == expect
+
+
+@pytest.mark.parametrize("dev", sorted(DEVICES))
+@pytest.mark.parametrize("tiles_m,tiles_n,group_m", GRIDS + [(8, 8, 0)])
+def test_block_map_is_a_permutation(dev, tiles_m, tiles_n, group_m):
+    bm = BlockMap(tiles_m, tiles_n, group_m, DEVICES[dev])
+    seen = {bm.tile_of(x, y) for y in range(tiles_m) for x in range(tiles_n)}
     assert seen == {(m, n) for m in range(tiles_m) for n in range(tiles_n)}
+
+
+def test_launch_order_without_groups():
+    bm = BlockMap(4, 5, 0, GFX942)
+    assert bm.tile_of(3, 2) == (2, 3)
+    assert bm.emit(Num(3, 2)) == (2, 3)
+
+
+def test_the_remap_gives_each_die_a_contiguous_range():
+    # hardware deals workgroup ids round-robin: workgroup p runs on die p % xcds
+    bm = BlockMap(16, 16, 8, GFX942)
+    total, xcds = bm.total, GFX942.xcd_count
+    for die in range(xcds):
+        pids = sorted(
+            (p % xcds) * (total // xcds) + p // xcds
+            for p in range(total)
+            if p % xcds == die
+        )
+        assert pids == list(range(die * total // xcds, (die + 1) * total // xcds))
 
 
 def test_the_remap_needs_a_tile_count_the_dies_divide():

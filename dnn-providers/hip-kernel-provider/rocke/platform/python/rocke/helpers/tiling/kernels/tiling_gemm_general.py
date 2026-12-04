@@ -1863,9 +1863,14 @@ def run_general(
     # kernel M = original N, kernel N = original M (operands swapped).
     if cfg.pop("atom_k64", False):
         from .tiling_gemm_atom_k64 import build_atom_k64 as builder
-        from rocke.dispatch.device_profile import device_profile
 
-        cfg.setdefault("device", device_profile(arch))
+        if "device" not in cfg:
+            # The profile describes the device the kernel runs on, so it takes the device's arch,
+            # not the compile target (run_general's arch defaults to gfx950).
+            from rocke.dispatch.device_profile import device_profile
+            from rocke.runtime.hip_module import get_device_arch
+
+            cfg["device"] = device_profile(get_device_arch(0) or arch)
     elif cfg.pop("k64", False):
         from .tiling_gemm_gfx942 import build_gfx942_gemm_k64 as builder
     elif cfg.pop("gfx942", False):

@@ -42,12 +42,21 @@ class AccLayout:
     per_lane: int = 4
 
     def lane_coords(self, b: Any, lane: Any):
-        """`(n in atom, M group)` of lane `lane`: N = lane % atom, M = per_lane * (lane // atom)."""
+        """`(n in atom, M group)` of lane `lane`: `lane % atom` and `lane // atom`. The first M of the
+        lane is `per_lane` times the M group; the movers do that multiplication."""
         c = b.const_i32
         return b.mod(lane, c(self.atom)), b.div(lane, c(self.atom))
 
     def index(self, mi: int, nj: int) -> int:
         return mi * self.n_sub + nj
+
+    def check_problem(self, M: int, N: int) -> None:
+        """The clipping is per atom: M and N must be whole atoms, or a lane writes past a row of C."""
+        if M % self.atom or N % self.atom:
+            raise ValueError(
+                f"the epilogue clips whole {self.atom} x {self.atom} atoms: M and N must be "
+                f"multiples of {self.atom}, got M={M}, N={N}"
+            )
 
 
 def _guarded(b: Any, conds: Sequence[Any], body: Callable[[], None]) -> None:
@@ -79,6 +88,9 @@ class DirectStore:
     N: int
     dtype: Any
     ragged: bool
+
+    def __post_init__(self) -> None:
+        self.acc.check_problem(self.M, self.N)
 
     def emit(
         self, b: Any, c_ptr: Any, res: List[Any], m_macro: Any, n_macro: Any, w: _Wave
@@ -130,6 +142,9 @@ class LdsStagedStore:
     lds_elems: int
     threads: int
     pad: int = 8
+
+    def __post_init__(self) -> None:
+        self.acc.check_problem(self.M, self.N)
 
     @property
     def pitch(self) -> int:

@@ -42,6 +42,7 @@ CONFIGS = [
     (1024, dict(tile_m=64, tile_n=64, waves_m=2, waves_n=2, group_m=0, fence=False)),
     # three phase-A streams (tile_k=128) with the global loads split over them
     (2048, dict(tile_m=128, tile_n=112, waves_m=4, waves_n=1, tile_k=128, ld_span=0.9)),
+    (2048, dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2, epilogue="direct")),
 ]
 
 
@@ -159,3 +160,46 @@ def test_atom_k64_is_bit_exact(shape, cfg):
 
     result = run_general(*shape, bench=False, arch=arch, atom_k64=True, **cfg)
     assert result["max_abs_diff"] == 0.0
+
+
+def _op_names(kernel):
+    out = []
+
+    def walk(ops):
+        for op in ops:
+            out.append(op.name)
+            for region in op.regions:
+                walk(region.ops)
+
+    walk(kernel.body.ops)
+    return out
+
+
+def test_the_die_count_reaches_the_tile_order():
+    from rocke.tiling.device import DeviceProfile
+
+    cfg = dict(tile_m=256, tile_n=256, waves_m=4, waves_n=2, group_m=8)
+    eight, _ = build_atom_k64(
+        4096, 4096, 4096, arch="gfx942", device=DeviceProfile(304, 8), **cfg
+    )
+    four, _ = build_atom_k64(
+        4096, 4096, 4096, arch="gfx942", device=DeviceProfile(152, 4), **cfg
+    )
+    one, _ = build_atom_k64(
+        4096, 4096, 4096, arch="gfx942", device=DeviceProfile(38, 1), **cfg
+    )
+
+    def consts(kernel):
+        return sorted(
+            str(op.attrs.get("value"))
+            for op in kernel.body.ops
+            if op.name.startswith("arith.const")
+        )
+
+    # one die: no remap, so fewer operations than with 8 dies
+    assert len(_op_names(one)) < len(_op_names(eight))
+    # 4 and 8 dies: the same operations, different constants (xcds and total / xcds)
+    assert _op_names(four) == _op_names(eight)
+    assert consts(four) != consts(eight)
+    # Equality with the control (xcds=8) is checked on the code object: the IR has a few duplicate
+    # index operations (lane % 16, lane / 16, the K offset) that LLVM merges.
