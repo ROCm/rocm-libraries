@@ -84,6 +84,14 @@ def test_codegen_tracks_inputs_used_by_selected_command(tmp_path, command_mode):
             f'  "PYTHONPATH={wheel.as_posix()}" "{Path(sys.executable).as_posix()}")',
             f'set(HIPBLASLT_PYTHON_INPUTS "{stamp.as_posix()}")',
         ]
+        if command_mode == "wheel":
+            prepare_command = f'COMMAND "${{CMAKE_COMMAND}}" -E touch "{(tmp_path / "prepared").as_posix()}"'
+        else:
+            prepare_command = 'COMMAND "${CMAKE_COMMAND}" -E false'
+        configuration += [
+            f"add_custom_target(prepare_wheel {prepare_command})",
+            "set(HIPBLASLT_PYTHON_DEPS prepare_wheel)",
+        ]
     overrides = []
     if command_mode in ("source", "source_override", "source_root_override"):
         overrides.append(f'CODEGEN_ROOT "{source.as_posix()}"')
@@ -112,6 +120,7 @@ def test_codegen_tracks_inputs_used_by_selected_command(tmp_path, command_mode):
     _run("cmake", "-G", "Ninja", "-S", str(tmp_path), "-B", str(build))
     target = "tensilelite-device-libraries"
     _build(build, target)
+    assert (tmp_path / "prepared").exists() == (command_mode == "wheel")
     identity = "wheel" if command_mode == "wheel" else "source"
     commands = [f"{identity}:logic", f"{identity}:create-library"]
     expected = commands.copy()

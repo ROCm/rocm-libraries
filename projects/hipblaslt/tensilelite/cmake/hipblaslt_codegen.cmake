@@ -350,7 +350,7 @@ function(create_device_library)
     if(TARGET _rocisa)
         list(APPEND _codegen_dependencies _rocisa)
     endif()
-    if(HIPBLASLT_PYTHON_DEPS)
+    if(_uses_configured_python AND HIPBLASLT_PYTHON_DEPS)
         list(APPEND _codegen_dependencies ${HIPBLASLT_PYTHON_DEPS})
     endif()
 
