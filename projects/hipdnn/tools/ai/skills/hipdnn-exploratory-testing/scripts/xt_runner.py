@@ -121,10 +121,12 @@ def parse_runner_list(text):
     """Parse runner `list` or `submit` output into `[(job, state)]`."""
     out = []
     for ln in filter(str.strip, text.splitlines()):
-        job, _, rest = ln.strip().partition(" ")
+        parts = ln.split()
+        job = parts[0]
         if "/" in job or job.startswith("."):
             raise XtError(f"runner printed no usable job id: {ln.strip()!r}")
-        out.append((job, rest.split()[0] if rest.strip() else ""))
+        state = parts[1] if len(parts) > 1 else ""
+        out.append((job, state))
     return out
 
 
@@ -219,7 +221,7 @@ class Context:
         return r.stdout
 
     def lock(self):
-        return _flock(self.jobs / f".lock-{self.name}")
+        return _flock(self.run / f".lock-runner-{self.name}")
 
     def envelope_lock(self):
         return _flock(self.jobs / ".lock-envelope")
@@ -439,11 +441,12 @@ def cmd_status(a):
     """Print a job's state; update `job.json` unless already `fetched`."""
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
     with ctx.lock():
-        meta = _read_owned_job(ctx, a.job)
+        _read_owned_job(ctx, a.job)
         state = ctx.call("status", a.job).strip()
-        if meta.get("state") != "fetched":
-            meta["state"] = state.split()[0] if state else meta["state"]
-            ctx.write_job(a.job, meta)
+        current = ctx.read_job(a.job)
+        if current.get("state") != "fetched":
+            current["state"] = state.split()[0] if state else current["state"]
+            ctx.write_job(a.job, current)
     print(state)
 
 

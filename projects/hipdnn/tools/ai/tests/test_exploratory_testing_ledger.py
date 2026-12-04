@@ -647,3 +647,90 @@ def test_add_deduplicates_arches_and_newline_leaves_ledger_uncorrupted(
     )
     assert "newline" in capsys.readouterr().err
     assert ledger.read_text(encoding="utf-8") == before
+
+
+def test_pytest_draft_verdict_and_update_formats(xl, tmp_path, capsys):
+    ledger = tmp_path / "ledger.json"
+    add_entry(
+        xl,
+        ledger,
+        "WB_HKP",
+        "Issue_WB_HKP_01_py",
+        arches=["gfx942"],
+    )
+    add_entry(
+        xl,
+        ledger,
+        "WB_HKP",
+        "Issue_WB_HKP_02_param",
+        arches=["gfx942"],
+    )
+    out = outcomes(
+        tmp_path,
+        [
+            ("WB_HKP/test_Issue_WB_HKP_01_py", "gfx942", "PASS"),
+            ("WB_HKP/test_Issue_WB_HKP_02_param[a]", "gfx942", "PASS"),
+            ("WB_HKP/test_Issue_WB_HKP_02_param[b]", "gfx942", "FAIL"),
+        ],
+    )
+    capsys.readouterr()
+    assert xl.main(["verdict", "WB_HKP", "Issue_WB_HKP_01_py", str(out)]) == 0
+    assert capsys.readouterr().out == "gfx942\tPASS\n"
+    assert xl.main(["verdict", "WB_HKP", "Issue_WB_HKP_02_param", str(out)]) == 0
+    assert capsys.readouterr().out == "gfx942\tFAIL\n"
+
+    assert update(xl, ledger, out, H1) == 0
+    assert entry(ledger, 0)["status"] == f"FIXED@{H1[:12]}"
+    assert entry(ledger, 1)["status"] == "OPEN"
+
+
+def test_unrecorded_arch_added_only_on_fail(xl, tmp_path):
+    ledger = tmp_path / "ledger.json"
+    # Entry 0: PENDING-DEVICE with empty arches.
+    add_entry(
+        xl,
+        ledger,
+        "WB_HKP",
+        "Issue_WB_HKP_01_pending",
+        arches=[],
+        status="PENDING-DEVICE",
+    )
+    # Entry 1: single-arch entry on gfx942.
+    add_entry(
+        xl,
+        ledger,
+        "WB_HKP",
+        "Issue_WB_HKP_02_single",
+        arches=["gfx942"],
+    )
+    # Non-FAIL outcomes on unrecorded gfx950 must not add gfx950.
+    non_fail = outcomes(
+        tmp_path,
+        [
+            ("WB_HKP/Issue_WB_HKP_01_pending.Case", "gfx950", "PASS"),
+            ("WB_HKP/Issue_WB_HKP_02_single.Case", "gfx950", "SKIP"),
+        ],
+        name="non_fail.tsv",
+    )
+    assert update(xl, ledger, non_fail, H1) == 0
+    assert entry(ledger, 0)["arches"] == []
+    assert entry(ledger, 0)["status"] == "PENDING-DEVICE"
+    assert [a["arch"] for a in entry(ledger, 1)["arches"]] == ["gfx942"]
+
+    # FAIL on unrecorded gfx950 appends gfx950 with state OPEN.
+    fail = outcomes(
+        tmp_path,
+        [
+            ("WB_HKP/Issue_WB_HKP_01_pending.Case", "gfx950", "FAIL"),
+            ("WB_HKP/Issue_WB_HKP_02_single.Case", "gfx950", "FAIL"),
+        ],
+        name="fail.tsv",
+    )
+    assert update(xl, ledger, fail, H1) == 0
+    assert entry(ledger, 0)["status"] == "OPEN"
+    assert entry(ledger, 0)["arches"] == [
+        {"arch": "gfx950", "head": H1[:12], "reason": "", "state": "OPEN"}
+    ]
+    assert entry(ledger, 1)["status"] == "OPEN"
+    assert [a["arch"] for a in entry(ledger, 1)["arches"]] == ["gfx942", "gfx950"]
+    assert entry(ledger, 1)["arches"][1]["state"] == "OPEN"

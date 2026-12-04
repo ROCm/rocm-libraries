@@ -5,6 +5,7 @@
 No GPU and no hipDNN install is needed: `cmake` is a stub and the test executables are shell stubs.
 """
 
+import importlib.util
 import os
 import re
 import stat
@@ -22,45 +23,19 @@ BUILD_LANE = COMMON / "build-lane.sh"
 RUN_TESTS = COMMON / "run-tests.sh"
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
-VALID_OUTCOMES = frozenset({"PASS", "FAIL", "SKIP", "ERROR"})
 
 
-def parse_outcomes(text):
-    rows = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        cols = line.split("\t")
-        assert len(cols) == 7, f"expected 7 columns, got {len(cols)}: {line!r}"
-        test, head, arch, variant, outcome, seconds, log = cols
-        assert "/" in test, f"test missing lane prefix: {test!r}"
-        assert outcome in VALID_OUTCOMES, f"invalid outcome: {outcome!r}"
-        rows.append(
-            {
-                "test": test,
-                "head": head,
-                "arch": arch,
-                "variant": variant,
-                "outcome": outcome,
-                "seconds": seconds,
-                "log": log,
-            }
-        )
-    return rows
-
-
-def split_test(test):
-    lane, name = test.split("/", 1)
-    return lane, name
-
-
-def draft_matches(draft, name):
-    return (
-        name == draft
-        or name.startswith(f"{draft}.")
-        or name == f"test_{draft}"
-        or name.startswith(f"test_{draft}[")
+def _load_xt_ledger():
+    spec = importlib.util.spec_from_file_location(
+        "xt_ledger_harness", SKILL / "scripts" / "xt_ledger.py"
     )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+XT_LEDGER = _load_xt_ledger()
+VALID_OUTCOMES = XT_LEDGER.VALID_OUTCOMES
 
 
 def harness_files():
@@ -415,7 +390,7 @@ def build_argv(
 
 
 def outcome_rows(out):
-    return parse_outcomes((out / "outcomes.tsv").read_text(encoding="utf-8"))
+    return XT_LEDGER.parse_outcomes((out / "outcomes.tsv").read_text(encoding="utf-8"))
 
 
 def log_value(out, row, key):
@@ -445,7 +420,7 @@ def test_run_tests_two_lanes_one_outcomes_file(tmp_path, fake_build):
         assert (row["head"], row["arch"], row["variant"]) == (HEAD, "gfx942", "default")
         assert float(row["seconds"]) >= 0
         assert (out / row["log"]).is_file()
-        assert split_test(row["test"])[0] in ("L1", "L2")
+        assert XT_LEDGER.split_test(row["test"])[0] in ("L1", "L2")
         assert log_value(out, row, "FOO") == "bar"
         assert log_value(out, row, "REQUIRE") == "1"
         assert log_value(out, row, "LD_LIBRARY_PATH").startswith(f"{install}/lib")
@@ -655,12 +630,12 @@ def test_run_tests_gtest_draft_suite_names_match_the_draft(tmp_path):
     out = tmp_path / "out"
     r = run(build_argv(build, out, tmp_path / "install"))
     assert r.returncode == 0, r.stderr
-    names = [split_test(row["test"])[1] for row in outcome_rows(out)]
-    assert [n for n in names if draft_matches("Issue_L1_01_x", n)] == [
+    names = [XT_LEDGER.split_test(row["test"])[1] for row in outcome_rows(out)]
+    assert [n for n in names if XT_LEDGER.draft_matches("Issue_L1_01_x", n)] == [
         "Issue_L1_01_x.Engine_a",
         "Issue_L1_01_x.Engine_b",
     ]
-    assert [n for n in names if draft_matches("Issue_L1_02_y", n)] == [
+    assert [n for n in names if XT_LEDGER.draft_matches("Issue_L1_02_y", n)] == [
         "Issue_L1_02_y.Only"
     ]
 
@@ -681,13 +656,16 @@ def test_staged_pytest_draft_runs_with_names_the_matcher_accepts(tmp_path, stub_
     out = tmp_path / "out"
     r = run(build_argv(build, out, install), env={"HARNESS_PYTHON": sys.executable})
     assert r.returncode == 0, r.stderr
-    got = {split_test(row["test"])[1]: row["outcome"] for row in outcome_rows(out)}
+    got = {
+        XT_LEDGER.split_test(row["test"])[1]: row["outcome"]
+        for row in outcome_rows(out)
+    }
     assert got == {
         "test_Issue_P1_01_x[a]": "PASS",
         "test_Issue_P1_01_x[b]": "FAIL",
         "test_Issue_P1_010_other": "PASS",
     }
-    mine = [n for n in got if draft_matches("Issue_P1_01_x", n)]
+    mine = [n for n in got if XT_LEDGER.draft_matches("Issue_P1_01_x", n)]
     assert mine == ["test_Issue_P1_01_x[a]", "test_Issue_P1_01_x[b]"]
 
 

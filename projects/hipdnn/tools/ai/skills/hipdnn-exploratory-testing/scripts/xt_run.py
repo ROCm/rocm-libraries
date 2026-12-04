@@ -708,6 +708,21 @@ def cmd_set_status(a):
     print(f"status: cycle {st['cycle']} {st['phase']}{wave_suffix}")
 
 
+def _new_lane(kind, risk, score=0, tier="none"):
+    return {
+        "kind": kind,
+        "risk": risk,
+        "score": score,
+        "tier": tier,
+        "tier_reason": "",
+        "waves_worked": 0,
+        "last_wave": 0,
+        "state": "idle",
+        "agent": "",
+        "deadline": "",
+    }
+
+
 def cmd_score(a):
     rd, rj, lock = run_paths(a.run_dir)
     digest_path = Path(a.digest) if a.digest else rd / "scope" / "digest.md"
@@ -746,18 +761,7 @@ def cmd_score(a):
             unmatched = []
 
         data["lanes"] = {
-            lid: {
-                "kind": kinds[lid][0],
-                "risk": kinds[lid][1],
-                "score": scores[lid],
-                "tier": tiers[lid],
-                "tier_reason": "",
-                "waves_worked": 0,
-                "last_wave": 0,
-                "state": "idle",
-                "agent": "",
-                "deadline": "",
-            }
+            lid: _new_lane(kinds[lid][0], kinds[lid][1], scores[lid], tiers[lid])
             for lid in ids
         }
         write_json(rj, data)
@@ -932,18 +936,7 @@ def cmd_add_lane(a):
         current_ids = resolve_lanes(briefs, data.get("lanes_spec", []))
         if a.lane not in current_ids:
             data["lanes_spec"] = current_ids + [a.lane]
-        lanes[a.lane] = {
-            "kind": kind,
-            "risk": fm["risk"],
-            "score": 0,
-            "tier": "none",
-            "tier_reason": "",
-            "waves_worked": 0,
-            "last_wave": 0,
-            "state": "idle",
-            "agent": "",
-            "deadline": "",
-        }
+        lanes[a.lane] = _new_lane(kind, fm["risk"])
         write_json(rj, data)
     print(f"lane: {a.lane} {kind} none")
 

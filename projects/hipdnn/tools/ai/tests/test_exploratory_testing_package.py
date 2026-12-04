@@ -89,24 +89,6 @@ def _git_tracked_files():
     return result.stdout.splitlines()
 
 
-def _parse_start_paths(path):
-    lines = path.read_text(encoding="utf-8").splitlines()
-    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
-    starts = []
-    in_start = False
-    for ln in lines[1:end]:
-        if re.match(r"^start:\s*$", ln):
-            in_start = True
-            continue
-        if in_start:
-            m = re.fullmatch(r"\s*-\s+(.*?)\s*", ln)
-            if m:
-                starts.append(m.group(1).strip("'\""))
-            else:
-                in_start = False
-    return starts
-
-
 def _runbook_commands():
     text = (SKILL / "RUNBOOK.md").read_text(encoding="utf-8")
     found = {}
@@ -343,6 +325,7 @@ def test_lane_tracked_file_overlap_is_zero():
 def test_lane_globs_match_tracked_files_and_start_paths_exist():
     briefs = XT_RUN.load_briefs(LANES)
     tracked = _git_tracked_files()
+    tracked_set = set(tracked)
 
     for lid, fm in briefs.items():
         for glob in fm["paths"]:
@@ -350,12 +333,8 @@ def test_lane_globs_match_tracked_files_and_start_paths_exist():
                 lid,
                 glob,
             )
-
-    for p in sorted(LANES.glob("*.md")):
-        if p.name == "common.md":
-            continue
-        for start in _parse_start_paths(p):
-            assert (REPO_ROOT / start).exists(), (p.name, start)
+        for start in fm.get("start", []):
+            assert start in tracked_set, (lid, start)
 
 
 def test_default_lanes_cover_all_hipdnn_and_provider_trees():

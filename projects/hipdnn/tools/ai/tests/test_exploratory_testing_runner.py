@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -747,3 +748,153 @@ def test_describe_record_lock_run_contention(xr, tmp_path, fake):
     data = json.loads((run / "run.json").read_text(encoding="utf-8"))
     assert data["describe"]["alpha"]["arch"] == "gfx942"
     assert data["describe"]["beta"]["arch"] == "gfx950"
+
+
+STATUS_SYNC_RUNNER = f"""#!{sys.executable}
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+args = sys.argv[1:]
+cmd = args[0]
+
+
+def log(event):
+    with (root / "events.log").open("a", encoding="utf-8") as fh:
+        fh.write(event + "\\n")
+
+
+if cmd == "submit":
+    (root / "out.txt").write_text(args[2], encoding="utf-8")
+    print("job-sync")
+elif cmd == "status":
+    log("status-enter")
+    (root / "started").write_text("x", encoding="utf-8")
+    (root / "go").read_text(encoding="utf-8")
+    log("status-exit")
+    print("done")
+elif cmd == "fetch":
+    log("fetch-enter")
+    out = Path((root / "out.txt").read_text(encoding="utf-8"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "outcomes.tsv").write_text(
+        "WB_HKP/Probe.A\\tdeadbeef\\tgfx942\\tdefault\\tPASS\\t0.1\\tlogs/a.log\\n",
+        encoding="utf-8",
+    )
+elif cmd == "list":
+    print("job-sync\\tdone")
+else:
+    sys.exit(2)
+"""
+
+
+def test_concurrent_cross_cycle_status_and_fetch_uses_run_lock(xr, tmp_path):
+    exe = tmp_path / "sync-runner"
+    exe.write_text(STATUS_SYNC_RUNNER, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    os.mkfifo(tmp_path / "started")
+    os.mkfifo(tmp_path / "go")
+    run = tmp_path / "run"
+    write_run_json(run, {"alpha": [str(exe)]}, cycle=1)
+    write_envelope(run, cycle=1, runner="alpha")
+    assert submit(xr, run, out=run / "c1" / "out") == 0
+
+    # Advance run.json to cycle 2 while the job lives in c1/jobs/job-sync.
+    data = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    data["status"]["cycle"] = 2
+    (run / "run.json").write_text(json.dumps(data), encoding="utf-8")
+
+    status_proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(SCRIPTS / "xt_runner.py"),
+            "status",
+            str(run),
+            "alpha",
+            "job-sync",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    fetching = None
+    try:
+        box = []
+        reader = threading.Thread(target=_read_fifo, args=(tmp_path / "started", box))
+        reader.daemon = True
+        reader.start()
+        reader.join(60)
+        assert not reader.is_alive(), "status never reached its runner call"
+
+        fetching = subprocess.Popen(
+            [
+                sys.executable,
+                str(SCRIPTS / "xt_runner.py"),
+                "fetch",
+                str(run),
+                "alpha",
+                "job-sync",
+                "--cycle",
+                "1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        # Give fetch a window to race if cross-cycle locking were absent; under the
+        # run-wide runner lock it must wait until status releases the lock.
+        time.sleep(0.2)
+        assert fetching.poll() is None, "fetch did not block behind cross-cycle status"
+        (tmp_path / "go").write_text("x", encoding="utf-8")
+        status_out, status_err = status_proc.communicate(timeout=60)
+        _, fetch_err = fetching.communicate(timeout=60)
+    finally:
+        status_proc.kill()
+        if fetching is not None:
+            fetching.kill()
+
+    assert status_proc.returncode == 0, status_err
+    assert fetching.returncode == 0, fetch_err
+    assert status_out.strip() == "done"
+    assert read_job(run, "job-sync", cycle=1)["state"] == "fetched"
+    assert (run / ".lock-runner-alpha").exists()
+    events = (tmp_path / "events.log").read_text(encoding="utf-8").splitlines()
+    assert events == ["status-enter", "status-exit", "fetch-enter"]
+
+
+TAB_RUNNER = f"""#!{sys.executable}
+import sys
+
+cmd = sys.argv[1]
+if cmd == "submit":
+    print("job-1\\trunning")
+elif cmd == "list":
+    print("job-1\\trunning")
+    print("job-2\\tdone")
+else:
+    sys.exit(2)
+"""
+
+
+def test_tab_separated_runner_output_in_parse_submit_and_reconcile(
+    xr, tmp_path, capsys
+):
+    assert xr.parse_runner_list("job-1\trunning\njob-2\tdone\n") == [
+        ("job-1", "running"),
+        ("job-2", "done"),
+    ]
+    exe = tmp_path / "tab-runner"
+    exe.write_text(TAB_RUNNER, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    run = tmp_path / "run"
+    write_run_json(run, {"alpha": [str(exe)]}, approval="none")
+
+    out = tmp_path / "out"
+    assert submit(xr, run, out=out) == 0
+    assert capsys.readouterr().out.strip() == "job-1\trunning"
+    assert read_job(run, "job-1")["state"] == "submitted"
+
+    assert xr.main(["reconcile", str(run), "alpha"]) == 1
+    cap = capsys.readouterr()
+    assert "unlisted: job-2\n" in cap.out
+    assert f"unfetched: job-1 lanes=WB_HKP out={out}" in cap.out
