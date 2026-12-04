@@ -723,18 +723,12 @@ class StreamK(TileProcessingStrategy):
         When ``skipLroReset`` is True the local-read-offset reset inside
         ``skTileIndex`` is suppressed.  This is needed when PAP runs *before*
         the NLL body: the NLL still needs the current tile's read pointers."""
-        from .WorkGroupMappingAlgos import DefaultWGM, SpaceFillingCurveWalk
-
         module = Module("StreamK prefetchAcrossPersistentSetupNextTile")
         with writer.allocTmpSgpr(4, 2, "SKPrefetchTemp") as sTmpRes:
             sTmp = sTmpRes.idx
             module.add(self.skTileIndex(writer, kernel, sTmp, tPA, tPB, skipLroReset=skipLroReset))
             module.add(self.tileIndexToWorkGroup(writer, kernel, sTmp))
-        if len(kernel["SpaceFillingAlgo"]):
-            writer.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
-            module.add(SpaceFillingCurveWalk(writer, kernel, "WGM"))
-        else:
-            module.add(DefaultWGM(writer, kernel, "WGM"))
+        module.add(self.remapWorkGroups(writer, kernel))
         return module
 
 
@@ -757,16 +751,8 @@ class StreamK(TileProcessingStrategy):
         # Always reset pointers to handle odd-exit case which moves LRO to the upper bank.
         # Skipped when PAP calls this before the NLL body: the current
         # tile's local read pointers must stay intact for the remaining MACs.
-        if kernel["PrefetchGlobalRead"] and not skipLroReset:
-            if not kernel["UseSubtileImpl"]:
-                module.add(writer.localReadResetOffsets(kernel, tPA))
-                if kernel["ProblemType"]["MXBlockA"] and "MX" in tPA:
-                    module.add(writer.localReadResetOffsets(kernel, tPA["MX"]))
-                if kernel["ProblemType"]["MXBlockB"] and "MX" in tPB:
-                    module.add(writer.localReadResetOffsets(kernel, tPB["MX"]))
-                module.add(writer.localReadResetOffsets(kernel, tPB))
-            else:
-                module.add(localReadResetOffsetsSubtile(writer, kernel))
+        if not skipLroReset:
+            module.add(self.resetLocalReadOffsets(writer, kernel, tPA, tPB))
 
         module.addComment0("StreamK calculate tile idx and map to WG")
 
@@ -842,6 +828,24 @@ class StreamK(TileProcessingStrategy):
 
         return module
 
+
+    def primedTileBounds(self, writer, kernel, sTmp):
+        """sTmp+1/+2 = start/end of the primed tile, as skTileIndex leaves them.
+
+        The record holds StreamKLocalStart = PersistentIteration - tile start, so
+        the start comes back with one subtract; the end is a padded tile later.
+        sTmp (the tile index) is left unset: only the coordinate decode reads it,
+        and a primed tile skips that.
+        """
+        module = Module("StreamK primed tile bounds")
+        module.add(SSubU32(dst=sgpr(sTmp+1), src0=sgpr("PersistentIteration"), src1=sgpr("StreamKLocalStart"), comment="primed: tile start iteration"))
+        sIpt = writer.acquirePersistentConstSgpr(kernel, "ItersPerTile")
+        if writer.isPersistentConstantsToVgprEnabled(kernel):
+            module.add(VReadfirstlaneB32(dst=sgpr(sIpt), src=vgpr(writer.states.persistentConstVgprs["ItersPerTile"])))
+        sIptPadded = skPaddedItersPerTile(module, kernel, sTmp+2, sIpt, comment="Padded tile stride (whole scale epochs)")
+        module.add(SAddU32(dst=sgpr(sTmp+2), src0=sgpr(sTmp+1), src1=sgpr(sIptPadded), comment="primed: tile end iteration"))
+        writer.releasePersistentConstSgpr(sIpt)
+        return module
 
     def skExtraIters(self, writer, kernel, sSkExtraIters, sTmp):
         # skExtraIters = skTiles * ItersPerTile - SKItersPerWG * skGrid
@@ -3897,8 +3901,18 @@ class StreamKTwoTileDPFirst(StreamK):
 
     def finishStaticTile(self, writer, kernel, tPA, tPB, sTmp):
         module = Module("StreamK static tile completion")
-        # Map SK index to WG
-        module.add(self.tileIndexToWorkGroup(writer, kernel, sTmp))
+        # Map SK index to WG. With a PAP record the WGM remap is part of this
+        # decode (graWorkGroup leaves it), and a primed tile already holds both.
+        decode = Module("StreamK decode tile coordinates")
+        decode.add(self.tileIndexToWorkGroup(writer, kernel, sTmp))
+        if writer.papRecordNames(kernel):
+            mapped = Label(writer.labels.getNameInc("PapPrimedCoordinates"), "")
+            decode.add(self.remapWorkGroups(writer, kernel))
+            module.add(writer.papBranchIfPrimed(kernel, mapped))
+            module.add(decode)
+            module.add(mapped)
+        else:
+            module.add(decode)
 
         # Short circuit if alpha==0 (skip main loop and reading A/B, only do beta * C)
         # To skip main loop in stream-k, we check if this WG is responsible for writing results (ie: WG starts tile)

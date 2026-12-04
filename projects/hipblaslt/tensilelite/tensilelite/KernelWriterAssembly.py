@@ -5012,9 +5012,12 @@ class KernelWriterAssembly(KernelWriter):
     gsuComponent = Component.GSU.find(self)
     module.add(gsuComponent.graWorkGroup(self, kernel))
 
-    # Start of WGM algos
+    # Start of WGM algos. With a PAP record the persistent tile decode applies
+    # the remap itself, so a primed tile skips it with the rest of the decode.
     sgprWGM = "WGM"
-    if len(kernel["SpaceFillingAlgo"]):
+    if self.papRecordNames(kernel):
+      assert kernel["GlobalSplitU"] == 0, "the GSU workgroup split would sit between the decode and its remap"
+    elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
       self.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
       module.add(SpaceFillingCurveWalk(self, kernel, sgprWGM))

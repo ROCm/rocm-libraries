@@ -209,6 +209,9 @@ class _SetupNewTilePapTdmWriter:
     def graWorkGroup(self, *args):
         return self._module("graWorkGroup")
 
+    def papReclaimRecord(self, kernel):
+        pass  # the stubbed graWorkGroup lent no PAP record
+
     def localReadAddresses(self, *args):
         return self._module("localReadAddresses")
 
@@ -420,6 +423,9 @@ class _ClassicPapWrapperWriter:
 
     def papRestoreCurrentTileIdentity(self, kernel, prev_tile, subtile=False):
         return _module_with_comment("papRestoreCurrentTileIdentity", "unit: restore tile")
+
+    def papWriteRecord(self, kernel):
+        return _module_with_comment("papWriteRecord", "unit: write next-tile record")
 
 
 class _StubStreamK:

@@ -7,11 +7,12 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
+from rocisa.register import RegisterPool
 import abc
 
 class PersistentKernelState:
@@ -29,6 +30,10 @@ class PersistentKernelState:
                 yield {name: base + i for i, name in enumerate(names)}
             finally:
                 self.vgprPool.checkIn(base)
+        elif self.papRecordNames(kernel):
+            # The record holds the current identity while the next tile is mapped
+            # in place; the restore then swaps the two (papRestoreCurrentTileIdentity).
+            yield {name: record for record, name in self.papRecordNames(kernel)}
         else:
             with self.allocTmpSgpr(len(names), alignment=1, tag="PAP tile identity") as tmp:
                 yield {name: tmp.idx + i for i, name in enumerate(names)}
@@ -42,10 +47,105 @@ class PersistentKernelState:
 
     def papRestoreCurrentTileIdentity(self, kernel, prevTile, subtile=False):
         module = Module("papRestoreCurrentTileIdentity")
+        if not subtile and self.papRecordNames(kernel):
+            for record, name in self.papRecordNames(kernel):
+                assert prevTile[name] == record
+                module.add(SXorB32(dst=sgpr(name), src0=sgpr(name), src1=sgpr(record), comment="swap: next ^ current"))
+                module.add(SXorB32(dst=sgpr(record), src0=sgpr(name), src1=sgpr(record), comment="PAP record: next %s" % name))
+                module.add(SXorB32(dst=sgpr(name), src0=sgpr(name), src1=sgpr(record), comment="restore current %s after PAP" % name))
+            return module
         move, register = (VReadfirstlaneB32, vgpr) if subtile else (SMovB32, sgpr)
         for name in self.papTileIdentityNames(kernel):
             module.add(move(dst=sgpr(name), src=register(prevTile[name]), comment="restore current %s after PAP" % name))
         return module
+
+    def papRecordNames(self, kernel):
+        """[(record, identity)] SGPR names of the next-tile record, or [] without one.
+
+        PAP decodes the next tile to issue its first loads. The record keeps that
+        decode (the identity the borrow path already lists) until the next tile's
+        head, which copies it instead of decoding again. PersistentPrefetchState
+        bit 0 implies the record holds the tile that group belongs to.
+        Only StaticGrid has one: a queue's next item has its own reservation
+        path, and its PAP mapping does not apply the runtime WGM the head does.
+        Only TDM A+B PAP (gfx1250) has one: buffer-load and subtile PAP on other
+        targets keep the decode at the head. A kernel the record pushes past
+        MaxSgpr is generated again without it (papRecordDisabled).
+        """
+        if not self.papRecordPossible(kernel) or self.papRecordDisabled:
+            return []
+        processing = Component.TileProcessingStrategy.find(self)
+        return [("PapNext" + name, name) for name in processing.tileWork(kernel).borrowedIdentity(kernel)]
+
+    def papRecordPossible(self, kernel):
+        """Whether the kernel takes a next-tile record unless it runs out of SGPRs."""
+        return bool(self.isPrefetchAcrossPersistentEnabled(kernel) and kernel["WorkAssignment"] == "StaticGrid"
+                    and kernel["enableTDMA"] and kernel["enableTDMB"])
+
+    def papWriteRecord(self, kernel):
+        """Copy the next tile's identity, mapped in place, into the record."""
+        module = Module("papWriteRecord")
+        for record, name in self.papRecordNames(kernel):
+            module.add(SMovB32(dst=sgpr(record), src=sgpr(name), comment="PAP record: next %s" % name))
+        return module
+
+    def papReadRecord(self, kernel):
+        """Primed head: take the tile identity PAP decoded."""
+        module = Module("papReadRecord")
+        for record, name in self.papRecordNames(kernel):
+            module.add(SMovB32(dst=sgpr(name), src=sgpr(record), comment="primed: %s from the PAP record" % name))
+        return module
+
+    def papBranchIfPrimed(self, kernel, label, comment="primed: decoded from the PAP record"):
+        module = Module("papBranchIfPrimed")
+        module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="primed by PAP?"))
+        module.add(SCBranchSCC1(labelName=label.getLabelName(), comment=comment))
+        return module
+
+    def papPrimedOrDecode(self, kernel, decode, primedExtra=None, tag="Tile"):
+        """Head: copy the record when PAP primed this tile, else run decode.
+
+        Without a record this is decode alone.
+        """
+        module = Module("papPrimedOrDecode")
+        if not self.papRecordNames(kernel):
+            module.add(decode)
+            return module
+        cold = Label(self.labels.getNameInc("PapCold%s" % tag), "")
+        decoded = Label(self.labels.getNameInc("PapDecoded%s" % tag), "")
+        module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="primed by PAP?"))
+        module.add(SCBranchSCC0(labelName=cold.getLabelName(), comment="cold tile: decode it"))
+        module.add(self.papReadRecord(kernel))
+        if primedExtra is not None:
+            module.add(primedExtra)
+        module.add(SBranch(labelName=decoded.getLabelName(), comment="primed tile is decoded"))
+        module.add(cold)
+        module.add(decode)
+        module.add(decoded)
+        self.papLendRecord(kernel)
+        return module
+
+    def papLendRecord(self, kernel):
+        """Lend the record's SGPRs to the rest of the tile setup, the head having read it.
+
+        The record is live from the next tile's decode (NGLL leaf or PAP issue) to the
+        head that reads it. The setup after the head is the kernel's SGPR peak and
+        reads no record, so its temporaries may use those registers. setupNewTile
+        takes them back (papReclaimRecord) before the code that writes the record.
+        """
+        for record, _ in self.papRecordNames(kernel):
+            self.addSgprVarToPool(record)
+
+    def papReclaimRecord(self, kernel):
+        """End of the tile setup: the record's SGPRs hold the record again."""
+        lent = [record for record, _ in self.papRecordNames(kernel)
+                if record in self.states.freeSgprVarPool]
+        pool = self.sgprPool.getPool()
+        held = sorted({pool[self.sgprs[record]].tag for record in lent
+                       if pool[self.sgprs[record]].status != RegisterPool.Status.Available})
+        assert not held, "PAP record SGPRs lent to the tile setup are still held by %s" % held
+        for record in lent:
+            self.removeSgprVarFromPool(record)
 
     def halfPlrPrefetchAcrossPersistentLabel(self):
       if not hasattr(self.states, "halfPlrPapLabel"):
@@ -524,6 +624,8 @@ class PersistentLoop(Component):
         with writer.allocPapTileIdentity(kernel, subtile=subtile) as previous:
             module.add(writer.papCheckpointCurrentTileIdentity(kernel, previous, subtile=subtile))
             module.add(processing.prefetchAcrossPersistentSetupNextTile(writer, kernel, tPA, tPB, skipLroReset=True))
+            if subtile:
+                module.add(writer.papWriteRecord(kernel))
             rapOuter = writer.states.rapInPapNextTilePrefetch
             writer.states.rapInPapNextTilePrefetch = kernel["ReuseAcrossPersistent"]
             try:

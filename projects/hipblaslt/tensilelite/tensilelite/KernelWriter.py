@@ -864,6 +864,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.db["AssertOnSgprOverflow"] = False
     self.db["PrintStoreRegisterDb"] = False
 
+    # Set while a kernel is generated again without its PAP next-tile record
+    # (_getKernelSource, papRecordNames).
+    self.papRecordDisabled = False
+
     self.labels = LabelManager()
 
     # KernelWriter values
@@ -3644,6 +3648,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if self.states.dcpTokenGate:
           self._dcpAdvanceTokens("Tensor")
 
+    # The head lent the PAP record to this setup (papLendRecord).
+    self.papReclaimRecord(kernel)
     module.addComment2("End setupNewTile")
 
     return module
@@ -13100,7 +13106,29 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   def _getKernelSource(self, kernel: Solution):
     """
     Returns the source of the kernel, either C++ or assembly.
+
+    The PAP next-tile record (papRecordNames) holds SGPRs across the whole tile.
+    A kernel it pushes past MaxSgpr (overflowedResources 2) is generated again
+    without it: the head then decodes every tile, as without a record, and the
+    kernel is kept rather than rejected.
     """
+    self.papRecordDisabled = False
+    snapshot = deepcopy(kernel._state) if self.papRecordPossible(kernel) else None
+    try:
+      return self._getKernelSourceOnce(kernel)
+    except RuntimeError:
+      if snapshot is None or self.states.overflowedResources != 2 or not self.papRecordNames(kernel):
+        raise
+    print2("  PAP next-tile record overflows the SGPRs: generating %s without it" % self.states.kernelName)
+    kernel._state.clear()
+    kernel._state.update(snapshot)
+    self.papRecordDisabled = True
+    try:
+      return self._getKernelSourceOnce(kernel)
+    finally:
+      self.papRecordDisabled = False
+
+  def _getKernelSourceOnce(self, kernel: Solution):
     fileString = ""
     tensorParametersA = {}
     tensorParametersB = {}
