@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Every flag of every public attention problem and spec is refused unless it is a bool.
+"""Every flag of the public attention problems and specs below is refused unless it is a bool.
 
 A caller that builds a spec directly bypasses the dispatch request's checks, so
 each spec refuses a non-bool flag itself: ``bool("false")`` is True, and ``1``
@@ -27,6 +27,7 @@ from kernels.common._fmha_common import FmhaCommonSpec, FmhaShape
 from kernels.common.attention_bwd import AttnBwdSpec
 from kernels.common.attention_bwd_aux import AttnBwdAuxSpec
 from kernels.common.attention_bwd_dq import AttnBwdDqSpec
+from kernels.common.attention_bwd_unified import AttnBwdUnifiedSpec
 from kernels.common.attention_dense_bwd_dq import AttentionDenseBwdDqSpec
 from kernels.common.attention_dense_bwd_spec import AttentionDenseBwdSpec
 from kernels.common.attention_unified import UnifiedAttentionProblem
@@ -80,7 +81,9 @@ _REDUCE = {"head_size": 128, "num_query_heads": 8, "num_kv_heads": 8, "dtype": "
 _TILED_GFX1250 = {**_TILED, "head_size": 64, "block_size": 32, "num_query_heads": 64}
 
 # One valid instance of each public attention problem / spec / request with a
-# bool flag, built with its real constructor.
+# bool flag, built with its real constructor: the public attention dataclasses
+# of kernels/ and dispatch/ that a caller builds directly (internal geometry and
+# capability records are not listed).
 _VALID = {
     "UnifiedAttentionProblem": lambda: UnifiedAttentionProblem(
         total_q=16,
@@ -126,6 +129,7 @@ _VALID = {
     "AttnBwdSpec": lambda: AttnBwdSpec(head_size=128),
     "AttnBwdDqSpec": lambda: AttnBwdDqSpec(head_size=128),
     "AttnBwdAuxSpec": lambda: AttnBwdAuxSpec(head_size=128),
+    "AttnBwdUnifiedSpec": lambda: AttnBwdUnifiedSpec(head_size=128),
     "FmhaCommonSpec": lambda: _COMMON,
     "FmhaBwdSpec": lambda: FmhaBwdSpec(common=_COMMON, seqlen_q=128, seqlen_k=128),
     "FmhaFwdFp8Spec": lambda: FmhaFwdFp8Spec(common=_COMMON),

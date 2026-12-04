@@ -18,7 +18,7 @@ Every kernel instance file defines:
 This module holds the shared primitives for those four chunks, and the one
 refusal of a spec or request flag that is not a ``bool``
 (:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`,
-:func:`require_annotated_bool_fields`).
+:func:`annotated_bool_flag_reasons`, :func:`require_annotated_bool_fields`).
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ __all__ = [
     "WarpTileBlockSizeMixin",
     "align_up",
     "annotated_bool_fields",
+    "annotated_bool_flag_reasons",
     "bool_flag_reason",
     "ceil_div",
     "ceil_div_grid",
@@ -184,19 +185,35 @@ def annotated_bool_fields(cls: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return flags, optional_flags
 
 
-def require_annotated_bool_fields(owner: object) -> None:
-    """:func:`require_bool_fields` on every flag of the dataclass ``owner``.
+def annotated_bool_flag_reasons(owner: object) -> list[str]:
+    """Why each flag of the dataclass ``owner`` cannot be what it holds, in
+    field order (:func:`bool_flag_reason`); empty when every flag can.
 
     The flags are :func:`annotated_bool_fields` of ``type(owner)``: a field
     annotated ``bool`` must be a bool, and one annotated ``bool | None`` a bool
-    or ``None``. For a spec or request ``__post_init__`` whose every flag
-    changes the kernel or its identity: a caller that builds the spec directly,
-    bypassing dispatch, must not turn ``"false"`` (truthy) into a different
-    valid kernel.
+    or ``None``. For a caller that collects every reason (a request's error
+    list); :func:`require_annotated_bool_fields` raises on the first.
     """
     flags, optional_flags = annotated_bool_fields(type(owner))
-    require_bool_fields(owner, *flags)
-    require_bool_fields(owner, *optional_flags, allow_none=True)
+    reasons = [bool_flag_reason(name, getattr(owner, name)) for name in flags]
+    reasons += [
+        bool_flag_reason(name, getattr(owner, name), allow_none=True)
+        for name in optional_flags
+    ]
+    return [reason for reason in reasons if reason is not None]
+
+
+def require_annotated_bool_fields(owner: object) -> None:
+    """Raise ``ValueError`` on the first flag of the dataclass ``owner`` that
+    :func:`annotated_bool_flag_reasons` refuses, naming the owner's class.
+
+    For a spec or request ``__post_init__`` whose every flag changes the kernel
+    or its identity: a caller that builds the spec directly, bypassing
+    dispatch, must not turn ``"false"`` (truthy) into a different valid kernel.
+    """
+    reasons = annotated_bool_flag_reasons(owner)
+    if reasons:
+        raise ValueError(f"{type(owner).__name__} failed - {reasons[0]}")
 
 
 # ---------------------------------------------------------------------
