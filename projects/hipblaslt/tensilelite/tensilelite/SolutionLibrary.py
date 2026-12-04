@@ -528,7 +528,9 @@ class MasterSolutionLibrary:
                 elif d["Library"]["distance"] == "Range":
                     predicate = Properties.Predicate(tag="RangeMatching")
                 elif d["Library"]["distance"] == "MeshBased":
-                    predicate = Properties.Predicate(tag="MeshBasedMatching")
+                    # Regions where the mesh is active, or no value when it is active everywhere.
+                    regions = tuple(tuple(r) for r in d["Library"].get("meshRegions", ()))
+                    predicate = Properties.Predicate(tag="MeshBasedMatching", value=regions or None)
                 else:
                     predicate = Properties.Predicate(tag="GridBasedMatching") # to make different from TruePred
 

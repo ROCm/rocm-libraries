@@ -106,28 +106,10 @@ namespace TensileLite
             std::shared_ptr<MySolution> fallbackRv;
             const bool                  streamK = Debug::Instance().useExperimentalSelection() == 2;
 
-            const bool meshbasedLib = Debug::Instance().useMeshBasedLibrary();
-            bool       hasMeshBased = false;
-            if(meshbasedLib)
-            {
-                for(auto const& r : rows)
-                    if(r.first.value->type() == "MeshBasedMatching")
-                    {
-                        hasMeshBased = true;
-                        break;
-                    }
-            }
-
             // Return exact match immediately; otherwise keep first successful fallback.
             for(auto const& row : rows)
             {
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
-                    continue;
-
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
-                    continue;
-
-                if(hasMeshBased && row.first.value->type() == "PredictionMatching")
                     continue;
 
                 if(!row.first(problem, hardware))
@@ -311,18 +293,6 @@ namespace TensileLite
                 (forceDynamic != 0 && problem.getParams().streamKTileSchedulingMode() != 0);
             const bool                 predictionLib = Debug::Instance().usePredictionLibrary() || effectiveDynamic;
 
-            const bool meshbasedLib = Debug::Instance().useMeshBasedLibrary();
-            bool       hasMeshBased = false;
-            if(meshbasedLib)
-            {
-                for(auto const& r : rows)
-                    if(r.first.value->type() == "MeshBasedMatching")
-                    {
-                        hasMeshBased = true;
-                        break;
-                    }
-            }
-
             for(auto const& row : rows)
             {
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
@@ -331,12 +301,6 @@ namespace TensileLite
                 if(predictionLib
                    && ((row.first.value->type() == "EqualityMatching")
                        || (row.first.value->type() == "RangeMatching")))
-                    continue;
-
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
-                    continue;
-
-                if(hasMeshBased && row.first.value->type() == "PredictionMatching")
                     continue;
 
                 if(row.first(problem, hardware))

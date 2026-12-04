@@ -24,23 +24,40 @@ in the table.
 Enabling HDM selection
 ======================
 
-Set the ``TENSILE_USE_MESHBASED`` environment variable to ``1`` before launching
-your application:
+HDM selection is enabled by default. hipBLASLt checks whether an HDM library
+exists for the current GEMM type. If one exists, HDM is used for kernel
+selection ahead of the other selection libraries. If not, selection falls
+through to the next available library (for example, Origami prediction or the
+free-size fallback). When more than one algorithm is requested, the HDM kernels
+come first and the next library fills the rest of the list.
 
-.. code-block:: bash
-
-   export TENSILE_USE_MESHBASED=1
-
-When enabled, hipBLASLt checks whether an HDM library exists for the current
-GEMM type. If one exists, HDM is used for kernel selection. If not, selection
-falls through to the next available library (for example, Origami prediction or
-the free-size fallback), so enabling the variable is always safe.
-
-To disable HDM selection, unset the variable or set it to ``0``:
+To disable HDM selection, set the ``TENSILE_USE_MESHBASED`` environment variable
+to ``0``. hipBLASLt then selects kernels as if no HDM library existed:
 
 .. code-block:: bash
 
    export TENSILE_USE_MESHBASED=0
+
+Restricting where HDM is active
+===============================
+
+By default an HDM library answers every problem of its GEMM type, using the
+nearest mesh point, and falls back to the next library only when no mesh kernel
+is valid for the problem. The optional ``MeshRegions`` key in the HDM logic file
+(``LibraryType: MeshBased``) limits the sizes the mesh answers:
+
+.. code-block:: yaml
+
+   LibraryType: MeshBased
+   MeshRegions:
+     - {M: [1, 4096], N: [1, 4096], K: [1, 8192], Batch: [1, 1]}
+     - {M: [8192, -1], N: [1, 256]}
+
+Each entry is a box with inclusive ``[min, max]`` bounds for any of ``M``,
+``N``, ``K``, and ``Batch``. A dimension that is left out, or a bound of ``-1``,
+is unbounded. A problem inside any box uses the mesh; a problem outside every box
+skips it and falls through to the next library. Leave the key out to make the
+mesh active everywhere.
 
 Verifying HDM selection is active
 =================================
@@ -51,7 +68,6 @@ tag for each GEMM call:
 
 .. code-block:: bash
 
-   export TENSILE_USE_MESHBASED=1
    export TENSILE_DB=0x8006
 
 When HDM selection is active, the output includes ``[MatchingTag: ContractionSolution::MatchingTag::MeshBased]``:
