@@ -4542,7 +4542,35 @@ struct FmhaFwdKernel
                         EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
                     }
                 };
-                if constexpr(kPipelineName == "qr_tdm" && kPadHeadDimV)
+                // qr_tdm_pingpong's sequence-padded instances: a query tile whole within its
+                // sequence stores O unchecked, as the unpadded instances do (only a
+                // sequence's last tile can be partial; the checks of every access cost
+                // gfx1250 bf16 d128 group mode 3..6%).
+                if constexpr(kPipelineName == "qr_tdm_pingpong" && kPadSeqLenQ && !kPadHeadDimV &&
+                             !(kUseAsyncLdsOStore && PrefillCase))
+                {
+                    if(i_m0 + FmhaPipeline::kM0 <= num_rows_q)
+                    {
+                        auto o_dram_window = make_tile_window(
+                            make_naive_tensor_view<address_space_enum::global>(
+                                o_ptr,
+                                make_tuple(num_rows_q, kargs.hdim_v),
+                                make_tuple(row_stride_o, 1),
+                                number<FmhaPipeline::kAlignmentOacc>{},
+                                number<1>{}),
+                            make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
+                            {i_m0, i_n1});
+                        if constexpr(!detail::epilogue_uses_smem_v<EpiloguePipeline>)
+                            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
+                        else if constexpr(kPipelineDeclaresLds)
+                            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr, nullptr);
+                        else
+                            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr, smem_ptr);
+                    }
+                    else
+                        store_output(number<FmhaPipeline::kAlignmentOacc>{});
+                }
+                else if constexpr(kPipelineName == "qr_tdm" && kPadHeadDimV)
                 {
                     // Keep vector stores for aligned heads, and predicate individual
                     // elements for arbitrary tails and row strides.
