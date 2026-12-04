@@ -33,6 +33,21 @@ engine:
   # dv_split differs by arch, and a device holds one arch).
   knobs: [head_size]
   heuristic: native
+  # Engine predictors (L1, `predict_engine`) per arch estimate the engine's TFLOPS on a
+  # graph. Each records the selector revision of the build it was trained on, which digests
+  # the native ranker and the code identity of the pack-time rocKE kernels: retrain it
+  # (`uhd_gen generate --role predict_engine`, then `uhd_gen promote --role predict_engine`;
+  # uhd_gen README "Regenerating a shipped model") whenever the catalog or the kernels' code
+  # change. A compiler bump within one LLVM flavor moves only its codegen revision, which the
+  # runtime accepts with a warning.
+  heuristics:
+    predict_engine:
+      gfx1100:
+      - 897fbc92-01f6-4da1-9cb4-d3f24ef78b70
+      gfx1101:
+      - 3c0befab-8f9d-46bd-b402-d6deb24dd039
+      gfx1201:
+      - 105b280d-8d30-44c1-bbf2-36fd3fbee332
 
 kmd_fields:
 - name: dtype

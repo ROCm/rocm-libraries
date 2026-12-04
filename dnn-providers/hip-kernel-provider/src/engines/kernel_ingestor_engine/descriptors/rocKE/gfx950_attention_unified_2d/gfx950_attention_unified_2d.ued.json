@@ -21,5 +21,10 @@
     "use_mfma_32x32",
     "use_transposed_qk_32x32"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx950": [
+      "eee47130-6274-4c3b-a234-639819443af8"
+    ]
+  }
 }

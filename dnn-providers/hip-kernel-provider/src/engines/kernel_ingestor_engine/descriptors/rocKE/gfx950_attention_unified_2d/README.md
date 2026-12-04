@@ -61,6 +61,27 @@ agree.
   retrain (the skill's `generate.md`), then the new ids and
   `tools/catalog_fingerprint.py <this bundle>/artifacts/<pack>.kdp.json` in both configs.
 
+## Engine estimate (L1)
+
+The UED also binds `predict_engine` for gfx950: the trained `tflops` model
+`eee47130-6274-4c3b-a234-639819443af8`, under
+`heuristics/800f4c70-d2e0-4a34-ab93-08fb527e2d82/predict_engine/gfx950/tflops/`
+(`heuristic.uhd.json` in git, `model.bin` in DVC, `model.bin.dvc`). It estimates the engine's
+TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine
+with the others; both configs bind it (`engine.heuristics.predict_engine`).
+
+It records the selector revision of the build it was trained on, and that revision digests
+the rankers and the code identity of every rocKE kernel packed at build time. So whenever the
+L2, the KDP or the kernels' code changes, retrain it on a build of the new source, after the
+L2, with hipDNN's UHD tooling: `python -m uhd_gen generate` with `--role
+predict_engine --arch gfx950`, then `python -m uhd_gen promote --role predict_engine --arch
+gfx950` into this bundle (`projects/hipdnn/tools/uhd_gen/README.md`, "Regenerating a shipped
+model"; the `hipdnn-uhd` skill under `projects/hipdnn/tools/ai/skills` walks the same steps).
+Until then the runtime refuses it (the engine reports no estimate) and the
+`TestShippedEnginePredictors` census fails. A compiler bump within one LLVM flavor only
+rebuilds the code objects, which moves its codegen revision instead: the runtime still binds
+it and logs a warning.
+
 ## Files
 
 | File | In | Notes |

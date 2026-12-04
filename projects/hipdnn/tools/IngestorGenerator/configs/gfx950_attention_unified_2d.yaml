@@ -15,12 +15,21 @@ engine:
   heuristic: native
   # Trained sort_kernel_catalog models (tflops, time) for gfx950, beside the native
   # default, and the catalog they were trained on; retrain when it changes
-  # (tests/test_trained_rankers.py, README "Shipping a trained model").
+  # (tests/test_trained_rankers.py, README "Shipping a trained model"). The engine
+  # predictor (L1, `predict_engine`, 6c1a2295) estimates the engine under their pick, and
+  # its selector revision digests them and the code identity of the pack-time rocKE kernels:
+  # retrain it (`uhd_gen generate --role predict_engine`, then `uhd_gen promote --role
+  # predict_engine`; uhd_gen README "Regenerating a shipped model") whenever they, the catalog
+  # or the kernels' code change. A compiler bump within one LLVM flavor moves only its codegen
+  # revision, which the runtime accepts with a warning.
   heuristics:
     sort_kernel_catalog:
       gfx950:
       - af8bdded-7551-437e-82d9-2c2f7c070dca
       - d83da43e-f23a-4216-ba8a-8c047880a8f2
+    predict_engine:
+      gfx950:
+      - eee47130-6274-4c3b-a234-639819443af8
   trained_catalog_sha256:
     gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
 kmd_fields:
