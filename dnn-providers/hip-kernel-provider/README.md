@@ -79,7 +79,8 @@ are destroyed. Eviction or an uncacheable graph requires a new catalog build.
 ### HIP MLops normalization fusion
 
 The HIP MLops batch normalization and RMS normalization engines support
-ReLU, clipped ReLU, and clamp with
+ReLU, clipped ReLU, and clamp (including lower-clip-only ReLU, mapped to
+`CLAMP(lower_clip, std::numeric_limits<float>::max())`) with
 `RELU_FWD` for forward plans or `RELU_BWD` for backward plans. Batch normalization
 forward plans, including training, also accept a fused `IDENTITY` node.
 RMS normalization accepts unary `IDENTITY` in either direction; backward

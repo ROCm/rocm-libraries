@@ -30,7 +30,7 @@ from .descriptors import (
     reachable_generic_ids,
 )
 from .errors import HkpPackError
-from .generic_targets import GenericTargets
+from .generic_targets import GenericTargets, is_generic_shaped
 from .kernel_signature import kernel_signature
 from .kpack_resolver import load_kpack
 
@@ -869,6 +869,37 @@ def offered_engines(flat):
             if any(kdp_survives(k.doc, flat, a) for a in sorted(candidates))
         }
     )
+
+
+def offered_engines_by_arch(flat):
+    """`shipped_engines` over every device `flat` can name, independent of the build's
+    arches: `{arch: [name, ...]}` for each concrete arch a KDP or UKD `arch` list names
+    (a generic expands to its members) and every member of the generic-targets table.
+
+    A shard's answer turns only on its own arch, so for each of these arches it equals
+    `shipped_engines(flat, arches)[arch]` in any build that packs that arch. A binary
+    built once for every target (a test binary TheRock packages as target-neutral) reads
+    this rather than the answer for its own build's arches. An arch named nowhere under
+    `flat` and in no generic is absent; only a wildcard KDP could ship for it.
+    """
+    table = flat.generic_targets
+    devices = set()
+    for generic in table.names():
+        devices.update(table.members(generic))
+    docs = [d.doc for d in flat.ukds()]
+    for k in flat.kdps():
+        docs.append(k.doc)
+        docs.extend(
+            e for e in k.doc.get("kernelDescriptors", []) if isinstance(e, dict)
+        )
+    for doc in docs:
+        for entry in doc.get("arch") or ():
+            if is_generic_shaped(entry):
+                if table.has(entry):
+                    devices.update(table.members(entry))
+            else:
+                devices.add(entry.split(":", 1)[0])
+    return shipped_engines(flat, sorted(devices))
 
 
 def _agreement_inputs(flat, arch):

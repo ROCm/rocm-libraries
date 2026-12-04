@@ -357,7 +357,8 @@ inline constexpr std::array<AttributeSchema, 2> CONVOLUTION_BWD_FILTER_ATTRIBUTE
     {"compute_data_type", ValueKind::ENUM_NAME, false, &readEnumName<&Node::compute_data_type, &EnumNameDataType>},
 }};
 
-inline constexpr std::array<AttributeSchema, 1> CUSTOM_OP_ATTRIBUTES = {{
+inline constexpr std::array<AttributeSchema, 2> CUSTOM_OP_ATTRIBUTES = {{
+    {"declared_flops", ValueKind::INT, true, &readScalar<int64_t, &CustomOpAttributes::declared_flops>},
     {"compute_data_type", ValueKind::ENUM_NAME, false, &readEnumName<&Node::compute_data_type, &EnumNameDataType>},
 }};
 
