@@ -4,7 +4,58 @@ Three variants (`pure_LdaPadded/`, `fused_ldaPadded/`, `fused_ldaK/`), each in i
 category, use the fused problem type (Bias + ScaleAlphaVec, ActivationFuncCall true on every solution), and key
 ExactLogic on [M, N, 1, K] only (no strides).
 
-## 2026-11-27 update: TailFolding retune (`pure_LdaPadded/` logic + tuning) and new `fused_ldaPadded/`
+## 2026-12-04 update: phase-1 retune on develop + #17162 (`pure_LdaPadded/` and `fused_ldaPadded/` logic + tuning)
+
+- **Codegen**: origin/develop 1904ba4513e + PR #17162 (TailFolding for MX / NN / NT / TT / one-wave; merged into develop as a3b17cd4b6d).
+  Logic, tuning and every number below come from that tree. Nothing here needs the unmerged PRs #17246 (PLRwhenLoopIters1) or #17248 (persistent TailFolding).
+  A phase-2 logic built on develop d58ff1ad2a0 + #17246 + #17248 exists locally (7 of 40 sizes change, +0.2..+1.0 % per category) and is **not** in this commit; it waits for those PRs.
+- `fused_ldaK/` is unchanged.
+- **Retune (phase 1)**, per size, one Tensile client run on GPU1/GPU0 (pure GEMM, LDA = LDB = ceil(K/128)*128, rotating buffer 384):
+  - RULER = the 11/27 winner; the full 11/27 candidate set (categories 1-3);
+  - new forks on the 11/27 winner and the best other structures: ClusterDim {1x1, 2x2, 4x2, 4x4 (+1x4 / 2x1 / 4x1 for small grids)} × TDMStoreInst {0,1} × LDSSegmentInterleave {0,1} × TDMFuse {0,1};
+  - every group with SwInstructionPrefetch 1 and 0 (MODE.SCALAR_PREFETCH_EN, #16937);
+  - GlobalSplitU > 1 removed (hang rule), exact duplicates removed.
+- **Cuts (category 4 only)**: no 11/27 full set (RULER only), new forks on 2 structures instead of 4, ClusterDim only 1x1 / 2x2 / 4x2 / 4x4.
+  Category 4 candidates were measured many times 11/12-11/27; the full set is in this directory's git history.
+- **Confirm** (GPU0, Tensile client, cat 1 1000/300/5, cat 2-3 400/160/5, cat 4 100/40/3, median of rounds 1+): RULER, RULER with SIP0 and the top 3 (cat 4: top 2) of the retune,
+  4 runs (forward / reverse order × 2). A candidate replaces RULER only if the median gain is ≥ 1 % **and** all 4 runs are faster.
+  This category: **1 of 10 sizes switched**, the rest keep the 11/27 winner.
+- `pure_LdaPadded/logic`: the 10 winners, fused problem type, ActivationFuncCall true, ExactLogic [M, N, 1, K], same treatment as 11/27 (name stamps / SolutionUID dropped).
+- `fused_ldaPadded/logic`: the same winners built as fused GEMM kernels (Bias [s, B] + ScaleAlphaVec + hipblaslt_all), CompactLoopStore 1, ActivationFuncCall true.
+- `pure_LdaPadded/tuning/<size>.yaml`: the **full** phase-1 candidate config exactly as run (group 1 = RULER; header gives the counts).
+  `fused_ldaPadded/tuning/<size>.yaml`: the same candidates converted to the fused problem type (CompactLoopStore true, ActivationFuncCall true; candidates that became identical are merged).
+
+### Results (GPU0, 2026-12-04)
+
+- **confirm**: pure winner in the confirm run; gain vs the 11/27 winner (RULER) in the same run.
+- **same-run pure / fused**: one Tensile client run per kernel, pure winner and fused kernel back to back in one GPU lock hold, 4 runs (f/r × 2), median;
+  the fused kernel is called as the **pure GEMM problem** (bias / ScaleAlphaVec null, activation none, beta 0). +% = fused faster.
+- **NA hipblaslt-bench**: two hipBLASLt builds of the same tree: NA pure = the pure winners in develop's pure-problem-type Equality file, NA fused = the fused logic of this directory; North-America OOB settings (trig_float, rotating 512, flush, per-size iters),
+  cpp API (use_ext + use_ext_setproblem), LDA = LDB padded, pure problem; median of 2-4 interleaved passes. Every row ran the intended kernel (40/40 per library).
+
+Category mean vs MAIDAS: confirm pure **79.6%**, fused (same-run, pure call) **80.4%**; fused vs pure geomean -0.17% (Tensile client), -0.40% (NA hipblaslt-bench).
+
+| size (MxNxK) | LDA=LDB | sol | MAIDAS us | confirm pure us | vs 11/27 winner | confirm vs MAIDAS | same-run pure us | same-run fused us | fused vs pure | fused vs MAIDAS | NA pure us | NA fused us | winner | key parameters (fused kernel) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 540528x7600x1008 | 1024 | 0 | 2886.03 | 3895.458 | +1.45% | 74.1% | 3878.480 | 3883.652 | -0.13% | 74.3% | 3934.480 | 3941.615 | W:CD2x2:SI0:LSI1:F0:SIP0 | MT256x320x128, CD2_2, TPSN, CLS1, SIP0, LSI1 |
+| 721520x6032x1072 | 1152 | 1 | 3227.64 | 4557.595 | +0.00% | 70.8% | 4534.003 | 4561.760 | -0.61% | 70.8% | 4705.415 | 4738.305 | 11/27 winner (kept) | MT256x320x128, CD1_1, TPSSK, CLS1, SIP1, LSI1 |
+| 315952x3696x1424 | 1536 | 2 | 1153.90 | 1495.355 | +0.00% | 77.2% | 1485.503 | 1485.162 | +0.02% | 77.7% | 1557.735 | 1553.355 | 11/27 winner (kept) | MT256x320x128, CD4_4, TPSN, CLS1, SIP1, LSI1 |
+| 11600x7936x6048 | 6144 | 3 | 338.04 | 410.776 | +0.00% | 82.3% | 391.306 | 392.830 | -0.39% | 86.1% | 425.446 | 426.962 | 11/27 winner (kept) | MT256x320x128, CD2_2, TPSN, CLS1, SIP1, LSI1 |
+| 563008x2192x8080 | 8192 | 4 | 6000.28 | 7478.525 | +0.00% | 80.2% | 7350.573 | 7310.135 | +0.55% | 82.1% | 7114.295 | 7134.310 | 11/27 winner (kept) | MT256x320x128, CD1_1, TPSN, CLS1, SIP1, LSI1 |
+| 411648x3248x5008 | 5120 | 5 | 4031.32 | 4873.965 | +0.00% | 82.7% | 4842.338 | 4856.022 | -0.28% | 83.0% | 4926.275 | 4995.800 | 11/27 winner (kept) | MT256x256x128, CD1_1, TPSN, CLS1, SIP1, LSI1 |
+| 814128x5376x2912 | 2944 | 6 | 7758.79 | 9771.960 | +0.00% | 79.4% | 9694.660 | 9719.080 | -0.25% | 79.8% | 9865.030 | 9872.810 | 11/27 winner (kept) | MT256x320x128, CD1_1, TPSN, CLS1, SIP1, LSI1 |
+| 573776x7936x6512 | 6528 | 7 | 17463.58 | 21046.375 | +0.00% | 83.0% | 21007.225 | 21081.300 | -0.35% | 82.8% | 22378.750 | 22449.750 | 11/27 winner (kept) | MT256x320x128, CD1_1, TPSSK, CLS1, SIP1, LSI0 |
+| 838752x5696x3584 | 3584 | 8 | 10095.91 | 12232.825 | +0.00% | 82.5% | 12180.275 | 12189.950 | -0.08% | 82.8% | 12107.250 | 12190.950 | 11/27 winner (kept) | MT256x288x128, CD4_4, TPSN, CLS1, SIP1, LSI1 |
+| 168464x3200x6368 | 6400 | 9 | 2037.76 | 2437.338 | +0.00% | 83.6% | 2414.695 | 2418.257 | -0.15% | 84.3% | 2361.270 | 2368.540 | 11/27 winner (kept) | MT256x320x128, CD4_2, TPSN, CLS1, SIP1, LSI1 |
+
+### Checks (CPU unless stated)
+
+- TensileCreateLibrary --architecture=gfx1250 on each logic file (develop 1904ba4513e + #17162), every reject logged: pure 0 rejects, 0 codegen failures, fused 0 rejects, 0 codegen failures.
+- Built pure states = the kernels benched in the confirm (names compared); built pure vs fused states differ only in CompactLoopStore / ActivationFuncCall / derived keys (+ the 2 replacements).
+- Tuning: all 20 yamls of this category parse through Tensile's BenchmarkProcess parameter check; expanded group counts = header counts (1010 pure, 1010 fused groups).
+- Validation (GPU, Tensile client, BoundsCheck 3, all elements, seed 1, beta 1): pure, fused EPI (bias + ScaleAlphaVec + relu) and fused NOEPI on the real size (cat 4: M=4096) and 1031/1032x517 × K {real, DepthU+1}, LDA = K and padded: 216 PASSED, 0 FAILED, 84 DID_NOT_SATISFY_ASSERTS (1031-row edge of AssertFree0ElementMultiple > 1 kernels, by design; the 1032 rows pass).
+
+## 2026-11-27 update (`pure_LdaPadded/` and `fused_ldaPadded/` superseded by the 2026-12-04 update above): TailFolding retune (`pure_LdaPadded/` logic + tuning) and new `fused_ldaPadded/`
 
 - **Requires** develop with TailFolding (PR #16312, merged as 0b95005e6af) **plus** the TDMStoreInst PR #15133 (head 4eb56fa3f5a, not merged yet).
   Checked on develop bec78032039 + #15133 4eb56fa3f5a. Under that PR head, TDMStoreInst 1 + AdaptiveGemm 1 is rejected for a pure GEMM, so the TDMStoreInst 1 winners use AdaptiveGemm 0.
