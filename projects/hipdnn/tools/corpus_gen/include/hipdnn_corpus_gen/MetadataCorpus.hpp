@@ -4,6 +4,7 @@
 #pragma once
 
 #include <hipdnn_corpus_gen/DeclaredOracle.hpp>
+#include <hipdnn_corpus_gen/EngineSelection.hpp>
 #include <hipdnn_corpus_gen/GraphBuilderRegistry.hpp>
 #include <hipdnn_corpus_gen/GraphSize.hpp>
 #include <hipdnn_corpus_gen/OperationDirectory.hpp>
@@ -63,9 +64,10 @@ struct OracleTiming
 /// builds for a point, and admits the point only if every one serves it.
 ///
 /// The graph is built, deserialized and finalized once per point and every engine is asked on
-/// it, stopping at the first refusal. @p handle must be live; for the no-engine case use
-/// @ref makeCorpusOracle with `nullptr`. The declared checks (builds, fits @p maxBytes) reuse
-/// @ref buildAdmissible so this oracle and @ref makeDeclaredOracle cannot disagree.
+/// it, stopping at the first refusal (@ref everyEngineServes). @p handle must be live; for the
+/// no-engine case use @ref makeCorpusOracle with `nullptr`. The declared checks (builds, fits
+/// @p maxBytes) reuse @ref buildAdmissible so this oracle and @ref makeDeclaredOracle cannot
+/// disagree.
 /// OracleTiming::queries counts engines asked, so a point two engines both serve counts two.
 inline ProblemOracle makeMetadataOracle(hipdnnHandle_t handle,
                                         std::vector<int64_t> engineIds,
@@ -102,29 +104,31 @@ inline ProblemOracle makeMetadataOracle(hipdnnHandle_t handle,
         try
         {
             detail::OracleGraph graph;
-            const auto restored = graph.deserialize(handle, *built);
-            if(!restored.is_good())
-            {
-                // Counted as a build failure, not an engine refusal: an unreadable graph is
-                // broken for every point.
-                tally.note("deserialize: " + restored.get_message());
-                return false;
-            }
+            const auto load = [&]() {
+                const auto restored = graph.deserialize(handle, *built);
+                if(!restored.is_good())
+                {
+                    // Counted as a build failure, not an engine refusal: an unreadable graph
+                    // is broken for every point.
+                    tally.note("deserialize: " + restored.get_message());
+                    return false;
+                }
 
-            const auto finalized = graph.build_operation_graph(handle);
-            lap(&OracleTiming::loadSeconds, timing);
-            if(!finalized.is_good())
-            {
-                tally.note("build_operation_graph: " + finalized.get_message());
-                return false;
-            }
+                const auto finalized = graph.build_operation_graph(handle);
+                lap(&OracleTiming::loadSeconds, timing);
+                if(!finalized.is_good())
+                {
+                    tally.note("build_operation_graph: " + finalized.get_message());
+                    return false;
+                }
+                return true;
+            };
 
             // Whether an engine serves the graph is the engine descriptor's own question: it
             // finalizes only for an engine the plugins report applicable. Ranking the graph
             // would add what a corpus does not need -- running every heuristic policy per
             // query, and a device query that fails where no device is visible.
-            for(size_t index = 0; index < engineIds.size(); ++index)
-            {
+            const auto ask = [&](size_t index) {
                 if(index > 0 && timing != nullptr)
                 {
                     ++timing->queries;
@@ -133,12 +137,9 @@ inline ProblemOracle makeMetadataOracle(hipdnnHandle_t handle,
                 const auto asked = hipdnn_frontend::detail::createEngineDescriptorForGraph(
                     engine, graph.get_raw_graph_descriptor(), engineIds[index]);
                 lap(&OracleTiming::askSeconds, timing);
-                if(!asked.is_good())
-                {
-                    return false;
-                }
-            }
-            return true;
+                return asked.is_good();
+            };
+            return everyEngineServes(engineIds.size(), load, ask);
         }
         catch(const std::exception& error)
         {

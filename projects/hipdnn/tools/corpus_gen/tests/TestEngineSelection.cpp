@@ -5,12 +5,13 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
 /// @file TestEngineSelection.cpp
 /// @brief The `HIPDNN_DISABLE_ENGINES` value a run sets so its plugins evaluate only the
-///        engines it asks.
+///        engines it asks, and how a point is put to those engines.
 
 using namespace hipdnn_corpus_gen;
 
@@ -64,4 +65,60 @@ TEST(TestEngineSelection, AnEngineTheCallerListsByIdIsNotAddedByName)
               "0x3242D4EFFD14DC02,ASM_SDPA_ENGINE");
     EXPECT_EQ(disabledEngines(loaded, asked, "0x416BD1881C4A0CA"),
               "0x416BD1881C4A0CA,ASM_SDPA_ENGINE");
+}
+
+namespace
+{
+
+/// What everyEngineServes did: how often it prepared the graph, and which engines it asked.
+struct Asked
+{
+    int prepared = 0;
+    std::vector<size_t> engines;
+};
+
+/// Puts a point to engines whose answers are @p serves, preparing it with @p prepares.
+bool askEngines(const std::vector<bool>& serves, Asked& asked, bool prepares = true)
+{
+    return everyEngineServes(
+        serves.size(),
+        [&]() {
+            ++asked.prepared;
+            return prepares;
+        },
+        [&](size_t index) {
+            asked.engines.push_back(index);
+            return serves[index];
+        });
+}
+
+} // namespace
+
+TEST(TestEngineSelection, APointIsServedOnlyIfEveryEngineServesIt)
+{
+    Asked all;
+    EXPECT_TRUE(askEngines({true, true, true}, all));
+    EXPECT_EQ(all.prepared, 1) << "the graph is made once for every engine";
+    EXPECT_EQ(all.engines, (std::vector<size_t>{0, 1, 2}));
+
+    // A refusal past the first engine refuses the point.
+    Asked last;
+    EXPECT_FALSE(askEngines({true, true, false}, last));
+    EXPECT_EQ(last.engines, (std::vector<size_t>{0, 1, 2}));
+}
+
+TEST(TestEngineSelection, TheFirstRefusalEndsTheQuestion)
+{
+    Asked asked;
+    EXPECT_FALSE(askEngines({true, false, true}, asked));
+    EXPECT_EQ(asked.prepared, 1);
+    EXPECT_EQ(asked.engines, (std::vector<size_t>{0, 1}));
+}
+
+TEST(TestEngineSelection, AGraphThatCannotBeMadeIsPutToNoEngine)
+{
+    Asked asked;
+    EXPECT_FALSE(askEngines({true, true}, asked, /*prepares=*/false));
+    EXPECT_EQ(asked.prepared, 1);
+    EXPECT_TRUE(asked.engines.empty());
 }

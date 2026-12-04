@@ -7,13 +7,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
 /// @file EngineSelection.hpp
-/// @brief Which loaded engines a run leaves out of its applicability queries.
+/// @brief Which loaded engines a run leaves out of its applicability queries, and how a point
+/// is put to the engines it asks.
 ///
 /// A plugin answers an engine's applicability question by evaluating every engine it
 /// registered, so a run that asks one engine still pays for all of them. The kernel ingestor
@@ -104,6 +106,29 @@ inline std::string disabledEngines(const std::vector<std::string>& loaded,
         result += name;
     }
     return result;
+}
+
+/// @brief Whether each of the @p engines a run asks serves a point.
+///
+/// @p prepare makes what the engines are asked about (the point's graph) once and says whether
+/// it could; @p ask(index) asks engine @p index about it. The engines are asked in order and
+/// the first refusal ends it: a point is admitted only if every engine serves it, and the
+/// engines after a refusal are not asked. Nothing is asked when @p prepare fails.
+template <typename Prepare, typename Ask>
+bool everyEngineServes(size_t engines, Prepare&& prepare, Ask&& ask)
+{
+    if(!prepare())
+    {
+        return false;
+    }
+    for(size_t index = 0; index < engines; ++index)
+    {
+        if(!ask(index))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace hipdnn_corpus_gen
