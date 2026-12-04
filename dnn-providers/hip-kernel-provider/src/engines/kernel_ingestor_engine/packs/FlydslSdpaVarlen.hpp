@@ -287,14 +287,15 @@ inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, i
 }
 
 /**
- * @brief Whether @p tensor is packed token by token through the table @p offsetUid, with
- *        offsets that count tokens.
+ * @brief Whether @p tensor is packed through the table @p offsetUid, with offsets that count
+ *        tokens.
  *
  * Its ragged offset is @p offsetUid; its `ragged_offset_multiplier` is its own sequence stride,
  * so `offset[b]` is sequence b's first token and `offset[b + 1] - offset[b]` its length, as the
- * kernels read them (AITER's and AOTriton's `cu_seqlens`); and one token's head x head-dim block
- * fits within a sequence stride (RFC 0014's token-major layout, which a BHSD tensor fails).
- * Its batch stride is not read: a packed sequence starts at its offset.
+ * kernels read them (AITER's and AOTriton's `cu_seqlens`). Both token-major `[T, H, D]` and
+ * head-major `[H, T, D]` packings are accepted as long as consecutive tokens do not overlap
+ * (`sequenceStride >= headDim`) and no two elements share an address (elementsDoNotOverlap()
+ * with batch ignored, since a packed tensor's batch stride is not read).
  */
 inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
 {
@@ -304,31 +305,28 @@ inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_
     }
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
+    const int64_t headDim = dims->Get(HEAD_DIM_AXIS);
     const int64_t sequenceStride = strides->Get(SEQ_AXIS);
-    // The callers have checked the strides of every non-unit axis positive, so the span is at
-    // least 1 and so is a sequence stride that covers it.
-    int64_t tokenSpan = 1;
-    for(const uint32_t axis : {HEAD_AXIS, HEAD_DIM_AXIS})
+    if(headDim <= 0 || dims->Get(HEAD_AXIS) <= 0 || dims->Get(SEQ_AXIS) <= 0
+       || sequenceStride < headDim)
     {
-        if(dims->Get(axis) > 1)
-        {
-            tokenSpan += (dims->Get(axis) - 1) * strides->Get(axis);
-        }
+        return false;
     }
-    return sequenceStride >= tokenSpan;
+    return elementsDoNotOverlap(tensor, /*ignoreBatch=*/true);
 }
 
 /**
  * @brief Packed (THD) sequences, or nullopt for a packing the kernels do not read.
  *
- * Served: compact THD, the form hipDNN's ragged reference runs -- Q and O packed through one
- * offset table, K and V through one (the same one, or another), each table
- * isServableRaggedOffsetTensor for the graph's @p batch, each operand isPackedThrough it, and
- * no per-batch lengths or `padding_mask` with it (the reference takes none; cuDNN's ragged
- * operands with lengths is later work). Which engines run it is each kernel matcher's to say.
+ * Served: compact token-major or head-major packed sequences, the form hipDNN's ragged reference
+ * runs -- Q and O packed through one offset table, K and V through one (the same one, or
+ * another), each table isServableRaggedOffsetTensor for the graph's @p batch, each operand
+ * isPackedThrough it, and no per-batch lengths or `padding_mask` with it (the reference takes
+ * none; cuDNN's ragged operands with lengths is later work). Which engines run it is each
+ * kernel matcher's to say.
  * Declined, each a wrong answer rather than an error if it were ignored: an operand left dense
- * beside ragged ones, Q and O (or K and V) through different tables, whose sequences the
- * kernels could not tell apart, offsets that do not count tokens, and a head-major packing.
+ * beside ragged ones, Q and O (or K and V) through different tables, offsets that do not count
+ * tokens, and overlapping token or head strides.
  */
 inline std::optional<SdpaVarlen> servablePackedVarlen(
     const MatchContext& context, const data_objects::SdpaAttributes& attributes, int64_t batch)

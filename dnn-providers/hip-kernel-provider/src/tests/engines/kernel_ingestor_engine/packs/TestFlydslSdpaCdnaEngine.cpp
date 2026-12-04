@@ -900,6 +900,26 @@ TEST(TestFlydslSdpaCdnaPackedGraph, DeclinesARaggedLseUnderDenseOperands)
     EXPECT_FALSE(cdnaGraphMatch(spec).has_value());
 }
 
+TEST(TestFlydslSdpaCdnaPackedGraph, ServesHeadMajorPackedOperands)
+{
+    for(const bool withLengths : {false, true})
+    {
+        SCOPED_TRACE(withLengths ? "with lengths" : "compact");
+        auto spec = cdnaPackedSpec();
+        spec.layout = SdpaLayout::BHSD;
+        if(withLengths)
+        {
+            setPadding(spec, {200, 100}, {150, 256});
+        }
+        EXPECT_TRUE(cdnaGraphMatch(spec).has_value());
+    }
+    auto overlapping = cdnaPackedSpec();
+    overlapping.layout = SdpaLayout::BHSD;
+    overlapping.querySequenceStride = 8;
+    overlapping.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    EXPECT_FALSE(cdnaGraphMatch(overlapping).has_value());
+}
+
 class TestFlydslSdpaCdnaGraphDeclines : public ::testing::TestWithParam<CdnaCase>
 {
 };
