@@ -121,14 +121,11 @@ jobs:
       # TheRock#8985 lands the formal mechanism for per-family presubmit test
       # selection.
       family_overrides: ${{ steps.ci-overrides.outputs.family_overrides }}
-      # RPP owns the cv-libs stage, so cv-libs must be rebuilt instead of copied
-      # from the baseline whenever projects/rpp changes.
-      rpp_changed: ${{ steps.ci-overrides.outputs.rpp_changed }}
     steps:
       # Keyed on the changed paths rather than a derived project list: the
       # latter is a classification that can widen to every configured project
       # or collapse to empty, neither of which means "this change touched
-      # hipBLASLt" (or hipSPARSELt, or RPP).
+      # hipBLASLt" (or hipSPARSELt).
       - name: Resolve CI overrides from changed paths
         id: ci-overrides
         env:
@@ -179,13 +176,6 @@ jobs:
           echo "Resolved family_overrides: ${overrides}"
           echo "family_overrides=${overrides}" >> "$GITHUB_OUTPUT"
 
-          rpp_changed=false
-          if grep -q '^projects/rpp/' <<< "${files}"; then
-            rpp_changed=true
-          fi
-          echo "Resolved rpp_changed: ${rpp_changed}"
-          echo "rpp_changed=${rpp_changed}" >> "$GITHUB_OUTPUT"
-
   setup:
     needs: [ci-env, ci_overrides]
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
@@ -210,7 +200,6 @@ jobs:
       pr_labels: ${{ inputs.pr_labels || '' }}
       # Copy stages with sources outside rocm-libraries from TheRock baseline.
       # Rebuild math-libs, which also includes the ML libraries.
-      # RPP owns cv-libs, so rebuild that stage when projects/rpp changes.
       # Copy prebuilt stages only when the resolved reuse policy provides a
       # baseline run ID. Otherwise, leave this empty for a full stage build.
       prebuilt_stages: >-
@@ -218,11 +207,7 @@ jobs:
           needs.ci-env.outputs.baseline-run-id != '' &&
           (
             inputs.prebuilt_stages ||
-            (
-              needs.ci_overrides.outputs.rpp_changed == 'true' &&
-              'compiler-runtime,emulation,runtime-tests,comm-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg' ||
-              'compiler-runtime,emulation,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg'
-            )
+            'compiler-runtime,emulation,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg'
           ) || ''
         }}
       # Use the baseline selected by the artifact reuse policy above.
