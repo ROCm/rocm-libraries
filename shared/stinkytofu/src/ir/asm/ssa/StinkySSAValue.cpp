@@ -135,6 +135,7 @@ void SSAArena::clear() {
     byId_.push_back(nullptr);
     shape_ = kUnstampedShape;
     liftedClasses_ = RegClassSet::all();
+    liftSettings_ = {};
 }
 
 StinkyOpOperand::~StinkyOpOperand() {

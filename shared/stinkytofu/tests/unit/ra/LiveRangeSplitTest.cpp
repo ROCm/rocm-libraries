@@ -122,6 +122,21 @@ StinkyInstruction* vMov(BasicBlock* bb, int dest) {
     return mov;
 }
 
+/// The moves of one register into another. vMov moves a literal, so in these
+/// kernels they are the split copies a colouring kept.
+size_t registerMoves(const Function& function) {
+    size_t moves = 0;
+    for (const BasicBlock& block : function) {
+        for (const IRBase& ir : block) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr || inst->getUnifiedOpcode() != GFX::v_mov_b32) continue;
+            const StinkyRegister& src = inst->getSrcRegs().front();
+            if (src.isRegister() && !(src == inst->getDestRegs().front())) ++moves;
+        }
+    }
+    return moves;
+}
+
 /// s<sgpr> = v_readfirstlane_b32 v<vgpr>: a read whose result needs no VGPR.
 void readLane(BasicBlock* bb, int sgpr, int vgpr) {
     AsmIRBuilder builder(*bb, kRaTestArch);
@@ -1259,7 +1274,8 @@ TEST_F(LiveRangeSplitTest, WithoutSplittingTheTieIsRefused) {
 TEST_F(LiveRangeSplitTest, AMergeSplitColoursTheTie) {
     // One round: the copy goes in, the lift cuts x from the merge, and the
     // colouring that comes out is verified and applied. x stays in v0, where
-    // it has room, and the copy moves it to v1 for the loop.
+    // it has room, and the copy moves it to v1 for the loop. As the pass does,
+    // allocateRegisters leaves the copy it kept an ordinary move.
     ScopedArchRules rules(fileOf(2));
     buildLoopAfterEntry();
     ASSERT_TRUE(liftForAllocation(*func));
@@ -1270,9 +1286,8 @@ TEST_F(LiveRangeSplitTest, AMergeSplitColoursTheTie) {
     EXPECT_FALSE(func->hasAttachedSSA());
     const std::string ir = physicalIR(*func);
     EXPECT_TRUE(contains(ir, "v1 = \"st.v_mov_b32\"(v0)")) << ir;
-    const std::map<std::pair<uint32_t, uint32_t>, size_t> kept = splitCopiesByPlan(*func);
-    ASSERT_EQ(kept.size(), 1u);
-    EXPECT_EQ(kept.begin()->second, 1u);
+    EXPECT_EQ(registerMoves(*func), 1u) << ir;
+    EXPECT_FALSE(hasSplitCopies(*func));
 }
 
 TEST_F(LiveRangeSplitTest, TheCopiesThePassKeepsAreOrdinaryMoves) {
@@ -1297,7 +1312,8 @@ TEST_F(LiveRangeSplitTest, TheCopiesThePassKeepsAreOrdinaryMoves) {
 TEST_F(LiveRangeSplitTest, GivingUpPutsTheProgramBackWithTheFirstRefusal) {
     // The split frees the merge's register, but x then has none of its own: a
     // value fixed in v0 is live in the entry as well. Nothing splits x again,
-    // so the rounds stop, the copy goes, and the first refusal stands.
+    // so the rounds stop, the copy goes, and the first refusal stands. The
+    // function is lifted again as it was handed, unverified here.
     ScopedArchRules rules(fileOf(2));
     BasicBlock* entry = block("entry");
     BasicBlock* loop = block("loop");
@@ -1315,7 +1331,9 @@ TEST_F(LiveRangeSplitTest, GivingUpPutsTheProgramBackWithTheFirstRefusal) {
     createVAddInBlock(loop, kRaTestArch, 2, 2, 2);
     readLane(exit, 6, 2);
     const std::string before = physicalIR(*func);
-    ASSERT_TRUE(liftForAllocation(*func));
+    LiftAsmRegistersToSSAOptions unverified;
+    unverified.verify = false;
+    ASSERT_TRUE(liftAsmRegistersToAttachedSSA(*func, unverified).hasValue());
 
     CompactingGreedyAllocator allocator;
     const Expected<AllocationResult> plain =
@@ -1327,6 +1345,7 @@ TEST_F(LiveRangeSplitTest, GivingUpPutsTheProgramBackWithTheFirstRefusal) {
                                     "\n  split: tried 1 round(s) and 1 copy, then no split the "
                                     "refusals name is built and allowed; the copies are removed");
     EXPECT_TRUE(func->hasAttachedSSA());
+    EXPECT_FALSE(func->ssaArena().liftSettings().verify);
     EXPECT_FALSE(hasSplitCopies(*func));
     func->clearAttachedSSA();
     EXPECT_EQ(physicalIR(*func), before);
@@ -1365,9 +1384,7 @@ TEST_F(LiveRangeSplitTest, ALocalSplitColoursAValueAroundTheValuesFixedInItsWay)
     ASSERT_NE(in, std::string::npos) << ir;
     ASSERT_NE(out, std::string::npos) << ir;
     EXPECT_LT(in, out) << ir;
-    const std::map<std::pair<uint32_t, uint32_t>, size_t> kept = splitCopiesByPlan(*func);
-    ASSERT_EQ(kept.size(), 1u) << ir;
-    EXPECT_EQ(kept.begin()->second, 2u) << ir;
+    EXPECT_EQ(registerMoves(*func), 2u) << ir;
     EXPECT_NE(ir, before);
 }
 
@@ -1408,9 +1425,7 @@ TEST_F(LiveRangeSplitTest, SplitLoopCopiesBoundsTheCopiesKeptInALoop) {
     const Expected<AllocationResult> coloured =
         allocateRegisters(*func, allocator, splitting(RegisterAllocationOptions::Split::All));
     ASSERT_TRUE(coloured.hasValue()) << coloured.getError();
-    const std::map<std::pair<uint32_t, uint32_t>, size_t> kept = splitCopiesByPlan(*func);
-    ASSERT_EQ(kept.size(), 1u);
-    EXPECT_EQ(kept.begin()->second, 2u);
+    EXPECT_EQ(registerMoves(*func), 2u) << physicalIR(*func);
 }
 
 TEST_F(LiveRangeSplitTest, TheCopyBudgetBoundsWhatIsSplit) {

@@ -1159,6 +1159,17 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
     return Expected<Colouring>::Error(message);
 }
 
+/// The options \p function's SSA was lifted with, so that lifting it again
+/// builds the same SSA. Read them before clearing the SSA, which forgets them.
+LiftAsmRegistersToSSAOptions liftedAs(const Function& function) {
+    const SSAArena& arena = function.ssaArena();
+    LiftAsmRegistersToSSAOptions lift;
+    lift.classes = arena.liftedClasses();
+    lift.verify = arena.liftSettings().verify;
+    lift.allowInferredLiveIns = arena.liftSettings().allowInferredLiveIns;
+    return lift;
+}
+
 /// What splitting did for one function, for the report and the remarks.
 struct SplitRecord {
     /// One split whose copies went in.
@@ -1190,13 +1201,14 @@ struct SplitRecord {
 /// colours it, split and colour again for up to splitRounds rounds.
 ///
 /// Each round inserts the copies of the plans the last refusal made, as long as
-/// they fit what is left of splitCopies, and lifts the edited function again
-/// with the classes it was lifted with. A round that colours is the answer; its
-/// colouring was applied, and colourWith erased the copies it left as moves to
-/// themselves. When no round colours, the copies are erased and, under
-/// \p relift, the function lifted again, which gives back the SSA the pass was
-/// handed; without it the function is left with none, for a caller that lifts
-/// it itself. The first refusal is returned with what splitting tried.
+/// they fit what is left of splitCopies, and lifts the edited function again as
+/// it was lifted, with the same classes and settings. A round that colours is
+/// the answer; its colouring was applied, and colourWith erased the copies it
+/// left as moves to themselves. When no round colours, the copies are erased
+/// and, under \p relift, the function lifted again, which gives back the SSA
+/// the pass was handed; without it the function is left with none, for a
+/// caller that lifts it itself. The first refusal is returned with what
+/// splitting tried.
 /// \p record, when set, receives what splitting planned and did. \p checked is
 /// what checkRequest found for the program as it was handed.
 Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationOptions& options,
@@ -1215,8 +1227,7 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
     split.edits = splitMakesCopies(options) && options.applyToOperands && options.regionEnd.empty();
     if (first.hasValue() || !split.edits) return first;
 
-    LiftAsmRegistersToSSAOptions lift;
-    lift.classes = function.ssaArena().liftedClasses();
+    const LiftAsmRegistersToSSAOptions lift = liftedAs(function);
     std::string stopped;
     bool roundsSpent = false;
     // A round whose colouring keeps too many copies in loops plans nothing
@@ -1331,7 +1342,8 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
 
 /// Colour \p function as colourAndSplit does and, under classes=auto when that
 /// is refused, colour its SGPRs alone, leaving every VGPR as the producer
-/// numbered it. That colouring comes back with the refusal of every class.
+/// numbered it. That colouring comes back with the refusal of every class; a
+/// shadow run that made it gives the function back lifted as it was handed.
 ///
 /// The one driver behind the pass and allocateRegisters, so the two cannot
 /// disagree about what was tried or how a refusal reads.
@@ -1347,16 +1359,16 @@ Expected<Colouring> colourFunction(Function& function, const RegisterAllocationO
     // splitting that gives up need not lift both again first.
     const bool scalarsNext = options.scalarsAlone && options.allocate.contains(RegType::V) &&
                              options.allocate.contains(RegType::S);
-    const RegClassSet handed = function.ssaArena().liftedClasses();
+    const LiftAsmRegistersToSSAOptions handed = liftedAs(function);
     Expected<Colouring> together =
         colourAndSplit(function, options, chain, report, record, std::move(*checked), !scalarsNext);
     if (together.hasValue() || !scalarsNext) return together;
 
     // Lifted alone, the SGPRs colour as classes=s colours them: every VGPR is
     // left physical, so nothing about one can refuse the run.
-    LiftAsmRegistersToSSAOptions lift;
-    function.clearAttachedSSA();
+    LiftAsmRegistersToSSAOptions lift = handed;
     lift.classes = RegClassSet::only(RegType::S);
+    function.clearAttachedSSA();
     Expected<LiftAttachedSSAResult> lifted = liftAsmRegistersToAttachedSSA(function, lift);
     RegisterAllocationOptions scalars = options;
     scalars.allocate = RegClassSet::only(RegType::S);
@@ -1369,14 +1381,24 @@ Expected<Colouring> colourFunction(Function& function, const RegisterAllocationO
     if (alone.hasError()) {
         // Give back the lift the pass was handed.
         function.clearAttachedSSA();
-        lift.classes = handed;
-        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, lift);
+        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, handed);
         std::string message = together.getError() + "\n  SGPRs alone: " +
                               nested(withoutFunctionName(function, alone.getError()));
         if (restored.hasError()) message += "; lifting it again failed: " + restored.getError();
         return Expected<Colouring>::Error(message);
     }
     alone->refusedTogether = together.getError();
+    // A shadow colouring applied nothing, so the SGPR-only lift goes too.
+    if (!options.applyToOperands) {
+        function.clearAttachedSSA();
+        Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, handed);
+        if (restored.hasError()) {
+            return Expected<Colouring>::Error(together.getError() +
+                                              "\n  SGPRs alone: coloured, but lifting it again "
+                                              "failed: " +
+                                              restored.getError());
+        }
+    }
     return alone;
 }
 
@@ -1388,6 +1410,9 @@ Expected<AllocationResult> allocateRegisters(Function& function, RegisterAllocat
     RegisterAllocator* const chain[] = {&allocator};
     Expected<Colouring> colouring = colourFunction(function, options, chain, report, nullptr);
     if (colouring.hasError()) return Expected<AllocationResult>::Error(colouring.getError());
+    // As the pass does, so a later allocation does not take the copies this
+    // one kept for split copies of its own to erase.
+    clearSplitCopyMarks(function);
     return std::move(colouring->result);
 }
 
