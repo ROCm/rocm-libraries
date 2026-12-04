@@ -39,6 +39,13 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             "warmup_negative|--warmup,-1,--help|1|--warmup needs a number of at least 0"
             "iterations_past_int|--max-iterations,4294967296,--help|1|--max-iterations needs a number of at most 2147483647"
             "stability_negative|--stability,-0.1,--help|1|--stability needs a number of at least 0"
+            # --min-timed-ms extends immediate collection's own loop; a sweep has none.
+            "min_timed_not_a_number|--graph,g.fb,--collect-immediate,--min-timed-ms,x|1|--min-timed-ms needs a number"
+            "min_timed_negative|--min-timed-ms,-1,--help|1|--min-timed-ms needs a number of at least 0"
+            "max_timed_iterations_zero|--max-timed-iterations,0,--help|1|--max-timed-iterations needs a number of at least 1"
+            "min_timed_sweep|--graph,g.fb,--sweep,--min-timed-ms,5|1|apply to --collect-immediate only"
+            "max_timed_iterations_sweep|--graph,g.fb,--max-timed-iterations,50|1|apply to --collect-immediate only"
+            "min_timed_cap_below_loop|--graph,g.fb,--collect-immediate,--min-timed-ms,5,--max-timed-iterations,50|1|must be at least --max-iterations"
             "engine_id_unsigned|--engine-id,18446744073709551615,--help|0|Usage:"
             # A workspace limit is a query constraint, which engine-level queries do not take.
             "workspace_limit_collect|--graph,g.fb,--collect-immediate,--workspace-limit,64|1|--workspace-limit"

@@ -20,6 +20,7 @@
 #include <hipdnn_bench/GraphList.hpp>
 #include <hipdnn_bench/InputDomain.hpp>
 #include <hipdnn_bench/NumericalValidation.hpp>
+#include <hipdnn_bench/TimedFloor.hpp>
 #include <hipdnn_bench/VariantPackBuilder.hpp>
 #include <hipdnn_tools/CliArguments.hpp>
 #include <hipdnn_tools/CliNumbers.hpp>
@@ -108,6 +109,9 @@ struct Options
     /// Enough warmup to keep first-run kernel compilation out of the timed loop.
     int warmup = 10;
     float stability = 0.05F;
+    /// Immediate collection only: keep timing past the stability loop up to this floor.
+    hipdnn_bench::TimedFloor timedFloor;
+    bool haveMaxTimedIterations = false;
     std::string problemId;
 
     /// Declared problem parameters as `name=value` pairs, so each row is self-contained.
@@ -144,6 +148,11 @@ void printHelp(const char* program)
         << "  --max-iterations <n>   Ceiling for the stability loop (default 100)\n"
         << "  --warmup <n>           Untimed iterations before timing (default 10)\n"
         << "  --stability <f>        Coefficient-of-variation threshold (default 0.05)\n"
+        << "  --min-timed-ms <f>     With --collect-immediate: after the stability loop, keep\n"
+        << "                         timing until the timings sum to this many ms (default 0,\n"
+        << "                         off); the statistics cover every timing\n"
+        << "  --max-timed-iterations <n>  Ceiling on all timings of one --min-timed-ms\n"
+        << "                         measurement (default 10000)\n"
         << "  --problem-id <s>       Value for the problem column; defaults to the path\n"
         << "  --query <k=v,...>      Declared problem parameters, emitted as q.* columns\n"
         << "  --no-header            Omit the CSV header, for concatenating runs that report\n"
@@ -287,6 +296,15 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         {
             reader.real(options.stability, 0.0);
         }
+        else if(arg == "--min-timed-ms")
+        {
+            reader.real(options.timedFloor.minTimedMs, 0.0);
+        }
+        else if(arg == "--max-timed-iterations")
+        {
+            reader.integer(options.timedFloor.maxTimedIterations, 1);
+            options.haveMaxTimedIterations = true;
+        }
         else if(arg == "--query")
         {
             std::stringstream fields(next());
@@ -343,6 +361,20 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
                                         "--collect-immediate; --problem-id and --query name "
                                         "one graph");
         }
+    }
+    // Only immediate collection runs its own timed loop; a sweep times through the runtime's
+    // autotuner, which has no floor to extend.
+    if((options.timedFloor.minTimedMs > 0.0 || options.haveMaxTimedIterations)
+       && options.engineMode != EngineMode::COLLECT_IMMEDIATE)
+    {
+        throw std::invalid_argument("--min-timed-ms and --max-timed-iterations apply to "
+                                    "--collect-immediate only");
+    }
+    if(options.timedFloor.minTimedMs > 0.0
+       && options.timedFloor.maxTimedIterations < options.maxIterations)
+    {
+        throw std::invalid_argument("--max-timed-iterations caps every timing of a "
+                                    "measurement, so it must be at least --max-iterations");
     }
     if(options.engineMode != EngineMode::NONE)
     {
@@ -763,24 +795,27 @@ hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
         return {};
     };
     const auto onIteration = [](int, float, float, bool) {};
+    // The stability loop, then the --min-timed-ms floor with the same timing function, so a
+    // stall that fails during the extra samples discards the pass like one that fails in it.
+    const auto measure = [&](bool stalled, const auto& timeOnce) {
+        auto measured
+            = hipdnn_frontend::autotune::detail::runUntilStable(options.maxIterations,
+                                                                AutotuneConfig{}.windowSize,
+                                                                options.stability,
+                                                                stalled,
+                                                                timeOnce,
+                                                                onIteration);
+        hipdnn_bench::extendToTimedFloor(measured, options.timedFloor, stalled, timeOnce);
+        return measured;
+    };
     auto quality = hipdnn_frontend::TimingQuality::DEVICE_ONLY;
-    auto outcome = hipdnn_frontend::autotune::detail::runUntilStable(options.maxIterations,
-                                                                     AutotuneConfig{}.windowSize,
-                                                                     options.stability,
-                                                                     /*stalled=*/true,
-                                                                     timeDeviceOnly,
-                                                                     onIteration);
+    auto outcome = measure(/*stalled=*/true, timeDeviceOnly);
     if(outcome.restartUnstalled)
     {
         // The stall could not hold (a watchdog timeout, or a device without stalling): discard
         // the pass and measure again unstalled, as the runtime does.
         quality = hipdnn_frontend::TimingQuality::UNSTALLED;
-        outcome = hipdnn_frontend::autotune::detail::runUntilStable(options.maxIterations,
-                                                                    AutotuneConfig{}.windowSize,
-                                                                    options.stability,
-                                                                    /*stalled=*/false,
-                                                                    timeUnstalled,
-                                                                    onIteration);
+        outcome = measure(/*stalled=*/false, timeUnstalled);
     }
     output["timing_quality"]
         = quality == hipdnn_frontend::TimingQuality::DEVICE_ONLY ? "device_only" : "unstalled";
@@ -790,10 +825,7 @@ hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
     {
         return {hipdnn_frontend::ErrorCode::HIPDNN_BACKEND_ERROR, outcome.errorMessage};
     }
-    output["robustMeanMs"] = hipdnn_data_sdk::utilities::detail::robustMean(outcome.timings);
-    output["min_time_ms"] = *std::min_element(outcome.timings.begin(), outcome.timings.end());
-    output["avg_time_ms"] = hipdnn_data_sdk::utilities::detail::mean(outcome.timings);
-    output["stddev_ms"] = hipdnn_data_sdk::utilities::detail::stddev(outcome.timings);
+    hipdnn_bench::writeTimingStatistics(output, outcome.timings, options.timedFloor);
     // `is_valid` means a measurement was obtained, never numerical correctness (RFC 0019 §8.1).
     output["is_valid"] = true;
     // RFC 0019 §13.2: one selection has nothing to cross-check against, so record null rather
@@ -856,6 +888,7 @@ int runEngineMode(hipdnnHandle_t handle,
                        {"max_iterations", options.maxIterations},
                        {"stability_window", AutotuneConfig{}.windowSize},
                        {"stability_threshold", options.stability}});
+        hipdnn_bench::writeTimedFloorSettings(output, options.timedFloor);
     }
     // Engine inspection is not part of the consumer Graph API, so use the descriptor directly.
     hipdnn_frontend::EnginePrediction description;
