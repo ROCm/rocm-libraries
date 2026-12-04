@@ -12,7 +12,6 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
-#include "MiopenUtils.hpp"
 #include "engines/plans/MiopenPointwiseTensorChecks.hpp"
 
 namespace miopen_plugin::activation_backward_applicability
@@ -31,6 +30,19 @@ constexpr auto OP_NAME = "Activation backward";
 [[noreturn]] void decline(const char* reason)
 {
     throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, reason);
+}
+
+// The plan builder dereferences these pointers later; a missing or null entry must decline here
+// instead of crashing there.
+const TensorAttributes&
+    requireTensor(const std::unordered_map<int64_t, const TensorAttributes*>& tensors, int64_t uid)
+{
+    const auto found = tensors.find(uid);
+    if(found == tensors.end() || found->second == nullptr)
+    {
+        decline("requires every bound tensor to be present");
+    }
+    return *found->second;
 }
 
 // The kernel reads each tensor as one flat array: rank 1 through 4, positive dimensions and at
@@ -134,9 +146,9 @@ void validate(const IGraph& graph)
         decline("requires exactly two input bindings");
     }
     const auto& tensors = graph.getTensorMap();
-    const auto& dy = miopen_utils::findTensorAttributes(tensors, attrs.in_0_tensor_uid());
-    const auto& x = miopen_utils::findTensorAttributes(tensors, *xUid);
-    const auto& dx = miopen_utils::findTensorAttributes(tensors, attrs.out_0_tensor_uid());
+    const auto& dy = requireTensor(tensors, attrs.in_0_tensor_uid());
+    const auto& x = requireTensor(tensors, *xUid);
+    const auto& dx = requireTensor(tensors, attrs.out_0_tensor_uid());
     pointwise_applicability::validatePointwiseIoTensors({&dy, &x, &dx}, OP_NAME);
     checkElementCount(x);
     for(const auto* tensor : {&dy, &x, &dx})

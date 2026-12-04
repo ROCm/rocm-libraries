@@ -259,6 +259,29 @@ TEST(TestMiopenActivationBackwardChecks, DeclinesInputs)
     }
 }
 
+TEST(TestMiopenActivationBackwardChecks, DeclinesNullTensorEntries)
+{
+    const auto fbb = createPointwiseGraph(packed());
+    const GraphWrapper real(fbb.GetBufferPointer(), fbb.GetSize());
+    ASSERT_TRUE(isSupported(real));
+    for(const auto uid : {DY, X, DX})
+    {
+        SCOPED_TRACE(uid);
+        auto tensors = real.getTensorMap();
+        ASSERT_EQ(tensors.count(uid), 1u);
+        tensors[uid] = nullptr;
+        const MockGraph graph;
+        ON_CALL(graph, nodeCount()).WillByDefault(::testing::Return(real.nodeCount()));
+        ON_CALL(graph, hasOnlySupportedAttributes(::testing::_))
+            .WillByDefault(::testing::Return(true));
+        ON_CALL(graph, getNode(::testing::_)).WillByDefault(::testing::ReturnRef(real.getNode(0)));
+        ON_CALL(graph, getNodeWrapper(::testing::_))
+            .WillByDefault(::testing::ReturnRef(real.getNodeWrapper(0)));
+        ON_CALL(graph, getTensorMap()).WillByDefault(::testing::ReturnRef(tensors));
+        EXPECT_FALSE(isSupported(graph));
+    }
+}
+
 TEST(TestMiopenActivationBackwardChecks, AcceptsExactInputAliases)
 {
     for(const auto type : {DataType::FLOAT, DataType::HALF})
