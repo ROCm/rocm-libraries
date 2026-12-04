@@ -862,12 +862,20 @@ namespace TensileLite
 
     size_t ContractionProblemGemm::getAccumulation(Hardware const& hardware, SizeMapping const& sizeMapping, size_t gsu) const
     {
+        return getAccumulation(hardware, sizeMapping, sizeMapping.globalAccumulation, gsu);
+    }
+
+    size_t ContractionProblemGemm::getAccumulation(Hardware const&    hardware,
+                                                   SizeMapping const& sizeMapping,
+                                                   size_t             compiledAccumulation,
+                                                   size_t             gsu) const
+    {
         size_t accumulation = 0;
 
         // If adaptiveGemmGSUA is 0, use the original accumulation
         if(sizeMapping.adaptiveGemmGSUA == 0)
         {
-            accumulation = sizeMapping.globalAccumulation;
+            accumulation = compiledAccumulation;
         }
         // If adaptiveGemmGSUA is not 0, use the adaptive accumulation
         else
@@ -912,13 +920,13 @@ namespace TensileLite
             }
             else
             {
-                accumulation = sizeMapping.globalAccumulation; // Default
+                accumulation = compiledAccumulation; // Default
             }
 
             static const char* envStr = std::getenv("TENSILE_ADAPTIVE_GEMM_LOG");
             if(envStr != NULL)
                 std::cout << "[AdaptiveGemmGSUA] accumulation is calculated: " << accumulation
-                          << " from original " << sizeMapping.globalAccumulation << std::endl;
+                          << " from original " << compiledAccumulation << std::endl;
         }
 
         return accumulation;

@@ -62,8 +62,25 @@ TEST(EnumStringsTest, CustomWorkspaceTypeRoundTrips)
         static_cast<int>(CustomWorkspaceType::CustomWorkspaceType_Count));
 }
 
+TEST(EnumStringsTest, GlobalAccumulationRoundTrips)
+{
+    verifyRoundTrip<GlobalAccumulation>(
+        static_cast<int>(GlobalAccumulation::GlobalAccumulation_Count));
+}
+
+TEST(EnumStringsTest, GlobalAccumulationKeepsItsOnDiskNumbers)
+{
+    EXPECT_EQ(static_cast<int>(GlobalAccumulation::None), 0);
+    EXPECT_EQ(static_cast<int>(GlobalAccumulation::SingleBuffer), 1);
+    EXPECT_EQ(static_cast<int>(GlobalAccumulation::MultipleBuffer), 2);
+    EXPECT_EQ(static_cast<int>(GlobalAccumulation::MultipleBufferSingleKernel), 3);
+    EXPECT_EQ(static_cast<int>(GlobalAccumulation::PartialsBuffer), 4);
+}
+
 TEST(EnumStringsTest, NamesAreTheEnumeratorSpelling)
 {
+    EXPECT_EQ(toString(GlobalAccumulation::MultipleBufferSingleKernel),
+              "MultipleBufferSingleKernel");
     EXPECT_EQ(toString(CustomArgSemantic::MagicShiftItersPerTile), "MagicShiftItersPerTile");
     EXPECT_EQ(toString(CustomGridSize::StreamKWithBatch), "StreamKWithBatch");
     EXPECT_EQ(toString(CustomWorkspaceType::StreamKWithReduction), "StreamKWithReduction");

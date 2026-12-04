@@ -2514,6 +2514,40 @@ namespace TensileLite
         return cache.value();
     }
 
+    WorkspaceRouting
+        ContractionSolution::workspaceRouting(GlobalAccumulation              resolvedAccumulation,
+                                              size_t                          gsu,
+                                              PersistentLaunchSettings const& launch) const
+    {
+        WorkspaceRouting routing;
+
+        if(!sizeMapping.isStreamK())
+        {
+            if(gsu > 1)
+            {
+                const bool singleWSD
+                    = resolvedAccumulation == GlobalAccumulation::SingleBuffer
+                      && (problemType.computeType != problemType.dType
+                          || problemType.activationType != ActivationType::None);
+                const bool multipleBuffer
+                    = resolvedAccumulation == GlobalAccumulation::MultipleBuffer;
+                const bool singleKernel
+                    = resolvedAccumulation == GlobalAccumulation::MultipleBufferSingleKernel;
+                routing.useWsC      = singleWSD || multipleBuffer;
+                routing.useWsD      = singleWSD || multipleBuffer || singleKernel;
+                routing.useWsStride = !singleKernel;
+            }
+        }
+        else if(launch.reduction == origami::reduction_t::parallel)
+        {
+            routing.useWsC      = true;
+            routing.useWsD      = true;
+            routing.useWsStride = true;
+        }
+
+        return routing;
+    }
+
     template <bool T_Debug>
     KernelInvocation ContractionSolution::generateCustomCall(ContractionSolution::Problem const& problem,
                                                 ContractionInputs const&            inputs,
@@ -2552,9 +2586,14 @@ namespace TensileLite
         uint32_t autoGsuVal = calculateAutoGSU(problem, &hardware);
         uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
         // Runtime-effective accumulation mode; AdaptiveGemmGSUA can downgrade this from
-        // the solution's compiled sizeMapping.globalAccumulation (e.g. MBSK -> MultipleBuffer
-        // for small/low-tile problems).
-        size_t adaptiveGlobalAccumulation = problem.getAccumulation(hardware, sizeMapping, gsu);
+        // the kernel's compiled customKernel.globalAccumulation (e.g. MBSK -> MultipleBuffer
+        // for small/low-tile problems). Every accumulation decision below, and the
+        // output-conversion launch in solve(), follow this value so they agree.
+        const auto adaptiveGlobalAccumulation = static_cast<GlobalAccumulation>(
+            problem.getAccumulation(hardware,
+                                    sizeMapping,
+                                    static_cast<size_t>(customKernel.globalAccumulation),
+                                    gsu));
 
         rv.workGroupSize.x = customKernel.threads.x;
         rv.workGroupSize.y = customKernel.threads.y;
@@ -2697,16 +2736,13 @@ namespace TensileLite
         uint32_t debugPattern = 0xDB000001;
         bool appendedInternalArgs = false;
 
-        // For multi-buffer GSU and Stream-K parallel reduction, the kernel
-        // writes to the GSU/SK workspace and expects strides derived from
-        // d.sizes() (matching the legacy `strideW_D`/`strideW_C` layout used
-        // in singleCallArgs on develop).  Outside those modes the regular
-        // tensor strides apply.
-        bool gsuWSStride
-            = gsu > 1 && sizeMapping.globalAccumulation != 3 && !sizeMapping.isStreamK();
-        bool skWSStride
-            = sizeMapping.isStreamK() && launch.reduction == origami::reduction_t::parallel;
-        bool useWSStride = gsuWSStride || skWSStride;
+        // A GSU launch other than MultipleBufferSingleKernel, and a Stream-K
+        // parallel reduction, expect strides derived from d.sizes() (matching the
+        // legacy `strideW_D`/`strideW_C` layout used in singleCallArgs on develop),
+        // whether or not C and D themselves are redirected to the workspace.
+        // Otherwise the regular tensor strides apply.
+        const WorkspaceRouting routing = workspaceRouting(adaptiveGlobalAccumulation, gsu, launch);
+        const bool         useWSStride = routing.useWsStride;
         size_t startStrideCD = problemType.useInitialStridesCD ? 0 : 1;
         const bool usesDataParallelArgsV1 = internalArgsSupport.persistentLoopArgsVersion == 1;
         const size_t descriptorStrideAB = usesDataParallelArgsV1 && problemType.useInitialStridesAB ? 0 : 1;
@@ -3070,20 +3106,7 @@ namespace TensileLite
                     break;
                 case CustomArgSemantic::AddressC:
                 {
-                    bool useWsC = false;
-                    if(gsu > 1 && !sizeMapping.isStreamK())
-                    {
-                        bool singleWSD = (sizeMapping.globalAccumulation == 1
-                            && (problemType.computeType != problemType.dType
-                                || problemType.activationType != ActivationType::None));
-                        if((singleWSD || sizeMapping.globalAccumulation == 2)
-                            && sizeMapping.globalAccumulation != 3)
-                            useWsC = true;
-                    }
-                    if(sizeMapping.isStreamK()
-                       && launch.reduction == origami::reduction_t::parallel)
-                        useWsC = true;
-                    if(useWsC)
+                    if(routing.useWsC)
                         rv.args.template append<void const*>("AddressC", inputs.ws);
                     else
                         rv.args.template append<void const*>(
@@ -3094,20 +3117,7 @@ namespace TensileLite
                 }
                 case CustomArgSemantic::AddressD:
                 {
-                    bool useWsD = false;
-                    if(gsu > 1 && !sizeMapping.isStreamK())
-                    {
-                        bool singleWSD = (sizeMapping.globalAccumulation == 1
-                            && (problemType.computeType != problemType.dType
-                                || problemType.activationType != ActivationType::None));
-                        if(singleWSD || sizeMapping.globalAccumulation == 2
-                           || sizeMapping.globalAccumulation == 3)
-                            useWsD = true;
-                    }
-                    if(sizeMapping.isStreamK()
-                       && launch.reduction == origami::reduction_t::parallel)
-                        useWsD = true;
-                    if(useWsD)
+                    if(routing.useWsD)
                         rv.args.template append<void const*>("AddressD", inputs.ws);
                     else
                         rv.args.template append<void const*>(
@@ -3217,7 +3227,9 @@ namespace TensileLite
                     // separate kernel and the pointer must be null.
                     rv.args.template append<void const*>(
                         "Synchronizer",
-                        adaptiveGlobalAccumulation == 3 ? inputs.Synchronizer : nullptr);
+                        adaptiveGlobalAccumulation == GlobalAccumulation::MultipleBufferSingleKernel
+                            ? inputs.Synchronizer
+                            : nullptr);
                     break;
                 case CustomArgSemantic::DebugBuffer:
                     rv.args.template append<void const*>("DebugBuffer", nullptr);
