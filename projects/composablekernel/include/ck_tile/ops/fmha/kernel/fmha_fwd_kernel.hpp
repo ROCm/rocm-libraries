@@ -2172,15 +2172,18 @@ struct FmhaFwdKernel
             // rows within an XCD, MapFmhaFwdXcdCausalWorkgroup) under its admission, at any
             // head dim (gfx1250 bf16, 2048 rows, 256..512 (batch, head) rows, causal and
             // window 1024: d64 -1..-9%, d128 -2..-17%, d192 -7..-19%; shorter rows and
-            // windows of 128 keys 0..-2%).
-            if constexpr(kPipelineName == "qr_tdm_pingpong" && sizeof(QDataType) == 2)
+            // windows of 128 keys 0..-2%). FP8 (not MX) takes it from 4 Q tiles on (fp8bf16,
+            // causal and window 512: 512..2048 rows 0..-5%; 256 rows were 1..5% slower).
+            if constexpr(kPipelineName == "qr_tdm_pingpong" &&
+                         QScaleEnum != BlockAttentionQuantScaleEnum::MX)
             {
-                using XcdConfig = FmhaFwdXcdCausalConfig;
+                using XcdConfig              = FmhaFwdXcdCausalConfig;
+                constexpr index_t kMinQTiles = sizeof(QDataType) == 2 ? 2 : 4;
                 if(CK_TILE_XCD_REMAP_NUM_XCDS == XcdConfig::kCount && features.uniform_lengths &&
                    kargs.seqlen_q == kargs.seqlen_k && kargs.window_size_right == 0 &&
                    grid.num_v_tiles == 1 && kargs.nhead_ratio_qk == 1 &&
                    (grid.num_batches * grid.num_heads) % XcdConfig::kRowDivisor == 0 &&
-                   grid.num_qv_tiles > 1 && grid.num_qv_tiles <= XcdConfig::kMaxQTiles)
+                   grid.num_qv_tiles >= kMinQTiles && grid.num_qv_tiles <= XcdConfig::kMaxQTiles)
                 {
                     const auto tile =
                         FmhaFwdBroadcastTileIndex(MapFmhaFwdXcdCausalWorkgroup(grid, block));
