@@ -33,7 +33,7 @@ TheRock CI runs Linux and Windows builds and tests for nightly jobs, pushes to d
 
 TheRock CI builds using `rocm-libraries` at HEAD with TheRock build system. For testing, we test using TheRock's [`fetch_test_configurations.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/fetch_test_configurations.py) along with [ROCm test machines](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/amdgpu_family_matrix.py).
 
-For pull requests and pushes to `develop`, TheRock's [`configure_external_repo_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_external_repo_ci.py) reads [`repos-config.json`](../.github/repos-config.json) to determine which projects changed and which tests to run:
+For pull requests and pushes to `develop`, TheRock's [`configure_multi_arch_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_multi_arch_ci.py) reads [`repos-config.json`](../.github/repos-config.json) to determine which projects changed and which tests to run:
 - If a change is made to CI configuration or otherwise requires broader coverage, all projects are built and all tests are run.
 - If a change is made to `projects/*` or `shared/*`, only the affected projects are built and tested.
 - Paths listed in [`skip-ci-config.toml`](../.github/skip-ci-config.toml) do not trigger a build.
