@@ -1709,10 +1709,10 @@ def build_attention_dense(
     # Bias on, runtime-shape D128 at the 128/64 tile (the catalog's): the x4 loads
     # are issued as a group, apart from the arithmetic that uses them (see add_bias
     # and the loop body). runtime_shape already excludes paged K/V. The default
-    # 256/64 tile keeps the loads where the arithmetic is: its loop already waited
-    # for them once, and grouped it measured slower on LLVM 22 (cause not
-    # measured; on LLVM 20 it would also leave a single VGPR of headroom). An
-    # explicit iglp_opt mode owns the loop's scheduling, so it keeps the old order.
+    # 256/64 tile keeps the loads where the arithmetic is: its loop already waits
+    # for them once, and grouped it would leave a single VGPR of headroom on LLVM
+    # 20. An explicit iglp_opt mode owns the loop's scheduling, so it keeps the
+    # old order.
     HOIST_BIAS_LOADS = (
         USE_BIAS
         and BIAS_X4
@@ -2102,7 +2102,7 @@ def build_attention_dense(
             # the 8 bias loads behind its own vmcnt(0). Issued here as one group,
             # after the vmcnt/barrier above and before QK, they overlap the QK LDS
             # reads and MFMAs, and the steady loop keeps a single vmcnt(0). The
-            # fence is part of the measured form. Only the kernels HOIST_BIAS_LOADS
+            # kernel was only validated with the fence. Only the kernels HOIST_BIAS_LOADS
             # names do this: every other kernel's IR stays byte-identical. Every
             # loop phase (masked and window ones too) comes through here;
             # add_bias's own group (vecs=None) is only the prologue's tile 0.

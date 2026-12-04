@@ -8,8 +8,8 @@ loads of a KV tile were then each serialized behind their own ``s_waitcnt vmcnt(
 (8-9 per iteration of the steady loop). The kernel now issues all eight in one group
 after the loop's ``vmcnt`` wait and barrier, before QK reads LDS, behind
 ``sched_barrier(0)`` (``HOIST_BIAS_LOADS`` in ``attention_dense.py``), for the
-catalog's 128/64 tile only: the default 256/64 tile measured slower grouped (LLVM 22)
-and keeps its loads where they were.
+catalog's 128/64 tile only: the default 256/64 tile already waits for its loads once
+and keeps them where they were.
 
 This module guards the IR (no compiler): in every KV loop body of the D128 bias
 kernels at the 128/64 tile the eight loads precede the first ``sched.barrier(i32 0)``,
