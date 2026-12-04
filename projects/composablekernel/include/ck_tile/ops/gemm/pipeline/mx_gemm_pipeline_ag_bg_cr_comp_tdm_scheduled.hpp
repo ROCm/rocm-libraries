@@ -953,9 +953,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         }
 
         /// RegisterScales: every K step's A and B words of the tile at k0. A K step past the last
-        /// reads the last (it scales no WMMA), so every load stays inside the scale tensor. Then
-        /// gl2_address_wait, so that a WMMA whose accumulators the register allocator places in
-        /// the loads' offset VGPRs cannot overwrite them before the loads have read them.
+        /// reads the last (it scales no WMMA), so every load stays inside the scale tensor. The
+        /// buffer loads count in loadcnt, so LLVM's waitcnt pass keeps each write of their offset
+        /// VGPRs behind them.
         CK_TILE_DEVICE ScaleWords LoadScales(index_t k0) const
         {
             ScaleWords w;
@@ -965,7 +965,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 LoadScaleWords<true>(w.a[s], k_step);
                 LoadScaleWords<false>(w.b[s], k_step);
             });
-            gl2_address_wait();
             return w;
         }
 
@@ -993,7 +992,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// tiles. Rows that neither hold whole lines nor divide one (FP6 rows: 96, 192 or 384 B)
         /// take ceil(row / line) lines per row, counted back from the tile's last byte
         /// (the policy's GetGl2DataLines and GetGl2DataOffset). Past the end of K the tile ClampK
-        /// loads is prefetched again.
+        /// loads is prefetched again. Each prefetch is followed by gl2_address_wait on its address,
+        /// so that no instruction overwrites the address before the prefetch has read it.
         template <index_t AheadParity>
         CK_TILE_DEVICE void prefetch_for_tdm_cluster(index_t k_ahead) const
         {
@@ -1099,6 +1099,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         }
                     });
                     amd_global_prefetch<mx_tdm_scheduled::kGl2PrefetchCoherence>(pointer);
+                    gl2_address_wait(pointer);
                 });
             }
             else
@@ -1121,33 +1122,34 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                                                                             kGl2Distance * kTileK);
         }
 
-        /// s_wait_alu depctr_vm_vsrc(0): every memory instruction issued so far has read its VGPR
-        /// operands. Under expert scheduling the kernel keeps a write of a VGPR behind any memory
-        /// instruction that reads it. LLVM inserts this wait when a VALU overwrites a register a
-        /// GL2 prefetch reads, but not when a WMMA does, and with GroupLdsReads the register
-        /// allocator may give a pending prefetch's address registers to WMMA accumulators: each
-        /// group of GroupLdsReads' GL2 prefetches ends with it, and so does each tile's LoadScales
-        /// (RegisterScales), whose buffer loads read offset VGPRs.
-        CK_TILE_DEVICE static void gl2_address_wait()
+        /// s_wait_alu depctr_vm_vsrc(0) on a GL2 prefetch's address: every memory instruction
+        /// issued so far has read its VGPR operands. Under expert scheduling LLVM's waitcnt pass
+        /// places this wait before a write of a VGPR that a pending memory instruction reads, but
+        /// leaves it out when the write waits for one counter at zero (s_wait_dscnt 0, say) and
+        /// only that counter's instructions are pending. A GL2 prefetch is in no counter: a write
+        /// over its address after s_wait_dscnt 0 gets no wait, and the prefetch may take its
+        /// address from the new value. The address is the wait's operand, so its VGPRs stay live up
+        /// to the wait and no instruction before it is given them. The scheduler may move the wait
+        /// down to the next memory instruction, volatile asm or sched_barrier(0) (a sched_fence
+        /// with a mask does not hold inline asm); the address keeps its VGPRs until then. Inline
+        /// asm: no builtin issues s_wait_alu.
+        CK_TILE_DEVICE static void gl2_address_wait(const void* address)
         {
-#if defined(__gfx12__)
-            asm volatile("s_wait_alu 0xff83"); // depctr_vm_vsrc(0)
+#if defined(__gfx125__)
+            asm volatile("s_wait_alu depctr_vm_vsrc(0)" ::"v"(address));
+#else
+            ignore = address;
 #endif
         }
 
         /// The GL2 prefetch ahead of tile k0, then (with local prefetch) the wait and barrier that
         /// publish tile k0 + 1 before its first read.
         /// Gl2: the GL2 prefetch is here, not a region earlier (gl2_early).
-        /// Gl2AddressWait: gl2_address_wait follows the GL2 prefetch (GroupLdsReads).
-        template <index_t StaticParity, bool Gl2 = true, bool Gl2AddressWait = false>
+        template <index_t StaticParity, bool Gl2 = true>
         CK_TILE_DEVICE void publish_next_tile(index_t k0) const
         {
             if constexpr(Gl2)
-            {
                 PrefetchAhead<StaticParity>(k0);
-                if constexpr(Gl2AddressWait && kGl2Distance != 0)
-                    gl2_address_wait();
-            }
             sched_fence<kBarrierFence>();
             if constexpr(kPrefetchLdsRead)
             {
@@ -1382,7 +1384,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// step the groups read the next tile's K step 0, and the refill follows group 0 (its
         /// s_wait_dscnt counts group 0's reads); with kSplitCluster the refill's arrival is at the
         /// top of the step (publish_next_tile) and its wait and TDM follow the step's WMMAs.
-        /// gl2_address_wait follows each GL2 prefetch.
         template <index_t Steps, index_t StaticParity>
         CK_TILE_DEVICE void k_tile_grouped(AccTile& acc,
                                            ATile& a_tile,
@@ -1406,17 +1407,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     // is at the publish, else in gl2_early's step below.
                     if constexpr(gl2_at_publish<Steps>)
                         refill = prepare_fill(k0, parity);
-                    publish_next_tile<StaticParity, gl2_at_publish<Steps>, true>(k0);
+                    publish_next_tile<StaticParity, gl2_at_publish<Steps>>(k0);
                 }
                 if constexpr(gl2_early<Steps, step>)
                 {
                     PrefetchAhead<StaticParity>(k0);
+                    // The step's WMMAs and LDS reads stay below the GL2 prefetches. Their address
+                    // waits are inline asm, which this fence does not hold: they may move below
+                    // WMMAs.
                     if constexpr(kGl2Distance != 0)
-                    {
-                        // No WMMA moves above the wait.
-                        gl2_address_wait();
                         sched_fence<kAluMayCross>();
-                    }
                     refill = prepare_fill(k0, parity);
                 }
                 step_wait<kReadsPerStep>();
@@ -1669,8 +1669,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 [&](auto ahead) {
                     prefetch_for_tdm_cluster<decltype(ahead)::value % 2>(ahead * kTileK);
                 });
-            if constexpr(kGroupLdsReads && kGl2Distance > kLdsBuffers)
-                gl2_address_wait();
             // RegisterScales: tile 0's scale words; each tile then loads the next one's.
             ScaleWords words{};
             if constexpr(kRegisterScales)

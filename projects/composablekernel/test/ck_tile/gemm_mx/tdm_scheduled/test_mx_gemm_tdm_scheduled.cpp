@@ -576,6 +576,28 @@ TEST(MxGemmTdmScheduled, Fp6TilesAndOutputs)
         512, 512, 2048);
 }
 
+// FP6 with direct reads (no PrefetchLdsRead), scales in LDS and the GL2 prefetch: 128x128x256 1x4
+// on a 4x4 cluster, distance 4, no SplitBLdsRead, regions not interleaved, edges along M; 4 x 16
+// tiles and 24 K tiles (TailNumber::Two) and 25 (One). Each K step reads its fragments into VGPRs
+// the register allocator may also give to a GL2 prefetch's address: the prefetch must read its
+// address before they are overwritten, else it prefetches at an address made of fragment data.
+TEST(MxGemmTdmScheduled, Fp6DirectReadsGl2Prefetch)
+{
+    using Fp6DirectGl2 = Kernel<pk_fp6x16_t,
+                                pk_fp6x16_t,
+                                bf16_t,
+                                128,
+                                128,
+                                256,
+                                1,
+                                4,
+                                16,
+                                Tu<4, 4, 4, false, false, false>,
+                                Shape<true, false, 0>>;
+    for(const index_t K : {6144, 6400})
+        check<Fp6DirectGl2>(512, 2048, K);
+}
+
 // The tile after the K loop reads no next tile and refills no buffer. Each schedule variant with
 // a K tail after an odd and an even whole-tile count, one whole tile included; SplitB without a
 // cluster is the variant whose refill waited on the next tile's reads.
