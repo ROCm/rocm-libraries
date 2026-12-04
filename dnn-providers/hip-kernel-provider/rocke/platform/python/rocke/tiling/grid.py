@@ -1,0 +1,139 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Grid atoms (A7): the tile order of the workgroups and the wave layout (AICK-3607, WP6).
+
+`BlockMap` maps the workgroup id to the `(tile_m, tile_n)` index of the output tile it computes.
+It is the tile order of the four baseline GEMM kernels:
+
+1. `pid = block_id_y * tiles_n + block_id_x`.
+2. XCD remap: the hardware sends consecutive workgroups to different compute dies (XCDs). When the
+   tile count is a multiple of the XCD count, `pid = (pid % xcds) * (total / xcds) + pid / xcds`
+   gives each die a contiguous range of tiles, so the tiles of one die share operand rows in its L2.
+   The XCD count comes from `DeviceProfile`; the kernel holds no die count.
+3. Grouped order: `group_m` tile rows form a group, which the workgroups walk column by column.
+   `group_m = 0` keeps the launch order (`block_id_y`, `block_id_x`).
+
+`WaveGrid` maps the thread id to `(wave, lane, wave_m, wave_n)` for `waves_m x waves_n` waves.
+
+Both have a host-side form (`tile_of`, `coords`) for tests and models, and an IR form (`emit`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Tuple
+
+from .device import DeviceProfile
+
+__all__ = ["BlockMap", "WaveGrid"]
+
+
+@dataclass(frozen=True)
+class BlockMap:
+    """Tile order for a `tiles_m x tiles_n` grid of output tiles.
+
+    **group_m** is the number of tile rows per group (0: launch order).
+    **device** gives the XCD count for the remap.
+    """
+
+    tiles_m: int
+    tiles_n: int
+    group_m: int
+    device: DeviceProfile
+
+    def __post_init__(self) -> None:
+        if self.tiles_m < 1 or self.tiles_n < 1:
+            raise ValueError(
+                f"tile grid must be at least 1 x 1, got {self.tiles_m} x {self.tiles_n}"
+            )
+        if self.group_m < 0:
+            raise ValueError(f"group_m must be >= 0, got {self.group_m}")
+
+    @classmethod
+    def for_problem(
+        cls,
+        M: int,
+        N: int,
+        tile_m: int,
+        tile_n: int,
+        group_m: int,
+        device: DeviceProfile,
+    ) -> "BlockMap":
+        return cls(-(-M // tile_m), -(-N // tile_n), group_m, device)
+
+    @property
+    def total(self) -> int:
+        return self.tiles_m * self.tiles_n
+
+    @property
+    def xcd_remap(self) -> bool:
+        """Whether the remap applies: several dies and a tile count that they divide."""
+        xcds = self.device.xcd_count
+        return bool(self.group_m) and xcds > 1 and self.total % xcds == 0
+
+    def grid(self) -> Tuple[int, int]:
+        """The launch grid `(x, y)`: `(tiles_n, tiles_m)`."""
+        return self.tiles_n, self.tiles_m
+
+    # -- host side --------------------------------------------------------------------------------
+    def tile_of(self, block_x: int, block_y: int) -> Tuple[int, int]:
+        """`(tile_m index, tile_n index)` of the workgroup `(block_x, block_y)`."""
+        if not self.group_m:
+            return block_y, block_x
+        pid = block_y * self.tiles_n + block_x
+        if self.xcd_remap:
+            xcds = self.device.xcd_count
+            pid = (pid % xcds) * (self.total // xcds) + pid // xcds
+        width = self.group_m * self.tiles_n
+        first_m = (pid // width) * self.group_m
+        group_rows = min(self.tiles_m - first_m, self.group_m)
+        within = pid % width
+        return first_m + within % group_rows, within // group_rows
+
+    # -- IR side ----------------------------------------------------------------------------------
+    def emit(self, b: Any) -> Tuple[Any, Any]:
+        """IR values `(tile_m index, tile_n index)` of this workgroup."""
+        if not self.group_m:
+            return b.block_id_y(), b.block_id_x()
+        c = b.const_i32
+        pid = b.add(b.mul(b.block_id_y(), c(self.tiles_n)), b.block_id_x())
+        if self.xcd_remap:
+            xcds = self.device.xcd_count
+            pid = b.add(
+                b.mul(b.mod(pid, c(xcds)), c(self.total // xcds)), b.div(pid, c(xcds))
+            )
+        width = self.group_m * self.tiles_n
+        first_m = b.mul(b.div(pid, c(width)), c(self.group_m))
+        group_rows = b.smin(b.sub(c(self.tiles_m), first_m), c(self.group_m))
+        within = b.mod(pid, c(width))
+        return b.add(first_m, b.mod(within, group_rows)), b.div(within, group_rows)
+
+    def origin(self, b: Any, tile_m: int, tile_n: int) -> Tuple[Any, Any]:
+        """IR values of the first row and column of this workgroup's output tile."""
+        tm, tn = self.emit(b)
+        return b.mul(tm, b.const_i32(tile_m)), b.mul(tn, b.const_i32(tile_n))
+
+
+@dataclass(frozen=True)
+class WaveGrid:
+    """`waves_m x waves_n` waves of `wave` lanes; wave `w` sits at `(w / waves_n, w % waves_n)`."""
+
+    waves_m: int
+    waves_n: int
+    wave: int = 64
+
+    @property
+    def threads(self) -> int:
+        return self.waves_m * self.waves_n * self.wave
+
+    def coords(self, tid: int) -> Tuple[int, int, int, int]:
+        w, lane = divmod(tid, self.wave)
+        return w, lane, w // self.waves_n, w % self.waves_n
+
+    def emit(self, b: Any, tid: Any) -> Tuple[Any, Any, Any, Any]:
+        """IR values `(wave, lane, wave_m, wave_n)` of thread `tid`."""
+        c = b.const_i32
+        wave = b.div(tid, c(self.wave))
+        lane = b.mod(tid, c(self.wave))
+        return wave, lane, b.div(wave, c(self.waves_n)), b.mod(wave, c(self.waves_n))

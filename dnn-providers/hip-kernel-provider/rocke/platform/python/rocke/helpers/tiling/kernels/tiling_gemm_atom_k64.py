@@ -16,6 +16,9 @@ State:
 |     | hand-written `s_waitcnt`: its loads write registers, so LLVM inserts the waits.            |
 | 3   | global loads, LDS writes and reads, the K split of a read, the MFMA call: `RegStagedTileCopy`, |
 |     | `MmaOperandReader` (`rocke.tiling.copy`), `KPack`, `MmaAtom` (`rocke.tiling.mma_atom`)       |
+| 5   | the loop body placement: `SlabPipeline`, `Placement` (`rocke.tiling.pipeline`)              |
+| 6   | tile order and wave layout: `BlockMap`, `WaveGrid` (`rocke.tiling.grid`); the die count comes |
+|     | from `DeviceProfile`. Epilogue: `LdsStagedStore`, `DirectStore` (`rocke.tiling.epilogue`)   |
 """
 
 from __future__ import annotations
@@ -27,6 +30,9 @@ from rocke.tiling.sync import barrier
 from rocke.tiling.copy import MmaOperandReader, RegStagedTileCopy
 from rocke.tiling.mma_atom import KPack, MmaAtom
 from rocke.tiling.pipeline import Placement, SlabPipeline
+from rocke.tiling.device import DeviceProfile
+from rocke.tiling.epilogue import AccLayout, DirectStore, LdsStagedStore, Wave
+from rocke.tiling.grid import BlockMap, WaveGrid
 
 
 @checked_budget
@@ -41,7 +47,7 @@ def build_atom_k64(
     waves_m: int = 2,
     waves_n: int = 2,
     group_m: int = 8,
-    xcds: int = 8,
+    device: DeviceProfile | None = None,
     split: int = 0,
     dsw_at: int = 2,
     fence: bool = True,
@@ -65,6 +71,10 @@ def build_atom_k64(
     """
     from rocke.core.ir import F16, F32, FP8E4M3, I32, IRBuilder, PtrType
 
+    if device is None:
+        raise ValueError(
+            "build_atom_k64 needs device=DeviceProfile(...): the tile order reads its die count"
+        )
     if tile_k not in (64, 128):
         raise ValueError(f"tile_k must be 64 or 128 -- {tile_k}")
     nh = tile_k // 32  # K halves of 32 per slab
@@ -108,33 +118,13 @@ def build_atom_k64(
     c_ptr = b.param("C", PtrType(F16, "global"), noalias=True, writeonly=True, align=16)
     b.param("M", I32)
     b.param("N", I32)
-    k_param = b.param("K", I32)
+    b.param("K", I32)
 
     c = b.const_i32
     tid = b.thread_id_x()
-    wave = b.div(tid, c(64))
-    lane = b.mod(tid, c(64))
-    wm = b.div(wave, c(waves_n))
-    wn = b.mod(wave, c(waves_n))
-
-    tiles_n, tiles_m = -(-N_LEN // tile_n), -(-M_LEN // tile_m)
-    if group_m:
-        total = tiles_n * tiles_m
-        pid = b.add(b.mul(b.block_id_y(), c(tiles_n)), b.block_id_x())
-        if xcds > 1 and total % xcds == 0:
-            pid = b.add(
-                b.mul(b.mod(pid, c(xcds)), c(total // xcds)), b.div(pid, c(xcds))
-            )
-        width = group_m * tiles_n
-        first_m = b.mul(b.div(pid, c(width)), c(group_m))
-        group_rows = b.smin(b.sub(c(tiles_m), first_m), c(group_m))
-        within = b.mod(pid, c(width))
-        tile_m_idx = b.add(first_m, b.mod(within, group_rows))
-        tile_n_idx = b.div(within, group_rows)
-    else:
-        tile_m_idx, tile_n_idx = b.block_id_y(), b.block_id_x()
-    m_macro = b.mul(tile_m_idx, c(tile_m))
-    n_macro = b.mul(tile_n_idx, c(tile_n))
+    wave, lane, wm, wn = WaveGrid(waves_m, waves_n).emit(b, tid)
+    block_map = BlockMap.for_problem(M_LEN, N_LEN, tile_m, tile_n, group_m, device)
+    m_macro, n_macro = block_map.origin(b, tile_m, tile_n)
 
     # LDS: one buffer, rows of 64 f16 (128 B). Chunk `ch` (16 B) of row `r` sits at chunk `ch ^ (r & 7)`.
     a_elems = tile_m * tile_k + scratch_a
@@ -176,8 +166,9 @@ def build_atom_k64(
         return bound_a.store_ops(b, vals[:n_ld_a]) + bound_b.store_ops(b, vals[n_ld_a:])
 
     # LDS -> registers: lane l reads row l % 16, chunk 4 * part + l // 16 of every 16-row block.
-    r16 = b.mod(lane, c(16))  # the epilogue (WP6) still uses the lane row and K group
-    g = b.div(lane, c(16))
+    r16, g = AccLayout(m_sub, n_sub).lane_coords(
+        b, lane
+    )  # the epilogue's lane coordinates
     reader_a, reader_b = MmaOperandReader(tile_a), MmaOperandReader(tile_b)
     lane_offs = reader_a.lane_offsets(b, lane)
     rd = [
@@ -293,95 +284,15 @@ def build_atom_k64(
         b.scf_yield(*accs, *fa0n, *fb0n, *(pf if depth == 2 else []))
 
     res = list(outer.results)
+    acc = AccLayout(m_sub, n_sub)
+    w = Wave(wm, wn, warp_m, warp_n, r16, g)
     if epilogue == "lds":
-        # Transpose through LDS. Row `n` of the C tile is M-contiguous: tile_m * 2 bytes.
-        pitch = tile_m + 8  # elements; 16 B pad against bank conflicts
-        chunks = tile_m // 8
-        pn = min(tile_n, (lds_elems // pitch) // 16 * 16)  # tile columns per pass
-        if pn < 16:
-            raise ValueError("epilogue: LDS too small for one 16-column pass")
-        n_pass = -(-tile_n // pn)
-        for ps in range(n_pass):
-            p0 = ps * pn
-            rows_p = min(pn, tile_n - p0)
-            barrier(b)  # the previous reads of LDS are done
-            for mi in range(m_sub):
-                for nj in range(n_sub):
-
-                    def write(mi=mi, nj=nj):
-                        row = b.add(b.add(b.mul(wn, c(warp_n)), c(nj * 16 - p0)), r16)
-                        col = b.add(
-                            b.add(b.mul(wm, c(warp_m)), b.mul(g, c(4))), c(mi * 16)
-                        )
-                        v = b.vec_cast_f32_to(res[mi * n_sub + nj], F16)
-                        b.smem_store_vN(lds, [b.add(b.mul(row, c(pitch)), col)], v, 4)
-
-                    if n_pass == 1:
-                        write()
-                        continue
-                    base_n = b.add(b.mul(wn, c(warp_n)), c(nj * 16))
-                    with b.scf_if(b.cmp_ge(base_n, c(p0))):
-                        with b.scf_if(b.cmp_lt(base_n, c(p0 + rows_p))):
-                            write()
-            barrier(b)
-            total = rows_p * chunks  # 16-byte pieces in this pass
-            for it in range(-(-total // n_thr)):
-                flat = b.add(tid, c(it * n_thr))
-                row = b.div(flat, c(chunks))
-                cchunk = b.mod(flat, c(chunks))
-                n_g = b.add(b.add(n_macro, c(p0)), row)
-                m_g = b.add(m_macro, b.mul(cchunk, c(8)))
-
-                def read_store(row=row, cchunk=cchunk, n_g=n_g, m_g=m_g):
-                    v = b.smem_load_vN(
-                        lds,
-                        b.add(b.mul(row, c(pitch)), b.mul(cchunk, c(8))),
-                        dtype=F16,
-                        n=8,
-                    )
-                    idx = b.add(b.mul(n_g, c(M_LEN)), m_g)
-                    b.global_store_vN(c_ptr, idx, v, 8, align=16)
-
-                conds = []
-                if (it + 1) * n_thr > total:
-                    conds.append(b.cmp_lt(flat, c(total)))
-                if ragged:
-                    conds += [b.cmp_lt(n_g, c(N_LEN)), b.cmp_lt(m_g, c(M_LEN))]
-                if not conds:
-                    read_store()
-                elif len(conds) == 1:
-                    with b.scf_if(conds[0]):
-                        read_store()
-                elif len(conds) == 2:
-                    with b.scf_if(conds[0]):
-                        with b.scf_if(conds[1]):
-                            read_store()
-                else:
-                    with b.scf_if(conds[0]):
-                        with b.scf_if(conds[1]):
-                            with b.scf_if(conds[2]):
-                                read_store()
-        b.ret()
-        return b.kernel, mma
-    m_lane = b.add(b.add(m_macro, b.mul(wm, c(warp_m))), b.mul(g, c(4)))
-    n_lane = b.add(b.add(n_macro, b.mul(wn, c(warp_n))), r16)
-    base = b.add(b.mul(n_lane, c(M_LEN)), m_lane)
-    for mi in range(m_sub):
-        for nj in range(n_sub):
-
-            def store(mi=mi, nj=nj):
-                v = b.vec_cast_f32_to(res[mi * n_sub + nj], F16)
-                b.global_store_vN(
-                    c_ptr, b.add(base, c(nj * 16 * M_LEN + mi * 16)), v, 4, align=8
-                )
-
-            if not ragged:
-                store()
-                continue
-            m0 = b.add(b.add(m_macro, b.mul(wm, c(warp_m))), c(mi * 16))
-            n0 = b.add(b.add(n_macro, b.mul(wn, c(warp_n))), c(nj * 16))
-            with b.scf_if(b.cmp_lt(m0, c(M_LEN))):
-                with b.scf_if(b.cmp_lt(n0, c(N_LEN))):
-                    store()
+        LdsStagedStore(
+            acc, M_LEN, N_LEN, F16, ragged, tile_m, tile_n, lds_elems, n_thr
+        ).emit(b, c_ptr, lds, res, m_macro, n_macro, tid, w)
+    else:
+        DirectStore(acc, M_LEN, N_LEN, F16, ragged).emit(
+            b, c_ptr, res, m_macro, n_macro, w
+        )
     b.ret()
     return b.kernel, mma

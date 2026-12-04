@@ -47,7 +47,11 @@ CONFIGS = [
 
 def _code_object(builder, size, arch, cfg, tmp_path, name):
     from rocke.helpers.compile import compile_kernel
+    from rocke.tiling.device import DeviceProfile
 
+    if builder is build_atom_k64:
+        dev = DeviceProfile(304, 8) if arch == "gfx942" else DeviceProfile(256, 8)
+        cfg = dict(cfg, device=dev)
     kernel, _ = builder(
         size, size, 4096 if not cfg.get("f8") else 2048, arch=arch, **cfg
     )
@@ -89,6 +93,11 @@ def test_atom_k64_keeps_the_hot_loop_of_the_control(arch, size, cfg, tmp_path):
     assert _mnemonics(atom) == _mnemonics(control)
 
 
+def test_atom_k64_needs_a_device_profile():
+    with pytest.raises(ValueError, match="DeviceProfile"):
+        build_atom_k64(1024, 1024, 1024, arch="gfx942", tile_m=64, tile_n=64)
+
+
 def _gpu_arch():
     hip = pytest.importorskip(
         "rocke.runtime.hip_module", reason="rocke HIP runtime required"
@@ -116,6 +125,10 @@ def _gpu_arch():
             dict(tile_m=192, tile_n=192, waves_m=4, waves_n=2, depth=2),
         ),
         ((1008, 1008, 1024), dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2)),
+        (
+            (1008, 1008, 1024),
+            dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2, epilogue="direct"),
+        ),
         (
             (1040, 1056, 512),
             dict(tile_m=128, tile_n=112, waves_m=4, waves_n=1, tile_k=128, ld_span=0.9),

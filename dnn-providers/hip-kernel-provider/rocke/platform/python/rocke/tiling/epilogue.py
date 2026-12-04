@@ -1,0 +1,221 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Epilogue movers (A3 R2G movers, the tail of the pipeline) and the cast atom (AICK-3607, WP6).
+
+The accumulators of a wave are `m_sub x n_sub` matrix atoms of 16 x 16. In the kernel convention
+of the tiling GEMMs (A and B swapped, C stored with M contiguous), lane `l` of atom `(mi, nj)` holds
+4 consecutive M values: M `mi * 16 + 4 * (l // 16) .. + 3` at N `nj * 16 + l % 16`. `AccLayout`
+states this layout once; the movers read it.
+
+| Mover            | Atoms                         | Store width | Use                                     |
+|------------------|-------------------------------|-------------|-----------------------------------------|
+| `DirectStore`    | `cast` + `R2G(8)`             | 8 bytes     | no LDS needed                           |
+| `LdsStagedStore` | `cast` + `R2L(8)`, `L2R(16)`, `R2G(16)` | 16 bytes | full 16-byte rows of C; gfx942 K64 |
+
+Both clip rows and columns past `M` and `N` when the grid is ragged. `LdsStagedStore` cuts the tile
+into passes of N columns when the LDS buffer is smaller than the padded tile.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, List, Sequence
+
+from .sync import barrier
+
+__all__ = ["cast", "AccLayout", "DirectStore", "LdsStagedStore"]
+
+
+def cast(b: Any, value: Any, dtype: Any) -> Any:
+    """Elementwise cast of an f32 fragment to `dtype` (f16 or bf16)."""
+    return b.vec_cast_f32_to(value, dtype)
+
+
+@dataclass(frozen=True)
+class AccLayout:
+    """The accumulators of one wave: `m_sub x n_sub` atoms of `atom x atom`, `per_lane` M values per lane."""
+
+    m_sub: int
+    n_sub: int
+    atom: int = 16
+    per_lane: int = 4
+
+    def lane_coords(self, b: Any, lane: Any):
+        """`(n in atom, M group)` of lane `lane`: N = lane % atom, M = per_lane * (lane // atom)."""
+        c = b.const_i32
+        return b.mod(lane, c(self.atom)), b.div(lane, c(self.atom))
+
+    def index(self, mi: int, nj: int) -> int:
+        return mi * self.n_sub + nj
+
+
+def _guarded(b: Any, conds: Sequence[Any], body: Callable[[], None]) -> None:
+    if not conds:
+        body()
+        return
+    with b.scf_if(conds[0]):
+        _guarded(b, conds[1:], body)
+
+
+@dataclass(frozen=True)
+class _Wave:
+    """Where one wave's accumulators sit: wave index, wave tile, lane coordinates."""
+
+    wm: Any
+    wn: Any
+    warp_m: int
+    warp_n: int
+    r16: Any  # N within the atom
+    g: Any  # M group within the atom
+
+
+@dataclass(frozen=True)
+class DirectStore:
+    """Store each lane's 4 M values straight to C (`(N, M)` row-major, M contiguous)."""
+
+    acc: AccLayout
+    M: int
+    N: int
+    dtype: Any
+    ragged: bool
+
+    def emit(
+        self, b: Any, c_ptr: Any, res: List[Any], m_macro: Any, n_macro: Any, w: _Wave
+    ) -> None:
+        c = b.const_i32
+        a = self.acc
+        m_lane = b.add(
+            b.add(m_macro, b.mul(w.wm, c(w.warp_m))), b.mul(w.g, c(a.per_lane))
+        )
+        n_lane = b.add(b.add(n_macro, b.mul(w.wn, c(w.warp_n))), w.r16)
+        base = b.add(b.mul(n_lane, c(self.M)), m_lane)
+        for mi in range(a.m_sub):
+            for nj in range(a.n_sub):
+
+                def store(mi=mi, nj=nj):
+                    v = cast(b, res[a.index(mi, nj)], self.dtype)
+                    b.global_store_vN(
+                        c_ptr,
+                        b.add(base, c(nj * a.atom * self.M + mi * a.atom)),
+                        v,
+                        a.per_lane,
+                        align=8,
+                    )
+
+                if not self.ragged:
+                    store()
+                    continue
+                m0 = b.add(b.add(m_macro, b.mul(w.wm, c(w.warp_m))), c(mi * a.atom))
+                n0 = b.add(b.add(n_macro, b.mul(w.wn, c(w.warp_n))), c(nj * a.atom))
+                _guarded(b, [b.cmp_lt(m0, c(self.M)), b.cmp_lt(n0, c(self.N))], store)
+
+
+@dataclass(frozen=True)
+class LdsStagedStore:
+    """Transpose the tile through LDS, then store full 16-byte rows of C.
+
+    **tile_m**, **tile_n** are the workgroup tile. **lds_elems** is the LDS buffer size in elements
+    (the mover reuses the mainloop buffer). **pad** elements per LDS row avoid bank conflicts.
+    **threads** is the workgroup size.
+    """
+
+    acc: AccLayout
+    M: int
+    N: int
+    dtype: Any
+    ragged: bool
+    tile_m: int
+    tile_n: int
+    lds_elems: int
+    threads: int
+    pad: int = 8
+
+    @property
+    def pitch(self) -> int:
+        return self.tile_m + self.pad
+
+    @property
+    def columns_per_pass(self) -> int:
+        pn = min(self.tile_n, (self.lds_elems // self.pitch) // 16 * 16)
+        if pn < 16:
+            raise ValueError("LdsStagedStore: LDS too small for one 16-column pass")
+        return pn
+
+    @property
+    def passes(self) -> int:
+        return -(-self.tile_n // self.columns_per_pass)
+
+    def emit(
+        self,
+        b: Any,
+        c_ptr: Any,
+        lds: Any,
+        res: List[Any],
+        m_macro: Any,
+        n_macro: Any,
+        tid: Any,
+        w: _Wave,
+    ) -> None:
+        c = b.const_i32
+        a = self.acc
+        pitch, chunks = self.pitch, self.tile_m // 8
+        pn, n_pass = self.columns_per_pass, self.passes
+        for ps in range(n_pass):
+            p0 = ps * pn
+            rows_p = min(pn, self.tile_n - p0)
+            barrier(b)  # the previous reads of LDS are done
+            for mi in range(a.m_sub):
+                for nj in range(a.n_sub):
+
+                    def write(mi=mi, nj=nj):
+                        row = b.add(
+                            b.add(b.mul(w.wn, c(w.warp_n)), c(nj * a.atom - p0)), w.r16
+                        )
+                        col = b.add(
+                            b.add(b.mul(w.wm, c(w.warp_m)), b.mul(w.g, c(a.per_lane))),
+                            c(mi * a.atom),
+                        )
+                        v = cast(b, res[a.index(mi, nj)], self.dtype)
+                        b.smem_store_vN(
+                            lds, [b.add(b.mul(row, c(pitch)), col)], v, a.per_lane
+                        )
+
+                    if n_pass == 1:
+                        write()
+                        continue
+                    base_n = b.add(b.mul(w.wn, c(w.warp_n)), c(nj * a.atom))
+                    _guarded(
+                        b,
+                        [b.cmp_ge(base_n, c(p0)), b.cmp_lt(base_n, c(p0 + rows_p))],
+                        write,
+                    )
+            barrier(b)
+            total = rows_p * chunks  # 16-byte pieces in this pass
+            for it in range(-(-total // self.threads)):
+                flat = b.add(tid, c(it * self.threads))
+                row = b.div(flat, c(chunks))
+                cchunk = b.mod(flat, c(chunks))
+                n_g = b.add(b.add(n_macro, c(p0)), row)
+                m_g = b.add(m_macro, b.mul(cchunk, c(8)))
+
+                def read_store(row=row, cchunk=cchunk, n_g=n_g, m_g=m_g):
+                    v = b.smem_load_vN(
+                        lds,
+                        b.add(b.mul(row, c(pitch)), b.mul(cchunk, c(8))),
+                        dtype=self.dtype,
+                        n=8,
+                    )
+                    idx = b.add(b.mul(n_g, c(self.M)), m_g)
+                    b.global_store_vN(c_ptr, idx, v, 8, align=16)
+
+                conds = []
+                if (it + 1) * self.threads > total:
+                    conds.append(b.cmp_lt(flat, c(total)))
+                if self.ragged:
+                    conds += [b.cmp_lt(n_g, c(self.N)), b.cmp_lt(m_g, c(self.M))]
+                _guarded(b, conds, read_store)
+
+
+Wave = _Wave
+__all__.append("Wave")

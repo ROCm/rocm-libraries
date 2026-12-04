@@ -1863,6 +1863,9 @@ def run_general(
     # kernel M = original N, kernel N = original M (operands swapped).
     if cfg.pop("atom_k64", False):
         from .tiling_gemm_atom_k64 import build_atom_k64 as builder
+        from rocke.dispatch.device_profile import device_profile
+
+        cfg.setdefault("device", device_profile(arch))
     elif cfg.pop("k64", False):
         from .tiling_gemm_gfx942 import build_gfx942_gemm_k64 as builder
     elif cfg.pop("gfx942", False):
