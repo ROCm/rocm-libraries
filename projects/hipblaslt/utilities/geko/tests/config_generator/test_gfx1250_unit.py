@@ -113,12 +113,12 @@ _FLAT_CD_SHAPES = [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]]
 
 
 def test_gfx1250_ga_cluster_dim_flat_by_default() -> None:
-    """Default policy emits a fixed flat list and marks it inactive (no coupling)."""
+    """Default policy emits a fixed flat list, active but not coupled."""
     profile = g1250_opt.GFX1250GAParams(_cfg(dt="H"))
     ctx = SizeContext(M=128, N=128, B=1, K=128)
     fp = profile.cluster_dim(ctx)
     assert fp.values == _FLAT_CD_SHAPES
-    assert not fp.active
+    assert fp.active
 
 
 def test_gfx1250_ga_cluster_dim_coupled_policy_emits_hardware_shapes() -> None:
@@ -296,8 +296,10 @@ def test_drop_mi_group_gsu_dedupes_despite_differing_comment_metadata() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _ga_pp(arch: str = "gfx1250") -> g1250_pp.GFX1250GAPostProcessor:
-    return g1250_pp.GFX1250GAPostProcessor(_cfg(arch=arch, dt="H"))
+def _ga_pp(arch: str = "gfx1250", **overrides) -> g1250_pp.GFX1250GAPostProcessor:
+    cfg = _cfg(arch=arch, dt="H")
+    cfg.update(overrides)
+    return g1250_pp.GFX1250GAPostProcessor(cfg)
 
 
 def test_couple_cluster_dim_noop_without_active_cluster_dim() -> None:
@@ -321,7 +323,7 @@ def test_couple_cluster_dim_noop_without_active_cluster_dim() -> None:
 
 
 def test_couple_cluster_dim_expands_mi_groups_per_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    pp = _ga_pp()
+    pp = _ga_pp(ClusterDimPolicy="coupled")
     monkeypatch.setattr(
         base_pp.MIDesign,
         "calculate_mfma_parameters",
@@ -369,7 +371,7 @@ def _coupled_shapes(mi: list, source_swap=None, entry_source_swap=None) -> list:
     if entry_source_swap is not None:
         entry["SourceSwap"] = entry_source_swap
     ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
-    _, coupled = _ga_pp().couple_cluster_dim(fork, [entry], ctx)
+    _, coupled = _ga_pp(ClusterDimPolicy="coupled").couple_cluster_dim(fork, [entry], ctx)
     return [e["ClusterDim"].values[0] for e in coupled]
 
 
@@ -643,7 +645,7 @@ def test_source_swap_split_noop_cases() -> None:
 
 
 def test_source_swap_split_gives_every_mi_both_values() -> None:
-    pp = _ga_pp()
+    pp = _ga_pp(ClusterDimPolicy="coupled")
     fork = {"SourceSwap": _ss([False, True]), "ClusterDim": _cd([[1, 1], [2, 2]])}
     ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
 
@@ -656,7 +658,7 @@ def test_source_swap_split_gives_every_mi_both_values() -> None:
 
 
 def test_ga_post_processor_runs_source_swap_split_before_cluster_dim() -> None:
-    pp = _ga_pp()
+    pp = _ga_pp(ClusterDimPolicy="coupled")
     order = pp._post_process_methods
     assert order.index("narrow_to_mi_geometry") < order.index("narrow_tdm_fuse")
     assert order.index("drop_mi_group_gsu") < order.index("narrow_tdm_fuse")
@@ -838,6 +840,7 @@ def test_tdm_fuse_stays_flat_through_cluster_dim_coupling(monkeypatch: pytest.Mo
     )
     cfg = _cfg(arch="gfx1250", dt="H")
     cfg["TDMFuseHintPolicy"] = "flat"
+    cfg["ClusterDimPolicy"] = "coupled"
     pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     fork = {
         "TDMFuse": _tdm([0, 1]),

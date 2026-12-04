@@ -629,7 +629,6 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         return self._make_param(
             "ClusterDim",
             [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]],
-            active=False,
         )
 
     @param

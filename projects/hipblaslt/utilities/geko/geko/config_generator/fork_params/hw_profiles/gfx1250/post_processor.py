@@ -294,8 +294,10 @@ def _mi_is_square(entry: Dict[str, ForkParameter]) -> bool:
     return mi[0] == mi[1]
 
 
-def _cluster_dim_is_coupled(fork_params: Dict[str, ForkParameter]) -> bool:
+def _cluster_dim_is_coupled(fork_params: Dict[str, ForkParameter], config: dict = None) -> bool:
     """True when _GFX1250ClusterDimCoupling will move ClusterDim into the MI groups."""
+    if config and config.get("ClusterDimPolicy", "flat") != "coupled":
+        return False
     fp = fork_params.get("ClusterDim")
     return fp is not None and fp.active and len(fp.values) >= 2
 
@@ -329,7 +331,7 @@ class _GFX1250SourceSwapSplit:
         fp = fork_params.get("SourceSwap")
         if fp is None or not fp.active or not isinstance(fp.values, list) or True not in fp.values:
             return fork_params, mi_groups
-        if all(_mi_is_square(e) for e in mi_groups) or not _cluster_dim_is_coupled(fork_params):
+        if all(_mi_is_square(e) for e in mi_groups) or not _cluster_dim_is_coupled(fork_params, getattr(self, "config", None)):
             return fork_params, mi_groups
         split = []
         for entry in mi_groups:
@@ -421,7 +423,7 @@ class _GFX1250ClusterDimCoupling:
         mi_groups,
         ctx: SizeContext,
     ) -> Tuple[Dict[str, ForkParameter], list]:
-        if not _cluster_dim_is_coupled(fork_params):
+        if not _cluster_dim_is_coupled(fork_params, getattr(self, "config", None)):
             return fork_params, mi_groups
         fp = fork_params["ClusterDim"]
         coupled = []
