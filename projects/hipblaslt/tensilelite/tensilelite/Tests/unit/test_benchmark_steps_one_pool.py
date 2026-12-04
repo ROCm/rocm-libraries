@@ -14,6 +14,7 @@ generate."""
 
 import threading
 import types
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -89,6 +90,33 @@ def test_one_build_keeps_its_sources_uncompressed(monkeypatch):
     Run.generateBenchmarkKernels([_kernelBuild("a", ["a0", "a1"])])
 
     assert calls[0][0].args == (False,)
+
+
+def test_benchmark_trims_after_each_kernel_is_generated_and_assembled(tmp_path, monkeypatch):
+    events = []
+    build = _kernelBuild("step", ["a", "b"])
+    build.assemblyTmpPath = build.destRoot = tmp_path
+    build.removeTemporaries = False
+    build.asmToolchain = MagicMock()
+
+    def generate(writer, data, options, splitGSU, kernel, compress):
+        events.append(f"generate {kernel}")
+        return Run.KernelCodeGenResult(0, kernel, "", kernel, None, IsaVersion(9, 4, 2),
+                                       64, 1, 1, 1)
+
+    def assemble(arch, wave, source, obj):
+        events.append(f"assemble {Path(source).read_text()}")
+        Path(obj).touch()
+
+    build.asmToolchain.assembler.side_effect = assemble
+    monkeypatch.setattr(Run, "processKernelSource", generate)
+    monkeypatch.setattr(Run, "getKernelCompileKey", lambda kernel, splitGSU: kernel)
+    monkeypatch.setattr(Run, "releaseFreedMemory", lambda: events.append("trim"))
+
+    Run.generateBenchmarkKernels([build])
+    Run.finishSolutionsAndKernels(build)
+    assert events == ["generate a", "trim", "generate b", "trim",
+                      "assemble a", "trim", "assemble b", "trim"]
 
 
 def test_no_builds_start_no_pool(monkeypatch):

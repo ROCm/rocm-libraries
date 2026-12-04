@@ -478,7 +478,9 @@ def _processKernelSourceItem(compress, item) -> KernelCodeGenResult:
     """processKernelSource for one (kernelWriterAssembly, rocisaData, outOptions, splitGSU,
     kernel) item of generateBenchmarkKernels."""
     kernelWriterAssembly, data, outOptions, splitGSU, kernel = item
-    return processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress)
+    result = processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress)
+    releaseFreedMemory()
+    return result
 
 
 def _mapKernels(fn, kernels, procs=None):
@@ -1016,6 +1018,8 @@ def finishSolutionsAndKernels(build: BenchmarkKernelBuild):
             _verify_stinky_asm_comment_vs_elf_text(p, o_path, p.stem)
         if removeTemporaries:
             p.unlink()
+
+        releaseFreedMemory()
 
     unaryWriteAssembly = functools.partial(writeAssembly, assemblyTmpPath)
     compose = lambda *F: functools.reduce(lambda f, g: lambda x: f(g(x)), F)
