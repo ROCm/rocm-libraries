@@ -154,6 +154,14 @@ struct PassFeatureConfig {
         /// and its following tensor-side barrier. Both ends move together so
         /// their WMMA spacing is preserved; 0 keeps the estimator's placement.
         int dsReadBarrierDelayWmmas = 0;
+        /// Number of WMMA windows to move only an exclusive ds_read-drain barrier
+        /// later, taken from its window to the following tensor-side barrier, which
+        /// stays put. At least one WMMA is left in that window; 0 = off.
+        int dsReadBarrierBorrowWmmas = 0;
+        /// Number of WMMA windows to move only a tensor-side barrier pair earlier, so the last
+        /// WMMAs of the window from the preceding exclusive ds_read-drain barrier go behind it;
+        /// that barrier stays put. At least one WMMA is left in the window; 0 = off.
+        int tensorBarrierPullWmmas = 0;
         /// ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the region's even share when
         /// the batch began behind the even line (a dependency delayed its loads), so the region
         /// closes the gap gradually. 0 = no catching up.

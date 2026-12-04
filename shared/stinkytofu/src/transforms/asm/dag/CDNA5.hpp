@@ -600,6 +600,18 @@ class CDNA5ReadyQueue : public ReadyQueue {
         return std::max(
             0, getPassContext().getPassFeatureConfig().dagFeatures.dsReadBarrierDelayWmmas);
     }
+    // Extra WMMAs issued before an exclusive ds_read-drain barrier pair, taken from the window
+    // to the next tensor-side pair (which stays put); one WMMA is left in that window.
+    int dsReadBarrierBorrowWmmas() const {
+        return std::max(
+            0, getPassContext().getPassFeatureConfig().dagFeatures.dsReadBarrierBorrowWmmas);
+    }
+    // WMMAs a tensor-side pair moves earlier, taken from the end of the window from the
+    // preceding ds_read-drain pair (which stays put); one WMMA is left in that window.
+    int tensorBarrierPullWmmas() const {
+        return std::max(
+            0, getPassContext().getPassFeatureConfig().dagFeatures.tensorBarrierPullWmmas);
+    }
     // Cycles the LDS needs to return one ds_load (its return rate); 0 = off.
     int dsReadCyclesPerLoad() const {
         return std::max(0, getPassContext().getPassFeatureConfig().dagFeatures.dsReadCyclesPerLoad);
@@ -812,6 +824,14 @@ class CDNA5ReadyQueue : public ReadyQueue {
 
     // Per-barrier forced-issue threshold: maps StinkyInstruction* -> N.
     std::unordered_map<StinkyInstruction*, int> barrierWmmaThresholds_;
+    // WMMAs dsReadBarrierBorrowWmmas moved each ds_read-drain barrier later by, both halves
+    // (dsBorrowAsDeadline: not paced, only the deadline of the stage the barrier closes).
+    std::unordered_map<const StinkyInstruction*, int> barrierBorrowWmmas_;
+    // The threshold each tensor-side barrier half had before tensorBarrierPullWmmas moved it
+    // earlier. Only a barrier the pull actually moved has an entry. The ds spread plan reads it
+    // with dsPlanIgnoresTensorBarrierPull, so the pulled WMMAs do not stretch the stage the
+    // barrier opens; the barrier itself keeps the pulled threshold in barrierWmmaThresholds_.
+    std::unordered_map<const StinkyInstruction*, int> barrierUnpulledThresholds_;
     // Tensor-side barriers: the ones computeBarrierBeforeThresholds plans, whose dest LDS token the
     // ds_loads behind them read. That is the barrier an s_wait_tensorcnt lands on. The stage they
     // open can keep the default ds pacing (dsTensorSideBarrierDefaultPacing).
@@ -3447,6 +3467,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     fillersIssuedThisRegion_ = 0;
 
     barrierWmmaThresholds_.clear();
+    barrierBorrowWmmas_.clear();
+    barrierUnpulledThresholds_.clear();
     tensorSideBarriers_.clear();
     barrierDsLoadCounts_.clear();
     barrierDrainWmmas_.clear();
@@ -4004,6 +4026,83 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             delayBarrierGroups(exclusiveBeforeGroups, "tensor");
         }
 
+        // Move only the dscnt-side pair later, taking the WMMAs from the window up to the next
+        // tensor-side pair. One WMMA stays in that window so the tensor_load still follows it.
+        // The tensorLoadWmmaSpace pull on the dscnt side is undone first: that pair cannot issue
+        // before its ds_loads drain, so the pull only lowers the base the borrow counts from.
+        auto pairThresholdOf = [&](const BarrierGroupThresholdSummary& group) {
+            for (StinkyInstruction* barrier : group.barriers) {
+                if (!isBarrierSignal(*barrier)) continue;
+                auto it = barrierWmmaThresholds_.find(barrier);
+                if (it != barrierWmmaThresholds_.end()) return it->second;
+            }
+            return -1;
+        };
+        auto setPairThreshold = [&](const BarrierGroupThresholdSummary& group, int threshold) {
+            for (StinkyInstruction* barrier : group.barriers) {
+                if (!isBarrierSignal(*barrier) && !isBarrierWait(*barrier)) continue;
+                auto it = barrierWmmaThresholds_.find(barrier);
+                if (it != barrierWmmaThresholds_.end()) it->second = threshold;
+            }
+        };
+        const int borrowWmmas = dsReadBarrierBorrowWmmas();
+        if (borrowWmmas > 0) {
+            const int spacePull = targetTensorLoadWmmaSpace > 0 ? targetTensorLoadWmmaSpace / 2 : 0;
+            for (const auto& afterGroup : exclusiveAfterGroups) {
+                const int pairThreshold = pairThresholdOf(afterGroup);
+                if (pairThreshold < 0) continue;
+                int nextTensorThreshold = INT_MAX;
+                for (const auto& beforeGroup : exclusiveBeforeGroups) {
+                    const int t = pairThresholdOf(beforeGroup);
+                    if (t >= pairThreshold) nextTensorThreshold = std::min(nextTensorThreshold, t);
+                }
+                if (nextTensorThreshold == INT_MAX) continue;
+                const int borrowedThreshold =
+                    std::clamp(pairThreshold + spacePull + borrowWmmas, pairThreshold,
+                               std::max(pairThreshold, nextTensorThreshold - 1));
+                setPairThreshold(afterGroup, borrowedThreshold);
+                for (StinkyInstruction* barrier : afterGroup.barriers)
+                    if (borrowedThreshold > pairThreshold)
+                        barrierBorrowWmmas_[barrier] = borrowedThreshold - pairThreshold;
+                PASS_DEBUG(std::cerr << "[CDNA5 onInitRegion dsReadBarrierBorrowWmmas] anchor="
+                                     << afterGroup.anchor << " pairThreshold=" << pairThreshold
+                                     << " nextTensorThreshold=" << nextTensorThreshold
+                                     << " spacePull=" << spacePull << " borrowedThreshold="
+                                     << borrowedThreshold << " requested=" << borrowWmmas << "\n");
+            }
+        }
+
+        // Move only the tensor-side pair earlier: the last WMMAs of the window from the preceding
+        // dscnt-side pair go behind it. Runs after the borrow, so the window it shrinks is the one
+        // the borrow left; one WMMA stays in it.
+        const int pullWmmas = tensorBarrierPullWmmas();
+        if (pullWmmas > 0) {
+            for (const auto& beforeGroup : exclusiveBeforeGroups) {
+                const int pairThreshold = pairThresholdOf(beforeGroup);
+                if (pairThreshold < 0) continue;
+                int prevDscntThreshold = -1;
+                for (const auto& afterGroup : exclusiveAfterGroups) {
+                    const int t = pairThresholdOf(afterGroup);
+                    if (t >= 0 && t <= pairThreshold)
+                        prevDscntThreshold = std::max(prevDscntThreshold, t);
+                }
+                if (prevDscntThreshold < 0) continue;
+                const int pulledThreshold =
+                    std::clamp(pairThreshold - pullWmmas,
+                               std::min(pairThreshold, prevDscntThreshold + 1), pairThreshold);
+                setPairThreshold(beforeGroup, pulledThreshold);
+                if (pulledThreshold < pairThreshold)
+                    for (StinkyInstruction* barrier : beforeGroup.barriers)
+                        if (isBarrierSignal(*barrier) || isBarrierWait(*barrier))
+                            barrierUnpulledThresholds_[barrier] = pairThreshold;
+                PASS_DEBUG(std::cerr << "[CDNA5 onInitRegion tensorBarrierPullWmmas] anchor="
+                                     << beforeGroup.anchor << " pairThreshold=" << pairThreshold
+                                     << " prevDscntThreshold=" << prevDscntThreshold
+                                     << " pulledThreshold=" << pulledThreshold
+                                     << " requested=" << pullWmmas << "\n");
+            }
+        }
+
         // Keep the thresholds of the exclusive groups' barriers inside the region, except for a
         // pair Layer 2 packed proportionally. After: the wait half; before: the signal half.
         auto clampPairHalf = [&](const BarrierGroupThresholdSummary& group, bool waitHalf) {
@@ -4084,8 +4183,11 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                 }
                 if (!hasLoopCarriedTokenChain) continue;
 
-                for (StinkyInstruction* barrier : group.barriers)
+                for (StinkyInstruction* barrier : group.barriers) {
                     barrierWmmaThresholds_[barrier] = headThreshold;
+                    // The head threshold replaces the pulled one, so there is nothing to undo.
+                    barrierUnpulledThresholds_.erase(barrier);
+                }
                 PASS_DEBUG(std::cerr << "[CDNA5 onInitRegion loop-carried barrier] threshold="
                                      << headThreshold << " was=" << shared
                                      << " groupSize=" << group.barriers.size()

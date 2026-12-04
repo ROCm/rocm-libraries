@@ -169,6 +169,8 @@
     X(DsReadCreditLifetimeB32AsB64, bool, false) /* b32 ds_read uses the b64 credit lifetime */ \
     X(DsReadCreditLifetimeB64, int, 0)    /* b64 ds_read credit lifetime; 0 = shared lifetime */   \
     X(DsReadBarrierDelayWmmas, int, 0) /* shift dscnt-to-tensor barrier window by N WMMAs */      \
+    X(DsReadBarrierBorrowWmmas, int, 0) /* dscnt barrier N WMMAs later; tensor barrier stays */   \
+    X(TensorBarrierPullWmmas, int, 0) /* tensor barrier N WMMAs earlier; dscnt barrier stays */   \
     X(ClusterBarrierRule3SignalLeadCycles, int, -1)                                                \
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
     X(ClusterBarrierSignalCmpLead, bool, false) /* WaveIdx s_cmp with up to two WMMAs before branch */ \

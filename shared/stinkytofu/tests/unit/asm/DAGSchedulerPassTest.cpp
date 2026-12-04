@@ -310,6 +310,17 @@ class DAGSchedulerPassTest : public ::testing::Test {
         pass->run(*func, ctx, am);
     }
 
+    void runPassWithDsReadBarrierBorrowWmmas(int count, int tensorPull = 0) {
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadBarrierBorrowWmmas = count;
+        pfc.dagFeatures.tensorBarrierPullWmmas = tensorPull;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+    }
+
     // Linearized mnemonic order of a block (skips PHIs and non-Stinky IR).
     static std::vector<std::string> mnemonicSequence(const BasicBlock& block) {
         std::vector<std::string> seq;
@@ -1105,6 +1116,114 @@ TEST_F(DAGSchedulerPassTest, DsReadBarrierDelayTranslatesWholeBarrierWindow) {
         << scheduleOrder(*bb);
     EXPECT_EQ(wmmaCountBefore(*bb, delayed.tensorSignal), baselineTensorThreshold + 2)
         << scheduleOrder(*bb);
+}
+
+// Borrowing moves only the dscnt-side pair later; the tensor-side pair keeps its WMMA count, so
+// the window between them shrinks. However many WMMAs are asked for, one stays in that window
+// and the tensor_load issues behind it.
+TEST_F(DAGSchedulerPassTest, DsReadBarrierBorrowShrinksWindowToTensorBarrier) {
+    struct Case {
+        StinkyInstruction* signal = nullptr;
+        StinkyInstruction* wait = nullptr;
+        StinkyInstruction* tensorSignal = nullptr;
+        StinkyInstruction* tensorLoad = nullptr;
+    };
+    auto buildCase = [&]() {
+        Case out;
+        bb->addSuccessor(bb);
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/0);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/100, /*src0Start=*/0);
+        for (int i = 0; i < 22; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/400 + i * 16, /*src0Start=*/64 + i * 16);
+        StinkyInstruction* tensorWait = nullptr;
+        std::tie(out.tensorSignal, tensorWait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        (void)tensorWait;
+        std::tie(out.signal, out.wait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        out.tensorLoad =
+            createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/500, /*addrReg=*/204, /*ldsToken=*/1);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+        createUnrelatedDsLoads(22);
+        return out;
+    };
+
+    const Case base = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/0);
+    const int baseDscnt = wmmaCountBefore(*bb, base.signal);
+    const int baseTensor = wmmaCountBefore(*bb, base.tensorSignal);
+    ASSERT_GT(baseTensor - baseDscnt, 3) << scheduleOrder(*bb);
+
+    SetUp();
+    const Case borrowed = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/2);
+    EXPECT_EQ(positionOf(*bb, borrowed.wait), positionOf(*bb, borrowed.signal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, borrowed.signal), baseDscnt + 2) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, borrowed.tensorSignal), baseTensor) << scheduleOrder(*bb);
+
+    SetUp();
+    const Case capped = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/100);
+    EXPECT_EQ(wmmaCountBefore(*bb, capped.signal), baseTensor - 1) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, capped.tensorSignal), baseTensor) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, capped.tensorLoad), baseTensor) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, capped.tensorLoad), positionOf(*bb, capped.tensorSignal))
+        << scheduleOrder(*bb);
+}
+
+// Pulling moves only the tensor-side pair earlier; the dscnt-side pair keeps its WMMA count, so
+// the last WMMAs of the window between them go behind the tensor-side pair. However many are
+// asked for, one stays in that window. With a borrow as well, the pull shrinks the window the
+// borrow left.
+TEST_F(DAGSchedulerPassTest, TensorBarrierPullMovesWindowTailBehindTensorBarrier) {
+    struct Case {
+        StinkyInstruction* signal = nullptr;
+        StinkyInstruction* wait = nullptr;
+        StinkyInstruction* tensorSignal = nullptr;
+        StinkyInstruction* tensorWait = nullptr;
+    };
+    auto buildCase = [&]() {
+        Case out;
+        bb->addSuccessor(bb);
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/0);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/100, /*src0Start=*/0);
+        for (int i = 0; i < 22; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/400 + i * 16, /*src0Start=*/64 + i * 16);
+        std::tie(out.tensorSignal, out.tensorWait) =
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        std::tie(out.signal, out.wait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/500, /*addrReg=*/204, /*ldsToken=*/1);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+        createUnrelatedDsLoads(22);
+        return out;
+    };
+
+    const Case base = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/0, /*tensorPull=*/0);
+    const int baseDscnt = wmmaCountBefore(*bb, base.signal);
+    const int baseTensor = wmmaCountBefore(*bb, base.tensorSignal);
+    ASSERT_GT(baseTensor - baseDscnt, 3) << scheduleOrder(*bb);
+
+    SetUp();
+    const Case pulled = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/0, /*tensorPull=*/2);
+    EXPECT_EQ(positionOf(*bb, pulled.tensorWait), positionOf(*bb, pulled.tensorSignal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, pulled.tensorSignal), baseTensor - 2) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, pulled.signal), baseDscnt) << scheduleOrder(*bb);
+
+    SetUp();
+    const Case capped = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/0, /*tensorPull=*/100);
+    EXPECT_EQ(wmmaCountBefore(*bb, capped.tensorSignal), baseDscnt + 1) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, capped.signal), baseDscnt) << scheduleOrder(*bb);
+
+    SetUp();
+    const Case both = buildCase();
+    runPassWithDsReadBarrierBorrowWmmas(/*count=*/1, /*tensorPull=*/100);
+    EXPECT_EQ(wmmaCountBefore(*bb, both.signal), baseDscnt + 1) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmaCountBefore(*bb, both.tensorSignal), baseDscnt + 2) << scheduleOrder(*bb);
 }
 
 // The latest matching ds_load does not overlap any WMMA, so lastOverlap is 0.
