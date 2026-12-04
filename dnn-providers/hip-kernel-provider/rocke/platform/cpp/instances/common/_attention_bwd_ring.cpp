@@ -430,7 +430,7 @@ void stats_row(B* b, const rocke_attn_bwd_lds_stats_view_t* s, V r, V* lse2, V* 
 }
 
 void lds_stats_rows(
-    B* b, const rocke_attn_bwd_lds_stats_view_t* s, V const* rows, int n, V* out_lse2, V* out_dsum)
+    B* b, const rocke_attn_bwd_lds_stats_view_t* s, const V* rows, int n, V* out_lse2, V* out_dsum)
 {
     V inf = rocke_b_const_f32(b, std::numeric_limits<double>::infinity());
     V zero = rocke_b_const_f32(b, 0.0);
