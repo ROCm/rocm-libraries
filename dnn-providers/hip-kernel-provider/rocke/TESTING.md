@@ -1354,7 +1354,7 @@ Run each shard index from 0 to 3; in `library/`, use
 sum the items that share a shard key, as they run on the same shard. For Q3 and
 S2, time each affected entry whole, before and after the change, from a provider
 install: `ctest --test-dir <install>/bin/hip_kernel_provider -R '^<entry>$'`.
-For G1, time the new golden case alone, at every LLVM flavor the golden entries
+For GC1, time the new golden case alone, at every LLVM flavor the golden entries
 check. After the first CI run, check the entry's time and split lines in the CI
 log.
 
@@ -1380,7 +1380,7 @@ hip-kernel-provider test tiers, and no check holds them; change them here only.
 | Q1 | rocKE's share of the quick shard | 30 s | The whole quick shard, of every project in it, targets 5 min; rocKE is one of many, so its share stays a small fraction. Checked. |
 | Q2 | One item in a quick entry | 2 s | One slow item takes a large share of Q1. Checked: a pytest test, or the whole run of a non-pytest entry. |
 | Q3 | A new quick entry, or what one change adds to quick | 5 s | A sixth of Q1; every entry also pays start-up and collection. |
-| G1 | One new golden case, over all golden entries and LLVM flavors | 0.25 s | `rocke_golden_static`, `rocke_differential_golden_ll` and `rocke_differential_golden_canonical` split across CI shards under `--rocke-shard-from-gtest-env` (by case and by family). `rocke_arch_domain_reproducibility` (standard) splits its declaration keys the same way; its toolchain, method and processor checks run on every shard. `rocke_optimization_barrier_hip_pair` splits its HIP emitter configurations and its range-boundary check the same way. |
+| GC1 | One new golden case, over all golden entries and LLVM flavors | 0.25 s | `rocke_golden_static`, `rocke_differential_golden_ll` and `rocke_differential_golden_canonical` split across CI shards under `--rocke-shard-from-gtest-env` (by case and by family). `rocke_arch_domain_reproducibility` (standard) splits its declaration keys the same way; its toolchain, method and processor checks run on every shard. `rocke_optimization_barrier_hip_pair` splits its HIP emitter configurations and its range-boundary check the same way. |
 | S1 | One shard key in a sharded entry | 30 s | A key runs whole on one shard; this is half of the 60 s per-item `--timeout` of the `rocke_pytest_<part>` and tiling entries. In an entry with a lower `--timeout` (several library entries use 30 s), S2 holds each item to half of it. |
 | S2 | Limit headroom | The slowest item under half its pytest `--timeout`; the entry's longest run, which is its unsplit run if the entry is in quick, under half its CTest `TIMEOUT` | The worst case stays under half of each limit. The CTest `TIMEOUT` is its class's limit, so an entry near half of it gets cheaper or splits; the limit does not move. |
 | S3 | A new non-pytest entry in quick or standard | 1 s | It runs whole on every CI shard unless it takes its share under `--rocke-shard-from-gtest-env`. The golden entries and `rocke_optimization_barrier_hip_pair` are existing exceptions: each splits across the CI shards that way. |
@@ -1394,7 +1394,7 @@ rules judge the installed entries, which CI runs. It projects every shard from
 the times in `tools/entry_times.json` (one column per operating system) and the
 live CTest registration. It places the cases of each split entry
 as CI does: it collects a pytest entry's tests, and every other split runner
-(the non-pytest entries of G1 and S3) lists its cases under
+(the non-pytest entries of GC1 and S3) lists its cases under
 `--rocke-list-shard-keys` (`rocke.tests.ci_shard.LIST_KEYS_FLAG`, which
 `add_shard_argument` gives a runner with its shard flag). It places their shard
 keys by their `rocke_shard_cost` marks and the hash, and spreads each shard's
