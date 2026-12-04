@@ -32,8 +32,10 @@
  *   - bindings: `engine`, `archKey` and `trained`, one per (engine, architecture key) the
  *     source root's UEDs bind an L1 under; `trained` is false when every bound model is a
  *     native estimate (compiled code, which records no selector revision).
- *   - shipped: `arch` and `engine`, one per engine the product pack ships for an architecture,
- *     as the packer answered at configure; `shippedKnown` is false when it could not be asked.
+ *   - shipped: `arch` and `engine`, one per engine a product shard of an architecture ships,
+ *     as the packer answered at configure for every architecture the product root names (not
+ *     the build's GPU_TARGETS, so the table is the same in every build of the binary);
+ *     `shippedKnown` is false when it could not be asked.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {

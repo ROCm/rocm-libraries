@@ -260,10 +260,12 @@ foreach(_hkp_ued IN LISTS _hkp_source_ueds)
     endforeach()
 endforeach()
 
-# What the product pack ships for each architecture it is wired for, as the packer answered
-# at configure: the census fails when an engine it ships for the census architecture binds a
-# trained L1 there but has no descriptor set in the shard.
-hkp_product_shipped_engines(_hkp_shipped_known _hkp_shipped_pairs)
+# What a product shard of each architecture ships, as the packer answered at configure, for
+# every architecture the product root or the generic-targets table names, never this build's
+# GPU_TARGETS: TheRock packages this binary as target-neutral, so one family's tests may run
+# another family's build of it. The census fails when an engine the shard ships for the census
+# architecture binds a trained L1 there but has no descriptor set in the shard.
+hkp_product_engines_by_arch(_hkp_shipped_known _hkp_shipped_pairs)
 if(_hkp_shipped_known)
     set(_hkp_shipped_known true)
 else()
