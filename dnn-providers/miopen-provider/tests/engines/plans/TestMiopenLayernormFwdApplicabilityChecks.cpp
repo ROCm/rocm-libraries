@@ -8,7 +8,6 @@
 
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
-#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 
 #include "engines/plans/MiopenLayernormFwdApplicabilityChecks.hpp"
@@ -25,24 +24,16 @@ using data_objects::EnumNameDataType;
 using data_objects::EnumValuesDataType;
 using hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper;
 
-void expectBadParam(const flatbuffers::FlatBufferBuilder& builder)
+void expectDeclined(const flatbuffers::FlatBufferBuilder& builder)
 {
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     ASSERT_TRUE(graph.isValid());
-    try
-    {
-        applicability::checkSupported(graph);
-        ADD_FAILURE();
-    }
-    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
-    {
-        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
-    }
+    EXPECT_FALSE(applicability::isSupported(graph));
 }
 
-void expectBadParam(const LayernormFwdGraphSpec& spec)
+void expectDeclined(const LayernormFwdGraphSpec& spec)
 {
-    expectBadParam(createLayernormFwdGraph(spec));
+    expectDeclined(createLayernormFwdGraph(spec));
 }
 
 void expectSupported(const LayernormFwdGraphSpec& spec)
@@ -50,14 +41,7 @@ void expectSupported(const LayernormFwdGraphSpec& spec)
     const auto builder = createLayernormFwdGraph(spec);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     ASSERT_TRUE(graph.isValid());
-    EXPECT_NO_THROW(applicability::checkSupported(graph));
-}
-
-bool isSupported(const LayernormFwdGraphSpec& spec)
-{
-    const auto builder = createLayernormFwdGraph(spec);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    return applicability::isSupported(graph);
+    EXPECT_TRUE(applicability::isSupported(graph));
 }
 
 LayernormFwdGraphSpec withDataType(DataType dataType)
@@ -83,18 +67,18 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, GraphEligibility)
         SCOPED_TRACE("two nodes");
         LayernormFwdGraphSpec spec;
         spec.addSecondNode = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("backward");
         const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
-        expectBadParam(builder);
+        expectDeclined(builder);
     }
     {
         SCOPED_TRACE("override");
         LayernormFwdGraphSpec spec;
         spec.overrideShape = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -107,7 +91,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, ComputeType)
             SCOPED_TRACE(EnumNameDataType(type));
             LayernormFwdGraphSpec spec;
             spec.computeType = type;
-            expectBadParam(spec);
+            expectDeclined(spec);
         }
     }
 }
@@ -118,19 +102,19 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, MissingUids)
         SCOPED_TRACE("x");
         LayernormFwdGraphSpec spec;
         spec.x.inGraph = false;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("epsilon");
         LayernormFwdGraphSpec spec;
         spec.epsilon.inGraph = false;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("mean");
         auto spec = withTrainingStats({});
         spec.mean->inGraph = false;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -144,7 +128,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, RequiredDeviceTensorsAreNotVirtu
         SCOPED_TRACE(name);
         LayernormFwdGraphSpec spec;
         (spec.*role).isVirtual = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -154,31 +138,31 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, DeviceTensorFields)
         SCOPED_TRACE("runtime x");
         LayernormFwdGraphSpec spec;
         spec.x.isRuntimePassByValue = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("baked scale");
         LayernormFwdGraphSpec spec;
         spec.scale.bakedValue = 1.0;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("runtime bias");
         LayernormFwdGraphSpec spec;
         spec.bias.isRuntimePassByValue = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("runtime mean");
         auto spec = withTrainingStats({});
         spec.mean->isRuntimePassByValue = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("ragged x");
         LayernormFwdGraphSpec spec;
         spec.x.raggedOffsetTensorUid = 8;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -194,7 +178,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, InputDataTypes)
         }
         else
         {
-            expectBadParam(spec);
+            expectDeclined(spec);
         }
     }
 }
@@ -210,7 +194,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, MatchingDeviceDataTypes)
     {
         SCOPED_TRACE(name);
         tensor->dataType = DataType::FLOAT;
-        expectBadParam(spec);
+        expectDeclined(spec);
         tensor->dataType = DataType::HALF;
     }
 }
@@ -264,7 +248,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, WritableUidAliasing)
         LayernormFwdGraphSpec spec;
         spec.y.uid = 1;
         spec.y.inGraph = false;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("y/mean");
@@ -272,14 +256,14 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, WritableUidAliasing)
         spec.x.dims = {2, 1, 1, 1};
         spec.mean->uid = 5;
         spec.mean->inGraph = false;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("mean/inv_variance");
         auto spec = withTrainingStats({});
         spec.invVariance->uid = 6;
         spec.invVariance->inGraph = false;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -324,7 +308,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, UnsupportedRuntimeEpsilonTypes)
             spec.epsilon.dataType = type;
             spec.epsilon.bakedValue.reset();
             spec.epsilon.isRuntimePassByValue = true;
-            expectBadParam(spec);
+            expectDeclined(spec);
         }
     }
 }
@@ -335,39 +319,39 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, EpsilonScalarValidation)
         SCOPED_TRACE("device resident");
         LayernormFwdGraphSpec spec;
         spec.epsilon.bakedValue.reset();
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("absent dims");
         LayernormFwdGraphSpec spec;
         spec.epsilon.omitDims = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("non-unit extent");
         LayernormFwdGraphSpec spec;
         spec.epsilon.dims = {2};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("negative extents");
         LayernormFwdGraphSpec spec;
         spec.epsilon.dims = {-1, -1};
         spec.epsilon.strides = {1, 1};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("wrong baked union");
         LayernormFwdGraphSpec spec;
         spec.epsilon.bakedValueAsDouble = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("finite DOUBLE overflow");
         LayernormFwdGraphSpec spec;
         spec.epsilon.dataType = DataType::DOUBLE;
         spec.epsilon.bakedValue = 1e300;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -384,20 +368,20 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, DeviceVectorStructure)
         SCOPED_TRACE("absent strides");
         LayernormFwdGraphSpec spec;
         spec.x.omitStrides = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("absent dims");
         LayernormFwdGraphSpec spec;
         spec.x.omitDims = true;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("stride-count mismatch");
         LayernormFwdGraphSpec spec;
         spec.y.dims = spec.x.dims;
         spec.x.strides = {16, 4, 1};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -408,7 +392,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, NormalizedDimensionCountBounds)
         SCOPED_TRACE(k);
         LayernormFwdGraphSpec spec;
         spec.normalizedDimCount = k;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -419,14 +403,14 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, InputExtentAndSizeValidation)
         LayernormFwdGraphSpec spec;
         spec.x.dims = {2, 0, 4, 4};
         spec.x.strides = spec.scale.strides = spec.bias.strides = {16, 16, 4, 1};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("negative extent");
         LayernormFwdGraphSpec spec;
         spec.x.dims = {2, -1, 4, 4};
         spec.x.strides = spec.scale.strides = spec.bias.strides = {16, 16, 4, 1};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("row product overflow");
@@ -434,7 +418,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, InputExtentAndSizeValidation)
         spec.x.dims = {1099511627776, 1099511627776, 8};
         spec.x.strides = {8796093022208, 8, 1};
         spec.normalizedDimCount = 1;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         // Under the row limit, so only the element-count product can reject it.
@@ -443,7 +427,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, InputExtentAndSizeValidation)
         spec.x.dims = {2097152, 8796093022208};
         spec.x.strides = {8796093022208, 1};
         spec.normalizedDimCount = 1;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -474,7 +458,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, OutputAndAffineShapes)
         SCOPED_TRACE("y shape");
         LayernormFwdGraphSpec spec;
         spec.y.dims = {2, 3, 4, 5};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     struct Row
     {
@@ -489,13 +473,13 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, OutputAndAffineShapes)
         SCOPED_TRACE(label);
         LayernormFwdGraphSpec spec;
         spec.scale.dims = spec.bias.dims = dims;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("bias differs from scale");
         LayernormFwdGraphSpec spec;
         spec.bias.dims = {3, 4, 4};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -515,7 +499,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, StoredStatisticsShapes)
         SCOPED_TRACE(label);
         auto spec = withTrainingStats({});
         (mean ? spec.mean : spec.invVariance)->dims = dims;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
 }
 
@@ -547,14 +531,14 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, DevicePackedLayouts)
         // Set y's shape explicitly so the fixture does not copy x's strides into y.
         spec.y.dims = spec.x.dims;
         (spec.*role).strides = {48, 1, 12, 3};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("x padding");
         LayernormFwdGraphSpec spec;
         spec.y.dims = {2, 3, 4, 4};
         spec.x.strides = {64, 16, 4, 1};
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     {
         SCOPED_TRACE("x overlap");
@@ -563,7 +547,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, DevicePackedLayouts)
         spec.y.dims = {2, 3};
         spec.x.strides = {1, 1};
         spec.normalizedDimCount = 1;
-        expectBadParam(spec);
+        expectDeclined(spec);
     }
     auto spec = withTrainingStats({});
     spec.normalizedDimCount = 2;
@@ -572,7 +556,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, DevicePackedLayouts)
     {
         SCOPED_TRACE(label);
         tensor->strides = {1, 2, 1, 1};
-        expectBadParam(spec);
+        expectDeclined(spec);
         tensor->strides.reset();
     }
 }
@@ -622,19 +606,8 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, LaunchAndIndexingLimits)
         }
         else
         {
-            expectBadParam(spec);
+            expectDeclined(spec);
         }
-    }
-}
-
-TEST(TestMiopenLayernormFwdApplicabilityChecks, IsSupportedDecision)
-{
-    for(const bool overrideShape : {false, true})
-    {
-        SCOPED_TRACE(overrideShape);
-        LayernormFwdGraphSpec spec;
-        spec.overrideShape = overrideShape;
-        EXPECT_EQ(isSupported(spec), !overrideShape);
     }
 }
 

@@ -183,8 +183,6 @@ bool isStatisticsShape(const flatbuffers::Vector<int64_t>& dims,
     return true;
 }
 
-} // namespace
-
 void checkSupported(const IGraph& opGraph)
 {
     if(opGraph.nodeCount() != 1)
@@ -381,6 +379,8 @@ void checkSupported(const IGraph& opGraph)
         decline("at most 4294959104 elements are supported (a known MIOpen limitation)");
     }
 }
+
+} // namespace
 
 bool isSupported(const IGraph& opGraph)
 {
