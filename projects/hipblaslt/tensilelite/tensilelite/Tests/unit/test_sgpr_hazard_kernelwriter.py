@@ -15,7 +15,7 @@ HAZARD = "v_mov_b32 v1, s4\ns_mov_b32 s4, 1\nv_mov_b32 v2, s4\ns_endpgm\n"
 
 
 def _writer(cap):
-    # The parts of a KernelWriter that _getKernelSource reads.
+    # The parts of a KernelWriter that _getKernelSource reads (one attempt: _getKernelSourceOnce).
     return SimpleNamespace(
         _initKernel=lambda kernel, tPA, tPB: None,
         # Nothing overflows here, so the post-_initKernel fail-fast checks have nothing to stop.
@@ -44,7 +44,7 @@ def _kernel():
 
 @pytest.mark.parametrize("cap, numWaits", [(1, 1), (0, 0)])
 def test_pass_runs_only_with_the_cap(cap, numWaits):
-    source = KernelWriter._getKernelSource(_writer(cap), _kernel())
+    source = KernelWriter._getKernelSourceOnce(_writer(cap), _kernel())
     assert source.count("s_wait_alu depctr_sa_sdst(0)") == numWaits
 
 
@@ -53,4 +53,4 @@ def test_missing_cap_fails_loudly():
     writer = _writer(1)
     writer.states.archCaps = {}
     with pytest.raises(KeyError):
-        KernelWriter._getKernelSource(writer, _kernel())
+        KernelWriter._getKernelSourceOnce(writer, _kernel())

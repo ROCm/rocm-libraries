@@ -3,6 +3,7 @@
 
 """Work assignment, reservation, worker mapping, and synchronization."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from rocisa.code import Module, Label
 from rocisa.register import RegisterPool
@@ -369,6 +370,7 @@ class WorkAssignment(Component):
                 unaligned.append("PersistentTileID")
             if writer.isPrefetchAcrossPersistentEnabled(kernel):
                 unaligned.append("PersistentPrefetchState")
+                unaligned.extend(record for record, _ in writer.papRecordNames(kernel))
             if kernel["ReuseAcrossPersistent"]:
                 unaligned.append("RAPResidentBatch")
                 unaligned.append("RAPResidentMTile")
@@ -406,8 +408,13 @@ class WorkAssignment(Component):
         # anything that ends up over MaxSgpr.
         sTmp = writer.sgprPool.checkOutAligned(4, 2, "SKMappingTemp", preventOverflow=False)
 
-
-        module.add(processing.skTileIndex(writer, kernel, sTmp, tPA, tPB))
+        # A primed tile takes its identity from the PAP record and rebuilds only
+        # the tile bounds nextStaticCursor reads; finishStaticTile then skips its
+        # coordinate decode on the same bit.
+        module.add(processing.resetLocalReadOffsets(writer, kernel, tPA, tPB))
+        module.add(writer.papPrimedOrDecode(kernel,
+            processing.skTileIndex(writer, kernel, sTmp, tPA, tPB, skipLroReset=True),
+            primedExtra=processing.primedTileBounds(writer, kernel, sTmp), tag="StreamKTile"))
 
         transition, sTmp = processing.nextStaticCursor(writer, kernel, sTmp)
         module.add(transition)
@@ -1142,7 +1149,7 @@ class StaticGrid(WorkAssignment):
         if not partition.tile_units:
             return self.activateStaticRange(writer, kernel, processing, tPA, tPB)
         module = Module("StaticGrid activate tile")
-        module.add(processing.materializeTile(writer, kernel, partition.cursor, tPA, tPB))
+        module.add(processing.materializeTile(writer, kernel, partition.cursor, tPA, tPB, head=True))
         if kernel["ReuseAcrossPersistent"]:
             module.add(self.rapPhaseWalkAdvance(writer, kernel, partition))
             return module
@@ -1180,22 +1187,25 @@ class StaticGrid(WorkAssignment):
         assert partition.tile_units, "RAP needs whole-tile assignment"
         module = Module("StaticGrid peekTileBatch")
         withMTile = dstMTileSgpr is not None
-        with writer.allocTmpSgpr(3 if withMTile else 2, 2, "PersistentBatchPeek") as tmp:
-            module.add(SMulI32(dst=sgpr(tmp.idx), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1"), comment="Tiles per batch"))
-            vtmp = writer.vgprPool.checkOut(2, "PersistentBatchDivide")
-            tmpVgprRes = ContinuousRegister(idx=vtmp, size=2)
-            module.add(scalarUInt32DivideAndRemainder(qReg=dstSgpr, dReg=partition.cursor, divReg=tmp.idx, rReg=tmp.idx + 1,
-                tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=withMTile,
-                comment="Batch of the tile about to be activated"))
+        # The N-tile outlives the divide scratch, which is released before the
+        # remap: this runs at the loop head's SGPR peak.
+        with (writer.allocTmpSgpr(1, tag="PersistentBatchPeekNTile") if withMTile else nullcontext()) as nTile:
+            with writer.allocTmpSgpr(2, 2, "PersistentBatchPeek") as tmp:
+                module.add(SMulI32(dst=sgpr(tmp.idx), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1"), comment="Tiles per batch"))
+                vtmp = writer.vgprPool.checkOut(2, "PersistentBatchDivide")
+                tmpVgprRes = ContinuousRegister(idx=vtmp, size=2)
+                module.add(scalarUInt32DivideAndRemainder(qReg=dstSgpr, dReg=partition.cursor, divReg=tmp.idx, rReg=tmp.idx + 1,
+                    tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=withMTile,
+                    comment="Batch of the tile about to be activated"))
+                if withMTile:
+                    # M varies fastest, so the M-tile is the remainder; the quotient is
+                    # the N-tile.
+                    module.add(scalarUInt32DivideAndRemainder(qReg=nTile.idx, dReg=tmp.idx + 1, divReg="NumWorkGroups0", rReg=dstMTileSgpr,
+                        tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True,
+                        comment="M-tile of the tile about to be activated"))
+                writer.vgprPool.checkIn(vtmp)
             if withMTile:
-                # M varies fastest, so the M-tile is the remainder; the quotient is
-                # the N-tile.
-                module.add(scalarUInt32DivideAndRemainder(qReg=tmp.idx + 2, dReg=tmp.idx + 1, divReg="NumWorkGroups0", rReg=dstMTileSgpr,
-                    tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True,
-                    comment="M-tile of the tile about to be activated"))
-            writer.vgprPool.checkIn(vtmp)
-            if withMTile:
-                module.add(DefaultWGM(writer, kernel, "WGM", wg0=dstMTileSgpr, wg1=tmp.idx + 2))
+                module.add(DefaultWGM(writer, kernel, "WGM", wg0=dstMTileSgpr, wg1=nTile.idx))
         return module
 
     def closeLoop(self, writer, kernel):

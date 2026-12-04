@@ -71,6 +71,30 @@ class TileProcessingStrategy(Component):
             module.add(SMulI32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=sgpr('SizesFree+%u' % batchIdx), comment='totalTiles *= batch dim %u' % i))
         return module
 
+    def remapWorkGroups(self, writer, kernel):
+        """The runtime WGM (or space-filling) remap of WorkGroup0/1 after tileIndexToWorkGroup."""
+        from .WorkGroupMappingAlgos import DefaultWGM, SpaceFillingCurveWalk
+        if kernel["SpaceFillingAlgo"]:
+            writer.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
+            return SpaceFillingCurveWalk(writer, kernel, "WGM")
+        return DefaultWGM(writer, kernel, "WGM")
+
+    def resetLocalReadOffsets(self, writer, kernel, tPA, tPB):
+        """Local-read offsets back to the first buffer at a tile start."""
+        module = Module("Persistent reset local-read offsets")
+        if not kernel["PrefetchGlobalRead"]:
+            return module
+        if kernel["UseSubtileImpl"]:
+            module.add(localReadResetOffsetsSubtile(writer, kernel))
+            return module
+        module.add(writer.localReadResetOffsets(kernel, tPA))
+        if kernel["ProblemType"]["MXBlockA"] and "MX" in tPA:
+            module.add(writer.localReadResetOffsets(kernel, tPA["MX"]))
+        if kernel["ProblemType"]["MXBlockB"] and "MX" in tPB:
+            module.add(writer.localReadResetOffsets(kernel, tPB["MX"]))
+        module.add(writer.localReadResetOffsets(kernel, tPB))
+        return module
+
     def tileIndexToWorkGroup(self, writer, kernel, sTmp):
         module = Module('Persistent tileIndexToWorkGroup')
         module.addComment0('Map persistent tile index to wg0/1/2')
@@ -131,7 +155,7 @@ class DataParallel(TileProcessingStrategy):
     def skipPhantomTileStore(self, writer, kernel):
         return ClusterTileMapping.skipPhantomCompletion(writer, kernel)
 
-    def materializeTile(self, writer, kernel, tile, tPA, tPB, skipLroReset=False):
+    def materializeTile(self, writer, kernel, tile, tPA, tPB, skipLroReset=False, head=False):
         """Set local-read offsets and workgroup coordinates for an assigned tile.
 
         Reset the local-read offsets when prefetching requires it, then convert
@@ -139,31 +163,28 @@ class DataParallel(TileProcessingStrategy):
         StaticGrid owns the NextTile cursor, the ID of the next tile to process,
         and advances it by PersistentGrid. This method leaves the cursor intact
         so prefetch can also map a reserved tile without consuming it.
+
+        At the loop head (head=True) with a PAP record, a primed tile takes its
+        coordinates from the record and only a cold tile decodes; the decode then
+        includes the WGM remap, which graWorkGroup leaves to it.
         """
         module = Module("DataParallel materializeTile")
-        if kernel["PrefetchGlobalRead"] and not skipLroReset:
-            if kernel["UseSubtileImpl"]:
-                module.add(localReadResetOffsetsSubtile(writer, kernel))
-            else:
-                module.add(writer.localReadResetOffsets(kernel, tPA))
-                if kernel["ProblemType"]["MXBlockA"] and "MX" in tPA:
-                    module.add(writer.localReadResetOffsets(kernel, tPA["MX"]))
-                if kernel["ProblemType"]["MXBlockB"] and "MX" in tPB:
-                    module.add(writer.localReadResetOffsets(kernel, tPB["MX"]))
-                module.add(writer.localReadResetOffsets(kernel, tPB))
+        if not skipLroReset:
+            module.add(self.resetLocalReadOffsets(writer, kernel, tPA, tPB))
+        decode = Module("DataParallel decode tile")
         with writer.allocTmpSgpr(3, 2, "PersistentTileMapping") as tmp:
-            module.add(SMovB32(dst=sgpr(tmp.idx), src=sgpr(tile), comment="Assigned output tile"))
-            module.add(self.tileIndexToWorkGroup(writer, kernel, tmp.idx))
+            decode.add(SMovB32(dst=sgpr(tmp.idx), src=sgpr(tile), comment="Assigned output tile"))
+            decode.add(self.tileIndexToWorkGroup(writer, kernel, tmp.idx))
+        if head and writer.papRecordNames(kernel):
+            decode.add(self.remapWorkGroups(writer, kernel))
+            module.add(writer.papPrimedOrDecode(kernel, decode))
+        else:
+            module.add(decode)
         return module
 
     def prefetchAcrossPersistentSetupNextTile(self, writer, kernel, tPA, tPB, skipLroReset=False):
-        from ..Components.WorkGroupMappingAlgos import DefaultWGM, SpaceFillingCurveWalk
         module = self.materializeTile(writer, kernel, self.staticPartition().cursor, tPA, tPB, skipLroReset=skipLroReset)
-        if kernel["SpaceFillingAlgo"]:
-            writer.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
-            module.add(SpaceFillingCurveWalk(writer, kernel, "WGM"))
-        else:
-            module.add(DefaultWGM(writer, kernel, "WGM"))
+        module.add(self.remapWorkGroups(writer, kernel))
         return module
 
     def calculateLoopNumIter(self, writer, kernel, loopCounterName, loopIdx, tmpSgprInfo):
