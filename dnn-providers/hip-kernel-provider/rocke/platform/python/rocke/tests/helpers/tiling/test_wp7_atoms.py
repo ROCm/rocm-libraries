@@ -330,3 +330,121 @@ def test_atom_dma_f8_guards():
         build_atom_dma_f8(
             1024, 1024, 1024, device=dev, dma_pos="mix", placement=RingPlacement("post")
         )
+
+
+# -- MidBarrierRing (the plr2 loop form of the f16 DMA kernel) -------------------------------------
+class MidRec(RingRec):
+    def sub(self, a, b):
+        return ("sub", a, b)
+
+    def s_setprio(self, level):
+        self.log.append(("prio", level))
+
+
+def _mid(role=None, prio=0, placement=None, n_dma=3):
+    from rocke.tiling.pipeline import MidBarrierRing
+
+    b = MidRec()
+    ring = MidBarrierRing(b, "gfx950", n_dma, placement, role_test=role, prio=prio)
+    reads = lambda slot, kk: (b.log.append(("read", kk)), [f"g{kk}"])[1]  # noqa: E731
+    stream = lambda vals: lambda accs: [  # noqa: E731
+        lambda j=j: b.log.append(f"M{vals[0]}.{j}") for j in range(4)
+    ]
+    dma = lambda slot: [
+        lambda i=i: b.log.append(f"D{i}") for i in range(n_dma)
+    ]  # noqa: E731
+    return b, ring, reads, stream, dma
+
+
+def test_mid_barrier_ring_prologue_and_trip_order():
+    b, ring, reads, stream, dma = _mid()
+    first = ring.prologue(lambda s: [lambda: b.log.append(("slab", s))], reads)
+    assert first == ["g0"]
+    assert b.log == [("slab", 0), ("wait", 0, -1), "barrier", ("slab", 1), ("read", 0)]
+    b.log.clear()
+    with ring.steady():
+        accs, nxt = ring.trip("k", "s", [Acc()], first, reads, stream, dma)
+    assert nxt == ["g0"]
+    # read group 1 | MFMA group 0 | wait slab t+1 (nothing newer in flight) | barrier |
+    # read group 0 of t+1 | MFMA group 1 with the DMA of slab t+2 spread over the whole stream
+    assert b.log == [
+        ("read", 1),
+        "Mg0.0",
+        "Mg0.1",
+        "Mg0.2",
+        "Mg0.3",
+        ("wait", 0, -1),
+        "barrier",
+        ("read", 0),
+        "Mg1.0",
+        "D0",
+        "Mg1.1",
+        "D1",
+        "Mg1.2",
+        "D2",
+        "Mg1.3",
+    ]
+    b.log.clear()
+    ring.drain()
+    assert b.log == [("wait", 0, -1)]
+
+
+def test_mid_barrier_ring_peeled_trips_wait_once_and_drain_nothing():
+    b, ring, reads, stream, dma = _mid()
+    first = ring.prologue(lambda s: [], reads)
+    b.log.clear()
+    _, first = ring.trip("k", "s", [Acc()], first, reads, stream, None, read_next=True)
+    _, last = ring.trip("k", "s", [Acc()], first, reads, stream, None, read_next=False)
+    ring.drain()
+    assert last is None
+    assert [x for x in b.log if isinstance(x, tuple) and x[0] == "wait"] == [
+        ("wait", 0, -1)
+    ]
+    assert not any(isinstance(x, str) and x.startswith("D") for x in b.log)
+
+
+def test_mid_barrier_ring_role_and_priority():
+    b, ring, reads, stream, dma = _mid(role=lambda: "dma_wave", prio=2)
+    first = ring.prologue(lambda s: [lambda: b.log.append("slab")], reads)
+    assert b.log[:3] == [("if", "dma_wave"), "slab", "endif"]
+    b.log.clear()
+    accs, _ = ring.trip("k", "s", [Acc()], first, reads, stream, dma)
+    assert accs == ["merged"]
+    assert b.log.count(("prio", 2)) == 2 and b.log.count(("prio", 0)) == 2
+    then = b.log[b.log.index("then") + 1 : b.log.index("end then")]
+    other = b.log[b.log.index("else") + 1 : b.log.index("end else")]
+    assert [x for x in then if x.startswith("D")] == ["D0", "D1", "D2"]
+    assert [x for x in other if x.startswith("D")] == []
+
+
+def test_mid_barrier_ring_rejects_a_trip_that_is_not_a_steady_state():
+    from rocke.tiling.sync import WaitError
+
+    b, ring, reads, stream, dma = _mid()
+    first = ring.prologue(lambda s: [], reads)
+    with pytest.raises(WaitError, match="steady state"):
+        with ring.steady():
+            ring.trip(
+                "k", "s", [Acc()], first, reads, stream, None
+            )  # no DMA: the ring drains
+
+
+def test_atom_dma_f16_guards():
+    from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma import build_atom_dma
+    from rocke.tiling.device import DeviceProfile
+
+    dev = DeviceProfile(256, 8)
+    with pytest.raises(ValueError, match="DeviceProfile"):
+        build_atom_dma(1024, 1024, 1024)
+    with pytest.raises(ValueError, match="plr2"):
+        build_atom_dma(1024, 1024, 1024, device=dev, schedule="plr2", stages=3)
+    with pytest.raises(ValueError, match="plr2"):
+        build_atom_dma(1024, 1024, 1024, device=dev, schedule="plr2", tile_k=32)
+    with pytest.raises(ValueError, match="slabs"):
+        build_atom_dma(1024, 1024, 64, device=dev, schedule="plr2")
+    with pytest.raises(ValueError, match="peel"):
+        build_atom_dma(1024, 1024, 1024, device=dev, peel=True)
+    with pytest.raises(ValueError, match="dma_waves"):
+        build_atom_dma(1024, 1024, 1024, device=dev, dma_waves=8)
+    with pytest.raises(ValueError, match="schedule"):
+        build_atom_dma(1024, 1024, 1024, device=dev, schedule="pingpong")

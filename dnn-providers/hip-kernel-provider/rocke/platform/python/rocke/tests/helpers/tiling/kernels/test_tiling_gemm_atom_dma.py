@@ -1,0 +1,129 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""`atom_dma` (AICK-3607, WP7 part 2): the gfx950 f16 LDS-DMA GEMM from atoms vs `build_dma_gemm`.
+
+Build check (gfx950 code, any host): the hot loop equals the control's under a consistent register
+renaming (it keeps which value feeds which instruction), and the kernel uses the same VGPR, AGPR,
+SGPR and LDS amounts. Both loop forms: the ring and `schedule="plr2"`.
+GPU check (gfx950 only): bit-exact on integer data.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+pytest.importorskip("rocke.helpers.compile", reason="rocke substrate required")
+
+from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma import build_atom_dma
+from rocke.helpers.tiling.kernels.tiling_gemm_general import (
+    build_dma_gemm,
+    select_config,
+)
+from rocke.tiling.device import DeviceProfile
+
+REG = re.compile(r"\b([vsa])(?:\[(\d+):(\d+)\]|(\d+)\b)")
+BASE = dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2, group_m=8, epilogue="wide")
+BIG = dict(tile_m=256, tile_n=256, waves_m=4, waves_n=2, group_m=4, epilogue="wide")
+
+
+def _sel(M, N, K):
+    cfg = dict(select_config(M, N, K))
+    cfg.pop("dma")
+    return cfg
+
+
+# (shape, cfg): every select_config loop form, and the knobs of both pipelines.
+CONFIGS = [
+    ((2048, 2048, 2048), _sel(2048, 2048, 2048)),  # ring, 128x64
+    ((4096, 4096, 4096), _sel(4096, 4096, 4096)),  # plr2, 256x256
+    ((8192, 8192, 8192), _sel(8192, 8192, 8192)),  # ring, 4 of 8 waves issue DMA
+    ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=2)),
+    ((2048, 2048, 2048), dict(BASE, tile_k=32, stages=3)),
+    ((4096, 4096, 4096), dict(BIG, schedule="plr2", peel=True)),
+    ((4096, 4096, 4096), dict(BIG, schedule="plr2", dma_waves=4)),
+]
+
+
+def _canon(lines):
+    names = {}
+
+    def sub(m):
+        key = m.group(0)
+        if key not in names:
+            names[key] = f"{m.group(1)}#{sum(1 for k in names if k[0] == m.group(1))}"
+        return names[key]
+
+    return [REG.sub(sub, x) for x in lines]
+
+
+def _build(builder, shape, cfg, tmp_path, name):
+    from rocke.analysis import analyze_hsaco
+    from rocke.analysis.hot_loop import _find_tool, hot_loop_of_hsaco
+    from rocke.helpers.compile import compile_kernel
+
+    M, N, K = shape
+    extra = {"device": DeviceProfile(256, 8)} if builder is build_atom_dma else {}
+    kernel, _ = builder(N, M, K, arch="gfx950", **cfg, **extra)
+    art = compile_kernel(kernel, arch="gfx950")
+    data = art.hsaco if isinstance(art.hsaco, bytes) else open(art.hsaco, "rb").read()
+    path = tmp_path / f"{name}.hsaco"
+    path.write_bytes(data)
+    r = analyze_hsaco(
+        path, objdump=_find_tool("llvm-objdump"), readelf=_find_tool("llvm-readelf")
+    ).resources
+    return hot_loop_of_hsaco(path), (
+        r.vgpr_count,
+        r.agpr_count,
+        r.sgpr_count,
+        r.lds_bytes,
+    )
+
+
+@pytest.mark.parametrize("shape,cfg", CONFIGS, ids=lambda v: str(v)[:48])
+def test_atom_dma_keeps_the_hot_loop_and_the_resources(shape, cfg, tmp_path):
+    try:
+        loop_c, res_c = _build(build_dma_gemm, shape, cfg, tmp_path, "ctl")
+        loop_a, res_a = _build(build_atom_dma, shape, cfg, tmp_path, "atom")
+    except FileNotFoundError as exc:  # no llvm-objdump on this host
+        pytest.skip(str(exc))
+    assert loop_c is not None and loop_a is not None
+    assert _canon(loop_a.lines) == _canon(loop_c.lines)
+    assert res_a == res_c
+
+
+def _gpu_arch():
+    hip = pytest.importorskip(
+        "rocke.runtime.hip_module", reason="rocke HIP runtime required"
+    )
+    try:
+        return hip.get_device_arch(0)
+    except Exception:  # noqa: BLE001 - any HIP failure means no usable GPU
+        return None
+
+
+@pytest.mark.parametrize(
+    "shape,cfg",
+    [
+        ((2048, 2048, 2048), dict(auto=True)),
+        ((4096, 4096, 4096), dict(auto=True)),
+        ((4096, 4096, 1024), dict(auto=True)),
+        ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=2)),
+        ((2048, 2048, 2048), dict(BASE, tile_k=32, stages=3)),
+        ((2000, 1936, 1024), dict(BASE, epilogue="frag")),
+        ((2000, 1936, 1024), dict(BASE, schedule="plr2", epilogue="frag")),
+        ((2048, 2048, 128), dict(BASE, schedule="plr2", peel=True)),
+        # Fewer K slabs than stages - 1: the control is wrong here (short prologue).
+        ((1024, 1024, 64), dict(BASE, stages=3)),
+    ],
+    ids=lambda v: str(v)[:48],
+)
+def test_atom_dma_is_bit_exact(shape, cfg):
+    if _gpu_arch() != "gfx950":
+        pytest.skip("needs a gfx950 device (LDS-DMA)")
+    from rocke.helpers.tiling.kernels.tiling_gemm_general import run_general
+
+    result = run_general(*shape, verify=True, bench=False, atom_dma=True, **cfg)
+    assert result["max_abs_diff"] == 0.0

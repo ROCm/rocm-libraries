@@ -391,6 +391,9 @@ class MmaOperandReader:
     # Optional permutation of the row inside the atom, `(b, row) -> row`. The permlane epilogue
     # (`epilogue.PermlaneWideStore.row_permutation`) needs the A rows in another order.
     row_perm: Optional[Callable[[Any, Any], Any]] = None
+    # Emitted form of the swizzled index (`LdsTile.index`). Same value; LLVM folds the two forms
+    # differently. The kernel that the reader re-expresses decides.
+    xor_on: str = "chunk"
 
     def __post_init__(self) -> None:
         if self.wave % self.atom_rows:
@@ -420,7 +423,9 @@ class MmaOperandReader:
             r = self.row_perm(b, r)
         g = b.div(lane, b.const_i32(self.atom_rows))
         return [
-            self.tile.index(b, r, b.add(g, b.const_i32(self.groups * part)))
+            self.tile.index(
+                b, r, b.add(g, b.const_i32(self.groups * part)), self.xor_on
+            )
             for part in range(self.parts)
         ]
 

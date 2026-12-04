@@ -1871,6 +1871,17 @@ def run_general(
             from rocke.runtime.hip_module import get_device_arch
 
             cfg["device"] = device_profile(get_device_arch(0) or arch)
+    elif cfg.pop("atom_dma", False):
+        from .tiling_gemm_atom_dma import build_atom_dma as builder
+
+        # The atom kernel takes the die count from the device profile.
+        cfg.pop("dma", None)
+        cfg.pop("xcds", None)
+        if "device" not in cfg:
+            from rocke.dispatch.device_profile import device_profile
+            from rocke.runtime.hip_module import get_device_arch
+
+            cfg["device"] = device_profile(get_device_arch(0) or arch)
     elif cfg.pop("k64", False):
         from .tiling_gemm_gfx942 import build_gfx942_gemm_k64 as builder
     elif cfg.pop("gfx942", False):

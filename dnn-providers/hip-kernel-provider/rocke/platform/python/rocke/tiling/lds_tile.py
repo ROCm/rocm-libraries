@@ -116,14 +116,28 @@ class LdsTile:
         v = b.mod(v, b.const_i32(used))
         return b.shl(v, b.const_i32(sw.left)) if sw.left else v
 
-    def index(self, b: Any, row: Any, chunk: Any) -> Any:
-        """Element index of chunk `chunk` of row `row`. `row` and `chunk` are IR values."""
+    def index(self, b: Any, row: Any, chunk: Any, xor_on: str = "chunk") -> Any:
+        """Element index of chunk `chunk` of row `row`. `row` and `chunk` are IR values.
+
+        **xor_on** selects the emitted form; the value is the same. `"chunk"`: `(chunk ^ f(row)) * e`
+        (the gfx942 K64 kernel). `"element"`: `(chunk * e) ^ (f(row) * e)` (the gfx950 f16 DMA kernel),
+        with `e` the chunk elements. LLVM proves other bits disjoint for the two forms, so it folds
+        constant address parts differently. On the f16 DMA kernel with `schedule="plr2"`, the
+        `"chunk"` form costs 8 VALU per trip: the B ring base is not folded into the loop-invariant
+        address. On the K64 kernel the `"element"` form changes the hot loop.
+        """
+        if xor_on not in ("chunk", "element"):
+            raise ValueError(f"xor_on must be 'chunk' or 'element', got {xor_on!r}")
         f = self.xor_value(b, row)
-        phys = chunk if f is None else b.xor(chunk, f)
-        return b.add(
-            b.mul(row, b.const_i32(self.cols)),
-            b.mul(phys, b.const_i32(self.chunk_elems)),
-        )
+        e = self.chunk_elems
+        if xor_on == "chunk":
+            phys = chunk if f is None else b.xor(chunk, f)
+            elem = b.mul(phys, b.const_i32(e))
+        else:
+            elem = b.mul(chunk, b.const_i32(e))
+            if f is not None:
+                elem = b.xor(elem, b.shl(f, b.const_i32(_log2(e))) if e > 1 else f)
+        return b.add(b.mul(row, b.const_i32(self.cols)), elem)
 
     def row_offset(self, rows: int) -> int:
         """Constant element offset of `rows` more rows. Valid for every `row` of the tile."""

@@ -8,7 +8,11 @@ them: global loads, LDS writes, LDS reads. Where a group goes decides whether th
 hide behind the MFMAs. LLVM moves `ds_write` and VMEM operations unless a fence surrounds them, so the
 pipeline puts a fence before and after each placed group.
 
-This module covers one loop form: the single-buffered K slab of the gfx942 K64 kernel (`SlabPipeline`).
+This module covers three loop forms. They share the atoms (copy, reader, `MmaAtom`, `SyncLedger`):
+
+- `SlabPipeline`: the single-buffered K slab of the gfx942 K64 kernel. One trip:
+- `RingPipeline`: a ring of `stages` LDS-DMA slots, barrier at the top of the trip (gfx950).
+- `MidBarrierRing`: two LDS-DMA slots, barrier inside the trip, K group 0 carried in registers (gfx950).
 
     top      : issue the global loads of slab s+1
     phase A  : MFMA of K halves 0 .. n-2       | read K halves 1 .. n-1 of slab s (and the loads)
@@ -32,7 +36,7 @@ itself except fences and barriers, which go through `rocke.tiling.sync`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Sequence
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 from .sync import barrier as sync_barrier
 from .sync import fence as sync_fence
@@ -183,6 +187,59 @@ class RingPlacement:
             raise ValueError(f"dma_spread must be in [0, 1], got {self.dma_spread}")
 
 
+def _run_with_dma(
+    b: Any,
+    placement: "RingPlacement",
+    role_test: Callable[[], Any] | None,
+    dma: Sequence[Thunk],
+    mfma_stream: Callable[[List[Any]], List[Thunk]],
+    accs: List[Any],
+) -> List[Any]:
+    """Run an MFMA stream with DMA thunks placed by `placement` (`mix`: one thunk after each slice
+    of the first `dma_spread` of the stream; `post`: after the last MFMA; `pre` thunks were issued
+    before). With `role_test`, the DMA waves and the other waves take two branches that return the
+    accumulators. Returns the accumulators after the stream.
+    """
+    pos = placement.dma_pos
+    if not dma:
+        for m in mfma_stream(accs):
+            m()
+        return accs
+
+    def with_dma(acc_list):
+        mfmas = mfma_stream(acc_list)
+        if pos == "post":
+            for m in mfmas:
+                m()
+            for t in dma:
+                t()
+            return
+        pending = list(dma)
+        per = max(1, int(len(mfmas) * (placement.dma_spread or 1.0)) // len(pending))
+        for n, m in enumerate(mfmas, start=1):
+            m()
+            if pending and n % per == 0:
+                pending.pop(0)()
+        for t in pending:
+            t()
+
+    if role_test is None:
+        with_dma(accs)
+        return accs
+    branch = b.scf_if_else(role_test(), result_types=[v.type for v in accs])
+    with branch as (then_ctx, else_ctx):
+        with then_ctx:
+            acc_d = list(accs)
+            with_dma(acc_d)
+            b.scf_yield(*acc_d)
+        with else_ctx:
+            acc_c = list(accs)
+            for m in mfma_stream(acc_c):
+                m()
+            b.scf_yield(*acc_c)
+    return list(branch.results)
+
+
 class RingPipeline:
     """A ring of `stages` LDS slots filled by asynchronous loads (LDS-DMA).
 
@@ -271,53 +328,9 @@ class RingPipeline:
         """Run the MFMA stream with the DMA thunks that `place_dma` returned. `mfma_stream(acc_list)`
         returns thunks that update `acc_list` in place. Returns the accumulators after the trip.
         """
-        b = self.b
-        pos = self.placement.dma_pos
-        if not dma:
-            for m in mfma_stream(accs):
-                m()
-            return accs
-
-        def with_dma(acc_list):
-            mfmas = mfma_stream(acc_list)
-            if pos == "post":
-                for m in mfmas:
-                    m()
-                for t in dma:
-                    t()
-                return
-            pending = list(dma)
-            per = (
-                max(
-                    1,
-                    int(len(mfmas) * (self.placement.dma_spread or 1.0))
-                    // len(pending),
-                )
-                if pending
-                else 0
-            )
-            for n, m in enumerate(mfmas, start=1):
-                m()
-                if pending and n % per == 0:
-                    pending.pop(0)()
-            for t in pending:
-                t()
-
-        if self.role_test is None:
-            with_dma(accs)
-            return accs
-        branch = b.scf_if_else(self.role_test(), result_types=[v.type for v in accs])
-        with branch as (then_ctx, else_ctx):
-            with then_ctx:
-                acc_d = list(accs)
-                with_dma(acc_d)
-                b.scf_yield(*acc_d)
-            with else_ctx:
-                acc_c = list(accs)
-                for m in mfma_stream(acc_c):
-                    m()
-                b.scf_yield(*acc_c)
-        return list(branch.results)
+        return _run_with_dma(
+            self.b, self.placement, self.role_test, dma, mfma_stream, accs
+        )
 
     def drain(self) -> None:
         """Close the loop (steady-state check) and wait for every slab in flight."""
@@ -328,3 +341,140 @@ class RingPipeline:
 
 
 __all__ += ["RingPlacement", "RingPipeline"]
+
+
+# -- the two-slot ring with the barrier inside the trip -------------------------------------------
+class MidBarrierRing:
+    """Two LDS slots. The barrier sits inside the trip, and K group 0 of the next slab is carried
+    in registers (the rocBLAS `PLR=1` shape).
+
+    Trip `t`, with K group 0 of slab `t` already in registers:
+
+        read K group 1 of slab t | MFMA group 0 | wait for slab t+1 | barrier
+        read K group 0 of slab t+1 | MFMA group 1, with the DMA of slab t+2 into the slot of slab t
+
+    Both sides of the barrier have MFMA work. After the barrier every wave has read all of slab `t`,
+    so its slot is free: the DMA runs two slabs ahead with only two slots, and each slab has one trip
+    to land. The waits come from a `SyncLedger`.
+
+    **ops_per_slab** is the number of DMA operations one issuing wave puts in flight per slab.
+    **placement** places the DMA thunks in the MFMA stream of group 1. The author tier is
+    `RingPlacement("mix")`: one thunk after each slice of the whole stream.
+    **role_test** emits the IR bool `wave < dma_waves` when only some waves issue DMA, else `None`.
+    **prio** is the wave priority around the MFMA streams (0: no `s_setprio`).
+    """
+
+    stages = 2
+    k_groups = 2
+
+    def __init__(
+        self,
+        b: Any,
+        target: Any,
+        ops_per_slab: int,
+        placement: RingPlacement | None = None,
+        role_test: Callable[[], Any] | None = None,
+        prio: int = 0,
+    ):
+        from .sync import Counter, SyncLedger
+
+        self.b, self.ops_per_slab = b, ops_per_slab
+        self.placement = placement or RingPlacement("mix")
+        self.role_test = role_test
+        self.prio = prio
+        self.ledger = SyncLedger(target)
+        self._vm = Counter.VM
+
+    def _issue(self, thunks: Sequence[Thunk]) -> None:
+        self.ledger.issue(self._vm, self.ops_per_slab, ring="slab")
+        if self.role_test is None:
+            for t in thunks:
+                t()
+            return
+        with self.b.scf_if(self.role_test()):
+            for t in thunks:
+                t()
+
+    def _priority(self, level: int) -> None:
+        if self.prio:
+            from .sync import priority
+
+            priority(self.b, level)
+
+    def prologue(
+        self,
+        slab_ops: Callable[[int], Sequence[Thunk]],
+        read_group: Callable[[Any, int], List[Any]],
+    ) -> List[Any]:
+        """Issue slab 0, wait for it, barrier, issue slab 1. Returns K group 0 of slab 0 (registers).
+        `slab_ops(slab)` returns the DMA thunks of slab `slab` into slot `slab`."""
+        b = self.b
+        self._issue(slab_ops(0))
+        self.ledger.wait(b, self.ledger.oldest("slab"))
+        self.ledger.barrier(b)
+        self._issue(slab_ops(1))
+        return read_group(b.const_i32(0), 0)
+
+    def steady(self):
+        """Context of the loop body: checks that a trip leaves the ring as it found it."""
+        return self.ledger.loop()
+
+    def next_k(self, kiv: Any, step: int, last_k: Any) -> Any:
+        """K offset of the slab two trips ahead, clamped to the last slab."""
+        b = self.b
+        return b.smin(b.add(kiv, b.const_i32(2 * step)), last_k)
+
+    def trip(
+        self,
+        kiv: Any,
+        step: Any,
+        accs: List[Any],
+        first: List[Any],
+        read_group: Callable[[Any, int], List[Any]],
+        mfma_stream: Callable[[List[Any]], Callable[[List[Any]], List[Thunk]]],
+        dma: Callable[[Any], Sequence[Thunk]] | None,
+        read_next: bool = True,
+    ) -> Tuple[List[Any], List[Any] | None]:
+        """One trip. `first` is K group 0 of this slab. `read_group(slot, kk)` reads a K group,
+        `mfma_stream(values)(acc_list)` returns MFMA thunks, `dma(slot)` returns the DMA thunks of the
+        slab two ahead (`None`: no DMA). Returns `(accs, K group 0 of the next slab or None)`.
+        """
+        b = self.b
+        cur = b.mod(b.div(kiv, step), b.const_i32(self.stages))
+        nxt = b.sub(b.const_i32(1), cur)
+        second = read_group(cur, 1)
+        self._priority(self.prio)
+        for m in mfma_stream(first)(accs):
+            m()
+        self._priority(0)
+        first_next = None
+        if read_next:
+            self.ledger.wait(b, self.ledger.oldest("slab"))
+            self.ledger.barrier(b)
+            first_next = read_group(nxt, 0)
+        thunks: List[Thunk] = []
+        if dma is not None:
+            thunks = list(dma(cur))
+            self.ledger.issue(self._vm, self.ops_per_slab, ring="slab")
+        self._priority(self.prio)
+        if thunks and self.placement.dma_pos == "pre":
+            if self.role_test is None:
+                for t in thunks:
+                    t()
+            else:
+                with b.scf_if(self.role_test()):
+                    for t in thunks:
+                        t()
+            thunks = []
+        accs = _run_with_dma(
+            b, self.placement, self.role_test, thunks, mfma_stream(second), list(accs)
+        )
+        self._priority(0)
+        return accs, first_next
+
+    def drain(self) -> None:
+        """Wait for every slab in flight (emits nothing when none is)."""
+        self.ledger.drain(self.b, self._vm)
+
+
+__all__ += ["MidBarrierRing"]

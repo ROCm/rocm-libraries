@@ -28,6 +28,13 @@ def test_index_matches_the_host_value(sw):
     for row in range(64):
         for chunk in range(sw.chunks):
             assert tile.index(b, row, chunk) == tile.element(row, chunk)
+            assert tile.index(b, row, chunk, "element") == tile.element(row, chunk)
+
+
+def test_index_form_is_checked():
+    tile = make_lds_tile(64, 64, F16, XorSwizzle(128, 0, 0))
+    with pytest.raises(ValueError, match="xor_on"):
+        tile.index(NumBuilder(0), 0, 0, "row")
 
 
 @pytest.mark.parametrize("sw", SWIZZLES, ids=lambda s: s.formula() + f"/{s.row_bytes}")
