@@ -858,7 +858,11 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
         // every workgroup must be resident at once: the grid within CUs x occupancy
         const long long wgs = static_cast<long long>(grids.x) * grids.y * grids.z;
         const long long cap = Kernel::MaxOccupancyGridSize(ck_tile::stream_config{stream}).x;
+#if defined(CK_TILE_EXP_COOP_CLUSTER) // co-scheduled clusters: no residency precondition
+        if(false)
+#else
         if((k_batch > 1 || kStreamK) && wgs > cap)
+#endif
         {
             std::printf("{\"type\":\"reject\",\"bench\":\"%s\",\"reason\":\"split-K coop: %lld "
                         "workgroups > %lld resident\"}\n",
@@ -868,13 +872,30 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
             return 2;
         }
     }
+    dim3 cluster_dim = dim3(1, 1, 1);
+    if constexpr(Inst::kCluster)
+        cluster_dim = Kernel::ClusterSize();
+#if defined(CK_TILE_EXP_COOP_CLUSTER) // SCRATCH: the K splits in the cluster's z
+    cluster_dim.z = static_cast<unsigned>(k_batch);
+    if(cluster_dim.x * cluster_dim.y * cluster_dim.z > 16 || grids.z != cluster_dim.z)
+    {
+        std::printf("{\"type\":\"reject\",\"bench\":\"%s\",\"reason\":\"coop cluster: "
+                    "%ux%ux%u cluster, grid z %u\"}\n",
+                    bench_name.c_str(),
+                    cluster_dim.x,
+                    cluster_dim.y,
+                    cluster_dim.z,
+                    grids.z);
+        return 2;
+    }
+#endif
     auto launch = [&] {
         if(k_batch > 1 && !kSplitKWs && !kSplitKCoop)
             BENCH_HIP_CHECK(hipMemsetAsync(d.c, 0, c_elems * sizeof(CDataType), stream));
         if constexpr(Inst::kCluster)
             ck_tile::launch_kernel(
                 ck_tile::stream_config{stream, false},
-                ck_tile::make_kernel<1>(Kernel{}, Kernel::ClusterSize(), grids, blocks, 0, kargs));
+                ck_tile::make_kernel<1>(Kernel{}, cluster_dim, grids, blocks, 0, kargs));
         else
             ck_tile::launch_kernel(ck_tile::stream_config{stream, false},
                                    ck_tile::make_kernel<1>(Kernel{}, grids, blocks, 0, kargs));

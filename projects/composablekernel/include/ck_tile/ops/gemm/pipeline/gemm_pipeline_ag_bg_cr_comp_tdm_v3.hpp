@@ -729,6 +729,20 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 tdm_config_b[1].workgroup_mask =
                     Policy::template GetTDMWorkgroupMask<MultiCastDirection::kN, Problem>(
                         block_id_in_cluster);
+#if defined(CK_TILE_EXP_COOP_CLUSTER) // SCRATCH: K splits in the cluster's z: multicast within
+                                      // this workgroup's K plane only
+                {
+                    constexpr index_t kPlane =
+                        Problem::BlockGemmShape::kclusterM * Problem::BlockGemmShape::kclusterN;
+                    const index_t sh = block_id_in_cluster.z * kPlane;
+                    static_for<0, 2, 1>{}([&](auto i) {
+                        tdm_config_a[i].workgroup_mask =
+                            static_cast<uint16_t>(tdm_config_a[i].workgroup_mask << sh);
+                        tdm_config_b[i].workgroup_mask =
+                            static_cast<uint16_t>(tdm_config_b[i].workgroup_mask << sh);
+                    });
+                }
+#endif
             }
 
             static_assert(1 == std::tuple_size_v<AsDramBlockWindowTmp>);

@@ -13,7 +13,7 @@ CK_TILE_DEVICE void ck_exp_stamp(int slot)
 {
     if(threadIdx.x == 0)
     {
-        const unsigned b = blockIdx.x + blockIdx.y * gridDim.x;
+        const unsigned b = blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
         if(b < kExpTsBlocks)
             ck_exp_ts[b * kExpTsSlots + slot] = __builtin_readsteadycounter();
     }
