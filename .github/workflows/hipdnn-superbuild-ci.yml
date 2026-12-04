@@ -314,6 +314,17 @@ jobs:
           test "${#kpacks[@]}" -gt 0 || { echo "no .kpack archives produced" >&2; exit 1; }
           printf '%s\n' "${kpacks[@]}"
 
+      # Guard against silently dropping jitkc integration lanes when jitkc is enabled:
+      # gfx1151 compiles rmsnorm, conv_fwd_dw_rowtile and conv_fwd_igemm_wmma (3 lanes).
+      - name: Check jitkc integration lanes are registered
+        run: |
+          set -euo pipefail
+          lanes=$(ctest --test-dir build -N -L '^full$' -R '^hip-kernel-provider-jitkc-' \
+            | grep -o 'hip-kernel-provider-jitkc-[a-z0-9-]*-external-integration' \
+            | sort -u || true)
+          echo "$lanes"
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 3 || { echo "expected 3 jitkc integration lanes for $GPU_TARGET" >&2; exit 1; }
+
       - name: Add ROCm bin to PATH
         run: echo "$ROCM_SDK_PATH/bin" >> "$GITHUB_PATH"
 
@@ -655,6 +666,17 @@ jobs:
           kpacks=(build/dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/.kpack/*.kpack)
           test "${#kpacks[@]}" -gt 0 || { echo "no .kpack archives produced" >&2; exit 1; }
           printf '%s\n' "${kpacks[@]}"
+
+      # Guard against silently dropping jitkc integration lanes when jitkc is enabled:
+      # gfx942 compiles rmsnorm, conv_fwd_dw_rowtile and flydsl_sdpa_cdna (3 lanes).
+      - name: Check jitkc integration lanes are registered
+        run: |
+          set -euo pipefail
+          lanes=$(ctest --test-dir build -N -L '^full$' -R '^hip-kernel-provider-jitkc-' \
+            | grep -o 'hip-kernel-provider-jitkc-[a-z0-9-]*-external-integration' \
+            | sort -u || true)
+          echo "$lanes"
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 3 || { echo "expected 3 jitkc integration lanes for $GPU_TARGET" >&2; exit 1; }
 
       # ctest runs in parallel: the suites are independent processes, and the ones that share
       # state are marked RUN_SERIAL / FIXTURES_* in CMake, which ctest honors. Serial this step
