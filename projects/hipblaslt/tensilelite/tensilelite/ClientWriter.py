@@ -674,6 +674,10 @@ def dataInitParams(problemType):
     maf1_0 = DataInitName.Maf1_0.value
     if initScaleA == -1: initScaleA = maf1_0 if initA == maf1_0 else DataInitName.Two.value
     if initScaleB == -1: initScaleB = maf1_0 if initB == maf1_0 else DataInitName.Two.value
+    # MAF data prescribes its own block scales: an unset MX scale follows a MAF operand, else One.
+    mafModes = (maf1_0, DataInitName.Maf2_0.value, DataInitName.Maf2_0UnitScale.value)
+    if initMXScaleA == -1: initMXScaleA = initA if initA in mafModes else DataInitName.One.value
+    if initMXScaleB == -1: initMXScaleB = initB if initB in mafModes else DataInitName.One.value
 
     return [('init-a',             DataInitName(initA).name),
             ('init-b',             DataInitName(initB).name),

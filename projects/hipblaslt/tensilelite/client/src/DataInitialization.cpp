@@ -1220,6 +1220,20 @@ namespace TensileLite
                               ? InitMode::Maf1_0
                               : InitMode::Two;
                 }
+                // init-mx-a/b have no CLI default either. An MX scale whose init was not given
+                // is 1, or its operand's mode when that is a MAF mode: MAF data prescribes its
+                // own block scales, and an equal data and scale init is what the MX generator
+                // treats as "no separate scale init". An explicit init-mx-a/b always wins.
+                if(!args.count(initName)
+                   && (i == ContractionProblemGemm::TENSOR::MXSA
+                       || i == ContractionProblemGemm::TENSOR::MXSB))
+                {
+                    char const* operand
+                        = i == ContractionProblemGemm::TENSOR::MXSA ? "init-a" : "init-b";
+                    m_vdata[i].init = args.count(operand) && IsMaf(args[operand].as<InitMode>())
+                                          ? args[operand].as<InitMode>()
+                                          : InitMode::One;
+                }
 
                 for(auto p = m_vdata[i].pristine.begin(); p != m_vdata[i].pristine.end();)
                 {

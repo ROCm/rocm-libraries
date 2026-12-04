@@ -209,8 +209,10 @@ globalParameters["DataInitTypeScaleB"] = -1
 globalParameters["DataInitTypeScaleC"] = 2
 globalParameters["DataInitTypeScaleD"] = 2
 globalParameters["DataInitTypeScaleAlphaVec"] = 3
-globalParameters["DataInitTypeMXSA"] = 1
-globalParameters["DataInitTypeMXSB"] = 1
+# -1: follow A (B) when DataInitTypeA (B) is a MAF mode (28, 29, 30; MAF data prescribes its own block
+# scales), otherwise 1.
+globalParameters["DataInitTypeMXSA"] = -1
+globalParameters["DataInitTypeMXSB"] = -1
 # Where A/B data come from. None keeps the default: mxDataGenerator for MX inputs only.
 # True:  A/B come from mxDataGenerator whether MX or not (non-MX A/B must be FP8/BF8), so F8 and
 #        MXF8 runs of the same problem get the same A/B bytes.

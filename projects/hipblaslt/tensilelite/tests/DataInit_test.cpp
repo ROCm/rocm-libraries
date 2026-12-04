@@ -1317,6 +1317,11 @@ namespace
         using DataInitialization::DataInitialization;
         using DataInitialization::initializeCPUInputs;
 
+        TensileLite::Client::InitMode initOf(int tensor) const
+        {
+            return m_vdata[tensor].init;
+        }
+
         std::vector<uint8_t> cpuBytes(int tensor, rocisa::DataType type, size_t bytes) const
         {
             auto const* data = static_cast<uint8_t const*>(
@@ -1435,6 +1440,65 @@ TEST(DataInitializationMafScales, Maf1_0ScalesDefaultToHalf)
     EXPECT_EQ(scales(InitMode::Maf1_0, InitMode::Maf1_0, true), (std::array<float, 2>{0.5f, 2.0f}));
     EXPECT_EQ(scales(InitMode::Random, InitMode::Maf2_0, false),
               (std::array<float, 2>{2.0f, 2.0f}));
+}
+
+// The MAF data modes prescribe their own block scales. An MX scale whose init-mx-a/b is not given
+// takes its operand's MAF mode, which the MX generator treats as no separate scale init, so the
+// "cannot be decoupled" warning stays quiet; the bytes equal those of an explicit init-mx One.
+// Other operand inits keep One, and an explicit init-mx-a/b always wins.
+TEST(DataInitializationMafScales, MXScaleDefaultFollowsMafData)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    using namespace TensileLite::Client;
+    int const tensors[] = {ContractionProblemGemm::TENSOR::A,
+                           ContractionProblemGemm::TENSOR::MXSA,
+                           ContractionProblemGemm::TENSOR::B,
+                           ContractionProblemGemm::TENSOR::MXSB};
+    // Returns the init the client picked for MXSA and MXSB, and the A, MXSA, B, MXSB bytes.
+    auto run = [&](InitMode data, InitMode const* explicitScale) {
+        // makeMXLaunchArgs sets init-mx-a/b; leave them unset unless explicitScale is given.
+        po::variables_map args;
+        for(auto const& [key, value] : makeMXLaunchArgs({{64, 64, 1, 128}}))
+            if(key != "init-mx-a" && key != "init-mx-b")
+                args[key] = value;
+        setOption(args, "init-a", data);
+        setOption(args, "init-b", data);
+        if(explicitScale)
+        {
+            setOption(args, "init-mx-a", *explicitScale);
+            setOption(args, "init-mx-b", *explicitScale);
+        }
+        ClientProblemFactory factory(args);
+        CPUInputProbe        dataInit(args, factory);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        dataInit.initializeCPUInputs(gemm);
+        std::vector<std::vector<uint8_t>> bytes;
+        for(int t : tensors)
+        {
+            auto const& desc = gemm.tensors()[t];
+            bytes.push_back(dataInit.cpuBytes(t, desc.dataType(), desc.totalAllocatedBytes()));
+        }
+        return std::make_tuple(dataInit.initOf(ContractionProblemGemm::TENSOR::MXSA),
+                               dataInit.initOf(ContractionProblemGemm::TENSOR::MXSB),
+                               bytes);
+    };
+    InitMode const one = InitMode::One, two = InitMode::Two;
+    for(InitMode mode : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale})
+    {
+        SCOPED_TRACE(ToString(mode));
+        auto const [sa, sb, bytes] = run(mode, nullptr);
+        EXPECT_EQ(sa, mode);
+        EXPECT_EQ(sb, mode);
+        EXPECT_EQ(bytes, std::get<2>(run(mode, &one)));
+        auto const [ea, eb, explicitBytes] = run(mode, &two);
+        EXPECT_EQ(ea, InitMode::Two);
+        EXPECT_EQ(eb, InitMode::Two);
+    }
+    auto const [sa, sb, bytes] = run(InitMode::RandomNarrow, nullptr);
+    EXPECT_EQ(sa, InitMode::One);
+    EXPECT_EQ(sb, InitMode::One);
 }
 
 // hipBLASLt fills each pointer-array batch as its own matrix, seeded A/B/C + 3 * batch. In

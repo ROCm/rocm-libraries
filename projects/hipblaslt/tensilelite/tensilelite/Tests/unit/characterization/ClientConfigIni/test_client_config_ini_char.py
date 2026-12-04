@@ -408,6 +408,22 @@ class TestDataInitParams:
         assert result["init-scaleA"] == "Two"
         assert result["init-scaleB"] == "Maf1_0"
 
+    def test_mx_scale_defaults_follow_maf_operands(self, monkeypatch):
+        """With the real defaults, an unset MX scale follows a MAF operand and is One otherwise."""
+        for k, v in {"DataInitTypeA": 29, "DataInitTypeB": 3}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Maf2_0"
+        assert result["init-mx-b"] == "One"
+
+    def test_mx_scale_explicit_overrides_maf(self, monkeypatch):
+        """An explicit DataInitTypeMXSA/B is kept even for a MAF operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=30,
+                       DataInitTypeMXSA=2, DataInitTypeMXSB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Two"
+        assert result["init-mx-b"] == "Maf2_0UnitScale"
+
 
 # ===========================================================================
 # 4. writeClientConfigIni -- plain GEMM (lines 572-731)
