@@ -563,10 +563,7 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         A ``tensor_load_to_lds`` carries one set of th/scope/nv bits for every
         tensor it moves. Under TDMFuse=0 on more than one wave A and B share that
         instruction, and a TemporalHint is applied only when TemporalHintA and
-        TemporalHintB agree: a disagreeing pair builds the (0, 0) code under
-        another kernel name, so the Ductile backend's validity check drops it.
-        TDMFuse 1 and 3 give A and B a descriptor set each, so every pair builds
-        its own kernel.
+        TemporalHintB agree. TDMFuse 1 and 3 give A and B a descriptor set each.
 
         0 is the only grouping with the paired LDS layout of
         LDSSegmentInterleave=1 (TensileLite rejects a non-persistent
@@ -1068,9 +1065,7 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         """[0, 1]; flat, like TemporalHintB.
 
         Under TDMFuse=0 on more than one wave A and B share one TDM load, so
-        only agreeing pairs build distinct kernels, and the Ductile backend's
-        validity check drops the others (see ``tdm_fuse``). Under TDMFuse > 0 every pair builds its own
-        kernel.
+        only agreeing pairs build distinct kernels (see ``tdm_fuse``).
         """
         return self._make_param("TemporalHintA", [0, 1])
 
@@ -1078,6 +1073,18 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
     def temporal_hint_b(self, ctx: SizeContext) -> ForkParameter:
         """[0, 1]; see ``temporal_hint_a``."""
         return self._make_param("TemporalHintB", [0, 1])
+
+    @param
+    def temporal_hint_mxsa(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._mx_block():
+            return None
+        return self._make_param("TemporalHintMXSA", [0, 1])
+
+    @param
+    def temporal_hint_mxsb(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._mx_block():
+            return None
+        return self._make_param("TemporalHintMXSB", [0, 1])
 
     @param
     def temporal_hint_d(self, ctx: SizeContext) -> ForkParameter:

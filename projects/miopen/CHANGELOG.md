@@ -3,6 +3,8 @@
 
 Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/projects/MIOpen/en/latest/)
 
+## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
@@ -69,8 +71,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   configuration (the CK grouped backward-weights solvers, `ConvHipConv`) this can be smaller than
   what `miopenConvolution*GetSolutionWorkspaceSize` returns, which covers every configuration.
 * [Conv] Fixed wrong workspace sizes in the system find-dbs for gfx908, gfx90a (104 CU), gfx942,
-  gfx950, gfx1100, gfx1151 and gfx1201, mostly for `GemmWrwUniversal`, the CK grouped solvers and
-  `TransposedConvBinWinoRxS`. DBSync now checks the workspace stored in each find-db record.
+  gfx950, gfx1100, gfx1102, gfx1151 and gfx1201, mostly for `GemmWrwUniversal`, the CK grouped
+  solvers and `TransposedConvBinWinoRxS`. DBSync now checks the workspace stored in each
+  find-db record.
 * [FP8] Fixed wrong FP8 and BF8 results on gfx942 from a library built for several targets that
   include gfx950 or gfx12 ([#14375](https://github.com/ROCm/rocm-libraries/issues/14375)). The
   FP8 exponent bias was picked once at build time from `GPU_TARGETS`. MIOpen now picks it at run
