@@ -671,8 +671,9 @@ class TestDenseSlidingWindowWiring(unittest.TestCase):
 
     def test_sliding_window_default_geometry(self):
         """A window takes the 128-row tile and two persistent CTAs per CU on
-        every candidate unless the 256-row grid already holds 8 CTAs per CU;
-        without a window the shared tile stays."""
+        every candidate; the grid keeps the shared tile once the 256-row grid
+        already holds 8 CTAs per CU, the persistent bodies at any CTA count.
+        Without a window the shared tile stays."""
         d128 = dict(hdim_q=128, hdim_v=128, nhead_q=32, nhead_k=8)
         for spec_id in (_GRID, _PERSIST, _WIDE):
             with self.subTest(spec_id=spec_id):
@@ -688,7 +689,8 @@ class TestDenseSlidingWindowWiring(unittest.TestCase):
                     ),
                     spec_id,
                 )
-                self.assertEqual((big.block_m, big.num_persistent), (256, 256))
+                expected = (256, 256) if spec_id == _GRID else (128, 512)
+                self.assertEqual((big.block_m, big.num_persistent), expected)
 
 
 class TestDenseCapabilitySlidingWindow(unittest.TestCase):
