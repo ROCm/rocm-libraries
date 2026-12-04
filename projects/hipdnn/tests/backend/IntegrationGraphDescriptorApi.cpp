@@ -37,7 +37,7 @@ TEST_F(IntegrationGraphDescriptorApi, CreateAndDeserializeGraphExtWithNullGraph)
 {
     hipdnnBackendDescriptor_t descriptor = nullptr;
 
-    auto status = hipdnnBackendCreateAndDeserializeGraph_ext(&descriptor, nullptr, 0);
+    const auto status = hipdnnBackendCreateAndDeserializeGraph_ext(&descriptor, nullptr, 0);
 
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
     EXPECT_EQ(descriptor, nullptr);
@@ -335,7 +335,7 @@ TEST_F(IntegrationGraphDescriptorApi, GetSerializedGraphSucceedsWithOversizedBuf
     ASSERT_GT(queriedSize, 0u);
 
     // Copy with oversized buffer
-    auto oversizedSize = queriedSize * 2;
+    const auto oversizedSize = queriedSize * 2;
     std::vector<uint8_t> buffer(oversizedSize);
     size_t reportedSize = 0;
     ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(
@@ -404,21 +404,17 @@ TEST_F(IntegrationGraphDescriptorApi, GetGraphNameViaCApi)
 //
 // deserializeGraph() must reject a serialized Graph whose
 // min_required_engine_api_version exceeds what this build understands
-// (the ceiling is K_MAX_SUPPORTED_API_VERSION == "1.6.0", the highest
+// (the ceiling is K_MAX_SUPPORTED_API_VERSION == "1.7.0", the highest
 // version constant any graph feature can currently gate on), and must accept
-// the baseline "1.0.0" and the ceiling "1.6.0". An unstamped field (a graph a
+// the baseline "1.0.0" and the ceiling "1.7.0". An unstamped field (a graph a
 // writer never populated, e.g. a hand-built fixture) is treated as "1.0.0".
 // Exercised through the public C API hipdnnBackendCreateAndDeserializeGraph_ext,
 // which surfaces the guard's HipdnnException as HIPDNN_STATUS_NOT_SUPPORTED.
 //
-// Complementary contract: a graph built via the backend API stamps
-// min_required_engine_api_version to the highest feature floor it triggers --
-// "1.2.0" for a runtime pass-by-value tensor, "1.3.0" for a non-default tensor
-// alignment, "1.4.0" for a non-default ragged offset multiplier, "1.6.0" for SDPA
-// cumulative sequence lengths, else "1.0.0" --
-// see hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(), the single
-// shared graph -> required-version mapping used by both this guard and
-// EnginePluginResourceManager's plugin applicability filter.
+// The backend stamps the highest feature floor the graph triggers. Forward
+// SDPA cumulative sequence lengths require "1.6.0"; backward dSink, RNG dump,
+// or a request for determinism requires "1.7.0". Plugin applicability also
+// computes the required floor from the graph's features.
 // ============================================================================
 
 namespace
@@ -429,7 +425,7 @@ namespace
 flatbuffers::DetachedBuffer
     serializeReductionGraphWithVersion(uint32_t major, uint32_t minor, uint32_t patch)
 {
-    auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
     const auto* graphFb
         = hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer());
     hipdnn_flatbuffers_sdk::data_objects::GraphT graphT;
@@ -447,7 +443,7 @@ flatbuffers::DetachedBuffer
 // left unstamped (null), simulating a writer that never populated the field.
 flatbuffers::DetachedBuffer serializeReductionGraphWithUnstampedVersion()
 {
-    auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
     const auto* graphFb
         = hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer());
     hipdnn_flatbuffers_sdk::data_objects::GraphT graphT;
@@ -582,11 +578,10 @@ hipdnn_data_sdk::utilities::Version buildAndReadStampedVersion(bool runtimePassB
 } // namespace
 
 // A serialized graph demanding a newer engine plugin API version than this
-// build's ceiling (K_MAX_SUPPORTED_API_VERSION == "1.6.0") must be rejected, not
-// silently accepted. "1.7.0" is used as a version strictly above that ceiling.
+// build's "1.7.0" ceiling must be rejected, not silently accepted.
 TEST_F(IntegrationGraphDescriptorApi, DeserializeRejectsFutureApiVersion)
 {
-    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 7, 0);
+    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 8, 0);
 
     hipdnnBackendDescriptor_t descriptor = nullptr;
     EXPECT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(
@@ -595,10 +590,10 @@ TEST_F(IntegrationGraphDescriptorApi, DeserializeRejectsFutureApiVersion)
     EXPECT_EQ(descriptor, nullptr);
 }
 
-// "1.6.0" sits at this build's ceiling (K_MAX_SUPPORTED_API_VERSION) and must deserialize.
+// "1.7.0" sits at this build's ceiling (K_MAX_SUPPORTED_API_VERSION) and must deserialize.
 TEST_F(IntegrationGraphDescriptorApi, DeserializeAcceptsCeilingApiVersion)
 {
-    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 6, 0);
+    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 7, 0);
 
     hipdnnBackendDescriptor_t descriptor = nullptr;
     EXPECT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(

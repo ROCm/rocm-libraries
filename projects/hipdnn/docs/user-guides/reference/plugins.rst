@@ -18,8 +18,9 @@ Plugins
   - Convolution operations (Forward, Dgrad, Wgrad)
   - Batchnorm operations (Training, Backward, Inference)
   - Fused operation graphs
-  - Standalone pointwise activation and binary elementwise operations
+  - Standalone pointwise activation, unary elementwise and binary elementwise operations
   - Standalone reduction
+  - Standalone resample forward
 
 - :ref:`hipblaslt`: Provides integration with AMD's `hipBLASLt library <https://rocm.docs.amd.com/projects/hipBLASLt/en/latest/index.html>`_ that provides optimized GEMM operations.
 
@@ -28,7 +29,7 @@ Plugins
 
 - HIP kernel provider (``dnn-providers/hip-kernel-provider``): Provides custom HIP kernels compiled at runtime with HIPRTC, and assembly SDPA kernels. This plugin is under active development and is built separately from hipDNN.
 
-  - Batchnorm, layer normalization, RMS normalization, and resample (HIP MLops engine)
+  - Batchnorm, layer normalization, RMS normalization, and resample (the HIP MLops engines of the kernel ingestor, one per operation, such as ``hipkernel:LayernormFwd``)
   - Scaled dot-product attention (ASM SDPA engine, and the optional HIP Flash2 engine)
 
 
