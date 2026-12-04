@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CompilerBuild",
+    "comgr_targets",
     "compile_kernel_or_skip",
     "loaded_compiler_build",
     "require_comgr_target",
@@ -53,14 +54,23 @@ def loaded_compiler_build() -> CompilerBuild:
     return CompilerBuild(major, comgr.loaded_compiler_commit())
 
 
+def comgr_targets() -> frozenset[str]:
+    """The processors (``"gfx942"``, ...) the loaded COMGR can build code objects for, from
+    its ISA names; raises ``rocke.runtime.comgr.ComgrError`` when COMGR does not load.
+    """
+    return frozenset(
+        name.split("--")[-1].split(":")[0] for name in comgr.supported_isas()
+    )
+
+
 def require_comgr_target(arch: str) -> None:
     """Skip unless the loaded COMGR can build code objects for ``arch`` (``"gfx942"``); fail
     instead under ``ROCKE_REQUIRE_COMPILER_TOOLS=1``."""
     try:
-        isas = comgr.supported_isas()
+        targets = comgr_targets()
     except comgr.ComgrError as exc:
         require_tools_or_skip(f"comgr unavailable: {exc}")
-    if arch not in {name.split("--")[-1].split(":")[0] for name in isas}:
+    if arch not in targets:
         require_tools_or_skip(f"the loaded comgr cannot target {arch}")
 
 

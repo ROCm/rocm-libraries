@@ -12,9 +12,11 @@ name salting and the ordered kernarg lists of the ``rocke.attn_bwd.v3`` ABI.
 from __future__ import annotations
 
 import dataclasses
+import gc
 import importlib.util
 import inspect
 import itertools
+import weakref
 
 import pytest
 from kernels.common.attention_bwd import (
@@ -2129,3 +2131,43 @@ def test_aux_spec_carries_the_aux_tuning_values():
     assert spec.aux_spec("prep") == AttnBwdSpec(head_size=64).aux_spec("prep")
     with pytest.raises(ValueError, match="convert stage only"):
         spec.aux_spec("prep", convert_vec=16)
+
+
+def test_a_remembered_refusal_raises_a_new_error_and_holds_no_caller(monkeypatch):
+    """The validator remembers a refusal as its message: every call raises a new
+    ValueError with the same message, the memo holds no exception, and a caller that
+    caught one keeps nothing alive after it returns."""
+    import kernels.common.attention_bwd as bwd
+
+    monkeypatch.setattr(bwd, "_VERDICTS", {})
+    spec = AttnBwdSpec(
+        head_size=64, barrier_merge="on"
+    )  # built for the CDNA targets only
+    errors = []
+    for _ in range(3):
+        with pytest.raises(ValueError, match="barrier_merge") as caught:
+            validate_attn_bwd_spec(spec, "gfx1151")
+        errors.append(caught.value)
+    assert len({id(e) for e in errors}) == 3
+    assert len({str(e) for e in errors}) == 1
+    assert not any(
+        isinstance(part, BaseException)
+        for verdict in bwd._VERDICTS.values()
+        for part in (verdict[1] if isinstance(verdict[1], tuple) else (verdict[1],))
+    )
+
+    class Held:
+        pass
+
+    def caller():
+        held = Held()
+        try:
+            validate_attn_bwd_spec(spec, "gfx1151")
+        except KeyError:
+            pass
+        except ValueError:
+            return weakref.ref(held)
+
+    ref = caller()
+    gc.collect()
+    assert ref is not None and ref() is None

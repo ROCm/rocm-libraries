@@ -228,6 +228,15 @@ def _module_caches(mod) -> list:
     ]
 
 
+def _driven_caches(mod) -> list:
+    """The memos of ``mod`` and of the modules it names in ``MEMO_MODULES``
+    (modules whose tests it calls without collecting them)."""
+    fns = _module_caches(mod)
+    for other in getattr(mod, "MEMO_MODULES", ()):
+        fns += _module_caches(other)
+    return fns
+
+
 def pytest_runtest_teardown(item, nextitem):
     """Bound the backward test modules' kernel memos.
 
@@ -276,7 +285,7 @@ def _group_by_parameter_set(items: list) -> None:
     for i, item in enumerate(items):
         mod = getattr(item, "module", None)
         if mod is not None and mod not in memo:
-            fns = _module_caches(mod) if _is_bwd_test_module(mod) else []
+            fns = _driven_caches(mod) if _is_bwd_test_module(mod) else []
             memo[mod] = bool(fns)
             if fns:
                 _memo_modules[mod] = fns

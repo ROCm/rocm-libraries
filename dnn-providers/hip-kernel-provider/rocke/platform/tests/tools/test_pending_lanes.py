@@ -998,10 +998,55 @@ def test_every_pending_entry_is_current(request):
     )
 
 
+def _compilers_overlap(a: Compilers, b: Compilers) -> bool:
+    """Whether one compiler build could be both ``a`` and ``b``."""
+    if a.llvm_major is not None and b.llvm_major is not None:
+        if a.llvm_major != b.llvm_major:
+            return False
+    if not a.llvm_commits or not b.llvm_commits:
+        return True
+    return any(
+        x.startswith(y) or y.startswith(x)
+        for x in a.llvm_commits
+        for y in b.llvm_commits
+    )
+
+
+def _clashing_budgets(budgets) -> list[tuple[str, str]]:
+    """The (path, kernel) pairs with two budgets that one compiler build could
+    both match, so which one applies would depend on their order."""
+    return sorted(
+        {
+            (a.path, a.kernel_name)
+            for i, a in enumerate(budgets)
+            for b in budgets[i + 1 :]
+            if (a.path, a.kernel_name) == (b.path, b.kernel_name)
+            and _compilers_overlap(a.compilers, b.compilers)
+        }
+    )
+
+
+def test_a_kernel_may_hold_one_budget_per_build_but_not_two_for_one():
+    ci = Compilers(llvm_major=24, llvm_commits=("d196b6e0be62",))
+    other = Compilers(llvm_major=24, llvm_commits=("d6f6cb691863",))
+    one = _measured_budget(compilers=ci)
+    assert _clashing_budgets([one, _measured_budget(compilers=other)]) == []
+    clash = [("library/tests/test_x.py", "rocke_x")]
+    assert _clashing_budgets([one, _measured_budget(compilers=ci)]) == clash
+    # A major-only record covers every commit of that major.
+    major = _measured_budget(compilers=Compilers(llvm_major=24))
+    assert _clashing_budgets([one, major]) == clash
+    assert (
+        _clashing_budgets([_measured_budget(compilers=Compilers(llvm_major=20)), major])
+        == []
+    )
+
+
 def test_every_measured_budget_is_current(request):
-    keys = [(budget.path, budget.kernel_name) for budget in MEASURED_BUDGETS]
-    duplicates = sorted({key for key in keys if keys.count(key) > 1})
-    assert not duplicates, f"measured budget listed more than once: {duplicates}"
+    duplicates = _clashing_budgets(MEASURED_BUDGETS)
+    assert (
+        not duplicates
+    ), f"measured budget listed more than once for one compiler build: {duplicates}"
     missing = sorted(
         {b.path for b in MEASURED_BUDGETS if not (ROCKE / b.path).is_file()}
     )
@@ -1071,14 +1116,32 @@ def test_the_registry_allows_a_measured_budget_on_its_compilers_only():
     assert measured_budget_kernels(other_file) == frozenset()
 
 
+def test_one_lookup_returns_a_kernels_budget_on_its_compilers(monkeypatch):
+    import rocke.tests.pending_lanes as lanes
+
+    sgpr_only = _measured_budget(scratch_bytes=0, sgpr_spills=3)
+    monkeypatch.setattr(lanes, "MEASURED_BUDGETS", (sgpr_only,))
+    on, off = CompilerBuild(24, None), CompilerBuild(23, None)
+    path, name = sgpr_only.path, sgpr_only.kernel_name
+    assert lanes.measured_budget(path, name, on) is sgpr_only
+    assert lanes.measured_scratch_allowance(path, name, on) == 0
+    assert lanes.measured_budget(path, name, off) is None
+    assert lanes.measured_budget(path, "rocke_other", on) is None
+
+
 def test_a_measured_budget_needs_a_positive_size_and_its_recorded_reason():
     budget = _measured_budget
     with pytest.raises(ValueError, match="expected a test file path"):
         budget(path="/abs/test_x.py")
     with pytest.raises(ValueError, match="kernel_name is empty"):
         budget(kernel_name=" ")
-    with pytest.raises(ValueError, match="scratch_bytes=0, expected a positive"):
+    with pytest.raises(ValueError, match="sgpr_spills=0, expected a positive count"):
         budget(scratch_bytes=0)
+    with pytest.raises(ValueError, match="scratch_bytes=-8, expected a non-negative"):
+        budget(scratch_bytes=-8)
+    with pytest.raises(ValueError, match="sgpr_spills=True, expected a non-negative"):
+        budget(sgpr_spills=True)
+    assert budget(scratch_bytes=0, sgpr_spills=3).sgpr_spills == 3
     with pytest.raises(TypeError, match="compilers=24, expected a Compilers"):
         budget(compilers=24)
     with pytest.raises(ValueError, match="team='', expected one of"):
