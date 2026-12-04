@@ -11,8 +11,8 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
 ## Coverage
 
 - Architecture: gfx942 only.
-- Variants: 95 (all `kernel_source.kind = rocke`, compiled at pack time), 48 at D64 and 47 at
-  D128. The selection is `variant_reduce`'s cut (eps 0.05) of a 190-variant full space: 20
+- Variants: 115 (all `kernel_source.kind = rocke`, compiled at pack time): 95 without additive
+  bias, 48 at D64 and 47 at D128, and 20 with it. The selection without bias is `variant_reduce`'s cut (eps 0.05) of a 190-variant full space: 20
   cells, each at five geometries plus rocKE's production stack for its dtype and head size,
   plus the 1-warp narrow geometry at every KV tile that fits the LDS (four at D64, three at
   D128). Every cell keeps its default geometry plus the alternatives a correctness-checked
@@ -31,6 +31,20 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
     and transposed 2 warps x 32 rows without the production stack (2), and the D64 ratio-1
     narrow 2 warps x 16 rows (bf16, fp16): a knob pin or winner record naming one of them no
     longer resolves.
+- Additive bias (`*_addb`, KMD `use_additive_bias` 1): one kernel per cell, which adds the
+  graph's `attn_mask` to the scaled scores. rocKE adds the bias on the narrow 16x16 MFMA path
+  only, so it is each head size's default tile, warps and rows on that path with no codegen
+  stack field on: D64 4 warps x 32 rows KV tile 64, D128 2 warps x 32 rows KV tile 32. A
+  graph with an `attn_mask` matches only these; any other graph matches only the rest. A
+  decode graph (seqlen_q 1) with an `attn_mask` stays on this engine, because the split-KV
+  gfx942 engine ships no bias kernel.
+  The engine serves an fp32 `attn_mask` `[B|1, Hq|1, Sq|1, Skv]` (extent 1 or full on each
+  leading axis, indexed by the query head), real, not ragged and not pass-by-value, with a
+  unit-stride key axis and its largest element index below 2^31, and declines any other,
+  with the cause in the INFO log. `-inf` masks a key; a row with no unmasked key
+  outputs 0, as the hipDNN reference does for a row of `-inf` scores. A finite value,
+  `finfo(float32).min` included, is a score like any other (a row of them gets the uniform
+  softmax), and a NaN on a visible key makes its row NaN, as in the reference.
 - Cells: head size x dtype x GQA ratio. The kernels read the head counts as kernel arguments
   and bake only the ratio (KMD `num_queries_per_kv`), so one variant serves every head pair of
   its ratio.
@@ -114,7 +128,7 @@ too and is not shipped: it lost to the native scorer on short-context MHA prefil
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx942_attention_unified_2d.kdp.json` | DVC | 0.16 MB, the 95 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
+| `artifacts/gfx942_attention_unified_2d.kdp.json` | DVC | 0.20 MB, the 115 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
 | `gfx942_attention_unified_2d.kmd.json` | git | variant fields |
 | `gfx942_attention_unified_2d.udd.json` | git | dispatch symbol |
 | `gfx942_attention_unified_2d.ued.json` | git | engine, knobs `tile_size`, `num_warps`, `block_m_per_warp`, `use_mfma_32x32x8`, `use_transposed_qk_32x32`, `use_k_sliced_ring`, `use_q_direct_global`, `use_conflict_free_v_store`, `use_transposed_mask_limit`, `use_transposed_invariant_hoist` |
