@@ -247,21 +247,12 @@ if(HIPSPARSELT_ENABLE_HIP)
             include(TensileLiteGenerator RESULT_VARIABLE _generator_module)
             set(_generator_environment
                 "ROCM_VERSION=${hip_VERSION}" "TENSILELITE_ROCM_ADAPTER=therock-ci")
-            set(_generator_identity "")
-            if(TENSILELITE_GENERATOR_WHEEL)
-                set(_generator_wheel WHEEL "${TENSILELITE_GENERATOR_WHEEL}")
-                if(THEROCK_PACKAGE_VERSION AND NOT THEROCK_PACKAGE_VERSION STREQUAL "git")
-                    set(_generator_identity "${THEROCK_PACKAGE_VERSION}")
-                endif()
-            else()
-                # The staged hipBLASLt installs its identity next to the helper.
-                cmake_path(GET _generator_module PARENT_PATH _generator_support)
-                include(hipsparselt_tensilelite_wheel)
-                hipsparselt_add_staged_tensilelite_wheel("${HIPBLASLT_TENSILELITE_PATH}"
-                    "${_generator_support}/tensilelite-generator-metadata.json"
-                    _generator_identity)
-                set(_generator_wheel WHEEL_MANIFEST "${TENSILELITE_CANONICAL_WHEEL_MANIFEST}")
-            endif()
+            # The staged hipBLASLt installs its identity next to the helper.
+            cmake_path(GET _generator_module PARENT_PATH _generator_support)
+            include(hipsparselt_tensilelite_wheel)
+            hipsparselt_select_staged_tensilelite_wheel("${HIPBLASLT_TENSILELITE_PATH}"
+                "${_generator_support}/tensilelite-generator-metadata.json"
+                _generator_wheel _generator_identity)
             if(_generator_identity)
                 list(APPEND _generator_environment "THEROCK_PACKAGE_VERSION=${_generator_identity}")
             endif()

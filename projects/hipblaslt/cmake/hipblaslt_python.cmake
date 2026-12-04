@@ -142,6 +142,7 @@ function(hipblaslt_install_generator_support)
         DESTINATION "${_config_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
     install(FILES
         "${_support_source}/scripts/prepare_generator.py"
+        "${_support_source}/scripts/check_generator_native.py"
         "${_support_source}/scripts/check_release_wheel_contents.py"
         "${_support_source}/scripts/install_release_wheels.py"
         DESTINATION "${_config_dir}/generator-scripts" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})

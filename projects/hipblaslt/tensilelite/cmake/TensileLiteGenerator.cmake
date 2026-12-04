@@ -28,6 +28,16 @@ function(tensilelite_prepare_generator)
         set(arg_PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
     endif()
 
+    set(_scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts")
+    if(EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generator-scripts")
+        set(_scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generator-scripts")
+    endif()
+    set(_sanitizer "")
+    if(arg_ASAN)
+        set(_sanitizer ASAN)
+    elseif(arg_TSAN)
+        set(_sanitizer TSAN)
+    endif()
     set(_native_dependencies "")
     set(_runtime_dirs "")
     if(TARGET _rocisa)
@@ -54,6 +64,26 @@ function(tensilelite_prepare_generator)
         if(NOT arg_METADATA)
             set(arg_METADATA "${_native_metadata}")
         endif()
+        # The consumer can choose a different Python from the producer. Check
+        # the staged binary now; the in-tree binary is built for this Python.
+        hipblaslt_make_python_command(_probe_command CONFIGURE_TIME
+            PYTHON_EXECUTABLE "${arg_PYTHON_EXECUTABLE}"
+            RUNTIME_LIB_DIRS ${_runtime_dirs}
+            ${_sanitizer})
+        if(arg_ENVIRONMENT)
+            # Keep the escaped Windows path lists intact for execute_process.
+            set(_probe_command "${CMAKE_COMMAND};-E;env;${arg_ENVIRONMENT};--;${_probe_command}")
+        endif()
+        execute_process(
+            COMMAND ${_probe_command} -I -S -B "${_scripts}/check_generator_native.py"
+                "${_native_python}" "${_rocisa_file}" "${_rocisa_min_python_minor}"
+            RESULT_VARIABLE _probe_result ERROR_VARIABLE _probe_error)
+        if(NOT _probe_result STREQUAL "0")
+            message(FATAL_ERROR
+                "Python '${arg_PYTHON_EXECUTABLE}' cannot import the staged _rocisa "
+                "extension '${_rocisa_file}' (exit ${_probe_result}). "
+                "Use a compatible Python and check the staged native dependencies.\n${_probe_error}")
+        endif()
     endif()
     if(NOT EXISTS "${arg_METADATA}")
         message(FATAL_ERROR "Generator native identity metadata is missing: ${arg_METADATA}")
@@ -70,10 +100,6 @@ function(tensilelite_prepare_generator)
         list(PREPEND arg_TOOL_BIN_DIRS "${_hip_bin}")
     endif()
 
-    set(_scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts")
-    if(EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generator-scripts")
-        set(_scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generator-scripts")
-    endif()
     set(_prepare "${_scripts}/prepare_generator.py")
     set(_selection --metadata "${arg_METADATA}")
     if(arg_WHEEL)
@@ -100,12 +126,6 @@ function(tensilelite_prepare_generator)
         COMMENT "Preparing the packaged TensileLite generator ${arg_TARGET}"
         VERBATIM)
     add_custom_target(${arg_TARGET} DEPENDS "${_stamp}" ${_native_dependencies})
-    set(_sanitizer "")
-    if(arg_ASAN)
-        set(_sanitizer ASAN)
-    elseif(arg_TSAN)
-        set(_sanitizer TSAN)
-    endif()
     hipblaslt_make_python_command(_command
         PYTHON_EXECUTABLE "${arg_PYTHON_EXECUTABLE}"
         PYTHONPATH_DIRS "${_scripts}/generator-bootstrap" "${_root}" "${_native_python}"
