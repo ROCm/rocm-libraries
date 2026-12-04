@@ -832,8 +832,8 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         expressible; the bf16/fp16 K=32 WMMA takes 64 to 512.
         """
         if self._gt.data_type in ("F8", "F8B8", "B8F8", "F4"):
-            return self._make_param("DepthU", [128, 256, 512])
-        return self._make_param("DepthU", [64, 128, 256, 512])
+            return self._make_param("DepthU", [128, 256, 512, 1024])
+        return self._make_param("DepthU", [64, 128, 256, 512, 1024])
 
     @param
     def wave_separate_global_read_a(self, ctx: SizeContext) -> ForkParameter:
