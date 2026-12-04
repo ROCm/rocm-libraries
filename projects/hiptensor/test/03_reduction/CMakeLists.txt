@@ -69,3 +69,7 @@ add_hiptensor_test(rank6_reduction_test ${ReductionRank6TestConfig}  ${Reduction
 add_hiptensor_unit_test(reduction_keep_all_modes_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/reduction_keep_all_modes_test.cpp)
+
+add_hiptensor_unit_test(reduction_zero_scales_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_zero_scales_test.cpp)
