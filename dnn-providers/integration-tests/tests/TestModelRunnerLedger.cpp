@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -12,6 +13,7 @@
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include "model-runner/Ledger.hpp"
+#include "model-runner/RunRecord.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
 
@@ -43,6 +45,25 @@ private:
 const char* const LEDGER
     = R"({"engines": {"E": {"gfx942": ["00000000000000aa", "00000000000000bb"]},
                                          "F": {"gfx950": ["00000000000000cc"]}}})";
+
+class ScratchDir
+{
+public:
+    ScratchDir()
+        : _dir(hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+              hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(),
+              "model_runner_ledger_delta_files"))
+    {
+    }
+
+    const std::filesystem::path& path() const
+    {
+        return _dir.path();
+    }
+
+private:
+    hipdnn_test_sdk::utilities::ScopedDirectory _dir;
+};
 
 } // namespace
 
@@ -97,4 +118,56 @@ TEST(TestModelRunnerLedger, RejectsAFileThatIsNotALedger)
         const ScratchLedger file(text);
         EXPECT_THROW(mr::Ledger::load(file.path(), "E", "gfx942"), std::runtime_error) << text;
     }
+}
+
+TEST(TestModelRunnerLedger, ProposesOnlyAnAcceptedOrUnclaimedSupportPinNotAlreadyListed)
+{
+    EXPECT_TRUE(mr::shouldProposePinEngine("pin-a", false, "PASS", "accepted"));
+    EXPECT_TRUE(mr::shouldProposePinEngine("pin-a", false, "PASS", "unclaimed_support"));
+    // Already listed for the engine on this GPU and platform: nothing to propose.
+    EXPECT_FALSE(mr::shouldProposePinEngine("pin-a", true, "PASS", "accepted"));
+    // Not a pin case.
+    EXPECT_FALSE(mr::shouldProposePinEngine("", false, "PASS", "accepted"));
+    // A FAIL cause is never evidence of support.
+    EXPECT_FALSE(mr::shouldProposePinEngine("pin-a", false, "FAIL", "mismatch"));
+}
+
+// Required case (plan § 7 Stage 2): a declined pin case, verdict PASS, must never be proposed.
+TEST(TestModelRunnerLedger, NeverProposesADeclinedPinEvenWhenTheVerdictPassed)
+{
+    EXPECT_FALSE(mr::shouldProposePinEngine("pin-declined", false, "PASS", "declined"));
+    EXPECT_FALSE(mr::shouldProposePinEngine("pin-declined", false, "PASS", "late_decline"));
+}
+
+TEST(TestModelRunnerLedger, ProposalJsonListsTheOpEngineGpuAndSortedPins)
+{
+    const std::set<std::string> pins = {"pin-b", "pin-a"};
+    EXPECT_EQ(mr::pinEngineProposalJson("sdpa_fwd", "E", "gfx942", pins),
+              R"({"op":"sdpa_fwd","engine":"E","gpu":"gfx942","pins":["pin-a","pin-b"]})");
+    EXPECT_EQ(mr::pinEngineProposalJson("sdpa_fwd", "E", "gfx942", {}),
+              R"({"op":"sdpa_fwd","engine":"E","gpu":"gfx942","pins":[]})");
+}
+
+TEST(TestModelRunnerLedger, LedgerDeltaOffWritesNeitherFile)
+{
+    const ScratchDir dir;
+    mr::writeLedgerDeltaFiles(dir.path(), false, "{\"ignored\":true}", "{\"ignored\":true}");
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "ledger-delta.json"));
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "pin-engine-proposals.json"));
+}
+
+TEST(TestModelRunnerLedger, LedgerDeltaOnWritesBothFilesWithTheGivenContent)
+{
+    const ScratchDir dir;
+    mr::writeLedgerDeltaFiles(dir.path(), true, "{\"op\":\"sdpa_fwd\"}", "{\"pins\":[\"pin-a\"]}");
+    ASSERT_TRUE(std::filesystem::exists(dir.path() / "ledger-delta.json"));
+    ASSERT_TRUE(std::filesystem::exists(dir.path() / "pin-engine-proposals.json"));
+    std::ifstream delta(dir.path() / "ledger-delta.json");
+    std::string deltaLine;
+    std::getline(delta, deltaLine);
+    EXPECT_EQ(deltaLine, "{\"op\":\"sdpa_fwd\"}");
+    std::ifstream proposals(dir.path() / "pin-engine-proposals.json");
+    std::string proposalsLine;
+    std::getline(proposals, proposalsLine);
+    EXPECT_EQ(proposalsLine, "{\"pins\":[\"pin-a\"]}");
 }

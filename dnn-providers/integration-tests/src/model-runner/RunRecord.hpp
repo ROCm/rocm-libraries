@@ -4,8 +4,10 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <ostream>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +51,29 @@ std::string jsonObjectLine(const std::vector<std::pair<std::string, std::string>
 
 // MR op=<op> name=<name> key=<key> verdict=<v> engine=<e> gpu=<arch> i=<position> [pin=<id>]
 std::string mrLine(const CaseRecord& record);
+
+// True when a case is evidence the engine supports the pin. The record names a pin. The engine
+// was not already listed for the pin on this run's GPU and platform. The verdict passed with
+// cause accepted or unclaimed_support. A declined cause is never evidence, even when the verdict
+// passed.
+bool shouldProposePinEngine(const std::string& pin,
+                            bool pinRequiresEngine,
+                            const std::string& verdict,
+                            const std::string& cause);
+
+// {"op","engine","gpu","pins":[sorted pin ids]}, for the pin-engine proposal file.
+std::string pinEngineProposalJson(const std::string& op,
+                                  const std::string& engine,
+                                  const std::string& gpu,
+                                  const std::set<std::string>& pins);
+
+// Writes `ledgerDeltaJson` to <dir>/ledger-delta.json and `proposalJson` to
+// <dir>/pin-engine-proposals.json when `on` is true. Writes neither file when `on` is false.
+// Throws std::runtime_error on a write failure.
+void writeLedgerDeltaFiles(const std::filesystem::path& dir,
+                           bool on,
+                           const std::string& ledgerDeltaJson,
+                           const std::string& proposalJson);
 
 class RunSummary
 {

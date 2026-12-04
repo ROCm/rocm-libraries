@@ -4,6 +4,8 @@
 #include "model-runner/RunRecord.hpp"
 
 #include <cstdio>
+#include <fstream>
+#include <stdexcept>
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -123,6 +125,64 @@ std::string mrLine(const CaseRecord& record)
         out += " pin=" + record.pin;
     }
     return out;
+}
+
+bool shouldProposePinEngine(const std::string& pin,
+                            bool pinRequiresEngine,
+                            const std::string& verdict,
+                            const std::string& cause)
+{
+    return !pin.empty() && !pinRequiresEngine && verdict == "PASS"
+           && (cause == "accepted" || cause == "unclaimed_support");
+}
+
+std::string pinEngineProposalJson(const std::string& op,
+                                  const std::string& engine,
+                                  const std::string& gpu,
+                                  const std::set<std::string>& pins)
+{
+    std::string out = "{";
+    appendField(out, "op", op);
+    appendField(out, "engine", engine);
+    appendField(out, "gpu", gpu);
+    out += ",\"pins\":[";
+    bool first = true;
+    for(const std::string& pin : pins)
+    {
+        if(!first)
+        {
+            out += ',';
+        }
+        first = false;
+        appendJsonString(out, pin);
+    }
+    out += "]}";
+    return out;
+}
+
+void writeLedgerDeltaFiles(const std::filesystem::path& dir,
+                           bool on,
+                           const std::string& ledgerDeltaJson,
+                           const std::string& proposalJson)
+{
+    if(!on)
+    {
+        return;
+    }
+    const std::filesystem::path deltaFile = dir / "ledger-delta.json";
+    std::ofstream delta(deltaFile, std::ios::binary | std::ios::trunc);
+    delta << ledgerDeltaJson << "\n";
+    if(!delta)
+    {
+        throw std::runtime_error("cannot write " + deltaFile.string());
+    }
+    const std::filesystem::path proposalFile = dir / "pin-engine-proposals.json";
+    std::ofstream proposals(proposalFile, std::ios::binary | std::ios::trunc);
+    proposals << proposalJson << "\n";
+    if(!proposals)
+    {
+        throw std::runtime_error("cannot write " + proposalFile.string());
+    }
 }
 
 void RunSummary::add(const std::string& verdict,

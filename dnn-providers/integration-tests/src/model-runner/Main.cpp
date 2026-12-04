@@ -70,6 +70,8 @@ struct Options
     std::set<std::uint64_t> checkpoints;
     mr::ExecutorOptions executor;
     std::string reportDir;
+    // Writes ledger-delta.json and a pin-engine proposal file under --report-dir.
+    bool ledgerDelta = false;
     bool fuzz = false;
     std::uint64_t seed = 0;
     // The --seed of a shapes_at_base tier run.
@@ -159,8 +161,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .flag()
         .help("generate only cases inside the --engine envelope for the GPU of the device");
     parser.add_argument("--report-dir")
-        .help("directory for records.jsonl, ledger-delta.json and, with shapes_at_base, "
-              "shapes-never-fit.txt");
+        .help("directory for records.jsonl; with --ledger-delta, also ledger-delta.json and "
+              "pin-engine-proposals.json; with shapes_at_base, shapes-never-fit.txt");
+    parser.add_argument("--ledger-delta")
+        .flag()
+        .help("write ledger-delta.json and pin-engine-proposals.json under --report-dir");
 
     try
     {
@@ -242,6 +247,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
     {
         options.reportDir = parser.get<std::string>("--report-dir");
     }
+    options.ledgerDelta = parser.get<bool>("--ledger-delta");
     if(parser.is_used("--checkpoints"))
     {
         try
@@ -651,6 +657,13 @@ public:
         return _ledger;
     }
 
+    // Pins that passed with this engine but were not already listed for it on this run's GPU and
+    // platform, collected when ledger-delta tracking is on.
+    const std::set<std::string>& proposedPins() const
+    {
+        return _proposedPins;
+    }
+
     bool anyFailed() const
     {
         return _anyFailed;
@@ -705,6 +718,12 @@ public:
             {
                 _ledger.noteDeclined(record.key);
             }
+            if(_trackLedgerDelta
+               && mr::shouldProposePinEngine(
+                   pin, pinRequiresEngine, verdict.verdict, verdict.cause))
+            {
+                _proposedPins.insert(pin);
+            }
         }
         record.verdict = verdict.verdict;
         record.cause = verdict.cause;
@@ -744,6 +763,7 @@ private:
     mr::CaseExecutor _executor;
     std::string _platform;
     mr::Ledger _ledger;
+    std::set<std::string> _proposedPins;
     std::vector<mr::ForbidRule> _envelopeRules;
     std::vector<mr::NumericLimit> _envelopeLimits;
     std::string _envelopeFile;
@@ -1034,7 +1054,7 @@ int run(const Options& options)
 
     std::ofstream records = openRecords(options.reportDir, false);
     const bool probe = !options.probeName.empty();
-    CaseRunner runner(options, model, dir, config, records, !probe);
+    CaseRunner runner(options, model, dir, config, records, !probe && options.ledgerDelta);
     std::map<std::string, bool> pinNamesEngine;
     const std::string platform = hipdnn_integration_tests::currentPlatform();
     for(const mr::Pin& pin : pins)
@@ -1075,15 +1095,12 @@ int run(const Options& options)
               << "\n";
     if(!options.reportDir.empty())
     {
-        const std::filesystem::path file
-            = std::filesystem::path(options.reportDir) / "ledger-delta.json";
-        std::ofstream delta(file, std::ios::binary | std::ios::trunc);
-        delta << ledger.deltaJson(options.op) << "\n";
-        if(!delta)
-        {
-            std::cerr << "cannot write " << file.string() << "\n";
-            return EXIT_FAILURE;
-        }
+        mr::writeLedgerDeltaFiles(
+            options.reportDir,
+            options.ledgerDelta,
+            ledger.deltaJson(options.op),
+            mr::pinEngineProposalJson(
+                options.op, options.executor.engine, runner.gpuArch(), runner.proposedPins()));
     }
     return runner.anyFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
 }

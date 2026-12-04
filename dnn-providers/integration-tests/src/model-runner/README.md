@@ -142,9 +142,14 @@ Runs 50 positions starting at position 100 of the tier's sequence.
 
 ### Read the report
 
-With `--report-dir <dir>` the runner writes `<dir>/records.jsonl` and, outside of `--probe` and
-`--fuzz` runs, `<dir>/ledger-delta.json`. With `--generator shapes_at_base`, it also writes
-`<dir>/shapes-never-fit.txt`, listing the values that no case of the tier could hold. In a fuzz
+With `--report-dir <dir>` the runner writes `<dir>/records.jsonl`. With `--ledger-delta` (default
+off), outside of `--probe` and `--fuzz` runs, it also writes `<dir>/ledger-delta.json` and
+`<dir>/pin-engine-proposals.json`: a proposal to add, for each pin whose case passed with the
+engine not already listed for it on this run's GPU, an entry to that pin's `engines:` list in
+`models/<op>/pins.yaml`. A pin the engine declined is never proposed, even when the verdict
+passed. Like `ledger-delta.json`, this is a proposal file the runner never applies itself. With
+`--generator shapes_at_base`, it also writes `<dir>/shapes-never-fit.txt`, listing the values that
+no case of the tier could hold. In a fuzz
 run, the first `records.jsonl` line is a `fuzz_header` object (and `--resume` appends another one);
 every other line is one case. Each case line carries (fields are omitted when empty): `op`, `name`,
 `key`, `verdict`, `cause`, `ticket` (the matching defect-skip's ticket), `engine`, `gpu`, `i` (the

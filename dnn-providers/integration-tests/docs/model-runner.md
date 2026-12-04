@@ -84,9 +84,10 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   i mod N = k.
 
 The runner prints one `MR` line per case and a summary at the end. With `--report-dir` it also
-writes `records.jsonl` (one JSON object per case) and, except in a `--probe` run,
-`ledger-delta.json`. The exit code is not zero when a case fails. A generator that gives fewer
-cases than the run asks for is reported on stderr and does not change the exit code.
+writes `records.jsonl` (one JSON object per case). With `--ledger-delta` (default off), except in
+a `--probe` run, it also writes `ledger-delta.json` and `pin-engine-proposals.json`. The exit code
+is not zero when a case fails. A generator that gives fewer cases than the run asks for is
+reported on stderr and does not change the exit code.
 
 ## Fuzzing
 
@@ -191,6 +192,12 @@ python3 scripts/model_runner/ledger.py apply <report dir>/ledger-delta.json
 
 The delta lists the new keys that the engine accepted and got right, and the ledger keys that
 the engine now declines. Commit the changed `ledger.support.json` when you agree with it.
+
+`--ledger-delta` also writes `<report dir>/pin-engine-proposals.json`: the pins whose case passed
+with the engine not already listed for it on the run's GPU, as `{"op","engine","gpu","pins":[...]}`.
+Add the named engine and GPU to each listed pin's `engines:` entry in `models/<op>/pins.yaml` by
+hand when you agree with the proposal. A pin the engine declined is never proposed, even when the
+verdict passed.
 
 ## Schema coverage
 
