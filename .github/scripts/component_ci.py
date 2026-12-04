@@ -9,6 +9,10 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - tensilelite_coverage=true/false
   - hipblaslt_logic_corpus=true/false
   - hipblaslt_rocjitsu_scripts=true/false
+  - hipblaslt_jit=true/false
+  - diff_base=<sha>, the commit the changes were diffed against, or empty when
+    there was no diff: every component runs, or none does for a branch
+    deletion
 
 Each component defines a set of path patterns. If any changed file matches,
 that component is marked as triggered. A component may also list exclusions:
@@ -17,11 +21,18 @@ component only.
 
 Usage:
   python component_ci.py
+  python component_ci.py --diff-base <sha> --changed-files <path>
 """
 
+import argparse
 import os
+import re
+import subprocess
+from pathlib import Path
 
 from ci_utils import get_modified_paths, matches_paths, set_github_output
+
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 COMPONENTS = {
     "stinkytofu": [
@@ -74,6 +85,29 @@ COMPONENTS = {
         ".github/scripts/run_rocjitsu_hipblaslt_gemm_race_checks.sh",
         ".github/workflows/component-ci-hipblaslt-rocjitsu-scripts.yml",
     ],
+    # GPU build and tests of the JIT library. The workflow itself selects the
+    # gfx942 and gfx950 runners.
+    "hipblaslt_jit": [
+        "projects/hipblaslt/library/src/amd_detail/hipblaslt-jit-*",
+        "projects/hipblaslt/CMakeLists.txt",
+        "projects/hipblaslt/library/src/amd_detail/CMakeLists.txt",
+        "projects/hipblaslt/clients/tests/jit/**",
+        "projects/hipblaslt/scripts/jit/**",
+        "projects/hipblaslt/tensilelite/include/Tensile/AMDGPUPredicates.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/CachingLibrary.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/ExactLogicLibrary.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/LocalKernelIndex.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/Tensile.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/ContractionProblem.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/ContractionSolution.hpp",
+        "projects/hipblaslt/tensilelite/include/Tensile/Serialization/**",
+        "projects/hipblaslt/tensilelite/include/Tensile/msgpack/**",
+        "projects/hipblaslt/tensilelite/src/ContractionProblem.cpp",
+        "projects/hipblaslt/tensilelite/src/ContractionSolution.cpp",
+        "projects/hipblaslt/tensilelite/src/msgpack/**",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+        ".github/workflows/component-ci-hipblaslt-jit.yml",
+    ],
 }
 
 # Prose that no step of a component's CI reads. A change confined to these
@@ -123,20 +157,143 @@ def detect_changed_components(changed_files: set[str]) -> dict[str, bool]:
     return results
 
 
-def main():
-    base_ref = os.environ.get("BASE_REF", "HEAD^")
-    is_workflow_dispatch = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+def resolve_diff_base() -> str | None:
+    """Returns the commit to diff HEAD against, or None to run every component.
 
-    if is_workflow_dispatch:
+    A pull request's HEAD is the merge commit, so HEAD^ (the BASE_REF default)
+    is the base tip and the diff is the whole pull request. A push can land
+    several commits, so it diffs against the branch's previous tip
+    (PUSH_BEFORE), fetched here because the checkout is shallow. A push with no
+    usable previous tip (a new branch, a force push, or a failed fetch) runs
+    everything.
+    """
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event == "workflow_dispatch":
+        return None
+    if event != "push":
+        base_ref = os.environ.get("BASE_REF", "HEAD^")
+        return subprocess.run(
+            ["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    before = os.environ.get("PUSH_BEFORE", "")
+    if os.environ.get("PUSH_FORCED") == "true":
+        print("Force push: running every component.")
+        return None
+    # A push that creates a branch reports an all-zero before.
+    if not COMMIT_SHA.fullmatch(before) or set(before) == {"0"}:
+        print(f"No previous tip ({before!r}): running every component.")
+        return None
+    if not ensure_commit(before):
+        print(f"::warning::Could not fetch {before}; running every component.")
+        return None
+    return before
+
+
+def ensure_commit(sha: str) -> bool:
+    """Makes sure one commit and its tree are in the shallow checkout.
+
+    Fetches at depth 1 only when the commit is missing. Returns False, after
+    printing why, when sha is not a commit SHA or the fetch fails.
+    """
+    if not COMMIT_SHA.fullmatch(sha):
+        print(f"Not a commit SHA: {sha!r}")
+        return False
+    # Without GIT_NO_LAZY_FETCH, a blob-less clone fetches a missing object on
+    # its own, with no depth limit.
+    present = subprocess.run(
+        ["git", "cat-file", "-e", f"{sha}^{{tree}}"],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        capture_output=True,
+    )
+    if present.returncode == 0:
+        return True
+    try:
+        subprocess.run(
+            ["git", "fetch", "--no-tags", "--depth=1", "origin", sha],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=300,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        print(e.stderr)
+        return False
+    return True
+
+
+def write_changed_files(diff_base: str, path: Path) -> bool:
+    """Writes the files that differ between diff_base and HEAD, one per line.
+
+    Both sides of a rename are listed. Writes nothing and returns False when
+    diff_base cannot be fetched.
+    """
+    if not ensure_commit(diff_base):
+        return False
+    listing = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", diff_base, "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    path.write_text(listing)
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Pick the Component CI lanes that a change triggers."
+    )
+    parser.add_argument(
+        "--diff-base",
+        help="With --changed-files: the commit to diff HEAD against, "
+        "as Configure CI's diff_base output gives it.",
+    )
+    parser.add_argument(
+        "--changed-files",
+        type=Path,
+        metavar="PATH",
+        help="Instead of picking lanes, write the files changed since "
+        "--diff-base to PATH. Writes nothing when --diff-base cannot be "
+        "fetched.",
+    )
+    args = parser.parse_args()
+    if args.changed_files:
+        if args.diff_base is None:
+            parser.error("--changed-files needs --diff-base")
+        if not write_changed_files(args.diff_base, args.changed_files):
+            print(f"::warning::Could not fetch {args.diff_base}; no file list.")
+        return
+
+    # GitHub checks out the default branch for a deletion, so a diff against
+    # the deleted tip would describe some other change.
+    deleted = (
+        os.environ.get("GITHUB_EVENT_NAME") == "push"
+        and os.environ.get("PUSH_DELETED") == "true"
+    )
+    diff_base = None if deleted else resolve_diff_base()
+
+    if deleted:
+        print("Branch deletion: running no component.")
+        changed = dict.fromkeys(COMPONENTS, False)
+    elif diff_base is None:
         changed = {key: True for key in COMPONENTS}
     else:
         # Both sides of a rename: moving a source file to an excluded or
         # unrelated path must still trigger the component it left.
-        changed_files = get_modified_paths(base_ref, detect_renames=False)
+        changed_files = get_modified_paths(diff_base, detect_renames=False)
         changed = detect_changed_components(changed_files)
 
+    print(f"Diff base: {diff_base}")
     print(f"Changed components: {changed}")
     outputs = {k: str(v).lower() for k, v in changed.items()}
+    # Lanes that scope their own checks diff against the same commit; empty
+    # means a selected lane checks everything.
+    outputs["diff_base"] = diff_base or ""
     set_github_output(outputs)
 
 
