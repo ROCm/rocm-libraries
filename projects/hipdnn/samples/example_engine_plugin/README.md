@@ -82,6 +82,7 @@ example_engine_plugin/
 │   │   └── MockRunnableKernel.hpp
 │   ├── TestExampleProviderContainer.cpp
 │   ├── TestExampleProviderEngine.cpp
+│   ├── TestExampleProviderHandle.cpp
 │   ├── TestReluPlanBuilder.cpp
 │   ├── TestReluPlan.cpp
 │   ├── TestConvFwdPlanBuilder.cpp
@@ -537,6 +538,7 @@ and `TEMPLATE REFERENCE` comment markers in the source files for per-file guidan
 | `kernels/CMakeLists.txt` | Update `KERNEL_FILES` list with your kernel filenames |
 | `tests/TestExampleProviderContainer.cpp` | Rename file, update class references and engine count |
 | `tests/TestExampleProviderEngine.cpp` | Rename file, update class references |
+| `tests/TestExampleProviderHandle.cpp` | Rename file, update class references |
 | `tests/TestHelpers.hpp` | Replace graph construction helpers for your operations |
 | `sample/ExampleProviderSample.cpp` | Rename file, adapt scenarios to your operations |
 | `version.json` | Update version key name from `example_provider_version` to `your_name_provider_version` |
@@ -619,6 +621,7 @@ prefix. These are the `ExampleProvider`-prefixed files from the
 | `ExampleProviderUtils.hpp` | `YourNameUtils.hpp` |
 | `TestExampleProviderContainer.cpp` | `TestYourNameContainer.cpp` |
 | `TestExampleProviderEngine.cpp` | `TestYourNameEngine.cpp` |
+| `TestExampleProviderHandle.cpp` | `TestYourNameHandle.cpp` |
 | `ExampleProviderSample.cpp` | `YourNameSample.cpp` |
 | `version.json` (key inside) | Update key to `your_name_provider_version` |
 | `templates/version.h.in` | Rename guard/macros to `YOUR_NAME_PROVIDER_VERSION_*` |
