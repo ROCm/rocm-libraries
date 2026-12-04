@@ -62,6 +62,10 @@ class DsSpreadPacer {
         // The load's stage keeps the default pacing (plan's defaultBatch / defaultMaxPerBatch)
         // instead of the configured one. A stage whose loads disagree keeps the configured pacing.
         bool defaultPacing = false;
+        // WMMAs the load's closing barrier was moved later by (DsBorrowAsDeadline). They are not
+        // paced: the stage's batches end at end - borrow - drain, and the barrier's own place,
+        // end - drain, is the deadline of its last load. 0 = none.
+        int borrow = 0;
         // No load of the stage issues before its start, even when the barrier it opens at has
         // issued earlier (a tensor-side barrier pulled earlier, DsPlanIgnoresTensorBarrierPull):
         // the stage is paced from `start`, as if that barrier had not moved. A stage whose loads
@@ -134,18 +138,21 @@ class DsSpreadPacer {
         catchUp_ = std::max(0, catchUp);
         wmmaTotal_ = wmmaTotal;
         maxPerBatch_ = std::max(0, maxPerBatch);
-        std::map<std::pair<int, int>, int> index;
+        std::map<std::tuple<int, int, int>, int> index;
         for (const Load& l : loads) {
             const int start = std::clamp(l.start, 0, wmmaTotal);
             // Only a barrier needs the drain: the region end loops back to the start, so the last
             // load of the region has nothing to be done before.
             const int drain = l.end == INT_MAX ? 0 : std::max(0, l.drain);
-            const int end = std::clamp(std::min(l.end, wmmaTotal) - drain, start, wmmaTotal);
-            auto [it, fresh] = index.try_emplace({start, end}, static_cast<int>(stages_.size()));
+            const int deadline = std::clamp(std::min(l.end, wmmaTotal) - drain, start, wmmaTotal);
+            const int borrow = l.end == INT_MAX ? 0 : std::max(0, l.borrow);
+            const int end = std::clamp(deadline - borrow, start, wmmaTotal);
+            auto [it, fresh] = index.try_emplace({start, end, deadline}, static_cast<int>(stages_.size()));
             if (fresh) {
                 Stage st;
                 st.start = start;
                 st.end = end;
+                st.deadline = deadline;
                 st.opener = l.opener;
                 st.defaultPacing = l.defaultPacing && defaultBatch > 0;
                 st.holdToStart = l.holdToStart;
@@ -172,8 +179,13 @@ class DsSpreadPacer {
                 cyclesPerLoad > 0 && windowCycles > 0
                     ? st.start + (st.total * cyclesPerLoad + windowCycles - 1) / windowCycles
                     : 0;
+            // Record the borrow before the rate moves end. DsBorrowAsDeadline is the only path
+            // that plans deadline later than end; due stays at the barrier then. Otherwise due
+            // follows end, including one the LDS rate pulled earlier.
+            const bool borrowed = st.deadline > st.end;
             if (atRate > 0) st.end = std::min(st.end, atRate);
             if (st.lastDs > st.end) st.end = std::min(st.lastDs, wmmaTotal);
+            st.deadline = borrowed ? std::max(st.deadline, st.end) : st.end;
             if (atRate > st.end)
                 rateLimited_.push_back({st.start, st.end, st.total, atRate - st.start});
             st.batch = st.defaultPacing ? std::max(1, defaultBatch) : batch_;
@@ -240,6 +252,27 @@ class DsSpreadPacer {
         return st.issued < st.total && batchOf(st, wmmaIssued) >= st.batches;
     }
 
+    // One line of the ds_load's stage state for debug logs: the stage window as it stands now, the
+    // batch the WMMA count falls in, how many loads that batch has taken against its allowance,
+    // and how far the stage is behind its even line.
+    std::string debugState(unsigned nodeId, int wmmaIssued) const {
+        auto it = stageOf_.find(nodeId);
+        if (!active_ || it == stageOf_.end()) return "no-stage";
+        const Stage& st = stages_[it->second];
+        const int idx = batchOf(st, wmmaIssued);
+        const bool open = st.batchIdx == idx;
+        std::ostringstream os;
+        os << "stage[" << st.start << "," << st.end << ")" << " deadline=" << st.deadline
+           << " batch=" << st.batch << " idx=" << idx
+           << "/" << st.batches << " issued=" << st.issued << "/" << st.total
+           << " inBatch=" << (open ? st.inBatch : 0)
+           << " allow=" << (idx >= st.batches ? -1 : (open ? st.allow : allowFor(st, idx)))
+           << " evenLine=" << (idx >= st.batches ? st.total : evenLine(st, idx))
+           << " behind=" << behind(nodeId, wmmaIssued)
+           << " catchingUp=" << catchingUp(nodeId, wmmaIssued);
+        return os.str();
+    }
+
     // Whether the ds_load's stage keeps the default pacing (see plan).
     bool defaultPacing(unsigned nodeId) const {
         auto it = stageOf_.find(nodeId);
@@ -251,7 +284,32 @@ class DsSpreadPacer {
         auto it = stageOf_.find(nodeId);
         if (!active_ || it == stageOf_.end() || wmmaIssued >= wmmaTotal_) return false;
         const Stage& st = stages_[it->second];
-        return st.issued < st.total && wmmaIssued >= st.end;
+        return st.issued < st.total && wmmaIssued >= st.deadline;
+    }
+
+    // Whether the ds_load's stage has a grace span: its barrier was borrowed later, so its
+    // deadline is past the end its batches are paced to.
+    bool hasGrace(unsigned nodeId) const {
+        auto it = stageOf_.find(nodeId);
+        return active_ && it != stageOf_.end() &&
+               stages_[it->second].deadline > stages_[it->second].end;
+    }
+
+    // Whether the ds_load's stage is past its paced batches with loads left, but still short of
+    // its deadline: the late loads of a stage with a grace span.
+    bool inGrace(unsigned nodeId, int wmmaIssued) const {
+        auto it = stageOf_.find(nodeId);
+        if (!active_ || it == stageOf_.end()) return false;
+        const Stage& st = stages_[it->second];
+        return st.deadline > st.end && pastEnd(nodeId, wmmaIssued) && wmmaIssued < st.deadline;
+    }
+
+    // Whether the ds_load's stage has a grace span, has loads left, and has reached its deadline.
+    bool pastDeadline(unsigned nodeId, int wmmaIssued) const {
+        auto it = stageOf_.find(nodeId);
+        if (!active_ || it == stageOf_.end()) return false;
+        const Stage& st = stages_[it->second];
+        return st.deadline > st.end && st.issued < st.total && wmmaIssued >= st.deadline;
     }
 
     // Estimated WMMA window in which this load's ordinal is released. `heldUntil` models a
@@ -319,6 +377,7 @@ class DsSpreadPacer {
     struct Stage {
         int start = 0;  // WMMA index the stage opens at
         int end = 0;    // WMMA index the stage ends at
+        int deadline = 0;  // the latest its last load is due; end unless a borrow made it later
         unsigned opener = UINT_MAX;
         int lastDs = 0;   // WMMA count its last load can first issue at
         int batches = 1;  // batches between its start and its end minus the drain
@@ -390,6 +449,7 @@ class DsSpreadPacer {
         if (st.issued != 0 || wmmaIssued <= st.start) return;
         st.start = wmmaIssued;
         if (st.end < st.start) st.end = st.start;
+        if (st.deadline < st.end) st.deadline = st.end;
         st.batches = batchesFor(st);
         st.batchIdx = -1;
         st.inBatch = 0;

@@ -672,6 +672,82 @@ TEST(DsSpreadPacer, ASpacingCountsTheBatchesOfARestartedStageToo) {
               std::string::npos);
 }
 
+// A load's closing barrier borrowed 8 WMMAs: its batches are paced to the unborrowed end (32), so the
+// loads go exactly as in a stage that ends there.
+TEST(DsSpreadPacer, BorrowedWmmasAreNotPaced) {
+    Loads borrowed, plain;
+    add(borrowed, 8, 0, /*start=*/0, /*end=*/40);
+    for (auto& l : borrowed) l.borrow = 8;
+    add(plain, 8, 0, /*start=*/0, /*end=*/32);
+    DsSpreadPacer pb, pp;
+    pb.plan(borrowed, /*wmmaTotal=*/64, /*batch=*/4, /*catchUp=*/2);
+    pp.plan(plain, /*wmmaTotal=*/64, /*batch=*/4, /*catchUp=*/2);
+    auto pendingB = ids(borrowed);
+    auto pendingP = ids(plain);
+    for (int w = 0; w < 32; w += 4)
+        EXPECT_EQ(issueBatch(pb, w, pendingB), issueBatch(pp, w, pendingP)) << "w=" << w;
+    EXPECT_TRUE(pendingB.empty());
+}
+
+// The borrowed WMMAs are a grace span: past the paced batches and short of the borrowed barrier the
+// late loads are in grace, and the last ones are due only at the barrier.
+TEST(DsSpreadPacer, TheBorrowedBarrierIsTheDeadlineOfTheGraceSpan) {
+    Loads v;
+    add(v, 8, 0, /*start=*/0, /*end=*/40);
+    for (auto& l : v) l.borrow = 8;
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/64, /*batch=*/4, /*catchUp=*/2);
+    EXPECT_TRUE(p.hasGrace(0));
+    EXPECT_FALSE(p.inGrace(0, 28)) << "still inside the paced batches";
+    EXPECT_TRUE(p.inGrace(0, 32));
+    EXPECT_TRUE(p.inGrace(0, 39));
+    EXPECT_FALSE(p.due(0, 39));
+    EXPECT_FALSE(p.pastDeadline(0, 39));
+    EXPECT_FALSE(p.inGrace(0, 40));
+    EXPECT_TRUE(p.due(0, 40));
+    EXPECT_TRUE(p.pastDeadline(0, 40));
+}
+
+// Without a borrow there is no grace span, and due is the stage end, as before.
+TEST(DsSpreadPacer, AStageWithoutBorrowHasNoGraceSpan) {
+    Loads v;
+    add(v, 8, 0, /*start=*/0, /*end=*/32);
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/64, /*batch=*/4, /*catchUp=*/2);
+    EXPECT_FALSE(p.hasGrace(0));
+    EXPECT_FALSE(p.inGrace(0, 36));
+    EXPECT_FALSE(p.pastDeadline(0, 36));
+    EXPECT_TRUE(p.due(0, 32));
+}
+
+// The LDS rate pulls the paced end forward of the barrier. Without a borrow, due follows that
+// paced end. develop compared due against st.end, and a borrow is what keeps the barrier instead.
+TEST(DsSpreadPacer, ARateLimitedStageWithoutBorrowIsDueAtItsPacedEnd) {
+    // Planned end is 71 - 17 = 54. At 6 cycles per load and 8 per WMMA, 64 loads fit by 48.
+    Loads v;
+    add(v, 64, 0, 0, 71);
+    v.back().earliest = 40;
+    DsSpreadPacer p;
+    setDrain(v, 17);
+    p.plan(v, 128, 4, 0, 0, /*cyclesPerLoad=*/6, /*windowCycles=*/8);
+    EXPECT_FALSE(p.hasGrace(0));
+    EXPECT_FALSE(p.due(0, 47));
+    EXPECT_TRUE(p.due(0, 48));
+}
+
+// The drain comes off the deadline and the paced end alike, and the borrow only the paced end.
+TEST(DsSpreadPacer, TheDrainShortensTheGraceSpanAndTheDeadlineAlike) {
+    Loads v;
+    add(v, 8, 0, /*start=*/0, /*end=*/40);
+    for (auto& l : v) l.borrow = 8;
+    setDrain(v, 4);
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/64, /*batch=*/4, /*catchUp=*/2);
+    EXPECT_TRUE(p.inGrace(0, 28)) << "paced end is 40 - 8 - 4 = 28";
+    EXPECT_FALSE(p.due(0, 35));
+    EXPECT_TRUE(p.due(0, 36)) << "deadline is 40 - 4 = 36";
+}
+
 TEST(DsSpreadPacer, HoldToStartKeepsAStageClosedUntilItsStart) {
     // 8 loads over [8, 16), batches of 1. Without the hold the stage's first batch is open before
     // its start (an opener that issued early); with it nothing goes until WMMA 8, then the stage

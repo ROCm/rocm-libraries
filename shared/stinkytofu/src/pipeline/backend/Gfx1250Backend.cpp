@@ -209,6 +209,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.warGateStrictFirst = moduleOptions.WarGateStrictFirst;
                 passFeatureConfig.dagFeatures.dsCatchUpSkipPastEnd =
                     moduleOptions.DsCatchUpSkipPastEnd;
+                passFeatureConfig.dagFeatures.dsBorrowAsDeadline =
+                    moduleOptions.DsBorrowAsDeadline;
                 passFeatureConfig.dagFeatures.dsBatchWmmas = moduleOptions.DsBatchWmmas;
                 passFeatureConfig.dagFeatures.dsTensorSideBarrierDefaultPacing =
                     moduleOptions.DsTensorSideBarrierDefaultPacing;

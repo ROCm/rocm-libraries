@@ -180,6 +180,13 @@ struct PassFeatureConfig {
         /// catching up for dsCatchUpSkipWmma, and a due load obeys the skip too. Mirrors
         /// ModuleOptions::DsCatchUpSkipPastEnd. false = the skip ends with the stage.
         bool dsCatchUpSkipPastEnd = false;
+        /// The WMMAs dsReadBarrierBorrowWmmas moved a ds_read-drain barrier later no longer count
+        /// toward the pacing of the stage that barrier closes: its batches and per-batch quotas
+        /// are those of the unborrowed stage. They become a grace span ending at the borrowed
+        /// barrier, the latest the stage's last ds_load is due. Loads left past the unborrowed
+        /// end keep the dsCatchUpSkipWmma skip until that deadline, and obey no skip from it on,
+        /// whatever dsCatchUpSkipPastEnd says. Mirrors ModuleOptions::DsBorrowAsDeadline.
+        bool dsBorrowAsDeadline = false;
         /// The most ds_loads that issue between two WMMAs (one WMMA gap). Past it a ds_load waits
         /// for the next WMMA; with no WMMA queued it still issues. Mirrors
         /// ModuleOptions::DsMaxLoadsPerGap. -1 (or any value <= 0) = no limit.

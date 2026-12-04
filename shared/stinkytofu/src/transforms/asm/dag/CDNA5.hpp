@@ -1069,8 +1069,13 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // with the default skip, not the configured one. A stage that only has its own batch width
     // (dsTensorSideBatchWmmas) keeps the configured skip.
     // A ds_load that is catching up, or (dsCatchUpSkipPastEnd) one whose stage is past its end.
+    // dsBorrowAsDeadline: a load of a stage with a grace span that is past its paced batches keeps
+    // the skip until the deadline, whatever dsCatchUpSkipPastEnd says, and not from it on.
     bool dsCatchingUpForSkip(const DAGNode* ds) const {
         if (dsSpread_.catchingUp(ds->id, wmmaIssuedCountThisRegion_)) return true;
+        if (getPassContext().getPassFeatureConfig().dagFeatures.dsBorrowAsDeadline &&
+            dsSpread_.hasGrace(ds->id))
+            return dsSpread_.inGrace(ds->id, wmmaIssuedCountThisRegion_);
         return getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpSkipPastEnd &&
                dsSpread_.pastEnd(ds->id, wmmaIssuedCountThisRegion_);
     }
@@ -1081,6 +1086,9 @@ class CDNA5ReadyQueue : public ReadyQueue {
                              ? PassFeatureConfig::DagFeatures{}.dsCatchUpSkipWmma
                              : dagFeatures.dsCatchUpSkipWmma;
         const int sinceDs = wmmaIssuedCountThisRegion_ - lastDsGapThisRegion_;
+        if (dagFeatures.dsBorrowAsDeadline &&
+            dsSpread_.pastDeadline(ds->id, wmmaIssuedCountThisRegion_))
+            return false;
         if (skip <= 0 || wmmaQueue.empty() || sinceDs < 1 || sinceDs > skip) return false;
         return lastDsCatchingUp_ || dsCatchingUpForSkip(ds);
     }
@@ -1936,6 +1944,28 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
         consider(pickedDS, kLocalRead, dsCreditWait);
         memWorkFitsWindow_ = true;
     }
+    PASS_DEBUG({
+        if (pickedDS) {
+            std::cerr << "[DSDEC] wmma=" << wmmaIssuedCountThisRegion_ << " ds=" << pickedDS->id
+                      << " warClear=" << dsBaseOk
+                      << " (pipeOpBlocks=" << pipeOpGateBlocks(pickedDS)
+                      << " warRelieved=" << warGateRelieved(pickedDS)
+                      << " destOverlapsWmmaSrc=" << destOverlapsActiveWmmaSrc(pickedDS) << ")"
+                      << " creditWait=" << dsCreditWait << " credFull=" << dsReadInflight_.full()
+                      << " secondWaitAluHeld=" << dsSecondWaitAluHeld(pickedDS)
+                      << " pastEnd=" << dsSpread_.pastEnd(pickedDS->id, wmmaIssuedCountThisRegion_)
+                      << " gapCapHeld=" << dsGapCapHeld() << " dsThisGap=" << dsIssuedThisGap_
+                      << " catchUpGapHeld=" << (spread && dsCatchUpGapHeld(pickedDS))
+                      << " sinceDsGap=" << (wmmaIssuedCountThisRegion_ - lastDsGapThisRegion_)
+                      << " spreadReleased="
+                      << (!spread || dsSpread_.released(pickedDS->id, wmmaIssuedCountThisRegion_))
+                      << " heldBySpread=" << dsHeldBySpread
+                      << " wmmaQueueEmpty=" << wmmaQueue.empty() << " | "
+                      << dsSpread_.debugState(pickedDS->id, wmmaIssuedCountThisRegion_)
+                      << " | best=" << (best ? static_cast<int>(best->id) : -1)
+                      << " kind=" << kind << (best == pickedDS ? " (THIS ds)" : "") << "\n";
+        }
+    });
     if (!best) return false;
     *outNode = best;
     *kindOut = kind;
@@ -4369,6 +4399,11 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         for (auto& edges : preds) edges.clear();
         for (unsigned n = 0; n < deps.dag.nodes.size(); ++n)
             for (unsigned succ : deps.dag.graph[n]) preds[succ].insert(n);
+        auto borrowOf = [&](unsigned n) {
+            if (!dagFeatures.dsBorrowAsDeadline) return 0;
+            auto it = barrierBorrowWmmas_.find(deps.dag.nodes[n].inst);
+            return it == barrierBorrowWmmas_.end() ? 0 : it->second;
+        };
         auto cutWindow = [&](unsigned n) {
             auto th =
                 barrierWmmaThresholds_.find(const_cast<StinkyInstruction*>(deps.dag.nodes[n].inst));
@@ -4439,6 +4474,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                 int start = 0;
                 int end = INT_MAX;
                 int drain = 0;  // the drain of the barrier that sets `end`
+                // WMMAs that barrier was borrowed later by; 0 unless dsBorrowAsDeadline.
+                int endBorrow = 0;
                 // The nearest cut that sets `start`: the barrier this load waits behind. noteOpen
                 // moves the stage when that barrier issues. A farther cut replaces it only by being
                 // strictly later; a tie keeps the nearer cut, then the smaller node id.
@@ -4468,6 +4505,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                         }
                                     } else if (w < end) {
                                         end = w;
+                                        endBorrow = borrowOf(m);
                                         drain = barrierDrain(*deps.dag.nodes[m].inst);
                                         closerNodes.clear();
                                         closerNodes.push_back(m);
@@ -4514,7 +4552,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                          barrierUnpulledThresholds_.count(
                                              deps.dag.nodes[opener].inst) != 0;
                 loads.push_back({id, start, end, earliestAt[id], drain, opener, defaultPacing,
-                                 holdToStart});
+                                 endBorrow, holdToStart});
                 closers.push_back(std::move(closer));
             }
         };

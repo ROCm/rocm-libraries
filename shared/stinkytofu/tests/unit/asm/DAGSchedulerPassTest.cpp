@@ -4033,6 +4033,58 @@ TEST_F(DAGSchedulerPassTest, DsCatchUpSkipPastEnd_KeepsTheSkipAfterTheStageEnd) 
     EXPECT_GE(minWmmasBetweenDs(shapes[1]), 3u) << shapes[1];
 }
 
+// DsBorrowAsDeadline: the dscnt-side barrier borrowed WMMAs, and its stage is still paced as if it
+// had not: a ds_load after the stage's first one issues where it does with no borrow, while the
+// barrier keeps its borrowed place. Without the option the borrowed WMMAs stretch the stage's
+// batches and the load goes later. The ds_load reads its address from WMMA 2, so it is held back.
+TEST_F(DAGSchedulerPassTest, DsBorrowAsDeadline_PacesTheStageWithoutTheBorrowedWmmas) {
+    struct Out {
+        int dscnt = 0;
+        int load = 0;
+    };
+    auto run = [&](bool asDeadline, int borrow) {
+        SetUp();
+        bb->addSuccessor(bb);
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/0);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/100, /*src0Start=*/0);
+        for (int i = 0; i < 22; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/i == 1 ? 700 : 400 + i * 16,
+                                        /*src0Start=*/64 + i * 16);
+        StinkyInstruction* late =
+            createMovableDsLoad(/*destReg=*/600, /*addrReg=*/700, /*ldsToken=*/0);
+        createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        auto dscntBarrier = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/500, /*addrReg=*/204, /*ldsToken=*/1);
+        createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+        createUnrelatedDsLoads(22);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = true;
+        pfc.dagFeatures.dsBatchWmmas = 1;
+        pfc.dagFeatures.dsMaxLoadsPerGap = 2;
+        pfc.dagFeatures.dsCatchUpSkipWmma = 2;
+        pfc.dagFeatures.dsCatchUpSkipPastEnd = true;
+        pfc.dagFeatures.dsReadBarrierBorrowWmmas = borrow;
+        pfc.dagFeatures.dsBorrowAsDeadline = asDeadline;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        return Out{wmmaCountBefore(*bb, dscntBarrier.first), wmmaCountBefore(*bb, late)};
+    };
+    const Out plain = run(/*asDeadline=*/false, /*borrow=*/0);
+    const Out stretched = run(/*asDeadline=*/false, /*borrow=*/8);
+    const Out deadline = run(/*asDeadline=*/true, /*borrow=*/8);
+
+    EXPECT_GT(stretched.dscnt, plain.dscnt) << "the barrier is borrowed later";
+    EXPECT_EQ(deadline.dscnt, stretched.dscnt) << "the option does not move the barrier";
+    EXPECT_GT(stretched.load, plain.load) << "borrowed WMMAs stretch the stage's batches";
+    EXPECT_EQ(deadline.load, plain.load) << "the stage is paced as if it had not been borrowed";
+    // Off, the option changes nothing.
+    EXPECT_EQ(run(false, 8).load, stretched.load);
+}
+
 // WarGateStrictFirst: a ds_load overwrites a vgpr WMMA 0 read. The WAR gate (WarGateWmmas = 12
 // matrix ops) is lifted for a ds_load whose stage is behind; with the option on, the first ds_load
 // of a WMMA gap is not lifted, so it issues no earlier than 12 WMMAs after the reader.
