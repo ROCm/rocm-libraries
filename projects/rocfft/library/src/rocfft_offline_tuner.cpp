@@ -1,4 +1,4 @@
-// Copyright (C) 2023 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2023 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -240,7 +240,7 @@ int offline_tune_problems(rocfft_params& params, int verbose, int ntrial)
             offline_tuner->SetInitStep(curr_phase);
 
             // make sure we can re-create the plan
-            params.free();
+            params.destroy_plan();
 
             LIB_V_THROW(params.create_plan(), "Plan creation failed");
         }
@@ -262,7 +262,7 @@ int offline_tune_problems(rocfft_params& params, int verbose, int ntrial)
                           << ", config :" << ssn << "/" << (num_benchmarks - 1) << std::endl;
 
                 // make sure we can re-create the plan
-                params.free();
+                params.destroy_plan();
 
                 LIB_V_THROW(params.create_plan(), "Plan creation failed");
 
