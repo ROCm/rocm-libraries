@@ -35,6 +35,18 @@ struct LoopVgprMsbSwitches {
     std::optional<uint32_t> switches;
 };
 
+/// Which split copies (SplitCopyData) a count reads, since they are not all
+/// in the program a count stands for.
+enum class SplitCopyCount {
+    /// Every one, as any other instruction.
+    Every,
+    /// None: the program the producer wrote had no copy.
+    None,
+    /// Those the colouring keeps. One that gives both sides one register is
+    /// erased after destruction.
+    Kept,
+};
+
 /// One entry per loop in \p loops, in the same order, counting the switches
 /// InsertVgprMsbPass would emit in that loop's blocks if \p colouring were applied.
 ///
@@ -42,9 +54,11 @@ struct LoopVgprMsbSwitches {
 /// anything else keeps the register it names. Blocks belonging to several nested
 /// loops count towards each of them. \p vgprIndexCount is how many VGPRs an
 /// operand can encode, past which the loop reports nullopt. \p policy is the
-/// pass's: which words serve an instruction (AsmCapsConfig).
+/// pass's: which words serve an instruction (AsmCapsConfig). \p copies says
+/// which split copies to read.
 STINKYTOFU_EXPORT std::vector<LoopVgprMsbSwitches> predictLoopVgprMsbSwitches(
     const Function& function, const AllocationResult& colouring, const std::vector<Loop>& loops,
-    uint32_t vgprIndexCount, VgprMsbPolicy policy = VgprMsbPolicy::ExactWord);
+    uint32_t vgprIndexCount, VgprMsbPolicy policy = VgprMsbPolicy::ExactWord,
+    SplitCopyCount copies = SplitCopyCount::Every);
 
 }  // namespace stinkytofu
