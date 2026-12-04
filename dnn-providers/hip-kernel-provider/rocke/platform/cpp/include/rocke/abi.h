@@ -151,8 +151,13 @@ extern "C" {
  *     mask-band fields, which changes their sizes;
  *     rocke_gfx942_attention_tiled_2d_supports_args_t gained use_d256_fast; the
  *     unified-attention selectors take an explicit arch argument, and
- *     rocke_unified_attn_set_resolved_arch is gone. */
-#define ROCKE_ABI_VERSION 22
+ *     rocke_unified_attn_set_resolved_arch is gone.
+ * 23: rocke_attention_tiled_2d_spec_t gained alibi_mode (const char*, NULL
+ *     = "auto") after use_additive_bias, at its end, which changes its size;
+ *     rocke_attention_dense_spec_t gained use_alibi and emit_lse at its end
+ *     and rocke_attention_dense_name_parts_t gained alibi (the ALiBi name
+ *     token) at its end, which changes both sizes. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

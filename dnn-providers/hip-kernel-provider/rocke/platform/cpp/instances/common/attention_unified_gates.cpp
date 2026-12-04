@@ -26,6 +26,7 @@
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h"
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors_3d.h"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_attention_unified_internal.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
@@ -101,6 +102,13 @@ bool rocke_attn_unified_reject_mask_semantics(const rocke_unified_attention_prob
     if(p->right_bound != 0 && (p->use_alibi || p->use_qq_bias))
     {
         gate_reason(reason, reason_cap, "ALiBi / QQ-bias are only defined for causal masks");
+        return true;
+    }
+    const char* why
+        = rocke_attn_alibi_mask_reason(p->use_alibi, p->use_sinks, p->emit_lse, p->causal_top_left);
+    if(why != NULL)
+    {
+        gate_reason(reason, reason_cap, "%s", why);
         return true;
     }
     return false;

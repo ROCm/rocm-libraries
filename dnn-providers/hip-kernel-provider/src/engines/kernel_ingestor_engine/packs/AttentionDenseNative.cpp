@@ -90,6 +90,8 @@ constexpr std::string_view KV_SEGMENTS_FIELD = "kv_segments";
 // 1 for a kernel that adds an fp32 bias. Both KMDs declare it with the default 0, which
 // completes a record without it.
 constexpr std::string_view USE_ADDITIVE_BIAS_FIELD = "use_additive_bias";
+/// 1 for a kernel that adds ALiBi with hipDNN's slopes.
+constexpr std::string_view USE_ALIBI_FIELD = "use_alibi";
 
 /// The largest bias stride and bias element index a launch may use: the kernel takes each
 /// stride as an int32_t and addresses the bias with 32-bit element offsets. rocKE states the
@@ -425,6 +427,10 @@ struct AttentionDenseMask
 {
     int64_t causal = 0;
     int64_t slidingWindow = 0;
+    /// A bottom-right causal band or window the kernel serves as top-left
+    /// (seqlen_q == seqlen_kv). Only the ALiBi rule reads it: hipDNN defines ALiBi on the
+    /// top-left causal band only.
+    bool bottomRight = false;
 };
 
 /**
@@ -494,7 +500,7 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
                                       "all top-left");
             return std::nullopt;
         }
-        return AttentionDenseMask{1, 0};
+        return AttentionDenseMask{1, 0, true};
     case PlanMaskType::SLIDING_WINDOW:
     {
         if(!arch.servesSlidingWindow())
@@ -524,7 +530,7 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
             return std::nullopt;
         }
         const int64_t window = band.leftBound + 1;
-        return AttentionDenseMask{1, window};
+        return AttentionDenseMask{1, window, bottomRight};
     }
     default:
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "mask") << "mask type " << static_cast<int>(planMask)
@@ -1000,12 +1006,34 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
                 mask->slidingWindow, problem.seqLenQ, problem.seqLenKv, /*bindsStats=*/true));
         return std::nullopt;
     }
-    // ALiBi slopes and padding masks.
-    if(attributes.alibi_mask())
+    // ALiBi: served by an arch's use_alibi variants, which compute hipDNN's slopes from the
+    // query head count (SdpaSemanticsRegister SEM-021). hipDNN defines ALiBi only on the
+    // top-left causal band (any left window, no right bound), so every other mask is
+    // declined, even bottom-right at seqlen_q == seqlen_kv. A window needs no check here:
+    // maskFor declines it on an arch without window variants.
+    const bool alibi = attributes.alibi_mask();
+    if(alibi && !arch.servesAlibi())
     {
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "alibi_mask") << "alibi_mask is not supported");
         return std::nullopt;
     }
+    if(alibi && (mask->causal != 1 || mask->bottomRight))
+    {
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "alibi_mask")
+                               << "alibi_mask needs a top-left causal mask; hipDNN defines ALiBi "
+                                  "on the top-left causal band only");
+        return std::nullopt;
+    }
+    // ALiBi together with an additive bias: no kernel adds both (an arch that serves only one
+    // of them has declined the other above).
+    if(alibi && bias.has_value())
+    {
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "alibi_mask")
+                               << "alibi_mask together with an additive attention mask (attn_mask "
+                                  "tensor) is not supported");
+        return std::nullopt;
+    }
+    // Padding masks.
     if(attributes.padding_mask())
     {
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, "padding_mask") << "padding_mask is not supported");
@@ -1083,6 +1111,10 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
                 = static_cast<int64_t>(bias->strides[2]);
         }
     }
+    if(arch.servesAlibi())
+    {
+        bound[std::string(arch.tokens.alibi)] = int64_t{alibi ? 1 : 0};
+    }
     return bound;
 }
 
@@ -1141,6 +1173,10 @@ AttentionDenseBinding attentionDenseBinding(const BoundTokens& bound,
                         readStride(arch.tokens.biasStrideHead),
                         readStride(arch.tokens.biasStrideQuery)};
         binding.bias = bias;
+    }
+    if(arch.servesAlibi())
+    {
+        binding.alibi = read(arch.tokens.alibi) != 0;
     }
     return binding;
 }
@@ -1210,6 +1246,20 @@ std::optional<bool> candidateAdditiveBias(const KernelDefinition& kernel)
         return std::nullopt;
     }
     return *value == 1;
+}
+
+std::optional<bool> candidateAlibi(const KernelDefinition& kernel)
+{
+    if(kernel.metadata.find(std::string(USE_ALIBI_FIELD)) == kernel.metadata.end())
+    {
+        return false;
+    }
+    const auto useAlibi = integerMetadata(kernel, USE_ALIBI_FIELD);
+    if(!useAlibi.has_value() || (*useAlibi != 0 && *useAlibi != 1))
+    {
+        return std::nullopt;
+    }
+    return *useAlibi == 1;
 }
 
 void requireBiasBindingMatchesContract(const AttentionDenseBinding& binding,
@@ -1498,6 +1548,18 @@ bool kernelMatches(const MatchContext& context,
         }
     }
 
+    // On an arch that serves ALiBi: an ALiBi graph needs an ALiBi candidate and a plain graph
+    // a plain one, since the scores and the argument lists differ.
+    if(arch.servesAlibi())
+    {
+        const auto alibi = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.tokens.alibi);
+        const auto usesAlibi = arch.candidateUsesAlibi(kernel);
+        if(!alibi.has_value() || !usesAlibi.has_value() || *usesAlibi != (*alibi != 0))
+        {
+            return false;
+        }
+    }
+
     // No per-block check here: a block that sees no key tile runs a zero-trip key loop and the
     // kernel zeroes its rows. A graph that binds stats and has such rows is declined by the
     // graph match (windowLeavesRowsWithoutKeys says why), before any candidate is matched.
@@ -1584,7 +1646,9 @@ AttentionDenseGrid savedGridSelector(const SavedLaunchInputs& inputs)
 /// kernel), and RUNTIME_STRIDES_WITH_BIAS is RUNTIME_STRIDES with those four before the twelve
 /// strides. A kernel on the persistent grid (gfx942 only) takes a `<d>_magic`, `<d>_shift` i32
 /// pair per fast-division divisor of its decode after the shape (runtime_kernarg_fields), 14
-/// or 16 arguments; a non-persistent order takes none. An emit_lse kernel (gfx942 only) takes
+/// or 16 arguments; a non-persistent order takes none. RUNTIME_STRIDES_WITH_ALIBI is
+/// RUNTIME_STRIDES with alibi_slopes_ptr after those, where the use_alibi kernels take it; the
+/// launch passes it null for hipDNN's built-in slopes. An emit_lse kernel (gfx942 only) takes
 /// one more argument, lse_ptr, after them. Under RUNTIME_STRIDES the twelve DENSE_STRIDE_NAMES
 /// i32 strides follow last of all: 22, 23, 26, 27, 28 or 29 arguments. use_sinks=False
 /// everywhere, so there is no sink_ptr slot.
@@ -1633,13 +1697,20 @@ std::vector<KernelArgument>
             }
         }
     }
-    if(writesLse)
-    {
-        // At the next pointer-aligned offset: 56 after num_kv_heads, 72 or 80 after two or
-        // three fast-division pairs.
+    // Each pointer at the next pointer-aligned offset: 56 after num_kv_heads, 72 or 80 after
+    // two or three fast-division pairs.
+    const auto appendPointer = [&signature](const char* name) {
         const uint32_t end = signature.back().offset + signature.back().size;
         signature.push_back(
-            KernelArgument{"global_buffer", PTR, (end + PTR - 1) / PTR * PTR, "lse_ptr"});
+            KernelArgument{"global_buffer", PTR, (end + PTR - 1) / PTR * PTR, name});
+    };
+    if(takesAlibiSlopes(abi))
+    {
+        appendPointer("alibi_slopes_ptr");
+    }
+    if(writesLse)
+    {
+        appendPointer("lse_ptr");
     }
     if(addsBias(abi))
     {
@@ -1707,12 +1778,13 @@ AttentionDenseKernelArguments::AttentionDenseKernelArguments(
     }
     // Exactly the arguments kernelSignature lists for this ABI: a BAKED_HEAD_COUNTS code
     // object bakes the head counts, every other one reads them after seqlen_kv, a persistent
-    // one then takes its fast-division pairs, one that writes LSE takes lse_ptr, one that adds
+    // one then takes its fast-division pairs, an ALiBi one alibi_slopes_ptr (null: the kernel
+    // computes hipDNN's slopes), one that writes LSE takes lse_ptr, one that adds
     // a bias takes the bias pointer and its three strides, and a strides one takes the twelve
     // strides last. Only gfx950 has a BAKED_HEAD_COUNTS contract, and it binds no stats output
     // and launches no persistent grid. Every value fits its i32: the graph match and the
     // saved-plan reader hold the shape and the strides to [1, INT32_MAX] and [0, INT32_MAX].
-    _params.reserve(_operands.size() + 1 + _shape.size() + 2 * _fastDiv.size() + 1 + 1
+    _params.reserve(_operands.size() + 1 + _shape.size() + 2 * _fastDiv.size() + 1 + 1 + 1
                     + _biasStrides.size() + _strides.size());
     for(auto& pointer : _operands)
     {
@@ -1727,6 +1799,10 @@ AttentionDenseKernelArguments::AttentionDenseKernelArguments(
     {
         _params.push_back(&pair.magic);
         _params.push_back(&pair.shift);
+    }
+    if(takesAlibiSlopes(abi))
+    {
+        _params.push_back(static_cast<void*>(&_alibiSlopes));
     }
     if(writesLse)
     {
@@ -1995,6 +2071,7 @@ public:
         , _arch(arch)
         , _contract(contract)
         , _servesBias(arch.servesBias() && contract.symbol == arch.currentContract.symbol)
+        , _servesAlibi(arch.servesAlibi() && contract.symbol == arch.currentContract.symbol)
     {
     }
 
@@ -2056,6 +2133,40 @@ public:
             }
         }
 
+        // kernel_match pairs an ALiBi graph with an ALiBi candidate only, so the binding and
+        // the candidate agree; the same defence in depth, since ALiBi decides the scores and
+        // the kernel arguments. An ALiBi plan takes the ALiBi contract. No kernel adds both
+        // ALiBi and a bias, and graph_match declines a graph that asks for both.
+        if(_arch.servesAlibi())
+        {
+            const auto usesAlibi = _arch.candidateUsesAlibi(kernel);
+            if(!usesAlibi.has_value() || *usesAlibi != launch.binding.alibi)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    std::string(_arch.label) + " attention_dense: kernel '"
+                        + toString(kernel.kernelId) + "' and the graph disagree on ALiBi");
+            }
+        }
+        if(launch.binding.alibi)
+        {
+            if(launch.binding.bias.has_value())
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    std::string(_arch.label)
+                        + " attention_dense: no kernel adds both ALiBi and an additive bias");
+            }
+            if(!_servesAlibi)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    std::string(_arch.label) + " attention_dense: the "
+                        + std::string(_contract.symbol) + " contract has no ALiBi form");
+            }
+            contract = _arch.alibiContract;
+        }
+
         auto code = buildIngestorKernelCode(
             _kpackLoader, context, kernel, kernelSignature(contract.abi, launch.grid, writesLse));
 
@@ -2068,12 +2179,19 @@ public:
                                                     int deviceOrdinal) const override
     {
         const std::string kernelName = toString(code.kernelId);
-        // A plan saved with a bias carries the bias contract's name, which this handler also
-        // serves; any other name is read against this handler's own contract, which refuses
-        // it unless it is that contract's.
-        const bool savedWithBias
-            = _servesBias && _arch.contractNamed(inputs.dispatchSymbol) == &_arch.biasContract;
-        const AttentionDenseContract contract = savedWithBias ? _arch.biasContract : _contract;
+        // A plan saved with a bias or ALiBi carries the bias or ALiBi contract's name, which
+        // this handler also serves; any other name is read against this handler's own
+        // contract, which refuses it unless it is that contract's.
+        const AttentionDenseContract* named = _arch.contractNamed(inputs.dispatchSymbol);
+        AttentionDenseContract contract = _contract;
+        if(_servesBias && named == &_arch.biasContract)
+        {
+            contract = _arch.biasContract;
+        }
+        else if(_servesAlibi && named == &_arch.alibiContract)
+        {
+            contract = _arch.alibiContract;
+        }
         // The saved code object must take this contract's arguments (checked first, inside
         // restoreIngestorLaunch), and its values must be saved under this contract's name.
         const auto readThisContract = [this, contract](const SavedLaunchInputs& saved) {
@@ -2193,6 +2311,9 @@ private:
     /// Whether this handler also serves the arch's bias contract: the current handler of an
     /// arch with bias kernels does; the legacy handler has no bias form.
     bool _servesBias;
+    /// The same for the ALiBi contract: only the current handler of an arch with ALiBi
+    /// kernels serves it.
+    bool _servesAlibi;
 };
 
 // Refuses a saved launch value of the dense-attention contract.
@@ -2205,12 +2326,13 @@ private:
                                           + inputs.dispatchSymbol + "' " + reason);
 }
 
-// Refuses a saved causal flag or window outside maskFor's rules, without asking whether the
-// arch serves a window (see readLaunchInputs for gfx950's exception). The one exception is a
-// window that leaves the last query rows no key: an arch that serves windows restores it for
-// a plan without a stats output, and every other plan is refused (windowLeavesRowsWithoutKeys
-// says why). Both are baked into the code object and the launch does not read them, so these
-// are checks of the plan's integrity, not of the launch.
+// Refuses a saved causal flag or window outside maskFor's rules (and, in an ALiBi plan,
+// outside graphMatches' ALiBi rule), without asking whether the arch serves a window (see
+// readLaunchInputs for gfx950's exception). The one exception is a window that leaves the
+// last query rows no key: an arch that serves windows restores it for a plan without a
+// stats output, and every other plan is refused (windowLeavesRowsWithoutKeys says why).
+// Both are baked into the code object and the launch does not read them, so these are
+// checks of the plan's integrity, not of the launch.
 void requireServedSavedMask(const SavedLaunchInputs& inputs,
                             const AttentionDenseLaunchInputs& launch,
                             const AttentionDenseArch& arch)
@@ -2252,6 +2374,13 @@ void requireServedSavedMask(const SavedLaunchInputs& inputs,
                                 problem.seqLenQ,
                                 problem.seqLenKv,
                                 binding.stats != ATTENTION_DENSE_NO_STATS));
+    }
+    if(binding.alibi && binding.causal != 1)
+    {
+        refuseAttentionDenseLaunchValue(inputs,
+                                        CAUSAL_VALUE,
+                                        "must be 1 in an ALiBi plan; hipDNN defines ALiBi on the "
+                                        "top-left causal band only");
     }
 }
 
@@ -2446,13 +2575,17 @@ void AttentionDenseDispatchHandlers::registerWith(SymbolScope<Handle>& scope,
                                                   std::string_view unversionedSymbol) const
 {
     // A save stores the versioned name, which must resolve to the handler that saved it: the
-    // current handler saves a plain plan under the current name and a plan with an additive
-    // bias under the bias name.
+    // current handler saves a plain plan under the current name, a plan with an additive bias
+    // under the bias name and an ALiBi plan under the ALiBi name.
     scope.add(std::string(unversionedSymbol), _current.get());
     scope.add(std::string(_arch.currentContract.symbol), _current.get());
     if(_arch.servesBias())
     {
         scope.add(std::string(_arch.biasContract.symbol), _current.get());
+    }
+    if(_arch.servesAlibi())
+    {
+        scope.add(std::string(_arch.alibiContract.symbol), _current.get());
     }
     for(std::size_t slot = 0; slot < _legacy.size(); ++slot)
     {
@@ -2556,8 +2689,8 @@ MetadataValues launchValues(const AttentionDenseBinding& binding,
 AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
                                             const AttentionDenseArch& arch)
 {
-    // The current contract, the bias contract or a legacy one; anything else, including the
-    // unversioned name, is refused against the current contract.
+    // The current contract, the bias or ALiBi contract, or a legacy one; anything else,
+    // including the unversioned name, is refused against the current contract.
     const AttentionDenseContract* named = arch.contractNamed(inputs.dispatchSymbol);
     const AttentionDenseContract& contract = named != nullptr ? *named : arch.currentContract;
     requireLaunchContract(inputs, contract.symbol);
@@ -2622,6 +2755,8 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
     binding.o = requireLaunchInt(inputs, O_UID_VALUE);
     binding.causal = requireLaunchInt(inputs, CAUSAL_VALUE);
     binding.slidingWindow = requireLaunchInt(inputs, SLIDING_WINDOW_VALUE);
+    // Only the ALiBi contract's name says that the plan binds ALiBi.
+    binding.alibi = takesAlibiSlopes(contract.abi);
     // A uid, or ATTENTION_DENSE_NO_STATS: graph_match binds no negative uid.
     if(arch.servesStats())
     {

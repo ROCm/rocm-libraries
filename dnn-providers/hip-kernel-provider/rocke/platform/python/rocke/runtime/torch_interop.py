@@ -8,8 +8,8 @@ through the same hipModule path as `run_manifest`, without host staging.
 This module holds `resolve_stream` (substitute torch's current stream so
 its caching allocator stays coherent -- degrades to the HIP null stream
 when torch is absent, so the numpy/manifest hip-only path calls it too),
-`empty_workspace`, `torch_dtype`, `device_tensor`, and the
-`launch_torch_kernel` back-compat shim.
+`empty_workspace`, `torch_dtype`, `device_tensor`, `capture_without_gc`, and
+the `launch_torch_kernel` back-compat shim.
 
 Kernel-argument packing is torch-agnostic and lives in `packing.py`; this
 module builds on it.
@@ -17,7 +17,10 @@ module builds on it.
 
 from __future__ import annotations
 
+import gc
 import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
@@ -34,6 +37,35 @@ def _require_torch():
     except Exception as e:  # pragma: no cover - environment dependent
         raise RuntimeError("rocke.runtime.torch_interop requires torch") from e
     return torch
+
+
+_CAPTURE_GC_LOCK = threading.Lock()
+_capture_gc_depth = 0
+_capture_gc_was_enabled = False
+
+
+@contextmanager
+def capture_without_gc(graph, **graph_kwargs):
+    """A collection during a CUDA graph capture can destroy an unreachable graph
+    of an earlier capture; its destructor synchronizes the device, and the
+    capture fails with hipErrorStreamCaptureInvalidated (hipError 901), depending
+    on where the collector happens to run. The collector is process-wide, so it
+    stays paused until the last capture open in any thread ends."""
+    global _capture_gc_depth, _capture_gc_was_enabled
+    torch = _require_torch()
+    with _CAPTURE_GC_LOCK:
+        if _capture_gc_depth == 0:
+            _capture_gc_was_enabled = gc.isenabled()
+            gc.disable()
+        _capture_gc_depth += 1
+    try:
+        with torch.cuda.graph(graph, **graph_kwargs):
+            yield
+    finally:
+        with _CAPTURE_GC_LOCK:
+            _capture_gc_depth -= 1
+            if _capture_gc_depth == 0 and _capture_gc_was_enabled:
+                gc.enable()
 
 
 def resolve_stream(stream, device=None) -> int:

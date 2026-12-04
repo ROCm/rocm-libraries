@@ -377,6 +377,36 @@ _CONFIGS = {
         num_warps=8,
         tile_size=64,
     ),
+    # ALiBi: per-row hoist (GQA, 24 heads so the built-in slope formula's
+    # tail heads appear), then the transposed x8 per-iter slope (mask-once).
+    56: dict(
+        head_size=64,
+        block_size=32,
+        num_query_heads=24,
+        num_kv_heads=6,
+        dtype="fp16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        use_alibi=True,
+    ),
+    57: dict(
+        head_size=64,
+        block_size=32,
+        num_query_heads=32,
+        num_kv_heads=32,
+        dtype="fp16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        use_alibi=True,
+        num_warps=2,
+        block_m_per_warp=32,
+        tile_size=64,
+        use_mfma_32x32x8=True,
+        use_transposed_qk_32x32=True,
+        use_transposed_mask_once=True,
+    ),
 }
 
 # Configs both engines must reject, with the reason each one pins: run_diff
@@ -388,6 +418,9 @@ _EXPECTED_REJECTIONS = {
         r"unexpected keyword argument 'use_additive_bias'"
         r"|use_additive_bias is not implemented on gfx942"
     ),
+    # gfx942 aligns causal masks bottom-right only, where ALiBi takes neither.
+    68: r"ALiBi with LSE output is only defined on the top-left diagonal",
+    73: r"ALiBi with sinks is only defined on the top-left diagonal",
 }
 # cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
 # that end mid-row on a per-page resource.
@@ -467,8 +500,8 @@ _CONFIGS[22] = dict(
     use_transposed_mask_limit=True,
 )
 
-# Invariant hoist alone, with ALiBi (hoisted slope), QQ bias (hoisted
-# query position) and a sliding window (hoisted causal limit).
+# Invariant hoist alone, with sinks, QQ bias (hoisted query position) and a
+# sliding window (hoisted causal limit).
 _CONFIGS[23] = dict(
     head_size=128,
     block_size=32,
@@ -478,7 +511,7 @@ _CONFIGS[23] = dict(
     use_sinks=True,
     sliding_window=1024,
     has_softcap=False,
-    use_alibi=True,
+    use_alibi=False,
     use_qq_bias=True,
     num_warps=2,
     block_m_per_warp=32,
@@ -1082,6 +1115,119 @@ _CONFIGS[50] = dict(
     use_i64_kv_addr=True,
     use_q_major_grid=True,
 )
+
+# cfg58-69: the ALiBi arms (alibi_mode) on the corpus specs of each family:
+# 58-60 each arm on the x8 k1buf mask-limit softmax (bf16 D128) and 61 its D64
+# default (pre_qk_invariant); default arms 62 x8 cfvst fp16 D128 (mask-limit)
+# and 63 register-P D128; 64 register-P D256 mw32 with pre_qk; 65-67 each arm on
+# the 16x16 path (fp16 D128); 68 LSE on the x8 k1buf default (refused); 69
+# pre_qk_invariant on the x8 mask-once softmax (no mask limit).
+_X8_MLIM_ALIBI = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    num_seqs=1,
+    num_warps=2,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_k_single_buffer=True,
+    kv_cache_policy="all",
+)
+_ALIBI_16X16 = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=64,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    num_seqs=1,
+    num_warps=2,
+    waves_per_eu=2,
+    tile_size=64,
+)
+_CONFIGS[58] = dict(_X8_MLIM_ALIBI, alibi_mode="pre_qk")
+_CONFIGS[59] = dict(_X8_MLIM_ALIBI, alibi_mode="post_qk")
+_CONFIGS[60] = dict(_X8_MLIM_ALIBI, alibi_mode="pre_qk_invariant")
+_CONFIGS[61] = dict(_X8_MLIM_ALIBI, head_size=64)
+_CONFIGS[62] = {
+    **{k: v for k, v in _X8_MLIM_ALIBI.items() if k != "use_k_single_buffer"},
+    "dtype": "fp16",
+    "num_warps": 4,
+    "use_conflict_free_v_store": True,
+}
+_CONFIGS[63] = dict(_ALIBI_16X16, dtype="bf16", use_register_pv=True)
+_CONFIGS[64] = dict(
+    head_size=256,
+    block_size=16,
+    num_query_heads=16,
+    num_kv_heads=2,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    num_seqs=1,
+    waves_per_eu=2,
+    use_register_pv=True,
+    tile_size=32,
+    block_m_per_warp=32,
+    alibi_mode="pre_qk",
+)
+_CONFIGS[65] = dict(_ALIBI_16X16, alibi_mode="pre_qk")
+_CONFIGS[66] = dict(_ALIBI_16X16, alibi_mode="post_qk")
+_CONFIGS[67] = dict(_ALIBI_16X16, alibi_mode="pre_qk_invariant")
+_CONFIGS[68] = dict(_X8_MLIM_ALIBI, emit_lse=True)
+_CONFIGS[69] = dict(_CONFIGS[57], alibi_mode="pre_qk_invariant")
+# cfg70-71: the x8 k1buf spec dispatch picks for bf16 D192 at block_size 64, whose
+# transposed softmax has no sub-flags (full mask, inline per-lane slope): 70 the
+# per-score add (no mode), 71 post_qk on the same full-mask softmax.
+_D192_X8_FULL_MASK_ALIBI = dict(
+    head_size=192,
+    block_size=64,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    num_seqs=1,
+    num_warps=2,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_k_single_buffer=True,
+    kv_cache_policy="all",
+)
+_CONFIGS[70] = dict(_D192_X8_FULL_MASK_ALIBI)
+_CONFIGS[71] = dict(_D192_X8_FULL_MASK_ALIBI, alibi_mode="post_qk")
+# cfg72-73: pre_qk_invariant on register-P (cfg63) and the x8 k1buf with sinks
+# (refused).
+_CONFIGS[72] = dict(_CONFIGS[63], alibi_mode="pre_qk_invariant")
+_CONFIGS[73] = dict(_X8_MLIM_ALIBI, use_sinks=True, alibi_mode="pre_qk_invariant")
+# cfg74: the 16x16 spec of cfg65-67 without a mode (its default arm, post_qk).
+_CONFIGS[74] = dict(_ALIBI_16X16)
+# cfg75: cfg56 (16x16 at KV block 32, the per-score add) at block 64, where the
+# default is post_qk.
+_CONFIGS[75] = dict(_CONFIGS[56], block_size=64)
 
 
 def _kernel(idx: int):

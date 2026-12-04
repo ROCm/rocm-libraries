@@ -115,6 +115,21 @@ TEST_P(TestAttentionDenseMatch, ServesTheBaseGraphAndRecord)
 // and BFLOAT16; UNSET leaves the choice to the provider.
 // =============================================================================
 
+/// Both arches serve ALiBi and an additive bias, but no kernel adds both, so a graph that asks
+/// for both is declined for its alibi_mask, though each alone is served.
+TEST_P(TestAttentionDenseMatch, DeclinesAlibiWithAnAdditiveBias)
+{
+    auto spec = withBias({BATCH, HEADS, SEQ, SEQ});
+    ASSERT_TRUE(matchGraph(arch(), spec).has_value());
+    auto alibiOnly = GraphSpec{};
+    alibiOnly.alibiMask = true;
+    ASSERT_TRUE(matchGraph(arch(), alibiOnly).has_value());
+
+    spec.alibiMask = true;
+    const auto decline = loggedDecline(arch(), spec);
+    EXPECT_EQ(decline.cause, "alibi_mask") << decline.detail;
+}
+
 TEST_P(TestAttentionDenseMatch, ServesTheComputeTypesItsFloatAccumulationMeets)
 {
     for(const auto computeType : {data_objects::DataType::UNSET,
@@ -754,6 +769,124 @@ TEST_P(TestAttentionDenseMatch, DeclinesMixedOperandDataTypes)
     auto fp16 = baseGraph();
     fp16.dataType = data_objects::DataType::HALF;
     EXPECT_TRUE(matchGraph(arch(), fp16).has_value());
+}
+
+/// An ALiBi graph on the top-left causal band binds the ALiBi flag with that causal band and
+/// no window; a graph without alibi_mask binds no ALiBi.
+TEST_P(TestAttentionDenseMatch, BindsAlibiWithTopLeftCausal)
+{
+    const auto bind = [](const BoundTokens& bound, std::string_view suffix) {
+        return hipdnn_plugin_sdk::ingestor::tryGetBoundInt(
+                   bound, std::string(arch().tokenPrefix) + std::string(suffix))
+            .value_or(-1);
+    };
+    auto alibi = baseGraph();
+    alibi.alibiMask = true;
+    const auto bound = matchGraph(arch(), alibi);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(bind(*bound, ".alibi"), 1);
+    EXPECT_EQ(bind(*bound, ".causal"), 1);
+    if(arch().servesSlidingWindow)
+    {
+        // Only arches that serve windows are checked: gfx950 binds the token as 0 anyway and
+        // its graph match declines every window (TestGfx950AttentionDenseMatchers.cpp).
+        EXPECT_EQ(bind(*bound, ".sliding_window"), 0);
+    }
+}
+
+TEST_P(TestAttentionDenseMatch, BindsNoAlibiForAGraphWithoutIt)
+{
+    const auto bound = matchGraph(arch(), baseGraph());
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(
+                  *bound, std::string(arch().tokenPrefix) + ".alibi")
+                  .value_or(-1),
+              0);
+}
+
+/// Every mask off the top-left causal band is declined with ALiBi (SdpaSemanticsRegister
+/// SEM-021), even bottom-right at Sq == Skv, which the plain path serves as the same corner.
+TEST_P(TestAttentionDenseMatch, DeclinesAlibiWithAnyOtherMask)
+{
+    auto noMask = baseGraph();
+    noMask.alibiMask = true;
+    noMask.leftBound = std::nullopt;
+    noMask.rightBound = std::nullopt;
+
+    auto bottomRight = baseGraph();
+    bottomRight.alibiMask = true;
+    bottomRight.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    ASSERT_EQ(bottomRight.seqLenQ, bottomRight.seqLenKv);
+    // Without alibi_mask the same graph is served, so the decline below is the ALiBi rule's.
+    auto plainBottomRight = bottomRight;
+    plainBottomRight.alibiMask = false;
+    ASSERT_TRUE(matchGraph(arch(), plainBottomRight).has_value());
+
+    for(const auto& [what, spec] :
+        {std::pair{"no mask", noMask}, std::pair{"bottom-right causal at Sq == Skv", bottomRight}})
+    {
+        SCOPED_TRACE(what);
+        const auto decline = loggedDecline(arch(), spec);
+        EXPECT_EQ(decline.cause, "alibi_mask") << decline.detail;
+    }
+}
+
+/// An ALiBi graph is served by ALiBi candidates only, and a plain graph by plain ones: their
+/// scores differ, and so do their argument lists. A record without the field is a plain
+/// candidate (the KMD default 0).
+TEST_P(TestAttentionDenseMatch, PairsAlibiGraphsWithAlibiCandidatesOnly)
+{
+    auto alibiGraph = baseGraph();
+    alibiGraph.alibiMask = true;
+    const auto plainGraph = baseGraph();
+    auto alibiKernel = makeKernel(arch(), plainGraph);
+    alibiKernel.metadata[std::string("use_alibi")] = int64_t{1};
+    auto plainKernel = makeKernel(arch(), plainGraph);
+    plainKernel.metadata[std::string("use_alibi")] = int64_t{0};
+    const auto legacyKernel = makeKernel(arch(), plainGraph);
+
+    EXPECT_TRUE(matchesKernel(arch(), alibiGraph, alibiKernel));
+    EXPECT_FALSE(matchesKernel(arch(), alibiGraph, plainKernel));
+    EXPECT_FALSE(matchesKernel(arch(), alibiGraph, legacyKernel));
+
+    EXPECT_FALSE(matchesKernel(arch(), plainGraph, alibiKernel));
+    EXPECT_TRUE(matchesKernel(arch(), plainGraph, plainKernel));
+    EXPECT_TRUE(matchesKernel(arch(), plainGraph, legacyKernel));
+}
+
+/// A use_alibi that is neither 0 nor 1, or not an integer, is a malformed record: it serves
+/// no graph, rather than reading as a plain kernel.
+TEST_P(TestAttentionDenseMatch, RefusesAMalformedUseAlibi)
+{
+    auto alibiGraph = baseGraph();
+    alibiGraph.alibiMask = true;
+    auto outOfRange = makeKernel(arch(), baseGraph());
+    outOfRange.metadata[std::string("use_alibi")] = int64_t{2};
+    auto mistyped = makeKernel(arch(), baseGraph());
+    mistyped.metadata[std::string("use_alibi")] = std::string("1");
+
+    for(const auto& graph : {alibiGraph, baseGraph()})
+    {
+        SCOPED_TRACE(graph.alibiMask ? "ALiBi graph" : "plain graph");
+        EXPECT_FALSE(matchesKernel(arch(), graph, outOfRange));
+        EXPECT_FALSE(matchesKernel(arch(), graph, mistyped));
+    }
+}
+
+/// kernel_match reads the ALiBi flag from the binding instead of assuming one; a binding
+/// that lacks it (a renamed token) is refused rather than read as "no ALiBi".
+TEST_P(TestAttentionDenseMatch, RefusesABindingWithoutTheAlibiFlag)
+{
+    const Graph graph(arch(), baseGraph());
+    auto bound = graph.match();
+    ASSERT_TRUE(bound.has_value());
+    const auto kernel = makeKernel(arch(), baseGraph());
+    const auto kernelMatch = hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(
+        std::string(arch().kernelMatchSymbol));
+    ASSERT_TRUE(kernelMatch(graph.context(), *bound, kernel));
+
+    bound->erase(std::string(arch().tokenPrefix) + ".alibi");
+    EXPECT_FALSE(kernelMatch(graph.context(), *bound, kernel));
 }
 
 INSTANTIATE_TEST_SUITE_P(,

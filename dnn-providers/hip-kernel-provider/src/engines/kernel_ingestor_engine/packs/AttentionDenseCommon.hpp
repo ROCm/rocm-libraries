@@ -35,8 +35,8 @@
  * `rocke/library/kernels/gfx950/attention_dense.py`. They take the same ABI, launch on the
  * same grid formula and are bound from the same graph contract, so one copy of that code
  * serves both engines. What differs per arch reaches it through the descriptor: the tile
- * rules and launch geometry, whether a causal sliding window is served, whether the
- * candidate's head counts are compared, the launch grids its catalog carries
+ * rules and launch geometry, whether a causal sliding window and ALiBi are served, whether
+ * the candidate's head counts are compared, the launch grids its catalog carries
  * (AttentionDensePersistent.hpp), and the launch contracts. Scoring and
  * every read of a KMD field only one engine declares stay in that engine's own
  * `Gfx9xxAttentionDenseNative.cpp`, which also owns the module cache and registration.
@@ -100,6 +100,10 @@ struct AttentionDenseBinding
     /// The additive bias the kernel adds to the scaled scores. Only an arch that serves a
     /// bias (AttentionDenseArch::servesBias) ever binds one.
     std::optional<AttentionDenseBias> bias = std::nullopt;
+    /// ALiBi with hipDNN's slopes (the graph's alibi_mask). The kernel computes the slopes
+    /// from num_query_heads, so ALiBi binds no tensor. Only an arch that serves ALiBi
+    /// (AttentionDenseArch::servesAlibi) ever binds it.
+    bool alibi = false;
 };
 
 /// The graph facts the matcher and prepare() both need, derived once from the tensors by
@@ -217,7 +221,12 @@ enum class AttentionDenseAbi
     /// RUNTIME_STRIDES's arguments with the bias pointer and its three strides before the
     /// twelve strides: kernels that add a bias and take the strides (a body that does not
     /// read them ignores them).
-    RUNTIME_STRIDES_WITH_BIAS
+    RUNTIME_STRIDES_WITH_BIAS,
+    /// RUNTIME_STRIDES's arguments with alibi_slopes_ptr after the head counts and any
+    /// fast-division pairs, before any lse_ptr (the use_alibi kernels' own position for it):
+    /// kernels that add ALiBi. The launch passes it null, so the kernel computes hipDNN's
+    /// slopes from num_query_heads (SdpaSemanticsRegister SEM-021).
+    RUNTIME_STRIDES_WITH_ALIBI
 };
 
 /// Whether a kernel of @p abi reads num_query_heads and num_kv_heads at runtime.
@@ -230,7 +239,8 @@ constexpr bool takesHeadCounts(AttentionDenseAbi abi)
 constexpr bool takesStrides(AttentionDenseAbi abi)
 {
     return abi == AttentionDenseAbi::RUNTIME_STRIDES
-           || abi == AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS;
+           || abi == AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS
+           || abi == AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI;
 }
 
 /// Whether a kernel of @p abi takes the bias pointer and its three strides, and its contract
@@ -239,6 +249,13 @@ constexpr bool addsBias(AttentionDenseAbi abi)
 {
     return abi == AttentionDenseAbi::RUNTIME_HEAD_COUNTS_WITH_BIAS
            || abi == AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS;
+}
+
+/// Whether a kernel of @p abi takes alibi_slopes_ptr, and a plan under its contract binds
+/// ALiBi.
+constexpr bool takesAlibiSlopes(AttentionDenseAbi abi)
+{
+    return abi == AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI;
 }
 
 /// A versioned dispatch name, under which a plan's launch values are saved, and the kernel
@@ -262,6 +279,8 @@ enum class AttentionDenseContractRole
     CURRENT,
     /// The contract plans with an additive bias are saved under. The current handler serves it.
     BIAS,
+    /// The contract plans with ALiBi are saved under. The current handler serves it.
+    ALIBI,
     /// A superseded contract whose plans still restore, through a handler of its own.
     LEGACY
 };
@@ -274,30 +293,35 @@ struct AttentionDenseContractRow
 };
 
 /// Whether @p table can describe one arch: exactly one current row, at most one bias row and
-/// that one after the current row, and no more legacy rows than
+/// at most one ALiBi row, each after the current row, and no more legacy rows than
 /// ATTENTION_DENSE_MAX_LEGACY_CONTRACTS. Each engine static_asserts it on its table.
 ///
 /// Rows are oldest first, and the bias contract is versioned with the current one
 /// (AttentionDenseArch::biasContract): a new current version needs a new bias version after it.
 /// So a bump that adds a current row but leaves the old bias row in place puts the bias row
 /// before the current one, and fails here instead of saving new bias plans under the old name.
-/// The rule is one way: a new bias version alone (current, then legacy, then bias) passes.
+/// The ALiBi row shares the current row's value set, so the same order holds for it. The rule
+/// is one way: a new bias or ALiBi version alone (current, then legacy, then the new row)
+/// passes.
 template <std::size_t N>
 constexpr bool isContractTable(const std::array<AttentionDenseContractRow, N>& table)
 {
     std::size_t current = 0;
     std::size_t bias = 0;
+    std::size_t alibi = 0;
     std::size_t legacy = 0;
-    bool biasBeforeCurrent = false;
+    bool satelliteBeforeCurrent = false;
     for(const auto& row : table)
     {
-        biasBeforeCurrent
-            = biasBeforeCurrent || (row.role == AttentionDenseContractRole::BIAS && current == 0);
+        const bool satellite = row.role == AttentionDenseContractRole::BIAS
+                               || row.role == AttentionDenseContractRole::ALIBI;
+        satelliteBeforeCurrent = satelliteBeforeCurrent || (satellite && current == 0);
         current += row.role == AttentionDenseContractRole::CURRENT ? 1 : 0;
         bias += row.role == AttentionDenseContractRole::BIAS ? 1 : 0;
+        alibi += row.role == AttentionDenseContractRole::ALIBI ? 1 : 0;
         legacy += row.role == AttentionDenseContractRole::LEGACY ? 1 : 0;
     }
-    return current == 1 && bias <= 1 && !biasBeforeCurrent
+    return current == 1 && bias <= 1 && alibi <= 1 && !satelliteBeforeCurrent
            && legacy <= ATTENTION_DENSE_MAX_LEGACY_CONTRACTS;
 }
 
@@ -342,6 +366,9 @@ struct AttentionDenseTokens
     std::string_view biasStrideBatch;
     std::string_view biasStrideHead;
     std::string_view biasStrideQuery;
+    /// 1 when the graph asks for ALiBi, else 0. Bound only by an arch that serves ALiBi;
+    /// empty for one that does not.
+    std::string_view alibi;
 };
 
 /// The grid and block a variant must launch with.
@@ -419,7 +446,14 @@ struct AttentionDenseArch
     std::optional<bool> (*candidateAddsBias)(
         const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
         = nullptr;
-    // The three contract roles below are filled from the arch's one contract table
+    /// Whether a candidate adds ALiBi with hipDNN's slopes and takes an alibi_slopes_ptr
+    /// (null at launch), read from a KMD field only that arch's manifest declares; nullopt
+    /// for a record without a valid value. nullptr for an arch whose catalog has no ALiBi
+    /// kernel: its graph match declines every alibi_mask and binds no ALiBi token.
+    std::optional<bool> (*candidateUsesAlibi)(
+        const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+        = nullptr;
+    // The four contract roles below are filled from the arch's one contract table
     // (setContracts). A contract's value set follows its ABI (launchValues): the strides with
     // block_n and reads_strides where it takes them, `stride_layout` where it does not, and the
     // bias values where it adds a bias.
@@ -438,9 +472,17 @@ struct AttentionDenseArch
     /// versioned with currentContract: a change that needs a new current version needs a new
     /// bias version too, and both superseded ones become legacy rows.
     AttentionDenseContract biasContract;
+    /// The contract an ALiBi plan is saved under, or an empty symbol for an arch that serves
+    /// no ALiBi. Its values are currentContract's, and it launches
+    /// AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI: currentContract's arguments with a null
+    /// alibi_slopes_ptr at the kernel's position for it. Named rather than numbered, so it does
+    /// not take the next version of currentContract; it follows currentContract's value set, so
+    /// a change that needs a new current version needs a new ALiBi version too. The current
+    /// handler saves and restores these plans, as it does the bias ones.
+    AttentionDenseContract alibiContract;
 
-    /// Fills currentContract, biasContract and legacyContracts from @p table, the arch's one
-    /// list of its contracts (isContractTable). Legacy rows keep their table order.
+    /// Fills currentContract, biasContract, alibiContract and legacyContracts from @p table, the
+    /// arch's one list of its contracts (isContractTable). Legacy rows keep their table order.
     template <std::size_t N>
     constexpr void setContracts(const std::array<AttentionDenseContractRow, N>& table)
     {
@@ -455,6 +497,10 @@ struct AttentionDenseArch
             {
                 biasContract = row.contract;
             }
+            else if(row.role == AttentionDenseContractRole::ALIBI)
+            {
+                alibiContract = row.contract;
+            }
             else
             {
                 legacyContracts.at(slot++) = row.contract;
@@ -463,8 +509,8 @@ struct AttentionDenseArch
     }
 
     /// The contract plans saved under @p symbol restore through: the current one, the bias
-    /// one (where served) or a legacy one; nullptr for any other name, the unversioned one
-    /// included.
+    /// one or the ALiBi one (where served), or a legacy one; nullptr for any other name, the
+    /// unversioned one included.
     constexpr const AttentionDenseContract* contractNamed(std::string_view symbol) const
     {
         if(symbol == currentContract.symbol)
@@ -474,6 +520,10 @@ struct AttentionDenseArch
         if(servesBias() && symbol == biasContract.symbol)
         {
             return &biasContract;
+        }
+        if(servesAlibi() && symbol == alibiContract.symbol)
+        {
+            return &alibiContract;
         }
         for(const auto& legacy : legacyContracts)
         {
@@ -505,26 +555,36 @@ struct AttentionDenseArch
         return candidateGrid != nullptr;
     }
 
+    constexpr bool servesAlibi() const
+    {
+        return candidateUsesAlibi != nullptr;
+    }
+
     /// Whether @p kernel's body reads the twelve strides: false for a body that adds a bias
     /// (BIAS_BODIES_READ_STRIDES) or whose bias field is malformed, else the arch's own rule
     /// (candidateReadsStrides). The kernel match, prepare() and the served-set census all ask
-    /// this, so the bias exclusion is stated once for both arches.
+    /// this, so the bias exclusion is stated once for both arches. ALiBi does not change the
+    /// answer: an ALiBi body reads the strides exactly when its plain twin does.
     bool readsStrides(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel) const;
 
     /// Whether the descriptor is coherent. Every arch has its stride rule
     /// (candidateReadsStrides), and a named current contract whose kernels take the strides
-    /// and no bias: the graph match admits strided layouts on every arch, so a current
-    /// contract without the strides would launch a strided plan as a packed one. No two
-    /// contracts share a name, so a saved name selects exactly one. A served stats output has
-    /// its token spelled. A bias hook and a bias contract come together, with all five bias
-    /// tokens spelled and a bias contract whose kernels take the strides and the bias. A hook
-    /// without its contract would otherwise prepare under an empty name and the default
-    /// RUNTIME_HEAD_COUNTS (10 arguments); a contract without its hook would never be
+    /// and neither a bias nor ALiBi slopes: the graph match admits strided layouts on every
+    /// arch, so a current contract without the strides would launch a strided plan as a packed
+    /// one. No two contracts share a name, so a saved name selects exactly one. A served stats
+    /// output has its token spelled. A bias hook and a bias contract come together, with all
+    /// five bias tokens spelled and a bias contract whose kernels take the strides and the bias
+    /// (and no ALiBi slopes). An ALiBi hook and an ALiBi contract come together, with the ALiBi
+    /// token spelled and an ALiBi contract whose kernels take the strides and the ALiBi slopes
+    /// pointer (and no bias). A hook without its contract would otherwise prepare under an
+    /// empty name and the default RUNTIME_HEAD_COUNTS (10 arguments); a contract without its
+    /// hook would never be
     /// reached. Each engine static_asserts it on its descriptor.
     constexpr bool isConsistent() const
     {
         if(candidateReadsStrides == nullptr || currentContract.symbol.empty()
-           || !takesStrides(currentContract.abi) || addsBias(currentContract.abi))
+           || !takesStrides(currentContract.abi) || addsBias(currentContract.abi)
+           || takesAlibiSlopes(currentContract.abi))
         {
             return false;
         }
@@ -536,10 +596,21 @@ struct AttentionDenseArch
         {
             return false;
         }
+        if(servesAlibi() != !alibiContract.symbol.empty())
+        {
+            return false;
+        }
+        if(servesAlibi()
+           && (tokens.alibi.empty() || !takesStrides(alibiContract.abi)
+               || !takesAlibiSlopes(alibiContract.abi) || addsBias(alibiContract.abi)))
+        {
+            return false;
+        }
         if(servesBias()
            && (tokens.bias.empty() || tokens.biasUid.empty() || tokens.biasStrideBatch.empty()
                || tokens.biasStrideHead.empty() || tokens.biasStrideQuery.empty()
-               || !takesStrides(biasContract.abi) || !addsBias(biasContract.abi)))
+               || !takesStrides(biasContract.abi) || !addsBias(biasContract.abi)
+               || takesAlibiSlopes(biasContract.abi)))
         {
             return false;
         }
@@ -547,16 +618,20 @@ struct AttentionDenseArch
     }
 
 private:
-    /// Whether the named contracts (current, bias where served, and each used legacy slot)
-    /// have pairwise distinct names.
+    /// Whether the named contracts (current, bias and ALiBi where served, and each used legacy
+    /// slot) have pairwise distinct names.
     constexpr bool contractNamesAreDistinct() const
     {
-        std::array<std::string_view, ATTENTION_DENSE_MAX_LEGACY_CONTRACTS + 2> names{};
+        std::array<std::string_view, ATTENTION_DENSE_MAX_LEGACY_CONTRACTS + 3> names{};
         std::size_t count = 0;
         names.at(count++) = currentContract.symbol;
         if(servesBias())
         {
             names.at(count++) = biasContract.symbol;
+        }
+        if(servesAlibi())
+        {
+            names.at(count++) = alibiContract.symbol;
         }
         for(const auto& legacy : legacyContracts)
         {
@@ -592,7 +667,9 @@ std::optional<hipdnn_plugin_sdk::ingestor::BoundTokens>
     graphMatches(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                  const AttentionDenseArch& arch);
 
-/// Kernel-scoped applicability: does THIS candidate's baked metadata fit the graph?
+/// Kernel-scoped applicability: does THIS candidate's baked metadata fit the graph? On an
+/// arch that serves ALiBi, an ALiBi graph is served by ALiBi candidates only and a plain
+/// graph by plain ones.
 bool kernelMatches(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
                    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
@@ -616,6 +693,12 @@ std::optional<std::string>
 /// rather than reading as a plain kernel. Total: never throws.
 std::optional<bool>
     candidateAdditiveBias(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+
+/// Whether the candidate adds ALiBi with hipDNN's slopes: use_alibi 1 or 0, the descriptor
+/// hook of an arch that serves it (AttentionDenseArch::candidateUsesAlibi). A record without
+/// the field reads as a plain kernel (the KMD default 0); any other value is malformed and
+/// declines rather than reading as a plain kernel.
+std::optional<bool> candidateAlibi(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
 /**
  * @brief Refuses a binding and a launch contract that disagree on the additive bias.
@@ -761,10 +844,10 @@ AttentionDenseLaunchInputs
  *
  * q_ptr, k_ptr, v_ptr, o_ptr, scale, batch, seqlen_q, seqlen_kv; then num_query_heads and
  * num_kv_heads unless the ABI bakes them; on the persistent grid (gfx942 only) a
- * `<d>_magic`, `<d>_shift` i32 pair per fast-division divisor of its decode; lse_ptr for a
- * kernel that writes LSE (gfx942 only); under a bias ABI the bias pointer and its three i32
- * strides; and under RUNTIME_STRIDES and RUNTIME_STRIDES_WITH_BIAS the twelve
- * DENSE_STRIDE_NAMES i32 strides last. The names are the rocKE builder's own (see the
+ * `<d>_magic`, `<d>_shift` i32 pair per fast-division divisor of its decode;
+ * alibi_slopes_ptr under RUNTIME_STRIDES_WITH_ALIBI; lse_ptr for a kernel that writes LSE
+ * (gfx942 only); under a bias ABI the bias pointer and its three i32 strides; and under every
+ * strides ABI (takesStrides) the twelve DENSE_STRIDE_NAMES i32 strides last. The names are the rocKE builder's own (see the
  * definition for why they are load-bearing); the offsets mirror the packed kernarg layout.
  */
 std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>
@@ -777,7 +860,8 @@ std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>
  * Built from a launch's inputs and the ABI of the contract its code object was checked
  * against: the four operand pointers (@p operands, in the order q, k, v, o) and scale; batch,
  * seqlen_q and seqlen_kv; the head counts unless the ABI bakes them; @p fastDiv's pairs (empty
- * off the persistent grid); @p lse when the binding has a stats output; under a bias ABI
+ * off the persistent grid); under the ALiBi ABI a null alibi_slopes_ptr (the kernel computes
+ * hipDNN's slopes); @p lse when the binding has a stats output; under a bias ABI
  * @p bias and the binding's three bias strides; and under a strides ABI the binding's twelve
  * strides. A plan restored under a legacy contract therefore passes exactly its own older
  * kernel's arguments; one without strides passes none.
@@ -827,6 +911,7 @@ private:
     float _scale;
     std::array<int32_t, 5> _shape;
     std::vector<AttentionDenseFastDivPair> _fastDiv;
+    void* _alibiSlopes = nullptr;
     void* _lse;
     void* _bias;
     std::array<int32_t, 3> _biasStrides{};
@@ -851,9 +936,11 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
 /**
  * @brief Reads @p arch's launch values back into the launch state.
  *
- * The dispatch name must be one of the arch's contracts (the current one, the bias one where
- * served, or a legacy one); anything else, including the unversioned name, is refused against
- * the current one. The value set is that contract's (launchValues). `batch`, `seqlen_q`,
+ * The dispatch name must be one of the arch's contracts (the current one, the bias or ALiBi one
+ * where served, or a legacy one); anything else, including the unversioned name, is refused
+ * against the current one. The value set is that contract's (launchValues). A plan saved under
+ * the ALiBi contract binds ALiBi and must be causal, with or without a window: hipDNN defines
+ * ALiBi only on the top-left causal band (SdpaSemanticsRegister SEM-021). `batch`, `seqlen_q`,
  * `seqlen_kv`, the head counts and `head_size` must be in [1, INT32_MAX]; the kernel takes the
  * first three as 32-bit integers. `block_m` must be one the arch's geometry accepts; a contract
  * without strides does not save `block_n`, so its plans do not re-run the arch's full tile rule
@@ -901,8 +988,8 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
  * element the saved shape reaches must be at most MAX_BIAS_INDEX, the same bounds the graph
  * match puts on a graph's attn_mask.
  *
- * @throws HipdnnPluginException with a load refusal when the dispatch name is neither
- *         contract, or when a value is missing, extra, of another type or out of range.
+ * @throws HipdnnPluginException with a load refusal when the dispatch name is none of
+ *         these contracts, or when a value is missing, extra, of another type or out of range.
  */
 AttentionDenseLaunchInputs
     readLaunchInputs(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,

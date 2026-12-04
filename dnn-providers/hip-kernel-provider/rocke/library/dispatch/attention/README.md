@@ -375,6 +375,14 @@ Selection pins a spec the same way for dense and unified:
   The caller passes the buffer to `bind_torch` as `tensors["lse"]`; the runner
   validates its shape, dtype, device and overlap. The unified layout is
   `[total_q, Hq, 1]`.
+- `use_alibi=True` asks for hipDNN's ALiBi term with the built-in slopes (the `alibi` request
+  feature, `SdpaSemanticsRegister` SEM-021); `use_alibi_external_slopes=True` with it asks for
+  caller slopes (feature `alibi_external_slopes`, `tensors["alibi_slopes"]`, fp32, one per
+  query head). `bind_torch` refuses a tensor without the flag and the flag without a tensor, so a
+  forgotten tensor cannot silently turn into the built-in slopes. On gfx942/gfx950 the
+  dense candidates and the unified tuning candidates declare both features (the generic
+  tiled 2D/3D candidates too). `alibi_mode` is a kernel field left out of the
+  defaults fingerprint, like the LSE outputs, so tuning ids stay as before.
 - `use_attn_bias=True` (fp32 `attn_bias_dtype` only) is served on gfx950 dense by
   the grid candidates alone (`gfx950_dense_grid` and `gfx950_dense_qbminor`, the
   one the hipDNN ingestor pins); the persistent ones do not
@@ -515,7 +523,11 @@ The request describes layout (`dense`, `ragged`, or `paged`, power-of-two
 pages) and score features (`use_softcap`, `use_sinks`, `use_alibi`,
 `use_qq_bias`, legacy `sliding_window`, optional `window_right`, or explicit
 `window_left`) before selection; both kernels serve all of them, in any
-combination. `use_fp8=True` selects OCP E4M3FN K/V storage, not FP8 Q/O.
+combination. Their ALiBi reads the caller's slopes, so a gfx1151 ALiBi request
+sets `use_alibi_external_slopes=True` and binds `tensors["alibi_slopes"]` (fp32,
+one value per query head): `use_alibi=True` alone asks for hipDNN's built-in
+slopes derived from the query head count (`SdpaSemanticsRegister` SEM-021),
+which only the gfx942/gfx950 kernels compute. `use_fp8=True` selects OCP E4M3FN K/V storage, not FP8 Q/O.
 FP16/BF16 Q/O and head widths that are multiples of 8 up to 256 (Q/K and V/O
 widths may differ) are supported. Legacy `sliding_window` remains the left
 width; `window_right` supplies an optional runtime right bound, while

@@ -354,6 +354,12 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
                 b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support additive bias");
             return NULL;
         }
+        if(spec->use_alibi)
+        {
+            rocke__fastkv_regp_set_err(
+                b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support ALiBi");
+            return NULL;
+        }
         /* The tiled build reads spec.num_queries_per_kv, which raises ValueError
          * with the head-count rule's text; check it here, before the shared
          * scaffold divides by num_kv_heads. */

@@ -35,6 +35,7 @@
 extern "C" {
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h"
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors_3d.h"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_fmha_appendkv.h"
 #include "rocke/instance_fmha_bwd.h"
@@ -965,6 +966,8 @@ void t2d_read(const py::dict& d, Store& st, rocke_attention_tiled_2d_spec_t& s)
         s.kv_storage_dtype = st.keep(v);
     if(a_str(d, "kv_cache_policy", v))
         s.kv_cache_policy = st.keep(v);
+    if(a_str(d, "alibi_mode", v))
+        s.alibi_mode = st.keep(v);
 }
 
 rocke_attention_tiled_2d_spec_t t2d_build(const py::dict& d, Store& st)
@@ -1289,6 +1292,18 @@ rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
 /* gfx942 3d: the emitter prints the segment, then the reduce derived from it
  * (head_size / num_query_heads / num_kv_heads / dtype / num_segments, plus
  * emit_lse), concatenated. */
+/* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). The
+ * reduce's LSE under the segment's ALiBi needs the top-left diagonal, as
+ * reduce_spec_for refuses. */
+static bool t3d_reduce_emit_lse(const py::dict& d, const rocke_unified_attention_3d_tiled_spec_t& s)
+{
+    const bool emit_lse = a_bool(d, "reduce_emit_lse", s.emit_lse);
+    const char* why = rocke_attn_alibi_mask_reason(s.use_alibi, false, emit_lse, s.causal_top_left);
+    if(why != nullptr)
+        throw std::runtime_error(why);
+    return emit_lse;
+}
+
 static std::string t3d942_segment_ll(const rocke_unified_attention_3d_tiled_spec_t& s,
                                      const char* target)
 {
@@ -1306,6 +1321,7 @@ std::string t3d942_lower(const py::dict& d, const std::string& arch)
     Store st;
     rocke_unified_attention_3d_tiled_spec_t s = t3d_build(d, st);
     const char* target = arch.c_str();
+    const bool reduce_emit_lse = t3d_reduce_emit_lse(d, s);
     std::string out = t3d942_segment_ll(s, target);
     rocke_unified_attention_reduce_tiled_spec_t r
         = rocke_unified_attention_reduce_tiled_spec_default();
@@ -1316,8 +1332,7 @@ std::string t3d942_lower(const py::dict& d, const std::string& arch)
     r.num_segments = s.num_segments;
     r.has_waves_per_eu = s.has_waves_per_eu;
     r.waves_per_eu = s.waves_per_eu;
-    /* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). */
-    r.emit_lse = a_bool(d, "reduce_emit_lse", s.emit_lse);
+    r.emit_lse = reduce_emit_lse;
     char* ll = nullptr;
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
@@ -1378,6 +1393,7 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
     Store st;
     rocke_unified_attention_3d_tiled_spec_t s = t3d_build(d, st);
     const char* a = arch.c_str();
+    const bool reduce_emit_lse = t3d_reduce_emit_lse(d, s);
     std::string out;
     /* segment */
     {
@@ -1411,8 +1427,7 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
         r.num_segments = s.num_segments;
         r.has_waves_per_eu = s.has_waves_per_eu;
         r.waves_per_eu = s.waves_per_eu;
-        /* reduce_emit_lse defaults to the segment's emit_lse (production pairs them). */
-        r.emit_lse = a_bool(d, "reduce_emit_lse", s.emit_lse);
+        r.emit_lse = reduce_emit_lse;
         rocke_ir_builder_t b;
         rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
         rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx950(&b, &r, a);
@@ -1626,6 +1641,8 @@ static py::dict spec_to_dict(const rocke_attention_tiled_2d_spec_t& s)
     d["causal_top_left"] = s.causal_top_left;
     d["right_bound"] = s.right_bound;
     d["use_qblock_reverse"] = s.use_qblock_reverse;
+    /* NULL is "auto", the Python default. */
+    d["alibi_mode"] = std::string(s.alibi_mode ? s.alibi_mode : "auto");
     d["emit_lse"] = s.emit_lse;
     d["lse_layout"] = s.lse_head_major ? "head_major" : "token_major";
     return d;

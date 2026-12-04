@@ -96,6 +96,19 @@ TEST(TestIngestorDispatchAliases, ASupersededContractKeepsItsOwnHandler)
         << "gfx942's v1 and v2 launch different argument lists, so they need their own handlers";
 }
 
+// Saving requires the saved name to resolve to the handler that saved the plan, and the
+// current handler saves ALiBi plans, so each engine's ALiBi name must resolve to it (not to a
+// legacy handler).
+TEST(TestIngestorDispatchAliases, TheAlibiContractIsServedByTheCurrentHandler)
+{
+    registerNativeIngestorSymbols();
+
+    expectOneHandler("hipkernel.gfx950_attention_dense.dispatch",
+                     GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1);
+    expectOneHandler("hipkernel.gfx942_attention_dense.dispatch",
+                     GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1);
+}
+
 // The catalog's handler saves a bias plan under the strided bias contract, and a plan may be
 // saved only under a name registered to the handler that saves it, so that name resolves to
 // the current handler.

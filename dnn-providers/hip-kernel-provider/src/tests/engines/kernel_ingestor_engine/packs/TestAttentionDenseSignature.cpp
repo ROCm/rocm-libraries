@@ -51,6 +51,11 @@
  * `paged: false`. The form of a baked persistent body (the pointers and scale, no shape,
  * then the strides) is covered only as a shape the pack must refuse.
  *
+ * Both arches ship use_alibi kernels, which take alibi_slopes_ptr after the ten and any
+ * fast-division pairs, before any lse_ptr, and the twelve strides last (null at launch: the
+ * kernel computes hipDNN's slopes); an ALiBi graph prepares that form, packed or strided, and
+ * any other graph the form without it.
+ *
  * requireSignatureMatch compares `kind` and `size`, and `name` only when both sides carry
  * one. The name comparison is the only one that tells the four pointers apart, or `scale`
  * (f32) from the i32 shape and stride parameters -- all eighteen by-value slots are
@@ -105,8 +110,10 @@ const std::vector<std::pair<std::string, std::vector<std::string>>>& persistentD
 
 /// The form the gfx942 persistent body takes on @p decode (qb_major by default): the same
 /// ten arguments, then a magic/shift pair per fast-division divisor, so the pointers and
-/// shape all still line up and only the count differs; lse_ptr for @p lse; the strides last.
-std::vector<KernelArgument> persistentAbi(const std::string& decode = "qb_major", bool lse = false)
+/// shape all still line up and only the count differs; alibi_slopes_ptr for @p alibi, then
+/// lse_ptr for @p lse; the strides last.
+std::vector<KernelArgument>
+    persistentAbi(const std::string& decode = "qb_major", bool lse = false, bool alibi = false)
 {
     auto signature = pythonShapeAbi();
     for(const auto& [name, divisors] : persistentDecodes())
@@ -122,6 +129,10 @@ std::vector<KernelArgument> persistentAbi(const std::string& decode = "qb_major"
                 signature.push_back(KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, divisor + part});
             }
         }
+    }
+    if(alibi)
+    {
+        signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "alibi_slopes_ptr"});
     }
     if(lse)
     {
@@ -551,6 +562,167 @@ TEST(TestGfx950AttentionDenseSignature, RefusesTheBakedPersistentForm)
 }
 
 // =============================================================================
+// The ALiBi form
+// =============================================================================
+
+namespace
+{
+
+/// Both arches serve ALiBi through use_alibi candidates.
+const std::array<const AttentionDenseTestArch*, 2> ALIBI_ARCHES{&GFX942_ATTENTION_DENSE,
+                                                                &GFX950_ATTENTION_DENSE};
+
+/// @p arch's prepare() over a descriptor recording @p recorded, where @p alibi makes both
+/// the graph (alibi_mask) and the candidate (use_alibi) ALiBi ones; @p stats and
+/// @p persistDecode as for prepareFailure.
+std::string alibiPrepareFailure(const AttentionDenseTestArch& arch,
+                                const std::vector<KernelArgument>& recorded,
+                                bool alibi,
+                                Stats stats = Stats::NONE,
+                                const std::string& persistDecode = "",
+                                SdpaLayout layout = SdpaLayout::BSHD)
+{
+    GraphSpec spec = stats == Stats::BOUND ? withStats(GraphSpec{}) : GraphSpec{};
+    spec.alibiMask = alibi;
+    spec.setEveryLayout(layout);
+    const Graph graph(arch, spec);
+    const auto bound = graph.match();
+    EXPECT_TRUE(bound.has_value()) << "graph_match declined the fixture graph";
+    if(!bound.has_value())
+    {
+        return {};
+    }
+    auto kernel = makeKernel(arch, recorded, persistDecode);
+    kernel.metadata[std::string("use_alibi")] = int64_t{alibi ? 1 : 0};
+    return attention_dense_graphs::prepareFailure(graph, *bound, kernel);
+}
+
+void expectAlibiRefused(const AttentionDenseTestArch& arch,
+                        const std::vector<KernelArgument>& recorded,
+                        const char* what,
+                        bool alibi,
+                        Stats stats = Stats::NONE,
+                        const std::string& persistDecode = "")
+{
+    const std::string failure = alibiPrepareFailure(arch, recorded, alibi, stats, persistDecode);
+    ASSERT_FALSE(failure.empty()) << what << ": prepare() did not fail at all";
+    EXPECT_NE(failure.find(MISMATCH_MARKER), std::string::npos)
+        << what << ", but the failure was: " << failure;
+}
+
+void expectAlibiAccepted(const AttentionDenseTestArch& arch,
+                         const std::vector<KernelArgument>& recorded,
+                         Stats stats = Stats::NONE,
+                         const std::string& persistDecode = "",
+                         SdpaLayout layout = SdpaLayout::BSHD)
+{
+    const std::string failure
+        = alibiPrepareFailure(arch, recorded, /*alibi=*/true, stats, persistDecode, layout);
+    ASSERT_FALSE(failure.empty()) << "the archive named by the fixture does not exist, so "
+                                     "prepare() cannot have succeeded";
+    EXPECT_EQ(failure.find(MISMATCH_MARKER), std::string::npos)
+        << "the pack refused the argument list the rocKE builder declares: " << failure;
+}
+
+} // namespace
+
+TEST(TestAttentionDenseAlibiSignature, AcceptsTheAlibiAbiThePythonDeclares)
+{
+    for(const auto* arch : ALIBI_ARCHES)
+    {
+        SCOPED_TRACE(arch->label);
+        expectAlibiAccepted(*arch, pythonAlibiAbi());
+    }
+}
+
+// ALiBi and the layout are orthogonal: a head-major (BHSD) ALiBi graph prepares the same ALiBi
+// form, the strides passed last as for a plain graph.
+TEST(TestAttentionDenseAlibiSignature, AcceptsTheAlibiAbiForAStridedGraph)
+{
+    for(const auto* arch : ALIBI_ARCHES)
+    {
+        SCOPED_TRACE(arch->label);
+        expectAlibiAccepted(*arch, pythonAlibiAbi(), Stats::NONE, "", SdpaLayout::BHSD);
+    }
+}
+
+// Each refused pairing of an ALiBi graph or candidate with an argument list, on both arches.
+TEST(TestAttentionDenseAlibiSignature, RefusesAnArgumentListThatDisagreesWithTheCandidate)
+{
+    auto renamed = pythonAlibiAbi();
+    renamed.at(NUM_KV_HEADS_INDEX + 1).name = "additive_bias_ptr";
+    struct Refusal
+    {
+        std::vector<KernelArgument> abi;
+        const char* what;
+        bool alibi;
+    };
+    const std::array<Refusal, 4> refusals{{
+        // The pre-stride ALiBi form: the launch would write the twelve strides past its end.
+        {pythonAlibiShapeAbi(),
+         "an ALiBi variant takes the twelve strides after the slopes pointer",
+         true},
+        // An ALiBi candidate whose object records no slopes pointer: the launch would write one
+        // argument past the end of its kernarg segment.
+        {pythonAbi(), "an ALiBi variant takes the slopes pointer", true},
+        // The kernel would read an unwritten slot as the slopes pointer.
+        {pythonAlibiAbi(), "a plain variant takes no slopes pointer", false},
+        // The one slot an ALiBi variant adds is told apart from any other trailing pointer by
+        // its name alone.
+        {renamed, "the eleventh argument is alibi_slopes_ptr", true},
+    }};
+    for(const auto& refusal : refusals)
+    {
+        for(const auto* arch : ALIBI_ARCHES)
+        {
+            SCOPED_TRACE(arch->label);
+            expectAlibiRefused(*arch, refusal.abi, refusal.what, refusal.alibi);
+        }
+    }
+}
+
+/// gfx942 ALiBi kernels write LSE and run on the persistent grid too: the slopes pointer
+/// follows the shape and any fast-division pairs, then lse_ptr, and the strides stay last.
+TEST(TestGfx942AttentionDenseSignature, AcceptsTheAlibiFormOnEveryGridWithAndWithoutLse)
+{
+    for(const auto stats : {Stats::NONE, Stats::BOUND})
+    {
+        const bool lse = stats == Stats::BOUND;
+        auto grid = pythonAlibiShapeAbi();
+        if(lse)
+        {
+            grid.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
+        }
+        SCOPED_TRACE(lse ? "lse" : "no lse");
+        expectAlibiAccepted(GFX942_ATTENTION_DENSE, withStrides(grid), stats);
+        for(const auto& [decode, divisors] : persistentDecodes())
+        {
+            SCOPED_TRACE(decode);
+            expectAlibiAccepted(
+                GFX942_ATTENTION_DENSE, persistentAbi(decode, lse, /*alibi=*/true), stats, decode);
+        }
+    }
+}
+
+TEST(TestGfx942AttentionDenseSignature, RefusesTheLsePointerBeforeTheSlopesPointer)
+{
+    // Swapped, the kernel would write LSE through the null slopes pointer.
+    auto swapped = persistentAbi("qb_major", /*lse=*/true, /*alibi=*/true);
+    const auto named = [&swapped](const char* name) {
+        return std::find_if(swapped.begin(), swapped.end(), [name](const KernelArgument& argument) {
+            return argument.name == name;
+        });
+    };
+    std::iter_swap(named("alibi_slopes_ptr"), named("lse_ptr"));
+    expectAlibiRefused(GFX942_ATTENTION_DENSE,
+                       swapped,
+                       "lse_ptr follows alibi_slopes_ptr",
+                       /*alibi=*/true,
+                       Stats::BOUND,
+                       "qb_major");
+}
+
+// =============================================================================
 // The additive-bias form
 // =============================================================================
 
@@ -916,7 +1088,7 @@ TEST(TestGfx942AttentionDenseSignature, RefusesTheLseBiasFormWithoutStrides)
 // shipped descriptor is checked where it is defined. That says nothing about a BROKEN one: a
 // branch of isConsistent() could be loosened and both engines would still build. These are
 // compile-time checks too, so a loosened rule fails this file's build. Each descriptor below is
-// a coherent one (stats and a bias served) with one rule broken, and must read as inconsistent.
+// a coherent one (stats, a bias and ALiBi served) with one rule broken, and must read as inconsistent.
 
 namespace
 {
@@ -935,7 +1107,7 @@ bool unreachedStrideRule(const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*
     return false;
 }
 
-/// A descriptor that serves stats and a bias, with every rule of isConsistent() met.
+/// A descriptor that serves stats, a bias and ALiBi, with every rule of isConsistent() met.
 constexpr AttentionDenseArch coherentArch()
 {
     AttentionDenseArch arch{};
@@ -954,6 +1126,9 @@ constexpr AttentionDenseArch coherentArch()
     arch.legacyContracts[2]
         = {"arch.dispatch.v3", AttentionDenseAbi::RUNTIME_HEAD_COUNTS_WITH_BIAS};
     arch.biasContract = {"arch.dispatch.v5", AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS};
+    arch.tokens.alibi = "arch.alibi";
+    arch.candidateUsesAlibi = &unreachedHook;
+    arch.alibiContract = {"arch.dispatch.alibi.v1", AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI};
     return arch;
 }
 
@@ -969,16 +1144,18 @@ constexpr bool consistentAfter(Edit edit)
 } // namespace
 
 // The rule is not simply "refuse everything": a coherent descriptor, a plain one that serves
-// neither stats nor a bias (gfx950 serves no stats) and one with no superseded contract are all
-// accepted.
+// none of stats, a bias and ALiBi (gfx950 serves no stats) and one with no superseded contract
+// are all accepted.
 static_assert(consistentAfter([](AttentionDenseArch&) {}),
               "the coherent baseline must be consistent, or no refusal below means anything");
 static_assert(consistentAfter([](AttentionDenseArch& arch) {
                   arch.candidateWritesLse = nullptr;
                   arch.candidateAddsBias = nullptr;
                   arch.biasContract = {};
+                  arch.candidateUsesAlibi = nullptr;
+                  arch.alibiContract = {};
               }),
-              "a descriptor that serves neither stats nor a bias is consistent");
+              "a descriptor that serves none of stats, a bias and ALiBi is consistent");
 static_assert(consistentAfter([](AttentionDenseArch& arch) { arch.legacyContracts = {}; }),
               "a descriptor with no superseded contract is consistent");
 
@@ -1067,7 +1244,7 @@ static_assert(!consistentAfter([](AttentionDenseArch& arch) {
               "a bias contract under the legacy bias contract's name must be refused");
 
 // The contract table each engine static_asserts (isContractTable): one current row, and the
-// bias row after it, since a new current version needs a new bias version. A bump that adds a
+// bias and ALiBi rows after it, since a new current version needs new versions of both. A bump that adds a
 // current row but leaves the old bias row in place is refused; a new bias version alone is not.
 namespace
 {
@@ -1083,6 +1260,7 @@ constexpr AttentionDenseContractRow tableRow(AttentionDenseContractRole role)
 constexpr auto CURRENT_ROW = tableRow(AttentionDenseContractRole::CURRENT);
 constexpr auto BIAS_ROW = tableRow(AttentionDenseContractRole::BIAS);
 constexpr auto LEGACY_ROW = tableRow(AttentionDenseContractRole::LEGACY);
+constexpr auto ALIBI_ROW = tableRow(AttentionDenseContractRole::ALIBI);
 
 } // namespace
 
@@ -1102,6 +1280,60 @@ static_assert(!attention_dense::isContractTable(std::array{LEGACY_ROW, BIAS_ROW}
               "a table without a current row must be refused");
 static_assert(!attention_dense::isContractTable(std::array{CURRENT_ROW, BIAS_ROW, BIAS_ROW}),
               "two bias rows must be refused");
+// The ALiBi row shares the current row's value set, so it follows the same order rule.
+static_assert(attention_dense::isContractTable(std::array{
+                  LEGACY_ROW, LEGACY_ROW, CURRENT_ROW, BIAS_ROW, ALIBI_ROW}),
+              "today's tables with an ALiBi row after the current one are contract tables");
+static_assert(attention_dense::isContractTable(std::array{CURRENT_ROW, ALIBI_ROW}),
+              "a table with an ALiBi row and no bias row is a contract table");
+static_assert(!attention_dense::isContractTable(std::array{
+                  LEGACY_ROW, ALIBI_ROW, CURRENT_ROW, BIAS_ROW}),
+              "a new current version that leaves the old ALiBi row in place must be refused");
+static_assert(!attention_dense::isContractTable(std::array{CURRENT_ROW, ALIBI_ROW, ALIBI_ROW}),
+              "two ALiBi rows must be refused");
+
+// An ALiBi hook and an ALiBi contract come together, with the ALiBi token spelled, the current
+// contract's strided argument list with the slopes pointer (and no bias), and a name of its own.
+// The current and bias contracts take no slopes pointer.
+static_assert(!consistentAfter([](AttentionDenseArch& arch) { arch.alibiContract = {}; }),
+              "an ALiBi hook without an ALiBi contract must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) { arch.candidateUsesAlibi = nullptr; }),
+              "an ALiBi contract without an ALiBi hook must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) { arch.tokens.alibi = {}; }),
+              "served ALiBi with no ALiBi token must be refused");
+static_assert(
+    !consistentAfter([](AttentionDenseArch& arch) {
+        arch.alibiContract.abi = AttentionDenseAbi::RUNTIME_STRIDES;
+    }),
+    "an ALiBi contract that launches the form without the slopes pointer must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.alibiContract.abi = AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS;
+}),
+              "an ALiBi contract that launches the bias form must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.alibiContract.abi = AttentionDenseAbi::RUNTIME_HEAD_COUNTS;
+}),
+              "an ALiBi contract that launches the form without the strides must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.currentContract.abi = AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI;
+}),
+              "a current contract that launches the ALiBi form must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.biasContract.abi = AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI;
+}),
+              "a bias contract that launches the ALiBi form must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.alibiContract.symbol = arch.currentContract.symbol;
+}),
+              "an ALiBi contract under the current contract's name must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.alibiContract.symbol = arch.legacyContracts[1].symbol;
+}),
+              "an ALiBi contract under a legacy contract's name must be refused");
+static_assert(!consistentAfter([](AttentionDenseArch& arch) {
+    arch.alibiContract.symbol = arch.biasContract.symbol;
+}),
+              "an ALiBi contract under the bias contract's name must be refused");
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 

@@ -72,9 +72,8 @@ kmd_fields:
 - name: sliding_window
   type: int
   default_value: 0
-# Batch CAPACITY, not the batch: it sets the kernel's binary-search trip count
-# (ceil(log2(num_seqs + 1))), which bounds the sequences one launch can address at
-# 2^iters - 1. kernel_match declines a graph whose batch exceeds that.
+# A catalog key field only: num_seqs never reaches the IR (the kernel takes the batch as
+# a kernel argument and sizes its cu_q search from it), so one binary serves every batch.
 - name: num_seqs
   type: int
   default_value: 511
@@ -100,6 +99,12 @@ kmd_fields:
 - name: emit_lse
   type: int
   default_value: 0
+# 1 for a kernel that adds hipDNN's ALiBi (satellite bundle gfx950_attention_unified_2d_alibi);
+# builder_default keeps it out of this bundle's descriptors.
+- name: use_alibi
+  type: int
+  default_value: 0
+  builder_default: true
 specialization:
   metadata_fields:
   - dtype
@@ -116,7 +121,8 @@ specialization:
   - use_mfma_32x32
   - use_transposed_qk_32x32
   - emit_lse
-  matcher_only_fields: []
+  # The ALiBi satellite's field: no kernel here is built with it (builder_default).
+  matcher_only_fields: [use_alibi]
   vocabulary:
     dtype:
       bf16: BF16
@@ -172,8 +178,8 @@ enumerate:
   # pinned: hkp_pack compiles every spec through the LLVM path, so a `_hipcc` twin would
   # ship the identical kernel.
   pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
-  # Request fields every cell shares. `batch` is the batch capacity the binaries serve
-  # (num_seqs in the spec): 511 -> 9 binary-search iterations -> up to 511 sequences.
+  # Request fields every cell shares. `batch` fills the spec's num_seqs (the catalog key
+  # above), not a bound on the batch the binaries serve.
   fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
   # Crossed in order, first group outermost (the catalog order).
   cells:
@@ -337,16 +343,6 @@ launch_surface:
       64 * num_warps threads; num_warps outside {1, 2, 4, 8} throws.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DGeometry.cpp
 
-  - name: capacity
-    python_source: kernels/gfx950/attention_tiled_2d.py:binary_search_iters
-    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp
-    kmd_fields: [num_seqs]
-    guard: >
-      gfx950Unified2DBatchCapacity() restates max(1, ceil(log2(num_seqs + 1)))
-      iterations and the 2^iters - 1 sequence bound; kernel_match declines a graph whose
-      batch exceeds it, and prepare() refuses one.
-    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DGeometry.cpp
-
   - name: workspace
     python_source: kernels/common/attention_unified.py:_attn_signature
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp
@@ -361,14 +357,13 @@ launch_surface:
   - name: matcher
     python_source: kernels/gfx950/attention_tiled_2d.py:supports_tiled_2d
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DNative.cpp
-    kmd_fields: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse]
+    kmd_fields: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, use_alibi]
     guard: >
       kernelMatches() returns false (no panic) if emit_lse disagrees with whether the
-      graph has a stats output, or if dtype, head_size, num_query_heads,
+      graph has a stats output, use_alibi with whether it asks for ALiBi, or if dtype, head_size, num_query_heads,
       num_kv_heads, mask_type or sliding_window disagrees with the graph, Skv is not a
-      multiple of block_size, the batch exceeds the candidate's capacity, or the
-      candidate's geometry is one gfx950 does not build. The metadata's seqlen shape is
-      not a build input of this kernel and is not carried. graph_match leaves decode
+      multiple of block_size, or the candidate's geometry is one gfx950 does not build.
+      The metadata's seqlen shape is not a build input of this kernel and is not carried. graph_match leaves decode
       (seqlen_q 1) whose GQA group divides 16 to hipkernel:Gfx950AttentionUnified3D. score()
       ranks the applicable baseline geometry first, then ascending (tile_size, num_warps,
       block_m_per_warp).

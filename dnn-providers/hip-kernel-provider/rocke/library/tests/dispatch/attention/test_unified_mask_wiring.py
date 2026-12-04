@@ -13,6 +13,7 @@ bottom-right causal one. Covers every unified candidate: ``unified_2d``, ``unifi
 
 from __future__ import annotations
 
+import itertools
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -271,6 +272,25 @@ class TestBandInputRules(unittest.TestCase):
                     self._errors(mask_type=mask, diagonal_alignment=ok), []
                 )
                 self.assertEqual(self._errors(mask_type=mask), [])
+
+    def test_alibi_flags_must_be_bools(self):
+        for kw, want in (
+            (dict(use_alibi="false"), "use_alibi must be a bool"),
+            (dict(use_alibi=1), "use_alibi must be a bool"),
+            (
+                dict(use_alibi=True, use_alibi_external_slopes=1),
+                "use_alibi_external_slopes must be a bool",
+            ),
+            (
+                dict(use_alibi_external_slopes=True),
+                "use_alibi_external_slopes requires use_alibi",
+            ),
+        ):
+            with self.subTest(**kw):
+                self.assertTrue(any(want in e for e in self._errors(**kw)))
+        self.assertEqual(
+            self._errors(use_alibi=True, use_alibi_external_slopes=True), []
+        )
 
     def test_unset_alignment_is_the_same_request_as_the_value_it_resolves_to(self):
         for mask, resolved in (
@@ -812,12 +832,93 @@ class TestBandLowering(unittest.TestCase):
 
 
 class TestMaskGates(unittest.TestCase):
+    def test_alibi_is_refused_on_arches_without_an_alibi_kernel(self):
+        from dispatch.attention.common import _unified_path_coverage, attention_problem
+
+        # gfx1250's shape runs plain on split-KV, so only ALiBi refuses it.
+        gfx1250 = dict(
+            arch="gfx1250", nhead_k=4, hdim_q=64, hdim_v=64, kv_block_size=32
+        )
+        for kw, path in (
+            (gfx1250, "2d"),
+            (gfx1250, "3d"),
+            (dict(arch="gfx1151"), "2d"),
+            (dict(arch="gfx1151"), "3d"),
+        ):
+            req = _req(mask_type=BOTTOM_RIGHT, use_alibi=True, **kw)
+            with self.subTest(arch=kw["arch"], path=path):
+                ok, why = _unified_path_coverage(
+                    req, attention_problem(req), path, kw["arch"]
+                )
+                self.assertFalse(ok)
+                if kw is gfx1250:
+                    self.assertIn("ALiBi", why)
+        plain = _req(mask_type=BOTTOM_RIGHT, seqlen_q=1, **gfx1250)
+        ok, why = _unified_path_coverage(
+            plain, attention_problem(plain), "3d", "gfx1250"
+        )
+        self.assertTrue(ok, why)
+
     def test_gates_reject_right_bound_with_alibi_or_qq_bias(self):
         for over in (dict(use_alibi=True), dict(use_qq_bias=True)):
             problem = au.UnifiedAttentionProblem(**_problem_kw(right_bound=-1, **over))
             ok, why = au._reject_mask_semantics(problem)
             self.assertFalse(ok)
             self.assertIn("causal masks", why)
+
+    def test_alibi_lse_needs_the_top_left_diagonal(self):
+        problem = au.UnifiedAttentionProblem(
+            **_problem_kw(right_bound=0, use_alibi=True, emit_lse=True)
+        )
+        ok, why = au._reject_mask_semantics(problem)
+        self.assertFalse(ok)
+        self.assertIn("top-left", why)
+        top_left = au.UnifiedAttentionProblem(
+            **_problem_kw(
+                right_bound=0, causal_top_left=True, use_alibi=True, emit_lse=True
+            )
+        )
+        self.assertIsNone(au._reject_mask_semantics(top_left))
+
+    def test_gfx942_top_left_alibi_lse_names_the_missing_kernel(self):
+        # Folded to bottom-right it would be refused as undefined; it is top-left.
+        kw = dict(arch="gfx942", seqlen_q=1024, seqlen_k=1024, use_alibi=True)
+        problem = attention_problem(_req(mask_type=TOP_LEFT, emit_lse=True, **kw))
+        ok, why = au._reject_mask_on_arch(problem, "gfx942")
+        self.assertFalse(ok)
+        self.assertIn("top-left", why)
+        self.assertFalse(
+            attention_problem(_req(mask_type=TOP_LEFT, **kw)).causal_top_left
+        )
+
+    def test_alibi_with_sinks_needs_the_top_left_diagonal(self):
+        for over, defined in (
+            (dict(right_bound=0), False),
+            (dict(right_bound=0, causal_top_left=True), True),
+            (dict(right_bound=0, sliding_window=64), False),
+            (dict(right_bound=0, causal_top_left=True, sliding_window=64), True),
+        ):
+            with self.subTest(**over):
+                problem = au.UnifiedAttentionProblem(
+                    **_problem_kw(use_alibi=True, use_sinks=True, **over)
+                )
+                rejected = au._reject_mask_semantics(problem)
+                if defined:
+                    self.assertIsNone(rejected)
+                else:
+                    ok, why = rejected
+                    self.assertFalse(ok)
+                    self.assertIn("sinks", why)
+
+    def test_square_alibi_lse_or_sinks_stays_top_left(self):
+        # Folded to bottom-right it would be refused as undefined.
+        kw = dict(seqlen_q=1024, seqlen_k=1024, use_alibi=True)
+        for arch, extra in itertools.product(
+            ("gfx942", "gfx950"), ("emit_lse", "use_sinks")
+        ):
+            with self.subTest(arch=arch, extra=extra):
+                req = _req(arch=arch, mask_type=TOP_LEFT, **kw, **{extra: True})
+                self.assertTrue(attention_problem(req).causal_top_left)
 
     def test_a_window_with_any_right_bound_is_valid(self):
         for right in (-1, 0, 8):
@@ -917,6 +1018,107 @@ class TestBandOffGfx950(unittest.TestCase):
         self.assertFalse(cand.admits(req)[0])
         with mock.patch.object(au, "_resolve_attention_arch", return_value="gfx942"):
             self.assertIn("bottom-right", cand._supports(req)[1])
+
+
+class TestUnifiedAlibiRouting(unittest.TestCase):
+    """ALiBi reaches the tiled unified paths on gfx942 / gfx950 only."""
+
+    def test_both_slope_modes_route_to_the_tiled_paths(self):
+        for arch in ("gfx942", "gfx950"):
+            for external in (False, True):
+                for spec_id, kw in (_CASES["unified_2d"], _CASES["unified_3d"]):
+                    req = _req(
+                        arch=arch,
+                        mask_type=BOTTOM_RIGHT,
+                        use_alibi=True,
+                        use_alibi_external_slopes=external,
+                        **kw,
+                    )
+                    with self.subTest(arch=arch, external=external, path=spec_id):
+                        self.assertEqual(
+                            dispatch_attention(req).candidate.spec_id, spec_id
+                        )
+
+    def test_lse_off_the_top_left_diagonal_is_refused(self):
+        req = _req(mask_type=BOTTOM_RIGHT, use_alibi=True, emit_lse=True)
+        with self.assertRaises(ValueError):
+            dispatch_attention(req)
+        top_left = _req(mask_type=TOP_LEFT, use_alibi=True, emit_lse=True)
+        self.assertTrue(dispatch_attention(top_left).spec.causal_top_left)
+
+
+class TestTuningBindingAlibiSlopes(unittest.TestCase):
+    """The unified tuning binding takes ``alibi_slopes`` exactly when the request
+    asks for caller slopes: a null pointer selects the built-in slopes, so a
+    forgotten tensor would silently change the bias."""
+
+    def test_slopes_bound_iff_the_request_says_external(self):
+        from types import SimpleNamespace
+
+        from dispatch.attention import bindings
+
+        problem = au.UnifiedAttentionProblem(
+            **_problem_kw(use_alibi=True, causal_top_left=True)
+        )
+        tensors = {"problem": problem, "q": None, "k": None, "v": None, "out": None}
+        for external, slopes, match in (
+            (True, None, "requires tensors\\['alibi_slopes'\\]"),
+            (False, object(), "use_alibi_external_slopes is off"),
+        ):
+            request = SimpleNamespace(use_alibi_external_slopes=external)
+            with (
+                self.subTest(external=external),
+                mock.patch.object(bindings, "validate_tuning_attention_contract"),
+                mock.patch.object(
+                    bindings, "validate_tuning_attention_tensors", return_value=64
+                ),
+            ):
+                binding = bindings.bind_tuning_attention_torch(
+                    request,
+                    SimpleNamespace(
+                        path="2d",
+                        launch_grid=lambda _problem: (1, 1, 1),
+                        launch_block=lambda: (256, 1, 1),
+                    ),
+                    tensors,
+                )
+                with self.assertRaisesRegex(ValueError, match):
+                    binding.launch(alibi_slopes=slopes)
+
+
+class TestTuningContractAlibi(unittest.TestCase):
+    """A kernel spec whose ALiBi flag disagrees with the problem would run and
+    drop or add the term, so the tuning contract refuses it."""
+
+    def test_binding_rejects_a_kernel_spec_that_disagrees_on_alibi(self):
+        from dispatch.attention.bindings import validate_tuning_attention_contract
+        from dispatch.attention.common import _tuning_problem
+
+        for arch in ("gfx942", "gfx950"):
+            for spec_id, kw in (
+                (f"{arch}_u2d_narrow_nw1_mw16_t1xb_llvm", _CASES["unified_2d"][1]),
+                (f"{arch}_u3d_splitkv_seg16_t1xb", _CASES["unified_3d"][1]),
+            ):
+                for alibi in (True, False):
+                    req = _req(
+                        arch=arch,
+                        mask_type=BOTTOM_RIGHT,
+                        use_alibi=alibi,
+                        algorithm="unified_tuning",
+                        spec_id=spec_id,
+                        **kw,
+                    )
+                    spec = dispatch_attention(req).spec
+                    spec = replace(
+                        spec, kernel_spec=replace(spec.kernel_spec, use_alibi=not alibi)
+                    )
+                    with self.subTest(spec_id=spec_id, alibi=alibi):
+                        with self.assertRaisesRegex(
+                            ValueError, "kernel_spec.use_alibi"
+                        ):
+                            validate_tuning_attention_contract(
+                                req, _tuning_problem(req), spec
+                            )
 
 
 if __name__ == "__main__":
