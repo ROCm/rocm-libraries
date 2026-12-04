@@ -2022,6 +2022,49 @@ TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
     }
 }
 
+// With mx-data-generator=0 the MX scales come from initArray. With Float8 (E4M3) scales it would
+// fill a MAF scale init with sin(idx) or N(0, 1), negative values included (E8 scales already
+// throw there). A MAF init-mx-a/b is refused instead, as a MAF init-a/b already is, even when the
+// data init is not MAF; a constant scale init still goes through.
+TEST(DataInitializationMafScales, MafScaleInitWithoutGeneratorIsRefused)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    using namespace TensileLite::Client;
+    for(InitMode scale : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Two})
+    {
+        SCOPED_TRACE(ToString(scale));
+        auto args = makeMXLaunchArgs({{64, 64, 1, 128}});
+        setOption(args, "mx-data-generator", 0);
+        setOption(args, "mx-a-type", rocisa::DataType::Float8);
+        setOption(args, "init-mx-a", scale);
+        auto run = [&] {
+            ClientProblemFactory factory(args);
+            CPUInputProbe        dataInit(args, factory);
+            dataInit.initializeCPUInputs(
+                dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]));
+        };
+        if(scale == InitMode::Two)
+        {
+            EXPECT_NO_THROW(run());
+            continue;
+        }
+        try
+        {
+            run();
+            ADD_FAILURE() << "expected a MAF scale init without the generator to be refused";
+        }
+        catch(std::runtime_error const& e)
+        {
+            std::string const what = e.what();
+            EXPECT_NE(what.find(ToString(scale) + " block scales (MX) need mx-data-generator=1"),
+                      std::string::npos)
+                << what;
+        }
+    }
+}
+
 // The GFX1250 swizzle groups 128 / block K blocks per free element (or, with MXBlockFree > 1, per
 // free tile) in every orientation, and the scale tensor pads K blocks to 128 / block as well, so
 // each swizzled batch fills its slot at the descriptor's batch stride. With K along the columns

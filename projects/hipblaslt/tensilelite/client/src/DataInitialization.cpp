@@ -2337,6 +2337,12 @@ namespace TensileLite
                      && abFromInitArray)
                       throw std::runtime_error(
                           "Maf2_0 block-scaled (MX) data needs mx-data-generator=1");
+                  // The MAF block scales come from mxDataGenerator too; initArray would fill
+                  // them with sin(idx) or N(0, 1), negative values included.
+                  auto const scaleInit = m_vdata[scaleTensorEnum].init;
+                  if(IsMaf(scaleInit) && abFromInitArray)
+                      throw std::runtime_error(ToString(scaleInit)
+                                               + " block scales (MX) need mx-data-generator=1");
                   if(dataInit == InitMode::Maf2_0UnitScale
                      && dataDesc.dataType() != rocisa::DataType::Float4
                      && dataDesc.dataType() != rocisa::DataType::Float8
