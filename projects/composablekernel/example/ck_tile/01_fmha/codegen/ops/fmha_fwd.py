@@ -11,7 +11,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, ClassVar, Dict, Iterable, List, Optional, Tuple
 
-from codegen.arch import ArchTrait, get_factories_for_targets
+from codegen.arch import (
+    ArchTrait,
+    get_factories_for_targets,
+    target_ids_prologue,
+)
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
     LAYOUT_MAP,
@@ -950,9 +954,10 @@ class FmhaFwdKernel:
 
     def render(self) -> str:
         is_packgqa = self.F_pipeline.F_packgqa == "t"
-        body = type(self)._get_kernel_header(self.F_pipeline.tag) + type(
-            self
-        )._KERNEL_BODY_TEMPLATE.format(
+        body = target_ids_prologue(self.F_arch) + type(self)._get_kernel_header(
+            self.F_pipeline.tag
+        )
+        body += type(self)._KERNEL_BODY_TEMPLATE.format(
             F_kname=self.name,
             F_arch=self.F_arch,
             F_hdim=self.F_hdim,

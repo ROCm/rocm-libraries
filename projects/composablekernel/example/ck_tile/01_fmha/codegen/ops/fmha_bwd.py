@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple, Dict, Literal, Any
 
-from codegen.arch import ArchTrait, get_factories_for_targets
+from codegen.arch import (
+    ArchTrait,
+    get_factories_for_targets,
+    target_ids_prologue,
+)
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
     get_mask_check_map,
@@ -402,7 +406,7 @@ class FmhaBwdDQDKDVKernel:
 
     @property
     def template(self) -> str:
-        return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DQ_DK_DV_KERNEL_BODY.format(
+        return target_ids_prologue(self.F_arch) + FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DQ_DK_DV_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -733,7 +737,7 @@ class FmhaBwdOGradDotOKernel:
 
     @property
     def template(self) -> str:
-        return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DOT_DO_O_KERNEL_BODY.format(
+        return target_ids_prologue(self.F_arch) + FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DOT_DO_O_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -860,7 +864,7 @@ class FmhaBwdConvertQGradKernel:
 
     @property
     def template(self) -> str:
-        return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_CONVERT_DQ_KERNEL_BODY.format(
+        return target_ids_prologue(self.F_arch) + FMHA_BWD_KERNEL_HEADER + FMHA_BWD_CONVERT_DQ_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
             F_arch=self.F_arch,
