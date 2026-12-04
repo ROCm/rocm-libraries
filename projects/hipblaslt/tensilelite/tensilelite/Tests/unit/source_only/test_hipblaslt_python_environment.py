@@ -1,7 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
+import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -27,7 +30,6 @@ def _configured_environment(
                 f'set(HIPBLASLT_BUILD_ROCM_VERSION "{version}")',
                 'set(HIPBLASLT_TENSILELITE_WHEEL_ROOT "/build/tensilelite-wheel")',
                 'set(hipblaslt_SOURCE_DIR "/src/hipblaslt")',
-                'set(ENV{PATH} "/graph/bin:/ambient/bin")',
                 f'include("{_CMAKE_HELPER.as_posix()}")',
                 "hipblaslt_tensilelite_python_environment(environment)",
                 'message(STATUS "environment=${environment}")',
@@ -138,7 +140,6 @@ def test_therock_environment_marks_the_adapter_and_passes_a_real_version(tmp_pat
 
     assert "TENSILELITE_ROCM_ADAPTER=therock-ci" in environment
     assert "THEROCK_PACKAGE_VERSION=10.1.0.dev0+abcdef" in environment
-    assert "PATH=/graph/bin:/ambient/bin" in environment
     assert "ROCM_PATH=" not in environment
     assert "TENSILELITE_ROCM_VERSION" not in environment
 
@@ -179,6 +180,80 @@ def test_codegen_imports_tensilelite_from_the_unpacked_wheel(tmp_path, therock):
     # Nothing from the source tree may shadow the wheel's tensilelite package.
     source_entries = [entry for entry in entries if entry.startswith("/src/hipblaslt")]
     assert source_entries == []
+
+
+@pytest.mark.skipif(shutil.which("ninja") is None, reason="needs Ninja")
+def test_wheel_launcher_finds_the_selected_tools_and_native_paths(tmp_path):
+    source = tmp_path / "source"
+    build = tmp_path / "build"
+    source.mkdir()
+    sdk = tmp_path / "selected hip"
+    compiler_bin = tmp_path / "selected compiler" / "bin"
+    ambient_bin = tmp_path / "ambient bin"
+    hip_bin = sdk / "bin"
+    native_dirs = [tmp_path / name for name in ("rocisa", "tensilelite host", "origami")]
+    ambient_lib = tmp_path / "ambient lib"
+    suffix = ".exe" if os.name == "nt" else ""
+    tools = [hip_bin / ("clang" + suffix), compiler_bin / ("clang++" + suffix)]
+    for tool in (*tools, ambient_bin / tools[0].name, ambient_bin / tools[1].name):
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.touch(mode=0o755)
+    probe = source / "probe.py"
+    result_file = tmp_path / "paths.json"
+    probe.write_text(
+        """import json, os, shutil, sys
+from pathlib import Path
+
+output, *names = sys.argv[1:]
+Path(output).write_text(json.dumps({
+    "tools": [shutil.which(name) for name in names],
+    "runtime": os.environ.get(
+        "PATH" if os.name == "nt" else "LD_LIBRARY_PATH", ""
+    ).split(os.pathsep),
+}), encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    rocisa, host, origami = native_dirs
+    (source / "CMakeLists.txt").write_text(
+        f"""cmake_minimum_required(VERSION 3.25)
+project(wheel_launcher NONE)
+set(HIPBLASLT_ENABLE_DEVICE ON)
+set(hip_DIR "{(sdk / 'lib/cmake/hip').as_posix()}")
+set(CMAKE_CXX_COMPILER "{tools[1].as_posix()}")
+set(Python3_EXECUTABLE "{Path(sys.executable).as_posix()}")
+set(hipblaslt_SOURCE_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}")
+set(ENV{{PATH}} "{ambient_bin.as_posix()}")
+set(ENV{{LD_LIBRARY_PATH}} "{ambient_lib.as_posix()}")
+add_library(_rocisa SHARED IMPORTED)
+set_property(TARGET _rocisa PROPERTY IMPORTED_LOCATION "{(rocisa / 'native').as_posix()}")
+add_library(tensilelite-host SHARED IMPORTED)
+set_property(TARGET tensilelite-host PROPERTY IMPORTED_LOCATION "{(host / 'native').as_posix()}")
+add_library(roc::origami SHARED IMPORTED)
+set_property(TARGET roc::origami PROPERTY IMPORTED_LOCATION "{(origami / 'native').as_posix()}")
+include("{_CMAKE_HELPER.as_posix()}")
+hipblaslt_configure_tensilelite_python("")
+add_custom_target(probe
+    COMMAND ${{HIPBLASLT_PYTHON_COMMAND}}
+        "{probe.as_posix()}" "{result_file.as_posix()}" {tools[0].name} {tools[1].name}
+    VERBATIM)
+""",
+        encoding="utf-8",
+    )
+    for command in (
+        ["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja"],
+        ["cmake", "--build", str(build), "--target", "probe"],
+    ):
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    observed = json.loads(result_file.read_text(encoding="utf-8"))
+    assert tuple(map(Path, observed["tools"])) == tuple(tools)
+    runtime = [Path(path) for path in observed["runtime"]]
+    if os.name == "nt":
+        assert runtime == [hip_bin, compiler_bin, *native_dirs, ambient_bin]
+    else:
+        assert runtime == [*native_dirs, ambient_lib]
 
 
 def test_device_codegen_uses_the_configured_python_command(tmp_path):

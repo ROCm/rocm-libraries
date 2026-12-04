@@ -73,11 +73,6 @@ endfunction()
 # the source tree, and never by installing it into the build Python) and rocisa
 # from the in-tree build.
 function(hipblaslt_tensilelite_python_environment output)
-    set(_path "$ENV{PATH}")
-    if(WIN32)
-        string(REPLACE ";" "$<SEMICOLON>" _path "${_path}")
-    endif()
-
     if(WIN32)
         set(_ds "$<SEMICOLON>")
     else()
@@ -91,7 +86,6 @@ function(hipblaslt_tensilelite_python_environment output)
 
     set(_environment
         "PYTHONPATH=${_python_path}"
-        "PATH=${_path}"
         # TensileLite's toolchain module needs the HIP version when it is
         # imported, so every generator process gets it from the configure,
         # as develop's command does. A TheRock build has no ROCm directory
@@ -153,13 +147,14 @@ function(hipblaslt_configure_tensilelite_python asan_options)
     add_custom_target(tensilelite-python-build-environment
         DEPENDS "${_unpack_stamp}" _rocisa)
 
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tensilelite/cmake/hipblaslt_codegen.cmake")
+    hipblaslt_codegen_search_paths(_tool_bin_dirs _runtime_lib_dirs "${CMAKE_CXX_COMPILER}")
     hipblaslt_tensilelite_python_environment(_python_environment)
-    set(_python_command "${CMAKE_COMMAND}" -E env ${_python_environment})
-    if(asan_options)
-        list(APPEND _python_command ${asan_options})
-    endif()
-    list(APPEND _python_command --
-        "${Python3_EXECUTABLE}")
+    hipblaslt_make_python_command(_python_command
+        PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
+        ENVIRONMENT ${_python_environment} ${asan_options}
+        TOOL_BIN_DIRS ${_tool_bin_dirs}
+        RUNTIME_LIB_DIRS ${_runtime_lib_dirs})
 
     set(HIPBLASLT_TENSILELITE_WHEEL_ROOT "${HIPBLASLT_TENSILELITE_WHEEL_ROOT}" PARENT_SCOPE)
     set(HIPBLASLT_PYTHON_COMMAND "${_python_command}" PARENT_SCOPE)
