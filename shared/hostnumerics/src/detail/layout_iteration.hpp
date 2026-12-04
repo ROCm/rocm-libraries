@@ -4,16 +4,14 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <ranges>
 #include <roc/hostnumerics/layout.hpp>
-#include <span>
-#include <stdexcept>
+#include <roc/hostnumerics/permutation.hpp>
 #include <type_traits>
-
-#include "index_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
 inline bool hasContiguousStrides(const Layout& layout,
@@ -42,15 +40,11 @@ inline bool isContiguousLastDimensionFastest(const Layout& layout) {
 
 template <typename Function>
 void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& secondLayout,
-                                     std::span<const size_t> indexOrder, size_t first,
-                                     size_t pastLast, Function&& function) {
-    if (firstLayout.shape() != secondLayout.shape())
-        throw std::runtime_error("Tensor offset traversal shape mismatch.");
+                                     const Permutation& indexOrder, size_t first, size_t pastLast,
+                                     Function&& function) {
     const Shape& shape = firstLayout.shape();
-    const size_t total = shape.elementCount();
-    if (first > pastLast || pastLast > total)
-        throw std::runtime_error("Tensor offset traversal range exceeds shape.");
-    const auto axes = validatedIndexOrder(shape.rank(), indexOrder);
+    assert(shape == secondLayout.shape() && indexOrder.size() == shape.rank());
+    assert(first <= pastLast && pastLast <= shape.elementCount());
     if (first == pastLast) return;
     if (shape.rank() == 0) {
         function(0, firstLayout.offset(), ptrdiff_t{0}, secondLayout.offset(), ptrdiff_t{0},
@@ -58,7 +52,7 @@ void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& se
         return;
     }
 
-    const size_t innerDimension = axes.back();
+    const size_t innerDimension = indexOrder[indexOrder.size() - 1];
     const size_t innerSize = shape.dimensions()[innerDimension];
 
     while (first < pastLast) {
@@ -69,8 +63,8 @@ void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& se
         Unsigned firstBase = static_cast<Unsigned>(firstLayout.offset());
         Unsigned secondBase = static_cast<Unsigned>(secondLayout.offset());
 
-        for (size_t position = axes.size() - 1; position > 0; --position) {
-            const size_t dimension = axes[position - 1];
+        for (size_t position = indexOrder.size() - 1; position > 0; --position) {
+            const size_t dimension = indexOrder[position - 1];
             const size_t coordinate = remaining % shape.dimensions()[dimension];
             remaining /= shape.dimensions()[dimension];
             firstBase += static_cast<Unsigned>(coordinate) *

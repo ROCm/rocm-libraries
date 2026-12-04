@@ -8,18 +8,9 @@
 #include <limits>
 #include <roc/hostnumerics/layout.hpp>
 #include <span>
-#include <stdexcept>
 #include <type_traits>
-#include <vector>
 
 namespace roc::hostnumerics::detail {
-inline std::vector<size_t> validatedIndexOrder(size_t rank, std::span<const size_t> order) {
-    if (order.size() != rank)
-        throw std::runtime_error("Tensor index order rank does not match shape rank.");
-    const Permutation permutation(order);
-    return std::vector<size_t>(permutation.begin(), permutation.end());
-}
-
 // Tensor construction validates the layout's element bounds and storage once. Unsigned
 // arithmetic avoids signed intermediate overflow, including zero-stride axes
 // with extents greater than PTRDIFF_MAX. The resulting address is representable

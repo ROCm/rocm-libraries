@@ -76,6 +76,23 @@ TEST(TensorCore, ConversionChecksComplexAndFloat32Values) {
                  std::runtime_error);
 }
 
+TEST(TensorCore, TensorWritesCheckTheConversionValueDomain) {
+    using namespace roc::hostnumerics;
+    const ScalarConversionOptions saturate{IntegerRounding::TowardZero, IntegerOverflow::Saturate};
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array<float, 2> samples{3.0f, nan};
+    EXPECT_THROW(
+        Tensor::copyValuesWithConversion<float>(ScalarType::Int32, Shape{2}, samples, saturate),
+        std::runtime_error);
+    EXPECT_THROW(Tensor::scalar(ScalarType::Int32, nan, saturate), std::runtime_error);
+
+    const Tensor destination(ScalarType::Float32, Shape{1});
+    destination.storeFrom({0}, 7.0f, saturate);
+    EXPECT_THROW(destination.storeFrom({0}, std::complex<float>{2.0f, -3.0f}, saturate),
+                 std::runtime_error);
+    EXPECT_EQ(destination.loadAs<float>({0}, saturate), 7.0f);
+}
+
 TEST(TensorCore, TensorConversions) {
     using namespace roc::hostnumerics;
     static_assert(!CanCopyConvertedTo<ScalarType>);

@@ -4,9 +4,9 @@
 #pragma once
 
 #include <cstddef>
+#include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 #include <span>
-#include <vector>
 
 namespace roc::hostnumerics::detail {
 // Copies or converts encoded elements between two layouts, one block at a time.
@@ -15,13 +15,11 @@ class TensorConversion {
     TensorConversion(const Tensor& source, Tensor destination,
                      const ScalarConversionOptions& options);
 
-    size_t elementCount() const;
-    size_t blockCount() const;
-
-    void copyBlock(size_t block) const;
     void copyAll() const;
 
    private:
+    void copyBlock(size_t block) const;
+
     using CopyRangeFunction = void (*)(std::span<const std::byte> sourceStorage,
                                        ptrdiff_t sourceOffset, ptrdiff_t sourceStride,
                                        std::span<std::byte> destinationStorage,
@@ -39,7 +37,7 @@ class TensorConversion {
     ScalarConversionOptions m_options;
     CopyRangeFunction m_copyRange = nullptr;
     Traversal m_traversal = Traversal::General;
-    std::vector<size_t> m_indexOrder;
+    Permutation m_indexOrder = Permutation::identity(0);
     bool m_sourceFirstDimensionFastest = false;
     size_t m_blockCount = 0;
     size_t m_tileExtent = 0;
