@@ -252,6 +252,17 @@ constexpr std::string_view WS_SINKTERM_OFFSET_TOKEN = "ws.sinkterm.offset";
 /// The fp32 ladder: no 384, so the t512 tail floor is 256.
 constexpr std::array<int64_t, 9> FP32_LADDER{32, 64, 96, 128, 160, 192, 224, 256, 512};
 
+/// The largest query length a gfx11 head-dim-16 row of the small query tile serves: the dQ row with
+/// `block_m` 16 (one 16-row wave) and the dK/dV row with `block_q` 16. Measured on gfx1101 at 16 CUs
+/// with both gates open, the small rows run a backward graph in 0.16x the time of the policy-tile
+/// rows up to Sq 16, 0.31x at 32, 0.52x at 64, 0.80x at 128 and 1.09x at 256. Above 128 the
+/// policy-tile rows of the same head dim are the only candidates.
+constexpr int64_t SMALL_SQ_MAX_DQ = 128;
+constexpr int64_t SMALL_SQ_MAX_DKDV = 128;
+/// The head-dim tile and the query-tile knob value that name a small-Sq row.
+constexpr int64_t SMALL_SQ_TILE = 16;
+constexpr int64_t SMALL_SQ_BLOCK = 16;
+
 /// The prep kernel's threads per block (`BLOCK_THREADS` in `fmha_bwd_prep_gfx950.py`).
 constexpr int64_t PREP_BLOCK_THREADS = 256;
 constexpr int64_t PREP_MAX_LANES_PER_ROW = 16;
@@ -761,6 +772,21 @@ std::optional<Row> readRow(const KernelDefinition& kernel, Slot slot)
     return row;
 }
 
+/// Whether @p row, a record of @p slot on @p arch, is a gfx11 small-Sq row (head-dim tile 16 with a
+/// 16-row query tile) whose query-length bound @p seqLenQ exceeds.
+bool declinedBySmallSqGate(const Row& row, Slot slot, std::string_view arch, int64_t seqLenQ)
+{
+    if(arch.rfind("gfx11", 0) != 0 || row.tile != SMALL_SQ_TILE)
+    {
+        return false;
+    }
+    if(slot == Slot::DKDV)
+    {
+        return row.blockQ == SMALL_SQ_BLOCK && seqLenQ > SMALL_SQ_MAX_DKDV;
+    }
+    return slot == Slot::DQ && row.blockM == SMALL_SQ_BLOCK && seqLenQ > SMALL_SQ_MAX_DQ;
+}
+
 /// Whether an object of @p row's tile serves a graph of head dims @p headDimQk and
 /// @p headDimV: an exact object serves dims equal to its tile; a padded one serves dims above
 /// its floor and at most the tile. prep reads only the V width (`hdim_vo`).
@@ -978,7 +1004,7 @@ bool servesBiasStage(const std::string& stage, bool unstaged, bool biasF32)
  *        its limits.
  */
 template <Slot SLOT>
-bool flydslSdpaBwdSplitKernelMatches(const MatchContext& /*context*/,
+bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const KernelDefinition& kernel)
 {
@@ -989,6 +1015,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& /*context*/,
         return false;
     }
     if(!servesHeadDims(*row, SLOT, facts->headDimQk, facts->headDimV))
+    {
+        return false;
+    }
+    if(declinedBySmallSqGate(*row, SLOT, context.deviceProperties.gcnArchName, facts->seqLenQ))
     {
         return false;
     }
