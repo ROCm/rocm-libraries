@@ -16,6 +16,10 @@ namespace
                       && HIPBLASLT_EXPERIMENTAL_ENUM_BIT <= std::numeric_limits<int>::max(),
                   "HIPBLASLT_EXPERIMENTAL_ENUM_BIT must fit in a positive int");
 
+    // A stable enum that takes experimental values reserves their range with this enumerator.
+    static_assert(HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED == HIPBLASLT_EXPERIMENTAL_ENUM_BIT,
+                  "HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED must equal the experimental bit");
+
     TEST(ExperimentalApiSmoke, RuntimeRevisionMatchesHeader)
     {
         // In-tree tests always track the current revision; consumers compare against the
@@ -53,5 +57,26 @@ namespace
         {
             EXPECT_NE(a & HIPBLASLT_EXPERIMENTAL_ENUM_BIT, 0);
         }
+    }
+
+    TEST(ExperimentalApiSmoke, ReservedMatmulDescAttributeIsRejected)
+    {
+        hipblasLtMatmulDesc_t matmulDesc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&matmulDesc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        void*  value   = nullptr;
+        size_t written = 0;
+        EXPECT_EQ(
+            hipblasLtMatmulDescSetAttribute(
+                matmulDesc, HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED, &value, sizeof(value)),
+            HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtMatmulDescGetAttribute(matmulDesc,
+                                                  HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED,
+                                                  &value,
+                                                  sizeof(value),
+                                                  &written),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(hipblasLtMatmulDescDestroy(matmulDesc), HIPBLAS_STATUS_SUCCESS);
     }
 }

@@ -770,7 +770,9 @@ namespace
 int main()
 {
     // The header says revision 1; the loaded library must have the same one. A program with a
-    // non-experimental path would fall back to it here instead of stopping.
+    // non-experimental path would fall back to it here instead of stopping. That covers only
+    // libraries that have the GEMM_A2A functions: against one without them, this program fails
+    // to load, or fails at its first call to one.
     if(hipblasLtExperimentalGetFeatureRevision("GEMM_A2A") != 1)
     {
         std::printf("The loaded hipBLASLt does not have revision 1 of GEMM_A2A\n");

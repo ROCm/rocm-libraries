@@ -77,6 +77,13 @@ either doesn't match:
 Code that cannot work without a feature can report an error instead of falling back. Framework
 code, which is built both with and without the switch, must keep the fallback.
 
+The runtime check helps only once the program has loaded. A program references every
+experimental function it calls, so against a library that lacks one, such as a hipBLASLt from
+before the feature or a revision that renamed the function, it fails with a dynamic-loader error:
+at startup if its symbols are bound when it loads, otherwise at the first call. A binary that must
+run on such libraries has to look the functions up itself; RFC0016 defers a library-provided
+lookup.
+
 Experimental enumerators
 ========================
 
@@ -85,9 +92,14 @@ are declared in their feature's header with ``HIPBLASLT_EXPERIMENTAL_ENUM_BIT`` 
 passed to the existing stable functions, for example ``hipblasLtMatmulDescSetAttribute``. When an
 experimental enumerator graduates, it is assigned a new value in the stable enum.
 
-In C++, such a value lies outside the range of the stable enum's own enumerators, so it is not a
-constant expression of the enum type. Pass it to functions, or compare it at run time; a ``case``
-label or a ``constexpr`` variable of the enum type does not compile.
+A stable enum that takes experimental values declares one reserved enumerator equal to
+``HIPBLASLT_EXPERIMENTAL_ENUM_BIT``, for example ``HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED``.
+In C++, an enum without a fixed underlying type holds only the values that fit the bits of its
+largest enumerator, and converting any other value to it is undefined behavior. The reserved
+enumerator extends that range over the experimental values, so they can be stored, compared and
+declared ``constexpr`` like stable ones. They are also valid ``case`` labels in a ``switch`` over the
+enum, but GCC and Clang warn about them (``-Wswitch``) because they are not enumerators of it. The
+reserved enumerator is not itself a valid value for any function.
 
 Experimental enumerator values are never renumbered or reused, even after the enumerator is
 removed. ``HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER`` records the highest value ever assigned and

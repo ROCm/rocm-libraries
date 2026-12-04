@@ -12,6 +12,10 @@
 // The argument, attach and communicator checks run on every architecture, so every CI lane
 // checks most of the contract. The few tests that compare a fused algo with a plain one skip
 // when the loaded library has no fused kernel for the problem.
+//
+// With Clang, this file is built with the enum sanitizer in trap mode (see
+// clients/tests/src/CMakeLists.txt), so a test that loads an attribute outside the range of
+// hipblasLtMatmulDescAttributes_t stops instead of passing.
 
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #include "contract_gemm_a2a_helpers.hpp"
@@ -23,6 +27,25 @@ using pre_checkin_gemm_a2a_contract_attach   = gemm_a2a_test::FusedA2AAttach;
 using pre_checkin_gemm_a2a_contract_comm     = gemm_a2a_test::FusedA2AComm;
 using pre_checkin_gemm_a2a_contract_dispatch = gemm_a2a_test::FusedA2ADispatch;
 using pre_checkin_gemm_a2a_contract_prologue = gemm_a2a_test::FusedA2APrologueDispatch;
+
+namespace
+{
+    // Clang rejects a value outside an enum's range in a constant expression, so these compile
+    // only while the experimental attributes are values of the stable enum.
+    constexpr hipblasLtMatmulDescAttributes_t kFusedAttributes[]
+        = {HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE,
+           HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE};
+
+    constexpr bool isFusedAttribute(hipblasLtMatmulDescAttributes_t attr)
+    {
+        return attr == HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE
+               || attr == HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE;
+    }
+
+    static_assert(isFusedAttribute(kFusedAttributes[0]) && isFusedAttribute(kFusedAttributes[1])
+                      && !isFusedAttribute(HIPBLASLT_MATMUL_DESC_EPILOGUE),
+                  "the fused attributes must be constant expressions of the stable enum");
+}
 
 TEST(pre_checkin_gemm_a2a_contract, CreateRejectsNullOut)
 {
@@ -285,6 +308,44 @@ TEST(pre_checkin_gemm_a2a_contract, AttachedPrologueReadsBackAndDetaches)
 
     EXPECT_EQ(hipblasLtExperimentalFusionDestroy(prologue), HIPBLAS_STATUS_SUCCESS);
     EXPECT_EQ(hipblasLtMatmulDescDestroy(matmulDesc), HIPBLAS_STATUS_SUCCESS);
+}
+
+// Each attribute is loaded from a variable, the way a caller that stores it would, so the enum
+// sanitizer checks the value.
+TEST_F(pre_checkin_gemm_a2a_contract_attach, BothStagesAttachAndReadBackFromAStoredAttribute)
+{
+    completeForOneRank();
+    hipblasLtExperimentalFusionDescriptor_t prologue = nullptr;
+    ASSERT_EQ(hipblasLtExperimentalFusionCreate(&prologue), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(hipblasLtExperimentalFusionAddPrologue(
+                  prologue, HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX),
+              HIPBLAS_STATUS_SUCCESS);
+
+    const struct
+    {
+        hipblasLtMatmulDescAttributes_t         attr;
+        hipblasLtExperimentalFusionDescriptor_t stage;
+    } stages[] = {{kFusedAttributes[0], fused}, {kFusedAttributes[1], prologue}};
+
+    for(const auto& s : stages)
+    {
+        hipblasLtMatmulDesc_t desc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc, s.attr, &s.stage, sizeof(s.stage)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtExperimentalFusionDescriptor_t readBack = nullptr;
+        size_t                                  written  = 0;
+        EXPECT_EQ(
+            hipblasLtMatmulDescGetAttribute(desc, s.attr, &readBack, sizeof(readBack), &written),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(written, sizeof(readBack));
+        EXPECT_EQ(readBack, s.stage);
+        EXPECT_EQ(hipblasLtMatmulDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    EXPECT_EQ(hipblasLtExperimentalFusionDestroy(prologue), HIPBLAS_STATUS_SUCCESS);
 }
 
 TEST(pre_checkin_gemm_a2a_contract, FlagBytesRejectsZeroChannelsAndNullOut)

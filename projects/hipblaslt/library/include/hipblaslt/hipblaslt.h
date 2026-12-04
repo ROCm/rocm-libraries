@@ -442,6 +442,7 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT = 107, /**<Encoding of the int4 weights in matrix A. Provided as an ``_EXT`` attribute. Accepts values from ``hipblasLtInt4Encoding_t``, default ``HIPBLASLT_INT4_ENCODING_SIGNED_EXT``; others are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Only used when A is ``HIP_R_4I`` with a w4a16 ``VEC*_16BF``/``VEC*_16F`` scale mode. Data type: ``int32_t``. */
   HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR = 109, /**<Attach an emulation descriptor to this matmul. The value is a ``hipblasLtEmulationDesc_t`` built with ``hipblasLtEmulationDescCreate`` / ``...SetAttribute``. The descriptor is referenced, not copied, so it must outlive every matmul call that uses this matmul descriptor. Set to NULL to detach. Data type: ``hipblasLtEmulationDesc_t``. */
   HIPBLASLT_MATMUL_DESC_MAX,
+  HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED = 0x40000000, /**<Not an attribute, and rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Values from here up are reserved for experimental attributes, declared in ``hipblaslt/hipblaslt-experimental.h``; this enumerator makes them valid values of the enum in C++. */
 } hipblasLtMatmulDescAttributes_t;
 
 /*! \ingroup types_module

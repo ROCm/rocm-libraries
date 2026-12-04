@@ -43,6 +43,35 @@ namespace
         return Layout(layout, &hipblasLtMatrixLayoutDestroy);
     }
 
+    // Every gfx950 device library holds the fused kernels of both directions, so on one built
+    // from all the logic files a missing kernel is a regression rather than a reason to skip.
+    bool fusedKernelsRequired()
+    {
+#ifdef HIPBLASLT_TEST_FULL_DEVICE_LIBRARY
+        int             device = 0;
+        hipDeviceProp_t props  = {};
+        return hipGetDevice(&device) == hipSuccess
+               && hipGetDeviceProperties(&props, device) == hipSuccess
+               && std::string(props.gcnArchName).rfind("gfx950", 0) == 0;
+#else
+        return false;
+#endif
+    }
+
+    TEST_F(FusedA2ADispatch_pre_checkin, Gfx950DeviceLibraryHasTheGemmA2AKernel)
+    {
+        if(!fusedKernelsRequired())
+            GTEST_SKIP() << "needs gfx950 and a device library built from all the logic files";
+        transposeA();
+        registerOneRank();
+        completeAndAttach();
+        makeD();
+
+        int returned = 0;
+        ASSERT_EQ(heuristic(nullptr, &returned), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(returned, 1) << "no GemmA2A solution for the BF16 TN problem";
+    }
+
     TEST_F(FusedA2ADispatch_pre_checkin, ForcedRocRollerKeepsTheFusedSolution)
     {
         transposeA();
@@ -395,6 +424,17 @@ namespace
         completeAndAttach(kWideM);
         makeD(HIP_R_16BF, kWideM, kWideM);
         EXPECT_EQ(heuristic(), HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    TEST_F(FusedA2APrologueDispatch_pre_checkin, Gfx950DeviceLibraryHasTheA2AGemmKernel)
+    {
+        if(!fusedKernelsRequired())
+            GTEST_SKIP() << "needs gfx950 and a device library built from all the logic files";
+        registerOneRank();
+        completeAndAttach();
+
+        hipblasLtMatmulAlgo_t algo;
+        EXPECT_TRUE(firstAlgo(algo)) << "no A2AGemm solution for the BF16 TN problem";
     }
 
     TEST_F(FusedA2APrologueDispatch_pre_checkin, IsAlgoSupportedRejectsQueuesThatDoNotMatchWorld)
