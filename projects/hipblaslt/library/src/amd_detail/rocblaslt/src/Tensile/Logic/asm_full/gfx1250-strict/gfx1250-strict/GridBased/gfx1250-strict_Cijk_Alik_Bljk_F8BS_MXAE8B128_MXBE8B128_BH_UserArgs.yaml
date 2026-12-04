@@ -281,7 +281,6 @@ DefaultSolution:
   WaveSeparateGlobalReadB: 0
   WaveSeparateGlobalReadMetadata: 0
   WaveSplitK: false
-  WaveTileContiguousA: false
   WavefrontSize: -1
   WorkAssignment: StaticGrid
   WorkGroup: [16, 16, 1]
