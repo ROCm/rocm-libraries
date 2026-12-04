@@ -1747,8 +1747,9 @@ INSTANTIATE_TEST_SUITE_P(Modes,
                          [](auto const& info) { return TensileLite::Client::ToString(info.param); });
 
 // FP4 packs two elements per byte. A non-transposed FP4 A of M = 3, K = 33 (lda = 3) has 99
-// elements: the client allocates 49 bytes and the packer would write 50, so the shape is refused
-// before anything is written. M = 4 (132 elements, 66 bytes) fills whole bytes and goes through.
+// elements: the client would allocate 49 bytes and the packer write 50 (and totalAllocatedBytes()
+// asserts in debug builds), so the client refuses the shape when it sizes its buffers. M = 4 (132
+// elements, 66 bytes) fills whole bytes and goes through.
 TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
 {
     int deviceCount = 0;
@@ -1765,18 +1766,20 @@ TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
         for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
             setOption(args, name, InitMode::Maf2_0);
         ClientProblemFactory factory(args);
-        CPUInputProbe        dataInit(args, factory);
         auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
         ASSERT_EQ(gemm.a().dataType(), rocisa::DataType::Float4);
         ASSERT_EQ(gemm.a().totalAllocatedElements(), m * 33);
         if(m == 4)
         {
-            EXPECT_NO_THROW(dataInit.initializeCPUInputs(gemm));
+            EXPECT_NO_THROW({
+                CPUInputProbe dataInit(args, factory);
+                dataInit.initializeCPUInputs(gemm);
+            });
             continue;
         }
         try
         {
-            dataInit.initializeCPUInputs(gemm);
+            CPUInputProbe dataInit(args, factory);
             ADD_FAILURE() << "expected an odd FP4 element count to be refused";
         }
         catch(std::runtime_error const& e)
