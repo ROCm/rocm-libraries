@@ -64,6 +64,7 @@ print("accepted")
 """
 
 _UNKNOWN = "Unknown command line argument"
+_NEEDS_VALUE = "requires a value"
 
 
 def measure(option: str) -> tuple[bool, str]:
@@ -79,6 +80,10 @@ def measure(option: str) -> tuple[bool, str]:
     output = proc.stdout + proc.stderr
     if proc.returncode == 0 and "accepted" in proc.stdout:
         return True, ""
+    if "=" not in option and _NEEDS_VALUE in output:
+        # The parser knows the option but wants a value (e.g. -align-all-blocks). The table
+        # records the name; probe it with the neutral value 0.
+        return measure(option + "=0")
     for line in output.splitlines():
         if _UNKNOWN in line:
             # Keep the diagnostic itself: drop the program name the parser

@@ -562,7 +562,27 @@ def _comgr_options_for_kernel(kernel: KernelDef) -> List[str]:
     agpr_alloc = kernel.attrs.get("agpr_alloc")
     if kernel.attrs.get("mfma_vgpr_form") or _is_zero_agpr_alloc(agpr_alloc):
         options.extend(["-mllvm", "-amdgpu-mfma-vgpr-form"])
+    block_align = kernel.attrs.get("block_align")
+    if block_align:
+        options.extend(["-mllvm", f"-align-all-blocks={_log2_align(block_align)}"])
     return options
+
+
+def _log2_align(value: object) -> int:
+    """``block_align`` (bytes, a power of two, 4 to 256) as the log2 that ``-align-all-blocks``
+    takes. The backend then starts every basic block, so every loop, at that alignment; it pads
+    with ``s_nop``. gfx9 sets no loop alignment by itself."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 4
+        or value > 256
+        or value & (value - 1)
+    ):
+        raise ValueError(
+            f"block_align must be a power of two in [4, 256] bytes, got {value!r}"
+        )
+    return value.bit_length() - 1
 
 
 def accepted_comgr_options(kernel: KernelDef) -> list[str]:

@@ -169,6 +169,8 @@ PP_CONFIGS = [
     ((4096, 4096, 4096), dict(PP)),
     ((4096, 4096, 4096), dict(PP, mac_prio=1, pp_order="read_first")),
     ((4096, 4096, 4096), dict(PP, tile_n=128, stages=3)),
+    ((4096, 4096, 4096), dict(PP, tile_m=128, tile_n=128, stages=4)),
+    ((4096, 4096, 4096), dict(PP, tile_n=128, tile_k=32, stages=3)),
 ]
 
 
@@ -232,6 +234,7 @@ def test_atom_dma_pingpong_keeps_both_loops(shape, cfg, tmp_path):
     [
         ((4096, 4096, 2048), dict(PP, mac_prio=1, pp_order="read_first")),
         ((4096, 4096, 2048), dict(PP, dma_waves=4)),
+        ((4096, 4096, 2048), dict(PP, tile_n=128, stages=3, dma_waves=4)),
         ((2000, 1936, 1024), dict(PP, epilogue="frag")),
         ((1024, 1024, 128), dict(PP, tile_m=128, tile_n=128, stages=4)),
     ],
@@ -246,3 +249,80 @@ def test_atom_dma_pingpong_is_bit_exact(shape, cfg):
         *shape, verify=True, bench=False, atom_dma=True, schedule="pingpong", **cfg
     )
     assert result["max_abs_diff"] == 0.0
+
+
+def test_atom_dma_pingpong_lead_only_loops(tmp_path):
+    """Lead-only DMA: the lead loops are equal; the lag loop lacks only the control's vmcnt, which
+    waits for nothing (the lag waves issue no VMEM)."""
+    from rocke.helpers.compile import compile_kernel
+
+    M = N = K = 4096
+    cfg = dict(PP, dma_waves=4)
+    loops = []
+    for name, builder, extra in (
+        ("ctl", build_dma_gemm, dict(pingpong=True, pp_dma="lead")),
+        (
+            "atom",
+            build_atom_dma,
+            dict(schedule="pingpong", device=DeviceProfile(256, 8)),
+        ),
+    ):
+        kernel, _ = builder(N, M, K, arch="gfx950", **cfg, **extra)
+        art = compile_kernel(kernel, arch="gfx950")
+        data = (
+            art.hsaco if isinstance(art.hsaco, bytes) else open(art.hsaco, "rb").read()
+        )
+        path = tmp_path / f"{name}.hsaco"
+        path.write_bytes(data)
+        try:
+            loops.append(_matrix_loops(path))
+        except FileNotFoundError as exc:  # no llvm-objdump on this host
+            pytest.skip(str(exc))
+    (ctl_lead, ctl_lag), (atom_lead, atom_lag) = loops
+    assert _canon(atom_lead) == _canon(ctl_lead)
+    no_vm = [re.sub(r"vmcnt\(\d+\) ", "", x) for x in ctl_lag]
+    assert any("vmcnt" in x for x in ctl_lag) and not any(
+        "vmcnt" in x for x in atom_lag
+    )
+    assert _canon(atom_lag) == _canon(no_vm)
+
+
+def test_plr2_loop_starts_8_byte_aligned(tmp_path):
+    """`block_align` (default 8 for plr2): the hot loop start is 8-byte aligned, as the control's
+    happens to be. At offset 4 mod 8 the atom kernel measured 0.990 of the control (4096^3).
+    """
+    from rocke.analysis.hot_loop import hot_loop_of_hsaco
+    from rocke.helpers.compile import compile_kernel
+
+    kernel, _ = build_atom_dma(
+        4096,
+        4096,
+        4096,
+        arch="gfx950",
+        device=DeviceProfile(256, 8),
+        **_sel(4096, 4096, 4096),
+    )
+    assert kernel.attrs["block_align"] == 8
+    art = compile_kernel(kernel, arch="gfx950")
+    assert "-align-all-blocks=3" in " ".join(art.options)
+    path = tmp_path / "k.hsaco"
+    path.write_bytes(
+        art.hsaco if isinstance(art.hsaco, bytes) else open(art.hsaco, "rb").read()
+    )
+    try:
+        loop = hot_loop_of_hsaco(path)
+    except FileNotFoundError as exc:
+        pytest.skip(str(exc))
+    assert loop.start % 8 == 0
+
+
+def test_block_align_option():
+    from rocke.helpers.compile import _comgr_options_for_kernel
+
+    class K:
+        attrs = {"block_align": 64}
+
+    assert _comgr_options_for_kernel(K()) == ["-O3", "-mllvm", "-align-all-blocks=6"]
+    K.attrs = {"block_align": 12}
+    with pytest.raises(ValueError, match="power of two"):
+        _comgr_options_for_kernel(K())

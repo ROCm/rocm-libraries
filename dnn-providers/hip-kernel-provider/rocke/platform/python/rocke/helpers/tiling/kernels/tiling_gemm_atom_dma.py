@@ -78,6 +78,7 @@ def build_atom_dma(
     waves_per_eu: int | None = None,
     strategy: str | None = None,
     pp_order: str = "dma_first",
+    block_align: int | None = None,
     placement: RingPlacement | PingPongPlacement | None = None,
 ):
     """Direct-to-LDS f16 GEMM from atoms. K must be a multiple of `tile_k` (32 or 64). M and N
@@ -85,6 +86,11 @@ def build_atom_dma(
     `build_dma_gemm`.
 
     **dma_pos** defaults to `pre` for the ring and to `mix` for `plr2` (the control's placements).
+    **block_align**: start every basic block (so the hot loop) at this byte alignment
+    (`-align-all-blocks`, see `rocke.helpers.compile`). `None`: 8 for `plr2` when every wave issues
+    DMA (a one-block loop), else 0 (off). gfx9 does
+    not align loops; with `plr2` the loop start offset moved throughput by 1 % (4096^3: 0.990 at an
+    offset of 4 mod 8, 1.001 aligned).
     **pp_order** (`pingpong` only): `dma_first` or `read_first`, the lead group's DMA before or after
     its LDS reads. With `pingpong`, `dma_waves` is all waves (both groups issue DMA) or half of them
     (only the lead group issues DMA; the control's `pp_dma` other than `both`).
@@ -193,6 +199,12 @@ def build_atom_dma(
         f"{'_' + schedule if schedule else ''}_{arch}"
     )
     b.kernel.attrs["max_workgroup_size"] = 64 * n_waves
+    if block_align is None:
+        # Only a one-block loop: with DMA waves the loop has branches, and aligning every block
+        # changes the block layout inside the loop.
+        block_align = 8 if schedule == "plr2" and dma_waves == n_waves else 0
+    if block_align:
+        b.kernel.attrs["block_align"] = block_align
     if waves_per_eu is not None:
         b.kernel.attrs["waves_per_eu"] = waves_per_eu
     if strategy:
