@@ -2460,81 +2460,6 @@ OperationMetadata twentyFourModes()
     })");
 }
 
-/// Everything a search reports, in its order, one line per fact.
-std::vector<std::string> everythingReported(const ProblemCorpus& corpus)
-{
-    std::vector<std::string> lines;
-    const auto add = [&lines](const std::string& what, const auto& value) {
-        lines.push_back(what + " " + std::to_string(value));
-    };
-    for(const auto& combination : corpus.combinations)
-    {
-        lines.push_back("combination " + detail::describe(combination.categorical));
-        for(const auto& point : combination.problems)
-        {
-            lines.push_back("problem " + detail::describe(point));
-        }
-        for(const auto which : combination.archetypeOf)
-        {
-            add("archetype", which);
-        }
-        add("from archetypes", combination.fromArchetypes);
-        add("from neighbourhood", combination.fromNeighbourhood);
-        add("from exploration", combination.fromExploration);
-        add("saturated", combination.saturated);
-        add("capped", combination.searchCapped);
-        add("oracle calls", combination.stats.oracleCalls);
-        add("distinct", combination.stats.distinct);
-        add("seeds found", combination.stats.seedsFound);
-        for(const auto& edge : combination.lowest)
-        {
-            lines.push_back("lowest " + detail::describe(edge));
-        }
-        for(const auto& edge : combination.highest)
-        {
-            lines.push_back("highest " + detail::describe(edge));
-        }
-    }
-    for(const auto& tally : corpus.archetypes)
-    {
-        lines.push_back("tally " + tally.name);
-        add("drawn", tally.drawn);
-        add("refused by constraints", tally.refusedByConstraints);
-        add("refused by oracle", tally.refusedByOracle);
-        add("admitted", tally.admitted);
-        add("held", tally.held);
-        for(const auto& point : tally.refused)
-        {
-            lines.push_back("refused " + detail::describe(point));
-        }
-    }
-    for(const auto& line : corpus.skippedCombinations)
-    {
-        lines.push_back("skipped " + line);
-    }
-    for(const auto& line : corpus.shortfall)
-    {
-        lines.push_back("short " + line);
-    }
-    for(const auto& point : corpus.heldReached)
-    {
-        lines.push_back("held " + detail::describe(point));
-    }
-    add("rejections", corpus.constraintRejections);
-    add("admissions", corpus.constraintAdmissions);
-    const auto& account = corpus.search;
-    add("searched", account.searched);
-    add("seed checks", account.seedChecks);
-    add("seeds accepted", account.seedsAccepted);
-    add("draw checks", account.drawChecks);
-    add("draws accepted", account.drawsAccepted);
-    add("walk checks", account.walkChecks);
-    add("no seed accepted", account.noSeedAccepted);
-    add("recovered by draws", account.recoveredByDraws);
-    add("found nothing", account.foundNothing);
-    return lines;
-}
-
 } // namespace
 
 TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
@@ -2572,19 +2497,14 @@ TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
     request.anchorScaling = true;
     request.seed = 9;
 
-    const auto corpus = exploreProblemSpace(metadata, request, serves, held);
-    ASSERT_GE(corpus.problems().size(), 1500U) << "the growth the threads share did not run";
-    const auto alone = everythingReported(corpus);
+    const auto alone = exploreProblemSpace(metadata, request, serves, held);
+    ASSERT_GE(alone.problems().size(), 1500U) << "the growth the threads share did not run";
     for(const size_t threads : {3U, 8U})
     {
         const std::vector<ProblemOracle> oracles(threads, serves);
-        const auto spread
-            = everythingReported(exploreProblemSpace(metadata, request, oracles, held));
-        ASSERT_EQ(spread.size(), alone.size()) << threads << " threads";
-        for(size_t line = 0; line < alone.size(); ++line)
-        {
-            ASSERT_EQ(spread[line], alone[line]) << threads << " threads, line " << line;
-        }
+        const auto spread = exploreProblemSpace(metadata, request, oracles, held);
+        EXPECT_TRUE(spread == alone) << threads << " threads: " << spread.problems().size()
+                                     << " problems against " << alone.problems().size();
     }
 }
 

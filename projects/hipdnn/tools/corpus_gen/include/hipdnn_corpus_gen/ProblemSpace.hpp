@@ -174,6 +174,21 @@ struct CombinationResult
     /// seed reproduces them.
     std::vector<ProblemPoint> lowest;
     std::vector<ProblemPoint> highest;
+
+    bool operator==(const CombinationResult& other) const
+    {
+        return fromArchetypes == other.fromArchetypes
+               && fromNeighbourhood == other.fromNeighbourhood
+               && fromExploration == other.fromExploration && categorical == other.categorical
+               && problems == other.problems && stats == other.stats
+               && archetypeOf == other.archetypeOf && saturated == other.saturated
+               && searchCapped == other.searchCapped && lowest == other.lowest
+               && highest == other.highest;
+    }
+    bool operator!=(const CombinationResult& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// What became of one declared archetype's draws over the whole exploration.
@@ -200,6 +215,37 @@ struct ArchetypeTally
     /// why: one point does not tell a size ceiling from an engine declining the rest.
     static constexpr size_t MAX_REFUSED_KEPT = 16;
     std::vector<ProblemPoint> refused;
+
+    /// Adds @p other's outcomes to these, keeping at most @ref MAX_REFUSED_KEPT refused points.
+    /// Names every field, as operator== does, so a new one is summed and compared.
+    void add(const ArchetypeTally& other)
+    {
+        drawn += other.drawn;
+        refusedByConstraints += other.refusedByConstraints;
+        refusedByOracle += other.refusedByOracle;
+        admitted += other.admitted;
+        held += other.held;
+        for(const auto& point : other.refused)
+        {
+            if(refused.size() >= MAX_REFUSED_KEPT)
+            {
+                break;
+            }
+            refused.push_back(point);
+        }
+    }
+
+    bool operator==(const ArchetypeTally& other) const
+    {
+        return name == other.name && drawn == other.drawn
+               && refusedByConstraints == other.refusedByConstraints
+               && refusedByOracle == other.refusedByOracle && admitted == other.admitted
+               && held == other.held && refused == other.refused;
+    }
+    bool operator!=(const ArchetypeTally& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// What each combination's first search found from the seeds it was given, and where its
@@ -224,6 +270,43 @@ struct SearchAccount
     int64_t noSeedAccepted = 0;
     int64_t recoveredByDraws = 0;
     int64_t foundNothing = 0;
+
+    /// Counts one first search, whose stats are @p stats. Names every field, as operator==
+    /// does.
+    void add(const FeasibleSetStats& stats)
+    {
+        ++searched;
+        seedChecks += stats.callerSeedAttempts;
+        seedsAccepted += stats.callerSeedsFound;
+        drawChecks += stats.seedAttempts - stats.callerSeedAttempts;
+        drawsAccepted += stats.seedsFound - stats.callerSeedsFound;
+        walkChecks += stats.oracleCalls - stats.seedAttempts;
+        if(stats.callerSeedsFound == 0)
+        {
+            ++noSeedAccepted;
+            if(stats.seedsFound > 0)
+            {
+                ++recoveredByDraws;
+            }
+            else
+            {
+                ++foundNothing;
+            }
+        }
+    }
+
+    bool operator==(const SearchAccount& other) const
+    {
+        return searched == other.searched && seedChecks == other.seedChecks
+               && seedsAccepted == other.seedsAccepted && drawChecks == other.drawChecks
+               && drawsAccepted == other.drawsAccepted && walkChecks == other.walkChecks
+               && noSeedAccepted == other.noSeedAccepted
+               && recoveredByDraws == other.recoveredByDraws && foundNothing == other.foundNothing;
+    }
+    bool operator!=(const SearchAccount& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// The problem corpus and an account of how it was produced.
@@ -267,6 +350,26 @@ struct ProblemCorpus
     std::vector<ProblemPoint> heldReached;
 
     SearchAccount search;
+
+    /// Every field equal: what a search reports, so the same search on any number of threads
+    /// compares equal.
+    bool operator==(const ProblemCorpus& other) const
+    {
+        return operation == other.operation && numericParameters == other.numericParameters
+               && combinations == other.combinations
+               && skippedCombinations == other.skippedCombinations
+               && categoricalTotal == other.categoricalTotal
+               && categoricalConstraintEmpty == other.categoricalConstraintEmpty
+               && categoricalNotExplored == other.categoricalNotExplored
+               && constraintRejections == other.constraintRejections
+               && constraintAdmissions == other.constraintAdmissions && shortfall == other.shortfall
+               && archetypes == other.archetypes && heldReached == other.heldReached
+               && search == other.search;
+    }
+    bool operator!=(const ProblemCorpus& other) const
+    {
+        return !(*this == other);
+    }
 
     /// Every problem point found, flattened.
     std::vector<ProblemPoint> problems() const
@@ -1519,6 +1622,12 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     {
         int64_t rejections = 0;
         int64_t admissions = 0;
+
+        void addTo(ProblemCorpus& into) const
+        {
+            into.constraintRejections += rejections;
+            into.constraintAdmissions += admissions;
+        }
     };
 
     // Combination @p index's shape oracle: the declared constraints, then @p admits, answers
@@ -1951,24 +2060,10 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     };
 
     const auto commit = [&](size_t index, FirstRun& run) {
-        corpus.constraintRejections += run.counters.rejections;
-        corpus.constraintAdmissions += run.counters.admissions;
+        run.counters.addTo(corpus);
         for(size_t which = 0; which < run.tallies.size(); ++which)
         {
-            auto& tally = corpus.archetypes[which];
-            const auto& added = run.tallies[which];
-            tally.drawn += added.drawn;
-            tally.refusedByConstraints += added.refusedByConstraints;
-            tally.refusedByOracle += added.refusedByOracle;
-            tally.admitted += added.admitted;
-            tally.held += added.held;
-            for(const auto& point : added.refused)
-            {
-                if(tally.refused.size() < ArchetypeTally::MAX_REFUSED_KEPT)
-                {
-                    tally.refused.push_back(point);
-                }
-            }
+            corpus.archetypes[which].add(run.tallies[which]);
         }
         for(auto& line : run.skipped)
         {
@@ -1977,26 +2072,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         archetypeQuotaZero += run.quotaZero;
         if(run.searched.has_value())
         {
-            const auto& stats = *run.searched;
-            auto& account = corpus.search;
-            ++account.searched;
-            account.seedChecks += stats.callerSeedAttempts;
-            account.seedsAccepted += stats.callerSeedsFound;
-            account.drawChecks += stats.seedAttempts - stats.callerSeedAttempts;
-            account.drawsAccepted += stats.seedsFound - stats.callerSeedsFound;
-            account.walkChecks += stats.oracleCalls - stats.seedAttempts;
-            if(stats.callerSeedsFound == 0)
-            {
-                ++account.noSeedAccepted;
-                if(stats.seedsFound > 0)
-                {
-                    ++account.recoveredByDraws;
-                }
-                else
-                {
-                    ++account.foundNothing;
-                }
-            }
+            corpus.search.add(*run.searched);
         }
         searches[index] = std::move(run.search);
         anchoredCounts[index] = run.anchoredCount;
