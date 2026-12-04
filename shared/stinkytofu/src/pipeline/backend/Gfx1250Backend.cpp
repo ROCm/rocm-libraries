@@ -208,6 +208,13 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.dsMaxLoadsPerGap = moduleOptions.DsMaxLoadsPerGap;
                 passFeatureConfig.dagFeatures.warGateStrictFirst = moduleOptions.WarGateStrictFirst;
                 passFeatureConfig.dagFeatures.dsBatchWmmas = moduleOptions.DsBatchWmmas;
+                if (moduleOptions.DsSpreadProportional && moduleOptions.DsSpreadMergeTailBatch)
+                    report_fatal_error(
+                        "DsSpreadProportional and DsSpreadMergeTailBatch are mutually exclusive");
+                passFeatureConfig.dagFeatures.dsSpreadProportional =
+                    moduleOptions.DsSpreadProportional;
+                passFeatureConfig.dagFeatures.dsSpreadMergeTailBatch =
+                    moduleOptions.DsSpreadMergeTailBatch;
                 passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
                     moduleOptions.DsReadCyclesPerLoad;
                 passFeatureConfig.dagFeatures.dsReadCreditLifetimeB64 =

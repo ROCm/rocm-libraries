@@ -206,6 +206,7 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--wmma-refill-mode=") || arg.starts_with("--wmma-batch-size=") ||
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
                 arg == "--ds-read-credit-lifetime-b32-as-b64" ||
+                arg == "--ds-spread-proportional" || arg == "--ds-spread-merge-tail-batch" ||
                 arg.starts_with("--ds-catch-up-skip-wmma=") ||
                 arg.starts_with("--ds-max-loads-per-gap=") ||
                 arg == "--war-gate-strict-first" ||
@@ -635,6 +636,16 @@ int main(int argc, char** argv) {
             passFeatureConfig.dagFeatures.dsSpread = true;
         } else if (a == "--no-ds-spread") {
             passFeatureConfig.dagFeatures.dsSpread = false;
+        } else if (a == "--ds-spread-proportional" || a == "--ds-spread-merge-tail-batch") {
+            (a == "--ds-spread-proportional" ? passFeatureConfig.dagFeatures.dsSpreadProportional
+                                             : passFeatureConfig.dagFeatures.dsSpreadMergeTailBatch) =
+                true;
+            if (passFeatureConfig.dagFeatures.dsSpreadProportional &&
+                passFeatureConfig.dagFeatures.dsSpreadMergeTailBatch) {
+                std::cerr << "Error: --ds-spread-proportional and --ds-spread-merge-tail-batch "
+                             "are mutually exclusive\n";
+                return 1;
+            }
         } else if (a == "--ds-read-credit-lifetime-b32-as-b64") {
             passFeatureConfig.dagFeatures.dsReadCreditLifetimeB32AsB64 = true;
         } else if (a.starts_with("--ds-batch-wmmas=")) {

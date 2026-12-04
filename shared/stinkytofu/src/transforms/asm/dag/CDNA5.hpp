@@ -4460,7 +4460,12 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
              fastestCreditLifetime - 1) /
             std::max(1, fastestCreditLifetime));
         dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, maxPerBatch,
-                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles);
+                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles, /*defaultBatch=*/0,
+                       /*defaultMaxPerBatch=*/0,
+                       dagFeatures.dsSpreadProportional
+                           ? DsSpreadPacer::Spacing::Proportional
+                       : dagFeatures.dsSpreadMergeTailBatch ? DsSpreadPacer::Spacing::MergeTail
+                                                            : DsSpreadPacer::Spacing::Equal);
         dsOverflow_ =
             !loads.empty() && static_cast<long long>(loads.size()) *
                                       dsIssueCost(*deps.dag.nodes[loads.front().nodeId].inst) >

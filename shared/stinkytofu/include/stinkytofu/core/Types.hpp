@@ -174,6 +174,13 @@ struct PassFeatureConfig {
         bool warGateStrictFirst = false;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
+        /// A stage whose WMMA span is not a multiple of the batch width ends in a short batch.
+        /// dsSpreadProportional gives every batch a share of the stage's ds_loads in proportion
+        /// to its WMMA width (the short batch takes a short share). dsSpreadMergeTailBatch folds
+        /// the short batch into the one before it (floor(span / batch) batches). The two exclude
+        /// each other; both false = every batch takes the same share.
+        bool dsSpreadProportional = false;
+        bool dsSpreadMergeTailBatch = false;
         /// Extra cycles kept between an after-barrier and the before-side
         /// ds_loads when exclusive overlap uses gap placement. Converted to
         /// WMMA windows by the region's matrix latency. 0 disables the extra

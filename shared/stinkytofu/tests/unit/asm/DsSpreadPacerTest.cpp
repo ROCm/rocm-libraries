@@ -594,3 +594,80 @@ TEST(DsSpreadPacer, AnUnplannedPacerSummarisesNothing) {
     DsSpreadPacer p;
     EXPECT_EQ(p.planSummary(), "");
 }
+
+// A stage of 25 WMMAs in batches of 4 ends in a batch of 1 WMMA. The three spacings put the 43
+// loads in it differently: the default gives the short batch a full share (6 loads in 1 WMMA).
+namespace {
+std::vector<int> perBatchShares(DsSpreadPacer::Spacing spacing, int span, int loadCount, int batch) {
+    Loads v;
+    add(v, loadCount, 0, 0, span);
+    DsSpreadPacer p;
+    p.plan(v, span, batch, /*catchUp=*/0, /*maxPerBatch=*/0, /*cyclesPerLoad=*/0,
+           /*windowCycles=*/0, /*defaultBatch=*/0, /*defaultMaxPerBatch=*/0, spacing);
+    auto pending = ids(v);
+    std::vector<int> shares;
+    for (int w = 0; w < span; w += batch) shares.push_back(issueBatch(p, w, pending));
+    return shares;
+}
+}  // namespace
+
+TEST(DsSpreadPacer, EqualSpacingGivesTheShortLastBatchAFullShare) {
+    EXPECT_EQ(perBatchShares(DsSpreadPacer::Spacing::Equal, 25, 43, 4),
+              (std::vector<int>{7, 6, 6, 6, 6, 6, 6}));
+}
+
+TEST(DsSpreadPacer, ProportionalSpacingGivesTheShortLastBatchAShortShare) {
+    // The line follows the WMMAs covered: 4 / 25 of 43 loads by the first batch, and so on.
+    EXPECT_EQ(perBatchShares(DsSpreadPacer::Spacing::Proportional, 25, 43, 4),
+              (std::vector<int>{7, 7, 7, 7, 7, 7, 1}));
+}
+
+TEST(DsSpreadPacer, ProportionalSpacingMatchesEqualWhenTheSpanIsAMultipleOfTheBatch) {
+    EXPECT_EQ(perBatchShares(DsSpreadPacer::Spacing::Proportional, 24, 43, 4),
+              perBatchShares(DsSpreadPacer::Spacing::Equal, 24, 43, 4));
+}
+
+TEST(DsSpreadPacer, MergeTailSpacingFoldsTheShortBatchIntoThePreviousOne) {
+    // floor(25 / 4) = 6 batches; the last one spans WMMAs 20..24 and takes an equal share. The
+    // helper samples every 4 WMMAs, so its 7th sample (WMMA 24, inside the last batch) finds
+    // nothing left.
+    EXPECT_EQ(perBatchShares(DsSpreadPacer::Spacing::MergeTail, 25, 43, 4),
+              (std::vector<int>{8, 7, 7, 7, 7, 7, 0}));
+}
+
+TEST(DsSpreadPacer, MergeTailSpacingMatchesEqualWhenTheSpanIsAMultipleOfTheBatch) {
+    EXPECT_EQ(perBatchShares(DsSpreadPacer::Spacing::MergeTail, 24, 43, 4),
+              perBatchShares(DsSpreadPacer::Spacing::Equal, 24, 43, 4));
+}
+
+TEST(DsSpreadPacer, MergeTailKeepsTheLastBatchOpenForItsRemainderWmmas) {
+    // 6 batches over [0, 25): the last batch covers WMMAs 20..24, so a load still held at 24 is
+    // paced by that batch rather than counted as past the stage.
+    Loads v;
+    add(v, 43, 0, 0, 25);
+    DsSpreadPacer p;
+    p.plan(v, 25, 4, 0, 0, 0, 0, 0, 0, DsSpreadPacer::Spacing::MergeTail);
+    auto pending = ids(v);
+    for (int w = 0; w < 20; w += 4) issueBatch(p, w, pending);
+    EXPECT_EQ(issueBatch(p, 24, pending), 7);
+    EXPECT_TRUE(pending.empty() || !p.released(pending.front(), 24));
+}
+
+TEST(DsSpreadPacer, ASpacingCountsTheBatchesOfARestartedStageToo) {
+    // The stage restarts at WMMA 4 (a queue fill held its loads): 21 WMMAs left, 6 batches by
+    // default and by proportion, 5 when the short batch is merged.
+    auto batchesAfterRestart = [](DsSpreadPacer::Spacing spacing) {
+        Loads v;
+        add(v, 43, 0, 0, 25);
+        DsSpreadPacer p;
+        p.plan(v, 25, 4, 0, 0, 0, 0, 0, 0, spacing);
+        p.noteHeldUntil(4);
+        return p.planSummary();
+    };
+    EXPECT_NE(batchesAfterRestart(DsSpreadPacer::Spacing::Equal).find("batches=6"),
+              std::string::npos);
+    EXPECT_NE(batchesAfterRestart(DsSpreadPacer::Spacing::Proportional).find("batches=6"),
+              std::string::npos);
+    EXPECT_NE(batchesAfterRestart(DsSpreadPacer::Spacing::MergeTail).find("batches=5"),
+              std::string::npos);
+}

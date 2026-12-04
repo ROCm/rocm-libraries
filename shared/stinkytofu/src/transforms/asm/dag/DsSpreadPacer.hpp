@@ -39,6 +39,15 @@ namespace stinkytofu {
 // a stage has reached its end with loads left.
 class DsSpreadPacer {
    public:
+    // How a stage's loads are spread over its batches. A stage whose WMMA span is not a multiple
+    // of the batch width ends in a short batch; the two options below deal with it.
+    //   Equal:        every batch takes the same share of the loads (the short last batch too).
+    //   Proportional: a batch takes a share in proportion to its WMMA width, so the short last
+    //                 batch takes a short share. Batches are still ceil(span / batch).
+    //   MergeTail:    the short last batch joins the one before it: floor(span / batch) batches,
+    //                 the last one wider. Every batch takes the same share.
+    enum class Spacing { Equal, Proportional, MergeTail };
+
     struct Load {
         unsigned nodeId;
         int start;         // WMMA index of the barrier the load waits behind (0 = none)
@@ -70,6 +79,8 @@ class DsSpreadPacer {
             os << "  stage [" << st.start << ", " << st.end << ") loads=" << st.total
                << " batches=" << st.batches << " lastDs=" << st.lastDs
                << " perBatch=" << (st.batches > 0 ? (st.total + st.batches - 1) / st.batches : 0)
+               << (st.spacing == Spacing::Proportional ? " (proportional)" : std::string())
+               << (st.spacing == Spacing::MergeTail ? " (tail merged)" : std::string())
                << (st.batches <= 1 ? "  <<< COLLAPSED (all at once)" : "") << "\n";
         return os.str();
     }
@@ -99,8 +110,10 @@ class DsSpreadPacer {
     // what a batch that is behind its line may take.
     // cyclesPerLoad, windowCycles: the LDS return rate and the WMMA window (0 = no rate floor). A
     // stage's loads can not all be placed before start + total * cyclesPerLoad / windowCycles.
+    // spacing: how every stage's loads are spread over its batches (see Spacing).
     void plan(const std::vector<Load>& loads, int wmmaTotal, int batch, int catchUp,
-              int maxPerBatch = 0, int cyclesPerLoad = 0, int windowCycles = 0) {
+              int maxPerBatch = 0, int cyclesPerLoad = 0, int windowCycles = 0,
+              int defaultBatch = 0, int defaultMaxPerBatch = 0, Spacing spacing = Spacing::Equal) {
         reset();
         if (loads.empty() || wmmaTotal <= 0) return;
         active_ = true;
@@ -108,6 +121,8 @@ class DsSpreadPacer {
         catchUp_ = std::max(0, catchUp);
         wmmaTotal_ = wmmaTotal;
         maxPerBatch_ = std::max(0, maxPerBatch);
+        (void)defaultBatch;
+        (void)defaultMaxPerBatch;
         std::map<std::pair<int, int>, int> index;
         for (const Load& l : loads) {
             const int start = std::clamp(l.start, 0, wmmaTotal);
@@ -121,6 +136,7 @@ class DsSpreadPacer {
                 st.start = start;
                 st.end = end;
                 st.opener = l.opener;
+                st.spacing = spacing;
                 stages_.push_back(st);
             }
             Stage& cur = stages_[it->second];
@@ -144,7 +160,9 @@ class DsSpreadPacer {
             if (st.lastDs > st.end) st.end = std::min(st.lastDs, wmmaTotal);
             if (atRate > st.end)
                 rateLimited_.push_back({st.start, st.end, st.total, atRate - st.start});
-            st.batches = std::max(1, (st.end - st.start + batch_ - 1) / batch_);
+            st.batch = batch_;
+            st.maxPerBatch = maxPerBatch_;
+            st.batches = batchesFor(st);
         }
     }
 
@@ -226,7 +244,7 @@ class DsSpreadPacer {
         for (int idx = firstBatch; idx < st.batches; ++idx) {
             const int allow = std::min(st.total - st.issued, allowFor(st, idx));
             if (ordinal < st.issued + allow)
-                return std::max({earliestIt->second, heldUntil, st.start + idx * batch_});
+                return std::max({earliestIt->second, heldUntil, st.start + idx * st.batch});
             st.issued += allow;
         }
         return std::max({earliestIt->second, heldUntil, st.end});
@@ -271,6 +289,9 @@ class DsSpreadPacer {
         unsigned opener = UINT_MAX;
         int lastDs = 0;   // WMMA count its last load can first issue at
         int batches = 1;  // batches between its start and its end minus the drain
+        int batch = 1;    // WMMAs per batch
+        int maxPerBatch = 0;
+        Spacing spacing = Spacing::Equal;
         int total = 0;    // its loads
         int issued = 0;
         int batchIdx = -1;
@@ -280,8 +301,25 @@ class DsSpreadPacer {
 
     // Loads the even line has placed by the start of batch `idx`: ceil(total * idx / batches), so a
     // stage of 63 loads over 12 batches takes 5 5 5 6 ... and ends with its last batch.
+    // Spacing::Proportional counts by the WMMAs the batches cover instead of by batches: by the
+    // end of batch k - 1 the line is ceil(total * min(k * batch, span) / span), so a short last
+    // batch of 1 WMMA in 25 takes 1 / 25 of the loads, not 1 / 7.
     static int evenLine(const Stage& st, int idx) {
+        if (st.spacing == Spacing::Proportional) {
+            const long long span = std::max(1, st.end - st.start);
+            const long long covered = std::min<long long>(static_cast<long long>(idx) * st.batch, span);
+            return static_cast<int>(
+                std::min<long long>(st.total, (st.total * covered + span - 1) / span));
+        }
         return std::min(st.total, (st.total * idx + st.batches - 1) / st.batches);
+    }
+
+    // Batches between a stage's start and its end. A span that is not a multiple of the batch
+    // width ends in a short batch, which Spacing::MergeTail folds into the one before it.
+    static int batchesFor(const Stage& st) {
+        const int span = std::max(0, st.end - st.start);
+        if (st.spacing == Spacing::MergeTail) return std::max(1, span / st.batch);
+        return std::max(1, (span + st.batch - 1) / st.batch);
     }
 
     // The loads batch `idx` (inside the stage) may take: its slice of the even line, plus the
@@ -292,10 +330,10 @@ class DsSpreadPacer {
         // Behind the line: the catch-up step, or what the stage needs to end on time if that is
         // more, up to what the hardware takes in a batch.
         int allow = quota + catchUp_;
-        if (maxPerBatch_ > 0) {
+        if (st.maxPerBatch > 0) {
             const int left = std::max(1, st.batches - idx);
             const int need = (st.total - st.issued + left - 1) / left;
-            allow = std::max(allow, std::min(need, maxPerBatch_));
+            allow = std::max(allow, std::min(need, st.maxPerBatch));
         }
         return allow;
     }
@@ -304,7 +342,11 @@ class DsSpreadPacer {
     // full `batch_` WMMAs wide whatever WMMA index the barrier it waits behind sits at (the plan
     // counts `batches` the same way).
     int batchOf(const Stage& st, int wmmaIssued) const {
-        return std::max(0, wmmaIssued - st.start) / batch_;
+        const int idx = std::max(0, wmmaIssued - st.start) / st.batch;
+        // MergeTail: the WMMAs of the short remainder belong to the last batch until the stage ends.
+        if (st.spacing == Spacing::MergeTail && wmmaIssued < st.end)
+            return std::min(idx, st.batches - 1);
+        return idx;
     }
 
     // A stage that has not issued a load yet and could only start at `wmmaIssued`, past its planned
@@ -313,7 +355,7 @@ class DsSpreadPacer {
         if (st.issued != 0 || wmmaIssued <= st.start) return;
         st.start = wmmaIssued;
         if (st.end < st.start) st.end = st.start;
-        st.batches = std::max(1, (st.end - st.start + batch_ - 1) / batch_);
+        st.batches = batchesFor(st);
         st.batchIdx = -1;
         st.inBatch = 0;
         st.allow = 0;
