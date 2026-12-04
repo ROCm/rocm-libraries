@@ -176,14 +176,20 @@ class RingPlacement:
 
     **dma_pos**: where a trip issues the next slab's DMA ops. `pre`: before the MFMAs; `mix`: between
     them, spread over the first `dma_spread` of the stream; `post`: after the last MFMA.
+    **guard** applies when only some waves issue DMA. `stream`: the DMA waves and the other waves
+    take two branches, each with the whole MFMA stream (the f8 control, `plr2`). `op`: one MFMA
+    stream, each DMA op in its own branch (the f16 control's ring). Same result, other code.
     """
 
     dma_pos: str = "pre"
     dma_spread: float = 0.0
+    guard: str = "stream"
 
     def __post_init__(self) -> None:
         if self.dma_pos not in ("pre", "mix", "post"):
             raise ValueError(f"dma_pos must be pre, mix or post, got {self.dma_pos!r}")
+        if self.guard not in ("stream", "op"):
+            raise ValueError(f"guard must be stream or op, got {self.guard!r}")
         if not 0.0 <= self.dma_spread <= 1.0:
             raise ValueError(f"dma_spread must be in [0, 1], got {self.dma_spread}")
 
@@ -225,6 +231,18 @@ def _run_with_dma(
             t()
 
     if role_test is None:
+        with_dma(accs)
+        return accs
+    if placement.guard == "op":
+
+        def guarded(t):
+            def run():
+                with b.scf_if(role_test()):
+                    t()
+
+            return run
+
+        dma = [guarded(t) for t in dma]
         with_dma(accs)
         return accs
     branch = b.scf_if_else(role_test(), result_types=[v.type for v in accs])
@@ -285,6 +303,11 @@ class RingPipeline:
         with self.b.scf_if(self.role_test()):
             for t in thunks:
                 t()
+
+    def issue(self, thunks: Sequence[Thunk]) -> None:
+        """Issue DMA thunks that `place_dma` returned outside `run_trip` (for example after the
+        priority drops), guarded by the wave role."""
+        self._issue(thunks)
 
     # -- prologue, trip, drain --------------------------------------------------------------------
     def prologue(self, slab_ops: Callable[[int], Sequence[Thunk]]) -> None:

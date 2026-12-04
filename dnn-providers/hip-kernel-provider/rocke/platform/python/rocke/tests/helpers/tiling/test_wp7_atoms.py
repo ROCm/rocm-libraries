@@ -410,6 +410,13 @@ def test_mid_barrier_ring_role_and_priority():
     b.log.clear()
     accs, _ = ring.trip("k", "s", [Acc()], first, reads, stream, dma)
     assert accs == ["merged"]
+    # Priority wraps MFMA group 0, and group 1 with its DMA branch; the wait and barrier sit outside.
+    first_on, first_off = b.log.index(("prio", 2)), b.log.index(("prio", 0))
+    assert b.log[first_on + 1 : first_off] == ["Mg0.0", "Mg0.1", "Mg0.2", "Mg0.3"]
+    second_on = b.log.index(("prio", 2), first_off)
+    assert b.log[first_off + 1 : second_on] == [("wait", 0, -1), "barrier", ("read", 0)]
+    assert b.log[second_on + 1] == ("ifelse", "dma_wave")
+    assert b.log[-1] == ("prio", 0) and b.log[-2] == "end ifelse"
     assert b.log.count(("prio", 2)) == 2 and b.log.count(("prio", 0)) == 2
     then = b.log[b.log.index("then") + 1 : b.log.index("end then")]
     other = b.log[b.log.index("else") + 1 : b.log.index("end else")]
@@ -531,3 +538,16 @@ def test_atom_dma_pingpong_guards():
         build_atom_dma(1024, 1024, 1024, device=dev, pp_order="read_first")
     with pytest.raises(ValueError, match="dma_pos"):
         build_atom_dma(1024, 1024, 1024, dma_pos="mix", **pp)
+
+
+def test_ring_guard_op_wraps_each_dma_op():
+    log, accs = _trip(RingPlacement("mix", 0.5, guard="op"), role=lambda: "dma_wave")
+    body = log[log.index("barrier") + 1 :]
+    assert accs != ["merged"]  # one stream, no branch with results
+    assert body == [
+        "M0", "M1", ("if", "dma_wave"), "D0", "endif",
+        "M2", "M3", ("if", "dma_wave"), "D1", "endif",
+        "M4", "M5", "M6", "M7",
+    ]  # fmt: skip
+    with pytest.raises(ValueError, match="guard"):
+        RingPlacement(guard="wave")

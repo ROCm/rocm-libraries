@@ -1874,14 +1874,23 @@ def run_general(
     elif cfg.pop("atom_dma", False):
         from .tiling_gemm_atom_dma import build_atom_dma as builder
 
-        # The atom kernel takes the die count from the device profile.
-        cfg.pop("dma", None)
-        cfg.pop("xcds", None)
+        if not cfg.pop("dma", True):
+            # select_config picks the register-staged kernel: K is not a multiple of 64.
+            raise ValueError(
+                f"atom_dma is the LDS-DMA kernel: K must be a multiple of 64 -- K={K}"
+            )
         if "device" not in cfg:
             from rocke.dispatch.device_profile import device_profile
             from rocke.runtime.hip_module import get_device_arch
 
             cfg["device"] = device_profile(get_device_arch(0) or arch)
+        # The atom kernel takes the die count from the device profile.
+        xcds = cfg.pop("xcds", None)
+        if xcds is not None and xcds != cfg["device"].xcd_count:
+            raise ValueError(
+                f"atom_dma takes the die count from device= ({cfg['device'].xcd_count}), "
+                f"not xcds={xcds}"
+            )
     elif cfg.pop("k64", False):
         from .tiling_gemm_gfx942 import build_gfx942_gemm_k64 as builder
     elif cfg.pop("gfx942", False):

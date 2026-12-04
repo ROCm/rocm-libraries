@@ -94,6 +94,37 @@ def test_atom_dma_keeps_the_hot_loop_and_the_resources(shape, cfg, tmp_path):
     assert res_a == res_c
 
 
+# (shape, control cfg, atom cfg): the knobs whose names differ (control `pace` -> atom `dma_pos`).
+PAIRS = [
+    (
+        (2048, 2048, 2048),
+        dict(BASE, pace="end", mac_prio=2),
+        dict(BASE, dma_pos="post", mac_prio=2),
+    ),
+    (
+        (2048, 2048, 2048),
+        dict(BASE, pace="mix", dma_spread=0.3, dma_waves=2, mac_prio=1),
+        dict(BASE, dma_pos="mix", dma_spread=0.3, dma_waves=2, mac_prio=1),
+    ),
+    (
+        (2048, 2048, 2048),
+        dict(BASE, dma_waves=2, mac_prio=2),
+        dict(BASE, dma_waves=2, mac_prio=2),
+    ),
+]
+
+
+@pytest.mark.parametrize("shape,ctl,atom", PAIRS, ids=lambda v: str(v)[:48])
+def test_atom_dma_keeps_the_hot_loop_of_the_placements(shape, ctl, atom, tmp_path):
+    try:
+        loop_c, res_c = _build(build_dma_gemm, shape, ctl, tmp_path, "ctl")
+        loop_a, res_a = _build(build_atom_dma, shape, atom, tmp_path, "atom")
+    except FileNotFoundError as exc:  # no llvm-objdump on this host
+        pytest.skip(str(exc))
+    assert _canon(loop_a.lines) == _canon(loop_c.lines)
+    assert res_a == res_c
+
+
 def _gpu_arch():
     hip = pytest.importorskip(
         "rocke.runtime.hip_module", reason="rocke HIP runtime required"

@@ -31,6 +31,19 @@ def test_index_matches_the_host_value(sw):
             assert tile.index(b, row, chunk, "element") == tile.element(row, chunk)
 
 
+@pytest.mark.parametrize("dtype", [F16, FP8E4M3], ids=["f16", "fp8"])
+@pytest.mark.parametrize("sw", SWIZZLES, ids=lambda s: s.formula() + f"/{s.row_bytes}")
+def test_both_index_forms_match_the_host_value(sw, dtype):
+    from rocke.core.ir import type_bytes
+
+    tile = make_lds_tile(64, sw.row_bytes // type_bytes(dtype), dtype, sw)
+    b = NumBuilder(0)
+    for row in range(64):
+        for chunk in range(sw.chunks):
+            for form in ("chunk", "element"):
+                assert tile.index(b, row, chunk, form) == tile.element(row, chunk)
+
+
 def test_index_form_is_checked():
     tile = make_lds_tile(64, 64, F16, XorSwizzle(128, 0, 0))
     with pytest.raises(ValueError, match="xor_on"):

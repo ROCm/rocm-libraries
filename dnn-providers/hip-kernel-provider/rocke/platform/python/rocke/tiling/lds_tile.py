@@ -130,13 +130,14 @@ class LdsTile:
             raise ValueError(f"xor_on must be 'chunk' or 'element', got {xor_on!r}")
         f = self.xor_value(b, row)
         e = self.chunk_elems
-        if xor_on == "chunk":
+        if xor_on == "chunk":  # emit order of the parent commit: row term first
             phys = chunk if f is None else b.xor(chunk, f)
-            elem = b.mul(phys, b.const_i32(e))
-        else:
-            elem = b.mul(chunk, b.const_i32(e))
-            if f is not None:
-                elem = b.xor(elem, b.shl(f, b.const_i32(_log2(e))) if e > 1 else f)
+            return b.add(
+                b.mul(row, b.const_i32(self.cols)), b.mul(phys, b.const_i32(e))
+            )
+        elem = b.mul(chunk, b.const_i32(e))
+        if f is not None:
+            elem = b.xor(elem, b.shl(f, b.const_i32(_log2(e))) if e > 1 else f)
         return b.add(b.mul(row, b.const_i32(self.cols)), elem)
 
     def row_offset(self, rows: int) -> int:

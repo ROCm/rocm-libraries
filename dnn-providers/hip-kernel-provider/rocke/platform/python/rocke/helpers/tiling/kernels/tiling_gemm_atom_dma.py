@@ -131,8 +131,11 @@ def build_atom_dma(
                 "pass a RingPlacement either as placement= or as dma_pos/dma_spread"
             )
         if placement is None:
+            # The control's ring guards each DMA op of a DMA wave; plr2 branches the whole stream.
             placement = RingPlacement(
-                dma_pos or ("mix" if schedule == "plr2" else "pre"), dma_spread
+                dma_pos or ("mix" if schedule == "plr2" else "pre"),
+                dma_spread,
+                "stream" if schedule == "plr2" else "op",
             )
     if peel and schedule != "plr2":
         raise ValueError("peel applies to schedule='plr2' only")
@@ -421,9 +424,14 @@ def build_atom_dma(
             groups = [read_group(cur, kk) for kk in range(k_sub)]
             if mac_prio:
                 priority(b, mac_prio)
-            accs = ring.run_trip(pending, mfma_stream(groups), list(acc_vals))
+            post = placement.dma_pos == "post"
+            accs = ring.run_trip(
+                [] if post else pending, mfma_stream(groups), list(acc_vals)
+            )
             if mac_prio:
                 priority(b, 0)
+            if post:  # after the priority drops, as the control's pace="end"
+                ring.issue(pending)
             b.scf_yield(*accs)
         ring.drain()
         res = list(outer.results)[:n_acc]
