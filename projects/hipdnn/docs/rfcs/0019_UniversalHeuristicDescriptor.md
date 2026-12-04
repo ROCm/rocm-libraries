@@ -1847,12 +1847,15 @@ feature-semantics revision covers that half of the contract.
   refusing.
 - **A test enforces it.** The golden FLOP and feature values sit beside an assertion on the revision, so
   changing a golden value fails until the revision and the assertion move together.
-- **A re-stamp is offline and proven.** `uhd_gen restamp-semantics` moves a model's recorded revision
+- **A re-stamp is offline and proven.** `uhd_gen restamp` moves a model's recorded revision
   forward without retraining only when the features it reads, through its signature or its label (a
   `tflops` label reads `$graph.flops`), cannot have moved: it reads none of the features the
   revisions in between changed, or two corpora of its graphs collected at the two revisions publish
   every one of them identically. The proof is kept in the ignored `trained_against["x-restamps"]`;
-  the runtime check stays exact equality.
+  the runtime check stays exact equality. As a last resort before retraining, `--force --reason`
+  re-stamps a model the proof does not cover, but only one that still loads (its descriptor
+  provenance holds and its signature still hashes to its `features_hash`), and records
+  `proof: "forced"` with the reason and what was not proven.
 
 ---
 

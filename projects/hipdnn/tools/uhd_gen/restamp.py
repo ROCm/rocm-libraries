@@ -1,7 +1,8 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Re-stamp an L1 model's `selector_revision`, only with proof the change leaves what it
-measured valid.
+"""Re-stamp a model's recorded revisions -- an L1 model's `selector_revision`, any model's
+`feature_semantics_revision` -- only with proof the change leaves what it measured valid, or,
+as a last resort, with `--force --reason` when the model still loads.
 
 The loader refuses any L1 model whose recorded `trained_against.selector_revision` is not the
 build's exactly, so every edit to an engine's selector inputs expires its shipped models,
@@ -12,7 +13,14 @@ auditable: it compares the selector document the model was trained under with th
 build produces and rewrites the recorded revision only when a rule proves every change
 irrelevant. Anything else is refused, with each change explained and what to do instead, in
 order: retrain, teach this tool a rule, stop hashing the input, or restamp by hand. The
-runtime rule stays exact.
+runtime rule stays exact. The feature semantics axis (restamp_semantics.py) is judged in the
+same run, and the model is written once, only when every axis that moved passes.
+
+`--force --reason` re-stamps what is not proven harmless, recording `proof: "forced"`, the
+reason and what was not proven, so the model loads again until it is retrained. It never
+stamps a model the loader would still refuse: the descriptor provenance must hold and the
+features signature must still hash to the model's `features_hash` under the build's
+evaluator.
 
 One rule set per kind of selector:
 
@@ -44,12 +52,25 @@ import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
+from .features import compute_features_hash, resolve_feature_evaluator
 from .immediate import read_corpus, validate_binding, validate_model
+from .provenance import (
+    FEATURE_SEMANTICS_REVISION,
+    ProvenanceError,
+    compare_provenance,
+)
 from .ranking_metrics import is_valid_metric_value, ranking_metric
 
 logger = logging.getLogger(__name__)
 
-REPORT_SCHEMA = "uhd_gen.restamp_report/2"
+REPORT_SCHEMA = "uhd_gen.restamp_report/3"
+SELECTOR_MEMBER = "selector_revision"
+DEFAULT_THRESHOLDS = {
+    "max_median_change": 0.03,
+    "outlier_change": 0.10,
+    "max_outlier_fraction": 0.05,
+    "min_graphs": 30,
+}
 RECORD_MEMBER = "x-restamps"
 
 GENERIC_KIND = "generic-untuned-v1"
@@ -895,7 +916,7 @@ def measure_parity(
 # --------------------------------------------------------------------------------------
 
 
-def advice(report: dict, kind: str) -> list[dict]:
+def advice(report: dict, kind: str, parity_failed: bool) -> list[dict]:
     """The remedies for a refused restamp, in the order to consider them."""
     refused = sorted(
         {
@@ -904,7 +925,7 @@ def advice(report: dict, kind: str) -> list[dict]:
             if not g["restampable"]
         }
     )
-    if report["parity"] is not None and report["problems"]:
+    if parity_failed:
         refused.append("measured parity failed")
     native = kind == NATIVE_KIND
     retrain = (
@@ -1007,24 +1028,30 @@ def _write_model(path: Path, text: str, document: dict) -> None:
 
 def restamp(
     model_path: Path,
-    selector_before: Path,
-    selector_after: Path,
+    selector_before: Path | None = None,
+    selector_after: Path | None = None,
     *,
+    semantics_to: int | None = None,
     rows_before: Path | None = None,
     rows_after: Path | None = None,
     arch: str | None = None,
-    thresholds: dict,
+    thresholds: dict | None = None,
+    feature_evaluator: str | Path | None = None,
+    force: bool = False,
+    reason: str | None = None,
     write: bool,
 ) -> dict:
-    """Judge a restamp and, if it passes and `write`, perform it. Returns the report."""
+    """Judge every revision axis that moved and, if all pass and `write`, re-stamp them in one
+    write. Returns the report."""
+    thresholds = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     report = {
         "schema": REPORT_SCHEMA,
         "passed": False,
         "already_current": False,
         "written": False,
         "model": str(model_path),
-        "selector_before": str(selector_before),
-        "selector_after": str(selector_after),
+        "selector_before": None if selector_before is None else str(selector_before),
+        "selector_after": None if selector_after is None else str(selector_after),
         "engine": None,
         "kind": None,
         "from": None,
@@ -1033,19 +1060,28 @@ def restamp(
         "proof": None,
         "parity": None,
         "verified": {"before": None, "after": None},
+        "semantics": None,
+        "forced": False,
+        "reason": reason if force else None,
+        "unproven": [],
+        "breaks": [],
         "problems": [],
         "advice": [],
     }
     try:
-        _judge(
+        _restamp(
             report,
             Path(model_path),
             selector_before,
             selector_after,
+            semantics_to,
             rows_before,
             rows_after,
             arch,
             thresholds,
+            feature_evaluator,
+            force,
+            reason,
             write,
         )
     except (RestampError, ValueError, OSError) as error:
@@ -1054,8 +1090,116 @@ def restamp(
     return report
 
 
-def _judge(
+@dataclass
+class _Axis:
+    """One revision member that moved: its history entry and what it left unproven."""
+
+    member: str
+    entry: dict
+    unproven: list[str]
+    #: The after selector document (selector axis only), for the provenance check.
+    after: Dump | None = None
+
+
+def _restamp(
     report,
+    model_path,
+    selector_before,
+    selector_after,
+    semantics_to,
+    rows_before,
+    rows_after,
+    arch,
+    thresholds,
+    feature_evaluator,
+    force,
+    reason,
+    write,
+) -> None:
+    if force and not (reason and reason.strip()):
+        raise RestampError(
+            "--force needs --reason: say why the model is re-stamped without proof"
+        )
+    if (selector_before is None) != (selector_after is None):
+        raise RestampError(
+            "pass both --selector-before and --selector-after, or neither"
+        )
+    text = model_path.read_text(encoding="utf-8")
+    model = json.loads(text)
+
+    # Judge every axis before writing anything: a model is never half re-stamped.
+    axes: list[_Axis] = []
+    if selector_before is not None:
+        try:
+            axis = _judge_selector(
+                report,
+                model,
+                model_path,
+                Path(selector_before),
+                Path(selector_after),
+                rows_before,
+                rows_after,
+                arch,
+                thresholds,
+            )
+        except (RestampError, ValueError, OSError) as error:
+            report["problems"].append(str(error))
+        else:
+            if axis is not None:
+                axes.append(axis)
+    if model.get("features_signature"):
+        try:
+            axis = _judge_semantics(
+                report, model, semantics_to, rows_before, rows_after, thresholds
+            )
+        except (RestampError, ValueError, OSError) as error:
+            report["problems"].append(str(error))
+        else:
+            if axis is not None:
+                axes.append(axis)
+
+    report["unproven"] = [item for axis in axes for item in axis.unproven]
+    if report["problems"]:
+        return
+    if not axes:
+        report["already_current"] = True
+        return
+    if report["unproven"] and not force:
+        report["problems"] += report["unproven"]
+        return
+
+    forced = [axis for axis in axes if axis.unproven]
+    if forced:
+        report["forced"] = True
+        report["breaks"] = _breaks(model, forced, feature_evaluator)
+        if report["breaks"]:
+            report["problems"] += report["breaks"]
+            return
+        report["advice"] = []
+        for axis in forced:
+            axis.entry["proof"] = "forced"
+            axis.entry["reason"] = reason
+            axis.entry["unproven"] = list(axis.unproven)
+            # Without rows nothing was compared: name what the model reads instead.
+            if "compared" in axis.entry and "identity" not in axis.entry:
+                axis.entry["reads"] = axis.entry.pop("compared")
+
+    if not write:
+        return
+    trained = model["trained_against"]
+    history = trained.setdefault(RECORD_MEMBER, [])
+    if not isinstance(history, list):
+        raise RestampError(f"trained_against.{RECORD_MEMBER} is not an array")
+    for axis in axes:
+        history.append(axis.entry)
+        trained[axis.member] = axis.entry["to"]
+    _write_model(model_path, text, model)
+    report["written"] = True
+
+
+def _judge_selector(
+    report,
+    model,
     model_path,
     selector_before,
     selector_after,
@@ -1063,10 +1207,10 @@ def _judge(
     rows_after,
     arch,
     thresholds,
-    write,
-) -> None:
-    text = model_path.read_text(encoding="utf-8")
-    model = json.loads(text)
+) -> _Axis | None:
+    """The selector axis, without writing: None when the model is already at the after
+    revision. An input that cannot be judged raises; what is not proven is `unproven`.
+    """
     try:
         metric = validate_model(model)
     except ValueError as error:
@@ -1108,8 +1252,7 @@ def _judge(
             f"of UED {_ued_id(after.selector)}; pass that engine's documents"
         )
     if recorded == after.revision:
-        report["already_current"] = True
-        return
+        return None
     if before.revision != recorded:
         drift = (
             " If that document is from the right build, this tool's serializer "
@@ -1130,28 +1273,27 @@ def _judge(
     changes, kind = classify_changes(before.selector, after.selector)
     report["changes"] = group_changes(changes)
     refused = [group for group in report["changes"] if not group["restampable"]]
+    unproven = []
     if refused:
-        report["problems"].append(
+        unproven.append(
             f"{sum(g['count'] for g in refused)} change(s) in {len(refused)} group(s) are "
             "not covered by a rule of this tool"
         )
-        report["advice"] = advice(report, kind)
-        return
-    if not changes:
+        report["advice"] = advice(report, kind, parity_failed=False)
+    elif not changes:
         raise RestampError(
             "the two selector documents are identical, yet their revisions differ; one "
             "file does not describe the revision it names"
         )
-
-    if kind == GENERIC_KIND:
+    elif kind == GENERIC_KIND:
         report["proof"] = "identity-preserving"
+    elif rows_before is None or rows_after is None:
+        unproven.append(
+            f"{len(changes)} host source change(s) need measured parity: pass "
+            "--rows-before (the engine's L1 corpus at the old revision) and "
+            "--rows-after (at the new one, over the same graphs)"
+        )
     else:
-        if rows_before is None or rows_after is None:
-            raise RestampError(
-                f"{len(changes)} host source change(s) need measured parity: pass "
-                "--rows-before (the engine's L1 corpus at the old revision) and "
-                "--rows-after (at the new one, over the same graphs)"
-            )
         summary, problems = measure_parity(
             read_corpus(Path(rows_before)),
             read_corpus(Path(rows_after)),
@@ -1164,14 +1306,13 @@ def _judge(
         )
         report["parity"] = summary
         if problems:
-            report["problems"] += problems
-            report["advice"] = advice(report, kind)
-            return
-        report["proof"] = "measured-parity"
+            unproven += problems
+            report["advice"] = advice(report, kind, parity_failed=True)
+        else:
+            report["proof"] = "measured-parity"
 
-    if not write:
-        return
     entry = {
+        "member": SELECTOR_MEMBER,
         "from": before.revision,
         "to": after.revision,
         "proof": report["proof"],
@@ -1182,13 +1323,82 @@ def _judge(
     }
     if report["parity"] is not None:
         entry["parity"] = report["parity"]
-    history = trained.setdefault(RECORD_MEMBER, [])
-    if not isinstance(history, list):
-        raise RestampError(f"trained_against.{RECORD_MEMBER} is not an array")
-    history.append(entry)
-    trained["selector_revision"] = after.revision
-    _write_model(model_path, text, model)
-    report["written"] = True
+    return _Axis(SELECTOR_MEMBER, entry, unproven, after)
+
+
+def _judge_semantics(
+    report, model, semantics_to, rows_before, rows_after, thresholds
+) -> _Axis | None:
+    """The feature semantics axis, without writing: None when the model is current."""
+    from . import restamp_semantics
+
+    sub = restamp_semantics.judge(
+        model,
+        target=(
+            restamp_semantics.LATEST_REVISION if semantics_to is None else semantics_to
+        ),
+        rows_before=rows_before,
+        rows_after=rows_after,
+        min_graphs=thresholds["min_graphs"],
+    )
+    report["semantics"] = sub
+    if sub["from"] == sub["to"]:
+        return None
+    entry = {
+        "member": FEATURE_SEMANTICS_REVISION,
+        "from": sub["from"],
+        "to": sub["to"],
+        "proof": sub["proof"],
+        "compared": sub["reads"],
+    }
+    if sub["identity"] is not None:
+        entry["identity"] = sub["identity"]
+    return _Axis(FEATURE_SEMANTICS_REVISION, entry, list(sub["problems"]))
+
+
+def _breaks(model: dict, forced: list[_Axis], feature_evaluator) -> list[str]:
+    """Why a forced re-stamp would still leave a model the loader refuses: never forceable."""
+    breaks = []
+    for axis in forced:
+        if axis.after is None or not isinstance(axis.after.selector.get("ued"), dict):
+            continue
+        document = axis.after.selector
+        actual = {
+            key: document[key]
+            for key in ("ued", "kmd", "kmds", "umd")
+            if key in document
+        }
+        actual["selector_revision"] = axis.after.revision
+        stamped = {**model["trained_against"], "selector_revision": axis.after.revision}
+        try:
+            compare_provenance(stamped, actual)
+        except ProvenanceError as error:
+            breaks.append(f"the loader would still disable the model: {error}")
+    signature = model.get("features_signature")
+    if signature:
+        try:
+            evaluator = resolve_feature_evaluator(feature_evaluator)
+        except ValueError as error:
+            raise RestampError(
+                "--force must check that the model's features still resolve under this "
+                f"build, but no feature evaluator was found; pass --feature-evaluator: {error}"
+            ) from error
+        try:
+            computed = compute_features_hash(
+                signature, model.get("categorical_encoding"), evaluator
+            )
+        except (ValueError, OSError) as error:
+            breaks.append(
+                f"the model's features_signature does not resolve under this build: {error}"
+            )
+        else:
+            if computed != model.get("features_hash"):
+                breaks.append(
+                    f"the model's features_signature hashes to {computed} under this build, "
+                    f"not its recorded features_hash {model.get('features_hash')}; the "
+                    "loader would refuse it"
+                )
+    return breaks
 
 
 def format_report(report: dict) -> str:
@@ -1196,9 +1406,27 @@ def format_report(report: dict) -> str:
     lines = []
     if report["passed"] and report["already_current"]:
         return f"{report['model']} already records the current revision; nothing to do."
+    if report["passed"] and report["forced"]:
+        verb = "RE-STAMPED" if report["written"] else "WOULD BE RE-STAMPED (no --write)"
+        lines.append(f"FORCED: {report['model']} {verb} WITHOUT PROOF.")
+        lines.append(f"  reason: {report['reason']}")
+        lines.append("  not proven:")
+        lines += [f"    - {item}" for item in report["unproven"]]
+        lines.append(
+            "  The model loads, but its estimates may not hold for this build: retrain it."
+        )
+        lines.append("")
     if report["passed"]:
         verb = "re-stamped" if report["written"] else "would be re-stamped (no --write)"
-        lines.append(f"{report['model']} {verb} ({report['proof']}).")
+        proofs = []
+        if report["to"] and report["from"] != report["to"]:
+            proofs.append(f"selector_revision: {report['proof'] or 'forced'}")
+        semantics = report["semantics"]
+        if semantics and semantics["from"] != semantics["to"]:
+            proofs.append(
+                f"feature_semantics_revision: {semantics['proof'] or 'forced'}"
+            )
+        lines.append(f"{report['model']} {verb} ({'; '.join(proofs)}).")
     else:
         lines.append(f"REFUSED: {report['model']} is not re-stamped.")
     for label, key in (
@@ -1209,6 +1437,22 @@ def format_report(report: dict) -> str:
     ):
         if report[key]:
             lines.append(f"  {label:<7}{report[key]}")
+    semantics = report["semantics"]
+    if semantics and semantics["from"] != semantics["to"]:
+        lines.append(
+            f"  feature semantics revision {semantics['from']} -> {semantics['to']}; "
+            + (
+                f"reads changed feature(s) {', '.join(semantics['reads'])}"
+                if semantics["reads"]
+                else "reads no changed feature"
+            )
+        )
+        if semantics["identity"]:
+            identity = semantics["identity"]
+            lines.append(
+                f"  identity over {identity['graphs']} graphs: {identity['moved']} moved, "
+                f"{identity['unmatched']} unmatched"
+            )
     if report["changes"]:
         restampable = sum(g["count"] for g in report["changes"] if g["restampable"])
         refused = sum(g["count"] for g in report["changes"] if not g["restampable"])
@@ -1258,31 +1502,35 @@ def format_report(report: dict) -> str:
 
 
 def add_restamp_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "model", help="the L1 model's heuristic.uhd.json in the source tree"
-    )
+    parser.add_argument("model", help="the model's .uhd.json in the source tree")
     parser.add_argument(
         "--selector-before",
-        required=True,
         metavar="DOCUMENT",
-        help="selector document of a build at the revision the model records "
-        "(<build>/selector_revisions/<engine>.<arch>.selector.json, written by the census)",
+        help="selector document of a build at the selector revision the L1 model records "
+        "(<build>/selector_revisions/<engine>.<arch>.selector.json, written by the "
+        "census); with --selector-after, re-stamps selector_revision",
     )
     parser.add_argument(
         "--selector-after",
-        required=True,
         metavar="DOCUMENT",
         help="selector document of the build to bind the model to",
     )
     parser.add_argument(
+        "--semantics-to",
+        type=int,
+        metavar="REVISION",
+        help="the feature semantics revision to bind to (default: this uhd_gen's newest)",
+    )
+    parser.add_argument(
         "--rows-before",
         metavar="CORPUS",
-        help="the engine's L1 corpus at the old revision (native source changes)",
+        help="rows at the old revision: the engine's L1 corpus (native selector source "
+        "changes) or rows of the model's graphs (changed features it reads)",
     )
     parser.add_argument(
         "--rows-after",
         metavar="CORPUS",
-        help="the engine's L1 corpus at the new revision, over the same graphs",
+        help="the same graphs' rows at the new revision",
     )
     parser.add_argument(
         "--arch",
@@ -1291,26 +1539,42 @@ def add_restamp_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--max-median-change",
         type=float,
-        default=0.03,
+        default=DEFAULT_THRESHOLDS["max_median_change"],
         help="Largest median |ln(after/before)| of the label (default 0.03)",
     )
     parser.add_argument(
         "--outlier-change",
         type=float,
-        default=0.10,
+        default=DEFAULT_THRESHOLDS["outlier_change"],
         help="A graph whose |ln(after/before)| exceeds this is an outlier (default 0.10)",
     )
     parser.add_argument(
         "--max-outlier-fraction",
         type=float,
-        default=0.05,
+        default=DEFAULT_THRESHOLDS["max_outlier_fraction"],
         help="Largest fraction of matched graphs that may be outliers (default 0.05)",
     )
     parser.add_argument(
         "--min-graphs",
         type=int,
-        default=30,
-        help="Fewest graphs valid at both revisions that parity may rest on (default 30)",
+        default=DEFAULT_THRESHOLDS["min_graphs"],
+        help="Fewest graphs in both corpora that parity or identity may rest on "
+        "(default 30)",
+    )
+    parser.add_argument(
+        "--feature-evaluator",
+        metavar="PATH",
+        help="hipdnn_uhd_features, to check under --force that the model's features "
+        "still hash to its features_hash (default: found as train and promote find it)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="last resort before retraining: re-stamp what is not proven harmless, "
+        "recording proof 'forced'; never stamps a model the loader would still refuse",
+    )
+    parser.add_argument(
+        "--reason", help="why the re-stamp is forced (required with --force)"
     )
     parser.add_argument("--report", metavar="JSON", help="write the report here")
     parser.add_argument(
@@ -1323,8 +1587,9 @@ def add_restamp_arguments(parser: argparse.ArgumentParser) -> None:
 def run_restamp(args: argparse.Namespace) -> int:
     report = restamp(
         Path(args.model),
-        Path(args.selector_before),
-        Path(args.selector_after),
+        Path(args.selector_before) if args.selector_before else None,
+        Path(args.selector_after) if args.selector_after else None,
+        semantics_to=args.semantics_to,
         rows_before=Path(args.rows_before) if args.rows_before else None,
         rows_after=Path(args.rows_after) if args.rows_after else None,
         arch=args.arch,
@@ -1334,6 +1599,9 @@ def run_restamp(args: argparse.Namespace) -> int:
             "max_outlier_fraction": args.max_outlier_fraction,
             "min_graphs": args.min_graphs,
         },
+        feature_evaluator=args.feature_evaluator,
+        force=args.force,
+        reason=args.reason,
         write=args.write,
     )
     if args.report:
