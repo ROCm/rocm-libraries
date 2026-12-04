@@ -240,7 +240,7 @@ TEST_F(CuCountFallbackTest, CpxAndSpxIndependent)
 TEST(PersistentDataParallelTest, UsesHardwareCuCount)
 {
     ContractionSolution solution;
-    solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::DataParallel;
     solution.sizeMapping.macroTile             = TensileLite::dim3(128, 128, 1);
     solution.sizeMapping.depthU                = 64;
@@ -259,7 +259,7 @@ TEST(PersistentDataParallelTest, UsesHardwareCuCount)
 TEST(PersistentDataParallelTest, FixedGridOverridesHardwareCuCount)
 {
     ContractionSolution solution;
-    solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::DataParallel;
     solution.sizeMapping.macroTile             = TensileLite::dim3(128, 128, 1);
     solution.sizeMapping.depthU                = 64;
@@ -278,7 +278,7 @@ TEST(PersistentDataParallelTest, FixedGridOverridesHardwareCuCount)
 TEST(PersistentDataParallelTest, DoesNotRequestPartialWorkspace)
 {
     ContractionSolution solution;
-    solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::DataParallel;
     solution.sizeMapping.streamKAtomic         = 0;
     solution.sizeMapping.macroTile             = TensileLite::dim3(256, 256, 1);
@@ -356,7 +356,7 @@ namespace
     void initStreamK5Solution(ContractionSolution& solution)
     {
         solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::Hybrid;
+        solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::Hybrid;
         solution.sizeMapping.macroTile         = TensileLite::dim3(128, 128, 1);
         solution.sizeMapping.depthU            = 64;
         solution.sizeMapping.workGroupSize     = TensileLite::dim3(256, 1, 1);
@@ -393,7 +393,7 @@ namespace
                                    size_t               depthU)
     {
         solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::Hybrid;
+        solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::Hybrid;
         solution.sizeMapping.macroTile         = macroTile;
         solution.sizeMapping.depthU            = depthU;
         solution.sizeMapping.workGroupSize     = TensileLite::dim3(16, 16, 1);
@@ -420,7 +420,7 @@ namespace
         pack.tiles        = problem.getNumTiles(solution.sizeMapping, 1);
         pack.itersPerTile = std::max(size_t{1}, problem.getItersPerTile(solution.sizeMapping));
 
-        if(solution.sizeMapping.workAssignment == TensileLite::WorkAssignment::Hybrid)
+        if(solution.sizeMapping.workAssignment == TensileLite::StreamK::WorkAssignment::Hybrid)
         {
             pack.effectiveDynamic = solution.streamK5EffectiveDynamic(problem, hardware);
             pack.reduction        = pack.effectiveDynamic ? origami::reduction_t::tree
@@ -446,14 +446,14 @@ namespace
             assert(pAMDGPU != nullptr);
             // The same helper generateSingleCall() packs from, so this mirror
             // cannot drift from the arithmetic it claims to reproduce.
-            const StreamKStaticSplit split
-                = streamKStaticSplit(pack.tiles,
-                                     pack.itersPerTile,
-                                     pack.grid,
-                                     pAMDGPU->skFullTiles,
-                                     solution.sizeMapping.isPersistentDataParallel());
-            pack.skTiles      = split.skTiles;
-            pack.skItersPerWG = split.skItersPerWG;
+            const StreamK::Static::Split split
+                = StreamK::Static::computeSplit(pack.tiles,
+                                                pack.itersPerTile,
+                                                pack.grid,
+                                                pAMDGPU->skFullTiles,
+                                                solution.sizeMapping.isPersistentDataParallel());
+            pack.skTiles      = split.args.skTiles;
+            pack.skItersPerWG = split.args.itersPerWG;
         }
 
         return pack;
@@ -462,7 +462,7 @@ namespace
     void initEquality512Solution(ContractionSolution& solution, int streamK)
     {
         solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::WorkAssignment::Hybrid : TensileLite::WorkAssignment::StaticGrid);
+        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::StreamK::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::StreamK::WorkAssignment::Hybrid : TensileLite::StreamK::WorkAssignment::StaticGrid);
         solution.sizeMapping.macroTile          = TensileLite::dim3(64, 64, 1);
         solution.sizeMapping.depthU             = 16;
         solution.sizeMapping.workGroupSize      = TensileLite::dim3(256, 1, 1);
@@ -621,7 +621,7 @@ TEST(StreamKSmCountTargetTest, SmCountTargetChangesReductionAndGrid)
     // streamK=3 on the gfx950 analytical device (256 CUs), k_split_aware selector.
     StreamK5AnalyticalEnv env;
     env.solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-    env.solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    env.solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     env.device.persistentDynamicGrid         = static_cast<int>(origami::grid_selection_t::k_split_aware);
 
     // Make smCountTarget the sole grid budget source (AMDGPU defaults, explicit).
@@ -696,12 +696,11 @@ TEST(StreamK5WorkspaceRegressionTest, QueryAndLaunchAgreeForDynamicMode)
     env.solution.sizeMapping.workspaceSizePerElemC = 4;
     env.solution.sizeMapping.streamKAtomic         = 0;
 
-    // Pick M/N so tiles % grid != 0 (partial tiles exist).
+    // Pick M/N so tiles % grid != 0.
     // macroTile=128x128 → tiles = ceil(M/128)*ceil(N/128).
     // 4096x4224: tiles = 32*33 = 1056, grid = min(1056, 256) = 256,
-    // 1056 % 256 != 0 → partial workspace required. K spans several depthU
-    // iterations per tile, without which a workgroup's range would cover whole
-    // tiles only and there would be no partials to size.
+    // 1056 % 256 != 0, yet every dynamic work item is a whole tile, so there
+    // are no partials to size, with any workspace.
     auto problem = makeGemmProblem(4096, 4224, 512);
     problem.setParams().setStreamKTileSchedulingMode(1); // ON (dynamic)
     problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
@@ -715,15 +714,19 @@ TEST(StreamK5WorkspaceRegressionTest, QueryAndLaunchAgreeForDynamicMode)
     auto   reduction = env.solution.getSKReduction(problem, env.device);
     size_t grid      = env.solution.getSKGrid(problem, env.device, tiles, reduction);
 
-    ASSERT_NE(tiles % grid, 0u) << "Need partial tiles for this test";
+    ASSERT_NE(tiles % grid, 0u) << "Need tiles % grid != 0 for this test";
 
-    size_t ws = env.solution.requiredWorkspaceSize(problem, env.device);
-    EXPECT_GT(ws, 0u) << "Dynamic mode with partial tiles must request workspace";
+    for(size_t workspace : {std::numeric_limits<size_t>::max(), size_t{0}})
+    {
+        problem.setWorkspaceSize(workspace);
+        size_t ws = env.solution.requiredWorkspaceSize(problem, env.device);
+        EXPECT_EQ(ws, 0u) << "Whole dynamic tiles write no partials";
 
-    // The workspace must cover the partial tiles. Query and launch agree
-    // because both size it from partialTileSize(grid).
-    EXPECT_GE(ws, env.solution.partialTileSize(grid))
-        << "Workspace must cover at least partialTileSize(grid)";
+        // Query and launch agree, and the launch keeps the dynamic grid.
+        const auto launch = env.solution.resolvePersistentSettings(problem, env.device);
+        EXPECT_EQ(launch.workspaceBytes, ws);
+        EXPECT_EQ(launch.grid, grid) << "no fallback to grid = tiles";
+    }
 }
 
 TEST(StreamK5WorkspaceRegressionTest, StaticModeWorkspaceIsPartialTilesOnly)
@@ -747,7 +750,7 @@ TEST(StreamK5WorkspaceRegressionTest, StaticModeWorkspaceIsPartialTilesOnly)
     if(tiles % grid == 0)
         GTEST_SKIP() << "No partial tiles for this config";
 
-    // The other half of the reserve-or-not rule (streamKStraddlesTiles in
+    // The other half of the reserve-or-not rule (StreamK::straddlesTiles in
     // ContractionSolution.cpp): a workgroup has to be able to stop part-way
     // through a tile. Asserted rather than skipped, so a later change to K or
     // depthU cannot quietly put this case back in the whole-tile regime, where
@@ -769,9 +772,11 @@ TEST(StreamK5WorkspaceRegressionTest, SufficientWorkspacePreventsDPFallback)
     env.solution.sizeMapping.workspaceSizePerElemC = 4;
     env.solution.sizeMapping.streamKAtomic         = 0;
 
-    // Use dimensions and a K that produce partial tiles.
-    auto problem = makeGemmProblem(4096, 4224, 512);
-    problem.setParams().setStreamKTileSchedulingMode(1); // ON (dynamic)
+    // Use dimensions and a K that produce partial tiles on the static path
+    // (see StaticModeWorkspaceIsPartialTilesOnly); the dynamic path reserves
+    // partials only for split tiles, fitted to the workspace.
+    auto problem = makeGemmProblem(4096, 4224, 128);
+    problem.setParams().setStreamKTileSchedulingMode(0); // OFF (static)
 
     size_t wsNeeded = env.solution.requiredWorkspaceSize(
         [&] {
@@ -792,8 +797,8 @@ TEST(StreamK5WorkspaceRegressionTest, SufficientWorkspacePreventsDPFallback)
         << "full amount (not 0 from DP fallback). ws=" << wsActual << " needed=" << wsNeeded;
 
     // Providing one byte less must trigger fallback (returns 0 for SK partial).
-    auto problemShort = makeGemmProblem(4096, 4224, 512);
-    problemShort.setParams().setStreamKTileSchedulingMode(1);
+    auto problemShort = makeGemmProblem(4096, 4224, 128);
+    problemShort.setParams().setStreamKTileSchedulingMode(0);
     problemShort.setWorkspaceSize(wsNeeded - 1);
     size_t wsShort = env.solution.requiredWorkspaceSize(problemShort, env.device);
     EXPECT_EQ(wsShort, 0u) << "With workspace < required, must fall back (return 0 for partial)";
@@ -848,46 +853,12 @@ TEST(Sk3Sk5OffPartition512Test, NativeSk3MatchesSk5OffHostPack)
 // slice of an 8-XCD gfx942) is likewise rejected. The host excludes such a
 // solution from selection (streamKDynamicQueueSupported wired into
 // softwarePredicate) and warns once instead of silently degrading. The
-// production predicates live in a .cpp anonymous namespace, so -- like
-// computeStreamKHostPack above -- this test mirrors them over a hip::HipAMDGPU
-// mock (6 -> reject, 4 -> reject, 8 -> allow, unknown -> allow). Not run on
-// real MI300A silicon.
+// XCD gate (StreamK::Dynamic::queueUnsupported) is called directly over a
+// hip::HipAMDGPU mock (6 -> reject, 4 -> reject, 8 -> allow, unknown -> allow).
+// Not run on real MI300A silicon.
 // ===========================================================================
 namespace
 {
-    // Mirror of the anonymous-namespace helper in ContractionSolution.cpp
-    // (streamKBakedQueueCount): the baked per-XCD queue count comes from
-    // origami's per-arch XCD count. Kept in lockstep with the production code.
-    inline size_t streamKBakedQueueCountRef(Hardware const& hardware)
-    {
-        auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
-        if(hipAMDGPU == nullptr || hipAMDGPU->analyticalHardware == nullptr)
-            return 0;
-        try
-        {
-            return origami::hardware_t::get_default_num_xcds(hipAMDGPU->analyticalHardware->arch);
-        }
-        catch(std::exception const&)
-        {
-            return 0;
-        }
-    }
-
-    // Byte-for-byte mirror of the anonymous-namespace numeric predicate in
-    // ContractionSolution.cpp (streamKDynamicQueueUnsupported). Kept in lockstep
-    // with the production code; if that predicate changes, update this too.
-    // Unknown hardware (not a HipAMDGPU, no analytical hardware, or no baked
-    // per-XCD queue count) is treated as UNSUPPORTED (returns true).
-    inline bool streamKDynamicQueueUnsupportedRef(Hardware const& hardware)
-    {
-        auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
-        if(hipAMDGPU == nullptr || hipAMDGPU->analyticalHardware == nullptr)
-            return true;
-        size_t baked  = streamKBakedQueueCountRef(hardware);
-        size_t numXCD = hipAMDGPU->analyticalHardware->NUM_XCD;
-        return baked == 0 || numXCD == 0 || (numXCD & (numXCD - 1)) != 0 || numXCD != baked;
-    }
-
     // Mirror of ContractionSolution::streamKDynamicQueueSupported(). Returns
     // true when the solution is SELECTABLE, false when it must be EXCLUDED
     // (dynamic-queue / work-stealing on a non-power-of-two XCD device). streamK
@@ -899,7 +870,7 @@ namespace
     {
         if(streamK != 4 && streamK != 5)
             return true;
-        if(!streamKDynamicQueueUnsupportedRef(hardware))
+        if(!StreamK::Dynamic::queueUnsupported(hardware))
             return true;
         const bool dynamicQueue = (streamK == 4) || (streamK == 5 && effectiveDynamic);
         return !dynamicQueue; // dynamic-queue on non-pow2 XCD -> excluded
@@ -938,8 +909,9 @@ namespace
     class TestSolutionIterator : public Client::SolutionIterator
     {
     public:
-        explicit TestSolutionIterator(std::shared_ptr<Hardware> hardware)
-            : SolutionIterator(nullptr, std::move(hardware), false)
+        explicit TestSolutionIterator(std::shared_ptr<Hardware> hardware,
+                                      bool                      printRejectedPredicates = false)
+            : SolutionIterator(nullptr, std::move(hardware), false, printRejectedPredicates)
         {
         }
 
@@ -968,7 +940,7 @@ TEST(StreamKDynamicQueueXcdGateTest, RejectsMi300aSixXcd)
 {
     hip::HipAMDGPU  mi300a = makeGfx942DeviceWithXcd(6);
     Hardware const& hw     = mi300a;
-    EXPECT_TRUE(streamKDynamicQueueUnsupportedRef(hw))
+    EXPECT_TRUE(StreamK::Dynamic::queueUnsupported(hw))
         << "MI300A (NUM_XCD=6, not a power of two) must flag the dynamic-queue "
            "work-stealing path as unsupported";
 }
@@ -977,7 +949,7 @@ TEST(StreamKDynamicQueueXcdGateTest, AllowsMi300xEightXcd)
 {
     hip::HipAMDGPU  mi300x = makeGfx942DeviceWithXcd(8);
     Hardware const& hw     = mi300x;
-    EXPECT_FALSE(streamKDynamicQueueUnsupportedRef(hw))
+    EXPECT_FALSE(StreamK::Dynamic::queueUnsupported(hw))
         << "MI300X (NUM_XCD=8, power of two) must keep the dynamic-queue path";
 }
 
@@ -988,9 +960,9 @@ TEST(StreamKDynamicQueueXcdGateTest, RejectsGfx942FourXcdPowerOfTwoButMismatched
     // (8) and the fixed Q=8 masking would mis-map queues. Must be rejected.
     hip::HipAMDGPU  gfx942Cpx = makeGfx942DeviceWithXcd(4);
     Hardware const& hw        = gfx942Cpx;
-    EXPECT_EQ(streamKBakedQueueCountRef(hw), 8u)
+    EXPECT_EQ(StreamK::Dynamic::bakedQueueCount(hw), 8u)
         << "gfx942 must bake origami's per-arch XCD count (8)";
-    EXPECT_TRUE(streamKDynamicQueueUnsupportedRef(hw))
+    EXPECT_TRUE(StreamK::Dynamic::queueUnsupported(hw))
         << "gfx942 with NUM_XCD=4 (power of two but != baked 8) must be rejected";
 }
 
@@ -999,7 +971,7 @@ TEST(StreamKDynamicQueueXcdGateTest, AllowsGfx950EightXcd)
     // gfx950 (local MI355X) analytical hardware advertises 8 XCDs.
     hip::HipAMDGPU  gfx950 = makeHipDeviceWithAnalytical(makeGfx950AnalyticalHardware());
     Hardware const& hw     = gfx950;
-    EXPECT_FALSE(streamKDynamicQueueUnsupportedRef(hw))
+    EXPECT_FALSE(StreamK::Dynamic::queueUnsupported(hw))
         << "gfx950 (NUM_XCD=8) must keep the dynamic-queue work-stealing path";
 }
 
@@ -1016,7 +988,7 @@ TEST(StreamKDynamicQueueXcdGateTest, MissingAnalyticalHardwareIsUnsupported)
     noAnalytical.deviceName    = "test-gfx942-no-analytical";
     Hardware const& hwNoAnalyt = noAnalytical;
     ASSERT_EQ(noAnalytical.analyticalHardware, nullptr);
-    EXPECT_TRUE(streamKDynamicQueueUnsupportedRef(hwNoAnalyt))
+    EXPECT_TRUE(StreamK::Dynamic::queueUnsupported(hwNoAnalyt))
         << "Missing analyticalHardware (unknown NUM_XCD) must be treated as unsupported";
     // And the selection predicate must therefore EXCLUDE the dynamic-queue
     // solution (SK4) while keeping non-dynamic-queue solutions selectable.
@@ -1090,6 +1062,44 @@ TEST(StreamKDynamicQueueXcdGateTest, ClientIteratorFiltersOnlyUnsupportedDynamic
         << "The topology guard must retain static StreamK coverage on MI300A";
 }
 
+// The predicate evaluation of a rejected solution (debugEval) is logged only with
+// the client's print-rejected-predicates option, even at a log level that would
+// print it; the solution is rejected either way.
+TEST(SolutionIteratorPredicateDumpTest, DumpOnlyWithOption)
+{
+    auto hardware = std::make_shared<hip::HipAMDGPU>(makeGfx942DeviceWithXcd(8));
+    auto problem  = makeGemmProblem(512, 512, 512);
+
+    ContractionSolution problemRejected;
+    problemRejected.problemPredicate
+        = std::make_shared<Predicates::False<ContractionProblemGemm>>();
+    ContractionSolution hardwareRejected;
+    hardwareRejected.hardwarePredicate = std::make_shared<Predicates::False<Hardware>>();
+
+    for(bool printRejectedPredicates : {false, true})
+    {
+        for(ContractionSolution* solution : {&problemRejected, &hardwareRejected})
+        {
+            TestSolutionIterator iterator(hardware, printRejectedPredicates);
+            std::ostringstream   logOutput;
+            auto reporter = std::make_shared<Client::LogReporter>(
+                Client::LogLevel::Debug,
+                std::initializer_list<std::string>{Client::ResultKey::Validation},
+                logOutput,
+                false,
+                false);
+            iterator.setReporter(reporter);
+
+            EXPECT_FALSE(iterator.accepts(*solution, problem, true));
+            bool dumped = logOutput.str().find("FalsePred") != std::string::npos;
+            EXPECT_EQ(dumped, printRejectedPredicates)
+                << (solution == &problemRejected ? "problem" : "hardware")
+                << " predicate, print-rejected-predicates=" << printRejectedPredicates << ", log:\n"
+                << logOutput.str();
+        }
+    }
+}
+
 // ===========================================================================
 // StreamKFlagBound -- the bound getSKGrid puts on a Stream-K grid.
 //
@@ -1149,7 +1159,7 @@ TEST(StreamKFlagBound, DynamicQueueGridStopsBeforeTheNextBlock)
 {
     StreamK5AnalyticalEnv env;
     env.solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-    env.solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::DynamicWorkQueue;
+    env.solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::DynamicWorkQueue;
     pinGridToWholeFlagRegion(env);
     auto problem = makeFlagBoundProblem();
 
@@ -1162,7 +1172,7 @@ TEST(StreamKFlagBound, StaticGridKeepsTheWholeBlock)
     // work-queue prefix would cost it grid it is entitled to.
     StreamK5AnalyticalEnv env;
     env.solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-    env.solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    env.solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     pinGridToWholeFlagRegion(env);
     auto problem = makeFlagBoundProblem();
 
@@ -1340,7 +1350,7 @@ TEST_P(DataParallelLaunchLimitsTest, PackedGridFitsHipWorkItemLimit)
     // geometry. The additional workgroup sizes check the HIP limit's scaling.
     initBenchStreamK5Solution(solution, TensileLite::dim3(32, 32, 1), 16);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.workAssignment = WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.workGroupSize = param.workGroup;
     solution.sizeMapping.matrixInstruction = {16, 16, 4, 1};
     solution.sizeMapping.workGroupMapping = 1;

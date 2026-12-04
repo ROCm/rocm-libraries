@@ -36,6 +36,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/GpuGenericTargets.hpp>
+#include <hipdnn_plugin_sdk/NumericalNote.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
@@ -317,12 +318,15 @@ struct DescriptorVersion
 
 /// The UKD version this build reads. Named here as well as in the UKD row, which reads
 /// these, because an inline kernel gates against them from above where FILE_TYPES is
-/// assembled. 1.1 added `sources`: a 1.0 reader skips such a file at the version gate, and
-/// parseKernelDescriptor() refuses the key under a document that still declares 1.0.
+/// assembled. 1.1 added `sources` and 1.2 a packed source's `identity`: an older reader skips
+/// such a file at the version gate, and parseKernelDescriptor() refuses the key under a
+/// document that declares an older minor.
 inline constexpr int UKD_VERSION_MAJOR = 1;
-inline constexpr int UKD_VERSION_MINOR = 1;
+inline constexpr int UKD_VERSION_MINOR = 2;
 /// The first UKD minor that may carry `sources`.
 inline constexpr int UKD_SOURCES_MINOR = 1;
+/// The first UKD minor whose packed sources may carry `identity`.
+inline constexpr int UKD_IDENTITY_MINOR = 2;
 
 /// Parses `<major>.<minor>` as two separate integers, not a decimal fraction: RFC 0020
 /// §11.1 compares them as integers, so `1.10` is newer than `1.9` -- reading the field as
@@ -351,19 +355,20 @@ inline DescriptorVersion parseDescriptorVersion(const std::string& text, const s
     return version;
 }
 
-/// Checks that a `sha256` value has the shape `hashlib.sha256(...).hexdigest()` produces:
+/// Checks that the value of @p key has the shape `hashlib.sha256(...).hexdigest()` produces:
 /// exactly 64 characters of `[0-9a-f]`. Lowercase only -- the packer emits nothing else.
 ///
 /// A maintainability guard, not a security control: descriptor and archive travel together,
 /// so anyone able to substitute one can rewrite the other. What it catches is a truncated,
 /// misspelled, or wrong-algorithm digest, at parse time and with a locator.
-inline void requireSha256Shape(const std::string& text, const std::string& where)
+inline void
+    requireSha256Shape(const std::string& text, const std::string& key, const std::string& where)
 {
     const auto isLowerHex
         = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
     if(text.size() != 64 || !std::all_of(text.begin(), text.end(), isLowerHex))
     {
-        fail("key 'sha256' in " + where
+        fail("key '" + key + "' in " + where
              + " must be 64 lowercase hex characters, as sha256 hexdigest, not '" + text + "'");
     }
 }
@@ -546,6 +551,10 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     {
         return UhdAdapter::CUSTOM_LIBRARY;
     }
+    if(text == "mlp_data")
+    {
+        return UhdAdapter::MLP_DATA;
+    }
     if(text == "linear_data")
     {
         return UhdAdapter::LINEAR_DATA;
@@ -553,7 +562,8 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     // `onnx` (RFC 0019 §7) is rejected by name: makeUhdAdapter cannot build it, so a
     // descriptor naming it would silently rank by declared order.
     fail("unknown or unsupported UHD adapter '" + text + "' in " + where
-         + " (expected static_order, native, tree_data, table, linear_data or custom_library)");
+         + " (expected static_order, native, tree_data, table, linear_data, mlp_data or "
+           "custom_library)");
 }
 
 inline MatchScope matchScopeFromString(const std::string& text, const std::string& where)
@@ -605,6 +615,33 @@ inline int32_t behaviorNoteFromString(const std::string& text, const std::string
         return HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE;
     }
     fail("unknown behavior note '" + text + "' in " + where);
+}
+
+/// Numerical notes are authored as names and mapped here to their transport values.
+/// A descriptor may declare any of the ten cuDNN numerical-note names, lowercase and
+/// exact-match; an unknown name is a parse error.
+inline int32_t numericalNoteFromString(const std::string& text, const std::string& where)
+{
+    static constexpr std::array<std::pair<std::string_view, int32_t>, 10> NOTES = {{
+        {"tensor_core", HIPDNN_NUMERICAL_NOTE_TENSOR_CORE},
+        {"down_convert_inputs", HIPDNN_NUMERICAL_NOTE_DOWN_CONVERT_INPUTS},
+        {"reduced_precision_reduction", HIPDNN_NUMERICAL_NOTE_REDUCED_PRECISION_REDUCTION},
+        {"fft", HIPDNN_NUMERICAL_NOTE_FFT},
+        {"nondeterministic", HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC},
+        {"winograd", HIPDNN_NUMERICAL_NOTE_WINOGRAD},
+        {"winograd_tile_4x4", HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_4x4},
+        {"winograd_tile_6x6", HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_6x6},
+        {"winograd_tile_13x13", HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_13x13},
+        {"strict_nan_prop", HIPDNN_NUMERICAL_NOTE_STRICT_NAN_PROP},
+    }};
+    for(const auto& [name, value] : NOTES)
+    {
+        if(text == name)
+        {
+            return value;
+        }
+    }
+    fail("unknown numerical note '" + text + "' in " + where);
 }
 
 /// nlohmann reports an unsigned literal above INT64_MAX as an integer, and get<int64_t>()
@@ -752,6 +789,8 @@ inline HeuristicDescriptor parseHeuristicDescriptor(const nlohmann::json& root,
         // Validated by the common UHD parser; opaque here and only compared for equality.
         heuristic.trainedAgainstSelectorRevision
             = config.trainedAgainst.value("selector_revision", std::string{});
+        heuristic.trainedAgainstCodegenRevision
+            = config.trainedAgainst.value("codegen_revision", std::string{});
     }
     if(config.trainedAgainst.contains("ued"))
     {
@@ -1145,12 +1184,20 @@ inline EngineDescriptor parseEngineDescriptor(const nlohmann::json& root, const 
         engine.behaviorNotes.push_back(behaviorNoteFromString(note, where));
     }
 
-    // Carried as authored text, not mapped to an enum like the behavior notes above:
-    // hipDNN has no numerical-note vocabulary yet, so there is nothing to map onto and
-    // nothing reads these. They are parsed because RFC 0020 §4.2 makes them a legal field
-    // and rejecting a conforming UED is worse than holding a string nobody asks for.
-    engine.numericalNotes = optionalStringArray(root, "numerical_notes", where);
-    requireNoDuplicates(engine.numericalNotes, "numerical note", where);
+    // An absent key leaves numericalNotes unset (no claim); an authored list, even an
+    // empty one, is the engine's explicit claim.
+    if(root.contains("numerical_notes"))
+    {
+        const auto numericalNotes = optionalStringArray(root, "numerical_notes", where);
+        requireNoDuplicates(numericalNotes, "numerical note", where);
+        std::vector<int32_t> mapped;
+        mapped.reserve(numericalNotes.size());
+        for(const auto& note : numericalNotes)
+        {
+            mapped.push_back(numericalNoteFromString(note, where));
+        }
+        engine.numericalNotes = std::move(mapped);
+    }
 
     // The graph schema this engine's descriptors were authored against. Absent leaves
     // the struct's baseline default, so an engine declaring nothing behaves as it did
@@ -1303,7 +1350,8 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "toc_key",
                       "symbol",
                       "sha256",
-                      "signature"},
+                      "signature",
+                      "identity"},
                      where);
 
     KernelSource source;
@@ -1326,15 +1374,21 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
     else if(source.kind == KernelSourceKind::KPACK)
     {
         // All five are mandatory: the packager emits them together, and an adapter needs
-        // every one of them to name a code object and vouch for it. Only sha256 and
-        // signature are checked past non-empty, and only for shape -- see
+        // every one of them to name a code object and vouch for it. Only sha256, signature
+        // and the optional identity are checked past non-empty, and only for shape -- see
         // requireSha256Shape and requireKernelSignature.
         source.library = requireString(root, "library", where);
         source.tocKey = requireString(root, "toc_key", where);
         source.symbol = requireString(root, "symbol", where);
         source.sha256 = requireString(root, "sha256", where);
-        requireSha256Shape(source.sha256, where);
+        requireSha256Shape(source.sha256, "sha256", where);
         source.signature = requireKernelSignature(root, where);
+        // Optional: the packager stamps it only on a code object it compiled from rocKE IR.
+        if(root.contains("identity"))
+        {
+            source.identity = requireString(root, "identity", where);
+            requireSha256Shape(source.identity, "identity", where);
+        }
     }
     else
     {
@@ -1391,7 +1445,7 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         std::string entryWhere = where;
         entryWhere += " launch '";
         entryWhere += name;
-        entryWhere += "'";
+        entryWhere += '\'';
         auto source = parseKernelSource(item.value(), entryWhere);
         if(source.kind != KernelSourceKind::KPACK)
         {
@@ -1436,21 +1490,34 @@ inline KernelDescriptor parseKernelDescriptor(const nlohmann::json& root,
                "(several launches), "
              + std::string(hasSource ? "not both" : "and carries neither"));
     }
-    if(hasSources)
-    {
+    const auto requireMinor = [&](int minor, const std::string& carried) {
         const auto version
             = parseDescriptorVersion(requireString(root, "version", entryLabel), entryLabel);
-        if(version.minor < UKD_SOURCES_MINOR)
+        if(version.minor < minor)
         {
-            fail(where + " carries 'sources', which needs UKD " + std::to_string(UKD_VERSION_MAJOR)
-                 + "." + std::to_string(UKD_SOURCES_MINOR) + "; its version says "
-                 + std::to_string(version.major) + "." + std::to_string(version.minor));
+            fail(where + " carries " + carried + ", which needs UKD "
+                 + std::to_string(UKD_VERSION_MAJOR) + "." + std::to_string(minor)
+                 + "; its version says " + std::to_string(version.major) + "."
+                 + std::to_string(version.minor));
         }
+    };
+    if(hasSources)
+    {
+        requireMinor(UKD_SOURCES_MINOR, "'sources'");
         kernel.sources = parseKernelSources(root.at("sources"), where + " sources");
     }
     else
     {
         kernel.source = parseKernelSource(root.at("kernel_source"), where + " kernel_source");
+    }
+    const auto identified
+        = !kernel.source.identity.empty()
+          || std::any_of(kernel.sources.begin(), kernel.sources.end(), [](const auto& launch) {
+                 return !launch.second.identity.empty();
+             });
+    if(identified)
+    {
+        requireMinor(UKD_IDENTITY_MINOR, "a source 'identity'");
     }
 
     if(const auto it = root.find("metadata"); it != root.end())
@@ -1602,7 +1669,7 @@ inline void addPackKernelEntry(KernelDescriptorPack& pack,
         message += kernel->name;
         message += "' in ";
         message += where;
-        message += " ";
+        message += ' ';
         message += violation;
         fail(message);
     }
@@ -2120,7 +2187,7 @@ inline constexpr std::array FILE_TYPES{
              }},
     FileType{SUFFIX_UHD,
              1,
-             1,
+             uhd::parser_detail::UHD_VERSION_MINOR,
              false,
              [](DescriptorCatalog& c, const DescriptorFile& f) {
                  insertCatalogEntry(
@@ -3341,10 +3408,11 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         const auto provenanceError = [&](const HeuristicDescriptor& model,
                                          const std::string& arch,
                                          const SlotDescriptorSet* slot) {
-            auto reason = slotted ? detail::slottedProvenanceError(
-                                        model, arch, engine, set.slots, slot, set.matchers)
-                                  : detail::provenanceError(
-                                        model, arch, &engine, schema, set.packs, set.matchers);
+            const auto reason = slotted
+                                    ? detail::slottedProvenanceError(
+                                          model, arch, engine, set.slots, slot, set.matchers)
+                                    : detail::provenanceError(
+                                          model, arch, &engine, schema, set.packs, set.matchers);
             return reason.empty() ? uhd::featureSemanticsMismatch(model.featuresSignature,
                                                                   model.trainedAgainstJson)
                                   : reason;
