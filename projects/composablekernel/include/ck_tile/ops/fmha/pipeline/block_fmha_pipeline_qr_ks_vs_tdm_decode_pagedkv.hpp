@@ -81,8 +81,12 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
 
     // Dynamic Q (see detail::problem_dynamic_q_v): bf16 Q is quantized per row to fp8 ahead of
     // the loops, and the row's dequant scale joins scale_s on the scores.
-    static constexpr bool kDynamicQ     = detail::problem_dynamic_q_v<Problem>;
-    static constexpr float kQFp8Max     = 448.f;  // the e4m3 maximum
+    static constexpr bool kDynamicQ = detail::problem_dynamic_q_v<Problem>;
+    static constexpr float kQFp8Max = 448.f; // the e4m3 maximum
+#if defined(__HIP_DEVICE_COMPILE__)
+    // 448 is the maximum of OCP e4m3
+    static_assert(numeric_traits<fp8_t>::f8_interpret == fp8_interpretation::E4M3_OCP);
+#endif
     static constexpr float kQScaleFloor = 1e-20f; // keeps rcp(scale) finite on a zero row
 
     static constexpr const char* name = "qr_tdm_decode_pagedkv";

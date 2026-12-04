@@ -172,6 +172,22 @@ struct FmhaFwdSplitKVKernel
                                                            FmhaPipeline::kM0,
                                                            kBlockSize>;
     static_assert(kMaxClusterSplits == ClusterCombiner<int>::kMaxShares);
+    // The combine takes whole rows of one kN1 tile (see GetTileIndex), the partials share the
+    // workspace the kernel addresses in ODataType, and the stores of the rows drop those past
+    // the head group through the row padding.
+    static_assert(
+        !kClusterCombine ||
+            []() {
+                if constexpr(kClusterCombine)
+                    return FmhaPipeline::kN1 <= ClusterCombiner<>::kMaxHeadDim &&
+                           FmhaPipeline::kN1 % ClusterCombiner<>::kDimsPerThread == 0;
+                else
+                    return true;
+            }(),
+        "cluster combine: kN1 head dims at most kMaxHeadDim, in whole stores");
+    static_assert(!kClusterCombine ||
+                      (kPadSeqLenQ && !kPadHeadDimV && std::is_same_v<ODataType, OaccDataType>),
+                  "cluster combine: padded rows, unpadded head dims, partials of OaccDataType");
 
     // clang-format off
     template <typename T> struct t2s;

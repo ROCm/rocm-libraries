@@ -34,6 +34,11 @@ struct BlockFmhaSplitKVClusterCombine
     static constexpr index_t kNumThreads = kNumThreads_;
     // workgroups of a cluster, and so shares of a tile's rows, at most
     static constexpr index_t kMaxShares = 16;
+    // A row is combined by kThreadsPerRow threads, each with a 16-byte store of kDimsPerThread
+    // head dims: a row has kMaxHeadDim head dims at most, a multiple of kDimsPerThread.
+    static constexpr index_t kThreadsPerRow = 16;
+    static constexpr index_t kDimsPerThread = 16 / sizeof(FinalODataType);
+    static constexpr index_t kMaxHeadDim    = kThreadsPerRow * kDimsPerThread;
 
     // The workspace of the tile's head group: row 0 of split 0. Strides in elements of
     // OaccDataType and of LSEDataType.
@@ -181,8 +186,8 @@ struct BlockFmhaSplitKVClusterCombine
                                            index_t num_group_rows,
                                            index_t hdim_v)
     {
-        constexpr index_t kDims    = 16 / sizeof(FinalODataType);
-        constexpr index_t kThreads = 16; // per row
+        constexpr index_t kDims    = kDimsPerThread;
+        constexpr index_t kThreads = kThreadsPerRow;
         static_assert(kM0 <= kMaxShares && kNumThreads % kThreads == 0);
         static_assert(std::is_same_v<OaccDataType, float> && std::is_same_v<LSEDataType, float>);
         // rows the block takes at once, and the most a share has

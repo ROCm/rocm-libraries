@@ -46,7 +46,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     using Base::kNWarp;
     using Base::kPadSeqLenK;
     using Base::kQKHeaddim;
-    using Base::kQuantized;
     using Base::kStoreLSE;
     using Base::kSubQKHeaddim;
 
@@ -60,7 +59,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
 
     static constexpr bool kKLoadOnce = true;
 
-    static_assert(detail::is_qr_tdm_pingpong_qkv_v<Problem> && !kQuantized,
+    static_assert(detail::is_qr_tdm_pingpong_qkv_v<Problem> &&
+                      Problem::QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE,
                   "qr_tdm_pingpong: fp16/bf16/fp8 Q/K/V without quantization scales");
     static_assert(!kHasLogitsSoftCap && !Problem::kHasDropout,
                   "qr_tdm_pingpong: softcap/dropout require the basic qr_tdm pipeline");
@@ -86,9 +86,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
 
     // Dynamic Q (see detail::problem_dynamic_q_v): bf16 Q is quantized per row to fp8 before the
     // loop, and the row's dequant scale joins scale_s on the scores (see ApplyScaleAndBias).
-    static constexpr bool kDynamicQ     = detail::problem_dynamic_q_v<Problem>;
-    using QInputDataType                = detail::q_input_data_t<Problem>;
-    static constexpr float kQFp8Max     = 448.f;  // the e4m3 maximum
+    static constexpr bool kDynamicQ = detail::problem_dynamic_q_v<Problem>;
+    using QInputDataType            = detail::q_input_data_t<Problem>;
+    static constexpr float kQFp8Max = 448.f; // the e4m3 maximum
+#if defined(__HIP_DEVICE_COMPILE__)
+    // 448 is the maximum of OCP e4m3
+    static_assert((!kFp8P && !kDynamicQ) ||
+                  numeric_traits<fp8_t>::f8_interpret == fp8_interpretation::E4M3_OCP);
+#endif
     static constexpr float kQScaleFloor = 1e-20f; // keeps rcp(scale) finite on a zero row
     static_assert(!kDynamicQ ||
                       (std::is_same_v<QInputDataType, bf16_t> && std::is_same_v<QDataType, fp8_t> &&

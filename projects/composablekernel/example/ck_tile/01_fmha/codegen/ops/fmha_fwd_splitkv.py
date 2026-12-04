@@ -161,8 +161,16 @@ static int cluster_splits(const fmha_fwd_splitkv_args& a)
 {{
 #if CK_TILE_ENABLE_CLUSTER_LAUNCH
     using k_ = fmha_kernel;
+    // split_counters_ptr is sized with kMaxClusterWorkgroups and indexed with kMaxClusterSplits
+    static_assert(k_::kMaxClusterSplits == ck_tile::kMaxClusterWorkgroups);
     // the entries that combine take one query token and no sink
     if(!k_::kClusterCombine || a.max_seqlen_q != 1 || a.o_ptr == nullptr || a.sink_ptr != nullptr)
+        return 0;
+    // the combine addresses the partials of a head group with 32-bit byte offsets
+    const int64_t num_rows   = a.nhead_q / a.nhead_k;
+    constexpr int64_t kLimit = int64_t{{1}} << 29; // elements of 4 bytes
+    if(a.num_splits * int64_t{{a.split_stride_o_acc}} + num_rows * a.nhead_stride_o_acc >= kLimit ||
+       a.num_splits * int64_t{{a.split_stride_lse_acc}} + num_rows * a.nhead_stride_lse_acc >= kLimit)
         return 0;
     const int max_cluster = std::min<int>(ck_tile::get_max_cluster_size(), k_::kMaxClusterSplits);
     if(a.num_splits <= max_cluster)
