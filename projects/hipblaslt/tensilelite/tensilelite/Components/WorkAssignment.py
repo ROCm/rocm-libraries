@@ -8,8 +8,8 @@ from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr, SMEMModifiers, GLOBALModifiers, EXEC, ContinuousRegister, DSModifiers, MemTokenData
 from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
 import abc
-from ..AsmMemoryHelpers import ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, tensorLoadNoopAtomic, \
-    tensorLoadNoopAtomicOn
+from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, \
+    tensorLoadNoopAtomic
 from ..Component import Component
 from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
@@ -51,7 +51,7 @@ def _mailboxNoopAtomicOn(kernel):
     """Whether the work-item mailbox runs the LDS no-op atomic: in a TDMStoreInst kernel with tensor loads the mailbox
     lies in TDM buffer 0, which the tile's first tensor loads write, and only DynamicWorkQueue and Hybrid kernels publish
     work items through it."""
-    return tensorLoadNoopAtomicOn(kernel) and kernel["WorkAssignment"] in ("DynamicWorkQueue", "Hybrid")
+    return isTensorLoadNoopAtomic(kernel) and kernel["WorkAssignment"] in ("DynamicWorkQueue", "Hybrid")
 
 
 def _emitMailboxAddressAndWave0Skip(writer, module, vLocalAddress, skipLabel,
@@ -216,7 +216,7 @@ class WorkAssignment(Component):
         queue = self.kernel["WorkAssignment"] == "DynamicWorkQueue" and not debug
         # The next tile's tensor loads can follow DS stores of this tile on every path into the handoff, a tile that
         # ends without a TDM store included, so each wave runs the no-op atomic ahead of the barrier where there is one.
-        noopAtomic = tensorLoadNoopAtomicOn(kernel)
+        noopAtomic = isTensorLoadNoopAtomic(kernel)
         if not (multiWave or epilogue or cluster or queue):
             if noopAtomic:
                 beforeReentry.add(tensorLoadNoopAtomic(writer, kernel, "before the next tile's tensor loads"))

@@ -157,7 +157,7 @@ def ldsMemTokens(states):
         tokens.update(token for row in states.memTokenLdsDcp.values() for token in row)
     return tokens
 
-def tensorLoadNoopAtomicOn(kernel):
+def isTensorLoadNoopAtomic(kernel):
     """Whether each wave runs the LDS no-op atomic ahead of tensor loads into LDS, before the persistent loop and at the
     persistent tile handoff: in a TDMStoreInst kernel that loads A, B or the sparse metadata with tensor loads. With
     buffer loads the first tensor access of a tile is the TDM load of C or a TDM store, which have no-op atomics of their
@@ -166,7 +166,7 @@ def tensorLoadNoopAtomicOn(kernel):
         kernel.get("enableTDMA") or kernel.get("enableTDMB") or kernel.get("enableTDMMetadata")))
 
 def tensorLoadNoopAtomic(writer, kernel, comment, wait=True):
-    """The LDS no-op atomic ahead of tensor loads into LDS (tensorLoadNoopAtomicOn). Before the persistent loop LDS can
+    """The LDS no-op atomic ahead of tensor loads into LDS (isTensorLoadNoopAtomic). Before the persistent loop LDS can
     still hold DS stores of the work-group that ran before; at the tile handoff it can hold those of the tile that ends,
     on every path, including a tile that ends without a TDM store. The OR goes to LDS dword 0 and names every LDS memory
     token of the kernel, since the tensor loads that follow can write any LDS buffer. s_wait_dscnt 0 completes it: its

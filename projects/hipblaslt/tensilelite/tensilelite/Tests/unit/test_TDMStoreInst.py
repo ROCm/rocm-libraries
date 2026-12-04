@@ -2658,7 +2658,7 @@ def test_wave_start_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler,
   monkeypatch.setattr(kernelWriter, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
   assert _waveStartProblems(emit(True), True, True)
   monkeypatch.undo()
-  monkeypatch.setattr(kernelWriter, "tensorLoadNoopAtomicOn", lambda kernel: True)
+  monkeypatch.setattr(kernelWriter, "isTensorLoadNoopAtomic", lambda kernel: True)
   assert _waveStartProblems(emit(False), False, True)
 
 
