@@ -575,12 +575,15 @@ def test_ga_profile_leaves_shadow_init_default_for_non_mx(dt: str, streamk: bool
 @pytest.mark.parametrize("streamk", [False, True])
 @pytest.mark.parametrize("dt", ["B", "F8", "H"])
 def test_ga_profile_forks_scale_hints_only_for_mx(dt: str, streamk: bool) -> None:
-    """MX problems fork TemporalHintMXSA/MXSB [0, 1]; other problems emit neither."""
+    """MX problems fork TemporalHintMXSA/MXSB [0, 1]; other problems emit neither (flat policy)."""
     cfg = _cfg(arch="gfx1250_96cu", dt=dt, streamk=streamk, library_type="Equality")
+    cfg["TDMFuseHintPolicy"] = "flat"
     params, groups = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     assert not {"TemporalHintMXSA", "TemporalHintMXSB"} & set(params)
     assert not any({"TemporalHintMXSA", "TemporalHintMXSB"} & set(e) for g in groups for e in g)
-    mx, _ = g1250_opt.GFX1250GAParams(_mx_f4_cfg(streamk)).generate_for_size(_SIZE_4096X3072)
+    mx_cfg = _mx_f4_cfg(streamk)
+    mx_cfg["TDMFuseHintPolicy"] = "flat"
+    mx, _ = g1250_opt.GFX1250GAParams(mx_cfg).generate_for_size(_SIZE_4096X3072)
     for name in ("TemporalHintMXSA", "TemporalHintMXSB"):
         assert mx[name].values == [0, 1] and mx[name].active
 
@@ -678,7 +681,9 @@ def test_ga_post_processor_runs_source_swap_split_before_cluster_dim() -> None:
 
 @pytest.mark.parametrize("combo", _GA_COMBOS)
 def test_gfx1250_ga_profile_offers_flat_tdm_fuse(combo: dict) -> None:
-    profile = g1250_opt.GFX1250GAParams(_cfg(**combo))
+    cfg = _cfg(**combo)
+    cfg["TDMFuseHintPolicy"] = "flat"
+    profile = g1250_opt.GFX1250GAParams(cfg)
     ctx = SizeContext(M=128, N=128, B=1, K=128)
     assert profile.tdm_fuse(ctx).values == ([0, 1, 3] if profile._mx_block() else [0, 1])
 
@@ -695,8 +700,10 @@ def test_gfx1250_ga_profile_offers_flat_tdm_fuse(combo: dict) -> None:
     ids=["bf16", "fp16", "fp8", "mxfp8", "mxfp4"],
 )
 def test_gfx1250_ga_profile_offers_tdm_fuse_3_only_for_mx(cfg: dict, expected: list) -> None:
-    """Without MX scales TDMFuse 1-3 issue the same loads, so 3 would only rename 1."""
-    profile = g1250_opt.GFX1250GAParams(_cfg(**cfg))
+    """Without MX scales TDMFuse 1-3 issue the same loads, so 3 would only rename 1 (flat policy)."""
+    c = _cfg(**cfg)
+    c["TDMFuseHintPolicy"] = "flat"
+    profile = g1250_opt.GFX1250GAParams(c)
     assert profile.tdm_fuse(SizeContext(M=128, N=128, B=1, K=128)).values == expected
 
 
@@ -752,8 +759,10 @@ def _tdm(values: list, active: bool = True) -> ForkParameter:
     return ForkParameter(name="TDMFuse", values=values, active=active)
 
 
-def _mx_pp() -> g1250_pp.GFX1250GAPostProcessor:
-    return g1250_pp.GFX1250GAPostProcessor(_mx_f4_cfg())
+def _mx_pp(policy: str = "flat") -> g1250_pp.GFX1250GAPostProcessor:
+    cfg = _mx_f4_cfg()
+    cfg["TDMFuseHintPolicy"] = policy
+    return g1250_pp.GFX1250GAPostProcessor(cfg)
 
 
 def _narrowed(pp, groups: list, tdm: list, lsi=None) -> list:
@@ -821,12 +830,15 @@ def test_tdm_fuse_narrowing_noop(fork: dict) -> None:
 
 
 def test_tdm_fuse_stays_flat_through_cluster_dim_coupling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the flat TDMFuse policy, TDMFuse stays flat even when ClusterDim is coupled."""
     monkeypatch.setattr(
         base_pp.MIDesign,
         "calculate_mfma_parameters",
         lambda _mi: MFMAParameters(MT0=256, MT1=352, TT0=1, TT1=1, WG0=1, WG1=1, MIBlockM=1),
     )
-    pp = _ga_pp()
+    cfg = _cfg(arch="gfx1250", dt="H")
+    cfg["TDMFuseHintPolicy"] = "flat"
+    pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     fork = {
         "TDMFuse": _tdm([0, 1]),
         "ClusterDim": ForkParameter(name="ClusterDim", values=[[1, 1], [2, 1], [2, 2]]),
@@ -869,7 +881,9 @@ def test_interleavable_matches_tensile_mi_wave_groups() -> None:
 
 def test_no_interleavable_mi_narrows_lds_segment_interleave_and_tdm_fuse_0() -> None:
     """Rule C narrows LDSSegmentInterleave to [0]; with no one-wave MI, TDMFuse 0 goes too."""
-    pp = _ga_pp()
+    cfg = _cfg(arch="gfx1250", dt="H")
+    cfg["TDMFuseHintPolicy"] = "flat"
+    pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     fork = {"LDSSegmentInterleave": _lsi([0, 1]), "TDMFuse": _tdm([0, 1])}
     groups = [_mi_entry(_MI_NO_INTERLEAVE)]
     f2, g2 = pp.apply(fork, groups, _LSI_SIZE)
@@ -879,15 +893,10 @@ def test_no_interleavable_mi_narrows_lds_segment_interleave_and_tdm_fuse_0() -> 
 
 @pytest.mark.parametrize("streamk", [False, True])
 def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> None:
-    """Profile output through the full GA post-processor, as the generator runs it.
-
-    MatrixInstruction, SourceSwap and ClusterDim stay coupled in the MI groups;
-    TDMFuse, LDSSegmentInterleave and TemporalHintA/B stay flat, one list each,
-    so the GA can change them without redrawing the MI. TensileLite rejects
-    the combinations that cannot build.
-    """
+    """With flat TDMFuse policy, TDMFuse and hints stay flat through the pipeline."""
     cfg = _cfg(arch="gfx1250_96cu", dt="F4", streamk=streamk, mx=True)
     cfg["ClusterDimPolicy"] = "coupled"
+    cfg["TDMFuseHintPolicy"] = "flat"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_LSI_SIZE)
     groups = [_mi_entry(_MI_32X16), _mi_entry(_MI_NO_INTERLEAVE), _mi_entry(_MI_ONE_WAVE)]
     f2, coupled = g1250_pp.GFX1250GAPostProcessor(cfg).apply(params, groups, _LSI_SIZE)
@@ -908,6 +917,59 @@ def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> 
     ]
     assert len(keys) == len(set(keys))
     assert {k[0] for k in keys} == {tuple(_MI_32X16), tuple(_MI_NO_INTERLEAVE), tuple(_MI_ONE_WAVE)}
+
+
+# ---------------------------------------------------------------------------
+# tdm_fuse_hint_group (@group in the profile, grouped policy default)
+# ---------------------------------------------------------------------------
+
+
+def test_tdm_fuse_hint_group_non_mx() -> None:
+    """Non-MX: 4 group entries as a separate group dimension, THD stays flat."""
+    profile = g1250_opt.GFX1250GAParams(_cfg(dt="H"))
+    params, groups = profile.generate_for_size((128, 128, 1, 128))
+    # TDMFuse and TH A/B not in flat params.
+    assert "TDMFuse" not in params
+    assert "TemporalHintA" not in params and "TemporalHintB" not in params
+    assert params["TemporalHintD"].values == [0, 1]
+    # One group dimension with 4 hint entries.
+    hint_groups = [g for g in groups if g and "TDMFuse" in g[0]]
+    assert len(hint_groups) == 1
+    entries = hint_groups[0]
+    assert len(entries) == 4
+    combos = [(e["TDMFuse"].values[0], e["TemporalHintA"].values[0], e["TemporalHintB"].values[0]) for e in entries]
+    assert combos == [(0, 0, 0), (0, 1, 1), (1, 1, 0), (1, 0, 1)]
+
+
+def test_tdm_fuse_hint_group_mx() -> None:
+    """MX: 12 group entries (TDMFuse 0/1/2/3 × 3), THD stays flat."""
+    cfg = _cfg(arch="gfx1250_96cu", dt="F4", mx=True)
+    profile = g1250_opt.GFX1250GAParams(cfg)
+    params, groups = profile.generate_for_size((128, 128, 1, 128))
+    assert "TDMFuse" not in params
+    for name in ("TemporalHintA", "TemporalHintB", "TemporalHintMXSA", "TemporalHintMXSB"):
+        assert name not in params
+    assert params["TemporalHintD"].values == [0, 1]
+    hint_groups = [g for g in groups if g and "TDMFuse" in g[0]]
+    assert len(hint_groups) == 1
+    entries = hint_groups[0]
+    assert len(entries) == 12
+    fuse_values = sorted(set(e["TDMFuse"].values[0] for e in entries))
+    assert fuse_values == [0, 1, 2, 3]
+    for e in entries:
+        assert all(name in e for name in ("TemporalHintA", "TemporalHintB",
+                                           "TemporalHintMXSA", "TemporalHintMXSB"))
+
+
+def test_tdm_fuse_hint_group_flat_policy_keeps_flat_params() -> None:
+    """With flat policy, TDMFuse and TH stay as flat fork params."""
+    cfg = _cfg(dt="H")
+    cfg["TDMFuseHintPolicy"] = "flat"
+    profile = g1250_opt.GFX1250GAParams(cfg)
+    params, groups = profile.generate_for_size((128, 128, 1, 128))
+    assert "TDMFuse" in params
+    assert "TemporalHintA" in params and "TemporalHintB" in params
+    assert not any(g for g in groups if g and "TDMFuse" in g[0])
 
 
 # ---------------------------------------------------------------------------

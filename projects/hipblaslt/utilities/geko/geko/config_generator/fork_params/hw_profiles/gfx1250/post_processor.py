@@ -260,6 +260,9 @@ class _GFX1250TDMFuseNarrowing:
         mi_groups: GroupDimension,
         ctx: SizeContext,
     ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
+        # Skip when the grouped policy handles TDMFuse/TH instead.
+        if getattr(self, "config", {}).get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return fork_params, mi_groups
         fp = fork_params.get("TDMFuse")
         if fp is None or not fp.active or not isinstance(fp.values, list) or not mi_groups:
             return fork_params, mi_groups
@@ -436,16 +439,12 @@ class _GFX1250ClusterDimCoupling:
 
 # Base order is load-bearing. ``BasePostProcessor.__init__`` collects steps by
 # walking ``reversed(type(self).__mro__)``, so the LAST base listed contributes
-# its steps FIRST. _GFX1250ClusterDimCoupling is listed first so it runs last,
-# on the final, de-duplicated MI groups. Before it, in run order:
-# _GFX1250TDMFuseNarrowing, which runs after the geometry narrowing so Rule C
-# has already dropped an LDSSegmentInterleave=1 that no MI can build, and
-# _GFX1250SourceSwapSplit, which repeats every MI entry once per SourceSwap
-# value right before the coupling, so the coupling ranks each entry on the tile
-# it builds. TDMFuse, LDSSegmentInterleave and TemporalHintA/B stay flat. The
-# steps therefore run as: _GFX1250GeometryNarrowing, _GFX1250DropMIGroupGSU,
-# _GFX1250TDMFuseNarrowing, _GFX1250SourceSwapSplit,
-# _GFX1250ClusterDimCoupling.
+# its steps FIRST. Run order:
+#   _GFX1250GeometryNarrowing, _GFX1250DropMIGroupGSU,
+#   _GFX1250TDMFuseNarrowing (flat TDMFuseHintPolicy only; no-op when grouped),
+#   _GFX1250SourceSwapSplit, _GFX1250ClusterDimCoupling.
+# With the default "grouped" TDMFuseHintPolicy, TDMFuse/TH are emitted as a
+# separate group dimension by the profile's tdm_fuse_hint_group @group method.
 class GFX1250GAPostProcessor(
     GFX1250GAOrigamiPolicy,
     _GFX1250ClusterDimCoupling,
