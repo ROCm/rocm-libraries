@@ -127,7 +127,7 @@ Tests:
   function: syrk_ex
   precision: *half_precision_real_out_compute_syrk_ex
   uplo: [ U, L ]
-  transA: [ N ] # A is NxK; the overflow is in the C workspace copy
+  transA: [ N ] # A is NxK; the overflow is in the C NxN workspace copy
   matrix_size:
     - { N:  50000, lda:  50000, K:  4, ldc:  50000 }
   alpha_beta:
