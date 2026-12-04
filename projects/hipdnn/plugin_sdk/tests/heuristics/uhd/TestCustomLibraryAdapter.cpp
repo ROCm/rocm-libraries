@@ -40,7 +40,7 @@ std::string libraryHash()
     std::ifstream file(getTestScorerLibPath(), std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     EXPECT_FALSE(bytes.empty()) << "the test scorer library is missing: " << getTestScorerLibPath();
-    return sha256(bytes);
+    return hipdnn_data_sdk::utilities::sha256Hex(bytes);
 }
 
 /// Loads @p symbol from the test scorer library, declaring the library's real digest.
