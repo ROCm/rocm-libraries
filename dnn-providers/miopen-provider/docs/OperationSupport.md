@@ -123,7 +123,8 @@ The following table lists all operations currently supported in hipDNN:
 > FP16 uses MIOpen's native arithmetic: small sigmoid and tanh derivatives, leaky slopes and clip
 > bounds below FP16 resolution can round to zero. Sigmoid and tanh recompute the forward result on
 > the plugin's MIOpen handle, so [MIOpen issue 16023](https://github.com/ROCm/rocm-libraries/issues/16023)
-> can give wrong gradients after another activation shape with the same cache key ran on it.
+> applies: after another activation shape with the same cache key ran on that handle, the recompute
+> can run that shape's cached kernel and write past the scratch, or give wrong gradients.
 
 > [!NOTE]
 > **ReLU parameters:** An unset `relu_lower_clip` is treated as 0, an unset `relu_upper_clip` as no
