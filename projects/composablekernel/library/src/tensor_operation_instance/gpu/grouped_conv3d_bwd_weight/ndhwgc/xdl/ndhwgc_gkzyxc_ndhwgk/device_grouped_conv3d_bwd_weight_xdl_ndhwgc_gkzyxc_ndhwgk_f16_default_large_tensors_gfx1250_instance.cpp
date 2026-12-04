@@ -25,11 +25,12 @@ void add_device_grouped_conv3d_bwd_weight_xdl_ndhwgc_gkzyxc_ndhwgk_f16_default_l
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_f16_large_tensor_gfx1250_instances<
+        device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_large_tensor_gfx1250_instances<
             3,
             NDHWGC,
             GKZYXC,
             NDHWGK,
+            F16,
             ConvBwdWeightDefault>{});
 }
 
