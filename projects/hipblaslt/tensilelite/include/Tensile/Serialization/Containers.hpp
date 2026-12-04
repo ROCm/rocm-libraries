@@ -207,6 +207,8 @@ namespace TensileLite
 
         TENSILE_SERIALIZE_VECTOR(true, TensileLite::MLPClassification::ResBlock);
 
+        TENSILE_SERIALIZE_VECTOR(false, TensileLite::Predicates::Contraction::MeshRegion);
+
         template <typename IO>
         struct SequenceTraits<std::vector<TensileLite::CustomArgDefinition>, IO>
             : public DefaultSequenceTraits<std::vector<TensileLite::CustomArgDefinition>, IO, false>

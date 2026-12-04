@@ -279,14 +279,55 @@ namespace
             std::make_shared<StubTopLibrary>(makeSolution("equality", 1))));
 
         lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
-            makeRowPredicate(std::make_shared<Predicates::Contraction::PredictionMatching>()),
-            std::make_shared<StubTopLibrary>(makeSolution("prediction", 2))));
+            makeRowPredicate(std::make_shared<Predicates::Contraction::MeshBasedMatching>()),
+            std::make_shared<StubTopLibrary>(makeSolution("meshbased", 2))));
 
         lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
-            makeRowPredicate(std::make_shared<Predicates::Contraction::MeshBasedMatching>()),
-            std::make_shared<StubTopLibrary>(makeSolution("meshbased", 3))));
+            makeRowPredicate(std::make_shared<Predicates::Contraction::PredictionMatching>()),
+            std::make_shared<StubTopLibrary>(makeSolution("prediction", 3))));
 
         return lib;
+    }
+
+    using Predicates::Contraction::MeshBasedMatching;
+    using Predicates::Contraction::MeshRegion;
+
+    ContractionProblemGemm meshProblem(size_t m, size_t n, size_t k, size_t batch = 1)
+    {
+        auto problem = ContractionProblemGemm::GEMM(false, false, m, n, k, m, k, m, 1.0, false, batch);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        return problem;
+    }
+
+    // mesh, then prediction: the order Properties.py sorts them into. A null
+    // meshSolution stands for a mesh with no valid kernel for the problem.
+    std::shared_ptr<ContractionProblemSelectionLibrary>
+        buildMeshAndPredictionLibrary(std::vector<MeshRegion>              regions,
+                                      std::shared_ptr<ContractionSolution> meshSolution)
+    {
+        auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+
+        lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+            makeRowPredicate(std::make_shared<MeshBasedMatching>(std::move(regions))),
+            std::make_shared<StubTopLibrary>(std::move(meshSolution))));
+
+        lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+            makeRowPredicate(std::make_shared<Predicates::Contraction::PredictionMatching>()),
+            std::make_shared<StubTopLibrary>(makeSolution("prediction", 1))));
+
+        return lib;
+    }
+
+    // M in [1, 4096], N in [1, 4096], any batch, K in [1, 8192].
+    const MeshRegion smallRegion{1, 4096, 1, 4096, -1, -1, 1, 8192};
+
+    std::string bestName(ContractionProblemSelectionLibrary const& lib,
+                         ContractionProblemGemm const&             problem)
+    {
+        const AMDGPU device   = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+        auto         solution = lib.findBestSolution(problem, device);
+        return solution ? solution->solutionName : "<none>";
     }
 
     std::set<std::string> solutionNameSet(SolutionSet<ContractionSolution> const& solutions)
@@ -518,7 +559,7 @@ TEST(ExactLogicLibraryTest, EqualityTableKeysOnWorld)
     EXPECT_FALSE(lib.findBestSolution(problem, device));
 }
 
-TEST(ExactLogicLibraryTest, FindTopSolutionsSkipsPredictionWhenMeshBasedEnabled)
+TEST(ExactLogicLibraryTest, FindTopSolutionsRanksMeshAheadOfPrediction)
 {
     ScopedMeshBasedLib meshOn("1");
 
@@ -527,12 +568,12 @@ TEST(ExactLogicLibraryTest, FindTopSolutionsSkipsPredictionWhenMeshBasedEnabled)
     const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
 
     auto names = solutionNames(lib->findTopSolutions(problem, device, 3));
-    EXPECT_EQ(names, (std::vector<std::string>{"equality", "meshbased"}));
+    EXPECT_EQ(names, (std::vector<std::string>{"equality", "meshbased", "prediction"}));
 }
 
 TEST(ExactLogicLibraryTest, FindTopSolutionsSkipsMeshBasedWhenDisabled)
 {
-    ScopedMeshBasedLib meshOff(std::nullopt);
+    ScopedMeshBasedLib meshOff("0");
 
     auto        lib     = buildMatchingRowsWithMeshLibrary();
     auto        problem = dummyProblem();
@@ -558,4 +599,126 @@ TEST(ExactLogicLibraryTest, FindBestSolutionTagsMeshBased)
     ASSERT_NE(solution, nullptr);
     EXPECT_EQ(solution->solutionName, "meshbased");
     EXPECT_EQ(solution->tag, ContractionSolution::MatchingTag::MeshBased);
+}
+
+TEST(MeshBasedMatchingTest, NoRegionsMatchesEveryProblem)
+{
+    ScopedMeshBasedLib meshOn("1");
+    MeshBasedMatching pred;
+    EXPECT_TRUE(pred(meshProblem(1, 1, 1)));
+    EXPECT_TRUE(pred(meshProblem(100000, 3, 50000, 16)));
+}
+
+TEST(MeshBasedMatchingTest, RegionBoundsAreInclusive)
+{
+    ScopedMeshBasedLib meshOn("1");
+    MeshBasedMatching pred({smallRegion});
+    EXPECT_TRUE(pred(meshProblem(1, 1, 1)));
+    EXPECT_TRUE(pred(meshProblem(4096, 4096, 8192)));
+    EXPECT_FALSE(pred(meshProblem(4097, 4096, 8192)));
+    EXPECT_FALSE(pred(meshProblem(4096, 4097, 8192)));
+    EXPECT_FALSE(pred(meshProblem(4096, 4096, 8193)));
+}
+
+TEST(MeshBasedMatchingTest, MinusOneLeavesOneSideUnbounded)
+{
+    ScopedMeshBasedLib meshOn("1");
+    // M >= 8192 with no ceiling, batch exactly 1, N and K unconstrained.
+    MeshBasedMatching pred({{8192, -1, -1, -1, 1, 1, -1, -1}});
+    EXPECT_TRUE(pred(meshProblem(8192, 1, 1)));
+    EXPECT_TRUE(pred(meshProblem(1 << 20, 7, 3)));
+    EXPECT_FALSE(pred(meshProblem(8191, 1, 1)));
+    EXPECT_FALSE(pred(meshProblem(8192, 1, 1, 2)));
+}
+
+TEST(MeshBasedMatchingTest, MatchesWhenInsideAnyRegion)
+{
+    ScopedMeshBasedLib meshOn("1");
+    MeshBasedMatching pred(
+        std::vector<MeshRegion>{smallRegion, {8192, 16384, 1, 256, -1, -1, -1, -1}});
+    EXPECT_TRUE(pred(meshProblem(1024, 1024, 1024)));
+    EXPECT_TRUE(pred(meshProblem(10000, 128, 100000)));
+    EXPECT_FALSE(pred(meshProblem(6000, 128, 1024)));
+    EXPECT_FALSE(pred(meshProblem(10000, 512, 1024)));
+}
+
+TEST(ExactLogicLibraryTest, MeshAnswersInsideRegion)
+{
+    ScopedMeshBasedLib meshOn("1");
+    auto lib = buildMeshAndPredictionLibrary({smallRegion}, makeSolution("meshbased", 2));
+
+    EXPECT_EQ(bestName(*lib, meshProblem(1024, 1024, 1024)), "meshbased");
+}
+
+TEST(ExactLogicLibraryTest, MeshFallsBackToPredictionOutsideRegion)
+{
+    ScopedMeshBasedLib meshOn("1");
+    auto lib = buildMeshAndPredictionLibrary({smallRegion}, makeSolution("meshbased", 2));
+
+    EXPECT_EQ(bestName(*lib, meshProblem(8192, 1024, 1024)), "prediction");
+}
+
+TEST(ExactLogicLibraryTest, MeshFallsBackToPredictionWithoutValidKernel)
+{
+    ScopedMeshBasedLib meshOn("1");
+    auto lib = buildMeshAndPredictionLibrary({smallRegion}, nullptr);
+
+    EXPECT_EQ(bestName(*lib, meshProblem(1024, 1024, 1024)), "prediction");
+}
+
+TEST(ExactLogicLibraryTest, MeshEnabledWhenEnvUnset)
+{
+    ScopedMeshBasedLib meshUnset(std::nullopt);
+    auto lib = buildMeshAndPredictionLibrary({}, makeSolution("meshbased", 2));
+
+    EXPECT_EQ(bestName(*lib, meshProblem(1024, 1024, 1024)), "meshbased");
+}
+
+TEST(ExactLogicLibraryTest, MeshRegionsIgnoredWhenMeshDisabled)
+{
+    ScopedMeshBasedLib meshOff("0");
+    auto lib = buildMeshAndPredictionLibrary({smallRegion}, makeSolution("meshbased", 2));
+
+    EXPECT_EQ(bestName(*lib, meshProblem(1024, 1024, 1024)), "prediction");
+}
+
+TEST(ExactLogicLibraryTest, FindTopSolutionsPredictionFillsAfterMesh)
+{
+    ScopedMeshBasedLib meshOn("1");
+    auto         lib    = buildMeshAndPredictionLibrary({}, makeSolution("meshbased", 2));
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(meshProblem(1024, 1024, 1024), device, 3)),
+              (std::vector<std::string>{"meshbased", "prediction"}));
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(meshProblem(1024, 1024, 1024), device, 1)),
+              (std::vector<std::string>{"meshbased"}));
+}
+
+TEST(ExactLogicLibraryTest, FindTopSolutionsMeshWithoutValidKernelUsesPrediction)
+{
+    ScopedMeshBasedLib meshOn("1");
+    auto         lib    = buildMeshAndPredictionLibrary({}, nullptr);
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(meshProblem(1024, 1024, 1024), device, 3)),
+              (std::vector<std::string>{"prediction"}));
+}
+
+TEST(ExactLogicLibraryTest, FindTopSolutionsMeshOutsideRegionUsesPrediction)
+{
+    ScopedMeshBasedLib meshOn("1");
+    auto lib = buildMeshAndPredictionLibrary({smallRegion}, makeSolution("meshbased", 2));
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(meshProblem(1024, 1024, 9000), device, 3)),
+              (std::vector<std::string>{"prediction"}));
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(meshProblem(1024, 1024, 1024), device, 3)),
+              (std::vector<std::string>{"meshbased", "prediction"}));
+}
+
+TEST(MeshBasedMatchingTest, NeverMatchesWhenMeshDisabled)
+{
+    ScopedMeshBasedLib meshOff("0");
+    EXPECT_FALSE(MeshBasedMatching()(meshProblem(1024, 1024, 1024)));
+    EXPECT_FALSE(MeshBasedMatching({smallRegion})(meshProblem(1024, 1024, 1024)));
 }

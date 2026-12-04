@@ -13,6 +13,7 @@
 
 #include <msgpack.hpp>
 
+#include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/Distance.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
@@ -91,6 +92,16 @@ namespace
             if(e.find(substr) != std::string::npos)
                 return true;
         return false;
+    }
+
+    std::vector<std::string> deserializeMeshPredicate(msgpack::sbuffer const&               buf,
+                                                      Predicates::Contraction::MeshBasedMatching& pred)
+    {
+        auto             handle = msgpack::unpack(buf.data(), buf.size());
+        MessagePackInput reader(handle.get());
+        Serialization::MappingTraits<Predicates::Contraction::MeshBasedMatching,
+                                     MessagePackInput>::mapping(reader, pred);
+        return reader.error;
     }
 }
 
@@ -186,4 +197,36 @@ TEST(MeshBasedTableBinTest, InvalidSolutionIndexSetsError)
     EXPECT_FALSE(errors.empty());
     EXPECT_TRUE(hasError(errors, "Invalid solution index"))
         << "no invalid-index error found";
+}
+
+TEST(MeshBasedMatchingSerializationTest, ReadsRegions)
+{
+    msgpack::sbuffer                  buf;
+    msgpack::packer<msgpack::sbuffer> pk(buf);
+    pk.pack_map(1);
+    pk.pack(std::string("value"));
+    pk.pack(std::vector<std::vector<int64_t>>{{1, 4096, 1, 4096, -1, -1, 1, 8192},
+                                              {8192, -1, 1, 256, 1, 1, -1, -1}});
+
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto                                       errors = deserializeMeshPredicate(buf, pred);
+    ASSERT_TRUE(errors.empty()) << "unexpected error: " << errors[0];
+    ASSERT_EQ(pred.regions.size(), 2u);
+    EXPECT_EQ(pred.regions[0],
+              (Predicates::Contraction::MeshRegion{1, 4096, 1, 4096, -1, -1, 1, 8192}));
+    EXPECT_EQ(pred.regions[1],
+              (Predicates::Contraction::MeshRegion{8192, -1, 1, 256, 1, 1, -1, -1}));
+}
+
+// Libraries written before MeshRegions carry a bare MeshBasedMatching.
+TEST(MeshBasedMatchingSerializationTest, BarePredicateHasNoRegions)
+{
+    msgpack::sbuffer                  buf;
+    msgpack::packer<msgpack::sbuffer> pk(buf);
+    pk.pack_map(0);
+
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto                                       errors = deserializeMeshPredicate(buf, pred);
+    ASSERT_TRUE(errors.empty()) << "unexpected error: " << errors[0];
+    EXPECT_TRUE(pred.regions.empty());
 }
