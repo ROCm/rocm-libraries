@@ -115,7 +115,7 @@ import collections
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Dict, List, NamedTuple, Optional,Tuple, Type
+from typing import Dict, FrozenSet, List, NamedTuple, Optional,Tuple, Type
 from math import ceil, prod
 
 
@@ -417,6 +417,10 @@ class StateValues:
   loopModelRegisterLayout: dict           = field(default_factory=dict)
   # the loop model: {tensorChar: ValuAlloc} as vgprAllocationImplClassic sized it.
   loopModelValuAlloc: dict                = field(default_factory=dict)
+  # (kernel body, empty module after endSummation, SGPRs free there): where the
+  # tile-close cluster arrive goes when the store path does not touch LDS
+  # (WorkAssignment.earlyTileCloseArrive).
+  tileCloseArriveSite: Optional[Tuple[Module, Module, FrozenSet[int]]] = None
   numVgprBufferPackA: int                = 0
   numVgprBufferPackB: int                = 0
   numVgprBufferPackMXSA: int             = 0
@@ -8703,6 +8707,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module.add(self.endSummation(kernel, tensorParametersA, tensorParametersB))
     if isPersistent(kernel):
+      # The arrive is placed here but decided at the close, after the store: record which SGPRs are
+      # free here, so its elect SGPR is not one live here and freed later (the store's kernargs).
+      freeSgprs = frozenset(i for i, reg in enumerate(self.sgprPool.getPool())
+                            if reg.status == RegisterPool.Status.Available)
+      self.states.tileCloseArriveSite = (module, Module("Early tile-close cluster arrive"), freeSgprs)
+      module.add(self.states.tileCloseArriveSite[1])
       module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
     if not self.states.doShadowInit:
       module.add(self.globalWriteWorkGroupInit(kernel))
