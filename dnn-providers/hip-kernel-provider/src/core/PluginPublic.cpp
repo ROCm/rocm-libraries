@@ -64,7 +64,7 @@ extern "C" HIPDNN_PLUGIN_EXPORT void hipdnnEnginePluginResetKpackModuleCacheForT
 }
 
 /// Lowers the per-image byte limit the dgrad AOT engines' batch chunker
-/// (hipkernel:Gfx950ConvDgradAot and hipkernel:Gfx1250ConvDgradAot share it) slices at,
+/// (every hipkernel:Gfx*ConvDgradAot engine shares it) slices at,
 /// inside this loaded plugin, so a small batch exercises the chunked-launch device
 /// path without needing a multi-GiB image. FOR TESTS ONLY, for the same reason as
 /// hipdnnEnginePluginResetKpackModuleCacheForTesting above: the limit lives in a
@@ -78,10 +78,10 @@ extern "C" HIPDNN_PLUGIN_EXPORT void
         limit);
 }
 
-/// The implicit-GEMM kernel launches hipkernel:Gfx950ConvDgradAot and
-/// hipkernel:Gfx1250ConvDgradAot have made inside this
-/// loaded plugin, one per batch slice, so a test can tell a sliced launch from a whole
-/// one. FOR TESTS ONLY, exported for the same reason as the hooks above.
+/// The implicit-GEMM kernel launches every dgrad AOT engine (hipkernel:Gfx950ConvDgradAot,
+/// hipkernel:Gfx942ConvDgradAot and hipkernel:Gfx1250ConvDgradAot) has made inside this
+/// loaded plugin, one count for all of them and one launch per batch slice, so a test can
+/// tell a sliced launch from a whole one. FOR TESTS ONLY, exported for the same reason as the hooks above.
 extern "C" HIPDNN_PLUGIN_EXPORT int64_t
     hipdnnEnginePluginConvDgradAotImplicitLaunchCountForTesting()
 {
