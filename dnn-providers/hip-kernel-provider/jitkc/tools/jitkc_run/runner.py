@@ -16,8 +16,10 @@ Everything that can fail without a GPU fails before the lock is taken.
 import json
 import math
 import os
+import shlex
 import shutil
 import statistics
+import sys
 import time
 
 import numpy as np
@@ -1079,8 +1081,8 @@ class Plan:
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         name = os.path.basename(self.a.descriptor)
         cmd = [
-            "python3",
-            os.path.join(here, "jitkc-tools"),
+            '"$PY"',
+            shlex.quote(os.path.join(here, "jitkc-tools")),
             "run",
             "$HERE/" + name,
             "--target",
@@ -1099,9 +1101,32 @@ class Plan:
                 args["fusion"], open(os.path.join(d, "fusion.json"), "w"), indent=1
             )
             cmd += ["--fusion", "@$HERE/fusion.json"]
+        # Where this run found jitkc, as defaults the caller overrides (a later --build in "$@" wins): its build
+        # directory, and the locations it had in the environment. A host build (the hip kernel provider's
+        # superbuild) keeps the worker away from the library, so JITKC_WORKER_PATH is how the library finds it.
+        # The library's own variable is kept only for a run without --build, so a --build given to the script is
+        # not silently overridden by it.
+        if getattr(self.a, "build", None):
+            cmd += ["--build", shlex.quote(os.path.abspath(self.a.build))]
+        located = ["JITKC_WORKER_PATH"]
+        if not getattr(self.a, "build", None):
+            located += ["JITKC_LIB", "JITKC_BUILD"]
+        defaults = "".join(
+            '[ -n "${%s:-}" ] || %s=%s; export %s\n'
+            % (k, k, shlex.quote(os.environ[k]), k)
+            for k in located
+            if os.environ.get(k)
+        )
         open(os.path.join(d, "repro.sh"), "w").write(
-            '#!/bin/sh\n# jitkc-tools run reproducer (needs JITKC_BUILD = a jitkc build dir)\nHERE=$(cd "$(dirname "$0")" && pwd)\n'
-            "JITKC_RUN_SPECS=$HERE/specs JITKC_OPS=$HERE/ops exec "
+            "#!/bin/sh\n"
+            "# jitkc-tools run reproducer: the Python that wrote it (JITKC_PYTHON overrides it; python3 when it is\n"
+            "# gone), the build and jitkc locations this run used (each overridable; or pass --build DIR)\n"
+            'HERE=$(cd "$(dirname "$0")" && pwd)\n'
+            'PY=${JITKC_PYTHON:-}\n[ -n "$PY" ] || PY=%s\n'
+            % shlex.quote(sys.executable)
+            + '[ -x "$PY" ] || PY=python3\n'
+            + defaults
+            + "JITKC_RUN_SPECS=$HERE/specs JITKC_OPS=$HERE/ops exec "
             + " ".join(cmd)
             + ' "$@"\n'
         )
