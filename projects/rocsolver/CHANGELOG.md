@@ -7,6 +7,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Added
 ### Changed
+
+* Corrected the documentation of `abstol` for SYEVJ/HEEVJ, SYGVJ/HEGVJ and GESVDJ: it is a tolerance relative to the Frobenius norm of the matrix, `off(A) <= abstol * ||A||_F`, not an absolute one. Behavior is unchanged.
+* Corrected the SYEVJ/HEEVJ documentation for `A` on non-convergence: when eigenvectors are requested it holds the partially rotated vectors, not the unchanged input.
+
 ### Removed
 ### Optimized
 ### Resolved issues
@@ -15,6 +19,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 * Fixed SYEVJ/HEEVJ returning the input unrotated, with `info = 0`, when the squared Frobenius norm of the matrix overflows (fp32 norms above about 1.8e19, fp64 above about 1.3e154). The input is now scaled by a power of two. GESVDJ inherits the fix for fp32 singular values from about 4e9 up to about 1.8e19 (fp64 from about 1e77 to 1.3e154), beyond which `A^H A` itself overflows; SYGVJ/HEGVJ inherit it too.
 
 ### Known issues
+
+* GESVDJ computes the SVD from the eigendecomposition of `A^H A` (or `A A^H`), which squares the condition number, so singular values much smaller than `sqrt(eps) * sigma_max` lose relative accuracy. Use GESVD when they are needed.
+
 ### Upcoming changes
 
 
