@@ -406,7 +406,7 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,148/3,148 gfx950,
+   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,150/3,150 gfx950,
    │                                    958/958 gfx942, 966/966 gfx90a (SDPA backward rows that ship a pin: REGEN.md)
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree
