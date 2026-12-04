@@ -85,27 +85,28 @@ On gfx942 the catalog is ranked by a trained `sort_kernel_catalog` model for the
 metric, bound in the UED's role map as `"gfx942": [<tflops id>]` beside the native scorer
 (`default`), which stays the fallback when the model is not pulled. The model is under
 `heuristics/7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/tflops/`:
-`heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`). A `time` model was trained
-too and is not shipped: it lost to the native scorer on short-context MHA prefill.
+`heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`).
 
-- Trained on 3200 bottom-right SDPA graphs (2880 trained, 320 held out), every kernel of the
-  graph's cell timed on gfx942 (`hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`; the
-  `hipdnn-uhd` skill). The searched part of the shape space is all append (Sq < Skv):
-  `sdpa_fwd` allows bottom-right alignment only for Sq < Skv. Equal-length prefill came in
-  through `--model-shapes`: the stage 7 sweep's 401 shapes plus seeded synthetic Sq = Skv
-  shapes, weighted toward short-context MHA and MQA, where a first round lost to native.
+- Trained on 3200 bottom-right SDPA graphs plus 300 with an fp32 `attn_mask`, every kernel of
+  the graph's cell timed on gfx942 (`hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`; the
+  `hipdnn-uhd` skill): 10,459 timings of the 115-kernel catalog, the bias kernels included.
+  The searched part of the shape space is all append (Sq < Skv): `sdpa_fwd` allows
+  bottom-right alignment only for Sq < Skv. Equal-length prefill came in through
+  `--model-shapes`: the stage 7 sweep's 401 shapes plus seeded synthetic Sq = Skv shapes,
+  weighted toward short-context MHA and MQA. The bias graphs (`bias_f32`, `bias_f32_bcast`)
+  have one kernel each, so they teach the model nothing and score it on that regime.
   `TRAINING.md` beside the model records the commands, seeds, shape lists
   (`training_shapes/`), held-out split, device and toolchain, so a retrain can reproduce the
   model or be compared with it.
-- Validated on the held-out graphs (never trained on): the model lowers the native scorer's
-  mean regret in every regime. Stage V on gfx942 (`decide.py l2 --baseline native`) times
-  200 held-out graphs under one protocol, five interleaved paired rounds per graph and the
-  median per arm (`TRAINING.md`): the runtime
-  reads the model, no winner record decides, and the regret gate passes. The model is faster
-  than native on mid and large graphs. On the smallest graphs, where hipDNN's per-call cost
-  dominates and timings spread most, it is slightly slower on average: an accepted trade-off.
-  A few graphs are slower than native in every round, among them bf16 MQA append shapes.
-  The PR that shipped it gives the measured ratios.
+- Validated on the held-out graphs (never trained on): 189 graphs with a choice, mean top-1
+  regret 0.0098 against 0.273 for the catalog's static order. Stage V on gfx942
+  (`decide.py l2 --baseline native`) times 200 held-out graphs under one protocol, each
+  against the native scorer on the same packed kernels (`TRAINING.md`): the runtime reads the
+  model, no winner record decides, and the regret gate passes. The model's picks run at a
+  geomean 0.964 of the native pick's time (mean 0.969): 0.961 on short prefill (Sq up to 64),
+  0.946 on mid and 0.989 on long; 5 of 200 graphs are more than 5% slower, the worst at
+  1.155. A `time` model was trained on the same data and passes the same gates, but has a
+  worse tail (11 graphs more than 5% slower, worst 1.60), so it is not shipped.
 - The engine config binds the ids (`engine.heuristics`) and records what they were trained
   on: the catalog fingerprint (`engine.trained_catalog_sha256`,
   `tools/catalog_fingerprint.py`), which hashes the kernels' descriptor fields, and the

@@ -88,13 +88,13 @@ engine:
   heuristics:
     sort_kernel_catalog:
       gfx942:
-      - a1332ef3-1a18-4777-91d6-0f4ddc5c9e7b
+      - ec206b80-2400-4b75-be6e-9dd9ea9a0a43
   trained_catalog_sha256:
-    gfx942: 9885ca1a3195b820f6b58433a8acabe247cc62d80c269c52f2e3e4c0a6046862
+    gfx942: a3fbf68c742d0a93d9ce697589a99aff73f4efef5915dfefc211d62163428a53
   trained_codegen:
     gfx942:
       llvm_flavor: llvm24
-      sha256: 59755a7655053ed5d19d7a50667da6b2261861a6b153b73003e06c673aee9832
+      sha256: cf603d238e3732dbdb5e9d57952f9a32b6cf0742aa609ff54642710f634abc2b
 kmd_fields:
 - name: dtype
   type: string
