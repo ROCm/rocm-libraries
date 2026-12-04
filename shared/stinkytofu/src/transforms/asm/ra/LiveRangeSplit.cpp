@@ -427,6 +427,18 @@ std::string legality(const SplitFacts& facts, const Candidate& candidate,
                    ") at the end of " + blockName(&predecessor);
         }
     }
+    // Lifted again, the copy replaces its unit on every edge out of the
+    // predecessor. Where a unit is live into another successor, the copy meets
+    // there whatever the unit met, still tied to the merge it feeds, so the
+    // base the split was meant to free may not be.
+    const SSASlotIndexes& slots = facts.intervals.slots();
+    for (const BasicBlock* successor : predecessor.getSuccessors()) {
+        for (const SSAValueID unit : candidate.units) {
+            if (facts.intervals.rangeOf(unit).covers(slots.blockStart(successor)))
+                return valueName(unit) + " is live into " + blockName(successor) +
+                       " too, where its copy would still be tied to the merge";
+        }
+    }
     return {};
 }
 
@@ -855,6 +867,9 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
     std::sort(points.begin(), points.end(),
               [](const LocalPoint& a, const LocalPoint& b) { return a.slot < b.slot; });
     for (const LocalPoint& point : points) {
+        // A point where nothing it would move is live makes no copy, so where
+        // it is cannot refuse the split.
+        if (point.values.empty()) continue;
         const StinkyInstruction* anchor = point.before != nullptr ? point.before : endAnchor(where);
         if (anchor != nullptr && masked.contains(anchor))
             return "a copy in " + blockName(&where) + " would be under a narrowed EXEC";
@@ -962,7 +977,7 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     for (const auto& [id, offset] : advice.members) leader = std::min(leader, id);
     plan.subject = valueName(leader) + " (" + std::to_string(advice.width) +
                    (advice.width == 1 ? " unit" : " units");
-    if (advice.capped && advice.ceiling.has_value())
+    if (advice.ceiling.has_value())
         plan.subject +=
             ", capped at " + regTypeToString(advice.regClass) + std::to_string(*advice.ceiling);
     plan.subject += ")";
@@ -1024,8 +1039,8 @@ SplitPlan planSplit(const SplitFacts& facts, const SplitAdvice& advice) {
     if (mergeReady)
         return local.has_value() && facts.splitAll && local->cost < merge->cost ? asLocal()
                                                                                 : asMerge();
-    if (local.has_value() && (facts.splitAll || !advice.capped)) return asLocal();
-    if (advice.capped) {
+    if (local.has_value() && (facts.splitAll || !advice.ceiling.has_value())) return asLocal();
+    if (advice.ceiling.has_value()) {
         const auto [reads, deepest] = readsOf(facts, advice);
         plan.kind = SplitKind::Use;
         plan.where = deepest;
