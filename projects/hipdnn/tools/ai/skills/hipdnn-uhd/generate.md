@@ -102,6 +102,10 @@ binding decides everything below:
      [--exclude-corpus <each active set>/<op>/manifest.json ...] [--keep q.<p>=<v> ...] \
      [--kdp-root <pack or dir>]
    ```
+   Run the operations' commands at the same time, one process each: every input above is per
+   operation, so each set is the same as when they run one after another, and the step takes
+   as long as its slowest operation rather than their sum. corpus_gen only asks the engine
+   whether it serves each graph and launches no kernel, so the processes can share the GPU.
    Pass `--per-combination 150` for `sdpa_fwd` only: its default first pass is too small to
    hold every form evenly at `--count 2000` ([corpus-facets.md](corpus-facets.md), §2). Pass
    `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768
