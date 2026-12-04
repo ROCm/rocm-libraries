@@ -1471,7 +1471,10 @@ void reg3(py::module_& m,
  * bias (selector gates and spec field), the LSE output, a pinned waves_per_eu, and
  * the top-left / right-bounded mask. Dropping one would run the C++ selector on a
  * different problem than the Python one and return a different spec without
- * saying so. A field left at its default carries no information and is accepted. */
+ * saying so. A field left at its default carries no information and is accepted.
+ * The problem is valid and the Python selector takes it: the C struct is what is
+ * missing (known_gaps.md section 5), so the refusal is a NotImplementedError
+ * marked NOT_YET_IMPLEMENTED, not a ValueError. */
 static void require_c_representable_problem(const py::dict& d)
 {
     std::vector<std::string> unsupported;
@@ -1491,10 +1494,12 @@ static void require_c_representable_problem(const py::dict& d)
     std::string fields;
     for(const std::string& field : unsupported)
         fields += (fields.empty() ? "" : ", ") + field;
-    throw py::value_error("gfx950_attn_tiled_spec_from_problem failed - " + fields
-                          + ": rocke_unified_attn_problem_t cannot carry this, so the C++ "
-                            "selector would pick a different spec than Python; select this "
-                            "problem with the Python engine");
+    const std::string message
+        = "NOT_YET_IMPLEMENTED: gfx950_attn_tiled_spec_from_problem failed - " + fields
+          + ": rocke_unified_attn_problem_t cannot carry this, so the C++ selector would "
+            "pick a different spec than Python; select this problem with the Python engine";
+    PyErr_SetString(PyExc_NotImplementedError, message.c_str());
+    throw py::error_already_set();
 }
 
 /* Convert a Python UnifiedAttentionProblem dict to the C struct. */

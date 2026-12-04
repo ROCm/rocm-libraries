@@ -255,10 +255,15 @@ def test_full_grid_matches_python():
 )
 def test_binding_refuses_fields_the_c_problem_cannot_carry(field, value):
     """Each of these changes the Python spec, so selecting as if it were at
-    its default would hand back a different kernel without saying so."""
+    its default would hand back a different kernel without saying so. The
+    problem is valid (Python selects it); the C problem struct cannot carry
+    the field yet, so the refusal is NotImplementedError, marked as such."""
     problem = replace(COMBO, **{field: value})
     assert _python_spec(problem) != _python_spec(COMBO)
-    with pytest.raises(ValueError, match=rf"{field}={value}: .*cannot carry this"):
+    with pytest.raises(
+        NotImplementedError,
+        match=rf"^NOT_YET_IMPLEMENTED: .*{field}={value}: .*cannot carry this",
+    ):
         _cpp_spec(problem)
 
 
