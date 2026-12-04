@@ -61,7 +61,7 @@ void checkRowMajor(const TensorAttributes& tensor, std::string_view label, int64
     for(auto i = dims.size(); i > 0; --i)
     {
         const auto idx = i - 1;
-        if(dims[idx] > 1 && strides[idx] != expectedStride)
+        if(strides[idx] < 0 || (dims[idx] > 1 && strides[idx] != expectedStride))
         {
             decline(std::string(label) + " tensor (uid " + std::to_string(uid)
                     + ") must be packed row-major; channels-last, padded and overlapping layouts "
@@ -94,11 +94,14 @@ void checkEpsilon(const std::unordered_map<int64_t, const TensorAttributes*>& te
                   const TensorAttributes& epsilon,
                   int64_t uid)
 {
+    if(epsilon.virtual_())
+    {
+        decline("epsilon tensor must be non-virtual");
+    }
     if(!isPassByValueTensor(&epsilon))
     {
         decline("epsilon must be a pass-by-value scalar");
     }
-
     const auto* dims = epsilon.dims();
     // A present empty shape is a scalar too.
     if(dims == nullptr

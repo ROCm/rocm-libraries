@@ -425,8 +425,8 @@ TEST(TestCreateLayernormFwdGraph, HandlesMalformedAndOptionalTensorFlags)
     spec.y.isVirtual = true;
     spec.epsilon.bakedValue.reset();
     spec.epsilon.isRuntimePassByValue = true;
-    spec.overrideShape = true;
-    spec.addSecondNode = true;
+    spec.overrideShapeEnabled = true;
+    spec.nodeCount = 2;
 
     const auto builder = createLayernormFwdGraph(spec);
     const auto* graph = GetGraph(builder.GetBufferPointer());
@@ -494,4 +494,28 @@ TEST(TestCreateLayernormFwdGraph, EncodesBakedScalarUnionTypesAndRejectsInvalidF
         spec.x.dims = {2, 0, 4, 4};
         EXPECT_THROW(createLayernormFwdGraph(spec), std::invalid_argument);
     }
+}
+
+TEST(TestCreateLayernormFwdGraph, EmitsAliasedTensorOnceAndSupportsDefaultSpec)
+{
+    {
+        const auto builder = createLayernormFwdGraph();
+        const auto* graph = GetGraph(builder.GetBufferPointer());
+        ASSERT_EQ(graph->tensors()->size(), 5u);
+        ASSERT_EQ(graph->nodes()->size(), 1u);
+        EXPECT_FALSE(graph->is_override_shape_enabled());
+    }
+
+    LayernormFwdGraphSpec spec;
+    spec.y.uid = spec.x.uid;
+    spec.bias.uid = spec.scale.uid;
+
+    const auto builder = createLayernormFwdGraph(spec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 3u);
+    const auto* attributes = graph->nodes()->Get(0)->attributes_as_LayernormAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(attributes->y_tensor_uid(), attributes->x_tensor_uid());
+    EXPECT_EQ(attributes->bias_tensor_uid(), attributes->scale_tensor_uid());
 }

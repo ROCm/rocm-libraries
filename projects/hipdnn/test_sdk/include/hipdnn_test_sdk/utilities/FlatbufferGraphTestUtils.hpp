@@ -2241,15 +2241,17 @@ struct LayernormFwdGraphSpec
     std::optional<LayernormTensorSpec> invVariance;
     int64_t normalizedDimCount = 3;
     NormFwdPhase phase = NormFwdPhase::INFERENCE;
-    DataType computeType = DataType::FLOAT;
-    bool overrideShape = false;
-    bool addSecondNode = false;
+    DataType computeDataType = DataType::FLOAT;
+    bool overrideShapeEnabled = false;
+    uint32_t nodeCount = 1;
 };
 
 /// Encode a LayerNorm graph for tests of applicability and bindings. Empty y,
-/// affine or statistic shapes use graph-derived defaults; explicitly supplied
-/// malformed inputs are serialized without validation.
-inline flatbuffers::FlatBufferBuilder createLayernormFwdGraph(const LayernormFwdGraphSpec& spec)
+/// affine or statistic shapes use graph-derived defaults; graph tensor uids are
+/// unique, so an aliased tensor whose uid was already emitted is emitted once.
+/// Explicitly supplied malformed inputs are serialized without validation.
+inline flatbuffers::FlatBufferBuilder createLayernormFwdGraph(const LayernormFwdGraphSpec& spec
+                                                              = {})
 {
     namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
     using data_objects::DataType;
@@ -2273,15 +2275,19 @@ inline flatbuffers::FlatBufferBuilder createLayernormFwdGraph(const LayernormFwd
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
     tensors.reserve(7);
+    std::vector<int64_t> emittedUids;
+    emittedUids.reserve(7);
 
     const auto addTensor = [&](const LayernormTensorSpec& tensor,
                                const char* name,
                                const std::vector<int64_t>& dims,
                                const std::optional<std::vector<int64_t>>& explicitStrides) {
-        if(!tensor.inGraph)
+        if(!tensor.inGraph
+           || std::find(emittedUids.begin(), emittedUids.end(), tensor.uid) != emittedUids.end())
         {
             return;
         }
+        emittedUids.push_back(tensor.uid);
         std::vector<int64_t> packed;
         const std::vector<int64_t>* strides = nullptr;
         if(!tensor.omitStrides)
@@ -2389,19 +2395,18 @@ inline flatbuffers::FlatBufferBuilder createLayernormFwdGraph(const LayernormFwd
                                                                     uid(spec.mean),
                                                                     uid(spec.invVariance),
                                                                     spec.phase);
-    const auto addNode = [&] {
-        return data_objects::CreateNodeDirect(builder,
-                                              "layernorm",
-                                              spec.computeType,
-                                              data_objects::NodeAttributes::LayernormAttributes,
-                                              attributes.Union());
-    };
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    nodes.reserve(spec.addSecondNode ? 2 : 1);
-    nodes.push_back(addNode());
-    if(spec.addSecondNode)
+    nodes.reserve(spec.nodeCount);
+    for(uint32_t i = 0; i < spec.nodeCount; ++i)
     {
-        nodes.push_back(addNode());
+        const auto nodeName
+            = spec.nodeCount == 1 ? std::string("layernorm") : ("layernorm_" + std::to_string(i));
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           nodeName.c_str(),
+                                           spec.computeDataType,
+                                           data_objects::NodeAttributes::LayernormAttributes,
+                                           attributes.Union()));
     }
     const auto graph = data_objects::CreateGraphDirect(builder,
                                                        "test",
@@ -2411,7 +2416,7 @@ inline flatbuffers::FlatBufferBuilder createLayernormFwdGraph(const LayernormFwd
                                                        &tensors,
                                                        &nodes,
                                                        flatbuffers::nullopt,
-                                                       spec.overrideShape);
+                                                       spec.overrideShapeEnabled);
     builder.Finish(graph);
     return builder;
 }

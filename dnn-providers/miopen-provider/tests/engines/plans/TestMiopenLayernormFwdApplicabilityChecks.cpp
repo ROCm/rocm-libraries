@@ -66,7 +66,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, GraphEligibility)
     {
         SCOPED_TRACE("two nodes");
         LayernormFwdGraphSpec spec;
-        spec.addSecondNode = true;
+        spec.nodeCount = 2;
         expectDeclined(spec);
     }
     {
@@ -77,7 +77,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, GraphEligibility)
     {
         SCOPED_TRACE("override");
         LayernormFwdGraphSpec spec;
-        spec.overrideShape = true;
+        spec.overrideShapeEnabled = true;
         expectDeclined(spec);
     }
 }
@@ -90,7 +90,7 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, ComputeType)
         {
             SCOPED_TRACE(EnumNameDataType(type));
             LayernormFwdGraphSpec spec;
-            spec.computeType = type;
+            spec.computeDataType = type;
             expectDeclined(spec);
         }
     }
@@ -123,11 +123,20 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, RequiredDeviceTensorsAreNotVirtu
     for(const auto& [name, role] : {std::pair{"x", &LayernormFwdGraphSpec::x},
                                     std::pair{"scale", &LayernormFwdGraphSpec::scale},
                                     std::pair{"bias", &LayernormFwdGraphSpec::bias},
+                                    std::pair{"epsilon", &LayernormFwdGraphSpec::epsilon},
                                     std::pair{"y", &LayernormFwdGraphSpec::y}})
     {
         SCOPED_TRACE(name);
         LayernormFwdGraphSpec spec;
         (spec.*role).isVirtual = true;
+        expectDeclined(spec);
+    }
+    {
+        SCOPED_TRACE("runtime virtual epsilon");
+        LayernormFwdGraphSpec spec;
+        spec.epsilon.bakedValue.reset();
+        spec.epsilon.isRuntimePassByValue = true;
+        spec.epsilon.isVirtual = true;
         expectDeclined(spec);
     }
 }
@@ -247,7 +256,6 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, WritableUidAliasing)
         SCOPED_TRACE("y/x");
         LayernormFwdGraphSpec spec;
         spec.y.uid = 1;
-        spec.y.inGraph = false;
         expectDeclined(spec);
     }
     {
@@ -255,14 +263,12 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, WritableUidAliasing)
         auto spec = withTrainingStats({});
         spec.x.dims = {2, 1, 1, 1};
         spec.mean->uid = 5;
-        spec.mean->inGraph = false;
         expectDeclined(spec);
     }
     {
         SCOPED_TRACE("mean/inv_variance");
         auto spec = withTrainingStats({});
         spec.invVariance->uid = 6;
-        spec.invVariance->inGraph = false;
         expectDeclined(spec);
     }
 }
@@ -271,7 +277,6 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, ReadOnlyUidSharing)
 {
     LayernormFwdGraphSpec spec;
     spec.bias.uid = 2;
-    spec.bias.inGraph = false;
     expectSupported(spec);
 }
 
@@ -575,6 +580,19 @@ TEST(TestMiopenLayernormFwdApplicabilityChecks, SingletonStrides)
         spec.x.dims = spec.y.dims = {2, 3, 1, 1};
         spec.x.strides = {3, 1, 3, 3};
         expectSupported(spec);
+    }
+    {
+        SCOPED_TRACE("negative affine singleton stride");
+        LayernormFwdGraphSpec spec;
+        spec.scale.strides = {-1, 16, 4, 1};
+        expectDeclined(spec);
+    }
+    {
+        SCOPED_TRACE("negative x singleton stride");
+        LayernormFwdGraphSpec spec;
+        spec.x.dims = spec.y.dims = {2, 3, 1, 1};
+        spec.x.strides = {3, 1, -1, 1};
+        expectDeclined(spec);
     }
 }
 

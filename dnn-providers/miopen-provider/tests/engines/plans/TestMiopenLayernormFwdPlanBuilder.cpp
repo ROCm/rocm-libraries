@@ -48,7 +48,7 @@ private:
 LayernormFwdGraphSpec declinedSpec()
 {
     LayernormFwdGraphSpec spec;
-    spec.overrideShape = true;
+    spec.overrideShapeEnabled = true;
     return spec;
 }
 
