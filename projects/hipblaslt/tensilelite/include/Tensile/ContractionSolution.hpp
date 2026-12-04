@@ -46,6 +46,7 @@
 #include <Tensile/CachingLibrary.hpp>
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <Tensile/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>
@@ -62,213 +63,6 @@
 
 namespace TensileLite
 {
-    #define CustomArgSemantic_MACRO \
-        /* Core GEMM problem args */ \
-        X_MACRO(SizeFree0) \
-        X_MACRO(SizeFree1) \
-        X_MACRO(SizeFree2) \
-        X_MACRO(SizeFree3) \
-        X_MACRO(SizeSum) \
-        X_MACRO(SizeSumDiv2) \
-        X_MACRO(SizeSum1) \
-        X_MACRO(SizeSum2) \
-        X_MACRO(StrideA0) \
-        X_MACRO(StrideA1) \
-        X_MACRO(StrideA2) \
-        X_MACRO(StrideB0) \
-        X_MACRO(StrideB1) \
-        X_MACRO(StrideB2) \
-        X_MACRO(StrideC0) \
-        X_MACRO(StrideC1) \
-        X_MACRO(StrideC2) \
-        X_MACRO(StrideD0) \
-        X_MACRO(StrideD1) \
-        X_MACRO(StrideD2) \
-        X_MACRO(StrideE0) \
-        X_MACRO(StrideE1) \
-        X_MACRO(StrideScaleA0) \
-        X_MACRO(StrideScaleA1) \
-        X_MACRO(StrideScaleB0) \
-        X_MACRO(StrideScaleB1) \
-        X_MACRO(StrideA0Bytes) \
-        X_MACRO(StrideB0Bytes) \
-        X_MACRO(StrideC0Bytes) \
-        X_MACRO(StrideD0Bytes) \
-        X_MACRO(StrideMetadata0) \
-        X_MACRO(StrideMetadata1) \
-        X_MACRO(StrideCK) \
-        X_MACRO(Alpha) \
-        X_MACRO(Beta) \
-        X_MACRO(ComputeUnits) \
-        X_MACRO(SplitK) \
-        X_MACRO(OutputBF16) \
-        X_MACRO(Padding) \
-        X_MACRO(ConstantZero) \
-        X_MACRO(ConstantOne) \
-        X_MACRO(DebugPattern) \
-        /* Pointer args */ \
-        X_MACRO(AddressA) \
-        X_MACRO(AddressB) \
-        X_MACRO(AddressC) \
-        X_MACRO(AddressD) \
-        X_MACRO(AddressE) \
-        X_MACRO(AddressMetadata) \
-        X_MACRO(AddressWorkspace) \
-        X_MACRO(AddressFlags) \
-        X_MACRO(AddressSynchronizer) \
-        X_MACRO(AddressTD) \
-        X_MACRO(AddressScaleA) \
-        X_MACRO(AddressScaleB) \
-        X_MACRO(AddressScaleC) \
-        X_MACRO(AddressScaleD) \
-        X_MACRO(AddressMXScaleA) \
-        X_MACRO(AddressMXScaleB) \
-        X_MACRO(AddressScaleAlphaVec) \
-        X_MACRO(AddressBias) \
-        X_MACRO(AddressAmaxOut) \
-        X_MACRO(AmaxWS) \
-        X_MACRO(AmaxSync) \
-        X_MACRO(Synchronizer) \
-        X_MACRO(DebugBuffer) \
-        /* Kernel metadata args */ \
-        X_MACRO(GemmInfo) \
-        X_MACRO(GemmCount) \
-        X_MACRO(InternalArgs) \
-        X_MACRO(InternalArgs1) \
-        X_MACRO(TensileInternalArg0) \
-        X_MACRO(TensileInternalArg1) \
-        X_MACRO(NumWorkGroups) \
-        /* Persistent and legacy scheduling args */ \
-        X_MACRO(ItersPerTile) \
-        /* Static StreamK */ \
-        X_MACRO(MagicNumberItersPerTile) \
-        X_MACRO(MagicShiftItersPerTile) \
-        X_MACRO(TotalIters) \
-        X_MACRO(SKItersPerWG) \
-        X_MACRO(SKGrid) \
-        X_MACRO(SKTilesAndSplit) \
-        X_MACRO(MagicNumberSizeAlg1) \
-        X_MACRO(MagicShiftSizeAlg1) \
-        X_MACRO(MagicNumberSizeAlg2) \
-        X_MACRO(MagicShiftSizeAlg2) \
-        /* Epilogue control args */ \
-        X_MACRO(BiasType) \
-        X_MACRO(StrideBias) \
-        X_MACRO(FactorDim) \
-        X_MACRO(ActivationTypeArg) \
-        X_MACRO(ActivationArg) \
-        X_MACRO(GSUSync) \
-        /* Random seed args */ \
-        X_MACRO(RNDSeed) \
-        /* The whole fixed-size fused GEMM-A2A kernarg segment */ \
-        X_MACRO(FusedA2ASegment) \
-        /* Appended to preserve existing CustomArgSemantic values. */ \
-        X_MACRO(PersistentGrid) \
-        X_MACRO(BatchOffsetD) \
-        X_MACRO(BatchOffsetC) \
-        X_MACRO(BatchOffsetA) \
-        X_MACRO(BatchOffsetB) \
-        X_MACRO(AddressGateResidual) \
-        X_MACRO(GateResidualType) \
-        X_MACRO(StrideGate0) \
-        X_MACRO(StrideGate1) \
-        X_MACRO(StrideGate2) \
-        X_MACRO(StrideE2) \
-        X_MACRO(StrideScaleA2) \
-        X_MACRO(StrideScaleB2) \
-        X_MACRO(StrideMetadata2) \
-        /* rocRoller libdivide workgroup-mapping kernargs. The RR_ prefix keeps \
-           them distinct from another generator's WorkgroupMapping. */ \
-        X_MACRO(RR_WorkgroupMapping) \
-        X_MACRO(RR_MagicMultipleWgm) \
-        X_MACRO(RR_MagicShiftAndSignWgm) \
-        X_MACRO(RR_MagicMultipleNumTilesN) \
-        X_MACRO(RR_MagicShiftAndSignNumTilesN) \
-        X_MACRO(RR_QuotientTilesMByWgm) \
-        X_MACRO(RR_MagicMultipleWgmTail) \
-        X_MACRO(RR_MagicShiftAndSignWgmTail) \
-        X_MACRO(RR_QuotientTilesByBlock) \
-        X_MACRO(RR_MagicMultipleWgmMainBlock) \
-        X_MACRO(RR_MagicShiftAndSignWgmMainBlock) \
-        X_MACRO(AddressScaleZeroA) \
-        X_MACRO(ScaleBlockSizeA) \
-        X_MACRO(ESMRuntimeSupported) \
-        X_MACRO(DeltaPeerD) \
-        /* Dynamic StreamK */ \
-        X_MACRO(TotalItems) \
-        X_MACRO(SKTiles) \
-        X_MACRO(SKSplit) \
-        X_MACRO(SKItersPerWI) \
-        /* Hybrid StreamK */ \
-        X_MACRO(HybridMagicNumberItersPerTileOrTotalItems) \
-        X_MACRO(HybridMagicShiftItersPerTileOrSKTiles) \
-        X_MACRO(HybridSKItersPerWGOrSKSplit) \
-        X_MACRO(HybridSKGridOrSKItersPerWI) \
-        X_MACRO(HybridSKTilesAndSplitOrSKGrid)
-
-    enum class CustomArgSemantic
-    {
-        #define X_MACRO(name) name,
-        CustomArgSemantic_MACRO
-        #undef X_MACRO
-        COUNT,
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomArgSemantic arg);
-    TENSILELITEHOST_EXPORT CustomArgSemantic fromStringCustomArgSemantic(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomArgSemantic& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomArgSemantic& t);
-
-    struct CustomArgDefinition
-    {
-        CustomArgType type;
-        CustomArgSemantic semantic;
-        size_t padding = 0;
-        size_t index   = 0;
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomArgDefinition arg);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomArgDefinition& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomArgDefinition& t);
-
-    enum CustomGridSize
-    {
-        One,
-        TilesX,
-        TilesY,
-        Batch,
-        TilesXY,
-        TilesXYBatch,
-        StreamKWithBatch,
-        StreamKNoBatch,
-        TilesXYBatchGSU,
-        PersistentGrid,
-        PersistentWithBatch,
-        PersistentNoBatch,
-        TilesYGSU,
-        ComputeUnits,
-        CustomGridSize_Count,
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomGridSize mode);
-    TENSILELITEHOST_EXPORT CustomGridSize fromStringCustomGridSize(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomGridSize& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomGridSize& t);
-
-    enum CustomWorkspaceType
-    {
-        None,
-        SplitK,
-        StreamK,
-        StreamKWithReduction,
-        CustomWorkspaceType_Count,
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomWorkspaceType type);
-    TENSILELITEHOST_EXPORT CustomWorkspaceType fromStringCustomWorkspaceType(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomWorkspaceType& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomWorkspaceType& t);
-
     struct CustomKernel
     {
         // Every member needs a default: mapOptional leaves absent keys untouched, so an
@@ -610,6 +404,8 @@ namespace TensileLite
         int argsVersion = 0;
         origami::reduction_t reduction = origami::reduction_t::none;
         size_t               grid      = 0;
+        // The dynamic decomposition the launch runs, set on the dynamic-queue path.
+        std::optional<StreamK::Dynamic::KernelArguments> dynamicSplit;
         // StreamK=5 tri-state (0=OFF default/SK3, 1=ON/SK4, 2=AUTO); see
         // hipblasLtStreamKTileSchedulingMode_t. Ignored when streamK != 5.
         int                  smCountTarget = 0; // 0 = use all device CUs; >0 engages origami heuristic when mode is OFF
@@ -887,6 +683,12 @@ namespace TensileLite
         bool                 deviceScalarAlphaSupported(Problem const& problem) const;
         bool                 deviceScalarAlphaSupported(std::vector<Problem> const& problems) const;
         size_t               partialTileSize(size_t skGrid) const;
+        // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
+        // Every consumer of the dynamic decomposition calls it, so they agree.
+        // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.
+        StreamK::Dynamic::KernelArguments streamKDynamicDecomposition(Problem const&  problem,
+                                                                      Hardware const& hardware,
+                                                                      size_t          tiles) const;
 
         // Compute the StreamK launch-parameter DECISIONS for this solution on the
         // given problem/hardware. solve() does NOT consume this on the hot path:
@@ -1193,6 +995,14 @@ namespace TensileLite
             // newly generated StreamK 3 / SK5 set it true. Uniform-summation-order
             // grid steering consults the same bit.
             bool perTileExtraIters  = false;
+            // SupportStreamKArrivalFixup (GlobalParameters.py): dynamic tiles
+            // are split only for these. Older/custom kernels leave this false.
+            bool arrivalFixup = false;
+            // SupportStreamKDynamicUnevenParts: the dynamic path decodes split
+            // parts of unequal length (StreamK::Dynamic::partIterRange()), so
+            // tiles split into exactly the parts asked for. Older/custom kernels
+            // decode equal parts and leave this false.
+            bool dynamicUnevenParts = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
             bool useUniversalArgs   = true;
@@ -1430,6 +1240,18 @@ namespace TensileLite
         StreamKSettings resolveStreamKSettings(Problem const&  problem,
                                                Hardware const& hardware,
                                                bool const* effectiveDynamicHint = nullptr) const;
+
+        // streamKDynamicDecomposition() on the dynamic-queue path, else all tiles
+        // whole. Where streamKDynamicSizesPartials() holds, its partial slots
+        // alone size the partials everywhere.
+        StreamK::Dynamic::KernelArguments resolveStreamKDynamicSplit(Problem const&  problem,
+                                                                     Hardware const& hardware,
+                                                                     size_t          tiles,
+                                                                     bool effectiveDynamic) const;
+
+        // Whether the decomposition, not the grid, sizes the partials: true on
+        // the dynamic-queue path, except for handwritten kernels.
+        bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.
         // Empty means the launch is row-uniform. requireSynchronizer is the

@@ -16,6 +16,16 @@
 _Static_assert(sizeof(hipblasLtBfloat16) == sizeof(uint16_t),
                "hipblasLtBfloat16 must stay a 16-bit type in C");
 
+// Binding generators read every object-like macro as a value, so in C each
+// public macro must be a valid expression or not be defined. Concatenating
+// with "" compiles only if HIPBLASLT_VERSION_TWEAK is a string literal.
+_Static_assert(sizeof("" HIPBLASLT_VERSION_TWEAK) >= 1,
+               "HIPBLASLT_VERSION_TWEAK must be a string literal in C");
+#if defined(HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER_VEC_EXT) \
+    || defined(HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER_VEC_EXT)
+#error "*_SCALE_POINTER_VEC_EXT expand to a C++ static_assert; keep them undefined in C"
+#endif
+
 int hipblaslt_c_headers_b(int dataType);
 
 int main(void)
