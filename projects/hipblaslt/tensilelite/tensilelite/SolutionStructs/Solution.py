@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, requiresPartialReduction, normalize_execution_policy
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup
 
 import collections
 import copy
@@ -461,6 +461,62 @@ def _validateMXFreePhaseReadOffset(state, printRejectionReason):
   return True
 
 
+def papBankGapEpilogueOffset(state, epilogueSize):
+  """LDS offset for the PAP vector-epilogue scratch inside the unused tail of
+  compute bank 0, or None to append it after every bank.
+
+  While the epilogue runs, PAP's prefetched next tile is being written into one
+  compute bank (either one, depending on parity), so the scratch must avoid both
+  banks. Only the ordinary two-bank layout is handled: [A|MXSA|MXSB|Metadata|B]
+  repeated at stride LdsOffsetA_Blk, which may be rounded up to a power of two
+  and leave a gap after bank 0's data.
+  """
+  if (epilogueSize <= 0 or state["1LDSBuffer"] != 0 or state["NumLdsBlk"] != 2
+      or not state["PrefetchGlobalRead"] or state["LocalSplitU"] > 1
+      or state["LDSSegmentInterleave"] == 1 or state["LDSSegInterleaveOffsets"]
+      or state.get("TDMSplit") or state.get("LDSSegmentBRotate")
+      or decouplePGRBlocks(state)[0]):
+    return None
+  stride = state["LdsOffsetA_Blk"]
+  regions = []
+  for tc in ("A", "MXSA", "MXSB", "Metadata", "B"):
+    size = state["LdsNumElementsAligned%s" % tc]
+    if size > 0:
+      base = state["LdsOffset%s" % tc]
+      regions.extend((base + bank * stride, base + bank * stride + size) for bank in (0, 1))
+  if not regions:
+    return None
+  bank0End = max(end for start, end in regions if start < stride)
+  start = int(math.ceil(bank0End / 16) * 16)
+  end = start + int(epilogueSize)
+  if end > stride or any(start < hi and lo < end for lo, hi in regions):
+    return None
+  return start
+
+
+def separateEpilogueLdsOverlap(state, epilogueSize):
+  """Why the PAP vector-epilogue scratch overlaps other LDS, or None.
+
+  The scratch [LdsOffsetBias, +epilogueSize) must miss the data range of
+  compute banks 0 and 1 (the prefetched next tile may write either while the
+  epilogue runs) and the AmaxD reduction region [LdsBytesNoAmax, LdsNumBytes).
+  An overlap rejects the solution rather than stopping kernel generation.
+
+  A bank's data ends where TDM stops writing B: LdsOffsetB + ldsNumBytesB,
+  padding included. The alignment round-up to LdsNumElementsAlignedB after
+  bank 1 is never written, and the append fallback may start inside it."""
+  start = state["LdsOffsetBias"]
+  end = start + int(epilogueSize)
+  stride = state["LdsOffsetA_Blk"]
+  bankSize = state["LdsOffsetB"] + state["ldsNumBytesB"]
+  ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
+  ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
+  for name, lo, hi in ranges:
+    if start < hi and lo < end:
+      return "PAP vector-epilogue LDS scratch [%u, %u) overlaps %s [%u, %u)" % (start, end, name, lo, hi)
+  return None
+
+
 def _disableRuntimeStaggerU(state):
   state["StaggerU"] = 0
   state["StaggerUMapping"] = 0
@@ -498,6 +554,28 @@ def _supportStreamKPerTileExtraIters(state):
   key from defaultSolution; indexing it here KeyErrors on ordinary GFA states.
   """
   return isStreamK(state) and not hasDynamicAssignment(state) and not isCustomKernelConfig(state)
+
+
+def _supportStreamKArrivalFixup(state, hasSAtomic):
+  """SupportStreamKArrivalFixup: generated StreamK kernels whose dynamic path
+  uses the arrival fixup (usesStreamKArrivalFixup)."""
+  return bool(isStreamK(state) and hasDynamicPath(state)
+              and not isCustomKernelConfig(state)
+              and usesStreamKArrivalFixup(state.get("DebugStreamK", 0), hasSAtomic,
+                                          _prefetchAcrossPersistentEnabled(state)))
+
+
+def _prefetchAcrossPersistentEnabled(state):
+  """PersistentLoop.isPrefetchAcrossPersistentEnabled, for states loaded without
+  the derived key too."""
+  return bool(state.get("_PrefetchAcrossPersistentEnabled",
+                        state.get("PrefetchAcrossPersistent", 0)))
+
+
+def _supportStreamKDynamicUnevenParts(state):
+  """SupportStreamKDynamicUnevenParts: generated StreamK kernels with a dynamic
+  path, all of which decode uneven parts (StreamK.dynamicPartRange)."""
+  return bool(isStreamK(state) and hasDynamicPath(state) and not isCustomKernelConfig(state))
 
 
 def _supportOccupancyProbe(state):
@@ -2607,6 +2685,19 @@ class Solution(collections.abc.Mapping):
       state["PostLoopStoreInNll"] = False
 
   ########################################
+  # Called from both assignDerivedParameters paths, like assignPostLoopStoreInNll:
+  # StreamK codegen asserts these, so already-derived solutions need them too.
+  @staticmethod
+  def assignStreamKDynamicSupportParams(state, isaInfoMap):
+    """Fully derived like SupportStreamKPerTileExtraIters: only the generator knows
+    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange)."""
+    isa = tuple(state["ISA"])
+    support = state["InternalSupportParams"]
+    support["SupportStreamKArrivalFixup"] = \
+        _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
+    support["SupportStreamKDynamicUnevenParts"] = _supportStreamKDynamicUnevenParts(state)
+
+  ########################################
   # OutputPeerD feasibility: what a solution with a second D store must not use
   @staticmethod
   def outputPeerDUnmet(state):
@@ -2782,6 +2873,7 @@ class Solution(collections.abc.Mapping):
         # store is enabled for eligible fp4 subtile kernels even though the rest
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
+        Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
         return
     state["AssignedDerivedParameters"] = False
     state["_WaveTileContiguousA"] = False
@@ -7804,7 +7896,7 @@ class Solution(collections.abc.Mapping):
 
     # Resolve paired placement before LDS occupancy, epilogue reuse and MaxLDS checks.
     if state["LDSSegmentBRotate"]:
-      _bRotReason = segBRotateReason(state, isPersistent(state))
+      _bRotReason = segBRotateReason(state)
       if _bRotReason is not None:
         reject(state, printRejectionReason, "LDSSegmentBRotate: %s" % _bRotReason)
         return
@@ -7843,6 +7935,13 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
              "_WaveTileContiguousA with LDSSegmentInterleave requires paired LDS buffers; "
              "unpaired fallback is not supported")
+      return
+    # Likewise tight B rotation, which persistent MX kernels with shadow init reach unpaired.
+    if state["LDSSegmentBRotate"] and not _segAligned \
+        and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
+      reject(state, printRejectionReason,
+             "LDSSegmentBRotate on a tight layout requires paired LDS buffers; "
+             "persistent MX kernels need ForceDisableShadowInit")
       return
     if state["LDSSegmentInterleave"] == 0 and not state["TDMSplit"]:
       state["LDSSegInterleaveOffsets"] = {}
@@ -8156,8 +8255,9 @@ class Solution(collections.abc.Mapping):
         # Don't need to calculate lds bias
         if tile01 > -1:
           maxKId = state["WavefrontSize"] // ((state["MatrixInstM"] if (tile01 == 0) else state["MatrixInstN"]) * state["MatrixInstB"])
-          for dataType in state["ProblemType"]["BiasDataTypeList"]:
-            epilogueSize = max(epilogueSize, int(state["MacroTile%d"%tile01] * maxKId * dataType.numBytes())) # TODO- GetTurn ?
+          # SumUnroll.storeSumLDS writes one ComputeDataType sum per bias element
+          # and K group in each LocalSplitU group. BiasDataTypeList is for the output.
+          epilogueSize = max(epilogueSize, int(state["MacroTile%d"%tile01] * maxKId * state["LocalSplitU"] * state["ProblemType"]["ComputeDataType"].numBytes()))
       else:
         epilogueSize = int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.bias(0).turn)
     # Calculate max ldsNumBytes for other epilogues
@@ -8165,6 +8265,26 @@ class Solution(collections.abc.Mapping):
       epilogueSize += int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.scaleAlpha(0).turn)
     if state["ProblemType"]["UseScaleAB"] == "Vector":
       epilogueSize += int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * (vecDT.scaleA.turn + vecDT.scaleB.turn))
+    state.pop("_BiasSumAfterLSU", None)
+    if state["ProblemType"]["UseBias"] and state["ProblemType"]["Gradient"] \
+       and state["ProblemType"]["BiasSrc"] in ("A", "B"):
+      biasOffset = max(state["LdsOffsetBias"], state["LdsOffsetLSU"])
+      if state["LocalSplitU"] > 1:
+        # Use disjoint scratch areas if they fit. Otherwise keep the bias
+        # sums in registers until the reduction finishes using its scratch.
+        reductionEnd = state["LdsOffsetLSU"] + ldsNumBytesReduction
+        afterReduction = max(biasOffset, roundUpToNearestMultiple(reductionEnd, 16))
+        if afterReduction + epilogueSize <= state["MaxLDS"]:
+          biasOffset = afterReduction
+        else:
+          if state["UseSubtileImpl"]:
+            reject(state, printRejectionReason, "Subtile LocalSplitU cannot defer the bias-gradient LDS stores.")
+            return
+          state["_BiasSumAfterLSU"] = True
+      # The sums are stored before the runtime GlobalSplitU branch selects an epilogue.
+      state["LdsOffsetBias"] = biasOffset
+      state["LdsOffsetBiasNonGSU"] = biasOffset
+      state["LdsOffsetBiasGSU"] = biasOffset
     # Classic persistent TDM epilogues reuse LDS for vectors. Without PAP,
     # a tile-end rendezvous lets compute reuse that storage. With PAP, the
     # successor's compute data is already live during the epilogue, so the
@@ -8176,7 +8296,11 @@ class Solution(collections.abc.Mapping):
     state["_SeparateEpilogueLds"] = bool(
       state["_PersistentVectorEpilogueLds"] and state["PrefetchAcrossPersistent"])
     if state["_SeparateEpilogueLds"]:
-      epilogueOffset = int(math.ceil(ldsNumBytes / 16) * 16)
+      # Prefer the unused tail of compute bank 0 (below bank 1's power-of-two
+      # stride) so the scratch does not grow LDS; else append after all banks.
+      epilogueOffset = papBankGapEpilogueOffset(state, epilogueSize)
+      if epilogueOffset is None:
+        epilogueOffset = int(math.ceil(ldsNumBytes / 16) * 16)
       state["LdsOffsetBias"] = epilogueOffset
       state["LdsOffsetBiasNonGSU"] = epilogueOffset
       state["LdsOffsetBiasGSU"] = epilogueOffset
@@ -8252,6 +8376,11 @@ class Solution(collections.abc.Mapping):
         return
 
     state["LdsNumBytes"] = ldsNumBytes
+    if state["_SeparateEpilogueLds"]:
+      overlap = separateEpilogueLdsOverlap(state, epilogueSize)
+      if overlap:
+        reject(state, printRejectionReason, overlap)
+        return
     if layoutInfo is not None:
       layoutInfo["ldsBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
@@ -8660,6 +8789,7 @@ class Solution(collections.abc.Mapping):
       return
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
+    Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
     state["AssignedDerivedParameters"] = True
 
     # Set E
