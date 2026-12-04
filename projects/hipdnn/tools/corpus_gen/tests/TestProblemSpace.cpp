@@ -2465,6 +2465,123 @@ OperationMetadata twentyFourModes()
     })");
 }
 
+/// One oracle per search thread, each answering as @p serves does and checking the routing
+/// exploreProblemSpace promises: each oracle is called only on its own thread. So no thread
+/// calls two oracles, and while a thread that called one runs, no other thread calls it. A
+/// thread's first call waits, briefly, until every oracle has a thread, so threads that share
+/// an oracle overlap and are caught every time rather than by chance.
+class RoutedOracles
+{
+public:
+    RoutedOracles(size_t count, ProblemOracle serves)
+        : _serves(std::move(serves))
+        , _owners(count, 0)
+        , _called(count, 0)
+        , _caller(std::this_thread::get_id())
+    {
+        for(size_t index = 0; index < count; ++index)
+        {
+            oracles.emplace_back(
+                [this, index](const ProblemPoint& point) { return ask(index, point); });
+        }
+    }
+
+    std::vector<ProblemOracle> oracles;
+
+    /// How the routing broke, if it did.
+    std::vector<std::string> faults() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _faults;
+    }
+
+    /// How many of the oracles were called.
+    size_t used() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return static_cast<size_t>(std::count(_called.begin(), _called.end(), 1));
+    }
+
+private:
+    /// The oracle this thread calls, given back when the thread ends.
+    struct Owner
+    {
+        RoutedOracles* routes = nullptr;
+        size_t index = 0;
+
+        ~Owner()
+        {
+            if(routes != nullptr)
+            {
+                routes->leave(index);
+            }
+        }
+    };
+
+    bool ask(size_t index, const ProblemPoint& point)
+    {
+        thread_local Owner owner;
+        if(std::this_thread::get_id() == _caller)
+        {
+            fault("oracle " + std::to_string(index) + " called on the calling thread");
+        }
+        else if(owner.routes == nullptr)
+        {
+            owner.routes = this;
+            owner.index = index;
+            arrive(index);
+        }
+        else if(owner.routes != this || owner.index != index)
+        {
+            fault("one thread called oracles " + std::to_string(owner.index) + " and "
+                  + std::to_string(index));
+        }
+        return _serves(point);
+    }
+
+    void arrive(size_t index)
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        if(++_owners[index] > 1)
+        {
+            _faults.push_back("oracle " + std::to_string(index) + " called from two threads");
+        }
+        // Long while some oracle was never called (the first pass, where every thread gets a
+        // combination), short after, where a round may have fewer searches than threads.
+        const bool first = std::count(_called.begin(), _called.end(), 1)
+                           < static_cast<std::ptrdiff_t>(_called.size());
+        _called[index] = 1;
+        ++_live;
+        _changed.notify_all();
+        _changed.wait_for(lock,
+                          first ? std::chrono::milliseconds{2000} : std::chrono::milliseconds{20},
+                          [this]() { return _live >= _owners.size() || !_faults.empty(); });
+    }
+
+    void leave(size_t index)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        --_owners[index];
+        --_live;
+    }
+
+    void fault(std::string what)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _faults.push_back(std::move(what));
+        _changed.notify_all();
+    }
+
+    ProblemOracle _serves;
+    mutable std::mutex _mutex;
+    std::condition_variable _changed;
+    std::vector<int> _owners;
+    std::vector<char> _called;
+    size_t _live = 0;
+    std::vector<std::string> _faults;
+    std::thread::id _caller;
+};
+
 /// @p count combinations (the values of `mode`) over one numeric extent, with no archetype.
 OperationMetadata modes(size_t count)
 {
@@ -2514,7 +2631,8 @@ TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
 {
     // Combinations run ahead on other threads, under an archetype floor the ones before them
     // can still change; growth rounds search side by side. Each must reach exactly what one
-    // thread does, in the same order, with the same account.
+    // thread does, in the same order, with the same account, asking each oracle on its own
+    // thread only.
     const auto metadata = twentyFourModes();
     // A function of the point alone, as an engine's answer is. `x` serves nothing; `a` to `h`
     // serve a corner too small for their share, so growth spends them and splits the need
@@ -2549,10 +2667,12 @@ TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
     ASSERT_GE(alone.problems().size(), 1500U) << "the growth the threads share did not run";
     for(const size_t threads : {3U, 8U})
     {
-        const std::vector<ProblemOracle> oracles(threads, serves);
-        const auto spread = exploreProblemSpace(metadata, request, oracles, held);
+        RoutedOracles routed(threads, serves);
+        const auto spread = exploreProblemSpace(metadata, request, routed.oracles, held);
         EXPECT_TRUE(spread == alone) << threads << " threads: " << spread.problems().size()
                                      << " problems against " << alone.problems().size();
+        EXPECT_EQ(routed.faults(), std::vector<std::string>{}) << threads << " threads";
+        EXPECT_EQ(routed.used(), threads);
     }
 }
 
