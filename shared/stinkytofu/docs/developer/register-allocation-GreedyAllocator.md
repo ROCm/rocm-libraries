@@ -103,7 +103,7 @@ Beyond its members, a block records four things the policies read:
 | Check | Condition | Message |
 |---|---|---|
 | Offset contradiction | two runs imply different offsets for one pair | `operands disagree about where %6 sits relative to %2` |
-| Merge vs operand | an affinity set needs δ 0 where a run needs δ ≠ 0 | `a merge needs %9 and %5 on one register, but an operand needs them apart` |
+| Merge vs operand | an affinity set needs δ 0 where a run needs δ ≠ 0 | `%9 and %5 need one register, as a merge and its incoming values do, but an operand needs them apart`; a set a rule made names the rule (`describeAffinity`) |
 | Mixed class | members of one block are in different classes | `%3 is class s but is tied to %2 in class v` |
 | Class not allocated | `indexCount(class) == 0` | `%2 is class a, which this target does not allocate` |
 | Too wide | `width > indexCount(class)` | `values tied to %2 span 9 registers, more than the 8 v registers ...` |

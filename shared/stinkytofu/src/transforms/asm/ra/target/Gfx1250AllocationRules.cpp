@@ -75,25 +75,16 @@ uint32_t scalarTupleAlign(uint32_t width) {
     return width < 4 ? 2 : 4;
 }
 
-/// The source operand a matrix instruction adds into, src2, as an index into
-/// its sources; none when C is not a source.
-///
-/// By encoding field rather than by operand number or mnemonic: the position
-/// of src2 is a property of the format, and a new matrix opcode should not
-/// need a rule edited. A v_swmmac has a read-write destination, which is its
-/// accumulator, and its src2 is the sparse index.
-std::optional<size_t> accumulatorOperand(const StinkyInstruction& inst) {
+/// Whether \p inst has an operand for every field its encoding describes. A
+/// malformed one says too little to be sure which operand is which.
+bool namesEveryField(const StinkyInstruction& inst) {
     const HwInstDesc* desc = inst.getHwInstDesc();
-    if (desc == nullptr) return std::nullopt;
-    std::optional<size_t> accumulator;
-    size_t srcIdx = 0;
-    for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields) {
-        if (field.isReadWrite) return std::nullopt;
-        if (field.isDest) continue;
-        if (field.encodeField == EncodeField::src2) accumulator = srcIdx;
-        ++srcIdx;
-    }
-    return accumulator;
+    if (desc == nullptr) return false;
+    size_t sources = 0;
+    size_t dests = 0;
+    for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields)
+        ++(field.isDest || field.isReadWrite ? dests : sources);
+    return inst.getSrcRegs().size() >= sources && inst.getDestRegs().size() >= dests;
 }
 
 /// Pair a matrix destination with the accumulator it adds into.
@@ -112,7 +103,7 @@ std::optional<size_t> accumulatorOperand(const StinkyInstruction& inst) {
 void pairMatrixAccumulator(const StinkyInstruction& inst, const OperandValues& values,
                            std::vector<Preference>& preferences) {
     if (!isMatrixInstruction(inst)) return;
-    const std::optional<size_t> accumulator = accumulatorOperand(inst);
+    const std::optional<size_t> accumulator = matrixAccumulatorSource(inst);
     if (!accumulator.has_value()) return;
 
     const std::span<const SSAValueID> dest = values(0, /*isDest=*/true);
@@ -153,8 +144,8 @@ void pinMatrixProducerRegisters(const StinkyInstruction& inst, const OperandValu
                             });
 }
 
-/// Pin only the accumulator of a matrix instruction, D in dst and C in src2, to
-/// the register the producer assigned it; A and B stay free.
+/// Pin only the accumulator of a matrix instruction, D and the C it adds into,
+/// to the register the producer assigned it; A and B stay free.
 ///
 /// The accumulators are most of a GEMM's VGPRs and the epilogue reads every one
 /// of them, so leaving them where the producer laid them out keeps that code as
@@ -164,16 +155,16 @@ void pinMatrixProducerRegisters(const StinkyInstruction& inst, const OperandValu
 void pinMatrixAccumulatorRegisters(const StinkyInstruction& inst, const OperandValues& values,
                                    std::vector<SSAValueID>& pinned) {
     if (!isMatrixInstruction(inst)) return;
-    forEachVgprOperandField(inst,
-                            [&](const StinkyRegister& reg, size_t operand, bool isDest, int slot) {
-                                if (!reg.isRegister() || reg.reg.type != RegType::V) return;
-                                // The dst and src2 slots, the same fields
-                                // pairMatrixAccumulator relates.
-                                if (slot != 2 && slot != 3) return;
-                                for (const SSAValueID id : values(operand, isDest)) {
-                                    if (id != kInvalidSSAValueID) pinned.push_back(id);
-                                }
-                            });
+    // D, and C where it is a source: the fields pairMatrixAccumulator relates.
+    // A v_swmmac's src2 is its sparse index, which moves as A and B do.
+    const std::optional<size_t> accumulator = matrixAccumulatorSource(inst);
+    forEachVgprOperandField(inst, [&](const StinkyRegister& reg, size_t operand, bool isDest, int) {
+        if (!reg.isRegister() || reg.reg.type != RegType::V) return;
+        if (!isDest && operand != accumulator) return;
+        for (const SSAValueID id : values(operand, isDest)) {
+            if (id != kInvalidSSAValueID) pinned.push_back(id);
+        }
+    });
 }
 
 /// Tie every value the producer put at the same unit of the same matrix operand
@@ -242,11 +233,11 @@ void tieMatrixProducerShapes(const Function& function, std::vector<TupleRun>& /*
 /// the lift already ties the value it reads there to the one it writes.
 void limitMatrixOverlap(const StinkyInstruction& inst, const OperandValues& values,
                         OperandOverlap& overlap) {
-    if (!isMatrixInstruction(inst)) return;
+    if (!isMatrixInstruction(inst) || !namesEveryField(inst)) return;
     const std::vector<StinkyRegister>& dests = inst.getDestRegs();
     if (dests.empty() || !dests.front().isRegister()) return;
     const StinkyRegister& d = dests.front();
-    const std::optional<size_t> accumulator = accumulatorOperand(inst);
+    const std::optional<size_t> accumulator = matrixAccumulatorSource(inst);
     const std::span<const SSAValueID> dest = values(0, /*isDest=*/true);
 
     forEachVgprOperandField(

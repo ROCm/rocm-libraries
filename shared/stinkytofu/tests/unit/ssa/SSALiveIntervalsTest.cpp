@@ -22,8 +22,10 @@
  * ************************************************************************ */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AttachedSSATestUtils.hpp"
@@ -312,6 +314,59 @@ TEST_F(SSALiveIntervalsTest, ScalarAndVectorPressureAreCountedSeparately) {
 
     EXPECT_EQ(live.peakPressure(RegType::S), 1u);
     EXPECT_EQ(live.peakPressure(RegType::V), 1u);
+}
+
+TEST_F(SSALiveIntervalsTest, AnEarlierStartWidensTheDefinitionsSegmentWhereverItIsLaidOut) {
+    // The value is defined in ^def and read in ^use, which is laid out first,
+    // so its first segment in slot order is the read's. The definition's
+    // segment is the one that reaches back to where its instruction reads.
+    block("entry");
+    BasicBlock* use = block("use");
+    BasicBlock* def = block("def");
+    func->addEdge(func->getEntryBlock(), def);
+    func->addEdge(def, use);
+    StinkyInstruction* add = createVAddInBlock(def, kArch, /*dest=*/2, /*src0=*/0, /*src1=*/1);
+    createVAddInBlock(use, kArch, /*dest=*/3, /*src0=*/2, /*src1=*/2);
+    lift();
+
+    const SSALiveIntervals live = intervals();
+    const SSAValueID id = idOf(add->getSSAResult(0));
+    ASSERT_EQ(segmentsOf(live, id).size(), 2u) << live.rangeOf(id).toString();
+    const SlotIndex start = live.slots().useSlot(add);
+    ASSERT_FALSE(live.rangeOf(id).covers(start));
+
+    const std::pair<SSAValueID, SlotIndex> earliest[] = {{id, start}};
+    const SSALiveIntervals widened = SSALiveIntervals::withEarlierStarts(live, earliest);
+    EXPECT_TRUE(widened.rangeOf(id).covers(start)) << widened.rangeOf(id).toString();
+    EXPECT_EQ(segmentsOf(widened, id).front(), segmentsOf(live, id).front());
+}
+
+TEST_F(SSALiveIntervalsTest, LiveAtAddsOneSlotThatThePressureProfileAndPeakCount) {
+    // v2 dies where the second add reads it. Live at that add's write as well,
+    // it adds one unit there and nowhere else; a slot past the function is
+    // left alone.
+    BasicBlock* entry = block("entry");
+    StinkyInstruction* first = createVAddInBlock(entry, kArch, /*dest=*/2, /*src0=*/0, /*src1=*/1);
+    StinkyInstruction* second = createVAddInBlock(entry, kArch, /*dest=*/3, /*src0=*/2, /*src1=*/2);
+    lift();
+
+    const SSALiveIntervals live = intervals();
+    const SSAValueID id = idOf(first->getSSAResult(0));
+    const SlotIndex at = live.slots().defSlot(second);
+    ASSERT_FALSE(live.rangeOf(id).covers(at));
+    const std::vector<uint32_t> before = live.pressureProfile(RegType::V);
+
+    const std::pair<SSAValueID, SlotIndex> liveAt[] = {{id, at},
+                                                       {id, live.slots().slotCount() + 4}};
+    const SSALiveIntervals widened = SSALiveIntervals::withLiveAt(live, liveAt);
+    EXPECT_TRUE(widened.rangeOf(id).covers(at));
+    EXPECT_LE(segmentsOf(widened, id).back().end, live.slots().slotCount());
+    const std::vector<uint32_t> after = widened.pressureProfile(RegType::V);
+    ASSERT_EQ(after.size(), before.size());
+    for (SlotIndex slot = 0; slot < after.size(); ++slot)
+        EXPECT_EQ(after[slot], before[slot] + (slot == at ? 1u : 0u)) << "slot " << slot;
+    EXPECT_EQ(widened.peakPressure(RegType::V), *std::max_element(after.begin(), after.end()));
+    EXPECT_EQ(live.peakPressure(RegType::V), *std::max_element(before.begin(), before.end()));
 }
 
 TEST_F(SSALiveIntervalsTest, AnalysisManagerCachesTheResult) {

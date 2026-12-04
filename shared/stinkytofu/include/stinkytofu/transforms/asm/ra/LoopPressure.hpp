@@ -35,9 +35,10 @@ class Function;
 /// register, so the load of the next trip's tile, which flows into the merge a
 /// WMMA reads, is a fragment like the merge.
 enum class PressureKind : uint8_t {
-    /// A matrix instruction's dst or src2, anywhere in the function.
+    /// A matrix instruction's dst, or the src2 it adds into, anywhere in the
+    /// function (matrixAccumulatorSource).
     Accumulator,
-    /// A matrix instruction's src0 or src1.
+    /// A matrix instruction's src0 or src1, or a v_swmmac's sparse index.
     Fragment,
     /// A matrix instruction field that selects no bank slot, such as a scale.
     Scale,

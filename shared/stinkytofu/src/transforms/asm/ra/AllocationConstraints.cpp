@@ -190,6 +190,7 @@ void collectReadWriteTies(const StinkyInstruction& instruction, const OperandGro
                 if (written[unit] == read[unit]) continue;
                 AffinitySet set;
                 set.members = {written[unit], read[unit]};
+                set.origin = AffinitySet::Origin::ReadWrite;
                 std::sort(set.members.begin(), set.members.end());
                 sets.push_back(std::move(set));
             }
@@ -436,13 +437,20 @@ AllocationConstraints AllocationConstraints::build(const Function& function,
                     rules.addPreferences(*instruction, values, constraints.preferences_);
                 if (rules.separates()) {
                     // The half of an overlap rule that is an equality. The
-                    // sources it reads late are applyEarlyClobber's.
-                    OperandOverlap overlap;
-                    rules.limitsOverlap(*instruction, values, overlap);
-                    for (const auto& [dest, source] : overlap.inPlace) {
-                        if (dest == kInvalidSSAValueID || source == kInvalidSSAValueID) continue;
-                        constraints.affinitySets_.push_back(
-                            AffinitySet{{std::min(dest, source), std::max(dest, source)}});
+                    // sources it reads late are applyEarlyClobber's. Rule by
+                    // rule, so each tie names the rule that asked for it.
+                    for (const AllocationRule& rule : rules.all()) {
+                        if (rule.status != RuleStatus::Active || !rule.limitsOverlap) continue;
+                        OperandOverlap overlap;
+                        rule.limitsOverlap(*instruction, values, overlap);
+                        for (const auto& [dest, source] : overlap.inPlace) {
+                            if (dest == kInvalidSSAValueID || source == kInvalidSSAValueID)
+                                continue;
+                            constraints.affinitySets_.push_back(
+                                AffinitySet{{std::min(dest, source), std::max(dest, source)},
+                                            AffinitySet::Origin::InPlace,
+                                            rule.name});
+                        }
                     }
                 }
                 if (rules.pins()) {
@@ -509,6 +517,21 @@ AllocationConstraints AllocationConstraints::build(const Function& function,
     rules.addRelations(function, constraints.tupleRuns_, constraints.affinitySets_);
 
     return constraints;
+}
+
+std::string describeAffinity(const AffinitySet& set) {
+    switch (set.origin) {
+        case AffinitySet::Origin::Merge:
+            return "a merge and its incoming values";
+        case AffinitySet::Origin::ReadWrite:
+            return "the value an operand reads and the one it writes";
+        case AffinitySet::Origin::InPlace:
+            return "a source " + std::string(set.rule) +
+                   " has written over in place and its destination";
+        case AffinitySet::Origin::Rule:
+            return "the values " + std::string(set.rule) + " ties";
+    }
+    return "a merge and its incoming values";
 }
 
 RegType AllocationConstraints::classOf(SSAValueID id) const {

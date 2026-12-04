@@ -64,15 +64,17 @@ Roles matrixRoles(const Function& function, size_t valueCount) {
             const auto* inst = dyn_cast<StinkyInstruction>(&ir);
             if (inst == nullptr || !inst->hasAttachedSSA() || !isMatrixInstruction(*inst)) continue;
             const OperandGroups groups = operandGroupsOf(*inst, lifted);
+            // D, and C where it is a source, are the accumulator's, as in
+            // ProducerPinAccumulator; a v_swmmac's sparse index is read as A
+            // and B are.
+            const std::optional<size_t> accumulator = matrixAccumulatorSource(*inst);
             forEachVgprOperandField(
                 *inst, [&](const StinkyRegister& reg, size_t operand, bool isDest, int slot) {
                     if (!reg.isRegister() || reg.reg.type != RegType::V) return;
-                    // The dst and src2 slots are the accumulator's, as in
-                    // ProducerPinAccumulator.
                     PressureKind role = PressureKind::Fragment;
                     if (slot < 0)
                         role = PressureKind::Scale;
-                    else if (slot >= 2)
+                    else if (isDest || operand == accumulator)
                         role = PressureKind::Accumulator;
                     for (const SSAValueID id : groups.at(operand, isDest)) {
                         if (id == kInvalidSSAValueID || id > valueCount) continue;
