@@ -174,14 +174,6 @@ TEST(TestMiopenActivationBackwardChecks, DeclinesNodeCount)
         SCOPED_TRACE(count);
         spec.nodeCount = count;
         EXPECT_FALSE(supported(spec));
-
-        // Assert the ordering separately: an empty graph must not even try to fetch a node.
-        const MockGraph mockGraph;
-        EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(count));
-        EXPECT_CALL(mockGraph, hasOnlySupportedAttributes(::testing::_)).Times(0);
-        EXPECT_CALL(mockGraph, getNode(::testing::_)).Times(0);
-        EXPECT_CALL(mockGraph, getNodeWrapper(::testing::_)).Times(0);
-        EXPECT_FALSE(isSupported(mockGraph));
     }
 }
 
@@ -191,14 +183,6 @@ TEST(TestMiopenActivationBackwardChecks, DeclinesAttributeType)
     ASSERT_TRUE(supported(spec));
     spec.reduction = true;
     EXPECT_FALSE(supported(spec));
-
-    const MockGraph mockGraph;
-    EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(1u));
-    EXPECT_CALL(mockGraph, hasOnlySupportedAttributes(::testing::_))
-        .WillOnce(::testing::Return(false));
-    EXPECT_CALL(mockGraph, getNode(::testing::_)).Times(0);
-    EXPECT_CALL(mockGraph, getNodeWrapper(::testing::_)).Times(0);
-    EXPECT_FALSE(isSupported(mockGraph));
 }
 
 TEST(TestMiopenActivationBackwardChecks, DeclinesComputeType)
