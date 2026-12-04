@@ -1,14 +1,15 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 ########################################
-# Mixed MXFP4 x MXFP8 subtile kernels with one wave along M and four along N
+# Mixed MXFP4 x MXFP8 subtile kernels in which B takes two loads per tile
 # (gfx950).
 #
-# A and B share one LDS swizzle, chosen from A's type. In this wave layout
+# A and B share one LDS swizzle, chosen from A's type. With one wave along M,
 # each B load fills eight rows of a 16-row tile, and the column rotation of
 # B's second load used to follow B's own type instead, so rows 8 to 15 of
-# every tile read the wrong K. Both operand orders, all three 1x4 tiles and
-# both DirectToLds settings. Every element is validated.
+# every tile read the wrong K. Both operand orders, three tiles in each of the
+# 1x4 and 1x2 wave layouts, and both DirectToLds settings. Every element is
+# validated.
 ########################################
 
 TestParameters:
@@ -51,9 +52,12 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 2, 2, 1, 4]   # MT32x128
-          - [16, 16, 128, 1, 1, 4, 2, 1, 4]   # MT64x128
-          - [16, 16, 128, 1, 1, 8, 2, 1, 4]   # MT128x128
+          - [16, 16, 128, 1, 1, 2, 2, 1, 4]   # MT32x128, waves 1x4
+          - [16, 16, 128, 1, 1, 4, 2, 1, 4]   # MT64x128, waves 1x4
+          - [16, 16, 128, 1, 1, 8, 2, 1, 4]   # MT128x128, waves 1x4
+          - [16, 16, 128, 1, 1, 2, 4, 1, 2]   # MT32x128, waves 1x2
+          - [16, 16, 128, 1, 1, 4, 4, 1, 2]   # MT64x128, waves 1x2
+          - [16, 16, 128, 1, 1, 8, 4, 1, 2]   # MT128x128, waves 1x2
         - DepthU: [256]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
@@ -96,9 +100,12 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 2, 2, 1, 4]   # MT32x128
-          - [16, 16, 128, 1, 1, 4, 2, 1, 4]   # MT64x128
-          - [16, 16, 128, 1, 1, 8, 2, 1, 4]   # MT128x128
+          - [16, 16, 128, 1, 1, 2, 2, 1, 4]   # MT32x128, waves 1x4
+          - [16, 16, 128, 1, 1, 4, 2, 1, 4]   # MT64x128, waves 1x4
+          - [16, 16, 128, 1, 1, 8, 2, 1, 4]   # MT128x128, waves 1x4
+          - [16, 16, 128, 1, 1, 2, 4, 1, 2]   # MT32x128, waves 1x2
+          - [16, 16, 128, 1, 1, 4, 4, 1, 2]   # MT64x128, waves 1x2
+          - [16, 16, 128, 1, 1, 8, 4, 1, 2]   # MT128x128, waves 1x2
         - DepthU: [256]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
