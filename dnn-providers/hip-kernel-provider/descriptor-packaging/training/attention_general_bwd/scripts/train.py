@@ -3,7 +3,7 @@
 """Store hipdnn_bench --sweep timings as a uhd_gen dataset and train the main-slot ranker of
 hipkernel:AttentionGeneralBwd with a held-out split.
 
-The input is either the merged CSV tracked beside this script (--merged) or the sweep
+The input is either a merged sweep CSV (--merged; the labeled CSVs are not tracked) or the sweep
 directories it was merged from (--sweeps, one `sweep.sh` output per set). The merge keeps dense
 graphs only, one sweep per benchmark, and exists because `uhd_gen dataset add --csv` fails on
 several CSVs whose `numerically_valid` column mixes True and Unknown across files (per-file
