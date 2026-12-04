@@ -1790,6 +1790,59 @@ TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
     }
 }
 
+// Float6 / BFloat6 take 6 bits per element, so 4 elements fill 3 bytes; their DataTypeInfo
+// packing (32, the Float6x32 container) is not a byte constraint. The gfx1250 FP6 kernel tests
+// size B as 63 x 144 = 9072 elements, which must still be accepted when the client sizes buffers.
+TEST(DataInitializationMXPackedData, Float6ExtentOffContainerIsAccepted)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    using namespace TensileLite::Client;
+    for(auto type : {rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        SCOPED_TRACE(TensileLite::ToString(type));
+        auto args = makeMXLaunchArgs({{64, 63, 1, 144}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        for(auto const* name : {"a-type", "b-type", "compute-input-type-A", "compute-input-type-B"})
+            setOption(args, name, type);
+        ClientProblemFactory factory(args);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        ASSERT_EQ(gemm.b().dataType(), type);
+        ASSERT_EQ(gemm.b().totalAllocatedElements(), size_t(63 * 144));
+        EXPECT_NO_THROW({ CPUInputProbe dataInit(args, factory); });
+    }
+}
+
+// Every batch must start on a byte. Two FP4 batches of M = 3, K = 33 hold 198 elements (99 whole
+// bytes) but the second batch starts at element 99, mid-byte, so the shape is refused. A single
+// batch never steps its batch stride, so only its element count is checked.
+TEST(DataInitializationMXPackedData, OddBatchStrideIsRefused)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    using namespace TensileLite::Client;
+    auto args = makeMXLaunchArgs({{3, 64, 2, 33}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "a-type", rocisa::DataType::Float4);
+    setOption(args, "compute-input-type-A", rocisa::DataType::Float4);
+    ClientProblemFactory factory(args);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_EQ(gemm.a().totalAllocatedElements(), size_t(2 * 3 * 33));
+    ASSERT_EQ(gemm.a().strides()[2], size_t(3 * 33));
+    try
+    {
+        CPUInputProbe dataInit(args, factory);
+        ADD_FAILURE() << "expected an FP4 batch stride of 99 elements to be refused";
+    }
+    catch(std::runtime_error const& e)
+    {
+        std::string const what = e.what();
+        EXPECT_NE(what.find("batch strides must fill whole bytes"), std::string::npos) << what;
+    }
+}
+
 // Non-transposed A keeps K along its stored columns; its scales are one per (m, K block),
 // K-block-major, and fill the scale tensor the client allocates, never more. 40 x 128 used to
 // write 256 scales into 160, and 48 x 128 with two free elements per scaling tile 256 into a
@@ -3736,3 +3789,26 @@ TEST_P(InitArraySeededRandomTest, SingleChunkMatchesSeededSerialDraws)
 }
 
 INSTANTIATE_TEST_SUITE_P(ThreadCounts, InitArraySeededRandomTest, ::testing::Values(1, 4));
+
+// Sub-byte data fills whole bytes when count * bits is a multiple of 8: Float4 needs an even count,
+// Float6 / BFloat6 a multiple of 4 (not of their 32-element DataTypeInfo container). The client
+// refuses A/B extents that do not, and must keep accepting every Float6 shape that does (208 and
+// 9072 come from the gfx1250 FP6 kernel tests).
+TEST(FillsWholeBytes, CountsBitsNotContainers)
+{
+    using TensileLite::Client::FillsWholeBytes;
+    EXPECT_FALSE(FillsWholeBytes(rocisa::DataType::Float4, 99));
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Float4, 132));
+    for(auto type : {rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        EXPECT_TRUE(FillsWholeBytes(type, 208)); // 156 bytes, not a multiple of 32 elements
+        EXPECT_TRUE(FillsWholeBytes(type, 9072));
+        EXPECT_FALSE(FillsWholeBytes(type, 3));
+        EXPECT_FALSE(FillsWholeBytes(type, 6));
+        EXPECT_FALSE(FillsWholeBytes(type, 99));
+    }
+    // Int8x4 is one byte per element even though its container packs four.
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Int8x4, 3));
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Float8, 99));
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Float, 3));
+}

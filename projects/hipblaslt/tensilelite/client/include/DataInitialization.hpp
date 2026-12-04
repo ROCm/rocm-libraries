@@ -168,6 +168,16 @@ namespace TensileLite
                    || mode == InitMode::Maf2_0UnitScale;
         }
 
+        // Whether `elements` values of `dataType` fill whole bytes. Sub-byte types are packed back
+        // to back (Float4: 4 bits, Float6/BFloat6: 6 bits), so n values take n * bits / 8 bytes.
+        // DataTypeInfo's packing is the container size (32 for Float6), not a byte constraint.
+        static bool FillsWholeBytes(rocisa::DataType dataType, size_t elements)
+        {
+            auto const bits
+                = static_cast<size_t>(DataTypeInfo::Get(dataType).elementSize * 8.0f + 0.5f);
+            return elements * bits % 8 == 0;
+        }
+
         static bool IsRandomLike(InitMode const& mode)
         {
             return mode == InitMode::Random || mode == InitMode::RandomNarrow

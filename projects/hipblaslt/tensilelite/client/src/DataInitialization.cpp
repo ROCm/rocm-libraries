@@ -1029,30 +1029,26 @@ namespace TensileLite
                         pristine.initDescriptor.resize(1);
 
                         auto numAllocatedElements = problem.tensors()[i].totalAllocatedElements();
-                        // Packed A/B data (Float4: two elements per byte) must fill whole bytes.
-                        // totalAllocatedBytes() asserts that in debug builds and rounds the count
-                        // down otherwise, while the MX packer writes the last partial byte; each
-                        // batch must also start on a byte. Refuse such a shape here, before any
-                        // buffer is sized.
+                        // Sub-byte A/B data (Float4, Float6) must fill whole bytes: the MX packer
+                        // writes the last partial byte of a buffer sized in whole bytes, and each
+                        // batch must start on a byte. Refuse such a shape here, before any buffer
+                        // is sized. Only batch dimensions with more than one entry are stepped.
                         if(i == ContractionProblemGemm::TENSOR::A
                            || i == ContractionProblemGemm::TENSOR::B)
                         {
-                            auto const&  desc    = problem.tensors()[i];
-                            size_t const packing = DataTypeInfo::Get(dataType).packing;
-                            if(packing > 1
-                               && (numAllocatedElements % packing != 0
-                                   || (desc.sizes().size() > 2
-                                       && desc.strides()[2] % packing != 0)))
+                            auto const& desc = problem.tensors()[i];
+                            bool wholeBytes  = FillsWholeBytes(dataType, numAllocatedElements);
+                            for(size_t d = 2; wholeBytes && d < desc.sizes().size(); d++)
+                                wholeBytes = desc.sizes()[d] <= 1
+                                             || FillsWholeBytes(dataType, desc.strides()[d]);
+                            if(!wholeBytes)
                                 throw std::runtime_error(
                                     TensileLite::ToString(dataType) + " data "
                                     + (i == ContractionProblemGemm::TENSOR::A ? "A" : "B")
-                                    + " packs " + std::to_string(packing)
-                                    + " elements per byte, so its allocated element count ("
+                                    + ": its allocated element count ("
                                     + std::to_string(numAllocatedElements)
-                                    + ") and batch stride must be multiples of "
-                                    + std::to_string(packing));
+                                    + ") and batch strides must fill whole bytes");
                         }
-                        auto numAllocatedBytes = problem.tensors()[i].totalAllocatedBytes();
 
                         if((problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A)
                            || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
@@ -1063,8 +1059,6 @@ namespace TensileLite
                             detail::calculateKforSwizzling(dataType, MiK, MiKv, PackK);
                             numAllocatedElements = detail::getSwizzledTensorNumAllocatedElements(
                                 problem.tensors()[i], MiM_N, MiK, PackK, /*padTo64Bytes=*/true);
-                            numAllocatedBytes = multiplyElementSize(
-                                numAllocatedElements, rocisa::GetElementSize(dataType));
                         }
                         if (i == ContractionProblemGemm::TENSOR::MXSA && problem.mxBlockA() != 0)
                         {
