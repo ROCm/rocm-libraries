@@ -1339,6 +1339,38 @@ struct MxGemmKernel
             s_wait_tensorcnt_barrier<0>();
             CK_EXP_STAMP(6); // peer bands loaded
             constexpr index_t kIters = integer_divide_ceil(kR * kQ, kBlock);
+#if defined(CK_TILE_EXP_COOP_RFAST) // SCRATCH: full tile, own rows in LDS: no per-row branches,
+                                    // every LDS read of a row group issued before the sums
+            if constexpr((kR * kQ) % kBlock == 0)
+            {
+                if(own_in_lds && t.i_m + kM <= M && t.i_n + kN <= N)
+                {
+                    const index_t tid = static_cast<index_t>(get_thread_id());
+                    static_for<0, kIters, 1>{}([&](auto it) {
+                        const index_t i  = tid + it.value * kBlock;
+                        const index_t rr = i / kQ;
+                        const index_t q  = i % kQ;
+                        VecE v[kB];
+                        v[0] = lds16(own + (r0 + rr) * kN + q * kV);
+                        static_for<1, kB, 1>{}([&](auto sl) {
+                            v[sl.value] = lds16(slots + ((sl.value - 1) * kR + rr) * kN + q * kV);
+                        });
+                        VecE out;
+                        static_for<0, kV, 1>{}([&](auto j) {
+                            float a = type_convert<float>(v[0][j]);
+                            static_for<1, kB, 1>{}(
+                                [&](auto sl) { a += type_convert<float>(v[sl.value][j]); });
+                            out[j] = type_convert<EDataType>(a);
+                        });
+                        *static_cast<int32x4_t*>(__builtin_assume_aligned(
+                            c + static_cast<long_index_t>(t.i_m + r0 + rr) * N + t.i_n + q * kV,
+                            16)) = bit_cast<int32x4_t>(out);
+                    });
+                    CK_EXP_STAMP(7);
+                    return;
+                }
+            }
+#endif
             static_for<0, kIters, 1>{}([&](auto it) {
                 const index_t i  = static_cast<index_t>(get_thread_id() + it.value * kBlock);
                 const index_t rr = i / kQ;
