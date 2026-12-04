@@ -1478,7 +1478,8 @@ TEST_P(MXDataGenMaf1_0, IndexFollowsTheStoredMatrix)
                     1.0f,
                     "",
                     0);
-    for(size_t b = 0; b < (rows / c.mxBlock) * cols; ++b)
+    // K runs along the stored columns: one scale per (row, K block), ceil(cols / block) blocks.
+    for(size_t b = 0; b < rows * ((cols + c.mxBlock - 1) / c.mxBlock); ++b)
         ASSERT_EQ(scale[b], c.halfScale) << "block " << b;
     for(size_t n = 0; n < rows * cols; ++n)
         ASSERT_EQ(maf1_0CodeAt(c.dataType, data, n),
