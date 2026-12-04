@@ -68,6 +68,10 @@ add_hiptensor_unit_test(elementwise_trinary_op_order_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/elementwise_trinary_op_order_test.cpp)
 
+add_hiptensor_unit_test(elementwise_zero_scales_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/elementwise_zero_scales_test.cpp)
+
 # Rank 2 tests
 set (PermutationRank2TestSources ${PermutationCommonSources}
      ${CMAKE_CURRENT_SOURCE_DIR}/rank2_elementwise_permute_test.cpp)
