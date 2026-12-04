@@ -470,16 +470,18 @@ miopenStatus_t RunCachedGraph(miopenHandle_t handle,
 
     // MIOpen makes the handle's creation device current before each launch; do the same so
     // the workspace, event and hipDNN handle land on it. A default stream (null, legacy or
-    // per-thread) reports the current device, not the handle's, so only there is the record
-    // needed. Any other stream names its own device, which is where its work has to run.
-    // A handle made without the miopenCreate stubs has no record, so its stream decides.
+    // per-thread) names no device: its work runs on the current device, not the handle's, so
+    // only there is the record needed, and without one the current device is used, as hipDNN
+    // does. Any other stream names its own device, which is where its work has to run, also for
+    // a handle made without the miopenCreate stubs, which has no record.
     const bool defaultStream =
         stream == nullptr || stream == hipStreamLegacy || stream == hipStreamPerThread;
     int device          = 0;
     const auto recorded = defaultStream ? RecordedHandleDevice(handle) : std::nullopt;
     if(recorded)
         device = *recorded;
-    else if(hipStreamGetDevice(stream, &device) != hipSuccess)
+    else if((defaultStream ? hipGetDevice(&device) : hipStreamGetDevice(stream, &device)) !=
+            hipSuccess)
         return RecordFailure(miopenStatusInternalError,
                              "could not find the MIOpen handle's device");
 
