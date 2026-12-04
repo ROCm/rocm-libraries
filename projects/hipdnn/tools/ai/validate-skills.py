@@ -49,6 +49,7 @@ EXPECTED_SCRIPTS = {
         "pin.py",
         "reviewlib.py",
     ),
+    "hipdnn-exploratory-testing": ("xt_ledger.py", "xt_run.py", "xt_runner.py"),
     "hipdnn-ingestor-impact": ("impact.py", "impact_emit.py"),
     "hipdnn-review-comments": ("review_comments.py",),
     "hipdnn-trigger-ci": ("trigger_ci.py",),
@@ -68,6 +69,7 @@ CLAUDE_COMMAND_SKILLS = frozenset(
     {
         "hipdnn-aiter-asm-sdpa-fwd-sync",
         "hipdnn-deep-review",
+        "hipdnn-exploratory-testing",
         "hipdnn-ingestor-engine",
         "hipdnn-ingestor-impact",
         "hipdnn-integration-testing",
