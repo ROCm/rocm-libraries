@@ -1093,33 +1093,46 @@ rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t
                                                         size_t                             sizeInBytes,
                                                         size_t*                            sizeWritten)
 {
-    if(desc == nullptr || (sizeInBytes != 0 && buf == nullptr))
+    if(desc == nullptr || (sizeInBytes != 0 && buf == nullptr)
+       || (sizeInBytes == 0 && sizeWritten == nullptr))
         return rocblaslt_status_invalid_value;
     const size_t required = (attr == HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER)
                                 ? sizeof(int32_t*)
                                 : sizeof(int32_t);
     if(sizeWritten)
         *sizeWritten = required;
-    if(sizeInBytes < required)
+    if(sizeInBytes != 0 && sizeInBytes < required)
         return rocblaslt_status_invalid_value;
     switch(attr)
     {
     case HIPBLASLT_EMULATION_DESC_STRATEGY:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_strategy, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_sv_support, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_max_mantissa_bits, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_mantissa_control, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_mantissa_bit_offset, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_mantissa_bit_count_pointer, sizeof(int32_t*));
         break;
     default:
@@ -1630,6 +1643,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_BATCH_COUNT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1640,6 +1655,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1650,6 +1667,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_TYPE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1660,6 +1679,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_ORDER:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1670,6 +1691,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_ROWS:
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1680,6 +1703,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_COLS:
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1690,6 +1715,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_LD:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1699,7 +1726,9 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
                 break;
             case ROCBLASLT_MATRIX_LAYOUT_BATCH_MODE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(int32_t);       
+                    *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes != sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1710,6 +1739,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_OFFSET:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1723,6 +1754,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             {
                 if(sizeWritten)
                     *sizeWritten = sizeof(const void*);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(const void*))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1740,6 +1773,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1765,7 +1800,7 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData[out]",
-                    (void*)(intptr_t)(*(int32_t*)buf));
+                    sizeInBytes == 0 ? nullptr : (void*)(intptr_t)(*(int32_t*)buf));
         }
         catch(const rocblaslt_status& status)
         {
@@ -3306,22 +3341,31 @@ rocblaslt_status
                                               size_t                                 sizeInBytes,
                                               size_t*                                sizeWritten)
 {
-    // Check if matmulDesc is valid
-    if(data == nullptr || pref == nullptr)
+    if(pref == nullptr)
     {
-        log_error(__func__, "invalid pointer: data", data, "pref", pref);
+        log_error(__func__, "invalid pointer: pref", pref);
         return rocblaslt_status_invalid_pointer;
     }
-    else if(sizeInBytes <= 0)
+    else if(sizeInBytes == 0 && sizeWritten == nullptr)
     {
-        log_error(__func__, "invalid data size", sizeInBytes);
-        return rocblaslt_status_invalid_value;
+        log_error(__func__, "invalid pointer: sizeWritten can't be nullptr if sizeInBytes is 0");
+        return rocblaslt_status_invalid_pointer;
+    }
+    else if(sizeInBytes != 0 && data == nullptr)
+    {
+        log_error(__func__, "invalid pointer: data can't be nullptr if sizeInBytes isn't 0");
+        return rocblaslt_status_invalid_pointer;
     }
     else
     {
         switch(attribute)
         {
         case ROCBLASLT_MATMUL_PREF_SEARCH_MODE:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(uint32_t);
+                break;
+            }
             if(sizeInBytes < sizeof(uint32_t))
             {
                 log_error(__func__, "invalid search_mode buf size", sizeInBytes);
@@ -3343,6 +3387,11 @@ rocblaslt_status
                     pref->search_mode);
             break;
         case ROCBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(uint64_t);
+                break;
+            }
             if(sizeInBytes < sizeof(uint64_t))
             {
                 log_error(__func__, "invalid max_workspace_bytes buf size", sizeInBytes);
@@ -3364,6 +3413,11 @@ rocblaslt_status
                     pref->max_workspace_bytes);
             break;
         case ROCBLASLT_MATMUL_PREF_SM_COUNT_TARGET:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(int32_t);
+                break;
+            }
             if(sizeInBytes < sizeof(int32_t))
             {
                 log_error(__func__, "invalid sm_count_target buf size", sizeInBytes);
@@ -3391,6 +3445,11 @@ rocblaslt_status
         case ROCBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT:
         case ROCBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT:
         case ROCBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(int64_t);
+                break;
+            }
             if(sizeInBytes < sizeof(int64_t))
             {
                 log_error(__func__, "invalid grouped hint buf size", sizeInBytes);
