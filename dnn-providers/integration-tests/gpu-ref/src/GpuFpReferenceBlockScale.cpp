@@ -249,10 +249,12 @@ std::vector<std::string> GpuFpReferenceBlockScale::buildDefines(
     hipdnn_flatbuffers_sdk::data_objects::DataType xType,
     hipdnn_flatbuffers_sdk::data_objects::DataType yType,
     hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
-    hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+    bool alwaysUseHipMx)
 {
     std::vector<std::string> defines;
-    if(detail::isHipMxType(xType) || detail::isHipMxType(yType) || detail::isHipMxType(scaleType))
+    if(alwaysUseHipMx || detail::isHipMxType(xType) || detail::isHipMxType(yType)
+       || detail::isHipMxType(scaleType))
     {
         defines.emplace_back("-DGPU_REF_USE_HIP_MX");
     }

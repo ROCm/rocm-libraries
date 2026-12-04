@@ -17,24 +17,6 @@ using namespace hipdnn_data_sdk::utilities;
 namespace detail
 {
 
-template <typename ADataType,
-          typename BDataType,
-          typename CDataType,
-          typename ComputeDataType,
-          unsigned int TileSize>
-inline std::vector<std::string> buildMatmulDefines(size_t rank)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DA_TYPE=") + HipRtcTypeName<ADataType>::VALUE);
-    defines.emplace_back(std::string("-DB_TYPE=") + HipRtcTypeName<BDataType>::VALUE);
-    defines.emplace_back(std::string("-DC_TYPE=") + HipRtcTypeName<CDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DMATMUL_BATCH_DIM_COUNT=") + std::to_string(rank - 2));
-    defines.emplace_back(std::string("-DTILE_SIZE=") + std::to_string(TileSize));
-    return defines;
-}
-
-// Run-time typed form of the above: same define strings, from graph data types.
 inline std::vector<std::string>
     buildMatmulDefines(hipdnn_flatbuffers_sdk::data_objects::DataType aType,
                        hipdnn_flatbuffers_sdk::data_objects::DataType bType,
@@ -51,6 +33,21 @@ inline std::vector<std::string>
     defines.emplace_back(std::string("-DMATMUL_BATCH_DIM_COUNT=") + std::to_string(rank - 2));
     defines.emplace_back(std::string("-DTILE_SIZE=") + std::to_string(tileSize));
     return defines;
+}
+
+template <typename ADataType,
+          typename BDataType,
+          typename CDataType,
+          typename ComputeDataType,
+          unsigned int TileSize>
+inline std::vector<std::string> buildMatmulDefines(size_t rank)
+{
+    return buildMatmulDefines(nativeTypeToDataType<ADataType>(),
+                              nativeTypeToDataType<BDataType>(),
+                              nativeTypeToDataType<CDataType>(),
+                              nativeTypeToDataType<ComputeDataType>(),
+                              rank,
+                              TileSize);
 }
 
 } // namespace detail

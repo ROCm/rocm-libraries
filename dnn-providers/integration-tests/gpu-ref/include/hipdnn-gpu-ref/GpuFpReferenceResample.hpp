@@ -20,16 +20,45 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
+// The kernel defines from graph data types.
+inline std::vector<std::string>
+    buildResampleFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType indexType,
+                            bool hasIndex)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("X_TYPE", xType));
+    defines.emplace_back(typeDefine("Y_TYPE", yType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(typeDefine("INDEX_TYPE", indexType));
+    defines.emplace_back(std::string("-DHAS_INDEX=") + std::to_string(hasIndex ? 1 : 0));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildResampleBwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType indexType)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("DY_TYPE", dyType));
+    defines.emplace_back(typeDefine("DX_TYPE", dxType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(typeDefine("INDEX_TYPE", indexType));
+    return defines;
+}
+
 template <typename XDataType, typename YDataType, typename ComputeDataType, typename IndexDataType>
 inline std::vector<std::string> buildResampleFwdDefines(bool hasIndex)
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DX_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DY_TYPE=") + HipRtcTypeName<YDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DINDEX_TYPE=") + HipRtcTypeName<IndexDataType>::VALUE);
-    defines.emplace_back(std::string("-DHAS_INDEX=") + std::to_string(hasIndex ? 1 : 0));
-    return defines;
+    return buildResampleFwdDefines(nativeTypeToDataType<XDataType>(),
+                                   nativeTypeToDataType<YDataType>(),
+                                   nativeTypeToDataType<ComputeDataType>(),
+                                   nativeTypeToDataType<IndexDataType>(),
+                                   hasIndex);
 }
 
 template <typename DyDataType,
@@ -38,44 +67,10 @@ template <typename DyDataType,
           typename IndexDataType>
 inline std::vector<std::string> buildResampleBwdDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DDY_TYPE=") + HipRtcTypeName<DyDataType>::VALUE);
-    defines.emplace_back(std::string("-DDX_TYPE=") + HipRtcTypeName<DxDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DINDEX_TYPE=") + HipRtcTypeName<IndexDataType>::VALUE);
-    return defines;
-}
-
-// Run-time typed forms of the above: same define strings, from graph data types. The index
-// tensor is always INT32 (a node without one gets the same kernel define).
-inline std::vector<std::string>
-    buildResampleFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
-                            hipdnn_flatbuffers_sdk::data_objects::DataType yType,
-                            hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-                            bool hasIndex)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DX_TYPE=") + hipRtcTypeName(xType));
-    defines.emplace_back(std::string("-DY_TYPE=") + hipRtcTypeName(yType));
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + hipRtcTypeName(computeType));
-    defines.emplace_back(std::string("-DINDEX_TYPE=")
-                         + hipRtcTypeName(hipdnn_flatbuffers_sdk::data_objects::DataType::INT32));
-    defines.emplace_back(std::string("-DHAS_INDEX=") + std::to_string(hasIndex ? 1 : 0));
-    return defines;
-}
-
-inline std::vector<std::string>
-    buildResampleBwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
-                            hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
-                            hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DDY_TYPE=") + hipRtcTypeName(dyType));
-    defines.emplace_back(std::string("-DDX_TYPE=") + hipRtcTypeName(dxType));
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + hipRtcTypeName(computeType));
-    defines.emplace_back(std::string("-DINDEX_TYPE=")
-                         + hipRtcTypeName(hipdnn_flatbuffers_sdk::data_objects::DataType::INT32));
-    return defines;
+    return buildResampleBwdDefines(nativeTypeToDataType<DyDataType>(),
+                                   nativeTypeToDataType<DxDataType>(),
+                                   nativeTypeToDataType<ComputeDataType>(),
+                                   nativeTypeToDataType<IndexDataType>());
 }
 
 } // namespace detail
@@ -244,7 +239,13 @@ public:
                         index != nullptr ? &index->dims : nullptr,
                         index != nullptr ? &index->strides : nullptr);
 
-        auto defines = detail::buildResampleFwdDefines(xType, yType, computeType, index != nullptr);
+        // The index tensor is always INT32 (a node without one gets the same kernel define).
+        auto defines
+            = detail::buildResampleFwdDefines(xType,
+                                              yType,
+                                              computeType,
+                                              hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
+                                              index != nullptr);
 
         launchForward(xPtr,
                       {xDims.begin() + 2, xDims.end()},
@@ -286,7 +287,8 @@ public:
                          index != nullptr ? &index->dims : nullptr,
                          index != nullptr ? &index->strides : nullptr);
 
-        auto defines = detail::buildResampleBwdDefines(dyType, dxType, computeType);
+        auto defines = detail::buildResampleBwdDefines(
+            dyType, dxType, computeType, hipdnn_flatbuffers_sdk::data_objects::DataType::INT32);
 
         launchBackward(dyPtr,
                        {dyDims.begin() + 2, dyDims.end()},

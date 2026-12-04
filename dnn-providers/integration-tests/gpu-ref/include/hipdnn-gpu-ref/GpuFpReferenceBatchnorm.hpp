@@ -26,6 +26,41 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
+// The kernel defines from graph data types.
+inline std::vector<std::string>
+    buildBatchnormFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType scaleBiasType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType meanVarianceType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("INPUT_TYPE", xType));
+    defines.emplace_back(typeDefine("SCALE_BIAS_TYPE", scaleBiasType));
+    defines.emplace_back(typeDefine("MEAN_VAR_TYPE", meanVarianceType));
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", yType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildBatchnormBwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType scaleBiasType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType meanVarianceType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("GRAD_OUTPUT_TYPE", dyType));
+    defines.emplace_back(typeDefine("INPUT_TYPE", xType));
+    defines.emplace_back(typeDefine("SCALE_BIAS_TYPE", scaleBiasType));
+    defines.emplace_back(typeDefine("MEAN_VAR_TYPE", meanVarianceType));
+    defines.emplace_back(typeDefine("GRAD_INPUT_TYPE", dxType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    return defines;
+}
+
 template <typename XDataType,
           typename ScaleBiasDataType,
           typename MeanVarianceDataType,
@@ -33,15 +68,11 @@ template <typename XDataType,
           typename ComputeDataType>
 inline std::vector<std::string> buildBatchnormFwdDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=")
-                         + HipRtcTypeName<ScaleBiasDataType>::VALUE);
-    defines.emplace_back(std::string("-DMEAN_VAR_TYPE=")
-                         + HipRtcTypeName<MeanVarianceDataType>::VALUE);
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<YDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    return defines;
+    return buildBatchnormFwdDefines(nativeTypeToDataType<XDataType>(),
+                                    nativeTypeToDataType<ScaleBiasDataType>(),
+                                    nativeTypeToDataType<MeanVarianceDataType>(),
+                                    nativeTypeToDataType<YDataType>(),
+                                    nativeTypeToDataType<ComputeDataType>());
 }
 
 template <typename DyDataType,
@@ -52,52 +83,12 @@ template <typename DyDataType,
           typename ComputeDataType>
 inline std::vector<std::string> buildBatchnormBwdDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DGRAD_OUTPUT_TYPE=") + HipRtcTypeName<DyDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=")
-                         + HipRtcTypeName<ScaleBiasDataType>::VALUE);
-    defines.emplace_back(std::string("-DMEAN_VAR_TYPE=")
-                         + HipRtcTypeName<MeanVarianceDataType>::VALUE);
-    defines.emplace_back(std::string("-DGRAD_INPUT_TYPE=") + HipRtcTypeName<DxDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    return defines;
-}
-
-// Run-time typed form of buildBatchnormFwdDefines: same define strings, from graph data types.
-inline std::vector<std::string>
-    buildBatchnormFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType scaleBiasType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType meanVarianceType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType yType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + hipRtcTypeName(xType));
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=") + hipRtcTypeName(scaleBiasType));
-    defines.emplace_back(std::string("-DMEAN_VAR_TYPE=") + hipRtcTypeName(meanVarianceType));
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + hipRtcTypeName(yType));
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + hipRtcTypeName(computeType));
-    return defines;
-}
-
-// Run-time typed form of buildBatchnormBwdDefines: same define strings, from graph data types.
-inline std::vector<std::string>
-    buildBatchnormBwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType xType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType scaleBiasType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType meanVarianceType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
-                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DGRAD_OUTPUT_TYPE=") + hipRtcTypeName(dyType));
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + hipRtcTypeName(xType));
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=") + hipRtcTypeName(scaleBiasType));
-    defines.emplace_back(std::string("-DMEAN_VAR_TYPE=") + hipRtcTypeName(meanVarianceType));
-    defines.emplace_back(std::string("-DGRAD_INPUT_TYPE=") + hipRtcTypeName(dxType));
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + hipRtcTypeName(computeType));
-    return defines;
+    return buildBatchnormBwdDefines(nativeTypeToDataType<DyDataType>(),
+                                    nativeTypeToDataType<XDataType>(),
+                                    nativeTypeToDataType<ScaleBiasDataType>(),
+                                    nativeTypeToDataType<MeanVarianceDataType>(),
+                                    nativeTypeToDataType<DxDataType>(),
+                                    nativeTypeToDataType<ComputeDataType>());
 }
 
 } // namespace detail

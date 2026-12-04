@@ -19,46 +19,9 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
-template <typename InputDataType,
-          typename ScaleDataType,
-          typename OutputDataType,
-          typename ComputeDataType,
-          unsigned int localSize>
-inline std::vector<std::string> buildRMSNormFwdDefines(bool hasBias)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_TYPE=") + HipRtcTypeName<ScaleDataType>::VALUE);
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    defines.emplace_back(std::string("-DHAS_BIAS=") + std::to_string(hasBias ? 1 : 0));
-    return defines;
-}
-
-template <typename GradOutputDataType,
-          typename InputDataType,
-          typename ScaleDataType,
-          typename GradInputDataType,
-          typename ComputeDataType,
-          unsigned int localSize>
-inline std::vector<std::string> buildRMSNormBwdDefines()
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DGRAD_OUTPUT_TYPE=")
-                         + HipRtcTypeName<GradOutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_TYPE=") + HipRtcTypeName<ScaleDataType>::VALUE);
-    defines.emplace_back(std::string("-DGRAD_INPUT_TYPE=")
-                         + HipRtcTypeName<GradInputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
-}
-
-// Run-time typed forms of the above: the same define strings, from graph data types. The kernels
-// read and write the inverse RMS as INV_RMS_TYPE, which defaults to the compute type, so the define
-// is only added when the two differ (the same-type kernels stay the ones the typed path compiles).
+// The kernel defines from graph data types. The kernels read and write the inverse RMS as
+// INV_RMS_TYPE, which defaults to the compute type, so the define is only added when the two
+// differ (the same-type kernels stay the ones the typed path compiles).
 inline std::vector<std::string>
     buildRMSNormFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
                            hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
@@ -103,6 +66,40 @@ inline std::vector<std::string>
     }
     defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
     return defines;
+}
+
+// The typed path's inverse RMS has the compute type, so no INV_RMS_TYPE define is emitted.
+template <typename InputDataType,
+          typename ScaleDataType,
+          typename OutputDataType,
+          typename ComputeDataType,
+          unsigned int localSize>
+inline std::vector<std::string> buildRMSNormFwdDefines(bool hasBias)
+{
+    return buildRMSNormFwdDefines(nativeTypeToDataType<InputDataType>(),
+                                  nativeTypeToDataType<ScaleDataType>(),
+                                  nativeTypeToDataType<OutputDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  localSize,
+                                  hasBias);
+}
+
+template <typename GradOutputDataType,
+          typename InputDataType,
+          typename ScaleDataType,
+          typename GradInputDataType,
+          typename ComputeDataType,
+          unsigned int localSize>
+inline std::vector<std::string> buildRMSNormBwdDefines()
+{
+    return buildRMSNormBwdDefines(nativeTypeToDataType<GradOutputDataType>(),
+                                  nativeTypeToDataType<InputDataType>(),
+                                  nativeTypeToDataType<ScaleDataType>(),
+                                  nativeTypeToDataType<GradInputDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  localSize);
 }
 
 } // namespace detail

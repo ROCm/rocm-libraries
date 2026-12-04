@@ -19,22 +19,6 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
-template <typename InputDataType,
-          typename OutputDataType,
-          typename ComputeDataType,
-          unsigned int localSize>
-inline std::vector<std::string> buildReductionDefines(unsigned int numDims)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DNUM_DIMS=") + std::to_string(numDims));
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
-}
-
-// Run-time typed form of the above: same define strings, from graph data types.
 inline std::vector<std::string>
     buildReductionDefines(hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
                           hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
@@ -43,12 +27,25 @@ inline std::vector<std::string>
                           unsigned int numDims)
 {
     std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + hipRtcTypeName(inputType));
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + hipRtcTypeName(outputType));
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + hipRtcTypeName(computeType));
+    defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
     defines.emplace_back(std::string("-DNUM_DIMS=") + std::to_string(numDims));
     defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
     return defines;
+}
+
+template <typename InputDataType,
+          typename OutputDataType,
+          typename ComputeDataType,
+          unsigned int localSize>
+inline std::vector<std::string> buildReductionDefines(unsigned int numDims)
+{
+    return buildReductionDefines(nativeTypeToDataType<InputDataType>(),
+                                 nativeTypeToDataType<OutputDataType>(),
+                                 nativeTypeToDataType<ComputeDataType>(),
+                                 localSize,
+                                 numDims);
 }
 
 } // namespace detail

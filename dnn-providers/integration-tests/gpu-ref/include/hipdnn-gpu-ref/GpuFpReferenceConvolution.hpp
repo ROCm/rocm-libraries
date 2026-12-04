@@ -20,22 +20,6 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
-template <typename XDataType, typename WDataType, typename YDataType, typename ComputeDataType>
-inline std::vector<std::string> buildConvDefines(bool useTf32 = false)
-{
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DX_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DW_TYPE=") + HipRtcTypeName<WDataType>::VALUE);
-    defines.emplace_back(std::string("-DY_TYPE=") + HipRtcTypeName<YDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    if(useTf32)
-    {
-        defines.emplace_back("-DUSE_TF32");
-    }
-    return defines;
-}
-
-// Run-time typed form of the above: same define strings, from graph data types.
 inline std::vector<std::string>
     buildConvDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
                      hipdnn_flatbuffers_sdk::data_objects::DataType wType,
@@ -44,15 +28,25 @@ inline std::vector<std::string>
                      bool useTf32 = false)
 {
     std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DX_TYPE=") + hipRtcTypeName(xType));
-    defines.emplace_back(std::string("-DW_TYPE=") + hipRtcTypeName(wType));
-    defines.emplace_back(std::string("-DY_TYPE=") + hipRtcTypeName(yType));
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + hipRtcTypeName(computeType));
+    defines.emplace_back(typeDefine("X_TYPE", xType));
+    defines.emplace_back(typeDefine("W_TYPE", wType));
+    defines.emplace_back(typeDefine("Y_TYPE", yType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
     if(useTf32)
     {
         defines.emplace_back("-DUSE_TF32");
     }
     return defines;
+}
+
+template <typename XDataType, typename WDataType, typename YDataType, typename ComputeDataType>
+inline std::vector<std::string> buildConvDefines(bool useTf32 = false)
+{
+    return buildConvDefines(nativeTypeToDataType<XDataType>(),
+                            nativeTypeToDataType<WDataType>(),
+                            nativeTypeToDataType<YDataType>(),
+                            nativeTypeToDataType<ComputeDataType>(),
+                            useTf32);
 }
 } // namespace detail
 

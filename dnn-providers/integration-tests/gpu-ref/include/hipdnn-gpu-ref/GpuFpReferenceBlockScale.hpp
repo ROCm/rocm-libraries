@@ -154,27 +154,29 @@ private:
     static constexpr bool IS_SUPPORTED_SCALE_TYPE
         = std::is_same_v<T, float> || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e8m0>;
 
+    // The typed entry points always define GPU_REF_USE_HIP_MX, whatever their types.
     template <typename XDataType,
               typename YDataType,
               typename ScaleDataType,
               typename ComputeDataType>
     static std::vector<std::string> buildDefines()
     {
-        return {"-DGPU_REF_USE_HIP_MX",
-                std::string("-DX_TYPE=") + detail::HipRtcTypeName<XDataType>::VALUE,
-                std::string("-DY_TYPE=") + detail::HipRtcTypeName<YDataType>::VALUE,
-                std::string("-DSCALE_TYPE=") + detail::HipRtcTypeName<ScaleDataType>::VALUE,
-                std::string("-DCOMPUTE_TYPE=") + detail::HipRtcTypeName<ComputeDataType>::VALUE};
+        return buildDefines(detail::nativeTypeToDataType<XDataType>(),
+                            detail::nativeTypeToDataType<YDataType>(),
+                            detail::nativeTypeToDataType<ScaleDataType>(),
+                            detail::nativeTypeToDataType<ComputeDataType>(),
+                            true);
     }
 
-    // The same defines from graph data types. GPU_REF_USE_HIP_MX (the HIP fp4/fp6/fp8-E8M0
-    // headers) is defined only when a role uses one of those types, so a graph without them
-    // compiles without the headers.
+    // The defines from graph data types. GPU_REF_USE_HIP_MX (the HIP fp4/fp6/fp8-E8M0 headers) is
+    // defined when `alwaysUseHipMx` is set or a role uses one of those types, so a run-time typed
+    // graph without them compiles without the headers.
     static std::vector<std::string>
         buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
                      hipdnn_flatbuffers_sdk::data_objects::DataType yType,
                      hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
-                     hipdnn_flatbuffers_sdk::data_objects::DataType computeType);
+                     hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                     bool alwaysUseHipMx = false);
 
     // Checks the strides and dims of a quantize and returns its blocked axis.
     static int64_t validateQuantizeArguments(const std::vector<int64_t>& xDims,

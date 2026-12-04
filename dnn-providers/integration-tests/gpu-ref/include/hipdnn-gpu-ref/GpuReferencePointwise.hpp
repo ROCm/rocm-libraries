@@ -25,18 +25,65 @@ namespace detail
 // Shared argument structs — single definition used by both host and device (HipRTC).
 #include <GpuRefPointwiseArgs.h> // NOLINT(misc-include-cleaner)
 
+// The kernel defines from graph data types, for a unary, a binary and a ternary kernel.
+inline std::vector<std::string>
+    buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                 unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                 unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("INPUT0_TYPE", input0Type));
+    defines.emplace_back(typeDefine("INPUT1_TYPE", input1Type));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildTernaryDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                        hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                        hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                        hipdnn_flatbuffers_sdk::data_objects::DataType maskType,
+                        unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("INPUT0_TYPE", input0Type));
+    defines.emplace_back(typeDefine("INPUT1_TYPE", input1Type));
+    defines.emplace_back(typeDefine("MASK_TYPE", maskType));
+    // Required by GpuRefTypes.h; selection does not compute.
+    defines.emplace_back("-DCOMPUTE_TYPE=float");
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
 template <typename OutputDataType,
           typename InputDataType,
           typename ComputeDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildDefines(nativeTypeToDataType<OutputDataType>(),
+                        nativeTypeToDataType<InputDataType>(),
+                        nativeTypeToDataType<ComputeDataType>(),
+                        localSize);
 }
 
 template <typename OutputDataType,
@@ -46,13 +93,11 @@ template <typename OutputDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT0_TYPE=") + HipRtcTypeName<Input0DataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT1_TYPE=") + HipRtcTypeName<Input1DataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildDefines(nativeTypeToDataType<OutputDataType>(),
+                        nativeTypeToDataType<Input0DataType>(),
+                        nativeTypeToDataType<Input1DataType>(),
+                        nativeTypeToDataType<ComputeDataType>(),
+                        localSize);
 }
 
 template <typename OutputDataType,
@@ -62,15 +107,11 @@ template <typename OutputDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildTernaryDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT0_TYPE=") + HipRtcTypeName<Input0DataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT1_TYPE=") + HipRtcTypeName<Input1DataType>::VALUE);
-    defines.emplace_back(std::string("-DMASK_TYPE=") + HipRtcTypeName<MaskDataType>::VALUE);
-    // Required by GpuRefTypes.h; selection does not compute.
-    defines.emplace_back("-DCOMPUTE_TYPE=float");
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildTernaryDefines(nativeTypeToDataType<OutputDataType>(),
+                               nativeTypeToDataType<Input0DataType>(),
+                               nativeTypeToDataType<Input1DataType>(),
+                               nativeTypeToDataType<MaskDataType>(),
+                               localSize);
 }
 
 } // namespace detail

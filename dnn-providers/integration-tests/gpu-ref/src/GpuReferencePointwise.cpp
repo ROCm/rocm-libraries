@@ -363,11 +363,7 @@ void GpuReferencePointwise::computeUnary(
     checkLaunch(outputDims, {&inputDims});
     checkComputeType(computeType);
 
-    std::vector<std::string> defines;
-    defines.emplace_back(detail::typeDefine("OUTPUT_TYPE", outputType));
-    defines.emplace_back(detail::typeDefine("INPUT_TYPE", inputType));
-    defines.emplace_back(detail::typeDefine("COMPUTE_TYPE", computeType));
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(BLOCK_SIZE));
+    auto defines = detail::buildDefines(outputType, inputType, computeType, BLOCK_SIZE);
 
     launchUnary(operation,
                 inputPtr,
@@ -407,12 +403,8 @@ void GpuReferencePointwise::computeBinary(
     checkLaunch(outputDims, {&input0Dims, &input1Dims});
     checkComputeType(computeType);
 
-    std::vector<std::string> defines;
-    defines.emplace_back(detail::typeDefine("OUTPUT_TYPE", outputType));
-    defines.emplace_back(detail::typeDefine("INPUT0_TYPE", input0Type));
-    defines.emplace_back(detail::typeDefine("INPUT1_TYPE", input1Type));
-    defines.emplace_back(detail::typeDefine("COMPUTE_TYPE", computeType));
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(BLOCK_SIZE));
+    auto defines
+        = detail::buildDefines(outputType, input0Type, input1Type, computeType, BLOCK_SIZE);
 
     launchBinary(operation,
                  input0Ptr,
@@ -451,14 +443,8 @@ void GpuReferencePointwise::computeTernary(
 {
     checkLaunch(outputDims, {&input0Dims, &input1Dims, &maskDims});
 
-    std::vector<std::string> defines;
-    defines.emplace_back(detail::typeDefine("OUTPUT_TYPE", outputType));
-    defines.emplace_back(detail::typeDefine("INPUT0_TYPE", input0Type));
-    defines.emplace_back(detail::typeDefine("INPUT1_TYPE", input1Type));
-    defines.emplace_back(detail::typeDefine("MASK_TYPE", maskType));
-    // Required by GpuRefTypes.h; selection does not compute.
-    defines.emplace_back("-DCOMPUTE_TYPE=float");
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(BLOCK_SIZE));
+    auto defines
+        = detail::buildTernaryDefines(outputType, input0Type, input1Type, maskType, BLOCK_SIZE);
 
     launchTernary(operation,
                   input0Ptr,

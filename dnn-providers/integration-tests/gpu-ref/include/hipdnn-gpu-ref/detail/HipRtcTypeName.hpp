@@ -14,6 +14,7 @@
 #include <hipdnn_data_sdk/types/Fp8E8M0.hpp>
 #include <hipdnn_data_sdk/types/Half.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 
 #include <cstdint>
 #include <stdexcept>
@@ -186,5 +187,9 @@ inline std::string typeDefine(const char* role, hipdnn_flatbuffers_sdk::data_obj
 {
     return std::string("-D") + role + "=" + hipRtcTypeName(type);
 }
+
+/// The graph data type of a native C++ type. The define builders take graph data types, so a
+/// templated entry point turns its element types into them with this and calls the same builder.
+using hipdnn_test_sdk::utilities::nativeTypeToDataType;
 
 } // namespace hipdnn_gpu_ref::detail
