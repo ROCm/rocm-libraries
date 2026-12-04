@@ -2,11 +2,13 @@
 // SPDX-License-Identifier:  MIT
 
 // Activation forward and backward on tensors that are not packed NCHW: channels-last, padded,
-// packed in different layouts, transposed 2D, rank 3 and rank 1. Sequences of problems on one
-// handle check that each problem gets its own cached invoker. Every case runs on a fresh handle, so
-// no invoker cached by another test can mask or cause a failure. Output buffers carry a guard
-// region past their element space, and every slot the output does not address must keep its
-// sentinel, so a write outside the output fails the test.
+// packed in different layouts, transposed 2D, rank 3 and rank 1. Padded rows cover the 2D
+// shortcut, and packed tensors that differ only in the strides of unit dimensions or in rank,
+// rank 5 included, cover the packed kernel. Sequences of problems on one handle check that each
+// problem gets its own cached invoker. Every case runs on a fresh handle, so no invoker cached by
+// another test can mask or cause a failure. Output buffers carry a guard region past their
+// element space, and every slot the output does not address must keep its sentinel, so a write
+// outside the output fails the test.
 
 #include <miopen/activ.hpp>
 #include <miopen/handle.hpp>
@@ -248,6 +250,34 @@ std::vector<StridedCase> Cases()
         // Rank 1 has no row stride or height for the solvers to read.
         {"Rank1Packed", {{37}, {1}}, {{37}, {1}}, {{37}, {1}}, {{37}, {1}}},
         {"Rank1Strided", {{37}, {2}}, {{37}, {1}}, {{37}, {3}}, {{37}, {1}}},
+        // Padded rows with a unit innermost stride, which the 2D shortcut reads row by row.
+        {"PaddedRows2D",
+         {{8, 12}, {16, 1}},
+         {{8, 12}, {12, 1}},
+         {{8, 12}, {16, 1}},
+         {{8, 12}, {12, 1}}},
+        {"PaddedRowsSingleImage",
+         {{1, 1, 5, 6}, {40, 40, 8, 1}},
+         {{1, 1, 5, 6}, {30, 30, 6, 1}},
+         {{1, 1, 5, 6}, {40, 40, 8, 1}},
+         {{1, 1, 5, 6}, {30, 30, 6, 1}}},
+        // Packed with one element order, differing only in the strides of unit dimensions or
+        // in rank, so the packed kernel walks them in step.
+        {"PackedUnitDimStrides",
+         {{1, 3, 4, 4}, {48, 16, 4, 1}},
+         {{1, 3, 4, 4}, {7, 16, 4, 1}},
+         {{1, 3, 4, 4}, {7, 16, 4, 1}},
+         {{1, 3, 4, 4}, {48, 16, 4, 1}}},
+        {"Rank5PackedUnitDimStrides",
+         {{2, 1, 4, 4, 4}, {64, 64, 16, 4, 1}},
+         {{2, 1, 4, 4, 4}, {64, 1, 16, 4, 1}},
+         {{2, 1, 4, 4, 4}, {64, 1, 16, 4, 1}},
+         {{2, 1, 4, 4, 4}, {64, 64, 16, 4, 1}}},
+        {"Rank5IntoRank4Packed",
+         {{2, 1, 4, 4, 4}, {64, 64, 16, 4, 1}},
+         {{2, 4, 4, 4}, {64, 16, 4, 1}},
+         {{2, 4, 4, 4}, {64, 16, 4, 1}},
+         {{2, 1, 4, 4, 4}, {64, 64, 16, 4, 1}}},
     };
 }
 

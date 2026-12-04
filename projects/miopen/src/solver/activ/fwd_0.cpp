@@ -57,7 +57,7 @@ bool ActivFwdSolver0::IsApplicable(const ExecutionContext&,
     // The packed kernel walks x and y flat and in step, so both must be packed with one
     // layout. Packed in different layouts (e.g. NCHW and NHWC) needs the strided solver.
     if(problem.GetXDesc().IsPacked() && problem.GetYDesc().IsPacked())
-        return x_lens == y_lens && x_strides == y_strides;
+        return problem.IsPackedInOneOrder();
 
     if(x_lens.size() < 2 || x_lens.size() != y_lens.size())
         return false;
@@ -85,7 +85,6 @@ ConvSolution ActivFwdSolver0::GetSolution(const ExecutionContext&,
 {
     auto result = ConvSolution{miopenStatusSuccess};
 
-    // short cut for packed tensors and 2D tensors with stride != width
     const auto& x_lens = problem.GetXDesc().GetLengths();
 
     const auto x_elem_sz = problem.GetXDesc().GetElementSize();

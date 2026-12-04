@@ -70,10 +70,7 @@ bool ActivBwdSolver0::IsApplicable(const ExecutionContext&,
     // The packed kernel walks all four tensors flat and in step, so they must be packed
     // with one layout. Packed in different layouts needs the strided solver.
     if(xDesc.IsPacked() && yDesc.IsPacked() && dxDesc.IsPacked() && dyDesc.IsPacked())
-    {
-        return x_lens == y_lens && x_lens == dx_lens && x_lens == dy_lens &&
-               x_strides == y_strides && x_strides == dx_strides && x_strides == dy_strides;
-    }
+        return problem.IsPackedInOneOrder();
 
     if(x_lens.size() < 2 || x_lens.size() != y_lens.size() || dx_lens.size() != dy_lens.size() ||
        x_lens.size() != dx_lens.size())

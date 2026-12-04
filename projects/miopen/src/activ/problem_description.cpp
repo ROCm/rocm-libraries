@@ -28,12 +28,30 @@
 #include <miopen/names.hpp>
 
 #include <sstream>
+#include <utility>
+#include <vector>
 
 namespace miopen {
 
 namespace activ {
 
 namespace {
+
+// The lengths and strides of the dimensions longer than 1. The stride of a unit dimension
+// never contributes to an offset, so it can take any value, even in a packed tensor.
+std::vector<std::pair<std::size_t, std::size_t>> NonUnitDims(const TensorDescriptor& desc)
+{
+    const auto& lens    = desc.GetLengths();
+    const auto& strides = desc.GetStrides();
+
+    std::vector<std::pair<std::size_t, std::size_t>> dims;
+    for(std::size_t i = 0; i < lens.size(); ++i)
+    {
+        if(lens[i] != 1)
+            dims.emplace_back(lens[i], strides[i]);
+    }
+    return dims;
+}
 
 void AppendTensor(std::ostringstream& ss, const char* name, const TensorDescriptor& desc)
 {
@@ -49,6 +67,24 @@ void AppendTensor(std::ostringstream& ss, const char* name, const TensorDescript
 }
 
 } // namespace
+
+bool ProblemDescription::IsPackedInOneOrder() const
+{
+    if(!xDesc.IsPacked() || !yDesc.IsPacked())
+        return false;
+
+    // Packed tensors with the same non-unit dimensions map each offset to the same element,
+    // whatever their unit dimensions or rank.
+    const auto x_dims = NonUnitDims(xDesc);
+    if(NonUnitDims(yDesc) != x_dims)
+        return false;
+
+    if(direction == Direction::Forward)
+        return true;
+
+    return dxDesc.IsPacked() && dyDesc.IsPacked() && NonUnitDims(dxDesc) == x_dims &&
+           NonUnitDims(dyDesc) == x_dims;
+}
 
 NetworkConfig ProblemDescription::MakeNetworkConfig() const
 {

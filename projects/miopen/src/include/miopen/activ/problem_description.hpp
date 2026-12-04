@@ -88,6 +88,10 @@ struct ProblemDescription : ProblemDescriptionBase
         return dyDesc;
     }
 
+    // True when every tensor is packed and all of them visit their elements in one order
+    // when walked flat, so that a kernel can walk them in step.
+    bool IsPackedInOneOrder() const;
+
     NetworkConfig MakeNetworkConfig() const override;
 
 private:
