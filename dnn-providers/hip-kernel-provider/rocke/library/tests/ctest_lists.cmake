@@ -310,6 +310,9 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TEST_RELPATHS
     "tests/library/tests/oracle_free/test_contracts.py"
     "tests/library/tests/oracle_free/test_permutation_contracts.py"
     "tests/library/tests/test_attention_dense_gfx942.py"
+    # Standard tier: the attention band helpers (name parts, checks, no IR at
+    # right_bound 0) run in well under a second.
+    "tests/library/tests/test_attention_band_helpers.py"
     "tests/library/tests/test_attention_combo_sweep_fp8.py"
     "tests/library/tests/test_dense_prefill_emit_shapes.py"
     "tests/library/tests/dispatch/attention/test_review_followups.py"
@@ -717,6 +720,9 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "tests/library/tests/test_attention_dense_gfx942_numeric.py"
+    # The gfx942 attention band (tiled 2D/3D, 4-warp, dense) without torch;
+    # skips off a gfx942 device.
+    "tests/library/tests/test_attention_band_gfx942_numpy_numeric.py"
     "tests/library/tests/test_attention_scalar_block_table_numeric.py"
     "tests/library/tests/test_attention_dense_bias_gfx942_gpu.py"
     "tests/library/tests/test_attention_dense_bias_gfx950_gpu.py"

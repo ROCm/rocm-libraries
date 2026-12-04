@@ -227,18 +227,21 @@ static void test_supports_tiled_3d(void)
     CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx950", reason, sizeof(reason)));
     CHECK_EQ_STR(reason, "supported");
 
+    /* gfx942 and gfx950 both implement the band (Python _BAND_KERNEL_ARCHES). */
     p.causal_top_left = true;
-    CHECK(!rocke_unified_attention_supports_tiled_3d(&p, "gfx942", reason, sizeof(reason)));
-    CHECK_EQ_STR(reason, "gfx942 tiled attention does not implement top-left/causal masks");
+    CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx942", reason, sizeof(reason)));
+    CHECK_EQ_STR(reason, "supported");
     CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx950", reason, sizeof(reason)));
     CHECK_EQ_STR(reason, "supported");
-    CHECK(!rocke_unified_attention_supports_tiled_2d(&p, "gfx942", reason, sizeof(reason)));
-    CHECK_EQ_STR(reason, "gfx942 tiled attention does not implement top-left/causal masks");
+    CHECK(rocke_unified_attention_supports_tiled_2d(&p, "gfx942", reason, sizeof(reason)));
+    CHECK_EQ_STR(reason, "supported");
     CHECK(rocke_unified_attention_supports_tiled_2d(&p, "gfx950", reason, sizeof(reason)));
     CHECK_EQ_STR(reason, "supported");
     p.right_bound = 5;
     CHECK(rocke_unified_attention_supports_tiled_2d(&p, "gfx950", reason, sizeof(reason)));
     CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx950", reason, sizeof(reason)));
+    CHECK(rocke_unified_attention_supports_tiled_2d(&p, "gfx942", reason, sizeof(reason)));
+    CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx942", reason, sizeof(reason)));
     p.right_bound = 0;
     p.causal_top_left = false;
 

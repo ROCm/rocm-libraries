@@ -295,15 +295,14 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    /* The Python gfx942 spec has no band fields; only a hand-built C spec can
-     * carry one, so this message has no Python counterpart. */
-    if(s->causal_top_left || s->right_bound != 0)
     {
-        char label[64];
-        rocke_attn_unified_band_label(s->causal_top_left, s->right_bound, label, sizeof(label));
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
-        return false;
+        char msg[160];
+        if(!rocke_attn_check_right_bound(
+               s->right_bound, s->use_alibi, s->use_qq_bias, msg, sizeof(msg)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+            return false;
+        }
     }
 
     /* gfx950-only experimental knobs rejected up front on gfx942, named in

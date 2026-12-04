@@ -275,7 +275,6 @@ def test_kernel_name_pins_the_two_shipped_cache_collisions():
 _UNBUILDABLE_SPEC_FIELDS = frozenset(
     {
         "varlen",
-        "ragged",
     }
 )
 
@@ -305,7 +304,7 @@ _SPEC_PERTURBATIONS = {
     "causal_bottom_right": (True,),
     "dtype": ("bf16", "fp16"),
     "sliding_window": (64, 128),  # multiples of block_n=64; base is causal
-    "ragged": (),  # unbuildable
+    "ragged": (True, False),  # aligned base + ragged: bounded Q load, guarded store
     "varlen": (),  # unbuildable
     "paged": (False, True),  # legal only at the paged base
     "block_size": (32, 64),  # paged-only
@@ -346,6 +345,9 @@ _PRIVATE_PERTURBATIONS = {
     "window_wave_skip": (True,),  # legal only with a causal window -> the *_swa base
     "emit_lse": (True, False),
     "kv_segments": (2, 4),  # default grid only; skipped on the persistent base
+    # Lookahead keys past the diagonal (causal bases only; the dataclass rejects it
+    # with causal=False).
+    "right_bound": (64, 128),
     "use_additive_bias": (True,),
     # Legal only with use_additive_bias=True -> the *_bias bases. A value equal to the
     # policy's verdict is the same body and name, so on the bases where the policy picks
@@ -886,12 +888,8 @@ def test_supports_rejects_non_gfx942():
         # persistent and sliding_window are NOT here anymore -- both are supported
         # (persistent P4; sliding_window via start_tile prune + window mask). See
         # the persistent build/decode tests and the SWA coverage below. use_sinks
-        # is supported too; see the sink tests below.
+        # and ragged are supported too; see the sink and band tests below.
         (dict(varlen=True), "varlen"),
-        (
-            dict(seqlen_q=1000, seqlen_kv=1000, ragged=True),
-            "seqlen_q 1000 is not a multiple of block_m 256",
-        ),
     ],
 )
 def test_supports_rejects_modes_deferred_to_later_phases(kw, marker):
@@ -1109,6 +1107,165 @@ def test_no_sinks_emits_no_sink_param_or_load():
     kernel = build_attention_dense(_spec(), arch="gfx942")
     assert "sink_ptr" not in [p.name for p in kernel.params]
     assert _sink_seed_sites(kernel)[1] == 0
+
+
+# --------------------------------------------------------------------------- #
+# the attention band: (left = sliding_window, right = right_bound) on the top-left
+# diagonal, ragged / cross-attention lengths, and the empty-row zero output. Same
+# fields, names and rejections as the gfx950 dense sibling.
+# --------------------------------------------------------------------------- #
+#   (sq, skv, window, right, ragged); right: -1 = unbounded (causal=False), 0 =
+#   causal, R > 0 = lookahead.
+_BAND_CASES = [
+    pytest.param(1024, 512, 128, 0, False, id="causal-w128-1024x512-empty"),
+    pytest.param(512, 1024, 128, 0, False, id="causal-w128-512x1024"),
+    pytest.param(1024, 1024, 128, -1, False, id="left-only-w128-1024x1024"),
+    pytest.param(1024, 512, 128, -1, False, id="left-only-w128-1024x512-empty"),
+    pytest.param(1024, 1024, 128, 64, False, id="two-sided-w128-r64-1024x1024"),
+    pytest.param(512, 1024, 192, 128, False, id="two-sided-w192-r128-512x1024"),
+    pytest.param(1024, 1024, 0, 100, False, id="lookahead-r100-1024x1024"),
+    pytest.param(1024, 512, 0, 300, False, id="lookahead-r300-1024x512"),
+    pytest.param(512, 1024, 0, -1, False, id="full-512x1024"),
+    pytest.param(1000, 1050, 0, -1, True, id="full-ragged-1000x1050"),
+    pytest.param(1050, 1000, 0, -1, True, id="full-ragged-1050x1000"),
+    pytest.param(300, 1234, 0, -1, True, id="full-ragged-300x1234"),
+    pytest.param(1000, 1050, 0, 0, True, id="causal-ragged-1000x1050"),
+    pytest.param(1050, 1000, 0, 0, True, id="causal-ragged-1050x1000"),
+    pytest.param(1050, 1000, 0, 64, True, id="lookahead-ragged-1050x1000"),
+]
+
+
+def _band_spec(sq, skv, window, right, ragged, **kw):
+    return _spec(
+        seqlen_q=sq,
+        seqlen_kv=skv,
+        num_query_heads=16,
+        num_kv_heads=4,
+        causal=right >= 0,
+        right_bound=max(right, 0),
+        sliding_window=window,
+        ragged=ragged,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [dict(), dict(use_sinks=True), dict(emit_lse=True)],
+    ids=["plain", "sinks", "lse"],
+)
+@pytest.mark.parametrize("persistent", [False, True], ids=["default", "persist"])
+@pytest.mark.parametrize("sq,skv,window,right,ragged", _BAND_CASES)
+def test_band_matrix_is_supported_and_builds(
+    sq, skv, window, right, ragged, persistent, extra
+):
+    """Every band builds on both grids, alone and with sinks or LSE (gfx950 accepts
+    both with any band)."""
+    spec = _band_spec(
+        sq,
+        skv,
+        window,
+        right,
+        ragged,
+        persistent=persistent,
+        num_persistent=304,
+        **extra,
+    )
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    kd = build_attention_dense(spec, arch="gfx942")
+    name = gfx942_kernel_name(spec)
+    assert kd.name == name
+    assert ("_causal_" in name) == (right >= 0)
+    assert ("_full_" in name) == (right < 0)
+    assert (f"_rb{right}_" in name) == (right > 0)
+    assert (f"_swa{window}_" in name) == (window > 0)
+    assert ("_ragged_" in name) == ragged
+    if ragged and not persistent:
+        assert attention_dense_grid(spec)[0] == -(-sq // spec.block_m)
+
+
+@pytest.mark.parametrize(
+    "kw,match",
+    [
+        (dict(right_bound=-1), "right_bound must be >= 0"),
+        (dict(right_bound=64, causal=False), "requires causal=True"),
+        (
+            dict(seqlen_q=1000, seqlen_kv=1000, ragged=True, sliding_window=128),
+            "sliding_window needs whole tiles",
+        ),
+        (
+            dict(
+                seqlen_q=2048, seqlen_kv=4096, causal_bottom_right=True, right_bound=64
+            ),
+            "right_bound > 0 is not supported with causal_bottom_right",
+        ),
+    ],
+)
+def test_band_rejections_match_gfx950(kw, match):
+    """Illegal bands fail at construction with the gfx950 sibling's reasons; a
+    lookahead on the bottom-right diagonal stays rejected, as on gfx950."""
+    with pytest.raises(ValueError, match=match):
+        _spec(**kw)
+
+
+def test_band_names_are_distinct_and_default_name_is_unchanged():
+    names = {
+        "causal": gfx942_kernel_name(_band_spec(2048, 2048, 0, 0, False)),
+        "full": gfx942_kernel_name(_band_spec(2048, 2048, 0, -1, False)),
+        "causal_window": gfx942_kernel_name(_band_spec(2048, 2048, 256, 0, False)),
+        "left_only": gfx942_kernel_name(_band_spec(2048, 2048, 256, -1, False)),
+        "two_sided": gfx942_kernel_name(_band_spec(2048, 2048, 256, 64, False)),
+        "lookahead": gfx942_kernel_name(_band_spec(2048, 2048, 0, 64, False)),
+    }
+    assert len(set(names.values())) == len(names), names
+    assert "_rb" not in names["causal"]
+    # Explicit right_bound=0 is the default spec: same name, same IR.
+    assert _spec(right_bound=0) == _spec()
+    assert gfx942_kernel_name(_spec(right_bound=0)) == gfx942_kernel_name(_spec())
+
+
+def test_right_bound_moves_the_ir():
+    assert _ir_body_sha(_spec(right_bound=64)) != _ir_body_sha(_spec())
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(seqlen_q=1024, seqlen_kv=896, sliding_window=128),  # q=1023 is empty
+        dict(seqlen_q=1024, seqlen_kv=768, sliding_window=128),
+        dict(seqlen_q=1024, seqlen_kv=512, sliding_window=128, causal=False),
+        dict(seqlen_q=1024, seqlen_kv=512, sliding_window=128, right_bound=64),
+    ],
+)
+def test_keyless_rows_need_no_per_shape_guard(kw):
+    """Rows with no visible key exist only with a window and seqlen_q > seqlen_kv +
+    window - 1. The epilogue's row_has_key zeroes them from the runtime seqlen_kv (it
+    reads right_bound too), so such a spec stays on the runtime path and builds the
+    same kernel as a shape without keyless rows."""
+    spec = _spec(**kw)
+    assert spec.runtime_shape
+    full = _spec(**{**kw, "seqlen_kv": kw["seqlen_q"]})
+    assert _ir_body_sha(spec) == _ir_body_sha(full)
+
+
+@pytest.mark.parametrize(
+    "sq,skv,causal,kbound",
+    [
+        (1000, 1050, True, False),  # causal drops every padded key
+        (1050, 1000, True, True),  # rows q >= seqlen_kv reach the padded keys
+        (1000, 1050, False, True),  # no upper bound: padded keys need the mask
+    ],
+)
+def test_ragged_key_pad_mask_and_store_guard(sq, skv, causal, kbound):
+    import re
+
+    spec = _spec(seqlen_q=sq, seqlen_kv=skv, causal=causal, ragged=True)
+    ir = _lower(build_attention_dense(spec, arch="gfx942"))
+    n_kmask = len(re.findall(rf"icmp slt i32 %\S+, {skv}\b", ir))
+    n_store = len(re.findall(rf"icmp slt i32 %\S+, {sq}\b", ir))
+    assert n_kmask == (32 if kbound else 0)  # N_SUB (2) x 16 score registers
+    assert n_store == 1  # one guarded O store per work item
 
 
 def test_supports_rejects_over_budget_lds():
@@ -1763,10 +1920,13 @@ def test_bias_x4_policy_ignores_runtime_shape_fields():
 #     always <= 0), so it is a perf A/B, not a correctness or tile-exactness
 #     hazard. Gating it would make the config unsweepable.
 #   emit_lse: an optional extra output, legal on every config the body accepts.
+#   right_bound: every illegal value (negative, or > 0 with causal=False / varlen /
+#     paged) is rejected by the dataclass at construction, before supports() runs;
+#     every constructible value builds. Covered by the band rejection tests below.
 #   use_bias_x4: its one illegal value, a non-None choice with the bias off, fails in
 #     __post_init__ before supports() runs; both forms are legal on every bias body.
 _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset(
-    {"use_exp2_fast", "emit_lse", "use_bias_x4"}
+    {"use_exp2_fast", "emit_lse", "right_bound", "use_bias_x4"}
 )
 
 # Rows are kwargs for a single :class:`Gfx942AttentionDenseSpec` -- there is one spec
@@ -1795,8 +1955,13 @@ _CONTRACT_GRID = [
     dict(block_n=512, seqlen_kv=2048),
     dict(persistent=True, num_persistent=228),
     dict(varlen=True),
-    dict(seqlen_q=1000, seqlen_kv=1000, ragged=True),
+    dict(seqlen_q=1000, seqlen_kv=1000, ragged=True),  # accepted: on-chip ragged
+    dict(seqlen_q=1000, seqlen_kv=1050, ragged=True, causal=False),  # cross-attention
     dict(sliding_window=64),  # accepted: SWA on the default grid
+    dict(sliding_window=128, causal=False),  # accepted: left-only band
+    # --- band: right_bound (lookahead) ---
+    dict(right_bound=64),  # accepted: lookahead
+    dict(right_bound=64, sliding_window=128, persistent=True, num_persistent=304),
     dict(
         sliding_window=128, persistent=True, num_persistent=304
     ),  # accepted: SWA persistent
@@ -2008,9 +2173,7 @@ def test_grid_covers_every_query_row_and_head():
             nonpersist_decode="qb_minor",
         )
         nqb, ghq, gb = attention_dense_grid(s)
-        assert (
-            nqb * _BLOCK_M == sq
-        ), "grid must tile seqlen_q exactly (ragged is rejected)"
+        assert nqb * _BLOCK_M == sq, "grid must tile an aligned seqlen_q exactly"
         assert (ghq, gb) == (hq, batch)
 
 
@@ -2038,6 +2201,42 @@ def test_extents_just_under_the_32_bit_limit_are_accepted():
         ),
         arch="gfx942",
     )
+    assert ok, why
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_ragged_byte_extent_past_32_bit_voffset_is_rejected(arch):
+    """The ragged bodies address Q/O with an i32 *byte* voffset (``addr * 2``,
+    ``mul nsw``), so qo_elems in [2**30, 2**31) passes the element bound but
+    overflows. B8 S8200 Hq128 D128: qo = 1_074_790_400 elems, 2_149_580_800 B."""
+    from kernels.gfx950.attention_dense import Gfx950AttentionDenseSpec
+    from kernels.gfx950.attention_dense import (
+        supports_attention_dense as supports_gfx950,
+    )
+
+    if arch == "gfx942":
+        supports, AttentionDenseSpec = (
+            supports_attention_dense,
+            Gfx942AttentionDenseSpec,
+        )
+    else:
+        supports, AttentionDenseSpec = supports_gfx950, Gfx950AttentionDenseSpec
+    shape = dict(
+        batch=8,
+        seqlen_q=8200,
+        seqlen_kv=8200,
+        num_query_heads=128,
+        num_kv_heads=8,
+        head_size=128,
+        causal=True,
+        dtype="bf16",
+    )
+    ok, why = supports(AttentionDenseSpec(**shape, ragged=True), arch=arch)
+    assert not ok
+    assert "Q/O extent is" in why and "buffer-resource limit" in why
+    # The aligned path indexes Q/O by element, so the same element count is fine.
+    aligned = dict(shape, seqlen_q=8192, seqlen_kv=8192)
+    ok, why = supports(AttentionDenseSpec(**aligned), arch=arch)
     assert ok, why
 
 

@@ -320,15 +320,12 @@ bool rocke_unified_attention_supports_scalar(const rocke_unified_attention_probl
  *  kernel_name fns  (UnifiedAttention*Spec.kernel_name)
  * ===================================================================== */
 
-/* Python _right_bound_flag: "rbu" for an unbounded right side, else "rb<R>"
- * (only emitted when right_bound != 0). */
+/* Python _right_bound_flag: {right_bound_tag(right_bound): True}, only emitted
+ * when right_bound != 0. */
 static const char*
     right_bound_token(const rocke_unified_attention_problem_t* p, char* buf, size_t cap)
 {
-    if(p->right_bound < 0)
-        return "rbu";
-    snprintf(buf, cap, "rb%d", p->right_bound);
-    return buf;
+    return rocke_attn_right_bound_tag(p->right_bound, buf, cap);
 }
 
 rocke_status_t rocke_unified_attention_2d_scalar_kernel_name(

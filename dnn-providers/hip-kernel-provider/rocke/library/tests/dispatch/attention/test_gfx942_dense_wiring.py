@@ -242,46 +242,17 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
             ok, why = _candidate().admits(_req(sliding_window=128, use_sinks=True))
             self.assertTrue(ok, why)
 
-    def test_rejects_a_partial_tile_and_names_the_length(self):
-        """The default spec sets ragged=True for any self-attention length that is
-        not a tile multiple. The kernel must decline, not select-then-fail.
-        Capability cannot see this one: it is a property of the BUILT spec, so
-        it stays in the predicate. The graph is not ragged, so the reason names
-        the length and the tile instead of saying "ragged"."""
-        # The default tile depends on the shape (128 rows when the 256-row grid
-        # would leave CUs idle), so the expected tile is read from the default spec
-        # the factory builds (dispatch refuses it, so it cannot come from dispatch).
-        # 1088 is a block_n multiple, so only the query length is named there. It is
-        # partial at either row count (1152 = 9 x 128 is whole at 128 rows and would
-        # stop pinning the tile if the pick moved). 500 takes the 128-row tile.
-        tiles = set()
+    def test_admits_ragged_sequence_length(self):
+        """The default spec sets ragged=True for any non-tile-multiple length -- most real
+        serving shapes, self- or cross-attention -- and the body serves it on chip
+        (bounds-checked Q load, key-pad mask, guarded store), as on gfx950."""
         with _Gfx942Arch():
-            for seqlen in (1088, 1000, 500):
-                with self.subTest(seqlen=seqlen):
-                    req = _req(seqlen_q=seqlen, seqlen_k=seqlen)
-                    spec = tuned_base_spec(req)
-                    tiles.add((spec.block_m, spec.block_n))
-                    self.assertNotEqual(seqlen % spec.block_m, 0)
+            for sq, sk in ((1000, 1000), (1000, 1500)):
+                with self.subTest(seqlen_q=sq, seqlen_k=sk):
+                    req = _req(seqlen_q=sq, seqlen_k=sk, mask_type=0)
+                    self.assertTrue(_spec(req).ragged)
                     ok, why = _candidate().admits(req)
-                    self.assertFalse(ok)
-                    self.assertNotIn("capability", why)
-                    self.assertNotIn("ragged", why)
-                    self.assertIn(
-                        f"seqlen_q {seqlen} is not a multiple of block_m "
-                        f"{spec.block_m}",
-                        why,
-                    )
-                    kv_part = (
-                        f"seqlen_kv {seqlen} is not a multiple of block_n "
-                        f"{spec.block_n}"
-                    )
-                    if seqlen % spec.block_n:
-                        self.assertIn(kv_part, why)
-                    else:
-                        self.assertNotIn("seqlen_kv", why)
-        # The lengths must reach more than one tile, or a helper that always names
-        # one registered pair would pass.
-        self.assertGreater(len(tiles), 1, tiles)
+                    self.assertTrue(ok, why)
 
 
 class TestGfx942BottomRightSafety(unittest.TestCase):
@@ -295,15 +266,48 @@ class TestGfx942BottomRightSafety(unittest.TestCase):
                 self.assertTrue(spec.causal)
                 self.assertTrue(spec.causal_bottom_right)
 
-    def test_cross_length_no_mask_still_declines(self):
-        """The band normalizer reads a cross-length NO_MASK request on this arch as
-        the bottom-right causal band; the dense body does not serve it."""
+    def test_ragged_bottom_right_is_the_default_dense_route(self):
+        """Chunked prefill at lengths that are not tile multiples: an unpinned
+        contiguous-layout request is auto-pinned to gfx942 dense, whose default
+        spec is the ragged bottom-right body (numerics: the ragged rows of
+        ``_BOTTOM_RIGHT_COHORT`` in test_attention_dense_gfx942_numeric.py)."""
+        with _Gfx942Arch():
+            for sq, sk in ((200, 1000), (197, 400)):
+                with self.subTest(seqlen_q=sq, seqlen_k=sk):
+                    req = _req(
+                        batch=2,
+                        nhead_q=16,
+                        nhead_k=4,
+                        seqlen_q=sq,
+                        seqlen_k=sk,
+                        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                        algorithm="auto",
+                        spec_id="auto",
+                        layout="dense",
+                        num_cus=304,
+                    )
+                    routed = dispatch_attention(req)
+                    self.assertEqual(routed.candidate.name, _NAME)
+                    spec = routed.spec.kernel_spec
+                    self.assertTrue(spec.causal)
+                    self.assertTrue(spec.ragged and spec.causal_bottom_right)
+                    pinned = dataclasses.replace(
+                        req, algorithm="attention_dense", spec_id=_SPEC_ID
+                    )
+                    ok, why = _candidate().admits(pinned)
+                    self.assertTrue(ok, why)
+                    self.assertEqual(spec, _spec(pinned))
+
+    def test_cross_length_no_mask_is_full_attention(self):
+        """gfx942 has a no-mask body, so a cross-length NO_MASK request is full
+        attention (as on gfx950), never the bottom-right causal band."""
         with _Gfx942Arch():
             req = _req(seqlen_q=2048, seqlen_k=4096, mask_type=0)
-            ok, _ = _candidate().admits(req)
-            self.assertFalse(ok)
-            with self.assertRaisesRegex(ValueError, "NO_MASK"):
-                _spec(req)
+            ok, why = _candidate().admits(req)
+            self.assertTrue(ok, why)
+            spec = _spec(req)
+            self.assertFalse(spec.causal)
+            self.assertFalse(spec.causal_bottom_right)
 
     def test_concrete_support_rejects_bottom_right_window(self):
         common = dict(
@@ -1116,12 +1120,60 @@ class TestGfx942SlidingWindow(unittest.TestCase):
     def test_sliding_window_in_supports_features(self):
         self.assertIn("sliding_window", _candidate().capability.supports_features)
 
-    def test_sliding_window_requires_causal(self):
-        """sliding_window without causal is rejected by the spec validator."""
+    def test_no_mask_window_is_a_left_only_band(self):
+        """NO_MASK + sliding_window is the cuDNN left-only (non-causal) band."""
         with _Gfx942Arch():
-            ok, why = _candidate().admits(_req(sliding_window=128, mask_type=0))
+            req = _req(sliding_window=128, mask_type=0)
+            ok, why = _candidate().admits(req)
+            self.assertTrue(ok, why)
+            spec = _spec(req)
+            self.assertFalse(spec.causal)
+            self.assertEqual(spec.sliding_window, 128)
+
+
+class TestGfx942DenseBand(unittest.TestCase):
+    """The (left, right) band on the top-left diagonal, as the gfx950 dense body."""
+
+    def test_lookahead_and_two_sided_window(self):
+        with _Gfx942Arch():
+            for kw, right in (
+                (dict(mask_type=0, right_bound=16), 16),
+                (dict(mask_type=0, sliding_window=256, right_bound=64), 64),
+            ):
+                with self.subTest(**kw):
+                    req = _req(**kw)
+                    ok, why = _candidate().admits(req)
+                    self.assertTrue(ok, why)
+                    spec = _spec(req)
+                    self.assertTrue(spec.causal)
+                    self.assertEqual(spec.right_bound, right)
+                    self.assertIn(f"rb{right}", spec.kernel_name())
+
+    def test_full_attention_cross_length(self):
+        with _Gfx942Arch():
+            req = _req(mask_type=0, seqlen_q=2048, seqlen_k=4096)
+            ok, why = _candidate().admits(req)
+            self.assertTrue(ok, why)
+            self.assertFalse(_spec(req).causal)
+
+    def test_default_spec_is_unchanged(self):
+        with _Gfx942Arch():
+            spec = _spec(_req())
+            self.assertEqual(spec.right_bound, 0)
+            self.assertNotIn("rb", spec.kernel_name().split("_"))
+
+    def test_bottom_right_window_is_rejected_with_a_reason(self):
+        with _Gfx942Arch():
+            ok, why = _candidate().admits(
+                _req(
+                    mask_type=0,
+                    sliding_window=256,
+                    diagonal_alignment=1,
+                    seqlen_k=4096,
+                )
+            )
             self.assertFalse(ok)
-            self.assertNotIn("capability", why)
+            self.assertIn("bottom-right alignment", why)
 
 
 class TestGfx942Sinks(unittest.TestCase):

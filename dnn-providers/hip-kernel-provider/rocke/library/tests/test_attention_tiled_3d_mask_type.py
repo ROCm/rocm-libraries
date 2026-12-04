@@ -16,13 +16,16 @@ import pytest
 
 from dispatch.attention import attention_candidates
 from dispatch.attention.common import AttentionMaskType, AttentionRequest
+from kernels.gfx942.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx942Spec3D,
+)
 from kernels.gfx950.attention_tiled_3d import UnifiedAttention3DTiledSpec
 
 _SPEC_ID = "gfx950_u3d_splitkv_seg16_t1xb"
 
 
-def _spec(**band) -> UnifiedAttention3DTiledSpec:
-    return UnifiedAttention3DTiledSpec(
+def _spec(spec_cls=UnifiedAttention3DTiledSpec, **band):
+    return spec_cls(
         head_size=128,
         block_size=16,
         num_query_heads=8,
@@ -48,11 +51,13 @@ def _spec(**band) -> UnifiedAttention3DTiledSpec:
         ({"right_bound": 0, "sliding_window": 128}, 3),
     ],
 )
-def test_mask_type_names_the_band(band, expected):
+@pytest.mark.parametrize("spec_cls", [UnifiedAttention3DTiledSpec, Gfx942Spec3D])
+def test_mask_type_names_the_band(band, expected, spec_cls):
     """Each band: not the neighbouring one, which is what a swapped alignment gives. The
     spec's default band is bottom-right causal. An exact ``int``, as hkp_pack requires.
+    gfx942 computes the same band, so its spec maps it the same way.
     """
-    mask = _spec(**band).mask_type()
+    mask = _spec(spec_cls, **band).mask_type()
     assert type(mask) is int and mask == expected
 
 

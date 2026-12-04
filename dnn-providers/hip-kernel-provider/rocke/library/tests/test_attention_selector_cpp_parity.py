@@ -470,10 +470,9 @@ def test_gfx942_spec_matches_python(engine):
 _PY_ONLY_3D_SPEC_FIELDS: dict[str, dict[str, str]] = {"gfx942": {}, "gfx950": {}}
 
 
-# The C 3D spec struct both arches share carries the gfx950 mask band and additive
-# bias.
+# The C 3D spec struct both arches share carries the gfx950 LSE and additive bias.
 _CPP_ONLY_3D_SPEC_FIELDS = {
-    "gfx942": {"causal_top_left", "right_bound", "emit_lse", "use_additive_bias"},
+    "gfx942": {"emit_lse", "use_additive_bias"},
     "gfx950": set(),
 }
 
@@ -484,14 +483,6 @@ def test_tiled_3d_spec_matches_python(engine, arch):
     for p in _matrix_problems():
         p = replace(p, max_seqlen_q=1, total_q=p.num_seqs)
         hook = getattr(engine, f"{arch}_attn_tiled_3d_spec_from_problem")
-        if arch == "gfx942" and not p.default_mask:
-            # Python's gfx942 spec class has no band fields (TypeError); the
-            # C++ gfx942 validator rejects the band instead.
-            with pytest.raises(TypeError):
-                au._tiled_3d_spec_from_problem(p, arch)
-            with pytest.raises(ValueError, match="gfx942 tiled attention does not"):
-                hook(asdict(p), arch)
-            continue
         py, py_err = _outcome(au._tiled_3d_spec_from_problem, p, arch)
         cpp, cpp_err = _outcome(hook, asdict(p), arch)
         if py_err or cpp_err:

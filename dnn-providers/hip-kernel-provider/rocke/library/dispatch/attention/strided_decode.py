@@ -101,7 +101,7 @@ def make_candidate() -> KernelCandidate:
             _parse_attention_mask_type(req.mask_type)
             == AttentionMaskType.TOP_LEFT_CAUSAL
         ):
-            return False, "strided decode uses bottom-right causal alignment"
+            return False, "strided decode computes only the causal bottom-right band"
         if req.tuning_id not in ("auto", "strided"):
             return False, "unknown strided decode tuning_id"
         if req.tuning_knobs:
@@ -112,6 +112,11 @@ def make_candidate() -> KernelCandidate:
         # Head size and GQA ratio are the kernel's call: defer to the same gate
         # the strided runner applies, so dispatch admits what the kernel admits.
         problem = attention_problem(req)
+        # The strided spec bakes the bottom-right causal band only (it takes no
+        # ``causal_top_left`` / ``right_bound``), so a top-left diagonal reached
+        # through NO_MASK / SLIDING_WINDOW + right_bound=0 is refused as well.
+        if problem.causal_top_left or problem.right_bound != 0:
+            return False, "strided decode computes only the causal bottom-right band"
         ok, why = _explicit_path_supported(problem, None, "3d", req.arch.lower())
         if not ok:
             return False, why

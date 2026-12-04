@@ -81,18 +81,19 @@ def test_combos_are_exactly_the_gate_admitted_families(arch):
     assert dense == set(sdpa_dense_candidates(req))
 
 
-def test_gfx942_full_attention_reaches_dense_but_not_the_unified_tuning_variants():
+def test_gfx942_full_attention_reaches_dense_and_the_unified_tuning_variants():
     """A concrete, named outcome rather than one mirrored from ``_serves``:
-    gfx942 full attention (NO_MASK) fails the unified gate's band check (no
-    top-left kernel there, see ``bind_unified._band_reject``), but a square
-    128x128 shape still clears the dense candidate's own tiling check. The
-    family split must drop the tuning variants here and nothing else."""
+    gfx942 full attention (NO_MASK) clears the unified gate's band check (the
+    gfx942 tiled kernels compute the full band, see ``bind_unified._band_reject``)
+    and a square 128x128 shape clears the dense candidate's own tiling check, so
+    the family split keeps both families."""
     req = _request(arch="gfx942", s_q=128, s_kv=128)
-    assert not sdpa_unified_candidates(req)
-    assert sdpa_dense_candidates(req) == ("attention_gfx942_dense",)
+    assert sdpa_unified_candidates(req)
+    # NO_MASK is full attention on every gfx942 dense grid, the ingestor's included.
+    assert sdpa_dense_candidates(req)[0] == "attention_gfx942_dense"
     combos = registered_sdpa_combos(req)
-    assert combos
-    assert {c.algorithm for c, _ in combos} == {"attention_dense"}
+    algorithms = {c.algorithm for c, _ in combos}
+    assert "attention_dense" in algorithms and len(algorithms) > 1, algorithms
 
 
 def test_gfx950_padded_reaches_unified_but_not_dense():

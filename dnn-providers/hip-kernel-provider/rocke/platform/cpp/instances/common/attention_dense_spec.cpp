@@ -220,7 +220,7 @@ bool balance_causal(const rocke_attention_dense_spec_t* s)
 }
 
 /* AttentionDenseSpec._aligned_causal, with the concrete spec's lookahead veto
- * (gfx950: right_bound != 0) passed in. */
+ * (gfx942 / gfx950: right_bound != 0) passed in. */
 bool aligned_causal(const rocke_attention_dense_spec_t* s, bool lookahead)
 {
     const bool moving_diagonal = s->causal_bottom_right && s->seqlen_q != s->seqlen_kv;

@@ -295,6 +295,14 @@
           "bytes": 233337,
           "sha256": "cafb13224f12a3331066396e8dfc02ec8ffb6d37ae81fe556123811982f92cc0"
         },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "bytes": 130426,
+          "sha256": "ed9a2148c14460818feb407b0956276014986b071870fa9c88d85b23b3919145"
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "bytes": 129740,
+          "sha256": "f43d75f55e24b847df4a7e87105cf2d16a54691b88be76ed38a0169391e85946"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 131155,
           "sha256": "310558db86168e7ff4a4a3dd347b1e368509cdd28458b3f69c84adf8e225bd0e"
@@ -618,6 +626,14 @@
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "bytes": 233433,
           "sha256": "858a1bcb55e5156edf4dc85e8df12d2caab25febbb48b2288cb6436b168faade"
+        },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "bytes": 130565,
+          "sha256": "222aa0344a1d2b83313ee3d953f93129f3ab02725e13c1213e69839b2f3d4f30"
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "bytes": 129879,
+          "sha256": "cce359c40719aab4049fcd7dc3b227a6e16c2edf4f1854122f73dfd3714c3ebb"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 131251,
@@ -943,6 +959,14 @@
           "bytes": 233497,
           "sha256": "6a194362534a2abd054f3bc347c9d26b66d905705ef87bc7a71f21bb97dcc721"
         },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "bytes": 130629,
+          "sha256": "942b64a8e52851256f7029b30754d1dcf3959b11a8c387bc0a52720d90b7bccc"
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "bytes": 129943,
+          "sha256": "894f58998ee53d9bc9c343b63f64e8033c725759936a306c8ee5e746858b85e6"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 131315,
           "sha256": "14b0554754b6f18f5e08175b4cedc5016bf4b17aa7d78fb930cd09d3cbaf345f"
@@ -1266,6 +1290,14 @@
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "bytes": 233497,
           "sha256": "6a194362534a2abd054f3bc347c9d26b66d905705ef87bc7a71f21bb97dcc721"
+        },
+        "attention_dense_gfx942/ragged_causal_sq500": {
+          "bytes": 130629,
+          "sha256": "942b64a8e52851256f7029b30754d1dcf3959b11a8c387bc0a52720d90b7bccc"
+        },
+        "attention_dense_gfx942/ragged_full_cross_197x400": {
+          "bytes": 129943,
+          "sha256": "894f58998ee53d9bc9c343b63f64e8033c725759936a306c8ee5e746858b85e6"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 131315,

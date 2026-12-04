@@ -318,10 +318,9 @@ def test_gfx950_lookahead_band_is_admitted():
 # --- the candidates' own rules decide ----------------------------------------
 
 
-def test_gfx942_non_tile_multiple_length_is_declined_with_the_kernels_reason():
-    """No length rule here: the reason is the gfx942 kernel's own."""
-    reason = _declined(_dense_request(arch="gfx942", s_q=200, s_kv=200, right_bound=0))
-    assert "attention_gfx942_dense" in reason
+def test_gfx942_non_tile_multiple_length_is_admitted():
+    """No length rule here: the gfx942 kernel's ragged body serves partial tiles."""
+    _admitted(_dense_request(arch="gfx942", s_q=200, s_kv=200, right_bound=0))
 
 
 def test_unsupported_head_size_is_declined_with_the_kernels_reason():

@@ -202,6 +202,7 @@ See [the SDPA guide](../library/tests/sdpa_reference/docs/sdpa-test-reference.md
 | File | GPU test functions/methods | Installed selection |
 |---|---:|---|
 | [test_attention_dense_gfx942_numeric.py](../library/tests/test_attention_dense_gfx942_numeric.py) | 8 | Selected by library CTest file list |
+| [test_attention_band_gfx942_numpy_numeric.py](../library/tests/test_attention_band_gfx942_numpy_numeric.py) | 4 | Selected by library CTest file list |
 | [test_attention_dense_gfx950_numeric.py](../library/tests/test_attention_dense_gfx950_numeric.py) | 8 | Selected by library CTest file list |
 | [test_attn_bf16_d128_ring.py](../library/tests/test_attn_bf16_d128_ring.py) | 1 | Selected by library CTest file list |
 | [test_extended_parity_attention.py](../library/tests/test_extended_parity_attention.py) | 1 | Selected by library CTest file list |
@@ -217,7 +218,7 @@ See [the SDPA guide](../library/tests/sdpa_reference/docs/sdpa-test-reference.md
 | [test_kda_gdn_gfx950_numeric.py](../library/tests/test_kda_gdn_gfx950_numeric.py) | 2 | Selected by library CTest file list |
 | [test_sdpa_pinned_reference.py](../library/tests/test_sdpa_pinned_reference.py) | 3 | selected: required SDPA GPU |
 
-The inventory includes 15 files and 75 GPU-related test functions/methods,
+The inventory includes 16 files and 79 GPU-related test functions/methods,
 including separately identified harness controls. These are declaration counts,
 not executed GPU-kernel counts. All filenames below are relative to
 `library/tests/`. Function names identify the source declarations to inspect.

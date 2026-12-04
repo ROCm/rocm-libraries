@@ -10,6 +10,14 @@
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
           "sha256": "89d2a30c76ccf0d9d7d9b5b347a368e24bcf9f65d9971aa2b3b205d98b03fa3b",
           "status": "ok"
+        },
+        "attention_d128_swa/gfx942/4warp_gqa_fold_top_left": {
+          "arch": "gfx942",
+          "bytes": 414526,
+          "family": "attention_d128_swa",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_tl_wpe2_mw32_4wgqa_fold",
+          "sha256": "57673d629b113d44c710336d37b35417919562e468cc87f7a7dd3e7c4c9c0c7d",
+          "status": "ok"
         }
       },
       "expected_failures": {}
@@ -22,6 +30,14 @@
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
           "sha256": "941fd167257acb6963468d8e5601449fa35c27dba76cfd89958e5cae790704f5",
+          "status": "ok"
+        },
+        "attention_d128_swa/gfx942/4warp_gqa_fold_top_left": {
+          "arch": "gfx942",
+          "bytes": 414533,
+          "family": "attention_d128_swa",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_tl_wpe2_mw32_4wgqa_fold",
+          "sha256": "ba411dac36b9a4870df5f9cce73071ed0e07ff9d51dd0ba48b60353577556e09",
           "status": "ok"
         }
       },
@@ -36,6 +52,14 @@
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
           "sha256": "b23b773070e0380aa3ede5fb393c0bde6827097c306a6e08e6d34f82abb5e9c1",
           "status": "ok"
+        },
+        "attention_d128_swa/gfx942/4warp_gqa_fold_top_left": {
+          "arch": "gfx942",
+          "bytes": 414597,
+          "family": "attention_d128_swa",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_tl_wpe2_mw32_4wgqa_fold",
+          "sha256": "c8d6884ed6c0f1c586c6255053f5ec1d6636f77e97f133ed57dec2c1256101af",
+          "status": "ok"
         }
       },
       "expected_failures": {}
@@ -48,6 +72,14 @@
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
           "sha256": "b23b773070e0380aa3ede5fb393c0bde6827097c306a6e08e6d34f82abb5e9c1",
+          "status": "ok"
+        },
+        "attention_d128_swa/gfx942/4warp_gqa_fold_top_left": {
+          "arch": "gfx942",
+          "bytes": 414597,
+          "family": "attention_d128_swa",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_tl_wpe2_mw32_4wgqa_fold",
+          "sha256": "c8d6884ed6c0f1c586c6255053f5ec1d6636f77e97f133ed57dec2c1256101af",
           "status": "ok"
         }
       },

@@ -20,10 +20,9 @@ versus the Python engine across every kernel family (see
   0 mismatch**.
 
 None of the gaps below are on the *valid-config emission path*, which is why the
-gate is fully green, with two exceptions: §5 (additive bias on the dense kernels)
-and §5b (gfx942 K from HBM) cover Python-engine-only features that *are* reachable
-from a valid config — see those sections for why the gate stays green anyway. They
-fall into three kinds:
+gate is fully green, with two exceptions: §5 (additive bias on the dense kernels) and
+§5b (gfx942 K from HBM) cover Python-engine-only features that *are* reachable from a valid
+config — see those sections for why the gate stays green anyway. They fall into three kinds:
 
 1. **Faithful rejection mirrors** — a `ROCKE_ERR_NOTIMPL` (or a reject-message)
    that translates a Python `raise NotImplementedError` / `ValueError` /
@@ -353,6 +352,7 @@ itself is measured with the Python lowerer at one LLVM flavor.
 package emits gets a lowering test parametrized over `ENGINES`.
 
 ---
+
 ## Structural debt (not per-family gaps)
 
 These are codebase-level risks worth tracking independently of any single

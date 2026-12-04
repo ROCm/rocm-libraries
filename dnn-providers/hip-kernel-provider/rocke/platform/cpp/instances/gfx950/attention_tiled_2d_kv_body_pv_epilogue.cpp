@@ -778,9 +778,8 @@ rocke_for_t rocke_gfx950_attn2d_drive_kv_loop(rocke_gfx950_attn2d_build_ctx_t* c
     }
     else
     {
-        rocke_value_t* min_causal_lim = rocke_b_add(b, ctx->context_len, ctx->qb_start_pos);
-        if(RIGHT > 0)
-            min_causal_lim = rocke_b_add(b, min_causal_lim, rocke_b_const_i32(b, RIGHT));
+        rocke_value_t* min_causal_lim = rocke_attn_band_mask_upper_lim(
+            &ctx->band, rocke_b_add(b, ctx->context_len, ctx->qb_start_pos));
         rocke_value_t* causal_p1 = rocke_b_add(b, min_causal_lim, rocke_b_const_i32(b, 1));
         rocke_value_t* full_by_causal = rocke_b_div(b, causal_p1, rocke_b_const_i32(b, ctx->T));
         rocke_value_t* full_by_prefix

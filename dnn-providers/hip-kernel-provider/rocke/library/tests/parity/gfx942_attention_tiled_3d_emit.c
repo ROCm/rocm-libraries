@@ -533,6 +533,64 @@ static int make_spec(int idx, rocke_unified_attention_3d_tiled_spec_t* s)
         s->use_additive_bias = true;
         s->kv_storage_dtype = NULL;
         break;
+    case 39:
+        /* Top-left causal (seqlen_q != seqlen_k): context_len = 0, so the
+         * causal limit, KV-loop bound, sliding window and ALiBi + qq_bias
+         * offsets follow it. */
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 4;
+        s->dtype = "bf16";
+        s->num_segments = 8;
+        s->use_sinks = false;
+        s->sliding_window = 1024;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        s->use_qq_bias = true;
+        s->kv_storage_dtype = NULL;
+        s->causal_top_left = true;
+        break;
+    case 40: /* idx0 + unbounded right (rbu). */
+        make_spec(0, s);
+        s->right_bound = -1;
+        break;
+    case 41: /* idx1 + 16-key lookahead (rb16). */
+        make_spec(1, s);
+        s->right_bound = 16;
+        break;
+    case 42: /* idx3 + softcap, top-left rb16. */
+        make_spec(3, s);
+        s->right_bound = 16;
+        s->causal_top_left = true;
+        break;
+    case 43: /* idx2 + SW 4096 + rbu: non-causal window. */
+        make_spec(2, s);
+        s->right_bound = -1;
+        break;
+    case 44: /* idx13 + SW 64 + rb16: two-sided window (wkv, wpid). */
+        make_spec(13, s);
+        s->right_bound = 16;
+        break;
+    case 45: /* idx2 + SW 4096 on the top-left diagonal: left-only window. */
+        make_spec(2, s);
+        s->causal_top_left = true;
+        break;
+    case 46: /* idx5 + decode grid, top-left rbu. */
+        make_spec(5, s);
+        s->right_bound = -1;
+        s->causal_top_left = true;
+        break;
+    case 47: /* idx23 + strided-KV decode, rb8. */
+        make_spec(23, s);
+        s->right_bound = 8;
+        break;
+    case 48: /* idx18 + top-left two-sided window. */
+        make_spec(18, s);
+        s->right_bound = 16;
+        s->sliding_window = 256;
+        s->causal_top_left = true;
+        break;
     default:
         return -1;
     }

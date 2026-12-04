@@ -19,6 +19,14 @@
           "sha256": "0ac05a0da9838df30375b458400058d284e9e17795c290c30437442dc9a99b39",
           "status": "ok"
         },
+        "attention_d256/gfx942/4warp_gqa_top_left": {
+          "arch": "gfx942",
+          "bytes": 493361,
+          "family": "attention_d256",
+          "kernel_name": "rocke_uattn2d_tiled_d256_b16_t32_g8_bf16_tl_wpe2_mw32_regpv_4wgqa",
+          "sha256": "f39a1641df519f92b24f4090774519d0b964d5c8ce695816fc2d35e00c841079",
+          "status": "ok"
+        },
         "attention_d256/gfx950/pad_interleave": {
           "arch": "gfx950",
           "bytes": 536772,
@@ -46,6 +54,14 @@
           "family": "attention_d256",
           "kernel_name": "rocke_uattn2d_tiled_d192_b16_t32_g8_bf16_wpe2_mw32_regpv_4wgqa",
           "sha256": "ddf2e52268d5fbc5c0714471c07ac157ecba23a3fa31a880d4625e893ebdfd2c",
+          "status": "ok"
+        },
+        "attention_d256/gfx942/4warp_gqa_top_left": {
+          "arch": "gfx942",
+          "bytes": 493368,
+          "family": "attention_d256",
+          "kernel_name": "rocke_uattn2d_tiled_d256_b16_t32_g8_bf16_tl_wpe2_mw32_regpv_4wgqa",
+          "sha256": "dbb5d7851c9b1d98a1ddf8428161660821c420579258724060cbffeb20a90031",
           "status": "ok"
         },
         "attention_d256/gfx950/pad_interleave": {
@@ -77,6 +93,14 @@
           "sha256": "6ea6754c90ffc494f97f86c4a41947f2f5c45d55ce540e7a4c56a2168c2585d7",
           "status": "ok"
         },
+        "attention_d256/gfx942/4warp_gqa_top_left": {
+          "arch": "gfx942",
+          "bytes": 493432,
+          "family": "attention_d256",
+          "kernel_name": "rocke_uattn2d_tiled_d256_b16_t32_g8_bf16_tl_wpe2_mw32_regpv_4wgqa",
+          "sha256": "fba1f7114ebb05bd88992b309baf4bc4ccaeb97887b0f0fd87b5bfc117ce510e",
+          "status": "ok"
+        },
         "attention_d256/gfx950/pad_interleave": {
           "arch": "gfx950",
           "bytes": 536936,
@@ -104,6 +128,14 @@
           "family": "attention_d256",
           "kernel_name": "rocke_uattn2d_tiled_d192_b16_t32_g8_bf16_wpe2_mw32_regpv_4wgqa",
           "sha256": "6ea6754c90ffc494f97f86c4a41947f2f5c45d55ce540e7a4c56a2168c2585d7",
+          "status": "ok"
+        },
+        "attention_d256/gfx942/4warp_gqa_top_left": {
+          "arch": "gfx942",
+          "bytes": 493432,
+          "family": "attention_d256",
+          "kernel_name": "rocke_uattn2d_tiled_d256_b16_t32_g8_bf16_tl_wpe2_mw32_regpv_4wgqa",
+          "sha256": "fba1f7114ebb05bd88992b309baf4bc4ccaeb97887b0f0fd87b5bfc117ce510e",
           "status": "ok"
         },
         "attention_d256/gfx950/pad_interleave": {

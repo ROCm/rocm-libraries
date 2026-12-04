@@ -278,11 +278,14 @@ static bool d256_gfx950_fast(const rocke_unified_attention_problem_t* p, const c
 
 /* Python: _gfx942_4warp_eligible(problem) -- the clauses shared by the gfx942
  * 4-warp GQA cohorts. Caches > 2 GiB need the i64 path, and an LSE request
- * needs the default builder's LSE store; both fall back to it. */
+ * needs the default builder's LSE store; both fall back to it. The 4-warp
+ * bodies implement top-left but not a right bound other than 0, which also
+ * falls back. */
 static bool gfx942_4warp_eligible(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     return arch_is(arch, "gfx942") && !p->use_fp8 && p->softcap == 0 && !p->use_sinks
-           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_i64_kv_addr(p) && !p->emit_lse;
+           && !has_score_bias(p) && p->max_seqlen_q > 1 && p->right_bound == 0
+           && !enable_i64_kv_addr(p) && !p->emit_lse;
 }
 
 /* Python: _d256_gfx942_fast(problem). */
@@ -1520,7 +1523,12 @@ static rocke_attention_tiled_2d_spec_t
 static rocke_attention_tiled_2d_spec_t
     spec_generic_2d_non_gfx950(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    return spec_base_2d_generic(p, arch);
+    rocke_attention_tiled_2d_spec_t s = spec_base_2d_generic(p, arch);
+    /* Python: **band_spec_fields(problem, arch) (gfx942; the tiled gates refuse a
+     * non-default band on the other arches before a spec is built). */
+    s.causal_top_left = p->causal_top_left;
+    s.right_bound = p->right_bound;
+    return s;
 }
 
 /* Python: spec_builder._spec_gfx950_generic(problem, arch). */
@@ -1612,6 +1620,9 @@ static rocke_attention_tiled_2d_spec_t spec_gfx942_flash(const rocke_unified_att
     s.use_q_direct_global = rocke_unified_attn_enable_gfx942_flash_q_direct(p, arch);
     s.kv_cache_policy = rocke_unified_attn_gfx942_flash_kv_cache_policy(p);
     s.use_i64_kv_addr = enable_i64_kv_addr(p);
+    /* Python: **band_spec_fields(problem, arch). */
+    s.causal_top_left = p->causal_top_left;
+    s.right_bound = p->right_bound;
     return s;
 }
 

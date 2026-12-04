@@ -854,8 +854,35 @@ rocke_for_t rocke_gfx942_attn2d_drive_kv_loop(rocke_gfx942_attn2d_build_ctx_t* c
 
     /* Tiles below split hold only keys <= the block's minimum causal limit
      * (context_len + qb_start_pos), so the mask there is a no-op. */
-    rocke_value_t* min_causal_lim = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
-    rocke_value_t* split_raw = rocke_b_div(B, min_causal_lim, rocke_b_const_i32(B, ctx->T));
+    rocke_value_t* split_raw;
+    const int RIGHT = ctx->spec->right_bound;
+    if(ctx->spec->causal_top_left || RIGHT != 0)
+    {
+        /* Off the default diagonal the band's upper limit can pass the last KV
+         * tile (top-left with seq_len < q_len, or a positive right bound), so a
+         * full tile must also lie inside the prefix. Unbounded: only the prefix
+         * ends a full tile. */
+        rocke_value_t* full_by_prefix
+            = rocke_b_div(B, ctx->max_seq_prefix_len_v, rocke_b_const_i32(B, ctx->T));
+        if(RIGHT < 0)
+        {
+            split_raw = full_by_prefix;
+        }
+        else
+        {
+            rocke_value_t* min_upper_lim = rocke_attn_band_mask_upper_lim(
+                &ctx->band, rocke_b_add(B, ctx->context_len, ctx->qb_start_pos));
+            rocke_value_t* full_by_band
+                = rocke_b_div(B, min_upper_lim, rocke_b_const_i32(B, ctx->T));
+            rocke_value_t* band_lo = rocke_b_cmp_lt(B, full_by_band, full_by_prefix);
+            split_raw = rocke_b_select(B, band_lo, full_by_band, full_by_prefix);
+        }
+    }
+    else
+    {
+        rocke_value_t* min_causal_lim = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
+        split_raw = rocke_b_div(B, min_causal_lim, rocke_b_const_i32(B, ctx->T));
+    }
     rocke_value_t* split_lo = rocke_b_cmp_lt(B, split_raw, ctx->tile_start);
     rocke_value_t* split = rocke_b_select(B, split_lo, ctx->tile_start, split_raw);
     rocke_value_t* split_hi = rocke_b_cmp_lt(B, ctx->tile_end, split);

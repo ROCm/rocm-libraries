@@ -175,7 +175,7 @@ DENSE_PROBLEM_FIELDS = frozenset(
 # gfx942 dense id: document that like the ``v_reg_prefetch`` migration in AGENTS.md.
 DENSE_ARCH_PROBLEM_FIELDS: Mapping[str, frozenset] = {
     "gfx950": frozenset({"right_bound", "use_additive_bias", "kv_storage_dtype"}),
-    "gfx942": frozenset({"use_additive_bias", "use_bias_x4"}),
+    "gfx942": frozenset({"right_bound", "use_additive_bias", "use_bias_x4"}),
 }
 DENSE_VARIANT_FIELDS: Mapping[str, frozenset] = {
     "gfx950": frozenset({"persistent", "wide_lds_dma"}),

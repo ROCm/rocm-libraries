@@ -29,11 +29,16 @@ from __future__ import annotations
 from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 
 from .candidate import make_dense_candidate
-from .dense_rules import dense_paged_fields, dense_paged_tile_fits
 from .common import (
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
+)
+from .dense_rules import (
+    dense_band,
+    dense_paged_fields,
+    dense_paged_tile_fits,
+    is_ragged,
 )
 
 CANDIDATE_NAME = "attention_gfx942_dense"
@@ -104,7 +109,10 @@ def _default_block_m(req: AttentionRequest) -> int:
     bm = int(DENSE_TILE_GEOMETRIES["default"]["block_m"])
     if int(req.sliding_window) or "causal_bottom_right" in req.features():
         return bm
-    causal = _parse_attention_mask_type(req.mask_type) != AttentionMaskType.NO_MASK
+    try:
+        causal = dense_band(req)[0]
+    except ValueError:
+        return bm  # a band dense cannot serve: _make_spec raises the reason
     if bool(req.use_sinks) and not causal and int(req.hdim_q) == 128:
         return bm
     num_cus = int(req.num_cus) or _GFX942_NUM_PERSISTENT
@@ -221,8 +229,9 @@ def tuned_base_spec(req: AttentionRequest):
     """The default ``Gfx942AttentionDenseSpec`` for ``req``.
 
     The gfx942 twin of ``gfx950_dense._base_spec``. The persistent grid turns on
-    at D128, and non-tile-multiple self-attention lengths take the on-chip
-    ragged path. ``req.use_attn_bias`` turns on the kernel's additive bias (fp32
+    at D128, and non-tile-multiple lengths (cross-attention included) take the
+    on-chip ragged path. The mask is the dense band reading shared with gfx950
+    (``dense_rules.dense_band``). ``req.use_attn_bias`` turns on the kernel's additive bias (fp32
     only); the bias requests :func:`_serves_bias_geometry` accepts take the
     geometry of :func:`_bias_geometry_spec`, and every other one the default
     geometry, on the grid it selects (the persistent grid serves the bias too). A
@@ -365,24 +374,15 @@ def _make_spec(
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     head_size = int(req.hdim_q)
     dtype = req.dtype.lower()
-    mask_type = _parse_attention_mask_type(req.mask_type)
-    # on-chip ragged padding for ragged self-attention lengths (seqlen_q==seqlen_kv,
-    # not a block_m/block_n multiple). Cross-attention ragged is left to the
-    # validator.
-    ragged = (sq == sk) and ((sq % bm != 0) or (sk % bn != 0))
-    # Bottom-right causal with seqlen_q != seqlen_k: the same predicate the router
-    # matches against ``features`` below, so a band this body cannot shift (a
-    # bottom-right window) reaches ``supports_attention_dense`` and is rejected
-    # there instead of running top-left.
-    bottom_right = "causal_bottom_right" in req.features()
-    if bottom_right and mask_type == AttentionMaskType.NO_MASK:
-        # The band normalizer maps a cross-length NO_MASK request on this arch to
-        # the bottom-right causal band; the dense body serves only explicit
-        # causal kinds there.
-        raise ValueError(
-            "gfx942 dense: cross-length NO_MASK requests are not served by the "
-            "dense kernel"
-        )
+    # The dense band reading shared with gfx950: full attention, left-only /
+    # two-sided windows and lookahead on the top-left diagonal; at bottom-right
+    # alignment with seqlen_q != seqlen_k only the plain causal mask
+    # (``bottom_right``, the shifted diagonal); a window or lookahead there raises,
+    # so ``admits`` rejects it with the reason instead of running it top-left.
+    causal, right_bound, bottom_right = dense_band(req)
+    # on-chip ragged padding for lengths that are not tile multiples (any mask,
+    # including cross-attention seqlen_q != seqlen_kv), as on gfx950.
+    ragged = is_ragged(sq, sk, bm, bn)
     # Chunked prefill: the unmasked body loop skips the mask on every tile below
     # the shifted diagonal.
     diag_split = bottom_right and not ragged
@@ -393,7 +393,7 @@ def _make_spec(
         num_query_heads=int(req.nhead_q),
         num_kv_heads=int(req.nhead_k),
         head_size=head_size,
-        causal=mask_type != AttentionMaskType.NO_MASK,
+        causal=causal,
         dtype=dtype,
         block_m=bm,
         block_n=bn,
@@ -413,6 +413,7 @@ def _make_spec(
         causal_bottom_right=bottom_right,
         causal_diag_split=diag_split,
         window_wave_skip=window_wave_skip,
+        right_bound=right_bound,
         use_additive_bias=req.use_attn_bias,
         **dense_paged_fields(req),
     )
@@ -425,7 +426,7 @@ def _supports(spec, *, arch):
 
 
 def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
-    """Dense flash-attn prefill on gfx942 (bf16/fp16, causal/full).
+    """Dense flash-attn prefill on gfx942 (bf16/fp16, causal/full/band).
 
     Carries the port's P1-P5 levers: the 32x32x8 atom with K-loop doubling,
     conflict-free V (D128 fp16), exp2_fast + fused softmax rescale, per-config
@@ -451,8 +452,9 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
         variant_id=_VARIANT_ID,
         base_spec=tuned_base_spec,
         supports=_supports,
-        # Dense: causal (top-left or bottom-right), sliding-window and sinks (alone
-        # or combined), optional LSE output, fp32 additive bias (both grids; see
+        # Dense: the band (full, causal top-left or bottom-right, windows and
+        # lookahead on the top-left diagonal) and sinks (alone or combined),
+        # optional LSE output, fp32 additive bias (both grids; see
         # ``tuned_base_spec``) and paged K/V. The spec refuses a bias with paged K/V,
         # so a request for both is reported as a refused pin. Head size stays out:
         # D64/D128 coverage is ``supports_attention_dense``'s call.
@@ -461,6 +463,8 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
                 "causal",
                 "causal_bottom_right",
                 "sliding_window",
+                "full_attention",
+                "band",
                 "sinks",
                 "lse",
                 "attn_bias",
@@ -490,6 +494,8 @@ def _make_gfx942_attention_dense_qbminor_candidate() -> KernelCandidate:
                 "causal",
                 "causal_bottom_right",
                 "sliding_window",
+                "full_attention",
+                "band",
                 "sinks",
                 "lse",
                 "attn_bias",
@@ -524,7 +530,15 @@ def _make_gfx942_attention_dense_aot_candidate(
         ),
         supports=_supports,
         features=frozenset(
-            {"causal", "causal_bottom_right", "sliding_window", "sinks", "lse"}
+            {
+                "causal",
+                "causal_bottom_right",
+                "sliding_window",
+                "full_attention",
+                "band",
+                "sinks",
+                "lse",
+            }
         ),
         recorded=frozenset({"waves_per_eu"}),
         axis_names=None if persistent else frozenset(),

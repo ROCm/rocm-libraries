@@ -44,6 +44,7 @@
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
+#include "rocke/instance_attention_unified_internal.h" /* rocke_attn_unified_band_label */
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/instance_gfx942_attention_tiled_3d_internal.h"
 #include "rocke/ir.h"
@@ -138,25 +139,6 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_3d spec is NULL");
         return false;
     }
-    /* The Python gfx942 spec has no band fields; only a hand-built C spec can
-     * carry one, so this message has no Python counterpart. */
-    if(s->causal_top_left || s->right_bound != 0)
-    {
-        const char* align = s->causal_top_left ? "top-left" : "bottom-right";
-        char upper[32];
-        if(s->right_bound == -1)
-            snprintf(upper, sizeof(upper), "unbounded");
-        else if(s->right_bound == 0)
-            snprintf(upper, sizeof(upper), "causal");
-        else
-            snprintf(upper, sizeof(upper), "right_bound=%d", s->right_bound);
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "gfx942 tiled attention does not implement %s/%s masks",
-                        align,
-                        upper);
-        return false;
-    }
     /* The gfx942 Python spec has no additive-bias field, so this message has no
      * Python counterpart: only a hand-built C spec can carry one. */
     if(s->use_additive_bias)
@@ -182,6 +164,15 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
                         ROCKE_ERR_VALUE,
                         "strided KV requires fp16/bf16 async loads without paged i64 addressing");
         return false;
+    }
+    {
+        char msg[160];
+        if(!rocke_attn_check_right_bound(
+               s->right_bound, s->use_alibi, s->use_qq_bias, msg, sizeof(msg)))
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+            return false;
+        }
     }
     /* The segment loaders never read this flag, so accepting it would build a
      * kernel with 32-bit KV addressing for a cache that needs 64-bit. */
@@ -327,7 +318,8 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
      *   "kvcp<policy>" if kv_cache_policy != "all" else "",
      *   "kvswz" if use_kv_lds_swizzle else "",
      *   "wpid" if use_wave_page_id_load else "",
-     *   "stridedkv" if kv_layout == "strided" else "")
+     *   "stridedkv" if kv_layout == "strided" else "",
+     *   *tiled_band_name_parts(causal_top_left, right_bound))
      *
      * The whole thing is a positional parts list (NOT flags=...): empty parts
      * are skipped by kernel_name_join. We materialise each part string and feed
@@ -419,6 +411,16 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
     if(rocke_attn3d_strided_kv(s))
     {
         parts[np++] = "stridedkv";
+    }
+    const rocke_attn_band_name_parts_t band
+        = rocke_attn_tiled_band_name_parts(s->causal_top_left, s->right_bound);
+    if(band.tl[0] != '\0')
+    {
+        parts[np++] = band.tl;
+    }
+    if(band.rb[0] != '\0')
+    {
+        parts[np++] = band.rb;
     }
 
     /* kernel_name_join takes prefix + parts; we pass everything as parts with a

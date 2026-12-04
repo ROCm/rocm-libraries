@@ -18,7 +18,8 @@
  *      paged use_i64_kv_addr (ROCKE_ERR_NOTIMPL);
  *   5. the 2D validator's gfx950-only-knob and fp8 K/V rejects carry Python's
  *      exact text, the knob list untruncated and in Python's order;
- *   6. one message per band shape, HBM-direct + use_i64_kv_addr rejected,
+ *   6. one message per refused band shape (top-left causal builds),
+ *      HBM-direct + use_i64_kv_addr rejected,
  *      and use_k_hbm_direct refused (ROCKE_ERR_NOTIMPL) while V from HBM builds;
  *   7. a block_size of zero or below is rejected before anything divides by it;
  *   8. V from HBM with the fast paged-KV descriptor is refused with Python's
@@ -259,24 +260,27 @@ static void test_2d_reject_messages(void)
                                "gfx942 tiled-2D attention does not support the fp8 K/V cache "
                                "(its PV path uses ds_read_tr_b8, a gfx950-only transpose read)");
 
-    /* Each band shape gets exactly one message. */
+    /* The whole band builds; only an out-of-range right bound, or one combined
+     * with ALiBi / qq_bias, is refused (Python's check_right_bound messages). */
     spec = spec_2d(64, 32, 32, 32, "bf16");
     spec.causal_top_left = true;
     spec.right_bound = -1;
-    expect_2d_validate_message(
-        "2d/band_top_left_unbounded",
-        &spec,
-        "gfx942 tiled attention does not implement top-left/unbounded masks");
+    expect_2d_builds("2d/band_top_left_unbounded", &spec);
     spec.right_bound = 0;
-    expect_2d_validate_message("2d/band_top_left_causal",
-                               &spec,
-                               "gfx942 tiled attention does not implement top-left/causal masks");
+    expect_2d_builds("2d/band_top_left_causal", &spec);
     spec.causal_top_left = false;
     spec.right_bound = 5;
-    expect_2d_validate_message(
-        "2d/band_bottom_right_bounded",
-        &spec,
-        "gfx942 tiled attention does not implement bottom-right/right_bound=5 masks");
+    expect_2d_builds("2d/band_bottom_right_bounded", &spec);
+    spec.right_bound = -2;
+    expect_2d_validate_message("2d/band_right_bound_below_unbounded",
+                               &spec,
+                               "right_bound must be >= -1 (-1 = unbounded), got -2");
+    spec.right_bound = 3;
+    spec.use_alibi = true;
+    expect_2d_validate_message("2d/band_right_bound_with_alibi",
+                               &spec,
+                               "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
+                               "(their offsets are defined on the causal diagonal)");
 
     /* The HBM-direct readers have no 64-bit K/V offset path. */
     spec = spec_2d_x8_transposed();

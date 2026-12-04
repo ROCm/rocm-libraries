@@ -483,6 +483,8 @@ static rocke_status_t
     char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64];
     char sw_buf[32], w_buf[32], wpe_buf[32], mw_buf[32], kvcp_buf[64];
     char rd_buf[32], ks_buf[32];
+    const rocke_attn_band_name_parts_t band
+        = rocke_attn_tiled_band_name_parts(s->causal_top_left, s->right_bound);
     int nqh, nkv;
 
     if(s == NULL || out == NULL)
@@ -568,6 +570,8 @@ static rocke_status_t
             s->has_softcap ? "softcap" : "",
             s->use_alibi ? "alibi" : "",
             s->use_qq_bias ? "qqb" : "",
+            band.tl,
+            band.rb,
             w_buf,
             wpe_buf,
             mw_buf,

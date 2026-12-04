@@ -94,11 +94,8 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
 
     /* ---- max_seq_prefix_len (1982-1984) ---- */
     int bm1_div_nqk = (BLOCK_M - 1) / NQK;
-    /* Python emits the inner add before the outer const; sequence via a temp. */
-    rocke_value_t* msp_inner = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
-    rocke_value_t* msp_raw = rocke_b_add(B, msp_inner, rocke_b_const_i32(B, bm1_div_nqk + 1));
-    rocke_value_t* max_seq_prefix_len
-        = rocke_b_select(B, rocke_b_cmp_lt(B, msp_raw, ctx->seq_len), msp_raw, ctx->seq_len);
+    rocke_value_t* max_seq_prefix_len = rocke_attn_band_mask_max_prefix_len(
+        &ctx->band, ctx->context_len, ctx->qb_start_pos, bm1_div_nqk, ctx->seq_len);
     /* Cache for the KV-loop body (Python keeps one local; the body must reuse
      * this exact SSA value instead of recomputing it). */
     ctx->max_seq_prefix_len_v = max_seq_prefix_len;
@@ -127,7 +124,8 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
         rocke_value_t* fak_inner
             = rocke_b_sub(B, rocke_b_add(B, ctx->context_len, ctx->qb_start_pos), sw_const);
         rocke_value_t* first_allowed_key = rocke_b_add(B, fak_inner, rocke_b_const_i32(B, 1));
-        rocke_value_t* last_allowed_key = rocke_b_add(B, ctx->context_len, qpos_hi);
+        rocke_value_t* last_allowed_key
+            = rocke_attn_band_mask_last_key(&ctx->band, ctx->context_len, qpos_hi, ctx->seq_len);
         rocke_value_t* tile_start_raw = rocke_b_div(B, first_allowed_key, rocke_b_const_i32(B, T));
         /* Python evaluates the cmp_lt (its const + the compare) BEFORE the
          * select's second const operand (left-to-right arg order). Bind the

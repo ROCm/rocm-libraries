@@ -14,7 +14,6 @@ under another mask's key.
 
 from __future__ import annotations
 
-import dataclasses
 
 import pytest
 
@@ -125,25 +124,35 @@ def _gfx942_spec(**band) -> Gfx942Spec:
     )
 
 
-@pytest.mark.parametrize("window, expected", [(0, 2), (128, 3)])
-def test_gfx942_mask_type_names_the_band(window, expected):
-    mask = _gfx942_spec(sliding_window=window).mask_type()
+@pytest.mark.parametrize(
+    "band, expected",
+    [
+        ({"right_bound": -1}, 0),
+        ({"right_bound": -1, "causal_top_left": True}, 0),
+        ({"right_bound": 0, "causal_top_left": True}, 1),
+        ({}, 2),
+        ({"right_bound": 3}, 3),
+        ({"sliding_window": 128}, 3),
+        ({"right_bound": -1, "sliding_window": 128}, 3),
+    ],
+)
+def test_gfx942_mask_type_names_the_band(band, expected):
+    """The gfx942 body computes the whole band, so ``mask_type()`` reads the spec's band
+    fields as the gfx950 spec does; hkp_pack records it as catalog metadata."""
+    mask = _gfx942_spec(**band).mask_type()
     assert type(mask) is int and mask == expected
 
 
-def test_gfx942_spec_has_no_band_field_mask_type_ignores():
-    """``mask_type()`` hard-codes the bottom-right causal band (right bound 0, bottom-right
-    alignment) and reads only ``sliding_window``. That is right only while the spec has no
-    ``right_bound`` / ``causal_top_left`` field: a spec that gains one while ``mask_type()``
-    still assumes bottom-right would ship top-left and no-mask kernels under the
-    bottom-right key. This fails the moment either field appears, so ``mask_type()`` is
-    revisited with it. A band field under any other name goes unseen here.
-    """
-    declared = {f.name for f in dataclasses.fields(Gfx942Spec)}
-    assert not {"right_bound", "causal_top_left"} & declared
-
-
-def test_gfx942_mask_type_matches_what_the_dispatcher_builds():
+@pytest.mark.parametrize(
+    "mask, window",
+    [
+        (AttentionMaskType.NO_MASK, 0),
+        (AttentionMaskType.TOP_LEFT_CAUSAL, 0),
+        (AttentionMaskType.BOTTOM_RIGHT_CAUSAL, 0),
+        (AttentionMaskType.SLIDING_WINDOW, 64),
+    ],
+)
+def test_gfx942_mask_type_matches_what_the_dispatcher_builds(mask, window):
     candidate = next(
         c
         for c in attention_candidates()
@@ -158,11 +167,12 @@ def test_gfx942_mask_type_matches_what_the_dispatcher_builds():
         hdim_q=128,
         hdim_v=128,
         arch="gfx942",
-        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        mask_type=mask,
+        sliding_window=window,
         dtype="bf16",
         kv_block_size=16,
         algorithm=candidate.algorithm,
         spec_id=candidate.spec_id,
     )
     spec = candidate.select_spec(request).kernel_spec
-    assert spec.mask_type() == int(AttentionMaskType.BOTTOM_RIGHT_CAUSAL)
+    assert spec.mask_type() == int(mask)

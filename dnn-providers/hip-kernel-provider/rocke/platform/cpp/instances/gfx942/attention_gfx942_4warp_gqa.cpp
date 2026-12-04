@@ -27,6 +27,7 @@
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* rocke_decode_mfma_lanes */
 #include "rocke/helper_rocke.helpers.transforms.h"
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_attn_diagonal_offset */
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 
 #define FWG_LOG2E 1.4426950408889634
@@ -547,7 +548,8 @@ static void fwg_geometry(fwg_ctx_t* c, int BN)
 }
 
 /* The output epilogue: acc * (1/l), 0 for a row that sees no key, cast,
- * masked per-lane store. */
+ * masked per-lane store. top_left_window: a top-left band with a window, whose
+ * empty rows are the ones the window starts past the last key. */
 static void fwg_epilogue(fwg_ctx_t* c,
                          rocke_value_t* out_ptr,
                          const fwg_seq_t* s,
@@ -555,7 +557,8 @@ static void fwg_epilogue(fwg_ctx_t* c,
                          rocke_value_t* l_f,
                          rocke_value_t* const* accs_f,
                          int GQAG,
-                         bool fold)
+                         bool fold,
+                         bool top_left_window)
 {
     rocke_ir_builder_t* b = c->b;
     rocke_value_t* recip = rocke_b_rcp_fast(b, l_f);
@@ -588,9 +591,23 @@ static void fwg_epilogue(fwg_ctx_t* c,
                 oi = rocke_b_add(b, row, c->qhead);
             }
             /* A row whose diagonal is left of key 0 (qlen > klen) sees no key:
-             * every score was masked, so m/l/acc hold no softmax. Its O is 0. */
-            rocke_value_t* diag = rocke_b_add(b, context_off, q_inseq);
-            rocke_value_t* no_key = rocke_b_cmp_lt(b, diag, ci(c, 0));
+             * every score was masked, so m/l/acc hold no softmax. Its O is 0.
+             * Top-left (d >= 0) instead empties a row whose window starts past
+             * the last key: d - window + 1 > klen - 1. */
+            rocke_value_t* no_key;
+            if(top_left_window)
+            {
+                rocke_value_t* diag = rocke_b_add(b, context_off, q_inseq);
+                rocke_value_t* lo = rocke_b_sub(b, diag, c->window);
+                rocke_value_t* one = ci(c, 1);
+                rocke_value_t* last = rocke_b_sub(b, s->klen, one);
+                no_key = rocke_b_cmp_ge(b, lo, last);
+            }
+            else
+            {
+                rocke_value_t* diag = rocke_b_add(b, context_off, q_inseq);
+                no_key = rocke_b_cmp_lt(b, diag, ci(c, 0));
+            }
             rocke_value_t* e = rocke_b_vec_extract(b, accs_f[nt], i);
             rocke_value_t* o = rocke_b_select(b, no_key, c->zf, rocke_b_fmul(b, e, recip));
             rocke_value_t* val = rocke_b_cast_f32_to(b, o, c->dtype);
@@ -663,7 +680,9 @@ static rocke_kernel_def_t* fwg_build_lean(rocke_ir_builder_t* b,
         iters[2 + nt].name = fwg_name(b, "a", nt);
         iters[2 + nt].init = rocke_b_zero_vec_f32(b, c->CPL);
     }
-    rocke_value_t* context_off = rocke_b_sub(b, s.klen, s.qlen);
+    /* prefix in KV cache (qlen != klen: chunked/decode); 0 = top-left */
+    rocke_value_t* context_off
+        = rocke_attn_diagonal_offset(c->b, spec->causal_top_left, s.klen, s.qlen);
     rocke_value_t* cq = rocke_b_add(b, context_off, s.qbase);
     cq = rocke_b_add(b, cq, ci(c, 128 + c->BN - 1));
     rocke_value_t* causal_t = rocke_b_div(b, cq, ci(c, c->BN));
@@ -781,7 +800,7 @@ static rocke_kernel_def_t* fwg_build_lean(rocke_ir_builder_t* b,
     if(loop.op == NULL || b->status != ROCKE_OK)
         return NULL;
     rocke_value_t** res = loop.op->results;
-    fwg_epilogue(c, Cout, &s, context_off, res[1], res + 2, GQAG, false);
+    fwg_epilogue(c, Cout, &s, context_off, res[1], res + 2, GQAG, false, false);
     return b->status == ROCKE_OK ? b->kernel : NULL;
 }
 
@@ -1243,7 +1262,8 @@ static rocke_kernel_def_t* fwg_build_general(rocke_ir_builder_t* b,
         iters[2 + nt].name = fwg_name(b, "a", nt);
         iters[2 + nt].init = rocke_b_zero_vec_f32(b, c->CPL);
     }
-    g->context_off = rocke_b_sub(b, s.klen, s.qlen);
+    /* prefix in KV cache (qlen != klen: chunked/decode); 0 = top-left */
+    g->context_off = rocke_attn_diagonal_offset(c->b, spec->causal_top_left, s.klen, s.qlen);
     g->window = spec->sliding_window;
     const int BN = c->BN;
     rocke_value_t* cq = rocke_b_add(b, g->context_off, s.qbase);
@@ -1366,7 +1386,15 @@ static rocke_kernel_def_t* fwg_build_general(rocke_ir_builder_t* b,
     if(l3.op == NULL || b->status != ROCKE_OK)
         return NULL;
     rocke_value_t** res = l3.op->results;
-    fwg_epilogue(c, Cout, &s, g->context_off, res[1], res + 2, g->GQAG, fold);
+    fwg_epilogue(c,
+                 Cout,
+                 &s,
+                 g->context_off,
+                 res[1],
+                 res + 2,
+                 g->GQAG,
+                 fold,
+                 spec->causal_top_left && g->window > 0);
     return b->status == ROCKE_OK ? b->kernel : NULL;
 }
 

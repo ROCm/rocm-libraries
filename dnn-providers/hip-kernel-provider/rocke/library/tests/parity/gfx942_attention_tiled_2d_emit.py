@@ -1083,6 +1083,110 @@ _CONFIGS[50] = dict(
     use_q_major_grid=True,
 )
 
+# cfg56: cfg5 + causal_top_left (top-left diagonal: context_len = const 0, so
+# every bound derived from it follows). Pins the C-twin "tl" variant on the
+# transposed-x8 D128 geometry.
+_CONFIGS[56] = dict(
+    head_size=128,
+    block_size=32,
+    num_query_heads=8,
+    num_kv_heads=1,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_warps=2,
+    block_m_per_warp=32,
+    tile_size=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_k_single_buffer=False,
+    causal_top_left=True,
+)
+# cfg57: cfg0 + causal_top_left + ALiBi. Covers the sliding-window range sites
+# (first/last allowed key) on the top-left diagonal, and proves the ALiBi
+# position offset follows the top-left context_len (= 0).
+_CONFIGS[57] = dict(
+    head_size=64,
+    block_size=32,
+    num_query_heads=32,
+    num_kv_heads=32,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=2048,
+    has_softcap=False,
+    use_alibi=True,
+    causal_top_left=True,
+)
+# cfg58: cfg56 + transposed scalar_state + mask_once. Covers the per-iter
+# transposed causal limit (st_causal_lim_iter = context_len + st_qp_iter) on the
+# top-left diagonal.
+_CONFIGS[58] = dict(
+    _CONFIGS[56],
+    use_transposed_scalar_state=True,
+    use_transposed_mask_once=True,
+)
+# cfg59 / cfg60: the causal mask phase split (cfg31 wide transposed mask-limit,
+# cfg32 narrow 16x16) on the top-left diagonal, where the full-tile split is also
+# clamped to the prefix (min of the band and prefix tile counts).
+_CONFIGS[59] = dict(_CONFIGS[31], causal_top_left=True)
+_CONFIGS[60] = dict(_CONFIGS[32], causal_top_left=True)
+
+# cfg61-85: the right bound of the band (right_bound: -1 unbounded "rbu", R > 0 an
+# R-key lookahead "rb<R>") and the windows it enables (sliding_window + rbu is the
+# non-causal window, sliding_window + rb<R> the two-sided one), on every body family
+# the Python engine builds with a band, bottom-right and top-left.
+# cfg61: cfg4 + narrow 16x16 small-Q, unbounded right (rbu).
+_CONFIGS[61] = dict(_CONFIGS[4], right_bound=-1)
+# cfg62: cfg1 + narrow 16x16 + softcap, 16-key lookahead (rb16).
+_CONFIGS[62] = dict(_CONFIGS[1], right_bound=16)
+# cfg63: cfg1 + cfg62 on the top-left diagonal.
+_CONFIGS[63] = dict(_CONFIGS[1], right_bound=16, causal_top_left=True)
+# cfg64: cfg0 + narrow SW 2048 + rbu: non-causal window.
+_CONFIGS[64] = dict(_CONFIGS[0], right_bound=-1)
+# cfg65: cfg0 + narrow SW 2048 + rb16: two-sided window.
+_CONFIGS[65] = dict(_CONFIGS[0], right_bound=16)
+# cfg66: cfg0 + cfg65 on the top-left diagonal.
+_CONFIGS[66] = dict(_CONFIGS[0], right_bound=16, causal_top_left=True)
+# cfg67: cfg5 + transposed x8 (stqk), rbu.
+_CONFIGS[67] = dict(_CONFIGS[5], right_bound=-1)
+# cfg68: cfg56 + transposed x8 top-left, rb16.
+_CONFIGS[68] = dict(_CONFIGS[56], right_bound=16)
+# cfg69: cfg5 + transposed x8, left-only window.
+_CONFIGS[69] = dict(_CONFIGS[5], sliding_window=1024)
+# cfg70: cfg5 + transposed x8, two-sided window.
+_CONFIGS[70] = dict(_CONFIGS[5], sliding_window=1024, right_bound=16)
+# cfg71: cfg22 + transposed mask-limit (mlim) valid_tail, rb16.
+_CONFIGS[71] = dict(_CONFIGS[22], right_bound=16)
+# cfg72: cfg22 + mlim, top-left rbu.
+_CONFIGS[72] = dict(_CONFIGS[22], right_bound=-1, causal_top_left=True)
+# cfg73: cfg31 + mlim + qdir phase split, RIGHT > 0 branch.
+_CONFIGS[73] = dict(_CONFIGS[31], right_bound=16)
+# cfg74: cfg31 + mlim + qdir phase split, RIGHT < 0 branch.
+_CONFIGS[74] = dict(_CONFIGS[31], right_bound=-1)
+# cfg75: cfg32 + narrow phase split, top-left rb16.
+_CONFIGS[75] = dict(_CONFIGS[32], right_bound=16, causal_top_left=True)
+# cfg76: cfg27 + sliced-K ring (ksring) mlim, rb16.
+_CONFIGS[76] = dict(_CONFIGS[27], right_bound=16)
+# cfg77: cfg30 + ksring + SW 512, non-causal window.
+_CONFIGS[77] = dict(_CONFIGS[30], right_bound=-1)
+# cfg78: cfg30 + ksring + SW 512, top-left two-sided.
+_CONFIGS[78] = dict(_CONFIGS[30], right_bound=16, causal_top_left=True)
+# cfg79: cfg20 + direct-Q (qdir) cfvst mlim, rb16.
+_CONFIGS[79] = dict(_CONFIGS[20], right_bound=16)
+# cfg80: cfg50 + decode (q-major grid, register PV), rbu.
+_CONFIGS[80] = dict(_CONFIGS[50], right_bound=-1)
+# cfg81: cfg7 + decode register PV (i64 KV), rb16.
+_CONFIGS[81] = dict(_CONFIGS[7], right_bound=16)
+# cfg82: cfg15 + mfma32x8 non-transposed + LSE, rb16.
+_CONFIGS[82] = dict(_CONFIGS[15], right_bound=16)
+# cfg83: cfg15 + mfma32x8 non-transposed + LSE, non-causal window.
+_CONFIGS[83] = dict(_CONFIGS[15], right_bound=-1, sliding_window=512)
+# cfg84: cfg47 + conflict-free V (cfv), rb16.
+_CONFIGS[84] = dict(_CONFIGS[47], right_bound=16)
+# cfg85: cfg21 + mlim + hoist + single K buffer, top-left rbu.
+_CONFIGS[85] = dict(_CONFIGS[21], right_bound=-1, causal_top_left=True)
+
 
 def _kernel(idx: int):
     if idx not in _CONFIGS:
