@@ -9,6 +9,7 @@
 
 #include "ck_tile/core/arch/barrier.hpp"
 #include "ck_tile/core/tensor/tile_window_utils.hpp"
+#include "ck_tile/ops/epilogue/exp_timestamps.hpp"
 
 namespace ck_tile {
 
@@ -1655,6 +1656,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 __builtin_amdgcn_s_barrier_signal(-1);
                 __builtin_amdgcn_s_barrier_wait(-1);
                 asm volatile("" ::: "memory");
+                CK_EXP_STAMP(8); // tile 0 published
                 __builtin_amdgcn_sched_barrier(0);
                 auto a_cur  = rd_a_all(I0{}, I0{});
                 auto sc_cur = rd_sc(I0{}, I0{});
@@ -1887,10 +1889,15 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 {
                     while(t + 2 < num_loop)
                     {
+#if defined(CK_TILE_EXP_TIMESTAMPS)
+                        if(t == 2)
+                            CK_EXP_STAMP(9); // tile 2 starts
+#endif
                         tile(I0{}, t, True{});
                         tile(I1{}, t + 1, True{});
                         t += 2;
                     }
+                    CK_EXP_STAMP(10); // the last two tiles start
                     tile(I0{}, t, True{});
                     tile(I1{}, t + 1, False{});
                 }

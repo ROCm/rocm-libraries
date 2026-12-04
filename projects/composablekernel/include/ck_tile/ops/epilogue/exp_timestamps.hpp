@@ -6,7 +6,7 @@
 #if defined(CK_TILE_EXP_TIMESTAMPS)
 #include "ck_tile/core.hpp"
 namespace ck_tile {
-inline constexpr int kExpTsSlots  = 8;
+inline constexpr int kExpTsSlots  = 16;
 inline constexpr int kExpTsBlocks = 4096;
 __device__ inline unsigned long long ck_exp_ts[kExpTsBlocks * kExpTsSlots];
 CK_TILE_DEVICE void ck_exp_stamp(int slot)
