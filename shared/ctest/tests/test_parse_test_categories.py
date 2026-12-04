@@ -331,6 +331,41 @@ class TestValidation(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(f"{key}: Invalid gtest pattern", errors[0])
 
+    def test_validate_config_requires_lists_for_list_valued_keys(self):
+        for key in (
+            "test_patterns",
+            "exclude",
+            "exclude_windows",
+            "exclude_linux",
+            "labels",
+        ):
+            with self.subTest(key=key):
+                # test_yaml keeps the category valid when test_patterns is the bad key.
+                category = {
+                    "test_patterns": ["*quick*"],
+                    "test_yaml": "smoke.yaml",
+                    key: "*quick*",
+                }
+                errors = ptc.validate_config({"quick": category}, None)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{key}: must be a list", errors[0])
+
+    def test_validate_config_requires_lists_in_exclude_gpu(self):
+        for key in ("test_patterns", "labels"):
+            with self.subTest(key=key):
+                errors = ptc.validate_config(
+                    {"quick": {"test_patterns": ["*quick*"]}},
+                    {
+                        "gfx942": {
+                            "test_patterns": ["*Slow*"],
+                            "labels": ["quick"],
+                            key: "x",
+                        }
+                    },
+                )
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{key}: must be a list", errors[0])
+
     def test_parse_exclude_gpu_key(self):
         self.assertEqual(
             ptc.parse_exclude_gpu_key("exclude_gpu_gfx942"), ("gfx942", None)
@@ -487,6 +522,23 @@ class TestCliIntegration(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn(f"{key}: Invalid gtest pattern", result.stderr)
+
+    def test_cli_value_that_is_not_a_list_exits_with_invalid_config_status(self):
+        # A string would be read one character at a time (`*:q:u:i:c:k:*` matches every
+        # test) and a number crashes the parser with status 1, which only warns.
+        for key, value in (
+            ("test_patterns", '"*quick*"'),
+            ("test_patterns", "5"),
+            ("exclude", "7"),
+            ("labels", "quick"),
+        ):
+            with self.subTest(key=key, value=value):
+                fields = {"test_patterns": "['*quick*']", "labels": "[quick]"}
+                fields[key] = value
+                body = "".join(f"    {k}: {v}\n" for k, v in fields.items())
+                result, _ = self._run_parser(f"test_categories:\n  quick:\n{body}")
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn(f"{key}: must be a list", result.stderr)
 
     def test_cli_yaml_syntax_error_exits_with_invalid_config_status(self):
         result, _ = self._run_parser("test_categories: [unterminated\n")

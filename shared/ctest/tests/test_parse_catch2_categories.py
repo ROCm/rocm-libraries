@@ -57,6 +57,25 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn(f"{key}: Invalid tag syntax", result.stderr)
 
+    def test_value_that_is_not_a_list(self):
+        # A string would be read one character at a time (labels `q;u;i;c;k`) and a
+        # number crashes the parser with status 1, which only warns.
+        for key, value in (
+            ("test_tags", "'[smoke]'"),
+            ("test_tags", "5"),
+            ("exclude_tags", "'~[slow]'"),
+            ("exclude_tags_windows", "5"),
+            ("exclude_tags_linux", "'~[slow]'"),
+            ("labels", "quick"),
+        ):
+            with self.subTest(key=key, value=value):
+                fields = {"test_tags": "['[smoke]']", "labels": "[quick]"}
+                fields[key] = value
+                body = "".join(f"    {k}: {v}\n" for k, v in fields.items())
+                result = self._run(f"test_categories:\n  quick:\n{body}")
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn(f"{key}: must be a list", result.stderr)
+
     def test_yaml_syntax_error(self):
         result = self._run("test_categories: [unterminated\n")
         self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)

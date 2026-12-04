@@ -628,7 +628,7 @@ Each test gets labels that enable flexible CTest filtering:
 **Validation:** The function validates all inputs before execution and emits `WARNING` messages if any check fails, returning early without generating tests.
 
 **Invalid configuration:** When a parser rejects the YAML or its arguments (an invalid pattern, label or
-category in any list including the OS-specific excludes, a YAML syntax error, an empty file or a top level that is not a mapping), it exits with status 2 and the CMake function stops the configure
+category in any list including the OS-specific excludes, a pattern, tag or label list that holds a string or a number instead of a list, a YAML syntax error, an empty file or a top level that is not a mapping), it exits with status 2 and the CMake function stops the configure
 with a `FATAL_ERROR` that quotes the parser's message. This applies to `apply_test_category_labels()`,
 `apply_catch2_test_category_labels()`, `apply_ctest_category_labels()` and
 `get_ctest_category_names()`. Carrying on would register the tests without their category labels, and no

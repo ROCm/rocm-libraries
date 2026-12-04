@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  optional-args-regression:
-    name: Optional Argument Regression
+  shared-ctest-tests:
+    name: Shared CTest Tests
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

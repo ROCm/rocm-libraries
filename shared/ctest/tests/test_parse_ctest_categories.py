@@ -180,6 +180,34 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn("must contain a mapping", result.stderr)
 
+    def test_value_that_is_not_a_list(self):
+        # A string would be read one character at a time and a number crashes the parser
+        # with status 1, which only warns.
+        for name, text, expected in (
+            ("pattern string", "quick:\n  test_patterns: '.*'\n", "test_patterns"),
+            ("pattern number", "quick:\n  test_patterns: 5\n", "test_patterns"),
+            ("category string", "quick: plain_binary\n", "test_patterns"),
+            (
+                "labels string",
+                "quick:\n  test_patterns: ['a']\n  labels: quick\n",
+                "labels",
+            ),
+            (
+                "exclude_tests string",
+                "quick:\n  test_patterns: ['.*']\n  exclude_tests: a\n",
+                "exclude_tests",
+            ),
+            (
+                "general_exclude labels",
+                "quick:\n  test_patterns: ['a']\ngeneral_exclude:\n  linux:\n    labels: x\n",
+                "labels",
+            ),
+        ):
+            with self.subTest(name=name):
+                result = self._run(text)
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn(f"{expected}: must be a list", result.stderr)
+
     def test_invalid_regular_expression_when_expanded_against_known_tests(self):
         result = self._run(
             "quick:\n  test_patterns: ['(unclosed.*']\n", "--explicit-tests", "a;b"

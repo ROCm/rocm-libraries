@@ -16,7 +16,6 @@ import os
 import re
 import yaml
 
-
 _REGEX_META = re.compile(r"[.*+?^${}()|[\]\\]")
 
 TIER_ORDER = ["quick", "standard", "comprehensive", "full"]
@@ -67,6 +66,32 @@ def scan_add_test_names(path):
     return names
 
 
+# The list-valued keys of a category and of a general_exclude section. Iterating a string
+# would read it one character at a time, and a number is not iterable.
+_CATEGORY_LIST_KEYS = (
+    "test_patterns",
+    "test_labels",
+    "exclude",
+    "labels",
+    "exclude_tests",
+)
+_SECTION_LIST_KEYS = ("test_patterns", "labels")
+
+
+def _list_value_errors(entries, keys, kind):
+    """Return one error per key of ``entries`` whose value is neither absent, null nor a list."""
+    errors = []
+    for name, config in entries.items():
+        for key in keys:
+            value = config.get(key)
+            if value is not None and not isinstance(value, list):
+                errors.append(
+                    f"{kind} {name!r} {key}: must be a list, got "
+                    f"{type(value).__name__}: {value!r}"
+                )
+    return errors
+
+
 def parse_yaml(path):
     """Parse the test_categories YAML using PyYAML.
 
@@ -111,6 +136,16 @@ def parse_yaml(path):
             else:
                 general_excludes[section].setdefault("test_patterns", [])
                 general_excludes[section].setdefault("labels", [])
+
+    errors = _list_value_errors(categories, _CATEGORY_LIST_KEYS, "category")
+    errors += _list_value_errors(
+        general_excludes, _SECTION_LIST_KEYS, "general_exclude"
+    )
+    if errors:
+        print(f"Error: {len(errors)} validation error(s) in {path}:", file=sys.stderr)
+        for msg in errors:
+            print(f"  - {msg}", file=sys.stderr)
+        sys.exit(EXIT_INVALID_CONFIG)
 
     return categories, general_excludes
 

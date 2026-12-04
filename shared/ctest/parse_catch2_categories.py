@@ -48,6 +48,24 @@ def validate_identifier(value):
     return None
 
 
+def _list_value(mapping, key, where, errors):
+    """Return mapping[key] as a list.
+
+    An absent or null key reads as an empty list. Any other value that is not a list
+    (a string, a number, a mapping) is reported in ``errors`` and read as an empty
+    list: iterating a string would validate and emit it one character at a time.
+    """
+    value = mapping.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        errors.append(
+            f"{where} {key}: must be a list, got {type(value).__name__}: {value!r}"
+        )
+        return []
+    return value
+
+
 def validate_categories(categories):
     """Validate all category names, tags, and labels.
 
@@ -77,26 +95,26 @@ def validate_categories(categories):
             )
             continue
 
-        test_tags = category_info.get("test_tags", []) or []
+        where = f"category {category_name!r}"
 
-        for tag in test_tags:
+        for tag in _list_value(category_info, "test_tags", where, errors):
             err = validate_tag(tag)
             if err is not None:
-                errors.append(f"category {category_name!r} test_tags: {err}")
+                errors.append(f"{where} test_tags: {err}")
         for exclude_key in (
             "exclude_tags",
             "exclude_tags_windows",
             "exclude_tags_linux",
         ):
-            for tag in category_info.get(exclude_key, []) or []:
+            for tag in _list_value(category_info, exclude_key, where, errors):
                 err = validate_tag(tag)
                 if err is not None:
-                    errors.append(f"category {category_name!r} {exclude_key}: {err}")
+                    errors.append(f"{where} {exclude_key}: {err}")
 
-        for label in category_info.get("labels", []) or []:
+        for label in _list_value(category_info, "labels", where, errors):
             err = validate_identifier(label)
             if err is not None:
-                errors.append(f"category {category_name!r} label: {err}")
+                errors.append(f"{where} label: {err}")
 
     return errors
 

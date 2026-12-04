@@ -210,6 +210,24 @@ def validate_gtest_pattern(pattern):
     return None
 
 
+def _list_value(mapping, key, where, errors):
+    """Return mapping[key] as a list.
+
+    An absent or null key reads as an empty list. Any other value that is not a list
+    (a string, a number, a mapping) is reported in ``errors`` and read as an empty
+    list: iterating a string would validate and emit it one character at a time.
+    """
+    value = mapping.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        errors.append(
+            f"{where} {key}: must be a list, got {type(value).__name__}: {value!r}"
+        )
+        return []
+    return value
+
+
 def validate_config(categories, exclude_gpu_config):
     """Validate all category and GPU-exclusion entries.
 
@@ -237,23 +255,22 @@ def validate_config(categories, exclude_gpu_config):
                 )
                 continue
 
-            patterns = category_info.get("test_patterns", []) or []
+            where = f"category {category_name!r}"
+            patterns = _list_value(category_info, "test_patterns", where, errors)
 
             for p in patterns:
                 err = validate_gtest_pattern(p)
                 if err is not None:
-                    errors.append(f"category {category_name!r} test_patterns: {err}")
+                    errors.append(f"{where} test_patterns: {err}")
             for exclude_key in ("exclude", "exclude_windows", "exclude_linux"):
-                for e in category_info.get(exclude_key, []) or []:
+                for e in _list_value(category_info, exclude_key, where, errors):
                     err = validate_gtest_pattern(e)
                     if err is not None:
-                        errors.append(
-                            f"category {category_name!r} {exclude_key}: {err}"
-                        )
-            for label in category_info.get("labels", []) or []:
+                        errors.append(f"{where} {exclude_key}: {err}")
+            for label in _list_value(category_info, "labels", where, errors):
                 err = validate_identifier(label)
                 if err is not None:
-                    errors.append(f"category {category_name!r} label: {err}")
+                    errors.append(f"{where} label: {err}")
 
             test_yaml = category_info.get("test_yaml")
             if test_yaml is not None:
@@ -286,7 +303,10 @@ def validate_config(categories, exclude_gpu_config):
             )
             continue
 
-        for p in gpu_config.get("test_patterns", []) or []:
+        gpu_patterns = _list_value(
+            gpu_config, "test_patterns", f"exclude_gpu {gpu_key!r}", errors
+        )
+        for p in gpu_patterns:
             # test_patterns may be either a flat list or list-of-lists.
             sub_patterns = p if isinstance(p, list) else [p]
             for sp in sub_patterns:
@@ -294,7 +314,9 @@ def validate_config(categories, exclude_gpu_config):
                 if err is not None:
                     errors.append(f"exclude_gpu {gpu_key!r} test_patterns: {err}")
 
-        for label in gpu_config.get("labels", []) or []:
+        for label in _list_value(
+            gpu_config, "labels", f"exclude_gpu {gpu_key!r}", errors
+        ):
             err = validate_identifier(label)
             if err is not None:
                 errors.append(f"exclude_gpu {gpu_key!r} label: {err}")
