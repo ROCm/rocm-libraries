@@ -7293,6 +7293,7 @@ def _custom_op(
         "input_tensor_uids": list(inputs),
         "output_tensor_uids": list(outputs),
         "data": list(data),
+        "declared_flops": None,
     }
     return node, tensors
 
