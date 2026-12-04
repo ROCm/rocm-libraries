@@ -41,9 +41,10 @@ slot has one candidate per graph and no ranker.
 - Trained on dense graphs only (BSHD and BHSD, causal and window masks), each main candidate
   timed on the device with `hipdnn_corpus_gen` (`sdpa_bwd`), `hipdnn_bench` and `uhd_gen` (the
   `hipdnn-uhd` skill), plus dense graphs around the rocKE backward census. The graph sets, the
-  `uhd_gen` dataset stores, the held-out graph ids and the scripts that made and judged them are
+  held-out graph ids and the scripts that made and judged them are
   under `descriptor-packaging/training/attention_general_bwd/` (its README has the tool
-  revisions and the full recipe; the data is in DVC, remote `ingestor`). THD graphs are not
+  revisions and the full recipe; the graph data is in DVC, remote `ingestor`). The measured
+  labels are not published: rocKE rules keep timings out of public artifacts. THD graphs are not
   timed (`hipdnn_bench` does not fill the ragged offset tables of a graph, so a THD run reads an
   invalid table) and keep the engine's pick. This is a temporary limit: lift the THD rule in
   `resolveCandidate` (`AttentionGeneralBwdGeometry.hpp`) and its Python twin
@@ -73,7 +74,8 @@ on: any main kernel added, removed or changed needs a retrain.
 
 1. Make the data, train and judge the model with the recipe in
    `descriptor-packaging/training/attention_general_bwd/README.md` (graph sets, sweep, merge,
-   `train.py`, held-out and Stage V judging; the data is tracked in DVC beside it).
+   `train.py`, held-out and Stage V judging; the graph sets are in DVC beside it, the labels are
+   not: see its "What is not published").
 2. Install it: `python -m uhd_gen promote --model-dir <out>/model --descriptor-tree <this
    directory> --engine hipkernel:AttentionGeneralBwd --role sort_kernel_catalog --arch <arch>
    --corpus <out>/corpus.json --feature-evaluator <build>/bin/hipdnn_uhd_features`.
