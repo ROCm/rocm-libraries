@@ -330,6 +330,17 @@ def _cases():
             kv_segments=4,
             block_m=128,
         ),
+        # Bottom-right at seqlen_q > seqlen_kv, baked: the first 203 rows see no key.
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16": mk_gfx942(
+            seqlen_q=400, seqlen_kv=197, ragged=True, causal_bottom_right=True
+        ),
+        "attention_dense_gfx942/br_keyless_ragged_400x197_d128_bf16_lse": mk_gfx942(
+            seqlen_q=400,
+            seqlen_kv=197,
+            ragged=True,
+            causal_bottom_right=True,
+            emit_lse=True,
+        ),
         # --- ragged (lengths that are not tile multiples): on-chip padding, the
         #     bounds-checked Q load, key-pad mask and guarded store. Self-length
         #     causal and cross-length full attention, as on gfx950. ---

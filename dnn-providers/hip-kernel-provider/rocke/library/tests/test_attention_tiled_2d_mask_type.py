@@ -104,8 +104,8 @@ def test_mask_type_matches_what_the_dispatcher_builds(mask):
     assert candidate.select_spec(request).kernel_spec.mask_type() == int(mask)
 
 
-# gfx942: the tiled 2D body computes the bottom-right causal band only, so its
-# mask_type() is bottom-right causal or, with a window, a sliding window.
+# gfx942: the tiled 2D body computes the whole band (both alignments, any right bound,
+# a window), so its mask_type() reads the same band fields as the gfx950 spec's.
 
 _GFX942_SPEC_ID = "gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm"
 
@@ -176,3 +176,22 @@ def test_gfx942_mask_type_matches_what_the_dispatcher_builds(mask, window):
     )
     spec = candidate.select_spec(request).kernel_spec
     assert spec.mask_type() == int(mask)
+
+
+@pytest.mark.parametrize(
+    "band, expected",
+    [
+        ({"right_bound": -1}, 0),
+        ({}, 0),
+        ({"right_bound": 0, "causal_top_left": True}, 0),
+        ({"right_bound": 128}, 128),
+        ({"right_bound": 3, "causal_top_left": True}, 3),
+        ({"right_bound": -1, "sliding_window": 128}, 0),
+    ],
+)
+def test_gfx942_lookahead_is_the_right_bound_past_the_diagonal(band, expected):
+    """``lookahead()`` is the catalog's non-negative right bound: R for a lookahead, 0
+    for causal and for unbounded (the generator cannot carry -1; ``mask_type()`` tells
+    those two apart). An exact ``int``, as hkp_pack requires."""
+    value = _gfx942_spec(**band).lookahead()
+    assert type(value) is int and value == expected

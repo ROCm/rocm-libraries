@@ -148,7 +148,8 @@ top-left diagonal, as in the gfx950 sibling: key ``k`` is visible to query ``q``
 ``seqlen_q`` / ``seqlen_kv``, including cross-attention) run with a bounds-checked Q
 load, a key-pad mask and a guarded store. Every one of these is emitted only when
 the spec asks for it, so the default kernels' IR is unchanged. Bottom-right alignment
-(``causal_bottom_right``) is plain causal only, as on gfx950.
+(``causal_bottom_right``) is plain causal only, as on gfx950; at ``seqlen_q >
+seqlen_kv`` its first ``seqlen_q - seqlen_kv`` rows see no key and output zeros.
 
 Opt-in pipeline levers on the bf16 D128 causal CFVST body (CFVST is the D128 default)
 on the persistent grid: ``lds_num_buffers=2``
@@ -601,6 +602,20 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
 
     def _supports_noncausal_cross_length_ragged(self) -> bool:
         return True
+
+    def _supports_bottom_right_keyless_rows(self) -> bool:
+        return True
+
+    def has_keyless_bottom_right_rows(self) -> bool:
+        """Bottom-right causal where a query row may see no key: a runtime-shape body
+        (it serves seqlen_q > seqlen_kv too) or a baked seqlen_q > seqlen_kv. Its
+        epilogue tests each row against the shifted diagonal and stores zeros (LSE
+        -inf) for the first seqlen_q - seqlen_kv rows."""
+        return bool(
+            self.causal
+            and self.causal_bottom_right
+            and (self.runtime_shape or self.seqlen_q > self.seqlen_kv)
+        )
 
     def _band_name_parts(self) -> tuple[str, ...]:
         return dense_band_name_parts(self.right_bound)
@@ -1951,6 +1966,11 @@ def _build_attention_dense_single_buffer(
     # The offset is read from the shape params on the runtime-shape path, so one
     # binary serves every chunk length. Off (plain top-left causal) emits nothing.
     BR = causal and spec.causal_bottom_right
+    # Bottom-right at seqlen_q > seqlen_kv: the first seqlen_q - seqlen_kv query rows
+    # see no key (q + diag_off < 0) and must output zeros (LSE -inf), so the epilogue
+    # tests each row with the shifted diagonal. A runtime-shape body serves both
+    # orders of the lengths and always emits it; a baked one only when Sq > Skv.
+    BR_EMPTY = spec.has_keyless_bottom_right_rows()
 
     def _diag_off():
         if spec.runtime_shape:
@@ -2677,7 +2697,7 @@ def _build_attention_dense_single_buffer(
         )
         if BR:
             # Last visible key of the block is qb*BLOCK_M + BLOCK_M - 1 + diag_off;
-            # ceil it to a KV-tile count (all terms are non-negative).
+            # ceil it to a KV-tile count (non-negative when seqlen_q <= seqlen_kv).
             n_up = b.add(
                 b.div(
                     b.add(
@@ -2689,6 +2709,11 @@ def _build_attention_dense_single_buffer(
                 b.const_i32(1),
             )
             n_up = b.select(b.cmp_lt(n_up, n_ktiles_c), n_up, n_ktiles_c)
+            if BR_EMPTY:
+                # A block whose rows all precede the shifted diagonal has no key
+                # (n_up <= 0). Run one fully masked tile instead of a zero- or
+                # negative-trip loop; the epilogue zeroes those rows.
+                n_up = b.select(b.cmp_gt(n_up, b.const_i32(0)), n_up, b.const_i32(1))
         elif causal:
             # (BLOCK_M - 1 + RIGHT) // BN + 1 == n_per at RIGHT == 0 (block_n divides
             # block_m), so the plain causal constant -- and its IR -- is unchanged.
@@ -3222,6 +3247,15 @@ def _build_attention_dense_single_buffer(
                     b.add(b.mul(qb, b.const_i32(BLOCK_M)), diag_off),
                     b.const_i32(BN),
                 )
+                if BR_EMPTY:
+                    # The first shifted row is negative when the block starts
+                    # inside the keyless rows; the masked tail then starts at
+                    # tile 0, never at a negative tile.
+                    diag_start = b.select(
+                        b.cmp_gt(diag_start, b.const_i32(0)),
+                        diag_start,
+                        b.const_i32(0),
+                    )
             else:
                 diag_start = b.mul(qb, b.const_i32(n_per))
             if KVS > 1:
@@ -3322,6 +3356,20 @@ def _build_attention_dense_single_buffer(
             o_acc = list(res[2 : 2 + D_TILES])
 
         if KVS > 1:
+            denom = l_i
+            if BR_EMPTY:
+                # A keyless row's segments all hold masked tiles (m at the mask
+                # sentinel, l > 0), which the combine would weigh as mass. Storing
+                # l = 0 makes the combine drop every segment and write O = 0.
+                seg_has_key = dense_row_has_key(
+                    b,
+                    b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
+                    seqlen_kv_p,
+                    causal=causal,
+                    diagonal=diag_off,
+                    window=0,
+                )
+                denom = b.select(seg_has_key, l_i, b.const_f32(0.0))
             emit_segment_store(
                 b,
                 segment_params,
@@ -3335,7 +3383,7 @@ def _build_attention_dense_single_buffer(
                 head_size=D,
                 o_acc=o_acc,
                 m=m_i,
-                denom=l_i,
+                denom=denom,
                 lane_h=lane_h,
             )
             return
@@ -3390,14 +3438,16 @@ def _build_attention_dense_single_buffer(
         # l == 0 and 0 * rcp(0) is NaN. Those rows are zeroed in the O store with the
         # same predicate and integer AND the LSE path uses. Sinks seed l = 1 and P = 0,
         # so their keyless rows are already 0. Specs without a window emit no new IR.
+        # Bottom-right at seqlen_q > seqlen_kv (BR_EMPTY) leaves the first rows no
+        # key the same way, through the shifted diagonal.
         row_has_key = None
-        if spec.emit_lse or (SW and not spec.use_sinks):
+        if spec.emit_lse or ((SW or BR_EMPTY) and not spec.use_sinks):
             row_has_key = dense_row_has_key(
                 b,
                 qtok,
                 seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv),
                 causal=causal,
-                diagonal=0,
+                diagonal=diag_off if BR_EMPTY else 0,
                 window=SW,
                 right_bound=RIGHT,
             )

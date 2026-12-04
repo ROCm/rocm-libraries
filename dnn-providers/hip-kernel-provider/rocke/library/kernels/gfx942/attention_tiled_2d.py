@@ -1018,6 +1018,14 @@ class UnifiedAttention2DTiledSpec:
             causal_top_left=self.causal_top_left,
         )
 
+    def lookahead(self) -> int:
+        """Keys visible past the diagonal: ``right_bound`` when above zero, else 0.
+        Causal (0) and unbounded (-1) both read 0, which ``mask_type()`` tells apart.
+        A bound method, so ``hkp_pack`` observes it as catalog metadata: the
+        generator cannot carry the unbounded -1 there. Host-side only; emits no IR.
+        """
+        return max(int(self.right_bound), 0)
+
     @property
     def block_m(self) -> int:
         return self.block_m_per_warp * self.num_warps

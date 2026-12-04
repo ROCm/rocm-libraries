@@ -955,6 +955,31 @@ def test_bottom_right_is_supported_without_a_window():
     assert "causal_bottom_right" in why
 
 
+def test_bottom_right_serves_more_queries_than_keys_on_gfx942_only():
+    """At seqlen_q > seqlen_kv the first rows see no key: the gfx942 body zeroes them
+    (shifted row_has_key), so its spec admits the lengths; the gfx950 body does not,
+    so the shared spec still refuses them there."""
+    from kernels.gfx950.attention_dense import Gfx950AttentionDenseSpec
+
+    common = dict(
+        batch=1,
+        seqlen_q=512,
+        seqlen_kv=256,
+        num_query_heads=4,
+        num_kv_heads=1,
+        head_size=128,
+        causal=True,
+        dtype="bf16",
+        block_n=64,
+        causal_bottom_right=True,
+    )
+    spec = Gfx942AttentionDenseSpec(**common)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    with pytest.raises(ValueError, match="seqlen_q <= seqlen_kv"):
+        Gfx950AttentionDenseSpec(**common)
+
+
 def test_kv_segments_admission():
     """The KV-segment split runs on the default grid only, and tags the name."""
     base = dict(

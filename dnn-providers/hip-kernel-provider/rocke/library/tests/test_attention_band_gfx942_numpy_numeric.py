@@ -876,6 +876,31 @@ _DENSE_ROWS = [
         ("causal_br", "dsplit_kvs8"),
         head_size=64,
     ),
+    # Bottom-right causal at seqlen_q > seqlen_kv: the first seqlen_q - seqlen_kv rows
+    # see no key, so O is 0 there and, with LSE, the LSE is -inf. 512x448 runs the
+    # runtime-shape body (its shifted diagonal is not a block_m multiple, so a query
+    # block starts inside the keyless rows; KV split without LSE), 400x197 the
+    # ragged one.
+    *(
+        _dense(
+            f"br_keyless_{sq}x{skv}-{dt}_d{d}{'_lse' if lse else ''}",
+            sq,
+            skv,
+            0,
+            0,
+            False,
+            (
+                *(("causal_br_ragged",) if sq % 64 else ("causal_br_lazyrs", "dsplit")),
+                "_lse" if lse else "!_lse",
+            ),
+            dtype=dt,
+            head_size=d,
+            emit_lse=lse,
+        )
+        for dt, d in (("bf16", 128), ("fp16", 128), ("bf16", 64))
+        for sq, skv in ((512, 448), (400, 197))
+        for lse in (False, True)
+    ),
     # The LSE path zeroes keyless rows through row_has_key and writes -inf there.
     _dense(
         "lse_left_only_w128_1024x512_empty",
@@ -914,6 +939,17 @@ _DENSE_ROWS = [
             ("tl_causal_256x512", 256, 512, 0, 0, True, ("_causal_",), {}),
             ("lookahead_r7_512x1024", 512, 1024, 0, 7, True, ("causal_rb7",), {}),
             ("br_ragged_200x1000", 200, 1000, 0, 0, False, ("causal_br_ragged",), {}),
+            ("br_keyless_512x448", 512, 448, 0, 0, False, ("causal_br_lazyrs",), {}),
+            (
+                "br_keyless_512x448_lse",
+                512,
+                448,
+                0,
+                0,
+                False,
+                ("causal_br_lazyrs", "_lse"),
+                {"emit_lse": True},
+            ),
             (
                 "two_sided_w128_r64_512x1024",
                 512,
@@ -1012,7 +1048,7 @@ def test_dense_band_matches_numpy(
         with_lse=True,
     )
     want, empty = want.transpose(bhsd), empty.all(axis=1)
-    if window and sq > skv + window:
+    if (window and sq > skv + window) or (not top_left and sq > skv):
         assert empty.any(), "case meant to have empty rows has none"
     for i in range(b):
         _check(got[i], want[i], empty[i], dtype, f"{spec.kernel_name()} batch {i}")

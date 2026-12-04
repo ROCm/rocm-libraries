@@ -673,6 +673,13 @@ def test_every_bias_element_has_a_nan_guard_and_none_is_maxed_against_the_floor(
         assert not banned & {m.group(1), m.group(2)}
 
 
+def _epilogue_has_row_has_key(spec) -> bool:
+    """With LSE, and without sinks where the O store masks keyless rows: a window, or
+    bottom-right causal rows that may see no key."""
+    keyless = spec.sliding_window or spec.has_keyless_bottom_right_rows()
+    return bool(spec.emit_lse or (keyless and not spec.use_sinks))
+
+
 @pytest.mark.parametrize("mode", _IR_MODES)
 def test_the_epilogue_zeroes_a_row_with_no_live_key(mode):
     """The one live-row test of a bias kernel's epilogue is ``(m > T) | (l != l)``: the
@@ -680,8 +687,8 @@ def test_the_epilogue_zeroes_a_row_with_no_live_key(mode):
     but the max ignores a NaN score, so a row of NaN keys alone keeps the sentinel as
     its max and would read as dead). It feeds what zeroes a dead row: the reciprocal of
     its denominator without LSE, and the ``row_has_key`` predicate wherever the epilogue
-    has one (with LSE, and with a window without sinks, where the O store masks keyless
-    rows): an integer AND of the two, so that a row with no key by the window and a
+    has one (with LSE, and with a window or keyless bottom-right rows without sinks,
+    where the O store masks keyless rows): an integer AND of the two, so that a row with no key by the window and a
     row with no live key by the bias both store zeros. A bias-off kernel has neither
     test."""
     spec = _bias(_MODES[mode])
@@ -689,7 +696,7 @@ def test_the_epilogue_zeroes_a_row_with_no_live_key(mode):
     (ogt,) = _LIVE_ROW_TEST.findall(ll)
     (uno,) = (m[0] for m in _NAN_L_TEST.findall(ll))
     (live,) = re.findall(rf"%(\S+) = or i1 %{ogt}, %{uno}\n", ll)
-    if spec.emit_lse or (spec.sliding_window and not spec.use_sinks):
+    if _epilogue_has_row_has_key(spec):
         assert re.search(rf"= and i1 (%\S+, %{live}|%{live}, %\S+)\n", ll)
     else:
         assert not re.search(rf"= and i1 (%\S+, %{live}|%{live}, %\S+)\n", ll)
@@ -774,7 +781,7 @@ def test_the_live_row_predicate_reaches_both_stores(mode):
     (uno,) = (m[0] for m in _NAN_L_TEST.findall(ll))
     (live,) = re.findall(rf"%(\S+) = or i1 %{ogt}, %{uno}\n", ll)
     ands = re.findall(rf"%(\S+) = and i1 (?:%\S+, %{live}|%{live}, %\S+)\n", ll)
-    if not (spec.emit_lse or (spec.sliding_window and not spec.use_sinks)):
+    if not _epilogue_has_row_has_key(spec):
         assert not ands
         return
     (joined,) = ands
