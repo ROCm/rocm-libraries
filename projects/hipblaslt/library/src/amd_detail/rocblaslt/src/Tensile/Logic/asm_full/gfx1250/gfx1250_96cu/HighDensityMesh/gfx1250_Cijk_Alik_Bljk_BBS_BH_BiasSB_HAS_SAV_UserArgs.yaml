@@ -1083,6 +1083,12 @@ ExactLogic:
   - [40, 840558.0]
 IndexOrder: [2, 3, 0, 1]
 LibraryType: MeshBased
+MeshRegions:
+- {M: [2304, 2304], N: [1, 512], K: [8192, 8192], Batch: [1, 1]}
+- {M: [4096, 4096], N: [1, 512], K: [8192, 8192], Batch: [1, 1]}
+- {M: [8192, 8192], N: [1, 512], K: [1024, 1024], Batch: [1, 1]}
+- {M: [8192, 8192], N: [1, 512], K: [4096, 4096], Batch: [1, 1]}
+- {M: [25256, 25256], N: [1, 512], K: [8192, 8192], Batch: [1, 1]}
 MinimumRequiredVersion: 5.0.0
 PerfMetric: DeviceEfficiency
 ProblemType:
