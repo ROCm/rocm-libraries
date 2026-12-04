@@ -12,6 +12,8 @@ State:
 |-----|--------------------------------------------------------------------|
 | 0   | nothing: the copy must give the same IR as the control             |
 | 2b  | swizzle formula and LDS index math: `LdsTile` (`rocke.tiling.lds_tile`) |
+| 4   | barriers and scheduling fences: `barrier`, `fence` (`rocke.tiling.sync`). The kernel has no |
+|     | hand-written `s_waitcnt`: its loads write registers, so LLVM inserts the waits.            |
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from __future__ import annotations
 from rocke.tiling.budget import checked_budget
 from rocke.tiling.swizzle import XorSwizzle
 from rocke.tiling.lds_tile import LdsTile, make_lds_tile
+from rocke.tiling.sync import barrier, fence as sched_fence
 
 from .tiling_gemm_gfx942 import _atom_operand_type, _make_mma
 
@@ -245,7 +248,7 @@ def build_atom_k64(
 
     def fence_():
         if fence:
-            b.sched_barrier(0)
+            sched_fence(b)
 
     def spread(mfmas, others, first, last):
         slots = {}
@@ -274,7 +277,7 @@ def build_atom_k64(
     # Prologue: slab 0 -> LDS, K-half-0 fragments of slab 0 -> registers.
     for run in store_thunks(global_load(zero)):
         run()
-    b.sync_lds_only()
+    barrier(b)
     f0a, f0b = [None] * m_sub, [None] * n_sub
     for run in read_thunks(0, f0a, f0b):
         run()
@@ -360,7 +363,7 @@ def build_atom_k64(
             cur = (nxt_a, nxt_b)
         fence_()
         if "nobar1" not in ablate:
-            b.sync_lds_only()  # barrier 1: slab s fully read
+            barrier(b)  # barrier 1: slab s fully read
         fence_()
         s1 = stream(*cur)
         split_at = split or (len(s1) * 5 // 8)
@@ -374,7 +377,7 @@ def build_atom_k64(
         )  # phase B1
         fence_()
         if "nobar2" not in ablate:
-            b.sync_lds_only()  # barrier 2: slab s+1 in LDS
+            barrier(b)  # barrier 2: slab s+1 in LDS
         fence_()
         fa0n, fb0n = [None] * m_sub, [None] * n_sub
         reads0 = read_thunks(0, fa0n, fb0n)
@@ -396,7 +399,7 @@ def build_atom_k64(
         for ps in range(n_pass):
             p0 = ps * pn
             rows_p = min(pn, tile_n - p0)
-            b.sync_lds_only()  # the previous reads of LDS are done
+            barrier(b)  # the previous reads of LDS are done
             if "nostore" not in ablate or n_pass == 1:
                 for mi in range(m_sub):
                     for nj in range(n_sub):
@@ -420,7 +423,7 @@ def build_atom_k64(
                         with b.scf_if(b.cmp_ge(base_n, c(p0))):
                             with b.scf_if(b.cmp_lt(base_n, c(p0 + rows_p))):
                                 write()
-            b.sync_lds_only()
+            barrier(b)
             if "nostore" in ablate:
                 continue
             total = rows_p * chunks  # 16-byte pieces in this pass
