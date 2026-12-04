@@ -947,8 +947,11 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   # swizzled again; pass only the tensors that still need it.
   swizzlePairs = [(t, c) for t, c in ((tileInfoA, colIdA), (tileInfoB, colIdB))
                   if not t.isPreShuffled]
-  # B's second-load rotation follows the shared swizzle too, not B's own bpe.
-  swizzleBpe = sharedSwizzleBpe(tileInfoA)
+  # B's base swizzle and second-load rotation follow the shared swizzle, not B's
+  # own bpe, except with a pre-shuffled A: no mixed-type layout is validated for
+  # that case (the FP8 LR path ignores A's pre-shuffled layout), so B's swizzle
+  # follows B's own bpe there.
+  swizzleBpe = tileInfoB.bpe if tileInfoA.isPreShuffled else sharedSwizzleBpe(tileInfoA)
   if swizzlePairs:
     _grSwizzleColIds(module, kernel, writer, swizzlePairs,
                      blockSize, numRowsPerLDSBanks, laneId, waveId, swizzleBpe)

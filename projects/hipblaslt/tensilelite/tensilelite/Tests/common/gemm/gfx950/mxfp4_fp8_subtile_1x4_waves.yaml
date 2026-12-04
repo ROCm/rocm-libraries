@@ -7,8 +7,8 @@
 # A and B share one LDS swizzle, chosen from A's type. In this wave layout
 # each B load fills eight rows of a 16-row tile, and the column rotation of
 # B's second load used to follow B's own type instead, so rows 8 to 15 of
-# every tile read the wrong K. Both operand orders, all three 1x4 tiles, with
-# and without direct-to-LDS loads. Every element is validated.
+# every tile read the wrong K. Both operand orders, all three 1x4 tiles and
+# both DirectToLds settings. Every element is validated.
 ########################################
 
 TestParameters:

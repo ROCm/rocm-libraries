@@ -722,7 +722,8 @@ def sharedSwizzleBpe(tileInfoA):
   other size (FP4, FP6, FP16, BF16) the other.  The choice follows A, so in a
   mixed F4 x F8 kernel the F8 operand uses the FP4 family too.  Both emitters
   must take it from here; keying either side on its own operand's bpe breaks
-  mixed kernels.
+  mixed kernels.  The one exception is a pre-shuffled A, for which the GR
+  emitter keys B's swizzle on B's own bpe (see _graTileAssignment_legacy).
   """
   return tileInfoA.bpe
 
