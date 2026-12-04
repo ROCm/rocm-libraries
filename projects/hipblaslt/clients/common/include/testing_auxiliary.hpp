@@ -1308,11 +1308,32 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
                                               &sizeWritten),
         HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A sizeInBytes smaller than the attribute's type is INVALID_VALUE for set and get.
+    // The buffer is a full uint64_t so the calls stay in bounds even without the check.
+    uint64_t wide = 1024;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceSetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t)),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(
+                              pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t), &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1, &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+
     // Test with correct size (should be SUCCESS)
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data, sizeof(uint64_t), &sizeWritten),
         HIPBLAS_STATUS_SUCCESS);
+    // The rejected set above left the default (0) in place.
+    EXPECT_EQ(data, 0u);
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
@@ -2611,6 +2632,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_FAST_16BF) == "f32_bf16_r");
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_PEDANTIC)
                 == "non-supported compute type");
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+                == std::string("f64_emulated_fixedpoint_r"));
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT)
+                == std::string("f32_emulated_fixedpoint_r"));
+#endif
 
     // Test string_to_hip_datatype
     ASSERT_TRUE(string_to_hip_datatype("f8_fnuz_r") == HIP_R_8F_E4M3_FNUZ);
@@ -2638,6 +2665,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(string_to_hipblas_computetype("i32_r") == HIPBLAS_COMPUTE_32I);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_f16_r") == HIPBLAS_COMPUTE_32F_FAST_16F);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_bf16_r") == HIPBLAS_COMPUTE_32F_FAST_16BF);
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(string_to_hipblas_computetype("f64_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+    ASSERT_TRUE(string_to_hipblas_computetype("f32_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
+#endif
     ASSERT_TRUE(string_to_hipblas_computetype("") == HIPBLASLT_COMPUTE_TYPE_INVALID);
 
     // Test string_to_hipblas_computetype_assert

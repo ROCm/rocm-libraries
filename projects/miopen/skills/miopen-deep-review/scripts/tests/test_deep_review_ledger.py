@@ -762,3 +762,93 @@ def test_cluster_supersedes_repoints_chains_and_refuses_a_superseded_keep(
     assert run(ledger, "cluster", ev, 1, "CORR-2", "CORR-3") == 1
     assert "CORR-2 is itself superseded" in capsys.readouterr().err
     assert run(ledger, "cluster", ev, 1, "CORR-3", "CORR-9") == 1
+
+
+COMMENT = "https://github.com/ROCm/rocm-libraries/pull/42#discussion_r"
+
+
+def test_link_imports_multiple_ids_without_changing_findings_or_closure(
+    ledger, rl, ev, capsys
+):
+    make_candidates(ledger, ev, "BLOCKING", "IMPORTANT")
+    write_verify(ev, "CORR-1", "CONFIRMED", "BLOCKING")
+    write_verify(ev, "CORR-2", "CONFIRMED", "IMPORTANT")
+    assert run(ledger, "verdicts", ev) == 0
+    findings = table(rl, ev, "Findings").rows
+    capsys.readouterr()
+    assert run(ledger, "counts", ev) == 0
+    counts = capsys.readouterr().out
+
+    posted = ev / "posted.tsv"
+    posted.write_text(
+        f"{COMMENT}1\tCORR-1,CORR-2\n\n{COMMENT}1\tCORR-2\n{COMMENT}2\tCORR-1\n"
+    )
+    # Intake runs before the next round directory exists.
+    assert run(ledger, "link", ev, 2, "--from", str(posted)) == 0
+    rows = table(rl, ev, "Threads").rows
+    assert rows == [
+        {
+            "Thread URL": f"{COMMENT}{url_id}",
+            "Finding": fid,
+            "Opened by": "review",
+            "State": "",
+            "Last reply": "",
+            "Round seen": "2",
+        }
+        for url_id, fid in [(1, "CORR-1"), (1, "CORR-2"), (2, "CORR-1")]
+    ]
+    assert table(rl, ev, "Findings").rows == findings
+    capsys.readouterr()
+    assert run(ledger, "counts", ev) == 0
+    assert capsys.readouterr().out == counts
+
+    path = ev / "LEDGER.md"
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert run(ledger, "link", ev, 3, "--from", str(posted)) == 0
+    assert run(ledger, "link", ev, 3, f"{COMMENT}1", "CORR-2,CORR-1") == 0
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize(
+    "invalid, reason",
+    [
+        (f"{COMMENT}2", "line 2: expected"),
+        (f"{COMMENT}2\tCORR-1\tCORR-2", "line 2: expected"),
+        (f"{COMMENT}2\tCORR-99", "not in the ledger: CORR-99"),
+        (
+            "https://api.github.com/repos/ROCm/rocm-libraries/pulls/comments/2\tCORR-1",
+            "not a web comment URL",
+        ),
+        (
+            "https://github.com/ROCm/rocm-libraries/pull/42#issuecomment-2\tCORR-1",
+            "not a web comment URL",
+        ),
+        (
+            "https://github.com/ROCm/rocm-libraries/pull/42#pullrequestreview-2\tCORR-1",
+            "not a web comment URL",
+        ),
+    ],
+)
+def test_link_rejects_whole_file_if_a_later_mapping_is_invalid(
+    ledger, ev, capsys, invalid, reason
+):
+    make_candidates(ledger, ev, "BLOCKING")
+    path = ev / "LEDGER.md"
+    before = path.read_bytes()
+    posted = ev / "posted.tsv"
+    posted.write_text(f"{COMMENT}1\tCORR-1\n{invalid}\n")
+    assert run(ledger, "link", ev, 1, "--from", str(posted)) == 1
+    assert reason in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_link_accepts_one_comment_positionally_and_empty_tsv_is_noop(ledger, rl, ev):
+    make_candidates(ledger, ev, "IMPORTANT", "SUGGESTION")
+    path = ev / "LEDGER.md"
+    before = path.read_bytes()
+    posted = ev / "posted.tsv"
+    posted.touch()
+    assert run(ledger, "link", ev, 1, "--from", str(posted)) == 0
+    assert path.read_bytes() == before
+    assert run(ledger, "link", ev, 1, f"{COMMENT}1", "CORR-1,CORR-2") == 0
+    assert [r["Finding"] for r in table(rl, ev, "Threads").rows] == ["CORR-1", "CORR-2"]
