@@ -15,11 +15,10 @@ hardware predicate rejected it. --target picks the devices hipBLASLt's
 libraries need from rocjitsu's installed configs; --config names config
 files instead.
 
-Every requested index gets one outcome in results.json. The run fails unless
-each index PASSED or belongs to a kernel listed in --known-failures: a skip
-left after the last device, a missing result, a crash or a timeout is not a
-pass. --max-multiply-adds excludes cases whose fixed sizes are too slow to
-emulate; they are recorded as EXCLUDED and do not fail the run.
+Every requested index gets one outcome in results.json. An unexpected process
+exit or an unaccounted-for index fails the sweep. --known-failures can excuse
+a reported test failure for a specific device, kernel and reason until its
+review date. --max-multiply-adds records larger cases as EXCLUDED.
 
 Example, the third of eight shards of every gfx950 index::
 
@@ -30,10 +29,18 @@ Example, the third of eight shards of every gfx950 index::
 
 import argparse
 import json
+import math
 import os
 import re
+import selectors
+import signal
 import subprocess
+import sys
+import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from datetime import date
 from pathlib import Path
 
 # The emulated devices each target's libraries need, from rocjitsu's stock
@@ -49,15 +56,21 @@ TARGET_DEVICES = {
     ),
 }
 
-TEST = r"Library/SolutionIndexTest\.matmul/idx(\d+)"
+SUITE = "Library/SolutionIndexTest"
+CASE = r"(idx[0-9]+|Setup)"
+TEST = rf"{SUITE}\.matmul/{CASE}"
 RUN = re.compile(rf"^\[ RUN      \] {TEST}$", re.M)
-END = re.compile(rf"^\[ +(OK|FAILED|SKIPPED) +\] {TEST}.*\(\d+ ms\)$", re.M)
+END = re.compile(
+    rf"^\[ +(OK|FAILED|SKIPPED) +\] {TEST}(?=$|, where | \([0-9]+ ms\)$)", re.M
+)
+GTEST_FLAGS = [f"--gtest_filter={SUITE}.*", "--gtest_color=no", "--gtest_repeat=1"]
+MAX_INDEX = 2**31 - 1
 # The case's parameter, "solution index N, kernel K" with an optional
 # " (reason)", in the gtest report and on the first line of its log output.
 KERNEL = re.compile(r"kernel (\S+?)(?: \(|$)", re.M)
 
 
-def device_configs(args):
+def device_configs(args, out):
     """Write one rocjitsu config per emulated device; return their paths."""
     if args.config:
         return args.config
@@ -80,57 +93,191 @@ def device_configs(args):
         if "cus" in device:
             gpu["simd_count"] = device["cus"] * gpu["simd_per_cu"]
         cus = gpu["simd_count"] // gpu["simd_per_cu"]
-        gpu["marketing_name"] = f"{args.target} emulated PCI {gpu['device_id']:#x}, {cus} CUs"
-        path = Path(args.out) / f"device-{number}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        gpu["marketing_name"] = (
+            f"{args.target} emulated PCI {gpu['device_id']:#x}, {cus} CUs"
+        )
+        path = out / f"device-{number}.json"
         path.write_text(json.dumps(config))
         paths.append(str(path))
     return paths
 
 
-def library_indices(args, config_path):
+def client_environment(args):
+    env = dict(os.environ, HIPBLASLT_TENSILE_LIBPATH=args.library, OMP_NUM_THREADS="1")
+    for name in (
+        "HIPBLASLT_SOLUTION_INDEX_LIST",
+        "HIPBLASLT_SOLUTION_INDEX_RANGE",
+        "HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS",
+        "RJ_SINK_DIR",
+        "GTEST_TOTAL_SHARDS",
+        "GTEST_SHARD_INDEX",
+        "GTEST_SHARD_STATUS_FILE",
+    ):
+        env.pop(name, None)
+    return env
+
+
+def run_command(command, env, log_path, timeout, *, watch_cases=False):
+    """Log subprocess output while enforcing a startup and per-case deadline."""
+    with (
+        log_path.open("wb") as log,
+        subprocess.Popen(
+            command,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ) as process,
+        selectors.DefaultSelector() as selector,
+    ):
+        try:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + timeout
+            partial = b""
+            active = None
+            while time.monotonic() < deadline and selector.select(
+                deadline - time.monotonic()
+            ):
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    return process.wait(timeout=max(0, deadline - time.monotonic()))
+                log.write(chunk)
+                if watch_cases:
+                    lines = (partial + chunk).split(b"\n")
+                    partial = lines.pop()
+                    for line in lines:
+                        line = line.decode(errors="replace").rstrip("\r")
+                        if active is None and (match := RUN.fullmatch(line)):
+                            active = match[1]
+                            deadline = time.monotonic() + timeout
+                        elif (match := END.match(line)) and match[2] == active:
+                            active = None
+                            deadline = time.monotonic() + timeout
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            # Also stop descendants that can keep the stdout pipe open after
+            # the emulator dies.
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    return "timeout"
+
+
+def library_indices(args, config_path, out):
     """Every solution index of the library, from the test's case list."""
-    env = dict(
-        os.environ,
-        HIPBLASLT_SOLUTION_INDEX_RANGE=f"0:{2**31 - 1}",
-        HIPBLASLT_TENSILE_LIBPATH=args.library,
-    )
+    env = client_environment(args)
+    env["HIPBLASLT_SOLUTION_INDEX_RANGE"] = f"0:{MAX_INDEX}"
     command = [args.rocjitsu, "--config", config_path, "--", args.client]
-    command += ["--gtest_filter=Library/SolutionIndexTest.*", "--gtest_list_tests"]
-    listing = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
-    indices = sorted({int(i) for i in re.findall(r"idx(\d+)", listing.stdout)})
-    if not indices:
-        # The test reports why in its Setup case.
-        raise SystemExit(f"hipblaslt-test listed no solution index of {args.library}")
-    return indices
+    command += [*GTEST_FLAGS, "--gtest_list_tests"]
+    log = out / "discovery.log"
+    status = run_command(command, env, log, args.discovery_timeout)
+    if status != 0:
+        raise SystemExit(f"solution-index discovery ended ({status}); see {log}")
+    listing = log.read_text(errors="replace")
+    setup = re.search(r"^  matmul/Setup\b.*", listing, re.M)
+    if setup:
+        raise SystemExit(
+            f"solution-index discovery failed: {setup[0].strip()}; see {log}"
+        )
+    return sorted(
+        int(index) for index in re.findall(r"^  matmul/idx([0-9]+)\b", listing, re.M)
+    )
 
 
-def indices_from(args, config_path):
+def indices_from(args, config_path, out):
     if args.range:
-        begin, end = map(int, args.range.split(":"))
-        indices = list(range(begin, end))
-    elif args.indices:
-        indices = [int(line) for line in Path(args.indices).read_text().split()]
+        indices = range(*args.range)
     else:
-        indices = library_indices(args, config_path)
+        if args.indices:
+            indices = [int(token) for token in Path(args.indices).read_text().split()]
+        else:
+            indices = library_indices(args, config_path, out)
+        if any(not 0 <= index <= MAX_INDEX for index in indices):
+            raise SystemExit(f"solution indices must be within 0 and {MAX_INDEX}")
+        if len(set(indices)) != len(indices):
+            raise SystemExit("duplicate solution index")
     if args.shard:
         # Interleaved, so each shard gets a share of every logic file.
-        shard, shards = map(int, args.shard.split("/"))
+        shard, shards = args.shard
         indices = indices[shard::shards]
-    return indices
+    return list(indices)
+
+
+def read_report(path, indices):
+    """Read a complete gtest report, including a possible setup failure."""
+    suites = json.loads(path.read_text())["testsuites"]
+    if len(suites) != 1 or suites[0]["name"] != SUITE:
+        raise ValueError("expected one solution-index suite")
+    outcomes = {}
+    for test in suites[0]["testsuite"]:
+        name = re.fullmatch(rf"matmul/{CASE}", test["name"])
+        if not name or test["status"] != "RUN":
+            raise ValueError("unexpected test or status in report")
+        case = name[1]
+        param = test.get("value_param", "")
+        failures = [entry["failure"] for entry in test.get("failures", [])]
+        if test["result"] == "SKIPPED":
+            result = {"outcome": "SKIPPED", "detail": param}
+        elif test["result"] != "COMPLETED":
+            raise ValueError("unexpected test result in report")
+        elif failures:
+            result = {
+                "outcome": "FAILED",
+                "detail": "\n".join(failures),
+                "failure_reasons": sorted(
+                    {failure_reason(detail) for detail in failures}
+                ),
+            }
+        else:
+            result = {"outcome": "PASSED", "detail": ""}
+        if match := KERNEL.search(param):
+            result["kernel"] = match[1]
+        if case in outcomes:
+            raise ValueError(f"duplicate result for {case}")
+        outcomes[case] = result
+    if list(outcomes) == ["Setup"] and outcomes["Setup"]["outcome"] == "FAILED":
+        setup = {"outcome": "FAILED", "detail": f"setup: {outcomes['Setup']['detail']}"}
+        return dict.fromkeys(indices, setup)
+    if outcomes.keys() != {f"idx{i}" for i in indices}:
+        raise ValueError("report does not contain exactly the requested indices")
+    return {int(case[3:]): result for case, result in outcomes.items()}
+
+
+def recover_from_log(text, indices, status):
+    """Keep completed cases and mark the case interrupted by a process exit."""
+    outcomes = {}
+    valid = True
+    expected = {f"idx{i}": i for i in indices}
+    for block in re.split(r"(?m)^(?=\[ RUN      \] )", text):
+        run = RUN.search(block)
+        if not run:
+            continue
+        index = expected.get(run[1])
+        if index is None or index in outcomes:
+            valid = False
+            continue
+        end = END.search(block)
+        if end and end[2] == run[1]:
+            outcome = {"OK": "PASSED"}.get(end[1], end[1])
+            detail = "" if outcome == "PASSED" else block
+        else:
+            outcome = "TIMEOUT" if status == "timeout" else "CRASHED"
+            detail = f"process ended ({status}) in this case"
+        outcomes[index] = {"outcome": outcome, "detail": detail}
+        if match := KERNEL.search(block):
+            outcomes[index]["kernel"] = match[1]
+    return outcomes, valid
 
 
 def run_once(args, config_path, out, indices):
-    """Run the given indices; return {index: outcome} for every case that ended."""
-    out.mkdir(parents=True, exist_ok=True)
+    """Run one fresh attempt, recovering observed outcomes if it was interrupted."""
+    out.mkdir()
     (out / "indices.txt").write_text("".join(f"{i}\n" for i in indices))
     config = json.loads(Path(config_path).read_text())
-    env = dict(
-        os.environ,
-        HIPBLASLT_SOLUTION_INDEX_LIST=str(out / "indices.txt"),
-        HIPBLASLT_TENSILE_LIBPATH=args.library,
-        OMP_NUM_THREADS="1",
-    )
+    env = client_environment(args)
+    env["HIPBLASLT_SOLUTION_INDEX_LIST"] = str(out / "indices.txt")
     if args.max_multiply_adds is not None:
         env["HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS"] = str(args.max_multiply_adds)
     if args.race:
@@ -146,73 +293,39 @@ def run_once(args, config_path, out, indices):
         "--",
         args.client,
         "--host_side_fill_kernel",
-        "--gtest_filter=Library/SolutionIndexTest.*",
+        *GTEST_FLAGS,
         f"--gtest_output=json:{out / 'results.json'}",
     ]
-    with open(out / "stdout.log", "w") as log:
-        try:
-            code = subprocess.run(
-                command,
-                env=env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=args.timeout * len(indices),
-            ).returncode
-        except subprocess.TimeoutExpired:
-            code = "timeout"
-    text = (out / "stdout.log").read_text(errors="replace")
-    report = out / "results.json"
-    if report.exists():
-        outcomes = {}
-        for suite in json.loads(report.read_text())["testsuites"]:
-            for test in suite["testsuite"]:
-                match = re.search(r"idx(\d+)", test["name"])
-                if not match:
-                    # The Setup case: the selection or library was unusable.
-                    detail = "\n".join(f["failure"] for f in test.get("failures", []))
-                    setup = {"outcome": "FAILED", "detail": f"setup: {detail}"}
-                    return {i: dict(setup) for i in indices}, None
-                index = int(match[1])
-                param = test.get("value_param", "")
-                if test["result"] == "SKIPPED":
-                    outcomes[index] = {"outcome": "SKIPPED", "detail": param}
-                elif test.get("failures"):
-                    detail = "\n".join(f["failure"] for f in test["failures"])
-                    outcomes[index] = {"outcome": "FAILED", "detail": detail}
-                else:
-                    outcomes[index] = {"outcome": "PASSED", "detail": ""}
-                kernel = KERNEL.search(param)
-                if kernel:
-                    outcomes[index]["kernel"] = kernel[1]
-        return outcomes, None
-    # No report: take each case that ended from its part of the log, and blame
-    # the case left running.
-    outcomes = {}
-    for block in re.split(r"(?m)^(?=\[ RUN      \] )", text):
-        run, end = RUN.search(block), END.search(block)
-        if not run:
-            continue
-        index = int(run[1])
-        if end:
-            outcome = {"OK": "PASSED"}.get(end[1], end[1])
-            detail = "" if outcome == "PASSED" else block
-        else:
-            outcome = "TIMEOUT" if code == "timeout" else "CRASHED"
-            detail = f"process ended ({code}) in this case"
-        outcomes[index] = {"outcome": outcome, "detail": detail}
-        kernel = KERNEL.search(block)
-        if kernel:
-            outcomes[index]["kernel"] = kernel[1]
-    return outcomes, code
+    log = out / "stdout.log"
+    try:
+        status = run_command(command, env, log, args.timeout, watch_cases=True)
+    except OSError as error:
+        return {}, f"cannot run the emulator: {error}", False
+    try:
+        outcomes = read_report(out / "results.json", indices)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        outcomes, valid = recover_from_log(
+            log.read_text(errors="replace"), indices, status
+        )
+        interrupted = any(
+            r["outcome"] in ("CRASHED", "TIMEOUT") for r in outcomes.values()
+        )
+        if valid and interrupted:
+            return outcomes, None, True
+        retry = valid and bool(outcomes) and status not in (0, 1)
+        return outcomes, f"unusable report after process exit {status}: {error}", retry
+
+    expected_status = int(any(r["outcome"] == "FAILED" for r in outcomes.values()))
+    if status != expected_status:
+        return (
+            outcomes,
+            f"process exit {status} disagrees with test report (expected {expected_status})",
+            False,
+        )
+    return outcomes, None, False
 
 
-def reason(result):
-    """A short label for why a case did not pass, for summaries."""
-    detail, outcome = result["detail"], result["outcome"]
-    if outcome == "SKIPPED":
-        return "no device" if "hardware predicate" in detail else "unsupported"
-    if outcome != "FAILED":
-        return outcome.lower()
+def failure_reason(detail):
     for needle, label in (
         ("setup: ", "setup"),
         ("absent from the library", "absent"),
@@ -227,26 +340,37 @@ def reason(result):
     return "other"
 
 
+def reason(result):
+    """A short label for why a case did not pass, for summaries."""
+    detail, outcome = result["detail"], result["outcome"]
+    if outcome == "SKIPPED":
+        return "no device" if "hardware predicate" in detail else "unsupported"
+    if outcome == "FAILED":
+        return failure_reason(detail)
+    return outcome.lower()
+
+
 def run_device(args, config_path, out, indices):
     """Run indices on one emulated device, resuming after crashes and hangs."""
+    out.mkdir(parents=True)
     remaining, results, attempt = list(indices), {}, 0
+    errors = []
     while remaining:
-        outcomes, failure = run_once(args, config_path, out / f"attempt-{attempt}", remaining)
+        directory = out / f"attempt-{attempt}"
+        outcomes, error, retry = run_once(args, config_path, directory, remaining)
+        if error:
+            errors.append(f"{directory}: {error}")
         results.update(outcomes)
-        before = len(remaining)
         remaining = [i for i in remaining if i not in results]
-        # A process that ends before starting any case cannot make progress.
-        if failure is not None and len(remaining) == before:
+        if error and not retry:
             for index in remaining:
-                results[index] = {"outcome": "NOT_RUN", "detail": f"process ended ({failure})"}
-            break
-        if failure is None:
-            # A completed run reports every requested index.
-            for index in remaining:
-                results[index] = {"outcome": "MISSING", "detail": "no result reported"}
+                results[index] = {
+                    "outcome": "MISSING" if outcomes else "NOT_RUN",
+                    "detail": error,
+                }
             break
         attempt += 1
-    return results
+    return results, errors
 
 
 def run_workers(args, config_path, out, indices):
@@ -259,14 +383,85 @@ def run_workers(args, config_path, out, indices):
     size = args.batch_size
     batches = [indices[start : start + size] for start in range(0, len(indices), size)]
     results = {}
+    errors = []
     with ThreadPoolExecutor(args.workers) as pool:
         runs = [
             pool.submit(run_device, args, config_path, out / f"batch-{number}", batch)
             for number, batch in enumerate(batches)
         ]
         for run in runs:
-            results.update(run.result())
-    return results
+            outcomes, batch_errors = run.result()
+            results.update(outcomes)
+            errors.extend(batch_errors)
+    return results, errors
+
+
+def positive_float(text):
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("expected a finite positive duration")
+    return value
+
+
+def index_range(text):
+    begin, end = map(int, text.split(":"))
+    if not 0 <= begin < end <= MAX_INDEX + 1:
+        raise argparse.ArgumentTypeError(
+            f"expected 0 <= BEGIN < END <= {MAX_INDEX + 1}"
+        )
+    return begin, end
+
+
+def shard_range(text):
+    shard, count = map(int, text.split("/"))
+    if not 0 <= shard < count:
+        raise argparse.ArgumentTypeError("expected 0 <= I < N for --shard=I/N")
+    return shard, count
+
+
+def read_known_failures(path):
+    if path is None:
+        return {}
+    entries = json.loads(Path(path).read_text())
+    if not isinstance(entries, list):
+        raise ValueError("known failures must be a JSON array")
+    known = {}
+    for entry in entries:
+        key = tuple(
+            entry[field]
+            for field in ("gfx_target_version", "pci_id", "cus", "kernel", "reason")
+        )
+        if any(type(value) is not int or value <= 0 for value in key[:3]):
+            raise ValueError(
+                "gfx_target_version, pci_id and cus must be positive integers"
+            )
+        if not isinstance(key[3], str) or not key[3].strip():
+            raise ValueError("kernel must be a nonempty string")
+        if key[4] not in (
+            "race",
+            "numerical",
+            "no solution",
+            "kernel not dispatched once",
+        ):
+            raise ValueError(f"unsupported failure reason: {key[4]}")
+        tracker = entry["tracker"]
+        if not isinstance(tracker, str) or not tracker.strip():
+            raise ValueError("known failures require a tracker")
+        review_by = date.fromisoformat(entry["review_by"])
+        if key in known:
+            raise ValueError(f"duplicate known failure for {key}")
+        known[key] = {"tracker": tracker, "review_by": review_by.isoformat()}
+    today = date.today().isoformat()
+    return {key: entry for key, entry in known.items() if entry["review_by"] >= today}
+
+
+def device_identity(config_path):
+    gpu = json.loads(Path(config_path).read_text())["vm"]["gpu"]["device"]
+    return (
+        gpu["gfx_target_version"],
+        gpu["device_id"],
+        gpu["simd_count"] // gpu["simd_per_cu"],
+    )
 
 
 def main():
@@ -290,18 +485,43 @@ def main():
         "--configs", help="rocjitsu's config directory (default: next to --rocjitsu)"
     )
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--range", help="Half-open BEGIN:END (default: every index)")
+    group.add_argument(
+        "--range", type=index_range, help="Half-open BEGIN:END (default: every index)"
+    )
     group.add_argument("--indices", help="File with one index per line")
-    parser.add_argument("--shard", help="I/N: run every N-th index starting at the I-th (0-based)")
-    parser.add_argument("--workers", type=int, default=1, help="Concurrent emulator processes")
     parser.add_argument(
-        "--batch-size", type=int, default=200, help="Consecutive indices per emulator process"
+        "--shard",
+        type=shard_range,
+        help="I/N: run every N-th index starting at I (0-based)",
+    )
+    parser.add_argument(
+        "--workers", type=int, default=1, help="Concurrent emulator processes"
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=200,
+        help="Consecutive indices per emulator process",
     )
     parser.add_argument(
         "--known-failures",
-        help="File of kernel names, one per line, whose failures do not fail the run",
+        help=(
+            "JSON array of entries with gfx_target_version, pci_id (decimal), cus, "
+            "kernel, reason, tracker and review_by (YYYY-MM-DD)"
+        ),
     )
-    parser.add_argument("--timeout", type=float, default=120, help="Seconds allowed per index")
+    parser.add_argument(
+        "--timeout",
+        type=positive_float,
+        default=120,
+        help="Seconds allowed for startup and per case",
+    )
+    parser.add_argument(
+        "--discovery-timeout",
+        type=positive_float,
+        default=300,
+        help="Seconds allowed to list the library's solution indices",
+    )
     parser.add_argument(
         "--max-multiply-adds",
         type=int,
@@ -314,15 +534,33 @@ def main():
         help="Run without the race plugin, for targets it does not support",
     )
     args = parser.parse_args()
+    if args.batch_size <= 0 or args.workers <= 0:
+        parser.error("--batch-size and --workers must be positive")
+    if args.max_multiply_adds is not None and not 0 <= args.max_multiply_adds < 2**64:
+        parser.error("--max-multiply-adds must be an unsigned 64-bit integer")
 
-    configs = device_configs(args)
-    results, pending = {}, indices_from(args, configs[0])
-    if not pending:
+    root = Path(args.out).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    summary_path = root / "results.json"
+    summary_path.unlink(missing_ok=True)
+    out = Path(tempfile.mkdtemp(dir=root, prefix="run-"))
+    try:
+        known = read_known_failures(args.known_failures)
+        configs = device_configs(args, out)
+        devices = [device_identity(path) for path in configs] if known else []
+        selected = indices_from(args, configs[0], out)
+    except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError) as error:
+        parser.error(str(error))
+    if not selected:
         raise SystemExit("no solution index selected")
+    results, errors, pending = {}, [], selected
     for number, config_path in enumerate(configs):
         if not pending:
             break
-        outcomes = run_workers(args, config_path, Path(args.out) / f"device-{number}", pending)
+        outcomes, batch_errors = run_workers(
+            args, config_path, out / f"device-{number}", pending
+        )
+        errors.extend(batch_errors)
         for index, result in outcomes.items():
             result["device"] = number
         rejected = {
@@ -332,28 +570,42 @@ def main():
         }
         results.update(outcomes)
         pending = [i for i in pending if i in rejected]
-    known = set()
-    if args.known_failures:
-        for line in Path(args.known_failures).read_text().splitlines():
-            line = line.split("#", 1)[0].strip()
-            if line:
-                known.add(line)
+    if results.keys() != set(selected):
+        errors.append("final report does not contain exactly the selected indices")
     counts, reasons, new = {}, {}, 0
     for result in results.values():
-        if result["outcome"] == "SKIPPED" and "multiply-add limit" in result["detail"]:
+        if (
+            args.max_multiply_adds is not None
+            and result["outcome"] == "SKIPPED"
+            and "multiply-add limit:" in result["detail"]
+        ):
             result["outcome"] = "EXCLUDED"
         counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
         if result["outcome"] not in ("PASSED", "EXCLUDED"):
             result["reason"] = reason(result)
             reasons[result["reason"]] = reasons.get(result["reason"], 0) + 1
-            result["known"] = result.get("kernel") in known
+            exception = None
+            if known and result.get("failure_reasons") == [result["reason"]]:
+                key = (
+                    *devices[result["device"]],
+                    result.get("kernel"),
+                    result["reason"],
+                )
+                exception = known.get(key)
+            result["known"] = exception is not None
+            if exception:
+                result["known_failure"] = exception
             new += not result["known"]
-    Path(args.out, "results.json").write_text(json.dumps(results, indent=1, sort_keys=True))
+    report = out / "results.json"
+    report.write_text(json.dumps(results, indent=1, sort_keys=True))
+    report.replace(summary_path)
     summary = f"{len(results)} cases: {counts}"
     if reasons:
         summary += f"; not passed: {reasons}; not in the known failures: {new}"
     print(summary)
-    return 1 if new else 0
+    for error in errors:
+        print(error, file=sys.stderr)
+    return int(bool(new or errors))
 
 
 if __name__ == "__main__":

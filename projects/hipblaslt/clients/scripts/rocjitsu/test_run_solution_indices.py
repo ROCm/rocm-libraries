@@ -1,0 +1,192 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+
+DRIVER = Path(__file__).with_name("run_solution_indices.py")
+EMULATOR = r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+suite = "Library/SolutionIndexTest"
+mode = os.environ["SWEEP_TEST_MODE"]
+if mode in ("startup-timeout", "discovery-timeout"):
+    time.sleep(60)
+if "--gtest_list_tests" in sys.argv:
+    print(suite + ".")
+    if mode == "missing-shard":
+        print("  matmul/Setup  # GetParam() = cannot load mapped metadata shard: missing.dat")
+    else:
+        print("  matmul/idx1")
+        print("  matmul/idx2")
+    sys.exit(0)
+
+indices = Path(os.environ["HIPBLASLT_SOLUTION_INDEX_LIST"]).read_text().split()
+prefix = "--gtest_output=json:"
+report = Path(next(arg[len(prefix):] for arg in sys.argv if arg.startswith(prefix)))
+tests = []
+for index in indices:
+    if index == "2" and mode == "missing-index":
+        continue
+    name = f"matmul/idx{index}"
+    param = f"solution index {index}, kernel example"
+    print(f"[ RUN      ] {suite}.{name}", flush=True)
+    print(param, flush=True)
+    if index == "3" and mode == "truncated-timeout":
+        report.write_text('{"testsuites": [')
+        time.sleep(60)
+    failures = []
+    if mode in ("race", "mixed") or (index == "2" and mode == "truncated-timeout"):
+        failures.append({"failure": "rocjitsu reported races:"})
+    if mode in ("numerical", "mixed"):
+        failures.append({"failure": "Special value mismatch"})
+    status = "[  FAILED  ]" if failures else "[       OK ]"
+    comment = f", where GetParam() = {param}" if failures else ""
+    print(f"{status} {suite}.{name}{comment}", flush=True)  # GTEST_PRINT_TIME=0
+    entry = {"name": name, "result": "COMPLETED", "status": "RUN", "value_param": param}
+    if failures:
+        entry["failures"] = failures
+    tests.append(entry)
+report.write_text(json.dumps({"testsuites": [{"name": suite, "testsuite": tests}]}))
+sys.exit(2 if mode == "bad-exit" else int(any("failures" in test for test in tests)))
+"""
+
+
+class SolutionIndexDriverTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.out = self.root / "out"
+        self.emulator = self.root / "emulator"
+        self.emulator.write_text(EMULATOR)
+        self.emulator.chmod(0o755)
+        self.config = self.root / "config.json"
+        device = {
+            "gfx_target_version": 90500,
+            "device_id": 30115,
+            "simd_count": 1024,
+            "simd_per_cu": 4,
+        }
+        self.config.write_text(json.dumps({"vm": {"gpu": {"device": device}}}))
+
+    def run_driver(self, mode, *options):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(DRIVER),
+                "--rocjitsu",
+                str(self.emulator),
+                "--client",
+                "stand-in",
+                "--library",
+                str(self.root),
+                "--out",
+                str(self.out),
+                "--config",
+                str(self.config),
+                *options,
+            ],
+            env=dict(os.environ, SWEEP_TEST_MODE=mode),
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+
+    def results(self):
+        return json.loads((self.out / "results.json").read_text())
+
+    def assert_outcomes(self, expected):
+        self.assertEqual(
+            {i: result["outcome"] for i, result in self.results().items()}, expected
+        )
+
+    def test_rerun_cannot_reuse_a_passing_attempt(self):
+        first = self.run_driver("pass", "--range=1:3")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+        second = self.run_driver("startup-timeout", "--range=1:3", "--timeout=0.5")
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assert_outcomes({"1": "NOT_RUN", "2": "NOT_RUN"})
+
+    def test_invalid_batch_and_shard(self):
+        for option in (
+            "--batch-size=-1",
+            "--batch-size=0",
+            "--shard=-1/2",
+            "--shard=2/2",
+        ):
+            with self.subTest(option=option):
+                run = self.run_driver("pass", "--range=1:3", option)
+                self.assertEqual(run.returncode, 2, run.stderr)
+
+    def test_recovers_from_a_timeout_with_a_truncated_report(self):
+        run = self.run_driver("truncated-timeout", "--range=1:20", "--timeout=0.5")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        expected = dict.fromkeys(map(str, range(1, 20)), "PASSED")
+        expected.update({"2": "FAILED", "3": "TIMEOUT"})
+        self.assert_outcomes(expected)
+        self.assertEqual(self.results()["3"]["kernel"], "example")
+
+    def test_rejects_a_passing_report_followed_by_a_bad_exit(self):
+        run = self.run_driver("bad-exit", "--range=1:3")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("process exit 2 disagrees", run.stderr)
+        self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+
+    def test_missing_index_cannot_pass(self):
+        run = self.run_driver("missing-index", "--range=1:3")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assert_outcomes({"1": "PASSED", "2": "MISSING"})
+
+    def test_discovery_requires_a_complete_library(self):
+        run = self.run_driver("pass", "--shard=1/2")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assert_outcomes({"2": "PASSED"})
+        run = self.run_driver("missing-shard")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("cannot load mapped metadata shard: missing.dat", run.stderr)
+        self.assertFalse((self.out / "results.json").exists())
+
+    def test_discovery_has_a_deadline(self):
+        run = self.run_driver("discovery-timeout", "--discovery-timeout=0.5")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("solution-index discovery ended (timeout)", run.stderr)
+
+    def test_known_failure_matches_only_its_device_reason_and_review_window(self):
+        path = self.root / "known.json"
+        entry = {
+            "gfx_target_version": 90500,
+            "pci_id": 30115,
+            "cus": 256,
+            "kernel": "example",
+            "reason": "race",
+            "tracker": "AIHPBLAS-3605",
+            "review_by": (date.today() + timedelta(days=1)).isoformat(),
+        }
+        for mode, changes, code in (
+            ("race", {}, 0),
+            ("numerical", {}, 1),
+            ("mixed", {}, 1),
+            ("race", {"pci_id": 30120}, 1),
+            ("race", {"review_by": (date.today() - timedelta(days=1)).isoformat()}, 1),
+        ):
+            with self.subTest(mode=mode, changes=changes):
+                path.write_text(json.dumps([{**entry, **changes}]))
+                run = self.run_driver(
+                    mode, "--range=1:2", "--known-failures", str(path)
+                )
+                self.assertEqual(run.returncode, code, run.stderr)
+                self.assert_outcomes({"1": "FAILED"})
+                self.assertEqual(self.results()["1"]["known"], code == 0)

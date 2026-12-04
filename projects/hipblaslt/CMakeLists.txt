@@ -884,9 +884,7 @@ if(HIPBLASLT_ENABLE_CLIENT AND (HIPBLASLT_BUILD_TESTING OR BUILD_TESTING))
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT tests
     )
-    # Runs hipblaslt-test's solution-index cases under rocjitsu, beside the race
-    # check above, whose directory TheRock's test artifact carries. rocjitsu is
-    # Linux-only.
+    # Install the solution-index driver beside the Linux rocjitsu race check.
     if(NOT WIN32)
         rocm_install(
             PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/clients/scripts/rocjitsu/run_solution_indices.py"
