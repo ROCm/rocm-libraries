@@ -8,7 +8,6 @@
 #include <exception>
 #include <iterator>
 #include <limits>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -209,7 +208,7 @@ void checkSupported(const IGraph& opGraph)
     const auto* const attributes = node.attributes_as_LayernormAttributes();
     if(attributes == nullptr)
     {
-        throw std::invalid_argument("Node attributes are null");
+        decline("node attributes are null");
     }
     const auto& attrs = *attributes;
     const auto& tensorMap = opGraph.getTensorMap();
