@@ -201,7 +201,10 @@ void printHelp(const char* program)
         << "  --engine-name <name>   REQUIRED. Engine to generate for, e.g.\n"
         << "                         hipkernel:ConvFwd. Every problem is offered to it,\n"
         << "                         so the corpus is what that engine actually serves.\n"
-        << "                         Needs a GPU and --plugin-dir.\n"
+        << "                         Needs a GPU and --plugin-dir. The engines the\n"
+        << "                         plugins load that neither this nor\n"
+        << "                         --also-engine-name names are added to\n"
+        << "                         HIPDNN_DISABLE_ENGINES for the run (not for --probe).\n"
         << "  --engine-id <id>       Same, by id; decimal or 0x-prefixed hex\n"
         << "  --also-engine-name <name>  Another engine that must ALSO serve every\n"
         << "                         problem (repeatable): the corpus is then the\n"
@@ -1624,6 +1627,7 @@ int runGenerator(const std::vector<std::string>& args)
         // registered, so leave the engines this run does not ask out of the load: name them
         // in HIPDNN_DISABLE_ENGINES (keeping the caller's own entries) and reload the plugins.
         // Eager unloading releases them now that no handle holds them; lazy is the default.
+        // A probe ranks every loaded engine, so it keeps them all.
         std::vector<std::string> loadedNames;
         loadedNames.reserve(engines.size());
         for(const auto& engine : engines)
@@ -1637,7 +1641,7 @@ int runGenerator(const std::vector<std::string>& args)
             = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DISABLE_ENGINES", "");
         const auto disabled
             = hipdnn_corpus_gen::disabledEngines(loadedNames, askedNames, callerDisabled);
-        if(disabled != callerDisabled)
+        if(options.probe.empty() && disabled != callerDisabled)
         {
             hipdnnDestroy(handle);
             handle = nullptr;
@@ -1675,8 +1679,9 @@ int runGenerator(const std::vector<std::string>& args)
     }
 
     // Made after the reload above, so each loads only the asked engines; past the first, a
-    // handle costs microseconds, the plugins being loaded already.
-    if(handle != nullptr && !createSearchHandles(options.threads, searchHandles))
+    // handle costs microseconds, the plugins being loaded already. A probe searches nothing.
+    if(handle != nullptr && options.probe.empty()
+       && !createSearchHandles(options.threads, searchHandles))
     {
         release();
         return 1;
