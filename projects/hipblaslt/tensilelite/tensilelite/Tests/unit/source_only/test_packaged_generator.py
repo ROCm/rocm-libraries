@@ -3,13 +3,14 @@
 
 """Exercise the production artifact handoff and build graph without a GPU SDK.
 
-The wheel is real. Only native compilation and the two expensive generation
-commands use host fixtures; these tests do not establish GPU/native API support.
+The wheel is real. The staged fixture builds a loadable CPython extension and
+shared backend; small host fixtures stand in for GPU generation and rocisa's API.
 """
 
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -89,6 +90,133 @@ def _rewrite_wheel(source, destination, replacements):
                 archive.writestr(name, content)
 
 
+@pytest.fixture(scope="module")
+def staged_native(tmp_path_factory, producer):
+    source = tmp_path_factory.mktemp("staged-native-producer")
+    (source / "backend.c").write_text("int backend_version(void) { return 1; }\n")
+    (source / "native.c").write_text("""\
+#include <Python.h>
+extern int backend_version(void);
+static PyObject *version(PyObject *self, PyObject *args)
+{
+    return PyLong_FromLong(backend_version());
+}
+static PyMethodDef methods[] = {
+    {"backend_version", version, METH_NOARGS, NULL}, {NULL, NULL, 0, NULL}
+};
+static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "_rocisa", NULL, -1, methods};
+PyMODINIT_FUNC PyInit__rocisa(void) { return PyModule_Create(&module); }
+""")
+    (source / "CMakeLists.txt").write_text(f"""\
+cmake_minimum_required(VERSION 3.25)
+project(staged_generator LANGUAGES C)
+set(CMAKE_INSTALL_LIBDIR lib)
+include(GNUInstallDirs)
+set(Python3_EXECUTABLE "{Path(sys.executable).as_posix()}")
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
+add_library(stinkytofu SHARED backend.c)
+set_target_properties(stinkytofu PROPERTIES VERSION 987.1 SOVERSION 987 WINDOWS_EXPORT_ALL_SYMBOLS ON)
+Python3_add_library(_rocisa MODULE WITH_SOABI native.c)
+target_link_libraries(_rocisa PRIVATE stinkytofu)
+set(hipblaslt_SOURCE_DIR "{_HIPBLASLT.as_posix()}")
+set(TENSILELITE_DEVEL_COMPONENT devel)
+set(TENSILELITE_METADATA_FILE "{(producer[1] / 'metadata/metadata.json').as_posix()}")
+set(HIPBLASLT_PREPARE_TENSILELITE_GENERATOR ON)
+include("{_HIPBLASLT.as_posix()}/cmake/hipblaslt_python.cmake")
+hipblaslt_install_generator_support()
+install(TARGETS _rocisa LIBRARY DESTINATION lib/hipblaslt/rocisa COMPONENT devel)
+install(FILES "{_SOURCE.as_posix()}/rocisa/rocisa/__init__.py"
+    DESTINATION lib/hipblaslt/rocisa COMPONENT devel)
+install(TARGETS stinkytofu
+    LIBRARY DESTINATION lib COMPONENT backend
+    RUNTIME DESTINATION bin COMPONENT backend)
+""")
+    build = source / "build"
+    _configure(source, build)
+    _build(build, "all")
+    prefix = source / "original-prefix"
+    _run("cmake", "--install", str(build), "--prefix", str(prefix))
+    # Compile a replacement independently of the consumer and preserve the
+    # original staged extension. Tests only install the new backend component.
+    time.sleep(1.05)
+    (source / "backend.c").write_text("int backend_version(void) { return 2; }\n")
+    _build(build, "stinkytofu")
+    return prefix, build
+
+
+def _configure_staged_consumer(tmp_path, prefix, wheel, *, success=True, staged_wheel=True):
+    logic = tmp_path / "logic"
+    logic.mkdir()
+    (logic / "fixture.yaml").write_text("{}\n")
+    (tmp_path / "CMakeLists.txt").write_text(f"""\
+cmake_minimum_required(VERSION 3.25)
+project(staged_sparse_consumer NONE)
+include("{prefix.as_posix()}/lib/cmake/tensilelite/TensileLiteGenerator.cmake")
+tensilelite_prepare_generator(TARGET selected {"WHEEL" if staged_wheel else "WHEEL_MANIFEST"}
+    "{wheel.as_posix()}" PYTHON_EXECUTABLE "{Path(sys.executable).as_posix()}")
+create_device_library(TARGET sparse GENERATOR selected LOGIC_PATH "{logic.as_posix()}"
+    OUTPUT_DIR "${{CMAKE_BINARY_DIR}}/out" ARCHES gfx942)
+""")
+    return _configure(tmp_path, tmp_path / "build", success=success)
+
+
+@pytest.mark.parametrize("selection", ["wheel", "manifest"])
+def test_staged_generator_rejects_an_incompatible_extension(tmp_path, producer, staged_native, selection):
+    prefix = tmp_path / "moved prefix"
+    shutil.copytree(staged_native[0], prefix, symlinks=True)
+    extension = next((prefix / "lib/hipblaslt/rocisa").glob("_rocisa.*"))
+    # Keep a real compiled binary, but tag it for a foreign Python ABI. Merely
+    # checking that the producer's file exists would accept this staged prefix.
+    foreign = extension.with_name(f"_rocisa.foreign-python-abi{extension.suffix}")
+    extension.rename(foreign)
+    config = prefix / "lib/cmake/tensilelite/tensilelite-generator-support.cmake"
+    config.write_text(config.read_text().replace(extension.name, foreign.name))
+    wheel = _wheel(producer)
+    if selection == "manifest":
+        wheel = wheel.parent / ".published"
+    output = _configure_staged_consumer(
+        tmp_path, prefix, wheel, success=False, staged_wheel=selection == "wheel"
+    )
+    assert "cannot import the staged _rocisa" in " ".join(output.split())
+    assert foreign.name in output
+
+
+def test_staged_sparse_generation_tracks_a_backend_only_update(tmp_path, producer, staged_native):
+    prefix = tmp_path / "moved prefix"
+    old_prefix, native_build = staged_native
+    shutil.copytree(old_prefix, prefix, symlinks=True)
+    extension = next((prefix / "lib/hipblaslt/rocisa").glob("_rocisa.*"))
+    original_timestamp = extension.stat().st_mtime_ns
+    wheel = tmp_path / _wheel(producer).name
+    runs = tmp_path / "runs"
+    driver = (
+        "import sys\nfrom pathlib import Path\nfrom rocisa import backend_version\n"
+        f"with Path({str(runs)!r}).open('a') as output:\n"
+        "    output.write(f'{sys.argv[1]}:{backend_version()}\\n')\n"
+    )
+    _rewrite_wheel(_wheel(producer), wheel, {"tensilelite/__main__.py": driver})
+    _configure_staged_consumer(tmp_path, prefix, wheel)
+    build = tmp_path / "build"
+    _build(build, "sparse")
+    expected = ["logic:1", "create-library:1"]
+    assert runs.read_text().splitlines() == expected
+
+    time.sleep(1.05)
+    _run("cmake", "--install", str(native_build), "--prefix", str(prefix), "--component", "backend")
+    # The replacement was built before the sparse stamp, as can happen with a
+    # staged artifact. Give the changed runtime file the deployment timestamp.
+    bin_dir = prefix / ("bin" if os.name == "nt" else "lib")
+    for backend in bin_dir.glob("*stinkytofu*"):
+        if backend.is_file():
+            backend.touch()
+    assert extension.stat().st_mtime_ns == original_timestamp
+    _build(build, "sparse")
+    expected += ["logic:2", "create-library:2"]
+    assert runs.read_text().splitlines() == expected
+    _build(build, "sparse")
+    assert runs.read_text().splitlines() == expected
+
+
 @pytest.mark.parametrize("selection", ["wheel", "manifest"])
 def test_selected_package_tracks_native_wheel_and_logic_changes(tmp_path, producer, selection):
     wheel = tmp_path / _wheel(producer).name
@@ -157,20 +285,25 @@ create_device_library(TARGET generated GENERATOR selected LOGIC_PATH "{logic}"
 
 
 @pytest.mark.parametrize(
-    "case, therock_version, expected",
+    "case, producer_identity, therock_version, expected",
     [
-        ("producer identity", None, "identity=7.2.0"),
-        ("matching version", "7.2.0", "identity=7.2.0"),
-        ("different version", "7.3.0", "does not match the staged hipBLASLt"),
-        ("development build", "git", "does not match the staged hipBLASLt"),
-        ("different source", None, "does not match the staged hipBLASLt"),
+        ("producer identity", "7.2.0", None, "identity=7.2.0"),
+        ("matching version", "7.2.0", "7.2.0", "identity=7.2.0"),
+        ("different version", "7.2.0", "7.3.0", "does not match the staged hipBLASLt"),
+        ("development versus release", "7.2.0", "git", "does not match the staged hipBLASLt"),
+        ("development build", None, "git", "identity=\n"),
+        ("host sanitizer build", None, "ADHOCBUILD", "identity=\n"),
+        ("different source", "7.2.0", None, "does not match the staged hipBLASLt"),
     ],
 )
-def test_staged_wheel_identity_must_match_the_producer(tmp_path, case, therock_version, expected):
-    metadata = json.loads(
-        _run(sys.executable, "-B", str(_SOURCE / "release_metadata.py"), "metadata",
-             "--rocm-identity", "7.2.0")
-    )
+@pytest.mark.parametrize("explicit", [False, True])
+def test_staged_wheel_identity_must_match_the_producer(
+    tmp_path, case, producer_identity, therock_version, expected, explicit
+):
+    command = [sys.executable, "-B", str(_SOURCE / "release_metadata.py"), "metadata"]
+    if producer_identity:
+        command += ["--rocm-identity", producer_identity]
+    metadata = json.loads(_run(*command))
     if case == "different source":
         metadata["source_revision"] = "f" * 40
     metadata_file = tmp_path / "metadata.json"
@@ -179,13 +312,23 @@ def test_staged_wheel_identity_must_match_the_producer(tmp_path, case, therock_v
 project(identity NONE)
 set(Python3_EXECUTABLE "{Path(sys.executable).as_posix()}")
 include("{_STAGED_WHEEL.as_posix()}")
-hipsparselt_add_staged_tensilelite_wheel("{_SOURCE.as_posix()}" "{metadata_file.as_posix()}" identity)
+hipsparselt_select_staged_tensilelite_wheel(
+    "{_SOURCE.as_posix()}" "{metadata_file.as_posix()}" selection identity)
 message(STATUS "identity=${{identity}}")
+message(STATUS "selection=${{selection}}")
 """)
     args = [] if therock_version is None else [f"-DTHEROCK_PACKAGE_VERSION={therock_version}"]
+    if explicit:
+        args.append(f"-DTENSILELITE_GENERATOR_WHEEL={tmp_path / 'selected.whl'}")
+        if case == "different source":
+            # An explicit artifact is checked against the producer, not against
+            # the consumer checkout. Wheel validation is exercised separately.
+            expected = "identity=7.2.0"
     success = expected.startswith("identity=")
     output = _configure(tmp_path, tmp_path / "build", *args, success=success)
     assert expected in output, case
+    if success:
+        assert ("selection=WHEEL;" if explicit else "selection=WHEEL_MANIFEST;") in output
 
 
 def test_test_artifact_installs_the_explicit_wheel(tmp_path, producer):

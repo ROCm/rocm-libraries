@@ -4,13 +4,13 @@
 include_guard(GLOBAL)
 
 function(hipblaslt_make_python_command out_command)
-    set(_options ASAN TSAN)
+    set(_options ASAN TSAN CONFIGURE_TIME)
     set(_one PYTHON_EXECUTABLE)
     set(_multi PYTHONPATH_DIRS RUNTIME_LIB_DIRS TOOL_BIN_DIRS)
     cmake_parse_arguments(arg "${_options}" "${_one}" "${_multi}" ${ARGN})
 
     if(arg_UNPARSED_ARGUMENTS)
-        message(FATAL_ERROR "hipblaslt_make_python_command: unexpected arguments: ${arg_UNPARSED_ARGUMENTS} (permitted options: ASAN, TSAN; single-value keyword: PYTHON_EXECUTABLE; multi-value keywords: PYTHONPATH_DIRS, RUNTIME_LIB_DIRS, TOOL_BIN_DIRS)")
+        message(FATAL_ERROR "hipblaslt_make_python_command: unexpected arguments: ${arg_UNPARSED_ARGUMENTS} (permitted options: ASAN, TSAN, CONFIGURE_TIME; single-value keyword: PYTHON_EXECUTABLE; multi-value keywords: PYTHONPATH_DIRS, RUNTIME_LIB_DIRS, TOOL_BIN_DIRS)")
     endif()
 
     if(arg_PYTHON_EXECUTABLE)
@@ -34,7 +34,11 @@ function(hipblaslt_make_python_command out_command)
         hipblaslt_detect_sanitizer_runtime(_sanitizer_options _sanitizer_lib_dirs ${_sanitizer_flag})
     endif()
 
-    set(path_separator "$<IF:$<PLATFORM_ID:Windows>,$<SEMICOLON>,:>")
+    if(WIN32)
+        set(path_separator "$<SEMICOLON>")
+    else()
+        set(path_separator ":")
+    endif()
     set(environment ${_sanitizer_options})
 
     if(arg_PYTHONPATH_DIRS)
@@ -62,9 +66,13 @@ function(hipblaslt_make_python_command out_command)
     endif()
     list(APPEND environment "PATH=${base_path}")
 
-    set(${out_command}
-        "${CMAKE_COMMAND}" -E env ${environment} -- "${_python_executable}"
-        PARENT_SCOPE)
+    set(command "${CMAKE_COMMAND}" -E env ${environment} -- "${_python_executable}")
+    if(arg_CONFIGURE_TIME AND WIN32)
+        # execute_process does not expand generator expressions. Keep each
+        # Windows path list a single command argument during CMake list expansion.
+        string(REPLACE "$<SEMICOLON>" "\\;" command "${command}")
+    endif()
+    set(${out_command} "${command}" PARENT_SCOPE)
 endfunction()
 
 function(hipblaslt_find_sanitizer_runtime_lib out_lib stem)
