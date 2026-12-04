@@ -987,15 +987,16 @@ void printQueryTiming(const std::string& operation,
                  perQuery(timing.askSeconds));
 }
 
-/// The progress report of @p operation's search, whose clock started at @p start: a line on
-/// stderr once the search has run a minute, then at most once a minute, so a short run says
-/// nothing. It says only what the search finished, so it reads the same at any --threads but
-/// for the time; it writes nothing else.
+/// The progress report of @p operation, whose clock started at @p start: a line on stderr once
+/// it has run a minute, then at most once a minute, so a short run says nothing. Its searches
+/// report through it, and so do the loops that admit and write its problems. It says only what
+/// has finished, so it reads the same at any --threads but for the time; it writes nothing
+/// else.
 std::function<void(const hipdnn_corpus_gen::SearchProgress&)>
     progressLine(const std::string& operation, std::chrono::steady_clock::time_point start)
 {
     static constexpr std::chrono::minutes INTERVAL{1};
-    // Shared by the copies the focused searches' requests take, so they keep the one pace.
+    // Shared by the copies the searches' requests take, so every stage keeps the one pace.
     auto due = std::make_shared<std::chrono::steady_clock::time_point>(start + INTERVAL);
     return [operation, start, due](const hipdnn_corpus_gen::SearchProgress& progress) {
         const auto now = std::chrono::steady_clock::now();
@@ -1963,6 +1964,20 @@ int runGenerator(const std::vector<std::string>& args)
         result.operation = metadata.operation;
         addDeclaredWeights(categoricalWeights, metadata);
 
+        // The operation's progress line, once it has run a minute: its searches report through
+        // it, and so does each loop past them that admits or writes one problem at a time, so
+        // no stage of the run is silent for long.
+        const auto progress = progressLine(result.operation, searchStart);
+        const auto reportStep = [&](const char* stage, size_t done, size_t total) {
+            hipdnn_corpus_gen::SearchProgress step;
+            step.stage = stage;
+            step.done = static_cast<int64_t>(done);
+            step.total = static_cast<int64_t>(total);
+            step.unit = "problems";
+            step.queries = handle != nullptr ? timing.queries : result.corpus.constraintAdmissions;
+            progress(step);
+        };
+
         // Every source passes the same engine test; a problem is served only if every named
         // engine serves it. The byte ceiling applies only to the search: pack and model shapes
         // are real workloads.
@@ -2036,6 +2051,7 @@ int runGenerator(const std::vector<std::string>& args)
         if(enabled("kernel"))
         {
             auto harvested = hipdnn_corpus_gen::collectPacks(metadata, packPaths, /*maxBytes=*/0);
+            size_t done = 0;
             for(auto& entry : harvested.first)
             {
                 if(admit(entry, false))
@@ -2043,6 +2059,7 @@ int runGenerator(const std::vector<std::string>& args)
                     pooled.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                     pools["kernel"].push_back(std::move(entry));
                 }
+                reportStep("pack shapes", ++done, harvested.first.size());
             }
             for(const auto& report : harvested.second)
             {
@@ -2062,6 +2079,7 @@ int runGenerator(const std::vector<std::string>& args)
             }
             hipdnn_corpus_gen::ModelShapeReport report;
             auto shapes = hipdnn_corpus_gen::readModelShapes(metadata, path, report);
+            size_t done = 0;
             for(auto& entry : shapes)
             {
                 if(admit(entry, false))
@@ -2069,6 +2087,7 @@ int runGenerator(const std::vector<std::string>& args)
                     pooled.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                     pools["model"].push_back(std::move(entry));
                 }
+                reportStep("model shapes", ++done, shapes.size());
             }
             sourceReports["model_shapes"].push_back(
                 nlohmann::json{{"path", report.path.string()},
@@ -2081,7 +2100,7 @@ int runGenerator(const std::vector<std::string>& args)
         }
 
         auto request = options.exploration;
-        request.progress = progressLine(result.operation, searchStart);
+        request.progress = progress;
         request.corpusTarget
             = options.count > 0
                   ? std::max<int64_t>(0, options.count - static_cast<int64_t>(pooled.size()))
@@ -2169,6 +2188,7 @@ int runGenerator(const std::vector<std::string>& args)
             {
                 pools["sweep"].push_back(std::move(entry));
             }
+            reportStep("admission", i + 1, problems.size());
         }
 
         // Under-filled regimes are searched again with their declared equalities pinned, for
@@ -2401,7 +2421,7 @@ int runGenerator(const std::vector<std::string>& args)
         // Maps problem id to q.* values without re-running the generator.
         std::ofstream index(root / (result.operation + ".problems.csv"));
         bool wroteHeader = false;
-
+        size_t written = 0;
         for(const auto& entry : chosen)
         {
             const auto& graph = stamped.at(result.operation + "|"
@@ -2450,6 +2470,7 @@ int runGenerator(const std::vector<std::string>& args)
                 (root / "results" / (graph.name + ".csv")).string())
                      << "\n";
             ++total;
+            reportStep("writing graphs", ++written, chosen.size());
         }
         index.close();
         if(!index)
