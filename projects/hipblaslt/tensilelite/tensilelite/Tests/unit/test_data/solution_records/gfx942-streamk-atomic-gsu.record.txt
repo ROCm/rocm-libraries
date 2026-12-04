@@ -137,6 +137,7 @@ customKernel={}
 debugKernel=false
 libraryLogicIndex=1
 index=1
+solutionUid=366142972527246757
 ideals={}
 linearModel.slope=1.0
 linearModel.intercept=0.0

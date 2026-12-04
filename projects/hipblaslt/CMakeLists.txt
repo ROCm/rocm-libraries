@@ -33,7 +33,7 @@ include(hipblaslt_python)
 include(hipblaslt_target_configure_sanitizers)
 include(tensilelite_supported_architectures)
 
-set(HIPBLASLT_PROJECT_VERSION "1.5.0" CACHE STRING "Semantic version string.")
+set(HIPBLASLT_PROJECT_VERSION "1.5.1" CACHE STRING "Semantic version string.")
 
 set(PROJECT_VERSION "${HIPBLASLT_PROJECT_VERSION}")
 string(REPLACE "." ";" VERSION_LIST ${PROJECT_VERSION})
@@ -67,6 +67,11 @@ option(TENSILELITE_BUILD_SHARED_LIBS "Build the TensileLite host library as shar
 option(HIPBLASLT_ENABLE_FETCH "Fetch dependencies using fetch content" OFF)
 option(HIPBLASLT_ENABLE_COVERAGE "Build coverage support." OFF)
 option(HIPBLASLT_ENABLE_THEROCK "Build hipBLASLt for TheRock." OFF)
+option(ORIGAMI_ENABLE_NN "Build origami with NN inference support." OFF)
+option(HIPBLASLT_ENABLE_JIT "Build experimental just-in-time (JIT) GEMM solution support." OFF)
+if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
+    message(FATAL_ERROR "HIPBLASLT_ENABLE_JIT requires the host library")
+endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
 option(HIPBLASLT_ENABLE_GEMM_A2A_FUSION "Build experimental fused GEMM + all-to-all support." OFF)
 
@@ -292,7 +297,13 @@ set(hipblaslt_python_dev Development.Module)
 hipblaslt_find_python("${hipblaslt_python_dev}")
 hipblaslt_configure_bundled_python_command("${CMAKE_CURRENT_BINARY_DIR}/tensilelite/rocisa;${CMAKE_CURRENT_BINARY_DIR}/tensilelite" "${san_opts}")
 
-if(TENSILELITE_ENABLE_CLIENT)
+# The installed test artifact is the only consumer of the release wheel.
+set(_tensilelite_needs_canonical_wheel FALSE)
+if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
+    set(_tensilelite_needs_canonical_wheel TRUE)
+endif()
+
+if(_tensilelite_needs_canonical_wheel OR TENSILELITE_ENABLE_CLIENT)
     set(_tensilelite_source_root "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
     set(TENSILELITE_SOURCE_REVISION "" CACHE STRING
         "rocm-libraries commit to record when building from a tree without git")
@@ -400,7 +411,6 @@ else()
         set(ORIGAMI_BUILD_SHARED_LIBS OFF)
         set(ORIGAMI_ENABLE_FETCH ON)
         set(ORIGAMI_BUILD_TESTING OFF)
-        set(ORIGAMI_ENABLE_PYTHON OFF)
         set(BUILD_TESTING OFF)
         set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
         add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/origami" "${TENSILELITE_BUNDLED_ORIGAMI_BINARY_DIR}")
@@ -474,37 +484,6 @@ hipblaslt_experimental_finalize(
     REGISTRY "${CMAKE_CURRENT_BINARY_DIR}/library/src/hipblaslt-experimental-registry.inc"
 )
 
-# Configure the Windows version resource (PE VERSIONINFO) embedded into
-# libhipblaslt.dll. This mirrors the sibling rocBLAS/hipBLAS libraries so the
-# DLL reports file/product version metadata in its Windows file properties.
-# A resource compiler is required to compile version.rc; the ROCm toolchain
-# detects one (llvm-rc/rc) or sets CMAKE_RC_COMPILER to a NOTREQUIRED/NOTFOUND
-# sentinel when none is available. When no real compiler is present, warn and
-# skip the resource rather than fail configuration, so the DLL still builds
-# (without version metadata) on machines lacking a resource compiler.
-if(WIN32 AND CMAKE_RC_COMPILER AND NOT CMAKE_RC_COMPILER MATCHES "NOTREQUIRED|NOTFOUND")
-    if(GIT)
-        execute_process(
-            COMMAND "${GIT}" log -1 --format=%H .
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE hipblaslt_VERSION_COMMIT_ID
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET)
-    endif()
-    string(TIMESTAMP HIPBLASLT_COPYRIGHT_YEAR "%Y")
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/library/src/version.rc.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/library/version.rc"
-        @ONLY)
-    set(_hipblaslt_have_version_rc TRUE)
-elseif(WIN32)
-    message(WARNING
-        "hipBLASLt: no Windows resource compiler (llvm-rc/rc) detected; "
-        "libhipblaslt.dll will be built WITHOUT VERSIONINFO metadata. Install the "
-        "Windows SDK or make llvm-rc available (e.g. on PATH or in the ROCm "
-        "llvm/bin directory) to embed version info.")
-endif()
-
 # `hipblaslt::mxdatagen` lives in clients/common (next to its source), and is
 # only built when at least one consumer needs it. tensilelite/client and
 # tensilelite/tests reach for it on the same condition, so we drive the
@@ -551,12 +530,6 @@ set(BUILD_SHARED_LIBS "${HIPBLASLT_BUILD_SHARED_LIBS}")
 
 if(HIPBLASLT_ENABLE_HOST)
     add_library(hipblaslt)
-    if(WIN32 AND BUILD_SHARED_LIBS AND _hipblaslt_have_version_rc)
-        target_sources(
-            hipblaslt
-            PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/library/version.rc"
-        )
-    endif()
     if(NOT BUILD_SHARED_LIBS)
         target_compile_definitions(hipblaslt PRIVATE HIPBLASLT_STATIC_LIB)
     endif()
@@ -928,85 +901,98 @@ if(HIPBLASLT_ENABLE_CLIENT AND (HIPBLASLT_BUILD_TESTING OR BUILD_TESTING))
     )
 endif()
 
-# Install TensileLite Python packages and test tools for artifact-based testing.
-# Produces:
-#   share/hipblaslt/tensilelite/tensilelite/ — TensileLite Python package
-#   share/hipblaslt/tensilelite/rocisa/       — rocisa Python package (normalized layout)
-#   share/hipblaslt/tensilelite/rocisa_tests/ — rocisa pytest modules
+# Windows VERSIONINFO for every hipBLASLt-family DLL and EXE installed to bin/.
+# rocm_libraries_check_version_resources at the end of this file fails configure
+# when a DLL/EXE target has no line here and is not in its EXCLUDE list.
+include(hipblaslt_version_resource)
+hipblaslt_add_version_resource(hipblaslt "AMD hipBLASLt - Lightweight BLAS Library for GPU Computing")
+hipblaslt_add_version_resource(tensilelite-host "AMD hipBLASLt TensileLite Host Library")
+hipblaslt_add_version_resource(hipblaslt-bench "AMD hipBLASLt Benchmark Client")
+hipblaslt_add_version_resource(hipblaslt-api-overhead "AMD hipBLASLt API Overhead Benchmark")
+hipblaslt_add_version_resource(hipblaslt-bench-groupedgemm-fixed-mk "AMD hipBLASLt Grouped GEMM Fixed-MK Benchmark")
+hipblaslt_add_version_resource(hipblaslt-bench-extop-layernorm "AMD hipBLASLt LayerNorm Extension Benchmark")
+hipblaslt_add_version_resource(hipblaslt-bench-extop-matrixtransform "AMD hipBLASLt Matrix Transform Extension Benchmark")
+hipblaslt_add_version_resource(hipblaslt-bench-extop-softmax "AMD hipBLASLt Softmax Extension Benchmark")
+hipblaslt_add_version_resource(hipblaslt-bench-extop-amax "AMD hipBLASLt AMax Extension Benchmark")
+hipblaslt_add_version_resource(hipblaslt-bench-a2a "AMD hipBLASLt GEMM All-to-All Benchmark")
+hipblaslt_add_version_resource(hipblaslt-cotenant-kernel "AMD hipBLASLt Cotenant Kernel")
+hipblaslt_add_version_resource(hipblaslt-sequence "AMD hipBLASLt Sequence Benchmark")
+hipblaslt_add_version_resource(hipblaslt-test "AMD hipBLASLt Test Client")
+hipblaslt_add_version_resource(hipblaslt-test-hostunit "AMD hipBLASLt Host Unit Tests")
+hipblaslt_add_version_resource(hipblaslt-test-tuning-store "AMD hipBLASLt Tuning Store Tests")
+
+# Build the hermetic tensilelite release wheel from refreshed build metadata.
+if(_tensilelite_needs_canonical_wheel)
+    set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
+    include(cmake/TensileLiteWheel.cmake)
+    hipblaslt_add_tensilelite_release_wheel("${_tensilelite_src}")
+    add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
+endif()
+
+# Install the release wheel and installed tests for artifact-based testing.
 if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
     set(_tensilelite_install_dest "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite")
-    set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
+    # TheRock runs pytest with this artifact root on PYTHONPATH. Extract the
+    # validated pure-Python wheel so its packages are importable there while
+    # retaining the wheel file for installation tests.
+    install(CODE "
+        execute_process(
+            COMMAND \"${Python3_EXECUTABLE}\"
+                \"${_tensilelite_src}/scripts/install_release_wheels.py\"
+                --destination \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_tensilelite_install_dest}\"
+                --manifest \"${TENSILELITE_CANONICAL_WHEEL_MANIFEST}\"
+                --copy-wheels \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_tensilelite_install_dest}/wheels\"
+            RESULT_VARIABLE _tensilelite_wheel_install_result
+        )
+        if(NOT _tensilelite_wheel_install_result EQUAL 0)
+            message(FATAL_ERROR \"Failed to install TensileLite wheels into the test artifact\")
+        endif()
+    " COMPONENT tests)
 
-    # TensileLite Python package
     install(
-        DIRECTORY "${_tensilelite_src}/tensilelite/"
-        DESTINATION "${_tensilelite_install_dest}/tensilelite"
+        DIRECTORY "${_tensilelite_src}/tensilelite/Tests/"
+        DESTINATION "${_tensilelite_install_dest}/tensilelite/Tests"
         COMPONENT tests
         PATTERN "__pycache__" EXCLUDE
         PATTERN ".pytest_cache" EXCLUDE
+        PATTERN ".codex" EXCLUDE
+        PATTERN ".agents" EXCLUDE
         PATTERN "*.pyc" EXCLUDE
+        PATTERN "build_tmp" EXCLUDE
+        PATTERN "build" EXCLUDE
+        PATTERN "tmp" EXCLUDE
+        PATTERN "a.out" EXCLUDE
+        PATTERN "*.o" EXCLUDE
+        PATTERN "CMakeFiles" EXCLUDE
+        PATTERN "CMakeCache.txt" EXCLUDE
         PATTERN "source_only" EXCLUDE
     )
 
-    install(
-        FILES
-            "${_tensilelite_src}/_tensilelite_client_binding.py"
-            "${_tensilelite_src}/tensilelite_configure_client.py"
-        DESTINATION "${_tensilelite_install_dest}"
-        COMPONENT tests
-    )
-
-    # Scripts used by unit tests
-    install(
-        FILES
-            "${_tensilelite_src}/scripts/aggregate_timing.py"
-            "${_tensilelite_src}/scripts/analyze_timing.py"
-            "${_tensilelite_src}/scripts/check_no_absolute_imports.py"
-            "${_tensilelite_src}/scripts/lcov_dir_summary.py"
-            "${_tensilelite_src}/scripts/memwatch.py"
-            "${_tensilelite_src}/scripts/precommit_affected_tests.py"
-        DESTINATION "${_tensilelite_install_dest}/scripts"
-        COMPONENT tests
-    )
-
-    # Preserve executable permissions on entry points
-    install(
-        PROGRAMS
-            "${_tensilelite_src}/tensilelite/bin/Tensile"
-            "${_tensilelite_src}/tensilelite/bin/TensileCreateLibrary"
-        DESTINATION "${_tensilelite_install_dest}/tensilelite/bin"
-        COMPONENT tests
-    )
-
-    # rocisa Python package — normalize rocisa/rocisa/ to top-level rocisa/
+    if(NOT TARGET _rocisa)
+        message(FATAL_ERROR
+            "HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS requires the in-tree _rocisa target")
+    endif()
     install(
         DIRECTORY "${_tensilelite_src}/rocisa/rocisa/"
         DESTINATION "${_tensilelite_install_dest}/rocisa"
         COMPONENT tests
+        FILES_MATCHING PATTERN "*.py"
         PATTERN "__pycache__" EXCLUDE
-        PATTERN "*.pyc" EXCLUDE
     )
-    # rocisa native extension
-    if(TARGET _rocisa)
-        install(
-            TARGETS _rocisa
-            DESTINATION "${_tensilelite_install_dest}/rocisa"
-            COMPONENT tests
-        )
-    endif()
-    if(TARGET stinkytofu)
-        get_target_property(_hipblaslt_stinkytofu_type stinkytofu TYPE)
+    install(TARGETS _rocisa
+        LIBRARY DESTINATION "${_tensilelite_install_dest}/rocisa" COMPONENT tests
+        RUNTIME DESTINATION "${_tensilelite_install_dest}/rocisa" COMPONENT tests
+    )
+    if(TARGET stinkytofu::stinkytofu)
+        get_target_property(_hipblaslt_stinkytofu_type stinkytofu::stinkytofu TYPE)
+        # Static StinkyTofu is already linked into _rocisa and has no SONAME to stage.
         if(_hipblaslt_stinkytofu_type STREQUAL "SHARED_LIBRARY")
-            install(FILES $<TARGET_FILE:stinkytofu>
+            install(FILES
+                "$<TARGET_FILE:stinkytofu::stinkytofu>"
+                "$<TARGET_SONAME_FILE:stinkytofu::stinkytofu>"
                 DESTINATION "${_tensilelite_install_dest}/rocisa"
                 COMPONENT tests
             )
-            if(NOT WIN32)
-                install(FILES $<TARGET_SONAME_FILE:stinkytofu>
-                    DESTINATION "${_tensilelite_install_dest}/rocisa"
-                    COMPONENT tests
-                )
-            endif()
         endif()
     endif()
 
@@ -1019,7 +1005,6 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
         PATTERN "*.pyc" EXCLUDE
     )
 
-    # pytest config (marker registration, xfail_strict)
     install(
         FILES "${_tensilelite_src}/pytest.ini"
         DESTINATION "${_tensilelite_install_dest}"
@@ -1027,8 +1012,6 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
         OPTIONAL
     )
 
-    # Test filter standardization config consumed by TheRock's pytest_runner.py
-    # to drive quick/standard/comprehensive/full categories from the installed tree.
     install(
         FILES "${_tensilelite_src}/test_categories.yaml"
         DESTINATION "${_tensilelite_install_dest}"
@@ -1300,3 +1283,14 @@ if(HIPBLASLT_VALIDATE_INSTALL)
         endif()
     ")
 endif()
+
+# Every DLL/EXE target defined here needs hipblaslt_add_version_resource (above) unless it
+# is not installed to bin/: samples go to libexec/, the Python extension installs under
+# lib/hipblaslt/rocisa, the TensileLite client and test tools are not shipped there,
+# the JIT tests stay in the build tree, and hipblaslt-c-headers-check is only built.
+rocm_libraries_check_version_resources(
+    DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    EXCLUDE_DIRECTORIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/clients/samples"
+        "${CMAKE_CURRENT_SOURCE_DIR}/clients/tests/jit"
+    EXCLUDE _rocisa tensilelite-client cpu-gemm-driver tensilelite-tests hipblaslt-c-headers-check)
