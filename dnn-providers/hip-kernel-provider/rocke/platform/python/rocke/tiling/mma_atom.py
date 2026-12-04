@@ -113,6 +113,8 @@ class KPack:
         return self.read_bytes // self.atom_bytes
 
     def split(self, b: Any, value: Any, piece_type: Any) -> List[Any]:
+        if self.reads_per_operand > 1:
+            raise ValueError("this KPack joins reads into an operand; use join()")
         if self.ratio == 1:
             return [value]
         from ..core.ir import I64, VectorType
@@ -122,6 +124,8 @@ class KPack:
 
     def permutation(self, atom_k_per_lane: int, groups: int = 4):
         """The K order of the split: `KPermutation.split_read`."""
+        if self.reads_per_operand > 1:
+            raise ValueError("a join KPack keeps the K order: no permutation")
         from .kpack import KPermutation
 
         return KPermutation.split_read(groups, atom_k_per_lane, self.ratio)

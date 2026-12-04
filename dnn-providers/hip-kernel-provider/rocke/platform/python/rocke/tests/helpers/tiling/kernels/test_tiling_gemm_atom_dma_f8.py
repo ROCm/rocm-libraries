@@ -26,13 +26,32 @@ from rocke.tiling.device import DeviceProfile
 
 REG = re.compile(r"\b([vsa])(?:\[(\d+):(\d+)\]|(\d+)\b)")
 BASE = dict(tile_m=128, tile_n=128, waves_m=2, waves_n=2, group_m=8)
+# (shape, cfg, level): "regs" = equal after a consistent register renaming (keeps which value feeds
+# which instruction); "instrs" = equal with register operands removed (the ragged kernel's operand
+# halves land in other registers, so only this level holds).
 CONFIGS = [
-    ((4096, 4096, 4096), select_config(4096, 4096, 4096)),
-    ((2048, 2048, 2048), select_config(2048, 2048, 2048)),
-    ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=2)),
-    ((2048, 2048, 2048), dict(BASE, dma_pos="mix", dma_spread=0.5, dma_waves=2)),
-    ((2000, 1936, 1024), dict(BASE)),
+    ((4096, 4096, 4096), select_config(4096, 4096, 4096), "regs"),
+    ((2048, 2048, 2048), select_config(2048, 2048, 2048), "regs"),
+    ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=2), "regs"),
+    (
+        (2048, 2048, 2048),
+        dict(BASE, dma_pos="mix", dma_spread=0.5, dma_waves=2),
+        "regs",
+    ),
+    ((2000, 1936, 1024), dict(BASE), "instrs"),
 ]
+
+
+def _canon(lines):
+    names = {}
+
+    def sub(m):
+        key = m.group(0)
+        if key not in names:
+            names[key] = f"{m.group(1)}#{sum(1 for k in names if k[0] == m.group(1))}"
+        return names[key]
+
+    return [REG.sub(sub, x) for x in lines]
 
 
 def _build(builder, shape, cfg, tmp_path, name):
@@ -58,17 +77,20 @@ def _build(builder, shape, cfg, tmp_path, name):
     )
 
 
-@pytest.mark.parametrize("shape,cfg", CONFIGS, ids=lambda v: str(v)[:48])
-def test_atom_dma_f8_keeps_the_hot_loop_and_the_resources(shape, cfg, tmp_path):
+@pytest.mark.parametrize("shape,cfg,level", CONFIGS, ids=lambda v: str(v)[:48])
+def test_atom_dma_f8_keeps_the_hot_loop_and_the_resources(shape, cfg, level, tmp_path):
     try:
         loop_c, res_c = _build(build_dma_gemm_f8, shape, cfg, tmp_path, "ctl")
         loop_a, res_a = _build(build_atom_dma_f8, shape, cfg, tmp_path, "atom")
     except FileNotFoundError as exc:  # no llvm-objdump on this host
         pytest.skip(str(exc))
     assert loop_c is not None and loop_a is not None
-    assert [REG.sub("r", x) for x in loop_a.lines] == [
-        REG.sub("r", x) for x in loop_c.lines
-    ]
+    if level == "regs":
+        assert _canon(loop_a.lines) == _canon(loop_c.lines)
+    else:
+        assert [REG.sub("r", x) for x in loop_a.lines] == [
+            REG.sub("r", x) for x in loop_c.lines
+        ]
     assert res_a == res_c
 
 

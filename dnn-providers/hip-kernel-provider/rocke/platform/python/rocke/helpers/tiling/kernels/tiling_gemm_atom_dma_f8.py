@@ -90,6 +90,15 @@ def build_atom_dma_f8(
             f"wave tile must be a multiple of the atom -- {warp_m}x{warp_n}"
         )
     dma_waves = dma_waves or n_waves
+    if not 1 <= dma_waves <= n_waves:
+        # The control builds dma_waves > n_waves; then no wave loads the upper rows of a slot.
+        raise ValueError(
+            f"dma_waves must be in [1, {n_waves}] -- dma_waves={dma_waves}"
+        )
+    if placement is not None and (dma_pos, dma_spread) != ("pre", 0.0):
+        raise ValueError(
+            "pass the DMA placement either as placement= or as dma_pos/dma_spread"
+        )
 
     # One ring slot per operand: rows of tile_k bytes, chunk c of row r at c ^ (r % 8).
     swizzle = XorSwizzle(tile_k, 0, 0)
@@ -137,6 +146,10 @@ def build_atom_dma_f8(
     lds = b.smem_alloc(F16, [ring_a + copy_b.ring_bytes // 2], name_hint="lds")
     a_base = b.smem_addr_of(lds)
     b_base = b.smem_ptr_add(a_base, b.sext(c(copy_a.ring_bytes), I64))
+    if (
+        tile_a.swizzle != tile_b.swizzle
+    ):  # A and B share the lane coordinates of the DMA ops
+        raise ValueError("A and B slots must use the same swizzle")
     lanes = copy_a.lane_coords(b, lane)
     wave_u = b.readfirstlane(wave)
     bound_a = copy_a.bind(

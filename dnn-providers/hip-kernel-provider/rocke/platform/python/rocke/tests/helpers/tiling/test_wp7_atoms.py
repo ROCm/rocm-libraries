@@ -169,3 +169,164 @@ def test_reader_row_permutation_and_offset_gate():
         plain.read(
             NumBuilder(0), "lds", 0, 0, lds_base=32768
         )  # 64 KiB: past the 16-bit field
+
+
+@pytest.mark.parametrize("shift,left", [(0, 1), (1, 1), (0, 0)])
+def test_async_copy_other_swizzles(shift, left):
+    tile = make_lds_tile(64, 64, F16, XorSwizzle(128, shift, left))
+    mover = AsyncLdsTileCopy(tile, 4096, 2, "gfx950", stages=2)
+    seen = set()
+    for wave in range(2):
+        for lane in range(64):
+            b = Num(0)
+            bound = mover.bind(b, mover.lane_coords(b, lane), "rsrc", 0, wave, 0)
+            for voff, lds_const in bound.plan:
+                row, phys = divmod(lds_const + 16 * lane, 128)
+                g_row, g_byte = divmod(voff, 4096)
+                assert row == g_row and phys // 16 == tile.physical_chunk(
+                    row, g_byte // 16
+                )
+                seen.add((row, phys))
+    assert len(seen) == 64 * 8
+
+
+def test_async_copy_refuses_a_swizzle_an_op_moves():
+    with pytest.raises(ValueError, match="period"):  # period 16 rows, an op covers 8
+        AsyncLdsTileCopy(
+            make_lds_tile(64, 64, F16, XorSwizzle(128, 1, 0)), 4096, 2, "gfx950", 2
+        )
+
+
+class OpsRec(Num):
+    def __init__(self):
+        super().__init__(0)
+        self.issued = []
+
+    def sext(self, v, t):
+        return v
+
+    def smem_ptr_add(self, base, off):
+        return base + off
+
+    def async_buffer_load_lds(self, rsrc, dst, voff, soffset, dwords, coherency):
+        self.issued.append((dst, voff, soffset, dwords))
+
+
+def test_async_copy_ops_slot_and_k_terms():
+    tile = f8_slot(128)
+    mover = AsyncLdsTileCopy(tile, 4096, 2, "gfx950", stages=3)
+    b = OpsRec()
+    bound = mover.bind(b, mover.lane_coords(b, 5), "rsrc", 0, 1, 1000)
+    for run in bound.ops(b, 2, 192):
+        run()
+    assert len(b.issued) == mover.ops_per_wave
+    for (dst, voff, soffset, dwords), (v, lds_const) in zip(b.issued, bound.plan):
+        assert dst == 1000 + 2 * mover.slot_bytes + lds_const
+        assert (voff, soffset, dwords) == (v, 192 * 2, 4)
+
+
+class RingRec(Rec):
+    @contextlib.contextmanager
+    def _ctx(self, tag):
+        self.log.append(tag)
+        yield
+        self.log.append("end " + tag)
+
+    def scf_if_else(self, cond, result_types):
+        rec = self
+
+        class Branch:
+            results = ["merged"]
+
+            def __enter__(self):
+                rec.log.append(("ifelse", cond))
+                return rec._ctx("then"), rec._ctx("else")
+
+            def __exit__(self, *a):
+                rec.log.append("end ifelse")
+
+        return Branch()
+
+    def scf_yield(self, *vals):
+        self.log.append("yield")
+
+
+class Acc:
+    type = "acc"
+
+
+def _trip(placement, role=None, n_mfma=8, n_dma=2):
+    b = RingRec()
+    ring = RingPipeline(b, "gfx950", 2, n_dma, placement, role_test=role)
+    ring.prologue(lambda s: [])
+    b.log.clear()
+    ring.begin_trip("k", "s")
+    dma = ring.place_dma([lambda i=i: b.log.append(f"D{i}") for i in range(n_dma)])
+    accs = ring.run_trip(
+        dma,
+        lambda acc: [lambda j=j: b.log.append(f"M{j}") for j in range(n_mfma)],
+        [Acc()],
+    )
+    return b.log, accs
+
+
+def test_ring_mix_spreads_the_dma_like_the_control():
+    log, _ = _trip(RingPlacement("mix", 0.5))
+    body = log[log.index("barrier") + 1 :]
+    # per = max(1, int(8 * 0.5) // 2) = 2: a DMA op after MFMA 2 and 4
+    assert body == ["M0", "M1", "D0", "M2", "M3", "D1", "M4", "M5", "M6", "M7"]
+
+
+def test_ring_post_issues_after_the_last_mfma():
+    log, _ = _trip(RingPlacement("post"))
+    body = log[log.index("barrier") + 1 :]
+    assert body == [f"M{j}" for j in range(8)] + ["D0", "D1"]
+
+
+def test_ring_role_branch_runs_the_dma_in_the_issuing_waves_only():
+    log, accs = _trip(RingPlacement("mix", 0.5), role=lambda: "dma_wave")
+    assert accs == ["merged"]
+    then = log[log.index("then") + 1 : log.index("end then")]
+    other = log[log.index("else") + 1 : log.index("end else")]
+    assert [x for x in then if x.startswith("D")] == ["D0", "D1"]
+    assert [x for x in other if x.startswith("D")] == []
+    assert [x for x in other if x.startswith("M")] == [f"M{j}" for j in range(8)]
+
+
+def test_offset_gate_boundary():
+    tile = f8_slot(128)
+
+    class B(NumBuilder):
+        def smem_load_vN(self, lds, idx, dtype, n):
+            return idx
+
+    reader = MmaOperandReader(tile)
+    assert reader.read(B(0), "lds", 0, 0, lds_base=32767) == 32767  # 65534 bytes: fits
+    with pytest.raises(ValueError, match="ds_read"):
+        reader.read(B(0), "lds", 0, 0, lds_base=32768)
+
+
+def test_join_kpack_has_no_split():
+    with pytest.raises(ValueError, match="join"):
+        KPack(16, 32).split(None, None, None)
+    with pytest.raises(ValueError, match="permutation"):
+        KPack(16, 32).permutation(4)
+
+
+def test_permlane_support_ignores_target_features():
+    assert PermlaneWideStore.supported("gfx950:sramecc+:xnack-")
+
+
+def test_atom_dma_f8_guards():
+    from rocke.helpers.tiling.kernels.tiling_gemm_atom_dma_f8 import build_atom_dma_f8
+    from rocke.tiling.device import DeviceProfile
+
+    dev = DeviceProfile(256, 8)
+    with pytest.raises(ValueError, match="dma_waves"):
+        build_atom_dma_f8(
+            1024, 1024, 1024, device=dev, tile_m=256, tile_n=256, dma_waves=16
+        )
+    with pytest.raises(ValueError, match="placement"):
+        build_atom_dma_f8(
+            1024, 1024, 1024, device=dev, dma_pos="mix", placement=RingPlacement("post")
+        )

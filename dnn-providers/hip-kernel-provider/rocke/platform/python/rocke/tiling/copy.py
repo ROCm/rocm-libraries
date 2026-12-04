@@ -504,6 +504,11 @@ class AsyncLdsTileCopy:
 
     def __post_init__(self) -> None:
         self.g2l.supported(self.target).require()
+        if self.row_bytes > 64 * self.width or (64 * self.width) % self.row_bytes:
+            raise ValueError(
+                f"one DMA op covers 64 lanes x {self.width} bytes; rows of {self.row_bytes} bytes "
+                "must divide it"
+            )
         if self.tile.chunk_elems * self.elem_bytes != self.width:
             raise ValueError(
                 f"one {self.width}-byte chunk per lane, the tile has another chunk size"

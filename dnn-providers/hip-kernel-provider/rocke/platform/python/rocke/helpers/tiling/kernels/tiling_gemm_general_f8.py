@@ -633,6 +633,9 @@ def run_general_f8(
     if cfg.pop("atom", False):
         from .tiling_gemm_atom_dma_f8 import build_atom_dma_f8 as builder
 
+        # The die count comes from the device profile; `schedule` is unused by both builders.
+        cfg.pop("xcds", None)
+        cfg.pop("schedule", None)
         if "device" not in cfg:
             from rocke.dispatch.device_profile import device_profile
             from rocke.runtime.hip_module import get_device_arch

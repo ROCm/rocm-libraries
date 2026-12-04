@@ -19,12 +19,25 @@ into passes of N columns when the LDS buffer is smaller than the padded tile.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 from typing import Any, Callable, List, Sequence
 
 from .sync import barrier
 
 __all__ = ["cast", "AccLayout", "DirectStore", "LdsStagedStore"]
+
+
+@functools.lru_cache(maxsize=None)
+def _permlane_ok(gfx: str) -> bool:
+    from ..core.arch import domain
+
+    for flavor in domain.committed_flavors():
+        column = domain.load(flavor)
+        cell = column.lookup("amdgcn.permlane32.swap", gfx) if column else None
+        if cell is not None and cell.status == "ok":
+            return True
+    return False
 
 
 def cast(b: Any, value: Any, dtype: Any) -> Any:
@@ -264,15 +277,10 @@ class PermlaneWideStore:
     def supported(target: Any) -> bool:
         """Whether `llvm.amdgcn.permlane32.swap` compiles for `target`: the arch-domain table
         (`core.arch.domain`) says `ok` for it in at least one committed LLVM flavor."""
-        from ..core.arch import domain
-
         gfx = target if isinstance(target, str) else target.gfx
-        for flavor in domain.committed_flavors():
-            column = domain.load(flavor)
-            cell = column.lookup("amdgcn.permlane32.swap", gfx) if column else None
-            if cell is not None and cell.status == "ok":
-                return True
-        return False
+        return _permlane_ok(
+            gfx.split(":")[0]
+        )  # drop target features such as ":sramecc+"
 
     @staticmethod
     def row_permutation(b: Any, r16: Any) -> Any:
