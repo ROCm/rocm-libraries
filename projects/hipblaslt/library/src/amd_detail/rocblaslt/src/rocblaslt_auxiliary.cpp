@@ -981,13 +981,11 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
         problem.alpha = alphaTmp;
     }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
     problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle ? handle->device_comm_world : 0;
     problem.fused_a2a_rank      = handle ? handle->device_comm_rank : 0;
     problem.fused_a2a_peer_flag = handle ? handle->device_comm_peer_flags : nullptr;
-#endif
 
     return problem;
 }
@@ -2434,13 +2432,12 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 // Stored as a non-owning handle. The stage-level validation lives in the
                 // hipBLASLt C-API layer, which is where the descriptor's contents are visible.
-                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtExperimentalFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    const hipblasLtExperimentalFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_epilogue = fused;
                 }
@@ -2451,9 +2448,9 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                 }
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
-                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtExperimentalFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    const hipblasLtExperimentalFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_prologue = fused;
                 }
@@ -2463,7 +2460,6 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
-#endif
             case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
                 // Stored as a non-owning pointer. The caller's hipblasLtEmulationDesc_t
                 // must outlive every matmul call that uses this descriptor.
@@ -2921,11 +2917,10 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 }
                 memcpy(buf, &matmulDesc->uniform_summation_order, sizeof(int32_t));
                 break;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
+                if(sizeInBytes < sizeof(const hipblasLtExperimentalFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_epilogue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
@@ -2934,15 +2929,14 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
+                if(sizeInBytes < sizeof(const hipblasLtExperimentalFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_prologue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->fused_prologue, sizeof(matmulDesc->fused_prologue));
                 break;
-#endif
             case ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
@@ -3322,7 +3316,6 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
             handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, algo->max_workspace_bytes);
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3330,7 +3323,6 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
             return gate;
         if(fused_a2a_lacks_sdma_queues(prob))
             return rocblaslt_status_invalid_value;
-#endif
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
 
         if(status != rocblaslt_status_success)
@@ -3453,7 +3445,6 @@ rocblaslt_status
             return rocblaslt_status_success;
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
         {
             if(dummy_bias_address)
@@ -3469,7 +3460,6 @@ rocblaslt_status
             *returnAlgoCount = 0;
             return rocblaslt_status_success;
         }
-#endif
 
         // Before the file lookup, so it is reported whether or not a row answers.
         if(rocblaslt::OnlineTuner::getInstance().enabled())

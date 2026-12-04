@@ -22,6 +22,8 @@ namespace
         // literal revision they wrote their code for.
         EXPECT_EQ(hipblasLtExperimentalGetFeatureRevision("PARTITIONED_GEMM"),
                   HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM);
+        EXPECT_EQ(hipblasLtExperimentalGetFeatureRevision("GEMM_A2A"),
+                  HIPBLASLT_EXPERIMENTAL_GEMM_A2A);
     }
 
     TEST(ExperimentalApiSmoke, UnknownFeatureHasRevisionZero)
@@ -40,6 +42,16 @@ namespace
                      static_cast<int>(HIPBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT)})
         {
             EXPECT_EQ(e & HIPBLASLT_EXPERIMENTAL_ENUM_BIT, 0);
+        }
+    }
+
+    TEST(ExperimentalApiSmoke, ExperimentalMatmulDescAttributesUseTheExperimentalBit)
+    {
+        EXPECT_EQ(static_cast<int>(HIPBLASLT_MATMUL_DESC_MAX) & HIPBLASLT_EXPERIMENTAL_ENUM_BIT, 0);
+        for(int a : {static_cast<int>(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE),
+                     static_cast<int>(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE)})
+        {
+            EXPECT_NE(a & HIPBLASLT_EXPERIMENTAL_ENUM_BIT, 0);
         }
     }
 }

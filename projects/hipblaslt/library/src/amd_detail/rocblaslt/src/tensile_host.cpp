@@ -49,8 +49,6 @@
 #include "tensile_host.hpp"
 #include "tuning_scratch.hpp"
 
-#include <hipblaslt/hipblaslt-opt-in-features.h>
-
 #ifdef HIPBLASLT_USE_ROCROLLER
 #include "rocroller_host.hpp"
 #endif
@@ -68,9 +66,7 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/Debug.hpp>
 #include <Tensile/EmbeddedLibrary.hpp>
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 #include <Tensile/FusedA2AKernArg.hpp>
-#endif
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/PlaceholderLibrary.hpp>
@@ -119,7 +115,6 @@
 
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 // Declared in rocblaslt-auxiliary.h, and defined here because this is the only
 // translation unit that may name the constant it forwards. Reporting the
 // kernel's own number is what keeps the flag region defined in one place; the
@@ -135,11 +130,10 @@ size_t rocblaslt_device_comm_flag_block_bytes(void)
 // the handle, so it cannot be fetched at runtime the way the block size above is.
 // That leaves two independent declarations of one number, which is what this
 // reconciles.
-static_assert(HIPBLASLT_DEVICE_COMM_MAX_WORLD == TensileLite::FUSED_A2A_MAX_RANKS,
+static_assert(HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD == TensileLite::FUSED_A2A_MAX_RANKS,
               "the communicator's maximum world and the kernarg ABI's rank slot count have "
               "diverged: peer slots would be allocated for ranks the kernel cannot address, or "
               "the kernel would scan slots the host never filled");
-#endif
 
 RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     trans_a,
                                                          hipblasOperation_t     trans_b,
@@ -719,7 +713,6 @@ namespace
         }
     }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     TensileLite::FusedA2A toTensileFusedA2A(RocblasltFusionInfo::Mode mode)
     {
         switch(mode)
@@ -745,13 +738,13 @@ namespace
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
     // for A2AGemm rank j's B, except this rank's own entry, which is its gather
     // buffer.
-    std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD>
+    std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD>
         fusedA2ABufferTable(const RocblasltFusionInfo&         info,
                             const RocblasltContractionProblem& prob)
     {
         const size_t world
-            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_DEVICE_COMM_MAX_WORLD);
-        std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD> table = {};
+            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD);
+        std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD> table = {};
         if(info.mode != RocblasltFusionInfo::Mode::A2AGemm)
         {
             if(info.a2aRecvPtrs != nullptr)
@@ -764,7 +757,6 @@ namespace
             table[prob.fused_a2a_rank] = info.a2aGatherBuffer;
         return table;
     }
-#endif
 
     /// Shared scale-mode mapping for problem construction and updates.
     inline void setTensileScaleAB(const RocblasltContractionProblem&   prob,
@@ -2467,7 +2459,6 @@ namespace
         tensileProblem.setScaleC(compute_type);
         tensileProblem.setScaleD(compute_type);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
@@ -2475,7 +2466,6 @@ namespace
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
         }
-#endif
 
         // set Actvation
         tensileProblem.setActivationType(is_act_enabled(prob.epilogue)
@@ -2825,7 +2815,6 @@ namespace
         tensileProblem.setScaleC(compute_type);
         tensileProblem.setScaleD(compute_type);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
@@ -2839,7 +2828,6 @@ namespace
             tensileProblem.setFusedA2AExtent(0);
             tensileProblem.setWorld(1);
         }
-#endif
 
         // set Actvation
         tensileProblem.setActivationType(is_act_enabled(prob.epilogue)
@@ -3149,7 +3137,6 @@ namespace
             inputs.beta           = static_cast<float>(std::get<hipblasLtHalf>(inputs.beta));
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         // Device-side fused-A2A operands.
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
@@ -3164,7 +3151,6 @@ namespace
             inputs.fusedA2AMyRank  = prob.fused_a2a_rank;
             inputs.fusedA2ADrain   = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
         }
-#endif
 
         return inputs;
     }
@@ -4320,12 +4306,10 @@ void initTensileGemmData(rocblaslt_handle       handle,
 
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob)
 {
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Do not use rocRoller for a fused all-to-all
     RocblasltFusionInfo fusedInfo;
     if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         return false;
-#endif
 
     // Do not use rocRoller for FP4 A + FP4 B with pre-swizzled (shuffled) scale layout
     bool isFp4A = (prob.a_type == static_cast<hipDataType>(HIP_R_4F_E2M1));
@@ -5282,13 +5266,8 @@ namespace
     // coordinate a search between them.
     bool isFusedAllToAll(const RocblasltContractionProblem& prob)
     {
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo info;
         return rocblaslt_resolve_fused_a2a(prob, info);
-#else
-        static_cast<void>(prob);
-        return false;
-#endif
     }
 
     /**

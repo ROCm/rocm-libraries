@@ -39,6 +39,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_off_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_partitioned_gemm_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk5_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_multistream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
@@ -86,6 +87,7 @@ if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
     )
 endif()
 
@@ -99,9 +101,8 @@ if(HIPBLASLT_BUILD_SHARED_LIBS AND NOT HIPBLASLT_ENABLE_COVERAGE)
     )
 endif()
 
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     target_sources(hipblaslt-test PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_multiprocess_gtest.cpp
     )
 endif()

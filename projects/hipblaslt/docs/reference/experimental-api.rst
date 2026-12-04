@@ -85,6 +85,10 @@ are declared in their feature's header with ``HIPBLASLT_EXPERIMENTAL_ENUM_BIT`` 
 passed to the existing stable functions, for example ``hipblasLtMatmulDescSetAttribute``. When an
 experimental enumerator graduates, it is assigned a new value in the stable enum.
 
+In C++, such a value lies outside the range of the stable enum's own enumerators, so it is not a
+constant expression of the enum type. Pass it to functions, or compare it at run time; a ``case``
+label or a ``constexpr`` variable of the enum type does not compile.
+
 Experimental enumerator values are never renumbered or reused, even after the enumerator is
 removed. ``HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER`` records the highest value ever assigned and
 only increases. A removed value is rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. The mark is
@@ -240,3 +244,72 @@ rules.
     :private-members:
 
 .. doxygenenum:: hipblaslt_experimental::SplitDim
+
+Experimental feature GEMM_A2A
+-----------------------------
+
+``GEMM_A2A`` fuses an all-to-all across the ranks of a device communicator into a GEMM, so the
+collective needs no kernel or staging buffer of its own. Its epilogue,
+``HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX``, sends a leading run of D's feature
+positions to the ranks' receive buffers from the GEMM's store path. Its prologue,
+``HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX``, gathers this rank's block of B from every
+peer before the main loop. The data moves on copy-engine (SDMA) queues that the caller creates
+and passes in. The device library carries fused kernels for gfx950 with BF16 data; for any other
+fused matmul, ``hipblasLtMatmulAlgoGetHeuristic`` finds no algorithm.
+
+Every rank of a group does the following on its own handle:
+
+#. Allocate its flag region, of ``hipblasLtExperimentalDeviceCommFlagBytes`` bytes, make the
+   regions of all ranks addressable from every rank (HIP IPC, RCCL symmetric windows or rocSHMEM),
+   and register them once with ``hipblasLtExperimentalSetDeviceComm``.
+#. Create a fusion descriptor with ``hipblasLtExperimentalFusionCreate``, add the epilogue or
+   prologue stage, and set its attributes with ``hipblasLtExperimentalFusionSetAttribute``.
+#. Attach the descriptor to the matmul descriptor through
+   ``HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE`` or
+   ``HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE``, then call
+   ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` as usual. Every rank of the group
+   launches the same matmul.
+
+The two attributes are experimental values of ``hipblasLtMatmulDescAttributes_t`` (see
+`Experimental enumerators`_). ``clients/samples/30_hipblaslt_a2a_sdma`` runs the whole sequence
+with real SDMA queues across processes, including the revision checks, and
+``hipblaslt-bench-a2a`` benchmarks it. Both create their queues through ``hsakmt``, so they build
+only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
+``-DHIPBLASLT_ENABLE_A2A_SDMA_SAMPLE=ON``).
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_GEMM_A2A
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE
+
+.. doxygenenum:: hipblasLtExperimentalFuseableEpilogue_t
+
+.. doxygenenum:: hipblasLtExperimentalFuseablePrologue_t
+
+.. doxygenenum:: hipblasLtExperimentalFusionAttribute_t
+
+.. doxygenenum:: hipblasLtExperimentalA2ACompletionMode_t
+
+.. doxygenstruct:: hipblasLtExperimentalSdmaQueue_t
+    :members:
+
+.. doxygentypedef:: hipblasLtExperimentalFusionDescriptor_t
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD
+
+.. doxygendefine:: HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_FLAG_ALIGNMENT
+
+.. doxygenfunction:: hipblasLtExperimentalDeviceCommFlagBytes
+
+.. doxygenfunction:: hipblasLtExperimentalSetDeviceComm
+
+.. doxygenfunction:: hipblasLtExperimentalFusionCreate
+
+.. doxygenfunction:: hipblasLtExperimentalFusionAddEpilogue
+
+.. doxygenfunction:: hipblasLtExperimentalFusionAddPrologue
+
+.. doxygenfunction:: hipblasLtExperimentalFusionSetAttribute
+
+.. doxygenfunction:: hipblasLtExperimentalFusionDestroy

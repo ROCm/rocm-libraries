@@ -380,8 +380,9 @@ variables control these checks:
 
 All tiers exclude `*known_bug*`. Multi-GPU coverage is narrow: the `*multi_gpu*` cases run on a
 gfx950 node with two HIP devices in Math CI's `precheckin` on pull requests. They are the fused
-GEMM plus all-to-all cases, built only with `HIPBLASLT_ENABLE_GEMM_A2A_FUSION` (off by default),
-and the experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
+GEMM plus all-to-all cases, which create SDMA queues through `hsakmt` and so are built only with
+`HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS` (off by default; `invoke build --a2a-sdma-clients`), and the
+experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
 two partitions of a GPU in DPX mode if there is one, and otherwise two devices that can reach each
 other's memory; the first of them prints which pair it uses.
 
