@@ -36,22 +36,6 @@ namespace hipdnn_corpus_gen
 /// Whether a problem point is admissible; in production, whether the engine accepts it.
 using ProblemOracle = std::function<bool(const ProblemPoint&)>;
 
-/// A point every oracle admits, i.e. a corpus on which several engines can be compared.
-/// Short-circuits at the first refusal.
-inline ProblemOracle allOf(std::vector<ProblemOracle> oracles)
-{
-    return [oracles = std::move(oracles)](const ProblemPoint& point) {
-        for(const auto& admits : oracles)
-        {
-            if(!admits(point))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-}
-
 /// Search limits, identical in meaning for every operation.
 struct ExplorationRequest
 {

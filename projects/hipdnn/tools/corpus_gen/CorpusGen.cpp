@@ -1740,19 +1740,13 @@ int runGenerator(const std::vector<std::string>& args)
         askedEngines.insert(
             askedEngines.end(), options.alsoEngineIds.begin(), options.alsoEngineIds.end());
         const auto everyEngine = [&](int64_t maxBytes) {
-            std::vector<hipdnn_corpus_gen::ProblemOracle> each;
-            each.reserve(askedEngines.size());
-            for(const auto id : askedEngines)
-            {
-                each.push_back(hipdnn_corpus_gen::makeCorpusOracle(handle,
-                                                                   id,
-                                                                   metadata,
-                                                                   &result.buildFailures,
-                                                                   &result.firstBuildError,
-                                                                   maxBytes,
-                                                                   &timing));
-            }
-            return hipdnn_corpus_gen::allOf(std::move(each));
+            return hipdnn_corpus_gen::makeCorpusOracle(handle,
+                                                       askedEngines,
+                                                       metadata,
+                                                       &result.buildFailures,
+                                                       &result.firstBuildError,
+                                                       maxBytes,
+                                                       &timing);
         };
         const auto oracle = everyEngine(/*maxBytes=*/0);
         const auto searchOracle = everyEngine(options.maxBytes);
