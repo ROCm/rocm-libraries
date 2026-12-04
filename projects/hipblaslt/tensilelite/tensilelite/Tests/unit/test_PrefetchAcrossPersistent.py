@@ -2339,6 +2339,13 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert sol.get("Valid") and asm, capsys.readouterr().out
     assert (sol["NumThreads"] == sol["WavefrontSize"]) == single_wave
     close = asm.split("label_PersistentLoopClose:", 1)[1].split("label_KernelEnd:", 1)[0]
+    if not vector:
+        # No LDS in the store path: the handoff follows the summation, with its local
+        # fence on every tile (test_cluster_tile_close_arrive_follows_the_last_lds_read).
+        assert not re.search(r"s_wait_dscnt|s_barrier_", close)
+        close = asm[re.search(r"^label_Summation_End\w*:", asm, re.M).end():]
+        close = close[:re.search(r"^label_PersistentMC_SkipEarlyTileArrive\w*:", close, re.M).end()]
+        close = close[close.rindex("\n", 0, close.index("finish the tile's LDS reads")) + 1:]
     # One local fence serves compute, epilogue and cluster arrival. It must
     # precede the cluster signal; debug/epilogue also retain it on exhaustion.
     # Debug keeps the local fence even with one wave, but skips cluster arrival.
@@ -2351,8 +2358,10 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert close.count("s_cmp_ge_u32") == 1
     target = re.search(r"s_cbranch_scc1\s+(label_\w+)", close).group(1)
     exhausted = close[:guard] + close[close.index(target + ":"):]
-    assert exhausted.count("s_wait_dscnt 0") == int(debug or vector)
-    assert exhausted.count("s_barrier_wait -1") == int(debug or vector)
+    # The fence also runs on the last tile, at the close for the vector epilogue
+    # and for debug, which re-enters after it, and after the summation otherwise.
+    assert exhausted.count("s_wait_dscnt 0") == 1
+    assert exhausted.count("s_barrier_wait -1") == 1
     assert "s_barrier_signal -3" not in exhausted
     assert "s_wait_tensorcnt" not in close
 
@@ -2378,6 +2387,33 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
         entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
         assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
     assert "restore current PersistentPhantomTile after PAP" in asm
+
+
+@pytest.mark.parametrize("pap", [0, 1])
+def test_cluster_tile_close_arrive_follows_the_last_lds_read(_gp_gfx1250, gfx1250_iim, assembler, capsys, pap):
+    """The tile-close arrive tells the peers that this workgroup no longer reads the
+    LDS their next-tile multicast loads write. With no LDS access in the store path
+    it comes right after the summation, ahead of the store, and the close has none;
+    a store that stages bias through LDS keeps it at the close."""
+    common = dict(_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=pap,
+                  ForceDisableShadowInit=True, ClusterLocalRead=0)
+    for bias in (0, 1):
+        _, asm = _emit_asm(gfx1250_iim, assembler, **dict(common, ProblemType=dict(_BF16_VECTOR_EPILOGUE, UseBias=bias)))
+        assert asm, capsys.readouterr().out
+        close = asm[re.search(r"^label_PersistentLoopClose:", asm, re.M).end():]
+        store = asm[re.search(r"^label_Summation_End\w*:", asm, re.M).end():]
+        arrive = r"s_barrier_signal -3\s*// cluster_barrier signal \(arrive\)"
+        if bias:
+            assert re.search(arrive, close) and not re.search(arrive, store[:store.index("label_PersistentLoopClose:")])
+        else:
+            assert not re.search(arrive, close)
+            assert re.search(arrive, store).start() < store.index("buffer_store")
+    if not pap:
+        # StreamK cluster alpha-zero non-owners branch from the tile start to the close,
+        # past the summation, so their arrive stays at the close.
+        _, asm = _emit_asm(gfx1250_iim, assembler, **dict(common, StreamKForceDPOnly=0))
+        assert asm, capsys.readouterr().out
+        assert re.search(arrive, asm[re.search(r"^label_PersistentLoopClose:", asm, re.M).end():])
 
 
 @pytest.mark.parametrize("wave_group", [[2, 1], [2, 2]], ids=["4-waves", "8-waves"])
