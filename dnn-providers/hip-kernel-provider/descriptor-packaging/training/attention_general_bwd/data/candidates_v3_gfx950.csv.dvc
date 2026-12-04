@@ -1,0 +1,6 @@
+outs:
+- md5: 15d4ae14aed412e102c82813c9384e3a
+  size: 13000694
+  hash: md5
+  path: candidates_v3_gfx950.csv
+  remote: ingestor

@@ -1,7 +1,0 @@
-outs:
-- md5: 38c7f6d1b8698a08a2e3b3b33e58dfe3.dir
-  size: 2497395
-  nfiles: 3
-  hash: md5
-  path: store_v2_gfx942
-  remote: ingestor

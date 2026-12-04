@@ -4,14 +4,15 @@ What it takes to retrain or re-judge the trained main-slot rankers of
 `hipkernel:AttentionGeneralBwd` (the models under
 `src/engines/kernel_ingestor_engine/descriptors/rocKE/attention_general_bwd/heuristics/`).
 The engine README describes the ranker; this directory holds what made it. It carries no
-timings or perf numbers (rocKE rules keep perf evidence out of the repository): the data is
-the raw measurements the models were trained on, and the scripts print their results when run.
+timings or perf numbers (rocKE rules keep perf evidence out of public artifacts): the labeled
+sweep data the models were trained on is not published, and the scripts print their results
+when run on data you measure or are given.
 
 | Where | What |
 | --- | --- |
 | `scripts/` | graph generator, sweep driver, training, held-out listing, offline and runtime judging |
 | `heldout/` | the graphs each shipped model was held out on (git, no timings) |
-| `data/*.dvc` | the graph sets, merged sweep CSVs and `uhd_gen` dataset stores (DVC, remote `ingestor`) |
+| `data/*.dvc` | the graph sets and the candidate lists, without timings (DVC, remote `ingestor`) |
 
 ## What the shipped models were trained on
 
@@ -20,22 +21,21 @@ the raw measurements the models were trained on, and the scripts print their res
 | Run name (`train.py` first argument) | `v2_gfx942` | `v3_gfx950` |
 | UHD id | `10c3f054-934d-4c8d-98ca-f8c9111c8009` | `8b6c4f63-6c5a-4206-941a-da5c14a10aff` |
 | `model.bin` md5 | `9a8f1a23b48d66f1d12a3f51f2d1f49f` | `d64a0eee5491dfe8a3957b3f8df65e7c` |
-| Dataset store | `data/store_v2_gfx942` | `data/store_v3_gfx950` |
-| Merged sweep CSV (the store's input) | `data/merged_v2_gfx942.csv` | `data/merged_v3_gfx950.csv` |
+| Candidate list (no timings) | `data/candidates_v2_gfx942.csv` | `data/candidates_v3_gfx950.csv` |
 | Graphs / measured rows | 2672 / 4075 | 4672 / 9043 |
 | Held-out graphs (all / with more than one candidate) | 700 / 254 | 1202 / 663 |
 | Held-out list | `heldout/heldout_v2_gfx942.tsv` | `heldout/heldout_v3_gfx950.tsv` |
 | Extra features beyond `train.py`'s default list | `main.mask_class`, `main.main_block_n`, `main.tuning_key`, `q.numel`, `k.numel` | `main.mask_class` |
 
 Both models are `tree_data`, trained with `--eval-fraction 0.25 --seed 20261118`, target
-`robustMeanMs` (min), main slot only. The dataset stores are what `uhd_gen dataset add`
-produced from the merged CSV; the merged CSV is every sweep CSV of the sets below with THD,
+`robustMeanMs` (min), main slot only. The labeled dataset is what `uhd_gen dataset add`
+produced from the merged sweep CSV; that CSV is every sweep CSV of the sets below with THD,
 empty and duplicate graphs dropped (none were).
 
 ### Graph sets
 
 Each tarball holds `graphs/<problem>.fb` (flatbuffer graphs, the file name is the dataset's
-`problem` column) and the generator's manifest. Every graph of the merged CSVs is in exactly
+`problem` column) and the generator's manifest. Every graph of the candidate lists is in exactly
 one set.
 
 | Set (`data/`) | Arch | How it was made |
@@ -71,12 +71,17 @@ content depends on the engine and plugin build that filtered them.
   (`projects/hipdnn/tools/uhd_gen`); `census_graphs.py` imports rocKE's Python from this
   checkout.
 
-### Reproduction check
+### What is not published
 
-Running step 4 below on the tracked merged CSVs, with the tool revisions above, gives a
-`model.bin` with the same md5 as the shipped one on both arches and the same held-out lists
-as `heldout/`. A retrain mints a new UHD id each time (the id is not derived from the model),
-so compare `model.bin`, not the id.
+The merged sweep CSVs and the `uhd_gen` dataset stores carry the measured `*Ms` labels, so
+they are not in the repository. `data/candidates_*.csv` is the same table without the latency
+columns (`minTimeMs`, `avgTimeMs`, `robustMeanMs`, `stddevMs`), the within-graph `rank` and the
+timing-run columns (`iters`, `converged`): it names every graph, candidate kernel, validity
+verdict and workspace size of the shipped runs. A retrain needs fresh timings (step 3) or the
+labeled CSVs from the rocKE owners. The held-out lists in `heldout/` are seed-determined from
+the graph keys, so they hold for any data over the same graphs. A retrain mints a new UHD id
+each time (the id is not derived from the model), and `model.bin` is not expected to match the
+shipped md5 unless the same labeled CSV and package versions are used.
 
 ## Recipe
 
@@ -94,10 +99,10 @@ scheduler; `train.py` is CPU only.
    single-file tool: `scripts/graph_json_to_fb.cpp` includes the hipDNN flatbuffers SDK's
    `utilities/json/Graph.hpp` and nlohmann/json).
 3. Time every candidate: `HIPDNN_BUILD=BUILD scripts/sweep.sh <arch> <out> --corpus <set dir>`
-   writes one CSV per graph. (The raw sweep directories of the shipped runs are not stored: the
-   merged CSVs hold every row that was used.)
+   writes one CSV per graph. (The raw sweep directories of the shipped runs are not stored, and
+   neither are the labeled merged CSVs.)
 4. Train: `scripts/train.py <name> <arch> --work <dir> --build BUILD --merged
-   data/merged_<name>.csv --extra-features ...` (or `--sweeps <sweep dir>...` to merge fresh
+   <merged CSV> --extra-features ...` (or `--sweeps <sweep dir>...` to merge fresh
    sweeps). Use `OMP_NUM_THREADS=<cores>` on a compute node; the model is `<dir>/out/model`.
    `train.py`'s header lists the extra features of the shipped runs.
 5. Held-out graphs: `scripts/heldout_ids.py <dir> > heldout.tsv`. The split is a seeded
