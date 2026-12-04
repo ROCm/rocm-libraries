@@ -989,16 +989,19 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                               "LDS reads");
                 static_assert(!kMx || kMxScaleLdsActive,
                               "kReadAhead: MX scales staged in LDS (Policy::kMxScaleLds)");
-                using WarpGemm            = typename BlockGemm::WarpGemm;
-                constexpr index_t kKAtom  = WarpGemm::kK;
-                constexpr index_t kAtoms  = KPerBlock / kKAtom;
-                constexpr index_t kMI     = BlockGemm::MIterPerWarp;
-                constexpr index_t kNI     = BlockGemm::NIterPerWarp;
-                constexpr index_t kHalf   = kNI / 2;
+                using WarpGemm           = typename BlockGemm::WarpGemm;
+                constexpr index_t kKAtom = WarpGemm::kK;
+                constexpr index_t kAtoms = KPerBlock / kKAtom;
+                constexpr index_t kMI    = BlockGemm::MIterPerWarp;
+                constexpr index_t kNI    = BlockGemm::NIterPerWarp;
+                // B halves: kH0 = ceil(kNI / 2) iterations, then kH1 = floor(kNI / 2); with an odd
+                // kNI (e.g. 7 for 224-wide 2x2-wave tiles) the first half is one wider
+                constexpr index_t kH0     = (kNI + 1) / 2;
+                constexpr index_t kH1     = kNI / 2;
                 constexpr index_t kAFragM = MPerBlock / kMI;
                 constexpr index_t kBFragN = NPerBlock / kNI;
-                static_assert(kNI % 2 == 0 && kAtoms >= 1 && KPerBlock % kKAtom == 0,
-                              "kReadAhead: an even N iteration count, whole K atoms");
+                static_assert(kNI >= 2 && kAtoms >= 1 && KPerBlock % kKAtom == 0,
+                              "kReadAhead: at least two N iterations, whole K atoms");
 
                 // stage f's fill (tile t into stage t % 2) from its issuers, whose DRAM windows
                 // then move two K tiles on
@@ -1086,7 +1089,9 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // bit (MATRIX_SCALE_ROW1), so half the scale registers are live.
                 constexpr bool kPackSc = kMx && Policy::kReadAheadPackScales;
                 constexpr index_t kSA  = kPackSc ? kMI / 2 : kMI;
-                constexpr index_t kSB  = kPackSc ? kNI / 2 : kNI;
+                // B scales are packed only for an even kNI (word q: iterations q and q + kNI / 2)
+                constexpr bool kPackScB = kPackSc && (kNI % 2 == 0);
+                constexpr index_t kSB   = kPackScB ? kNI / 2 : kNI;
                 static_assert(!kPackSc || (kMI % 2 == 0 && get_warp_size() == 32),
                               "kReadAheadPackScales: wave32, an even iteration count");
                 struct AtomScales
@@ -1111,7 +1116,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     }
                 }();
                 const index_t pk_b_word0 = [&]() -> index_t {
-                    if constexpr(kPackSc)
+                    if constexpr(kPackScB)
                     {
                         using St              = remove_cvref_t<decltype(scales)>;
                         constexpr index_t kSK = St::kThreadB / kNI;
@@ -1141,9 +1146,18 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             // one load per packed word, at the per-lane base set up once
                             static_for<0, kSA, 1>{}(
                                 [&](auto q) { r.a[q] = st[pk_a_word0 + q.value * kSK + ki]; });
-                            static_for<0, kSB, 1>{}([&](auto q) {
-                                r.b[q] = st[St::kWordsA + pk_b_word0 + q.value * kSK + ki];
-                            });
+                            if constexpr(kPackScB)
+                            {
+                                static_for<0, kSB, 1>{}([&](auto q) {
+                                    r.b[q] = st[St::kWordsA + pk_b_word0 + q.value * kSK + ki];
+                                });
+                            }
+                            else
+                            {
+                                static_for<0, kNI, 1>{}([&](auto n) {
+                                    r.b[n] = st[St::kWordsA + scales.b_word0 + n.value * kSK + ki];
+                                });
+                            }
                         }
                         else
                         {
@@ -1283,13 +1297,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         },
                         number<kMI / 2>{});
                 };
-                // B fragments n0 .. n0 + kHalf - 1
+                // B fragments of half h: n = h * kH0 + j, j < (h ? kH1 : kH0)
                 auto rd_b_half = [&](auto s, auto k, auto h) {
+                    constexpr index_t kHn = decltype(h)::value ? kH1 : kH0;
                     return generate_tuple(
                         [&](auto j) {
-                            return rd_b(s, k, number<decltype(h)::value * kHalf + j.value>{});
+                            return rd_b(s, k, number<decltype(h)::value * kH0 + j.value>{});
                         },
-                        number<kHalf>{});
+                        number<kHn>{});
                 };
 
                 fp32x8_t acc[kMI][kNI];
@@ -1311,7 +1326,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         const int32_t scale_a = sc.a[mi % kSA];
                         const int32_t scale_b = sc.b[ni % kSB];
                         constexpr int kSelA   = kPackSc ? mi / kSA : 0;
-                        constexpr int kSelB   = kPackSc ? ni / kSB : 0;
+                        constexpr int kSelB   = kPackScB ? ni / kSB : 0;
 #if defined(__gfx125__)
                         // fp8 (e4m3) A and B, E8M0 scales, as WmmaTraits' scaled intrinsic;
                         // with the warp GEMM's transposed C, B and its scales go first (as
@@ -1373,7 +1388,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     ignore = b;
                 };
                 // the WMMAs of one half of the N iterations (B-outer, as rocKE's loop)
-                // bh: the kHalf B fragments of half h
+                // bh: the B fragments of half h (kH0 or kH1)
                 // WMMAs lo .. hi - 1 of half h, in its (j, m) order
                 auto wmma_half_range = [&](auto h,
                                            auto k,
@@ -1382,12 +1397,13 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                            const auto& sc,
                                            auto lo,
                                            auto hi) {
-                    static_for<0, kHalf, 1>{}([&](auto j) {
+                    constexpr index_t kHn = decltype(h)::value ? kH1 : kH0;
+                    static_for<0, kHn, 1>{}([&](auto j) {
                         static_for<0, kMI, 1>{}([&](auto m) {
                             constexpr index_t idx = j.value * kMI + m.value;
                             if constexpr(decltype(lo)::value <= idx && idx < decltype(hi)::value)
                             {
-                                constexpr auto n = number<decltype(h)::value * kHalf + j.value>{};
+                                constexpr auto n = number<decltype(h)::value * kH0 + j.value>{};
                                 wmma(m, n, k, a[m], bh[j], sc);
                             }
                         });
@@ -1395,7 +1411,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 };
                 auto wmma_half =
                     [&](auto h, auto k, const auto& a, const auto& bh, const auto& sc) {
-                        wmma_half_range(h, k, a, bh, sc, number<0>{}, number<kHalf * kMI>{});
+                        constexpr index_t kHn = decltype(h)::value ? kH1 : kH0;
+                        wmma_half_range(h, k, a, bh, sc, number<0>{}, number<kHn * kMI>{});
                     };
 
                 // Policy::kReadAheadGl2Dist = D > 0: at the top of K tile t every wave of the
@@ -1788,7 +1805,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 // too) after the second half's WMMAs, or, in the K atom before
                                 // the tile's last (whose reads are drained before the barrier),
                                 // Policy::kReadAheadLateAt WMMAs into it when that is >= 0.
-                                constexpr index_t kW = kHalf * kMI;
+                                constexpr index_t kW = kH1 * kMI; // half 1
                                 constexpr index_t kAt =
                                     (Policy::kReadAheadLateAt >= 0 && s.value + 2 == kAtoms)
                                         ? (Policy::kReadAheadLateAt < kW ? Policy::kReadAheadLateAt

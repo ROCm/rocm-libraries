@@ -1092,7 +1092,7 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
             if(ts_buf[wg * ck_tile::kExpTsSlots] != 0)
             {
                 std::printf("TS %d", wg);
-                for(int i = 0; i < 8; ++i)
+                for(int i = 0; i < ck_tile::kExpTsSlots; ++i)
                     std::printf(" %llu", ts_buf[wg * ck_tile::kExpTsSlots + i]);
                 std::printf("\n");
             }
@@ -1186,6 +1186,20 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
     {
         if constexpr(TdmEpi && std::is_same_v<CDataType, ck_tile::bf16_t>)
         {
+#if defined(CK_EX55_W2X2_224) // SCRATCH: 224-wide 2x2-wave tiles (7 N iterations per wave)
+            if(arg.get_str("wt") == "16" && tile == "256x224x256")
+            {
+#define CK_EX55_W2X2_224_INST(CM, CN) \
+    if(cluster == #CM "x" #CN)        \
+        return run<Instance<256, 224, 256, 2, 2, TdmEpi, CDataType, 16, CM, CN>>(arg, name);
+                CK_EX55_W2X2_224_INST(1, 1)
+                CK_EX55_W2X2_224_INST(2, 2)
+                CK_EX55_W2X2_224_INST(2, 4)
+#undef CK_EX55_W2X2_224_INST
+                std::printf("-warps=2x2 -tile=256x224x256: no such cluster\n");
+                return 2;
+            }
+#endif
             if(arg.get_str("wt") == "16")
                 return dispatch_w2x2<TdmEpi, CDataType>(arg, name);
         }
