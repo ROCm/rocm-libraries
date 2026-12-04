@@ -386,11 +386,11 @@ protected:
     {
         std::tie(bn_config, tensor_layout, bn_mode, api_type, bn_bwd_test_data.activ_mode) =
             this->GetParam();
-        bn_bwd_test_data.SetUpImpl(bn_config, bn_mode, tensor_layout);
-
+        // Set before SetUpImpl: the CLAMP fixture data depends on the activation parameters.
         bn_bwd_test_data.activ_alpha =
             bn_bwd_test_data.activ_mode == miopenActivationCLAMP ? 0.1 : 0.5;
         bn_bwd_test_data.activ_beta = 0.3;
+        bn_bwd_test_data.SetUpImpl(bn_config, bn_mode, tensor_layout);
 
         auto&& handle                      = get_handle();
         miopenStatus_t res                 = miopenStatusUnknownError;

@@ -438,7 +438,7 @@ struct BNBwdTestData : public BNTestData<XDataType, DyDataType, AccDataType, TCo
 
     double activ_alpha;
     double activ_beta;
-    miopenActivationMode_t activ_mode;
+    miopenActivationMode_t activ_mode = miopenActivationPASTHRU;
 
 private:
     void CreateTensors()
@@ -482,10 +482,29 @@ private:
     void InitTensorsWithRandValue()
     {
         dy.generate(uniform_signed_initializer<DyDataType>(2e-3 /*scale*/, 1000 /*range*/), 1);
-        bnScale.generate(uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/),
-                         2);
-        bnBias.generate(uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/),
-                        3);
+        if(activ_mode == miopenActivationCLAMP)
+        {
+            // Independent random scale/bias in [-2, 2] can push a whole channel outside the clamp
+            // window, so every gradient would be zero. Keep the bias inside the window and the
+            // scale positive and a few windows wide, so each channel has active and clipped
+            // elements.
+            const double width = activ_beta - activ_alpha;
+            auto uniform_in    = [](double lo, double hi) {
+                return [=](auto&&...) {
+                    return static_cast<ScaleDataType>(
+                        lo + (hi - lo) * static_cast<double>(prng::gen_0_to_B(1000)) / 1000.0);
+                };
+            };
+            bnScale.generate(uniform_in(width, 5 * width), 2);
+            bnBias.generate(uniform_in(activ_alpha, activ_beta), 3);
+        }
+        else
+        {
+            bnScale.generate(
+                uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/), 2);
+            bnBias.generate(
+                uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/), 3);
+        }
         if(BNTestData<XDataType, DyDataType, AccDataType, TConfig>::bn_config.save)
         {
             savedMean.generate(
