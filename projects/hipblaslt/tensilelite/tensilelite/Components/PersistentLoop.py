@@ -117,15 +117,16 @@ class PersistentKernelState:
         # issues outside the no-load loop.
         if kernel["PrefetchGlobalRead"] != 2 or kernel["SuppressNoLoadLoop"]:
             return "no no-global-load loop to hide the decode in"
-        if persistentSpatialCluster(kernel) or isStreamKSpatialCluster(kernel):
-            return "the cluster tile mapping is not branch-free"
+        if isStreamKSpatialCluster(kernel):
+            return "the StreamK cluster tile mapping is not branch-free"
         if kernel["SpaceFillingAlgo"]:
             return "the space-filling walk has data-dependent control flow"
         return None
 
     def _papRecordDst(self, kernel):
         rec = {name: record for record, name in self.papRecordNames(kernel)}
-        names = ["WorkGroup0", "WorkGroup1", "WorkGroup2", "StreamKLocalStart", "StreamKLocalEnd"]
+        names = ["WorkGroup0", "WorkGroup1", "WorkGroup2", "StreamKLocalStart", "StreamKLocalEnd",
+                 "PersistentPhantomTile"]
         return [rec[n] for n in names if n in rec]
 
     def papDecodeLeaf(self, kernel):
@@ -140,6 +141,14 @@ class PersistentKernelState:
         processing = Component.TileProcessingStrategy.find(self)
         dst = self._papRecordDst(kernel)
         module = Module("PAP decode next tile in the NGLL")
+        if persistentSpatialCluster(kernel):
+            # The cluster decode divides by block counts with EXEC-free divides, and a
+            # persistent cluster kernel has no runtime WGM (ClusterAIDRemap is off).
+            with self.allocTmpSgpr(1, tag="PAP decode tile") as t:
+                module.add(processing.decodeTileInto(self, kernel, t.idx, dst))
+            module.add(SOrB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"),
+                              src1=PAP_RECORD_READY, comment="PAP record holds the next tile"))
+            return module
         # Fifteen SGPRs and four VGPRs. The reciprocals of every divisor are
         # tile-invariant, so the tile chain and the remap are SALU only:
         # (a, nFirst, nFull, last, za, zl) live to the join, (z1, z2) through the

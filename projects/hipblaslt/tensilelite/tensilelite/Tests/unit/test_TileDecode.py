@@ -112,3 +112,32 @@ def test_branch_free_wgm_is_salu_and_writes_the_tile_last():
     # wg0/wg1 are written once each, last, under |WGM| > 1: |WGM| <= 1 keeps them.
     writes = [i for i, line in enumerate(remap) if re.match(r"\S+ s\[sgprPapNextWorkGroup[01]\],", line)]
     assert writes == [len(remap) - 2, len(remap) - 1] and remap[-3] == "s_cmp_gt_u32 s70, 1"
+
+
+class _ClusterWriter(_Writer):
+    @contextmanager
+    def allocTmpSgpr(self, num, alignment=None, tag=""):
+        with self.allocTmpSgprList([num], tag=tag) as (tmp,):
+            yield tmp
+
+
+@pytest.mark.parametrize("dst, execFree", [
+    (("WorkGroup0", "WorkGroup1", "WorkGroup2", "PersistentPhantomTile"), False),
+    (("PapNextWorkGroup0", "PapNextWorkGroup1", "PapNextWorkGroup2", "PapNextPersistentPhantomTile"), True),
+    (("WorkGroup0", "WorkGroup1", "WorkGroup2", "PersistentPhantomTile"), True),
+    (("PapNextWorkGroup0", "PapNextWorkGroup1", "PapNextWorkGroup2", "PapNextPersistentPhantomTile"), False),
+], ids=["head", "record", "in-place-exec-free", "record-rocisa"])
+def test_cluster_decode_divide_is_chosen_by_the_caller_not_the_destination(dst, execFree):
+    """The record decode asks for udiv32; the head and StreamK keep the rocisa divide."""
+    from tensilelite.Components.ClusterTileMapping import ClusterTileMapping
+    kernel = dict(_kernel(), ClusterDim=[2, 2], ProblemType={"NumIndicesC": 2, "NumIndicesFree": 2})
+    lines = _ops(ClusterTileMapping.materialize(_ClusterWriter(), kernel, 40, dst=dst, execFree=execFree))
+    assert any(_writes_exec(line) for line in lines) != execFree
+    assert any(line.startswith("s_subb_u32") for line in lines) == execFree
+
+
+def test_cluster_record_decode_is_exec_free():
+    """DataParallel.decodeTileInto, the cluster record decode, is the leaf-safe one."""
+    kernel = dict(_kernel(), ClusterDim=[2, 2], ProblemType={"NumIndicesC": 2, "NumIndicesFree": 2})
+    dst = ("PapNextWorkGroup0", "PapNextWorkGroup1", "PapNextWorkGroup2", "PapNextPersistentPhantomTile")
+    _assert_exec_free(_ops(DataParallel().decodeTileInto(_ClusterWriter(), kernel, 40, dst)))

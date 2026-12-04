@@ -8,6 +8,7 @@ from rocisa.container import sgpr, ContinuousRegister
 from rocisa.instruction import SAddU32, SAndB32, SCSelectB32, SCMovB32, SCmpEQU32, SCmpGeU32, SLShiftLeftB32, SLShiftRightB32, SMinU32, SMovB32, SMulI32, SSubU32, SWaitCnt
 from rocisa.functions import scalarUInt32DivideAndRemainder
 from ..Common import log2, persistentSpatialCluster
+from .TileDecode import udiv32
 
 
 class ClusterTileMapping:
@@ -29,8 +30,18 @@ class ClusterTileMapping:
         return module
 
     @staticmethod
-    def materialize(writer, kernel, sTmp, *, peer=None):
+    def materialize(writer, kernel, sTmp, *, peer=None,
+                    dst=("WorkGroup0", "WorkGroup1", "WorkGroup2", "PersistentPhantomTile"),
+                    execFree=False):
+        """Cluster-block index in sTmp -> dst (wg0, wg1, batch, phantom).
+
+        With execFree (the PAP record decode, DataParallel.decodeTileInto) the
+        divides are TileDecode.udiv32: no EXEC write and no branch, so the decode
+        can be a leaf the scheduler hides in a WMMA stream (PersistentLoop.papDecodeLeaf).
+        Otherwise they are the rocisa divide, as at the head and in StreamK.
+        """
         cs, ck = kernel["ClusterDim"]
+        wg0, wg1, wg2, phantom = dst
         module = Module("DataParallel cluster tileIndexToWorkGroup")
         module.addComment0("Map cluster-block index to wg0/1/2")
         with writer.allocTmpSgpr(4, tag="ClusterTileMapping") as tmp:
@@ -45,29 +56,33 @@ class ClusterTileMapping:
             module.add(SAddU32(dst=sgpr(sBlocksMN), src0=sgpr("NumWorkGroups1"), src1=hex(ck - 1)))
             module.add(SLShiftRightB32(dst=sgpr(sBlocksMN), shiftHex=hex(log2(ck)), src=sgpr(sBlocksMN), comment="blocksN = ceil(nWG1 / Ck)"))
             module.add(SMulI32(dst=sgpr(sBlocksMN), src0=sgpr(sBlocksMN), src1=sgpr(sBlocksM), comment="blocks per batch"))
-            tmpVgpr = writer.vgprPool.checkOut(2, 'div')
-            tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
-            module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup2', dReg=sTmp, divReg=sBlocksMN, rReg=sRem, tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='block // blocksM*blocksN'))
-            module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup1', dReg=sRem, divReg=sBlocksM, rReg='WorkGroup0', tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='block // blocksM'))
-            tmpVgprRes = None
+            tmpVgpr = writer.vgprPool.checkOut(2, 'udiv32' if execFree else 'div')
+            if execFree:
+                module.add(udiv32(wg2, sRem, sTmp, sBlocksMN, tmpVgpr, sTmp, comment='block // blocksM*blocksN'))
+                module.add(udiv32(wg1, wg0, sRem, sBlocksM, tmpVgpr, sTmp, comment='block // blocksM'))
+            else:
+                tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+                module.add(scalarUInt32DivideAndRemainder(qReg=wg2, dReg=sTmp, divReg=sBlocksMN, rReg=sRem, tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='block // blocksM*blocksN'))
+                module.add(scalarUInt32DivideAndRemainder(qReg=wg1, dReg=sRem, divReg=sBlocksM, rReg=wg0, tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='block // blocksM'))
+                tmpVgprRes = None
             writer.vgprPool.checkIn(tmpVgpr)
-            module.add(SLShiftLeftB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup0"), comment="blockM * Cs"))
+            module.add(SLShiftLeftB32(dst=sgpr(wg0), shiftHex=hex(log2(cs)), src=sgpr(wg0), comment="blockM * Cs"))
             module.add(SAndB32(dst=sgpr(sRem), src0=sgpr(sPeer), src1=hex(cs - 1), comment="peerX"))
-            module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sRem), comment="M tile = blockM*Cs + peerX"))
-            module.add(SLShiftLeftB32(dst=sgpr("WorkGroup1"), shiftHex=hex(log2(ck)), src=sgpr("WorkGroup1"), comment="blockN * Ck"))
+            module.add(SAddU32(dst=sgpr(wg0), src0=sgpr(wg0), src1=sgpr(sRem), comment="M tile = blockM*Cs + peerX"))
+            module.add(SLShiftLeftB32(dst=sgpr(wg1), shiftHex=hex(log2(ck)), src=sgpr(wg1), comment="blockN * Ck"))
             module.add(SLShiftRightB32(dst=sgpr(sPeer), shiftHex=hex(log2(cs)), src=sgpr(sPeer), comment="peerY"))
-            module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sPeer), comment="N tile = blockN*Ck + peerY"))
+            module.add(SAddU32(dst=sgpr(wg1), src0=sgpr(wg1), src1=sgpr(sPeer), comment="N tile = blockN*Ck + peerY"))
             # A peer past the tile edge of a boundary block still issues the same
             # multicast loads as its partners, so it aliases the edge tile and
             # only skips the store.
-            module.add(SCmpGeU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="M tile past the edge?"))
-            module.add(SCSelectB32(dst=sgpr("PersistentPhantomTile"), src0=1, src1=0))
-            module.add(SCmpGeU32(src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups1"), comment="N tile past the edge?"))
-            module.add(SCMovB32(dst=sgpr("PersistentPhantomTile"), src=1, comment="phantom tile: compute, do not store"))
+            module.add(SCmpGeU32(src0=sgpr(wg0), src1=sgpr("NumWorkGroups0"), comment="M tile past the edge?"))
+            module.add(SCSelectB32(dst=sgpr(phantom), src0=1, src1=0))
+            module.add(SCmpGeU32(src0=sgpr(wg1), src1=sgpr("NumWorkGroups1"), comment="N tile past the edge?"))
+            module.add(SCMovB32(dst=sgpr(phantom), src=1, comment="phantom tile: compute, do not store"))
             module.add(SSubU32(dst=sgpr(sRem), src0=sgpr("NumWorkGroups0"), src1=1))
-            module.add(SMinU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sRem), comment="clamp M tile to the edge"))
+            module.add(SMinU32(dst=sgpr(wg0), src0=sgpr(wg0), src1=sgpr(sRem), comment="clamp M tile to the edge"))
             module.add(SSubU32(dst=sgpr(sRem), src0=sgpr("NumWorkGroups1"), src1=1))
-            module.add(SMinU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sRem), comment="clamp N tile to the edge"))
+            module.add(SMinU32(dst=sgpr(wg1), src0=sgpr(wg1), src1=sgpr(sRem), comment="clamp N tile to the edge"))
         module.addSpaceLine()
         return module
 

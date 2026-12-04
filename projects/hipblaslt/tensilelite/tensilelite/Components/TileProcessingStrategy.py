@@ -179,6 +179,15 @@ class DataParallel(TileProcessingStrategy):
             return ClusterTileMapping.materialize(writer, kernel, sTmp)
         return super().tileIndexToWorkGroup(writer, kernel, sTmp, dst, rcp)
 
+    def decodeTileInto(self, writer, kernel, sTmp, dst, rcp=None):
+        if not persistentSpatialCluster(kernel):
+            return super().decodeTileInto(writer, kernel, sTmp, dst, rcp)
+        # Cluster blocks have their own divisors (rcp does not apply) and a phantom flag.
+        module = Module("Persistent decode next cluster tile")
+        module.add(SMovB32(dst=sgpr(sTmp), src=sgpr(self.staticPartition().cursor), comment="next assigned tile"))
+        module.add(ClusterTileMapping.materialize(writer, kernel, sTmp, dst=dst, execFree=True))
+        return module
+
     def skipPhantomTileStore(self, writer, kernel):
         return ClusterTileMapping.skipPhantomCompletion(writer, kernel)
 
