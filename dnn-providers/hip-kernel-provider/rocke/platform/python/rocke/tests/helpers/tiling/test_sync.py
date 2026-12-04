@@ -62,14 +62,10 @@ def ring_pipeline(stages: int, per_slab: int, trips: int = 1):
 def test_ring_waits_equal_the_hand_written_values(stages, per_slab):
     # tiling_gemm_general.build_dma_gemm and tiling_gemm_general_f8.build_dma_gemm_f8:
     # loop top `s_waitcnt(vmcnt=(stages - 2) * dma_per_slab)`, after the loop `s_waitcnt(vmcnt=0)`.
-    # Above 63 the hand-written value is clamped to 63 by the encoder (a stronger wait); the ledger refuses it.
-    if (stages - 2) * per_slab > 63:
-        with pytest.raises(WaitError, match="exceeds the 63"):
-            ring_pipeline(stages, per_slab)
-        return
+    # Above 63 the encoder clamps the hand-written value to 63 (a stronger wait); the ledger clamps too.
     ops = ring_pipeline(stages, per_slab)
     assert ops == [
-        ("s_waitcnt", (stages - 2) * per_slab, -1),
+        ("s_waitcnt", min(63, (stages - 2) * per_slab), -1),
         ("s_waitcnt", 0, -1),
     ]
 
@@ -88,9 +84,31 @@ def test_the_wait_is_checked_against_the_counter_width():
     assert counter_limits("gfx942") == {Counter.VM: 63, Counter.LGKM: 15}
     led = SyncLedger("gfx942")
     first = led.issue(Counter.VM, 1)
-    led.issue(Counter.VM, 64)
-    with pytest.raises(WaitError, match="exceeds the 63"):
-        led.wait_counts(first)
+    newer = led.issue(Counter.VM, 64)
+    assert led.derived_counts(first) == {Counter.VM: 64}
+    assert led.wait_counts(first) == {Counter.VM: 63}
+    assert led.wait(Recorder(), first) == {Counter.VM: 63}
+    assert led.clamps == [(Counter.VM, 64, 63)]
+    # One op of the newer group completed too, the rest may be in flight: the group stays pending.
+    assert led.pending(Counter.VM) == [newer]
+
+
+def test_a_clamped_ring_stays_a_steady_state_and_never_waits_too_little():
+    # stages = 4, 32 ops per slab: the loop wait needs vmcnt(64). Simulate completion in order.
+    led = SyncLedger("gfx950")
+    issued = []  # ops of each slab in issue order
+    for _ in range(3):
+        led.issue(Counter.VM, 32, ring="slab")
+        issued.append(32)
+    with led.loop():
+        token = led.oldest("slab")
+        before = sum(issued)
+        value = led.wait(Recorder(), token)[Counter.VM]
+        # The awaited slab is the oldest: it is complete when at most `value` ops stay in flight,
+        # and the ops after it are 64 >= 63.
+        assert value == 63 and before - value >= 32
+        led.issue(Counter.VM, 32, ring="slab")
+    assert led.clamps == [(Counter.VM, 64, 63)]
 
 
 def test_the_split_wait_model_is_refused():

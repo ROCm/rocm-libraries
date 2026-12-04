@@ -41,6 +41,8 @@ CONFIGS = [
     ((4096, 4096, 4096), _sel(4096, 4096, 4096)),  # plr2, 256x256
     ((8192, 8192, 8192), _sel(8192, 8192, 8192)),  # ring, 4 of 8 waves issue DMA
     ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=2)),
+    # The loop wait needs vmcnt(64): the ledger clamps it to 63, as the control's encoder does.
+    ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=1)),
     ((2048, 2048, 2048), dict(BASE, tile_k=32, stages=3)),
     ((4096, 4096, 4096), dict(BIG, schedule="plr2", peel=True)),
     ((4096, 4096, 4096), dict(BIG, schedule="plr2", dma_waves=4)),
@@ -142,6 +144,7 @@ def _gpu_arch():
         ((4096, 4096, 4096), dict(auto=True)),
         ((4096, 4096, 1024), dict(auto=True)),
         ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=2)),
+        ((2048, 2048, 2048), dict(BASE, stages=4, dma_waves=1)),  # clamped wait
         ((2048, 2048, 2048), dict(BASE, tile_k=32, stages=3)),
         ((2000, 1936, 1024), dict(BASE, epilogue="frag")),
         ((2000, 1936, 1024), dict(BASE, schedule="plr2", epilogue="frag")),

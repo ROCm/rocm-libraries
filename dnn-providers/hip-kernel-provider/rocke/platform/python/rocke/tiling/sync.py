@@ -20,6 +20,10 @@ this check at build time.
 `audit_ring_waits` reads a built kernel and checks each hand-written `vmcnt` wait in a loop against the
 derived count. It assumes the ring rule: each trip issues one group and waits for the oldest group.
 
+A derived count above the counter width (63 for `vmcnt` on gfx9) is clamped to the width. The clamped
+wait is stronger: it also waits for some operations of a newer group, so it is never a race, only a
+small stall. The ledger records each clamp in `SyncLedger.clamps`.
+
 Free functions for kernels without a ledger: `barrier`, `fence`, `priority`.
 """
 
@@ -105,6 +109,8 @@ class SyncLedger:
     _pending: List[Token] = field(default_factory=list)
     _serial: int = 0
     _limits: Dict[Counter, int] = field(default_factory=dict)
+    # (counter, derived value, emitted value) for every wait clamped to the counter width.
+    clamps: List[Tuple[Counter, int, int]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._limits = counter_limits(self.target)
@@ -144,8 +150,16 @@ class SyncLedger:
     def wait_counts(self, *tokens: Token) -> Dict[Counter, int]:
         """The `s_waitcnt` value per counter that completes every group in `tokens`. Emits nothing.
 
-        A counter with no group to wait for is absent from the result.
+        A counter with no group to wait for is absent from the result. A value above the counter
+        width is clamped to the width (a stronger wait); `derived_counts` gives the value before.
         """
+        return {
+            counter: min(value, self._limits[counter])
+            for counter, value in self.derived_counts(*tokens).items()
+        }
+
+    def derived_counts(self, *tokens: Token) -> Dict[Counter, int]:
+        """As `wait_counts`, before the clamp to the counter width."""
         out: Dict[Counter, int] = {}
         for counter in Counter:
             wanted = [t for t in tokens if t.counter is counter]
@@ -159,12 +173,6 @@ class SyncLedger:
                 value = 0  # out-of-order completion: only a full drain is exact
             else:
                 value = sum(t.ops for t in after)
-            limit = self._limits[counter]
-            if value > limit:
-                raise WaitError(
-                    f"{counter.value}({value}) exceeds the {limit} the counter can encode: "
-                    f"{len(after)} groups ({value} ops) were issued after the awaited group"
-                )
             out[counter] = value
         return out
 
@@ -174,7 +182,11 @@ class SyncLedger:
 
         Emits nothing when no awaited group is in flight. Returns the emitted values.
         """
+        derived = self.derived_counts(*tokens)
         counts = self.wait_counts(*tokens)
+        for counter, value in derived.items():
+            if value != counts[counter]:
+                self.clamps.append((counter, value, counts[counter]))
         if counts:
             b.s_waitcnt(
                 vmcnt=counts.get(Counter.VM, -1), lgkmcnt=counts.get(Counter.LGKM, -1)
@@ -196,12 +208,12 @@ class SyncLedger:
         for counter, value in counts.items():
             pend = self.pending(counter)
             keep, left = [], value
-            for t in reversed(pend):  # the newest `value` operations stay in flight
-                if left >= t.ops:
-                    keep.append(t)
-                    left -= t.ops
-                else:
+            for t in reversed(pend):  # the newest `value` operations may stay in flight
+                if left <= 0:
                     break
+                # A clamped wait can end inside a group: part of it may be in flight, so keep it.
+                keep.append(t)
+                left -= t.ops
             self._pending = [
                 t for t in self._pending if t.counter is not counter or t in keep
             ]
