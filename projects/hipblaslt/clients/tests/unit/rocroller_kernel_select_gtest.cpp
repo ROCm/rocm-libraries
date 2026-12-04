@@ -9,6 +9,7 @@
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_buffer_limit.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_kernel_fields.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_kernel_select.hpp"
+#include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_selected.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/rocroller/include/solution_selection.hpp"
 
 #include <Tensile/AMDGPU.hpp>
@@ -625,6 +626,42 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
     int bias = 1;
     prob.bias = &bias;
     EXPECT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_invalid_value);
+}
+
+// The ranker copies the checked-in record onto the tile. TN FP8 x FP8, bf16
+// out, 96x32x2816 ranks 16x16x256 first, and that row is recorded.
+TEST(HostUnitRocRollerKernelSelect, smoke_RankerMarksARecordedTileUnbuildable)
+{
+    int device = 0;
+    if(hipGetDevice(&device) != hipSuccess)
+        GTEST_SKIP() << "the ranker reads a HIP device";
+    hipDeviceProp_t props{};
+    ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+    if(std::string(props.gcnArchName).find("gfx950") == std::string::npos)
+        GTEST_SKIP() << "the recorded tile is the gfx950 rank";
+
+    RocblasltContractionProblem prob{};
+    prob.trans_a      = HIPBLAS_OP_T;
+    prob.trans_b      = HIPBLAS_OP_N;
+    prob.m            = 96;
+    prob.n            = 32;
+    prob.k            = 2816;
+    prob.batch_count  = 1;
+    prob.a_type       = HIP_R_8F_E4M3;
+    prob.b_type       = HIP_R_8F_E4M3;
+    prob.c_type       = HIP_R_16BF;
+    prob.d_type       = HIP_R_16BF;
+    prob.compute_type = rocblaslt_compute_f32;
+    prob.scaleAType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+    prob.scaleBType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+
+    std::vector<RocRollerSelectedTile> tiles;
+    ASSERT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_success);
+    ASSERT_FALSE(tiles.empty());
+    EXPECT_EQ(tiles.front().m, 16);
+    EXPECT_EQ(tiles.front().n, 16);
+    EXPECT_EQ(tiles.front().k, 256);
+    EXPECT_TRUE(tiles.front().unbuildable);
 }
 #endif
 

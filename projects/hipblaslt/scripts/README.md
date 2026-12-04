@@ -58,7 +58,7 @@ Thin wrapper that runs the script with `.venv/bin/python`, if it's present, and 
 
 Writes `tensilelite/tensilelite/CustomKernels/rocroller/unbuildable_configs.def`, the rocRoller GEMM configurations that rocRoller fails to build and therefore never runs, from build records. The checked-in records are `scripts/rocroller_build_records.csv`: one line per configuration rocRoller tried to build (layout, element types, tile, workgroup mapping, Stream-K), with `built` or the rocRoller pass that failed. Its `# Source:` and `# rocRoller tree:` lines name the develop commit and the `git rev-parse HEAD:shared/rocroller` tree the records were built with; `write` copies both into the table.
 
-The checked-in records cover the configurations rocRoller tried while choosing kernels for a 72,300-problem gfx950 MX probe (TN, NN, NT and TT, every MX type pair, f16, bf16 and f32 outputs, packed 32-element E8M0 scales): 13,244 configurations, 2,715 of which fail to build. A configuration outside that set is not recorded, even if rocRoller fails to build it.
+The checked-in records are the full in-tree enumeration named in the CSV and `.def` headers: 32,328 configurations, 12,174 of which fail to build. A configuration outside that enumeration is not recorded, even if rocRoller fails to build it.
 
 To regenerate the table from the checked-in records (no GPU needed), and to check that the checked-in files are what the records render:
 

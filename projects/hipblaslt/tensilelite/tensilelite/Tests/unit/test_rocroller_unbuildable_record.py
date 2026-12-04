@@ -16,9 +16,8 @@ from the checked-in build records, ``scripts/rocroller_build_records.csv``.
 Its rocRoller tree line names the ``shared/rocroller`` the records were built
 with; once that tree changes, a recorded configuration may build, and the
 build without rocRoller would pass over a tile rocRoller now runs. A changed
-tree skips the check with the commands that rebuild the records, so a
-rocRoller update fails this test. ``HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE=0``
-skips the comparison (scripts/README.md).
+tree fails this test. ``HIPBLASLT_REQUIRE_ROCROLLER_RECORD_TREE=0`` skips the
+comparison (scripts/README.md).
 """
 
 import importlib.util
@@ -145,7 +144,8 @@ def _check_record_tree(recorded, current, strict):
         "(scripts/README.md)")
     if strict:
         pytest.fail(message)
-    pytest.skip(f"{message}; set {_STRICT_TREE}=1 to fail on this instead")
+    pytest.skip(
+        f"{message}; {_STRICT_TREE}=0 skips this check. Unset, empty, and {_STRICT_TREE}=1 fail.")
 
 
 def test_the_records_were_built_with_this_rocroller():
@@ -169,7 +169,7 @@ def test_a_changed_rocroller_tree_skips_with_how_to_regenerate():
         _check_record_tree(_RECORDED, _CHANGED, strict=False)
     text = str(skipped.value)
     for part in (_RECORDED, _CHANGED, f"{_SCRIPT.name} build", f"{_SCRIPT.name} write",
-                 "scripts/README.md", f"{_STRICT_TREE}=1"):
+                 "scripts/README.md", f"{_STRICT_TREE}=0"):
         assert part in text, (part, text)
 
 
@@ -186,8 +186,8 @@ def test_the_recorded_rocroller_tree_passes_either_way():
     _check_record_tree(_RECORDED, _RECORDED, strict=True)
 
 
-@pytest.mark.parametrize("value, strict", [(None, False), ("", False), ("0", False), ("1", True)])
-def test_the_maintainer_check_is_on_only_when_its_variable_is_1(monkeypatch, value, strict):
+@pytest.mark.parametrize("value, strict", [(None, True), ("", True), ("0", False), ("1", True)])
+def test_a_changed_tree_fails_unless_the_variable_is_0(monkeypatch, value, strict):
     if value is None:
         monkeypatch.delenv(_STRICT_TREE, raising=False)
     else:
