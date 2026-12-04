@@ -4197,33 +4197,31 @@ class LogicalScheduler:
         return all(getattr(counts, t) <= getattr(bound, t)
                    for t in ('A', 'B', 'SA', 'SB'))
 
-    def build_nll(self, dropRedundantSync: bool = False,
-                  keepLastSync: bool = True) -> EmittedSchedule:
+    def build_nll(self, keepLastSync: bool = True) -> EmittedSchedule:
         """NLL (No Load Loop): mainloop without GR, LR(n+1), GR_INC, LR_INC,
         WaitGR(n+1)+Sync. Keeps LR(n), MFMAs, WaitGR(n). WaitGR counts are
         zeroed only when no LR(n) remains in the last subIterK slot.
 
-        ``dropRedundantSync`` drops the barriers that survive on those zeroed
-        WaitGRs, keeping only the last one in the body. A WaitGR carries a
-        barrier because an LR reading LDS needs every *other* wave's loads to
-        have landed, which vmcnt cannot say. Strip the GRs and that hazard goes
-        with them: the counts are zeroed right below precisely because nothing
-        is in flight any more, and the body issues no load that could refill a
-        buffer. The barrier is then asserting a fact already established before
-        the body was entered.
+        Write-protection syncs — those whose before-link points to a zeroed
+        WaitGR — are removed preemptively. A WaitGR carries such a barrier
+        because an LR reading LDS needs every *other* wave's loads to have
+        landed, which vmcnt cannot say. GRs are absent in NLL by definition,
+        so the hazard cannot occur and the barrier is redundant. All such
+        syncs are removed unconditionally; they are identified by their
+        before-link (``sync.before == wait_gr.moduleId``).
 
-        The last one stays. It is not doing the WaitGR's job -- it is the only
-        thing standing between this body's final LDS read and the next macro
-        tile's global reads, which overwrite that buffer. The preloop cannot
-        cover that: its barrier sits after its GRs, not before them.
+        The last write-protection sync is kept unless ``keepLastSync=False``.
+        It is not doing the WaitGR's job — it is the only thing standing
+        between this body's final LDS read and the next macro tile's global
+        reads, which overwrite that buffer. The preloop cannot cover that: its
+        barrier sits after its GRs, not before them.
 
         ``keepLastSync=False`` drops that one too, for the caller who can show
-        another barrier already sits between the body and the re-entry. It is
-        the caller's obligation to show it, not this function's.
+        another barrier already sits between the body and the re-entry.
 
-        Off by default. The split NLL reaches its barriers with the NGLL's
-        loads still in flight behind it, so the same argument needs checking
-        there separately; only the four-deep tail asks for this today.
+        LDS-read/MFMA ordering syncs — those whose before-link points to a
+        WaitLR — are always preserved; they protect intra-body subiteration
+        ordering that remains valid in the exit path.
         """
         assert self._emitted is not None, "call build() first"
 
@@ -4232,8 +4230,10 @@ class LogicalScheduler:
             return self._nll_emitted
 
         # (partition index, new_emitted, removed) in emission order, so the
-        # "keep the last barrier" decision below can see the whole body.
+        # "keep the last write-protection sync" decision below can see the
+        # whole body.
         pending: List[Tuple[int, list, set]] = []
+        all_zeroed_wait_gr_ids = set()  # accumulated for preemptive sync removal
         numK = self.config.numSubIterK
         for pi, partition_emitted in enumerate(self._emitted):
             for k, emitted in enumerate(partition_emitted):
@@ -4268,8 +4268,9 @@ class LogicalScheduler:
                     if em.opType == 'wait_gr' and em.moduleId not in removed:
                         em.source.wait_gr_counts = WaitGRCounts()
                         em.source.wait_gr_counts_by_unroll = None
+                        all_zeroed_wait_gr_ids.add(em.moduleId)
 
-                # Find Sync modules paired with removed wait_gr
+                # Find Sync modules paired with removed ops
                 for em in new_emitted:
                     if em.opType == 'sync' and em.before is not None \
                             and em.before in removed:
@@ -4289,15 +4290,18 @@ class LogicalScheduler:
 
                 pending.append((pi, new_emitted, removed))
 
-        if dropRedundantSync:
-            survivors = [
-                (idx, em)
-                for idx, (_, new_emitted, removed) in enumerate(pending)
-                for em in new_emitted
-                if em.opType == 'sync' and em.moduleId not in removed
-            ]
-            for idx, em in (survivors if not keepLastSync else survivors[:-1]):
-                pending[idx][2].add(em.moduleId)
+        # Preemptively remove write-protection syncs: their before-link points
+        # to a zeroed WaitGR, meaning the GR phase they protected is absent in
+        # NLL. LDS/MFMA ordering syncs (before = wait_lr) are unaffected.
+        gr_syncs = [
+            (idx, em)
+            for idx, (_, new_emitted, removed) in enumerate(pending)
+            for em in new_emitted
+            if em.opType == 'sync' and em.moduleId not in removed
+            and em.before is not None and em.before in all_zeroed_wait_gr_ids
+        ]
+        for idx, em in (gr_syncs if not keepLastSync else gr_syncs[:-1]):
+            pending[idx][2].add(em.moduleId)
 
         nll: EmittedSchedule = []
         for pi, new_emitted, removed in pending:
@@ -4391,8 +4395,7 @@ class LogicalScheduler:
         # the FourDeepTailEntry sequence does it explicitly with its own waitcnt
         # and barrier. The body itself issues no global read, so nothing inside
         # can recreate the hazard.
-        sub.build_nll(dropRedundantSync=True,
-                      keepLastSync=not self._tailLastSyncIsCovered())
+        sub.build_nll(keepLastSync=not self._tailLastSyncIsCovered())
 
         self._tail_merged_scheduler = sub
         self._tail_merged_emitted = sub._nll_emitted
@@ -8088,7 +8091,12 @@ class LogicalScheduler:
                 if sync is not None:
                     tail_id = sync.moduleId
 
-                pap_module = make_subtile_pap_module(skip_barrier=(sync is not None))
+                # skip_barrier if the write-protection sync was present in the
+                # original loop — either it survived into NLL (sync is not None)
+                # or it was preemptively removed by build_nll but was originally
+                # emitted (signalled by wait_gr.source.has_sync == True).
+                had_sync = sync is not None or wait_gr.source.has_sync
+                pap_module = make_subtile_pap_module(skip_barrier=had_sync)
                 if pap_module is None:
                     return False
 
