@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <set>
@@ -305,8 +306,15 @@ namespace TensileLite
 
                 if(row.first(problem, hardware))
                 {
-                    solutions
-                        = row.second->findTopSolutions(problem, hardware, numSolutions - rv.size());
+                    // The mesh supplies only its best kernel; the libraries after it fill the
+                    // rest of the list.
+                    const bool mesh   = row.first.value->type() == "MeshBasedMatching";
+                    const int  wanted = mesh ? std::min<int>(numSolutions - rv.size(), 1)
+                                             : numSolutions - rv.size();
+
+                    solutions = row.second->findTopSolutions(problem, hardware, wanted);
+                    if(mesh && solutions.size() > static_cast<size_t>(wanted))
+                        solutions.resize(wanted);
 
                     // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
                     if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(

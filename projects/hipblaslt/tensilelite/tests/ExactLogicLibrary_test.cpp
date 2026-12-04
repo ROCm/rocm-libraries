@@ -88,6 +88,79 @@ namespace
         std::shared_ptr<ContractionSolution> m_solution;
     };
 
+    // Returns as many solutions as asked for, named <prefix>0, <prefix>1, ..., and records
+    // the last count it was asked for.
+    class ListTopLibrary : public ContractionLibrary
+    {
+    public:
+        ListTopLibrary(std::string prefix, int available)
+            : m_prefix(std::move(prefix))
+            , m_available(available)
+        {
+        }
+
+        std::shared_ptr<ContractionSolution>
+            getSolutionByIndex(ContractionProblemGemm const&, Hardware const&, int) const override
+        {
+            return {};
+        }
+
+        std::shared_ptr<ContractionSolution> findBestSolution(ContractionProblemGemm const&,
+                                                              Hardware const&,
+                                                              double* = nullptr) const override
+        {
+            return makeSolution(m_prefix + "0", 0);
+        }
+
+        SolutionSet<ContractionSolution>
+            findAllSolutions(ContractionProblemGemm const&,
+                             Hardware const&,
+                             SolutionLibrarySearchType
+                             = SolutionLibrarySearchType::DEFAULT) const override
+        {
+            return {};
+        }
+
+        SolutionSet<ContractionSolution>
+            findAllSolutionsGroupedGemm(std::vector<ContractionProblemGemm> const&,
+                                        Hardware const&,
+                                        SolutionLibrarySearchType
+                                        = SolutionLibrarySearchType::DEFAULT) const override
+        {
+            return {};
+        }
+
+        std::string type() const override
+        {
+            return "ListTop";
+        }
+
+        std::string description() const override
+        {
+            return "ListTop";
+        }
+
+        SolutionVector<ContractionSolution>
+            findTopSolutions(ContractionProblemGemm const&, Hardware const&, int n) const override
+        {
+            m_lastRequested = n;
+            SolutionVector<ContractionSolution> rv;
+            for(int i = 0; i < std::min(n, m_available); ++i)
+                rv.push_back(makeSolution(m_prefix + std::to_string(i), i));
+            return rv;
+        }
+
+        int lastRequested() const
+        {
+            return m_lastRequested;
+        }
+
+    private:
+        std::string m_prefix;
+        int         m_available;
+        mutable int m_lastRequested = -1;
+    };
+
     class ScopedStreamK5ForceMode
     {
     public:
@@ -721,4 +794,30 @@ TEST(MeshBasedMatchingTest, NeverMatchesWhenMeshDisabled)
     ScopedMeshBasedLib meshOff("0");
     EXPECT_FALSE(MeshBasedMatching()(meshProblem(1024, 1024, 1024)));
     EXPECT_FALSE(MeshBasedMatching({smallRegion})(meshProblem(1024, 1024, 1024)));
+}
+
+TEST(ExactLogicLibraryTest, FindTopSolutionsTakesOneKernelFromMesh)
+{
+    ScopedMeshBasedLib meshOn("1");
+
+    auto meshLib       = std::make_shared<ListTopLibrary>("mesh", 8);
+    auto predictionLib = std::make_shared<ListTopLibrary>("prediction", 8);
+
+    auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<MeshBasedMatching>()), meshLib));
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::Contraction::PredictionMatching>()),
+        predictionLib));
+
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = meshProblem(1024, 1024, 1024);
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 4)),
+              (std::vector<std::string>{"mesh0", "prediction0", "prediction1", "prediction2"}));
+    EXPECT_EQ(meshLib->lastRequested(), 1);
+    EXPECT_EQ(predictionLib->lastRequested(), 3);
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 1)),
+              (std::vector<std::string>{"mesh0"}));
 }
