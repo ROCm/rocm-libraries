@@ -1,6 +1,16 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+// ROCM-30983 (WSL2/DXG hipblaslt-bench crash): GetAMDSMIIndex() itself needs
+// a real AMD-SMI/HIP session, which this client test binary can't fake. So
+// the NOT_SUPPORTED-tolerance and fallback-index policy that fixes the crash
+// is factored into decideBdfMatch() / selectFallbackAmdsmiIndex()
+// (efficiency_monitor.hpp) - pure functions with no HIP/AMD-SMI device calls -
+// and exercised directly here. A regression that deletes the
+// isAmdsmiTelemetryUnavailable() branch from decideBdfMatch() and restores an
+// unconditional throw would turn smoke_NotSupportedFallsBackInsteadOfThrowing's
+// ReturnIndex into a Throw and fail the test.
+
 #include "efficiency_monitor.hpp"
 
 #include <gtest/gtest.h>
