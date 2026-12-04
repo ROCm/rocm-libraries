@@ -342,17 +342,30 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
 
         if constexpr(kPadSeqLenK || FmhaMask::IsMasking)
         {
-            if(mask.IsEdgeTile(q_origin.at(I0), k_start, number<kM0>{}, number<kN0>{}))
-            {
+            const bool need_perpixel_check =
+                mask.IsEdgeTile(q_origin.at(I0), k_start, number<kM0>{}, number<kN0>{});
+            const auto mask_scores = [&](auto is_out_of_bound) {
                 set_tile_if(s_acc, -numeric<SMPLComputeDataType>::infinity(), [&](auto tile_idx) {
-                    const auto row = q_origin.at(I0) + tile_idx.at(I0);
-                    const auto col = k_start + tile_idx.at(I1);
-                    if constexpr(kHasSink)
-                        return mask.IsOutOfSinkBound(row, col);
-                    else
-                        return mask.IsOutOfBound(row, col);
+                    return is_out_of_bound(q_origin.at(I0) + tile_idx.at(I0),
+                                           k_start + tile_idx.at(I1));
                 });
+            };
+            const auto out_of_bound = [&](auto row, auto col) {
+                return mask.IsOutOfBound(row, col);
+            };
+            if constexpr(kHasSink)
+            {
+                // A tile starting at or past the sink columns holds none of them: the plain
+                // mask is exact there.
+                const bool tile_has_sink = k_start < mask.GetSink();
+                if(need_perpixel_check && !tile_has_sink)
+                    mask_scores(out_of_bound);
+                if(need_perpixel_check && tile_has_sink)
+                    mask_scores(
+                        [&](auto row, auto col) { return mask.IsOutOfSinkBound(row, col); });
             }
+            else if(need_perpixel_check)
+                mask_scores(out_of_bound);
         }
     }
 

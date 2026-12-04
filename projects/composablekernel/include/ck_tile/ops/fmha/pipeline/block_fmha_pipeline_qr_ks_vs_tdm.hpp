@@ -1124,18 +1124,29 @@ struct BlockFmhaPipelineQRKSVSTdm
             if constexpr(kPadSeqLenK || FmhaMask::IsMasking)
             {
                 bool need_perpixel_check = NeedPerPixelMask(mask, q_origin.at(I0), k_origin.at(I0));
-                if(need_perpixel_check)
-                {
+                const auto mask_scores   = [&](auto is_out_of_bound) {
                     set_tile_if(
                         s_acc, -numeric<SMPLComputeDataType>::infinity(), [&](auto tile_idx) {
-                            const auto row = q_origin.at(I0) + tile_idx.at(I0);
-                            const auto col = k_origin.at(I0) + tile_idx.at(I1);
-                            if constexpr(kHasSink)
-                                return mask.IsOutOfSinkBound(row, col);
-                            else
-                                return mask.IsOutOfBound(row, col);
+                            return is_out_of_bound(q_origin.at(I0) + tile_idx.at(I0),
+                                                   k_origin.at(I0) + tile_idx.at(I1));
                         });
+                };
+                const auto out_of_bound = [&](auto row, auto col) {
+                    return mask.IsOutOfBound(row, col);
+                };
+                if constexpr(kHasSink)
+                {
+                    // A tile starting at or past the sink columns holds none of them: the plain
+                    // mask is exact there.
+                    const bool tile_has_sink = k_origin.at(I0) < mask.GetSink();
+                    if(need_perpixel_check && !tile_has_sink)
+                        mask_scores(out_of_bound);
+                    if(need_perpixel_check && tile_has_sink)
+                        mask_scores(
+                            [&](auto row, auto col) { return mask.IsOutOfSinkBound(row, col); });
                 }
+                else if(need_perpixel_check)
+                    mask_scores(out_of_bound);
             }
 
             // Sink->normal window jump for V/bias, which are consumed in the
@@ -2080,18 +2091,29 @@ struct BlockFmhaPipelineQRKSVSTdm
             if constexpr(kPadSeqLenK || FmhaMask::IsMasking)
             {
                 bool need_perpixel_check = NeedPerPixelMask(mask, q_origin.at(I0), k_origin.at(I0));
-                if(need_perpixel_check)
-                {
+                const auto mask_scores   = [&](auto is_out_of_bound) {
                     set_tile_if(
                         s_acc, -numeric<SMPLComputeDataType>::infinity(), [&](auto tile_idx) {
-                            const auto row = q_origin.at(I0) + tile_idx.at(I0);
-                            const auto col = k_origin.at(I0) + tile_idx.at(I1);
-                            if constexpr(kHasSink)
-                                return mask.IsOutOfSinkBound(row, col);
-                            else
-                                return mask.IsOutOfBound(row, col);
+                            return is_out_of_bound(q_origin.at(I0) + tile_idx.at(I0),
+                                                   k_origin.at(I0) + tile_idx.at(I1));
                         });
+                };
+                const auto out_of_bound = [&](auto row, auto col) {
+                    return mask.IsOutOfBound(row, col);
+                };
+                if constexpr(kHasSink)
+                {
+                    // A tile starting at or past the sink columns holds none of them: the plain
+                    // mask is exact there.
+                    const bool tile_has_sink = k_origin.at(I0) < mask.GetSink();
+                    if(need_perpixel_check && !tile_has_sink)
+                        mask_scores(out_of_bound);
+                    if(need_perpixel_check && tile_has_sink)
+                        mask_scores(
+                            [&](auto row, auto col) { return mask.IsOutOfSinkBound(row, col); });
                 }
+                else if(need_perpixel_check)
+                    mask_scores(out_of_bound);
             }
 
             // Sink->normal window jump (prefill path), bias only. V's jump is applied
