@@ -1,0 +1,92 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+/// @file CacheConfig.hpp
+/// @brief Process-wide cache configuration from the environment (RFC 0026 §11.2).
+///
+/// Configuration is resolved on every lookup, as the cache root always has been, so a change to
+/// the environment takes effect at the next lookup. Resolving reads the environment only; it
+/// creates nothing.
+namespace hipdnn_backend::cache
+{
+
+/// How much of the cache a namespace uses (`HIPDNN_CACHE_NAMESPACES`).
+enum class NamespaceMode
+{
+    /// No caching at all.
+    OFF,
+    /// Process memory (L0) only.
+    MEMORY,
+    /// L0 and the node-local tier (L1).
+    LOCAL,
+    /// Every tier. Equivalent to LOCAL until the shared tier exists (§13 step 8).
+    FULL,
+};
+
+struct CacheConfig
+{
+    /// `HIPDNN_DISABLE_CACHE`: no persistence for any namespace. L0 still works.
+    bool persistenceDisabled = false;
+    /// The configured root, or empty if it cannot be resolved.
+    std::filesystem::path root;
+    /// True if the root came from `HIPDNN_CACHE_DIR`.
+    bool explicitRoot = false;
+    /// `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES`, when set to a valid value.
+    std::optional<uint64_t> maxBytes;
+    std::optional<uint64_t> maxEntries;
+    /// `HIPDNN_CACHE_NAMESPACES`, in the order given. A later pattern wins over an earlier one.
+    std::vector<std::pair<std::string, NamespaceMode>> namespaceModes;
+    /// `HIPDNN_DISABLE_EXACT_ENGINE_CACHE`: the same as `selection=off`, and it wins over
+    /// `HIPDNN_CACHE_NAMESPACES`.
+    bool selectionDisabled = false;
+    /// `HIPDNN_CACHE_TRACE`: log every hit, miss and write.
+    bool trace = false;
+    /// `HIPDNN_CACHE_VERIFY`: recompute on every hit and compare (§12).
+    bool verify = false;
+    /// `HIPDNN_CACHE_SALT`: mixed into every key.
+    std::string salt;
+
+    /// The mode for @p nameSpace. A pattern matches a namespace component by component, and `*`
+    /// matches one whole component: `plugins/*/code` matches `plugins/hip_kernel/code`.
+    NamespaceMode modeFor(std::string_view nameSpace) const;
+};
+
+/// Reads the configuration from the environment. Never throws.
+CacheConfig resolveCacheConfig();
+
+/// Parses a size such as `512M`, `2G` or `1048576` (binary multiples K, M, G, T). Returns
+/// nothing for an empty, malformed or zero value.
+std::optional<uint64_t> parseCacheSize(std::string_view text);
+
+/// Parses `HIPDNN_CACHE_NAMESPACES`: `pattern=mode` items separated by `;`. Malformed items are
+/// skipped and named in @p rejected.
+std::vector<std::pair<std::string, NamespaceMode>>
+    parseNamespaceModes(std::string_view text, std::vector<std::string>& rejected);
+
+/// The fixed limits of RFC 0026 §8.7, before any environment override.
+struct CacheLimitDefaults
+{
+    static constexpr uint64_t MAX_BYTES = 2ULL << 30U;
+    static constexpr uint64_t MAX_BYTES_RAM = 256ULL << 20U;
+    static constexpr uint64_t MAX_ENTRIES = 100000;
+    /// Percent of each cap that pinned entries may keep.
+    static constexpr uint64_t PINNED_PERCENT = 25;
+    static constexpr uint64_t MAX_RECORD_BYTES = 1ULL << 20U;
+    static constexpr uint64_t MAX_CODE_BYTES = 16ULL << 20U;
+    /// Below this percent of free space on the L1 filesystem, L1 stops writing.
+    static constexpr uint64_t FREE_SPACE_FLOOR_PERCENT = 10;
+    /// Process-memory (L0) budget for cached values.
+    static constexpr uint64_t L0_MAX_BYTES = 64ULL << 20U;
+};
+
+} // namespace hipdnn_backend::cache

@@ -1,0 +1,454 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#include "cache/FileOps.hpp"
+
+// Brings in <windows.h> under the NOMINMAX / WIN32_LEAN_AND_MEAN guard.
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <utility>
+
+namespace hipdnn_backend::cache::file_ops
+{
+
+namespace
+{
+
+// FILE_INFO_BY_HANDLE_CLASS values and flags added in Windows 10 1607 (RS1). Spelled out so the
+// file builds with SDKs whose headers hide them behind _WIN32_WINNT; a system that does not know
+// them rejects the call, and the callers fall back.
+constexpr int FILE_RENAME_INFO_EX_CLASS = 22; // FileRenameInfoEx
+constexpr int FILE_DISPOSITION_INFO_EX_CLASS = 21; // FileDispositionInfoEx
+constexpr DWORD RENAME_FLAG_REPLACE_IF_EXISTS = 0x00000001; // FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+constexpr DWORD RENAME_FLAG_POSIX_SEMANTICS = 0x00000002; // FILE_RENAME_FLAG_POSIX_SEMANTICS
+constexpr DWORD DISPOSITION_FLAG_DELETE = 0x00000001; // FILE_DISPOSITION_FLAG_DELETE
+constexpr DWORD DISPOSITION_FLAG_POSIX_SEMANTICS
+    = 0x00000002; // FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+
+/// Layout of FILE_DISPOSITION_INFO_EX.
+struct DispositionInfoEx
+{
+    DWORD flags;
+};
+
+/// Largest single ReadFile or WriteFile request.
+constexpr DWORD MAX_IO_CHUNK = 1u << 30;
+
+FileError classifyError(DWORD error) noexcept
+{
+    switch(error)
+    {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_DELETE_PENDING:
+    case ERROR_BAD_NETPATH:
+    case ERROR_BAD_NET_NAME:
+    case ERROR_DIRECTORY:
+        return FileError::NOT_FOUND;
+    case ERROR_FILE_EXISTS:
+    case ERROR_ALREADY_EXISTS:
+        return FileError::EXISTS;
+    case ERROR_ACCESS_DENIED:
+    case ERROR_WRITE_PROTECT:
+        return FileError::READ_ONLY;
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+    case ERROR_DISK_QUOTA_EXCEEDED:
+        return FileError::NO_SPACE;
+    case ERROR_NOT_SUPPORTED:
+    case ERROR_INVALID_FUNCTION:
+        return FileError::NOT_SUPPORTED;
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+        return FileError::BUSY;
+    default:
+        return FileError::OTHER;
+    }
+}
+
+FileError lastError() noexcept
+{
+    return classifyError(GetLastError());
+}
+
+/// Classifies a failed rename or link. Access denied there comes from the target, not from the
+/// directory: a name pending deletion (STATUS_DELETE_PENDING), a destination a reader holds
+/// open without delete sharing, or a directory in the way. None of those means the medium is
+/// read-only, so only a creation failure in a directory latches the store read-only.
+FileError classifyTargetError(DWORD error) noexcept
+{
+    if(error == ERROR_ACCESS_DENIED)
+    {
+        return FileError::BUSY;
+    }
+    return classifyError(error);
+}
+
+/// True if SetFileInformationByHandle rejected the information class itself, which older
+/// Windows versions and some file systems (FAT, exFAT, some SMB servers) do.
+bool isUnsupportedInfoClass(DWORD error) noexcept
+{
+    return error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED
+           || error == ERROR_INVALID_FUNCTION;
+}
+
+HANDLE openForDelete(const std::filesystem::path& file) noexcept
+{
+    return CreateFileW(file.c_str(),
+                       DELETE | SYNCHRONIZE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr,
+                       OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                       nullptr);
+}
+
+/// The POSIX-semantics replacing rename: succeeds while readers hold @p to open with delete
+/// sharing. Returns the Win32 error, or ERROR_SUCCESS.
+DWORD posixRename(const std::filesystem::path& from, const std::filesystem::path& to)
+{
+    std::error_code ec;
+    const auto target = std::filesystem::absolute(to, ec);
+    if(ec)
+    {
+        return ERROR_INVALID_NAME;
+    }
+    const std::wstring& name = target.native();
+    const size_t nameBytes = name.size() * sizeof(wchar_t);
+    const size_t nameOffset = offsetof(FILE_RENAME_INFO, FileName);
+    const size_t totalBytes = nameOffset + nameBytes + sizeof(wchar_t);
+    if(nameBytes > MAXDWORD || totalBytes > MAXDWORD)
+    {
+        return ERROR_FILENAME_EXCED_RANGE;
+    }
+
+    // A vector of the struct itself keeps the buffer aligned for FILE_RENAME_INFO.
+    std::vector<FILE_RENAME_INFO> buffer((totalBytes + sizeof(FILE_RENAME_INFO) - 1)
+                                         / sizeof(FILE_RENAME_INFO));
+    auto* info = buffer.data();
+    // The first member is a union of BOOLEAN ReplaceIfExists and DWORD Flags in SDKs that know
+    // FileRenameInfoEx; older SDKs declare only the BOOLEAN, followed by padding up to the
+    // HANDLE alignment, so the DWORD fits either way.
+    const DWORD flags = RENAME_FLAG_REPLACE_IF_EXISTS | RENAME_FLAG_POSIX_SEMANTICS;
+    std::memcpy(info, &flags, sizeof(flags));
+    info->RootDirectory = nullptr;
+    info->FileNameLength = static_cast<DWORD>(nameBytes);
+    std::memcpy(reinterpret_cast<unsigned char*>(info) + nameOffset, name.c_str(), nameBytes);
+
+    HANDLE handle = openForDelete(from);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return GetLastError();
+    }
+    const BOOL renamed = SetFileInformationByHandle(
+        handle,
+        static_cast<FILE_INFO_BY_HANDLE_CLASS>(FILE_RENAME_INFO_EX_CLASS),
+        info,
+        static_cast<DWORD>(totalBytes));
+    const DWORD error = renamed ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(handle);
+    return error;
+}
+
+} // namespace
+
+void FileHandle::close() noexcept
+{
+    if(valid())
+    {
+        CloseHandle(_handle);
+        _handle = invalidNativeFileHandle();
+    }
+}
+
+FileError makeDirectory(const std::filesystem::path& directory) noexcept
+{
+    // The directory inherits the parent's ACL. The cache root is a per-user directory (the
+    // placement component sets its access), so its subdirectories are private as well.
+    if(CreateDirectoryW(directory.c_str(), nullptr))
+    {
+        return FileError::OK;
+    }
+    const DWORD error = GetLastError();
+    if(error == ERROR_ALREADY_EXISTS)
+    {
+        return FileError::OK;
+    }
+    return classifyError(error);
+}
+
+FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
+{
+    HANDLE handle = CreateFileW(
+        file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return lastError();
+    }
+    out = FileHandle(handle);
+    return FileError::OK;
+}
+
+FileError writeAll(const FileHandle& file,
+                   hipdnn_data_sdk::utilities::cache::ConstBytes bytes) noexcept
+{
+    size_t written = 0;
+    while(written < bytes.size)
+    {
+        const auto chunk = static_cast<DWORD>(
+            std::min<size_t>(bytes.size - written, static_cast<size_t>(MAX_IO_CHUNK)));
+        DWORD done = 0;
+        if(!WriteFile(file.get(), bytes.data + written, chunk, &done, nullptr))
+        {
+            return lastError();
+        }
+        if(done == 0)
+        {
+            return FileError::OTHER;
+        }
+        written += done;
+    }
+    return FileError::OK;
+}
+
+FileError syncToStorage(const FileHandle& file) noexcept
+{
+    return FlushFileBuffers(file.get()) ? FileError::OK : lastError();
+}
+
+FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept
+{
+    HANDLE handle = CreateFileW(file.c_str(),
+                                GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+                                nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return lastError();
+    }
+    FileHandle owned(handle);
+    if(GetFileType(handle) != FILE_TYPE_DISK)
+    {
+        return FileError::OTHER;
+    }
+    out = std::move(owned);
+    return FileError::OK;
+}
+
+FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t>& out) noexcept
+{
+    out.clear();
+    LARGE_INTEGER size{};
+    if(!GetFileSizeEx(file.get(), &size))
+    {
+        return lastError();
+    }
+    if(size.QuadPart < 0)
+    {
+        return FileError::OTHER;
+    }
+    const auto expected = static_cast<uint64_t>(size.QuadPart);
+    if(expected > maxBytes)
+    {
+        return FileError::TOO_LARGE;
+    }
+    try
+    {
+        // One byte more than the size, so the end of file is seen without a second resize when
+        // the size is right. The loop still reads to the end: the size is only a hint.
+        out.resize(static_cast<size_t>(expected) + 1);
+        size_t total = 0;
+        while(true)
+        {
+            if(total == out.size())
+            {
+                if(total > maxBytes)
+                {
+                    out.clear();
+                    return FileError::TOO_LARGE;
+                }
+                out.resize(total + 65536);
+            }
+            const auto chunk = static_cast<DWORD>(
+                std::min<size_t>(out.size() - total, static_cast<size_t>(MAX_IO_CHUNK)));
+            DWORD done = 0;
+            if(!ReadFile(file.get(), out.data() + total, chunk, &done, nullptr))
+            {
+                const auto error = lastError();
+                out.clear();
+                return error;
+            }
+            if(done == 0)
+            {
+                break;
+            }
+            total += done;
+        }
+        if(total > maxBytes)
+        {
+            out.clear();
+            return FileError::TOO_LARGE;
+        }
+        out.resize(total);
+    }
+    catch(...)
+    {
+        out.clear();
+        return FileError::OTHER;
+    }
+    return FileError::OK;
+}
+
+FileError replaceFile(const std::filesystem::path& from, const std::filesystem::path& to) noexcept
+{
+    DWORD error = ERROR_SUCCESS;
+    try
+    {
+        error = posixRename(from, to);
+    }
+    catch(...)
+    {
+        return FileError::OTHER;
+    }
+    if(error == ERROR_SUCCESS)
+    {
+        return FileError::OK;
+    }
+    if(!isUnsupportedInfoClass(error))
+    {
+        return classifyTargetError(error);
+    }
+    // Older Windows, FAT and exFAT, some SMB servers. This move fails with a sharing violation
+    // or access denied while a reader holds the destination open; both are BUSY, which the
+    // caller reports as a failed write.
+    if(MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        return FileError::OK;
+    }
+    return classifyTargetError(GetLastError());
+}
+
+FileError linkFile(const std::filesystem::path& existing,
+                   const std::filesystem::path& newName) noexcept
+{
+    if(CreateHardLinkW(newName.c_str(), existing.c_str(), nullptr))
+    {
+        return FileError::OK;
+    }
+    const DWORD error = GetLastError();
+    switch(error)
+    {
+    case ERROR_ALREADY_EXISTS:
+    case ERROR_FILE_EXISTS:
+        return FileError::EXISTS;
+    case ERROR_NOT_SUPPORTED:
+    case ERROR_INVALID_FUNCTION:
+    case ERROR_NOT_SAME_DEVICE:
+        return FileError::NOT_SUPPORTED;
+    default:
+        return classifyTargetError(error);
+    }
+}
+
+FileError removeFile(const std::filesystem::path& file) noexcept
+{
+    // POSIX-semantics delete removes the name at once even while readers hold the file open, so
+    // a later put can create the name again. Fall back to DeleteFileW where it is not supported.
+    HANDLE handle = openForDelete(file);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return lastError();
+    }
+    DispositionInfoEx info{DISPOSITION_FLAG_DELETE | DISPOSITION_FLAG_POSIX_SEMANTICS};
+    const BOOL deleted = SetFileInformationByHandle(
+        handle,
+        static_cast<FILE_INFO_BY_HANDLE_CLASS>(FILE_DISPOSITION_INFO_EX_CLASS),
+        &info,
+        static_cast<DWORD>(sizeof(info)));
+    const DWORD error = deleted ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(handle);
+    if(error == ERROR_SUCCESS)
+    {
+        return FileError::OK;
+    }
+    if(!isUnsupportedInfoClass(error))
+    {
+        return classifyError(error);
+    }
+    return DeleteFileW(file.c_str()) ? FileError::OK : lastError();
+}
+
+FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept
+{
+    HANDLE handle = CreateFileW(file.c_str(),
+                                GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL,
+                                nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return lastError();
+    }
+    out = FileHandle(handle);
+    return FileError::OK;
+}
+
+FileError tryLockExclusive(const FileHandle& file) noexcept
+{
+    OVERLAPPED overlapped{};
+    if(LockFileEx(file.get(),
+                  LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                  0,
+                  MAXDWORD,
+                  MAXDWORD,
+                  &overlapped))
+    {
+        return FileError::OK;
+    }
+    const DWORD error = GetLastError();
+    if(error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING)
+    {
+        return FileError::BUSY;
+    }
+    return classifyError(error);
+}
+
+void unlockFile(const FileHandle& file) noexcept
+{
+    OVERLAPPED overlapped{};
+    UnlockFileEx(file.get(), 0, MAXDWORD, MAXDWORD, &overlapped);
+}
+
+std::string hostName()
+{
+    std::array<wchar_t, MAX_COMPUTERNAME_LENGTH + 1> buffer{};
+    auto length = static_cast<DWORD>(buffer.size());
+    std::string name;
+    if(GetComputerNameW(buffer.data(), &length))
+    {
+        for(DWORD i = 0; i < length && i < buffer.size() && name.size() < 32; ++i)
+        {
+            const wchar_t c = buffer[i];
+            const bool keep = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')
+                              || (c >= L'0' && c <= L'9') || c == L'-';
+            name.push_back(keep ? static_cast<char>(c) : '-');
+        }
+    }
+    return name.empty() ? std::string("host") : name;
+}
+
+uint64_t processId() noexcept
+{
+    return static_cast<uint64_t>(GetCurrentProcessId());
+}
+
+} // namespace hipdnn_backend::cache::file_ops

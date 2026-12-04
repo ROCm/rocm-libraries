@@ -1,0 +1,719 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#include "cache/MemoryCacheStore.hpp"
+#include "cache/UnifiedCache.hpp"
+
+#include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+/// @file TestUnifiedCache.cpp
+/// @brief RFC 0026 §8, §12: the core's tiers, framing, write rules, limits and failure handling,
+/// against the in-memory reference store so each case controls exactly what L1 holds.
+namespace hipdnn_backend::cache
+{
+namespace
+{
+
+using hipdnn_data_sdk::utilities::cache::ConstBytes;
+
+/// How a SharedStore misbehaves, to exercise the core's fallbacks.
+struct StoreFaults
+{
+    /// Every operation fails.
+    bool failEverything = false;
+    /// The store reports no atomic merge and refuses merge().
+    bool noAtomicMerge = false;
+    /// put() in IF_ABSENT mode is unsupported, as on a medium without hard links.
+    bool noIfAbsent = false;
+    /// get() fails while other operations work.
+    bool failGets = false;
+    /// prune() fails.
+    bool failPrune = false;
+};
+
+/// Forwards to a shared store, so two caches (two "processes") can share one L1, and records
+/// which operations the core used.
+class SharedStore final : public ICacheStore
+{
+public:
+    SharedStore(std::shared_ptr<ICacheStore> inner, StoreFaults faults)
+        : _inner(std::move(inner))
+        , _faults(faults)
+    {
+    }
+
+    std::string describe() const override
+    {
+        return "shared test store";
+    }
+    StoreCapabilities capabilities() const override
+    {
+        auto capabilities = _inner->capabilities();
+        capabilities.atomicMerge = capabilities.atomicMerge && !_faults.noAtomicMerge;
+        return capabilities;
+    }
+    StoreStatus get(const CacheAddress& address, std::vector<uint8_t>& out) override
+    {
+        return _faults.failEverything || _faults.failGets ? StoreStatus::FAILED
+                                                          : _inner->get(address, out);
+    }
+    StoreStatus put(const CacheAddress& address, ConstBytes framed, PutMode mode) override
+    {
+        ++puts;
+        if(_faults.noIfAbsent && mode == PutMode::IF_ABSENT)
+        {
+            return StoreStatus::UNSUPPORTED;
+        }
+        return _faults.failEverything ? StoreStatus::FAILED : _inner->put(address, framed, mode);
+    }
+    StoreStatus merge(const CacheAddress& address, const MergeResolver& resolve) override
+    {
+        if(_faults.noAtomicMerge)
+        {
+            return StoreStatus::UNSUPPORTED;
+        }
+        return _faults.failEverything ? StoreStatus::FAILED : _inner->merge(address, resolve);
+    }
+    StoreStatus remove(const CacheAddress& address) override
+    {
+        return _faults.failEverything ? StoreStatus::FAILED : _inner->remove(address);
+    }
+    void touch(const CacheAddress& address) override
+    {
+        _inner->touch(address);
+    }
+    StoreStatus enumerate(std::string_view nameSpace, std::vector<Sha256Digest>& out) override
+    {
+        return _inner->enumerate(nameSpace, out);
+    }
+    StoreStatus usage(StoreUsage& out) override
+    {
+        return _faults.failEverything ? StoreStatus::FAILED : _inner->usage(out);
+    }
+    StoreStatus prune(const PruneTarget& target, PruneResult& result) override
+    {
+        ++prunes;
+        return _faults.failEverything || _faults.failPrune ? StoreStatus::FAILED
+                                                           : _inner->prune(target, result);
+    }
+    StoreStatus clear() override
+    {
+        return _inner->clear();
+    }
+
+    std::atomic<int> puts{0};
+    std::atomic<int> prunes{0};
+
+private:
+    std::shared_ptr<ICacheStore> _inner;
+    StoreFaults _faults;
+};
+
+struct Harness
+{
+    CacheConfig config;
+    Placement placement;
+    DirectoryTrust rootTrust = DirectoryTrust::PRIVATE;
+    StoreFaults faults;
+    std::shared_ptr<ICacheStore> l1 = std::make_shared<MemoryCacheStore>();
+    SharedStore* lastStore = nullptr;
+    /// When set, overrides placement and rootTrust: decides per call.
+    std::function<Placement()> placementSequence;
+    std::function<DirectoryTrust(const std::filesystem::path&)> trustOf;
+
+    Harness()
+    {
+        config.root = "/test/root";
+        placement.l1Root = config.root;
+        placement.summary = "test placement";
+    }
+
+    std::unique_ptr<UnifiedCache> makeCache()
+    {
+        return std::make_unique<UnifiedCache>(
+            [this] { return config; },
+            [this](const CacheConfig&) {
+                return placementSequence ? placementSequence() : placement;
+            },
+            [this](const Placement&) {
+                auto store = std::make_unique<SharedStore>(l1, faults);
+                lastStore = store.get();
+                return std::unique_ptr<ICacheStore>(std::move(store));
+            },
+            [this](const std::filesystem::path& root, bool) {
+                return trustOf ? trustOf(root) : rootTrust;
+            });
+    }
+};
+
+NamespaceSpec codeSpec()
+{
+    NamespaceSpec spec;
+    spec.name = "plugins/test/code";
+    spec.code = true;
+    return spec;
+}
+
+NamespaceSpec recordSpec()
+{
+    NamespaceSpec spec;
+    spec.name = "selection";
+    spec.pinned = true;
+    spec.replaceable = true;
+    return spec;
+}
+
+std::vector<uint8_t> bytesOf(const std::string& text)
+{
+    return {text.begin(), text.end()};
+}
+
+std::shared_ptr<const std::vector<uint8_t>> bytesOfShared(const std::string& text)
+{
+    return std::make_shared<const std::vector<uint8_t>>(bytesOf(text));
+}
+
+std::string textOf(const std::optional<CachedValue>& value)
+{
+    if(!value || !value->bytes)
+    {
+        return "<miss>";
+    }
+    return {value->bytes->begin(), value->bytes->end()};
+}
+
+const std::vector<uint8_t> KEY = bytesOf("key");
+
+TEST(TestUnifiedCache, AnotherProcessHitsTheNodeLocalTier)
+{
+    Harness harness;
+    auto writer = harness.makeCache();
+    EXPECT_EQ(writer->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL1, 1U);
+
+    // The second lookup is served from process memory.
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL0, 1U);
+}
+
+TEST(TestUnifiedCache, AMissIsCountedAndCreatesNothing)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(cache->counters("plugins/test/code").misses, 1U);
+    EXPECT_EQ(harness.lastStore->puts.load(), 0);
+}
+
+TEST(TestUnifiedCache, ADamagedEntryIsAMissAndIsRemoved)
+{
+    Harness harness;
+    harness.makeCache()->put(codeSpec(), KEY, bytesOf("code object"));
+
+    // Flip one byte of the only entry in L1.
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(harness.l1->enumerate("plugins/test/code", digests), StoreStatus::OK);
+    ASSERT_EQ(digests.size(), 1U);
+    const CacheAddress address{"plugins/test/code", digests.front(), false};
+    std::vector<uint8_t> framed;
+    ASSERT_EQ(harness.l1->get(address, framed), StoreStatus::OK);
+    framed[framed.size() / 2] ^= 0x40U;
+    ASSERT_EQ(harness.l1->put(address, framed, PutMode::REPLACE), StoreStatus::OK);
+
+    auto reader = harness.makeCache();
+    EXPECT_FALSE(reader->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(reader->counters("plugins/test/code").badEntries, 1U);
+    std::vector<uint8_t> after;
+    EXPECT_EQ(harness.l1->get(address, after), StoreStatus::MISS) << "the bad entry was kept";
+
+    // The next write replaces it.
+    EXPECT_EQ(reader->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+}
+
+TEST(TestUnifiedCache, AnEntryUnderAnotherKeyIsAMissEvenAtTheSameAddress)
+{
+    Harness harness;
+    harness.makeCache()->put(codeSpec(), KEY, bytesOf("value for key"));
+
+    // Plant the entry at the address another key maps to, as a digest collision would.
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(harness.l1->enumerate("plugins/test/code", digests), StoreStatus::OK);
+    std::vector<uint8_t> framed;
+    ASSERT_EQ(harness.l1->get({"plugins/test/code", digests.front(), false}, framed),
+              StoreStatus::OK);
+    const auto otherKey = bytesOf("other key");
+    const auto otherDigest
+        = hipdnn_data_sdk::utilities::cache::cacheEntryDigest("plugins/test/code", 1, otherKey);
+    ASSERT_EQ(harness.l1->put({"plugins/test/code", otherDigest, false}, framed, PutMode::REPLACE),
+              StoreStatus::OK);
+
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), otherKey).has_value());
+}
+
+TEST(TestUnifiedCache, WriteOnceEntriesKeepTheFirstValue)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("first")), CacheWrite::STORED);
+    EXPECT_EQ(harness.makeCache()->put(codeSpec(), KEY, bytesOf("second")),
+              CacheWrite::KEPT_EXISTING);
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), KEY)), "first");
+}
+
+TEST(TestUnifiedCache, ReplaceableRecordsTakeTheLastWrite)
+{
+    Harness harness;
+    harness.makeCache()->put(recordSpec(), KEY, bytesOf("first"));
+    harness.makeCache()->put(recordSpec(), KEY, bytesOf("second"));
+    EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "second");
+}
+
+TEST(TestUnifiedCache, MergeAppliesTheRuleToTheStoredRecord)
+{
+    Harness harness;
+    // Keep the longer record: a stand-in for "a wider sweep wins".
+    const RecordMergeRule longerWins
+        = [](const std::optional<ConstBytes>& existing,
+             ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        if(existing && existing->size >= incoming.size)
+        {
+            return std::nullopt;
+        }
+        return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+    };
+
+    EXPECT_EQ(harness.makeCache()->merge(recordSpec(), KEY, bytesOf("wider sweep"), longerWins),
+              CacheWrite::STORED);
+    EXPECT_EQ(harness.makeCache()->merge(recordSpec(), KEY, bytesOf("narrow"), longerWins),
+              CacheWrite::KEPT_EXISTING);
+    EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "wider sweep");
+}
+
+TEST(TestUnifiedCache, MergeTreatsADamagedRecordAsAbsent)
+{
+    Harness harness;
+    harness.makeCache()->put(recordSpec(), KEY, bytesOf("old record"));
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(harness.l1->enumerate("selection", digests), StoreStatus::OK);
+    const CacheAddress address{"selection", digests.front(), true};
+    ASSERT_EQ(harness.l1->put(address, bytesOf("garbage"), PutMode::REPLACE), StoreStatus::OK);
+
+    bool sawExisting = true;
+    harness.makeCache()->merge(recordSpec(),
+                               KEY,
+                               bytesOf("new record"),
+                               [&](const std::optional<ConstBytes>& existing, ConstBytes incoming) {
+                                   sawExisting = existing.has_value();
+                                   return std::optional<std::vector<uint8_t>>(std::vector<uint8_t>(
+                                       incoming.data, incoming.data + incoming.size));
+                               });
+    EXPECT_FALSE(sawExisting);
+    EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "new record");
+}
+
+TEST(TestUnifiedCache, NamespaceModesLimitTheTiers)
+{
+    Harness harness;
+    harness.config.namespaceModes = {{"plugins/*/code", NamespaceMode::MEMORY}};
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value()) << "reached L1";
+
+    harness.config.namespaceModes = {{"plugins/test/code", NamespaceMode::OFF}};
+    auto off = harness.makeCache();
+    EXPECT_EQ(off->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::SKIPPED);
+    EXPECT_FALSE(off->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, DisabledPersistenceKeepsValuesInMemoryOnly)
+{
+    Harness harness;
+    harness.config.persistenceDisabled = true;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
+    EXPECT_EQ(harness.lastStore->puts.load(), 0);
+}
+
+TEST(TestUnifiedCache, CodeIsNotPersistedWhereCodeIsNotTrusted)
+{
+    Harness harness;
+    harness.placement.codeAllowed = false;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::MEMORY_ONLY);
+    // Records are checked on read, so they still persist (§9.3).
+    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("record")), CacheWrite::STORED);
+}
+
+TEST(TestUnifiedCache, NoL1RootMeansMemoryOnly)
+{
+    Harness harness;
+    harness.placement.l1Root.reset();
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
+}
+
+TEST(TestUnifiedCache, ARootOwnedBySomeoneElseIsNotWritten)
+{
+    Harness harness;
+    harness.rootTrust = DirectoryTrust::FOREIGN;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(harness.lastStore->puts.load(), 0);
+}
+
+TEST(TestUnifiedCache, ARootOthersCanWriteKeepsRecordsButNotCode)
+{
+    Harness harness;
+    harness.rootTrust = DirectoryTrust::LOOSE;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("record")), CacheWrite::STORED);
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, OversizeValuesAreNotStored)
+{
+    Harness harness;
+    auto spec = codeSpec();
+    spec.maxEntryBytes = 4;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(spec, KEY, bytesOf("too large")), CacheWrite::SKIPPED);
+    EXPECT_EQ(cache->counters(spec.name).oversize, 1U);
+    EXPECT_FALSE(cache->get(spec, KEY).has_value());
+}
+
+TEST(TestUnifiedCache, AFailingStoreIsAMissAndNeverThrows)
+{
+    Harness harness;
+    harness.faults.failEverything = true;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::FAILED);
+    EXPECT_EQ(cache->counters("plugins/test/code").writeFailures, 1U);
+    // L0 still serves this process.
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, TheSaltSeparatesCaches)
+{
+    Harness harness;
+    harness.config.salt = "experiment-a";
+    harness.makeCache()->put(codeSpec(), KEY, bytesOf("a"));
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), KEY)), "a");
+
+    harness.config.salt = "experiment-b";
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, ProcessMemoryIsNotSharedAcrossRoots)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    cache->put(codeSpec(), KEY, bytesOf("in root one"));
+    harness.config.root = "/test/other-root";
+    harness.l1 = std::make_shared<MemoryCacheStore>();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, L1IsPrunedToItsCaps)
+{
+    Harness harness;
+    harness.config.maxEntries = 3;
+    auto cache = harness.makeCache();
+    for(int i = 0; i < 6; ++i)
+    {
+        const auto key = bytesOf("key" + std::to_string(i));
+        cache->put(codeSpec(), key, bytesOf("value"));
+    }
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingEntries + usage.pinnedEntries, 3U);
+}
+
+TEST(TestUnifiedCache, GetOrCreateProducesOncePerKeyAcrossThreads)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    constexpr int THREADS = 8;
+    std::atomic<int> entered{0};
+    std::atomic<int> calls{0};
+    // The producer does not finish until every thread has asked for the key, so a cache
+    // without single-flight would have to call it again for the threads that arrive while it
+    // runs; a finished value cannot answer them.
+    const ValueProducer producer = [&] {
+        ++calls;
+        while(entered.load() < THREADS)
+        {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return std::optional<std::vector<uint8_t>>(bytesOf("compiled"));
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(THREADS);
+    std::vector<std::shared_ptr<const std::vector<uint8_t>>> results(THREADS);
+    for(auto& result : results)
+    {
+        threads.emplace_back([&cache, &entered, &producer, slot = &result] {
+            ++entered;
+            *slot = cache->getOrCreate(codeSpec(), KEY, producer);
+        });
+    }
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+    EXPECT_EQ(calls.load(), 1);
+    for(const auto& result : results)
+    {
+        ASSERT_NE(result, nullptr);
+        EXPECT_EQ(*result, bytesOf("compiled"));
+    }
+}
+
+TEST(TestUnifiedCache, OneProductionCountsOneMiss)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    cache->getOrCreate(
+        codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("v")); });
+    const auto counters = cache->counters("plugins/test/code");
+    EXPECT_EQ(counters.misses, 1U);
+    EXPECT_EQ(counters.produced, 1U);
+}
+
+TEST(TestUnifiedCache, AThrowingProducerReleasesWaitersAndIsNotCached)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    std::atomic<bool> leaderRunning{false};
+    std::atomic<bool> followerStarted{false};
+    const ValueProducer throwing = [&]() -> std::optional<std::vector<uint8_t>> {
+        leaderRunning = true;
+        while(!followerStarted.load())
+        {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        throw 42; // Not a std::exception.
+    };
+
+    std::shared_ptr<const std::vector<uint8_t>> leaderResult = bytesOfShared("unset");
+    std::thread leader([&] { leaderResult = cache->getOrCreate(codeSpec(), KEY, throwing); });
+    while(!leaderRunning.load())
+    {
+        std::this_thread::yield();
+    }
+    followerStarted = true;
+    const auto followerResult = cache->getOrCreate(
+        codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("follower")); });
+    leader.join();
+
+    EXPECT_EQ(leaderResult, nullptr);
+    ASSERT_NE(followerResult, nullptr);
+    EXPECT_EQ(*followerResult, bytesOf("follower"));
+    // The key is free again for the next producer.
+    const auto again = cache->getOrCreate(codeSpec(), bytesOf("other"), [] {
+        return std::optional<std::vector<uint8_t>>(bytesOf("x"));
+    });
+    ASSERT_NE(again, nullptr);
+}
+
+TEST(TestUnifiedCache, AThrowingMergeRuleIsAFailedWrite)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    const RecordMergeRule throwing
+        = [](const std::optional<ConstBytes>&, ConstBytes) -> std::optional<std::vector<uint8_t>> {
+        throw 7;
+    };
+    EXPECT_EQ(cache->merge(recordSpec(), KEY, bytesOf("v"), throwing), CacheWrite::FAILED);
+}
+
+TEST(TestUnifiedCache, MergeWithoutAtomicStoreSupportStillAppliesTheRule)
+{
+    Harness harness;
+    harness.faults.noAtomicMerge = true;
+    const RecordMergeRule longerWins
+        = [](const std::optional<ConstBytes>& existing,
+             ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        if(existing && existing->size >= incoming.size)
+        {
+            return std::nullopt;
+        }
+        return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+    };
+    EXPECT_EQ(harness.makeCache()->merge(recordSpec(), KEY, bytesOf("wider sweep"), longerWins),
+              CacheWrite::STORED);
+    EXPECT_EQ(harness.makeCache()->merge(recordSpec(), KEY, bytesOf("narrow"), longerWins),
+              CacheWrite::KEPT_EXISTING);
+    EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "wider sweep");
+}
+
+TEST(TestUnifiedCache, MergeNeverOverwritesARecordItCouldNotRead)
+{
+    Harness harness;
+    harness.makeCache()->put(recordSpec(), KEY, bytesOf("wider sweep"));
+    harness.faults.noAtomicMerge = true;
+    harness.faults.failGets = true;
+    const RecordMergeRule takeIncoming = [](const std::optional<ConstBytes>&, ConstBytes incoming) {
+        return std::optional<std::vector<uint8_t>>(
+            std::vector<uint8_t>(incoming.data, incoming.data + incoming.size));
+    };
+    EXPECT_EQ(harness.makeCache()->merge(recordSpec(), KEY, bytesOf("narrow"), takeIncoming),
+              CacheWrite::FAILED);
+    harness.faults = {};
+    EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "wider sweep");
+}
+
+TEST(TestUnifiedCache, WriteOnceEntriesFallBackToReplacingWhereKeepIfAbsentIsUnsupported)
+{
+    Harness harness;
+    harness.faults.noIfAbsent = true;
+    EXPECT_EQ(harness.makeCache()->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::STORED);
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), KEY)), "code");
+}
+
+TEST(TestUnifiedCache, PruningLeavesHeadroomInsteadOfRunningOnEveryWrite)
+{
+    Harness harness;
+    harness.config.maxEntries = 100;
+    auto cache = harness.makeCache();
+    for(int i = 0; i < 300; ++i)
+    {
+        cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+    }
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingEntries + usage.pinnedEntries, 100U);
+    // Each prune frees a tenth of the cap, so 200 extra writes need about 20 prunes, not 200.
+    EXPECT_LE(harness.lastStore->prunes.load(), 25);
+}
+
+TEST(TestUnifiedCache, AFailingPruneIsNotRetriedOnEveryWrite)
+{
+    Harness harness;
+    harness.config.maxEntries = 4;
+    harness.faults.failPrune = true;
+    auto cache = harness.makeCache();
+    for(int i = 0; i < 100; ++i)
+    {
+        cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+    }
+    EXPECT_EQ(harness.lastStore->prunes.load(), 1);
+}
+
+TEST(TestUnifiedCache, SmallCapsStillKeepPinnedRecords)
+{
+    Harness harness;
+    harness.config.maxEntries = 8;
+    auto cache = harness.makeCache();
+    cache->put(recordSpec(), KEY, bytesOf("selection record"));
+    for(int i = 0; i < 20; ++i)
+    {
+        cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+    }
+    EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "selection record");
+}
+
+TEST(TestUnifiedCache, ASquattedRelocatedRootFallsBackToTheNextCandidate)
+{
+    Harness harness;
+    Placement first;
+    first.l1Root = std::filesystem::path("/tmp/hipdnn-squatted");
+    first.relocated = true;
+    Placement second;
+    second.l1Root = std::filesystem::path("/run/user/1/hipdnn");
+    second.relocated = true;
+    int resolves = 0;
+    harness.placementSequence = [&] { return resolves++ == 0 ? first : second; };
+    harness.trustOf = [](const std::filesystem::path& root) {
+        return root == std::filesystem::path("/tmp/hipdnn-squatted") ? DirectoryTrust::FOREIGN
+                                                                     : DirectoryTrust::PRIVATE;
+    };
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(cache->put(recordSpec(), bytesOf("k2"), bytesOf("v")), CacheWrite::STORED);
+    EXPECT_EQ(resolves, 2) << "placement is retried once, not on every write";
+    EXPECT_EQ(cache->put(recordSpec(), bytesOf("k3"), bytesOf("v")), CacheWrite::STORED);
+    EXPECT_EQ(resolves, 2);
+}
+
+TEST(TestUnifiedCache, AFailedProducerIsNotCached)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(
+        cache->getOrCreate(codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>{}; }),
+        nullptr);
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, CheapResultsStayInProcessMemory)
+{
+    Harness harness;
+    auto spec = codeSpec();
+    spec.minCostToPersist = std::chrono::seconds(10);
+    auto cache = harness.makeCache();
+    cache->getOrCreate(spec, KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("v")); });
+    EXPECT_EQ(textOf(cache->get(spec, KEY)), "v");
+    EXPECT_FALSE(harness.makeCache()->get(spec, KEY).has_value()) << "a cheap result was persisted";
+}
+
+TEST(TestUnifiedCache, VerificationModeReportsAStaleCachedValue)
+{
+    Harness harness;
+    harness.makeCache()->put(codeSpec(), KEY, bytesOf("old bytes"));
+    harness.config.verify = true;
+    auto cache = harness.makeCache();
+    const auto result = cache->getOrCreate(
+        codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("new bytes")); });
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(*result, bytesOf("new bytes"));
+    EXPECT_EQ(cache->counters("plugins/test/code").verifyMismatches, 1U);
+}
+
+TEST(TestUnifiedCache, ClearEmptiesBothTiers)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    cache->put(codeSpec(), KEY, bytesOf("v"));
+    EXPECT_TRUE(cache->clear());
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, InfoReportsPlacementAndUsage)
+{
+    Harness harness;
+    harness.placement.warnings = {"moved the cache"};
+    auto cache = harness.makeCache();
+    cache->put(codeSpec(), KEY, bytesOf("v"));
+    const auto info = cache->info();
+    EXPECT_EQ(info.configuredRoot, std::filesystem::path("/test/root"));
+    ASSERT_TRUE(info.l1Root.has_value());
+    EXPECT_EQ(info.placementSummary, "test placement");
+    EXPECT_EQ(info.placementWarnings.size(), 1U);
+    ASSERT_TRUE(info.usage.has_value());
+    EXPECT_EQ(info.usage->rotatingEntries, 1U);
+    EXPECT_EQ(info.counters.at("plugins/test/code").writes, 1U);
+}
+
+} // namespace
+} // namespace hipdnn_backend::cache
