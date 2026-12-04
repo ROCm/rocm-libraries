@@ -5600,6 +5600,13 @@ public:
     /**
      * @brief Execute the graph with tensor pointers mapped by tensor handles
      *
+     * @note Buffers bound to output tensors (for example SDPA `O`, `stats`,
+     *       `rng_dump`) must not overlap buffers bound to any input, auxiliary
+     *       tensor (`seq_len_*`, `ragged_offset`, scale, bias, mask), or other
+     *       output, even under distinct tensor UIDs. Engines do not check
+     *       pointer overlap at execute(); aliased or in-place execution is
+     *       undefined behavior.
+     *
      * @param handle The hipDNN handle
      * @param tensorLookup Map from std::shared_ptr<TensorAttributes> (tensor handles) to device
      * memory pointers
@@ -5634,6 +5641,13 @@ public:
      * deserialized for; a handle on another device fails with
      * HIPDNN_BACKEND_ERROR. To run on another device, serialize the plan and
      * deserialize it with a handle on that device.
+     *
+     * @note Buffers bound to output tensors (for example SDPA `O`, `stats`,
+     *       `rng_dump`) must not overlap buffers bound to any input, auxiliary
+     *       tensor (`seq_len_*`, `ragged_offset`, scale, bias, mask), or other
+     *       output, even under distinct tensor UIDs. Engines do not check
+     *       pointer overlap at execute(); aliased or in-place execution is
+     *       undefined behavior.
      *
      * @param handle The hipDNN handle
      * @param variantPack Map from tensor UID to device memory pointers
@@ -5839,6 +5853,13 @@ public:
      * the call fails fast with `INVALID_VALUE`. Plan-only objects additionally receive
      * structural validation only (no graph-aware shape checks).
      * Empty override arrays dispatch through the non-override path.
+     *
+     * @note Buffers bound to output tensors (for example SDPA `O`, `stats`,
+     *       `rng_dump`) must not overlap buffers bound to any input, auxiliary
+     *       tensor (`seq_len_*`, `ragged_offset`, scale, bias, mask), or other
+     *       output, even under distinct tensor UIDs. Engines do not check
+     *       pointer overlap at execute(); aliased or in-place execution is
+     *       undefined behavior.
      */
     Error execute(hipdnnHandle_t handle,
                   std::unordered_map<int64_t, void*>& variantPack,
@@ -5947,7 +5968,16 @@ public:
         return {ErrorCode::OK, ""};
     }
 
-    /// Execute with map-keyed runtime shape/stride overrides.
+    /**
+     * @brief Execute with map-keyed runtime shape/stride overrides.
+     *
+     * @note Buffers bound to output tensors (for example SDPA `O`, `stats`,
+     *       `rng_dump`) must not overlap buffers bound to any input, auxiliary
+     *       tensor (`seq_len_*`, `ragged_offset`, scale, bias, mask), or other
+     *       output, even under distinct tensor UIDs. Engines do not check
+     *       pointer overlap at execute(); aliased or in-place execution is
+     *       undefined behavior.
+     */
     Error execute(hipdnnHandle_t handle,
                   std::unordered_map<int64_t, void*>& variantPack,
                   void* workspace,
