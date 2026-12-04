@@ -123,6 +123,12 @@ namespace hiptensor
                 return littleEndian(value, 8);
             }
 
+            //Whether the whole file was read
+            bool atEnd()
+            {
+                return mStream.peek() == std::char_traits<char>::eof();
+            }
+
             bool str(std::string& value)
             {
                 uint32_t length = 0;
@@ -247,6 +253,8 @@ namespace hiptensor
 
     hiptensorStatus_t PlanCache::writeFile(const char fileName[])
     {
+        std::scoped_lock fileLock(mFileMutex);
+
         std::string buffer;
         {
             std::scoped_lock lock(mMutex);
@@ -281,6 +289,8 @@ namespace hiptensor
 
     hiptensorStatus_t PlanCache::readFile(const char fileName[], uint32_t& numCachelinesRead)
     {
+        std::scoped_lock fileLock(mFileMutex);
+
         std::ifstream fstream(fileName, std::ios::in | std::ios::binary);
         if(!fstream.is_open())
         {
@@ -339,6 +349,10 @@ namespace hiptensor
                 return HIPTENSOR_STATUS_IO_ERROR;
             }
             leastRecentlyUsedFirst.push_back(static_cast<HashId>(hashId));
+        }
+        if(!reader.atEnd())
+        {
+            return HIPTENSOR_STATUS_IO_ERROR;
         }
 
         std::scoped_lock lock(mMutex);

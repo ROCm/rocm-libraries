@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "plan_cache_key.hpp"
@@ -155,6 +156,29 @@ TEST(PlanCacheKey, SeparatesRanks)
     oneToTwo.d           = tensor({6, 8}, {8, 1});
     oneToTwo.desc.mModeD = {'n', 'm'};
     EXPECT_NE(planCacheKey(&twoToOne.desc, kCk), planCacheKey(&oneToTwo.desc, kCk));
+}
+
+// Problems that differ only in a few small strides get different keys: every pair of strides of
+// a 64x64 operand up to 256 (65536 problems) gives its own key.
+TEST(PlanCacheKey, SeparatesStrides)
+{
+    TrinaryContraction problem;
+    problem();
+    problem.a         = tensor({64, 64}, {1, 196});
+    auto const key196 = planCacheKey(&problem.desc, kCk);
+    problem.a         = tensor({64, 64}, {2, 131});
+    EXPECT_NE(planCacheKey(&problem.desc, kCk), key196);
+
+    std::unordered_set<std::size_t> keys;
+    for(std::size_t s0 = 1; s0 <= 256; s0++)
+    {
+        for(std::size_t s1 = 1; s1 <= 256; s1++)
+        {
+            problem.a = tensor({64, 64}, {s0, s1});
+            keys.insert(planCacheKey(&problem.desc, kCk));
+        }
+    }
+    EXPECT_EQ(keys.size(), 256u * 256u);
 }
 
 TEST(PlanCacheKey, SeparatesBackends)

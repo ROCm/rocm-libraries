@@ -58,9 +58,12 @@ Save and load from disk
 When paired with cache serialization APIs like `hiptensorHandleWritePlanCacheToFile() <../api-reference/api-reference.html#hiptensorhandlewriteplancachetofile>`_ and `hiptensorHandleReadPlanCacheFromFile() <../api-reference/api-reference.html#hiptensorhandlereadplancachefromfile>`_, plan cache lines can be saved to disk and reloaded later to avoid the repeated benchmarking in future application runs.
 
 A plan cache file starts with a header that records the file format version, the platform hipTensor was built for (the
-operating system and the C++ standard library), and the architecture and compute unit count of the device. The keys and
-kernel identifiers in the file are hash values that differ between platforms, and the best kernel depends on the device,
-so a plan cache file can't be shared between operating systems or devices. ``hiptensorHandleReadPlanCacheFromFile``
+operating system and the C++ standard library), and the architecture and compute unit count of the device. The kernel
+identifiers in the file are hash values that differ between platforms, and the best kernel depends on the device, so a
+plan cache file can't be shared between operating systems or devices. With the LLVM C++ standard library (libc++), the
+identifiers of permutation, elementwise and reduction kernels can also differ between processes; their entries in a
+file then match none of the kernels, so those problems run their default kernel and aren't tuned again while the
+entries stay in the plan cache. ``hiptensorHandleReadPlanCacheFromFile``
 reads a file back only on the same platform, for a device with the same architecture and compute unit count, and
 returns:
 
@@ -70,7 +73,8 @@ returns:
   the file had a header are refused this way.
 - ``HIPTENSOR_STATUS_NOT_SUPPORTED`` when the file was written with another file format version, on another platform,
   or for a device with another architecture or compute unit count.
-- ``HIPTENSOR_STATUS_IO_ERROR`` when the file can't be opened or is damaged.
+- ``HIPTENSOR_STATUS_IO_ERROR`` when the file can't be opened or is damaged, for instance truncated or with data after
+  its last line.
 
 Unless the file is read, the plan cache is left unchanged, so the application can tune again and write a new file.
 

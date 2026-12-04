@@ -291,4 +291,23 @@ TEST_F(PlanCacheFileFormatTest, DamagedFileIsRefused)
         ASSERT_NO_FATAL_FAILURE(writtenFile(&after));
         EXPECT_EQ(after.lines, loaded);
     }
+    {
+        SCOPED_TRACE("data after the last line");
+        TempFile file("trailing");
+        ASSERT_TRUE(hiptensor_test::writePlanCacheFile(file.mPath, written));
+        {
+            // One byte after the last line.
+            std::ofstream out(file.mPath, std::ios::out | std::ios::binary | std::ios::app);
+            out.write("\x01", 1);
+            ASSERT_TRUE(out.good());
+        }
+        uint32_t numLines = 12345u;
+        EXPECT_EQ(hiptensorHandleReadPlanCacheFromFile(mHandle, file.c_str(), &numLines),
+                  HIPTENSOR_STATUS_IO_ERROR);
+        EXPECT_EQ(numLines, 12345u);
+
+        hiptensor_test::PlanCacheFile after;
+        ASSERT_NO_FATAL_FAILURE(writtenFile(&after));
+        EXPECT_EQ(after.lines, loaded);
+    }
 }

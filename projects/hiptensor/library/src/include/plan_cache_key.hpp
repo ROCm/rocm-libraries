@@ -65,6 +65,17 @@ namespace hiptensor
             }
             appendSized(out, modes);
         }
+
+        // The splitmix64 finalizer: a bijection of 64-bit values in which every input bit
+        // affects every output bit.
+        inline uint64_t mix64(uint64_t x)
+        {
+            x ^= x >> 30;
+            x *= 0xbf58476d1ce4e5b9ULL;
+            x ^= x >> 27;
+            x *= 0x94d049bb133111ebULL;
+            return x ^ (x >> 31);
+        }
     } // namespace detail
 
     // The plan cache key of a problem, for the solutions of the backend whose cache name is
@@ -73,6 +84,9 @@ namespace hiptensor
     // each of A to E. Each operand's rank is part of the key, so problems that only differ in
     // how their dimensions are split between operands get different keys. Every operator is part
     // of the key, given its operand or not, as kernel selection reads them all.
+    // The fields are mixed one by one with mix64 rather than combined with Hash, whose
+    // combination of the integers themselves maps many problems with small extents and strides
+    // to the same value. The key is the same on every platform.
     inline std::size_t planCacheKey(hiptensorOperationDescriptor_t desc,
                                     std::string const&             cacheName)
     {
@@ -93,6 +107,11 @@ namespace hiptensor
         detail::appendOperand(fields, desc->mDescD, desc->mModeD);
         detail::appendOperand(fields, desc->mDescE, desc->mModeE);
 
-        return Hash{}(Hash{}(cacheName), fields);
+        uint64_t key = detail::mix64(Hash{}(cacheName));
+        for(auto field : fields)
+        {
+            key = detail::mix64(key ^ static_cast<uint64_t>(field));
+        }
+        return static_cast<std::size_t>(key);
     }
 } // namespace hiptensor

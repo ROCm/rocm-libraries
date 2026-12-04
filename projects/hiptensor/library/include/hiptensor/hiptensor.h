@@ -94,7 +94,8 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! had a header.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED if the file was written with another file format version,
 //! on another platform, or for a device with another architecture or compute unit count.
-//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened or is damaged.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened or is damaged (for instance
+//! truncated, or with data after its last line).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(
     hiptensorHandle_t handle, const char fileName[], uint32_t* numCachelinesRead);
 

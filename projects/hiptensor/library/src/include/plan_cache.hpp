@@ -234,7 +234,8 @@ namespace hiptensor
         //Function for deserialization from disk. A file that is not a plan cache file, such as
         //one of earlier versions without a header, is refused with HIPTENSOR_STATUS_INVALID_VALUE,
         //a file of another format version, platform or device with HIPTENSOR_STATUS_NOT_SUPPORTED,
-        //and a damaged file with HIPTENSOR_STATUS_IO_ERROR. The cache is left unchanged then.
+        //and a damaged file (such as one truncated or with data after its last line) with
+        //HIPTENSOR_STATUS_IO_ERROR. The cache is left unchanged then.
         //On success, numCachelinesRead is the number of lines read.
         hiptensorStatus_t readFile(const char fileName[], uint32_t& numCachelinesRead);
 
@@ -265,6 +266,10 @@ namespace hiptensor
 
         //Mutex to implement the plan cache in a thread-safe manner
         mutable std::mutex mMutex;
+
+        //Mutex that serializes writing and reading plan cache files, held during the file I/O
+        //without holding mMutex
+        std::mutex mFileMutex;
 
         //Get solution id through hash key
         Uid getSolutionID(HashId hashId);
