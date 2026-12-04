@@ -2530,3 +2530,19 @@ def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250
             assert re.fullmatch(r"s\d+|s\[\w+\]", src1), (name, src1)
             banks.add(src1)
     assert len(banks) == 1, banks
+
+
+def test_sk_tile_index_reads_the_parked_shift_into_the_spare_temp():
+    # PAP's next-tile setup runs skTileIndex at the kernel's SGPR peak. Its callers hand in four
+    # temps and it writes three, so the parked magic shift reads back into the fourth and only one
+    # parked constant holds a fresh SGPR at a time.
+    from rocisa.container import sgpr, vgpr
+    from rocisa.instruction import VReadfirstlaneB32
+    from test_streamk_uso_gate import KERNEL, _SK_CONST_VGPRS, _writer
+    writer = _writer(True)
+    module = StreamKTwoTileDPFirst().skTileIndex(writer, dict(KERNEL, PrefetchGlobalRead=1), 60,
+                                                 None, None, skipLroReset=True)
+    shiftVgpr = str(vgpr(_SK_CONST_VGPRS["MagicShiftItersPerTile"]))
+    reads = [list(inst.getParams()) for inst in module.flatitems() if isinstance(inst, VReadfirstlaneB32)]
+    assert [str(dst) for dst, src in reads if str(src) == shiftVgpr] == [str(sgpr(63))]
+    assert writer.sgprPool.peak == 1
