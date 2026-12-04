@@ -496,16 +496,41 @@ TEST(TestConvDirectFusion, BackwardDataDeclinesAPointwiseNodeAfterItsConvolution
                      .has_value());
 }
 
-TEST(TestConvDirectSize, RefusesAnImageBeyondTheBufferOffsets)
+TEST(TestConvDirectSize, AcceptsImagesBeyondTheBufferOffsets)
 {
+    // One image past 2^33 bytes, 2-D and 3-D, both directions and layouts: the kernels address
+    // their input through 64-bit window bases, and the planner bounds each config's windows.
     auto shape = baseShape();
     shape.n = 1;
     shape.c = 8;
     shape.k = 8;
     shape.input = {16384, 16400};
-    shape.channelsLast = true;
-    // 16384 x 16400 x 8 fp32: one image of x is 2^33 bytes.
-    EXPECT_FALSE(parse(specFor(shape, ConvDirection::FORWARD)).has_value());
+    auto threeD = filterShape({3, 3, 3}, {1, 1, 1});
+    threeD.n = 1;
+    threeD.c = 32;
+    threeD.k = 32;
+    threeD.input = {17, 1280, 3200};
+    for(const bool channelsLast : {true, false})
+    {
+        for(const auto direction : DIRECTIONS)
+        {
+            shape.channelsLast = channelsLast;
+            threeD.channelsLast = channelsLast;
+            // 16384 x 16400 x 8 fp32 is 2^33 bytes; 17 x 1280 x 3200 x 32 fp32 is 8.9 GB.
+            const auto twoD = parse(specFor(shape, direction));
+            ASSERT_TRUE(twoD.has_value());
+            EXPECT_EQ(twoD->args.hi, 16384);
+            EXPECT_EQ(twoD->args.wi, 16400);
+            const auto deep = parse(specFor(threeD, direction));
+            ASSERT_TRUE(deep.has_value());
+            EXPECT_EQ(deep->args.di, 17);
+            if(!channelsLast)
+            {
+                // The staged copies are sized in 64 bits.
+                EXPECT_EQ(deep->in.bytes, size_t{17} * 1280 * 3200 * 32 * 4);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,11 +1629,25 @@ TEST(TestConvDirectPlan, RowsTilesAreFixedAndTheGridIsOneBlockPerUnitAtMost)
     const auto few = planOf(shape, rowsFields(), "HALF", 8);
     ASSERT_TRUE(few.has_value());
     EXPECT_EQ(few->grid[0], 8u);
-    // One input image past the 32-bit buffer offsets.
+    // One input image of 4 GiB: its tiles' loads address windows of 18 halo rows.
     auto huge = shape;
     huge.input = {4096, 4096};
     huge.c = 128;
-    EXPECT_FALSE(planOf(huge, rowsFields(), "HALF", 256).has_value());
+    EXPECT_TRUE(planOf(huge, rowsFields(), "HALF", 256).has_value());
+    // In the K2_LARGE build (images past 2 GiB) the window is the limit: 18 halo rows of 64 fp16
+    // channels, 932067 columns are 2,147,482,368 bytes and plan; one column more is past the
+    // 31-bit range and declines. (16 rows of them fit the default build's one buffer.)
+    auto wide = shape;
+    wide.n = 1;
+    wide.c = 64;
+    wide.input = {32, 932067};
+    const auto widePlan = planOf(wide, rowsFields(), "HALF", 256);
+    ASSERT_TRUE(widePlan.has_value());
+    EXPECT_TRUE(widePlan->large);
+    wide.input = {32, 932068};
+    EXPECT_FALSE(planOf(wide, rowsFields(), "HALF", 256).has_value());
+    wide.input = {16, 932068};
+    EXPECT_FALSE(planOf(wide, rowsFields(), "HALF", 256)->large);
 }
 
 TEST(TestConvDirectPlan, Rows3dTilesWalkEveryOutputPlane)
@@ -1633,10 +1672,149 @@ TEST(TestConvDirectPlan, Rows3dTilesWalkEveryOutputPlane)
     EXPECT_EQ(plan->grid[0], 3u * 3u * 5u * static_cast<unsigned>(shape.n));
     // Taps x rows x columns of the formatted weights: 27 taps.
     EXPECT_EQ(plan->weightElems, 27LL * 64 * 128);
-    // One input image (all planes) past the 32-bit buffer offsets.
+    // One input image of 8 GiB (all planes): each chunk's loads address 18 halo rows of one plane.
     auto huge = shape;
     huge.input = {64, 1024, 1024};
-    EXPECT_FALSE(planOf(huge, rows3d, "HALF", 1024).has_value());
+    EXPECT_TRUE(planOf(huge, rows3d, "HALF", 1024).has_value());
+    // The window is the limit, as in 2-D: 18 halo rows of 932067 columns plan, 932068 decline.
+    auto wide = shape;
+    wide.n = 1;
+    wide.input = {3, 16, 932067};
+    EXPECT_TRUE(planOf(wide, rows3d, "HALF", 1024).has_value());
+    wide.input = {3, 16, 932068};
+    EXPECT_FALSE(planOf(wide, rows3d, "HALF", 1024).has_value());
+}
+
+TEST(TestConvDirectPlan, EveryKindAddressesItsInputThroughBoundedWindows)
+{
+    // Each kind plans an image past 4 GiB, and declines exactly where the window its loads
+    // address from one 64-bit base would pass the 31-bit range (inputWindowBytes).
+    // Halo tiles (and FMA tiles): th + 2 halo rows of the plane. One output row: 3 rows of
+    // 32 fp16 channels, 11184810 columns are 2,147,483,520 bytes, one more column declines.
+    auto big = baseShape();
+    big.n = 1;
+    big.c = 32;
+    big.k = 64;
+    big.input = {8192, 8192};
+    big.channelsLast = true;
+    big.dataType = DataType::HALF;
+    // An image past the default build's buffer plans the K2_LARGE build; one within it, the
+    // default build (its code unchanged by the large path).
+    const auto bigPlan = planOf(big, ConfigFields{}, "HALF", 304);
+    ASSERT_TRUE(bigPlan.has_value());
+    EXPECT_TRUE(bigPlan->large);
+    auto small = big;
+    small.input = {8192, 4095}; // 2,146,959,360 bytes
+    const auto smallPlan = planOf(small, ConfigFields{}, "HALF", 304);
+    ASSERT_TRUE(smallPlan.has_value());
+    EXPECT_FALSE(smallPlan->large);
+    small.input = {8192, 4096}; // 2^31 bytes
+    EXPECT_TRUE(planOf(small, ConfigFields{}, "HALF", 304)->large);
+    EXPECT_TRUE(planOf(big, fmaFields(8), "HALF", 304).has_value());
+    // Three rows of 11184810 columns (2,147,483,520 bytes) fit the default build's buffer; of
+    // 11184811 columns they pass it, and the K2_LARGE build's window (at least 3 halo rows)
+    // passes 2^31 bytes too: declined.
+    auto row = big;
+    row.input = {3, 11184810};
+    EXPECT_FALSE(planOf(row, ConfigFields{}, "HALF", 304)->large);
+    EXPECT_FALSE(planOf(row, fmaFields(8), "HALF", 304)->large);
+    row.input = {3, 11184811};
+    EXPECT_FALSE(planOf(row, ConfigFields{}, "HALF", 304).has_value());
+    EXPECT_FALSE(planOf(row, fmaFields(8), "HALF", 304).has_value());
+
+    // Three-bf16 rows (an image past 2 GiB as read: 3 x 64 bf16 channels of an fp32 graph): 18
+    // halo rows of 310689 columns are 2,147,482,368 bytes, one more declines.
+    auto x3 = rowsFields();
+    x3.atom = "mfma16x32_bf16";
+    x3.math = 1;
+    x3.epi = 0;
+    auto fp32 = big;
+    fp32.c = 64;
+    fp32.dataType = DataType::FLOAT;
+    fp32.input = {32, 310689};
+    EXPECT_TRUE(planOf(fp32, x3, "FLOAT", 256).has_value());
+    fp32.input = {32, 310690};
+    EXPECT_FALSE(planOf(fp32, x3, "FLOAT", 256).has_value());
+
+    // Run tiles: the planes a tile's rows span (two here) from the tile's first plane. 16 fp16
+    // channels of 4096 x 8176 are just under 2^30 bytes a plane; 4096 x 8192 is 2^30.
+    auto runs = filterShape({3, 3, 3}, {1, 1, 1});
+    runs.n = 1;
+    runs.c = 16;
+    runs.k = 16;
+    runs.channelsLast = true;
+    runs.dataType = DataType::HALF;
+    runs.input = {3, 4096, 8176};
+    EXPECT_TRUE(planOf(runs, runFields(264), "HALF", 304).has_value());
+    runs.input = {3, 4096, 8192};
+    EXPECT_FALSE(planOf(runs, runFields(264), "HALF", 304).has_value());
+
+    // Channels-first halo tiles: a chunk's 16 channel rows of the image. 256 channels of
+    // 4096 x 4096 fp16 (8 GiB) plan; 16 channel rows of 8192 x 8190 are just under 2^31 bytes,
+    // of 8192 x 8192 are 2^31.
+    ConfigFields cfHalo;
+    cfHalo.atom = "wmma11_f16";
+    cfHalo.archs = "gfx11";
+    cfHalo.wm = 2;
+    cfHalo.wn = 4;
+    cfHalo.bn = 128;
+    cfHalo.bc = 16;
+    cfHalo.cf = 1;
+    auto planar = big;
+    planar.channelsLast = false;
+    planar.c = 256;
+    planar.k = 16;
+    planar.input = {4096, 4096};
+    EXPECT_TRUE(planOf(planar, cfHalo, "HALF", 64).has_value());
+    planar.c = 16;
+    planar.input = {8192, 8190};
+    EXPECT_TRUE(planOf(planar, cfHalo, "HALF", 64).has_value());
+    planar.input = {8192, 8192};
+    EXPECT_FALSE(planOf(planar, cfHalo, "HALF", 64).has_value());
+
+    // Channels-first rows: a chunk's 64 channel rows of the image (of all its planes in 3-D).
+    // 256 channels of 4096 x 4088 fp16 (8.6 GB) plan; 4096 x 4096 is 2^31 bytes a chunk.
+    auto cfRows = rowsFields();
+    cfRows.cf = 1;
+    cfRows.epi = 0;
+    planar.c = 256;
+    planar.input = {4096, 4088};
+    EXPECT_TRUE(planOf(planar, cfRows, "HALF", 256).has_value());
+    planar.input = {4096, 4096};
+    EXPECT_FALSE(planOf(planar, cfRows, "HALF", 256).has_value());
+    auto cfRows3d = cfRows;
+    cfRows3d.kd = 3;
+    auto planar3d = filterShape({3, 3, 3}, {1, 1, 1});
+    planar3d.n = 1;
+    planar3d.c = 256;
+    planar3d.k = 16;
+    planar3d.dataType = DataType::HALF;
+    planar3d.input = {4, 4096, 1022};
+    EXPECT_TRUE(planOf(planar3d, cfRows3d, "HALF", 256).has_value());
+    planar3d.input = {4, 4096, 1024};
+    EXPECT_FALSE(planOf(planar3d, cfRows3d, "HALF", 256).has_value());
+
+    // Line tiles: a one-row image is one halo row, so the image is the window. 32 fp16 channels
+    // of 33554431 columns are just under 2^31 bytes; 33554432 columns are 2^31.
+    auto line = rowsFields();
+    line.r = 1;
+    line.s = 11;
+    line.bc = 32;
+    line.dil = 5;
+    line.line = 1;
+    auto audio = baseShape();
+    audio.n = 1;
+    audio.c = 32;
+    audio.k = 16;
+    audio.filter = {1, 11};
+    audio.dilation = {1, 5};
+    audio.prePadding = audio.postPadding = {0, 25};
+    audio.channelsLast = true;
+    audio.dataType = DataType::HALF;
+    audio.input = {1, 33554431};
+    EXPECT_TRUE(planOf(audio, line, "HALF", 256).has_value());
+    audio.input = {1, 33554432};
+    EXPECT_FALSE(planOf(audio, line, "HALF", 256).has_value());
 }
 
 TEST(TestConvDirectKernelMatch, BatchUnfoldIs2dOnlyAndWithinTheLds)
@@ -2003,11 +2181,33 @@ TEST(TestConvDirectPlan, ZringTilesAreSixteenColumnsAndOneBlockPerUnit)
     auto k68 = shape;
     k68.k = 68;
     EXPECT_TRUE(planOf(k68, zringFields(), "HALF", 8).has_value());
-    // One output image past the 32-bit buffer offsets.
+    // An output image of 2^31 bytes (64 planes): its stores address one plane at a time.
     auto huge = zringShape(64);
+    huge.dataType = DataType::HALF;
     huge.k = 4096;
     huge.input = {64, 64, 64};
-    EXPECT_FALSE(planOf(huge, zringFields(), "HALF", 8).has_value());
+    const auto hugePlan = planOf(huge, zringFields(), "HALF", 8);
+    ASSERT_TRUE(hugePlan.has_value());
+    EXPECT_TRUE(hugePlan->large) << "a 2^31-byte output image takes the K2_LARGE build";
+    // The planes are the limit. Output: 4096 x 2047 x 128 fp16 channels plan; 4096 x 2048 is
+    // 2^31 bytes and declines.
+    auto outPlane = zringShape(6);
+    outPlane.dataType = DataType::HALF;
+    outPlane.k = 128;
+    outPlane.input = {6, 4096, 2047};
+    EXPECT_TRUE(planOf(outPlane, zringFields(), "HALF", 8).has_value());
+    outPlane.input = {6, 4096, 2048};
+    EXPECT_FALSE(planOf(outPlane, zringFields(), "HALF", 8).has_value());
+    // Input: 4096 x 4095 x 64 fp16 channels plan (4 output channels: a small output plane);
+    // 4096 x 4096 is 2^31 bytes and declines.
+    auto inPlane = zringShape(6);
+    inPlane.dataType = DataType::HALF;
+    inPlane.c = 64;
+    inPlane.k = 4;
+    inPlane.input = {6, 4096, 4095};
+    EXPECT_TRUE(planOf(inPlane, zringFields(), "HALF", 8).has_value());
+    inPlane.input = {6, 4096, 4096};
+    EXPECT_FALSE(planOf(inPlane, zringFields(), "HALF", 8).has_value());
 }
 
 TEST(TestConvDirectKernelMatch, ZringStagesFitTheDeviceLdsAtItsReadPeriod)

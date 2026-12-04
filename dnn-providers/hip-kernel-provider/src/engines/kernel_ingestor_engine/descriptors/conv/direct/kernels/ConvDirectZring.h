@@ -334,6 +334,181 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
             const int x0 = static_cast<int>(xt) * TX, y0 = static_cast<int>(yt) * TY;
             const int k0 = static_cast<int>(kt) * BN;
             const unsigned kofs = static_cast<unsigned>(k0 * CB * ES);
+#if K2_LARGE
+            // Each plane's loads and stores address a window of one plane of the image from its
+            // 64-bit base (k2Window), computed from the arguments where it is used, their offsets
+            // within it 32-bit (the planner keeps a plane within 2 GiB).
+            const int yPlane = a.ho * a.wo * a.k;
+
+            // Narrow tile nq: rows yA .. yA + ROWS rf - 1 of the last strip (rem columns), staged from
+            // row yA, pxr positions a row; lane (lr, lc) of every fragment. Its ROWS fragments are
+            // dealt to the wave rows, ROWS / WM each: wave row wm's fragment i is the tile's
+            // fragment wm ROWS / WM + i, rows (wm ROWS / WM + i) rf on. `live`: the fragments a
+            // wave computes, those with rows in the output (of its ROWS, or ROWS / WM in a narrow
+            // tile).
+            const int rem = a.wo - static_cast<int>(tilesX) * TX;
+            const int rf = NARROW ? 16 / rem : 1;
+            const int lr = NARROW ? lm / rem : 0, lc = NARROW ? lm - lr * rem : 0;
+            const int yA = NARROW ? static_cast<int>(nq) * ROWS * rf : y0;
+            const int pxr = NARROW ? rem + S - 1 : PX;
+            const int ppr = NARROW ? (ROWS * rf + R - 1) * pxr : PP;
+            const int rowsLeft = a.ho - y0 - wm * ROWS;
+            const int live
+                = !EDGES ? ROWS
+                  // A narrow tile's fragments with rows in the output (rf rows
+                  // each), wave-uniform.
+                  : NARROW ? static_cast<int>(k2zUniform(static_cast<unsigned>(
+                                 ((a.ho - yA - wm * (ROWS / WM) * rf + rf - 1) / rf) < 0 ? 0
+                                 : ((a.ho - yA - wm * (ROWS / WM) * rf + rf - 1) / rf) < ROWS / WM
+                                     ? ((a.ho - yA - wm * (ROWS / WM) * rf + rf - 1) / rf)
+                                     : ROWS / WM)))
+                           : (rowsLeft < 0 ? 0 : (rowsLeft < ROWS ? rowsLeft : ROWS));
+            const bool waveLive = live > 0;
+            // A narrow tile's lane slot (row wm ROWS / WM rf + lr, column lc of the stage): the
+            // wave's and lane's part of every A read.
+            const int laneSlot = lg * SUB + ((wm * (ROWS / WM) * rf + lr) * pxr + lc) * VEC;
+            // Stage copy: 16-byte slot i = tid + r THREADS is octet o = i / 8 -> chunk o % NQ,
+            // positions 8 (o / NQ) .. + 7, one per lane of the octet.
+            int tidp = tid;
+            asm volatile("" : "+v"(tidp));
+            unsigned cpOff[RC];
+            int cpLds[RC];
+#pragma unroll
+            for(int r = 0; r < RC; ++r)
+            {
+                const int i = tidp + r * THREADS;
+                const int o = i / 8, e = i % 8;
+                const int qq = o % NQ, p = (o / NQ) * 8 + e;
+                const int py = p / pxr, px = p - py * pxr;
+                const int iy = yA - a.ph + py, ix = x0 - a.pw + px;
+                const bool in = i < TC && p < ppr
+                                && static_cast<unsigned>(iy) < static_cast<unsigned>(a.hi)
+                                && static_cast<unsigned>(ix) < static_cast<unsigned>(a.wi);
+                cpOff[r] = in ? static_cast<unsigned>(((iy * a.wi + ix) * a.c + VEC * qq) * ES)
+                              : K1_OUT_OF_RANGE;
+                cpLds[r] = i < TC ? qq * SUB + p * VEC : PLANE;
+            }
+            auto loadPlane = [&](int zin, int c0, Raw(&pl)[RC]) {
+                const bool zok = static_cast<unsigned>(zin) < static_cast<unsigned>(a.di);
+                const __amdgpu_buffer_rsrc_t xRsrc
+                    = k2Window(static_cast<const T*>(a.x),
+                               (static_cast<long long>(img) * a.di + (zok ? zin : 0)) * hwc);
+                const int so = c0 * ES;
+#pragma unroll
+                for(int r = 0; r < RC; ++r)
+                    pl[r] = k2BufferLoadS<Raw>(xRsrc, zok ? cpOff[r] : K1_OUT_OF_RANGE, so);
+            };
+            auto storePlane = [&](int p, const Raw(&pl)[RC]) {
+#pragma unroll
+                for(int r = 0; r < RC; ++r)
+                    *reinterpret_cast<Raw*>(lds + p * BUFS + cpLds[r]) = pl[r];
+            };
+
+            // Output plane zo from slot KD - 1: lane holds channels 16 (wn NBW + j) + 4 lg .. + 3 of
+            // column lm of each of the wave's rows (K is a multiple of 4: one vector a lane). The row
+            // offset is wave-uniform (scalar offset, a scalar branch past the output's rows); the lane
+            // part and its mask are recomputed per store from opaque copies of the sizes instead of
+            // being held across the steps.
+            auto storeSlot = [&](int zo) {
+                const int ho = static_cast<int>(k2zOpaque(static_cast<unsigned>(a.ho)));
+                const int wo = static_cast<int>(k2zOpaque(static_cast<unsigned>(a.wo)));
+                const int kk = static_cast<int>(k2zOpaque(static_cast<unsigned>(a.k)));
+                typedef typename K1Raw<4 * static_cast<int>(sizeof(TO))>::type Out;
+                // The plane's window: offsets below are from the plane's first element.
+                const long long planeFirst = (static_cast<long long>(img) * a.dout + zo) * yPlane;
+                const __amdgpu_buffer_rsrc_t yRsrc
+                    = k2Window(static_cast<const TO*>(a.y), planeFirst);
+                if constexpr(NARROW)
+                {
+                    // Fragment i: row yA + (wm ROWS / WM + i) rf + lr, column x0 + lc.
+                    const bool laneOk = lr < rf;
+#pragma unroll
+                    for(int i = 0; i < ROWS / WM; ++i)
+                    {
+                        const int yy = yA + (wm * (ROWS / WM) + i) * rf + lr;
+                        const bool posOk = laneOk && yy < ho;
+                        const int pixBase = (yy * wo + x0 + lc) * kk;
+#pragma unroll
+                        for(int j = 0; j < NBW; ++j)
+                        {
+                            const int kc = k0 + 16 * (wn * NBW + j) + 4 * lg;
+                            TO v[4];
+#pragma unroll
+                            for(int e = 0; e < 4; ++e)
+                            {
+#if defined(CONV_EPI) && CONV_EPI
+                                v[e] = k2zStore<TO>(epi(acc[KD - 1][i][j][e],
+                                                        epi.chan(kc + e, kc + e < kk),
+                                                        planeFirst + pixBase + kc + e,
+                                                        posOk && kc + e < kk));
+#else
+                                v[e] = k2zStore<TO>(acc[KD - 1][i][j][e]);
+#endif
+                            }
+                            Out w;
+                            __builtin_memcpy(&w, v, sizeof(Out));
+                            const unsigned off
+                                = posOk && kc < kk
+                                      ? static_cast<unsigned>((pixBase + kc)
+                                                              * static_cast<int>(sizeof(TO)))
+                                      : K1_OUT_OF_RANGE;
+                            if constexpr(sizeof(TO) == 2)
+                                __builtin_amdgcn_raw_buffer_store_b64(w, yRsrc, off, 0, 0);
+                            else
+                                __builtin_amdgcn_raw_buffer_store_b128(w, yRsrc, off, 0, 0);
+                        }
+                    }
+                    return;
+                }
+                const bool colOk = x0 + lm < wo;
+                unsigned laneOff[NBW];
+#pragma unroll
+                for(int j = 0; j < NBW; ++j)
+                {
+                    const int kc = k0 + 16 * (wn * NBW + j) + 4 * lg;
+                    laneOff[j]
+                        = colOk && kc < kk
+                              ? static_cast<unsigned>((lm * kk + kc) * static_cast<int>(sizeof(TO)))
+                              : K1_OUT_OF_RANGE;
+                }
+#pragma unroll
+                for(int i = 0; i < ROWS; ++i)
+                {
+                    const int yy = y0 + wm * ROWS + i;
+                    if(yy >= ho)
+                        break;
+                    // The row's first output element (x0, k = 0).
+                    const int rowBase = (yy * wo + x0) * kk;
+#pragma unroll
+                    for(int j = 0; j < NBW; ++j)
+                    {
+                        TO v[4];
+#pragma unroll
+                        for(int e = 0; e < 4; ++e)
+                        {
+#if defined(CONV_EPI) && CONV_EPI
+                            // The channel's operands per element: no registers held across the rows.
+                            const int kc = k0 + 16 * (wn * NBW + j) + 4 * lg + e;
+                            v[e] = k2zStore<TO>(epi(acc[KD - 1][i][j][e],
+                                                    epi.chan(kc, kc < kk),
+                                                    planeFirst + rowBase + lm * kk + kc,
+                                                    colOk && kc < kk));
+#else
+                            v[e] = k2zStore<TO>(acc[KD - 1][i][j][e]);
+#endif
+                        }
+                        Out w;
+                        __builtin_memcpy(&w, v, sizeof(Out));
+                        const int so = rowBase * static_cast<int>(sizeof(TO));
+                        if constexpr(sizeof(TO) == 2)
+                            __builtin_amdgcn_raw_buffer_store_b64(w, yRsrc, laneOff[j], so, 0);
+                        else
+                            __builtin_amdgcn_raw_buffer_store_b128(w, yRsrc, laneOff[j], so, 0);
+                    }
+                }
+            };
+
+#else
             const __amdgpu_buffer_rsrc_t xRsrc
                 = k1Rsrc(static_cast<const T*>(a.x) + static_cast<long long>(img) * a.di * hwc,
                          static_cast<long long>(a.di) * hwc * ES);
@@ -507,6 +682,7 @@ __device__ __attribute__((always_inline)) void k2ConvZring(const K2Args& a CONV_
                 }
             };
 
+#endif
             // One stage on buffer p: items in order; the weights PF items ahead, on into the next
             // stage's first items (carry); the A fragments one group ahead; the next stage's input
             // loads after the first item's weight loads (they then have PF items of cover).

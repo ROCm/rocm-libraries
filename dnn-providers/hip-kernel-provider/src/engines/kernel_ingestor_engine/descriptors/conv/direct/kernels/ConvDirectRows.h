@@ -51,8 +51,9 @@
 // stage, so the step loop is the one above.
 //
 // Envelope: stride 1, dilation 1, groups 1, KD 1 (2-D) or KD x R x S (3-D), any padding;
-// reduction channels a multiple of 16 / sizeof(T); per-image input < 2 GiB (UN images < 2 GiB
-// unfolded); formatted weights < 2 GiB.
+// reduction channels a multiple of 16 / sizeof(T); images of any size, each load's window (the
+// halo rows of one plane; a chunk's channel rows channels-first; the image for line tiles, UN
+// images unfolded) < 2 GiB; formatted weights < 2 GiB.
 #pragma once
 
 // 16-byte LDS DMA (buffer_load_dwordx4 ... lds) is a CDNA4 feature; gfx950 is CDNA4's only
@@ -516,7 +517,22 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
     // Epilogue element: fp32 partials (SPLIT 1) or the output type; one partial is the output.
     typedef typename K1If<SPLIT != 0, float, TO>::type TS;
     const long long outCount = static_cast<long long>(a.n) * a.ho * a.wo * a.k;
+#if K2_LARGE
+    // UN 1: a tile's loads address the window of its image from the halo's first row rb (it may
+    // lie in the padding), 64-bit; their offsets, from row rb on, stay 32-bit whatever the image's
+    // size (the planner keeps the halo rows within 2 GiB).
+    auto rowBase = [&](const Tile& tc) __attribute__((always_inline))
+    {
+        return tc.oh0 - a.ph;
+    };
+    auto window = [&](const Tile& tc, int rb) __attribute__((always_inline))
+    {
+        return k2Window(static_cast<const T*>(a.x),
+                        (static_cast<long long>(tc.img) * a.hi + rb) * (a.wi * a.c));
+    };
 
+#else
+#endif
     // This wave's DMA instructions [i0, i1) of chunk cc of tile tc into stage st. Lane l takes
     // column x = XPI xg + l / G and slot l % G, so its granule g = (l % G - x) mod G is the same
     // for every instruction. Out-of-image pixels and channels past c read as zero.
@@ -524,6 +540,234 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
     // and granule are fixed for the chunk); dmaRows then costs one scalar row offset per row. An
     // out-of-image column or a channel past c reads zero through the out-of-range offset, and a row
     // outside the image through the same offset (it adds nothing to soffset).
+#if K2_LARGE
+#if K2R_DMA16
+    auto dmaPrep = [&](const Tile& tc, int cc) __attribute__((always_inline))
+    {
+        const int ln = olane();
+        const int lx = ln / G;
+        const int gofs = static_cast<int>(static_cast<unsigned>(ln % G - lx) & (G - 1)) * GE;
+        const int iw = tc.ow0 - a.pw + wave * XPI + lx;
+        const bool vok
+            = (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & (gofs < a.c - cc * BC);
+        return vok ? static_cast<unsigned>((iw * a.c + gofs) * static_cast<int>(sizeof(T)))
+                   : K1_OUT_OF_RANGE;
+    };
+    // Rows [i0, i1) of this wave's strip (waves past the XG strips issue none).
+    auto dmaRows = [&](Raw16 * st, const Tile& tc, int cc, unsigned voff, int i0, int i1)
+        __attribute__((always_inline))
+    {
+        if(wave >= XG)
+            return;
+        // Halo row h is the window's row h.
+        const __amdgpu_buffer_rsrc_t xr = window(tc, rowBase(tc));
+        const int rowBytes = a.wi * a.c * static_cast<int>(sizeof(T));
+        const int cbytes = cc * BC * static_cast<int>(sizeof(T));
+        const bool lok = HW % XPI == 0 || wave * XPI + olane() / G < HW;
+#pragma unroll
+        for(int h = 0; h < IPW; ++h)
+        {
+            if(h < i0 || h >= i1)
+                continue;
+            const int ih = tc.oh0 - a.ph + h;
+            const bool hok = static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi);
+            if(lok)
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                    xr,
+                    (__attribute__((address_space(3))) void*)(st + h * ROWG + wave * WAVE),
+                    16,
+                    hok ? voff : K1_OUT_OF_RANGE,
+                    (hok ? h * rowBytes : 0) + cbytes,
+                    0,
+                    0);
+        }
+    };
+#else
+    auto dmaPrep = [&](const Tile&, int) __attribute__((always_inline))
+    {
+        return 0u;
+    };
+    auto dmaRows
+        = [&](Raw16*, const Tile&, int, unsigned, int, int) __attribute__((always_inline)){};
+#endif
+#if K2R_DMA16
+    auto dma
+        = [&](Raw16 * st, const Tile& tc, int cc, int i0, int i1) __attribute__((always_inline))
+    {
+        if constexpr(STRIP)
+        {
+            dmaRows(st, tc, cc, dmaPrep(tc, cc), i0, i1);
+            return;
+        }
+        // UN > 1: the tile's images in one buffer (the planner keeps UN images under 2 GiB);
+        // the last group's missing images read as zero. UN 1: the tile's window (rowBase).
+        const int imgs = UN == 1 ? 1 : (a.n - tc.img < UN ? a.n - tc.img : UN);
+        const int rb = UN == 1 ? rowBase(tc) : 0;
+        const __amdgpu_buffer_rsrc_t xr
+            = UN == 1 ? window(tc, rb)
+                      : k1Rsrc(static_cast<const T*>(a.x) + tc.img * imgElems, imgBytes * imgs);
+        const int cbytes = cc * BC * static_cast<int>(sizeof(T));
+        const int ln = olane();
+        const int lx = ln / G;
+        const int gofs = static_cast<int>(static_cast<unsigned>(ln % G - lx) & (G - 1)) * GE;
+        const int iwl = tc.ow0 - a.pw + lx;
+        const bool cok = gofs < a.c - cc * BC;
+        int wv = wave;
+        asm volatile("" : "+s"(wv)); // per-call scalar decode, not hoisted
+#pragma unroll
+        for(int it = 0; it < IPW; ++it)
+        {
+            if(it < i0 || it >= i1)
+                continue;
+            const int i = it * NW + wv; // wave-uniform
+            if(i >= NI)
+                continue;
+            const int h = i / XG, xg = i - h * XG;
+            const int ih = tc.oh0 - a.ph + h;
+            unsigned off;
+            if constexpr(UN == 1)
+            {
+                const int iw = iwl + xg * XPI;
+                const bool ok = (static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi))
+                                & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cok;
+                off = ok ? static_cast<unsigned>((((ih - rb) * a.wi + iw) * a.c + gofs)
+                                                 * static_cast<int>(sizeof(T)))
+                         : K1_OUT_OF_RANGE;
+            }
+            else
+            {
+                // Halo column x: image u, its column xx.
+                const int x = xg * XPI + lx;
+                const int u = x / HWI;
+                const int iw = tc.ow0 - a.pw + (x - u * HWI);
+                const bool ok = (static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi))
+                                & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cok
+                                & (u < imgs);
+                off = ok ? static_cast<unsigned>(
+                               u * imgBytes
+                               + static_cast<long long>((ih * a.wi + iw) * a.c + gofs)
+                                     * static_cast<int>(sizeof(T)))
+                         : K1_OUT_OF_RANGE;
+            }
+            if(HW % XPI == 0 || xg * XPI + lx < HW)
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                    xr,
+                    (__attribute__((address_space(3))) void*)(st + h * ROWG + xg * WAVE),
+                    16,
+                    off,
+                    cbytes,
+                    0,
+                    0);
+        }
+    };
+#else
+    // Dword DMA: sub-instruction j of run (h, xg) fills granules 16 j .. 16 j + 15 of the run,
+    // lane l granule 16 j + l / 4 (column x = that / G, slot that % G) and its dword l % 4. The
+    // fetch address is the rotation's inverse, as above, plus the dword.
+    auto dma
+        = [&](Raw16 * st, const Tile& tc, int cc, int i0, int i1) __attribute__((always_inline))
+    {
+        constexpr int SUB = K2R_DMA_SUB;
+        constexpr int SPAN = WAVE / SUB; // granules per instruction
+        // UN > 1: the tile's images in one buffer, as the 16-byte path; UN 1: the tile's window.
+        const int imgs = UN == 1 ? 1 : (a.n - tc.img < UN ? a.n - tc.img : UN);
+        const int rb = UN == 1 ? rowBase(tc) : 0;
+        const __amdgpu_buffer_rsrc_t xr
+            = UN == 1 ? window(tc, rb)
+                      : k1Rsrc(static_cast<const T*>(a.x) + tc.img * imgElems, imgBytes * imgs);
+        const int cbytes = cc * BC * static_cast<int>(sizeof(T));
+        const int ln = olane();
+        const int dword = (ln % SUB) * (4 / static_cast<int>(sizeof(T)));
+        // Per call (one channel chunk): each sub-instruction's lane column within the run, its
+        // lane byte offset from the run's first pixel (column, granule, dword), and whether its
+        // granule is past the channels. The run's pixel goes into the scalar offset below.
+        int lxj[SUB], lofj[SUB];
+        bool cokj[SUB];
+#pragma unroll
+        for(int j = 0; j < SUB; ++j)
+        {
+            const int q = j * SPAN + ln / SUB; // granule within the run
+            const int lx = q / G;
+            const int gran = static_cast<int>(static_cast<unsigned>(q % G - lx) & (G - 1));
+            lxj[j] = lx;
+            // UN > 1: the granule and dword part only; the pixel goes in per instruction.
+            lofj[j] = ((UN == 1 ? lx * a.c : 0) + gran * GE + dword) * static_cast<int>(sizeof(T));
+            cokj[j] = gran * GE < a.c - cc * BC;
+        }
+        int wv = wave;
+        asm volatile("" : "+s"(wv)); // per-call scalar decode, not hoisted
+#pragma unroll
+        for(int it = 0; it < IPW; ++it)
+        {
+            if(it < i0 || it >= i1)
+                continue;
+            const int i = it * NW + wv; // wave-uniform
+            if(i >= NI)
+                continue;
+            const int h = i / XG, xg = i - h * XG;
+            const int ih = tc.oh0 - a.ph + h;
+            const bool hok = static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi);
+            if constexpr(UN > 1)
+            {
+                // Halo column x = xg XPI + lx: image u, its column xx; whole lane offsets.
+#pragma unroll
+                for(int j = 0; j < SUB; ++j)
+                {
+                    const int x = xg * XPI + lxj[j];
+                    const int u = x / HWI;
+                    const int iw = tc.ow0 - a.pw + (x - u * HWI);
+                    const bool ok = hok & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi))
+                                    & cokj[j] & (u < imgs);
+                    const unsigned off = ok ? static_cast<unsigned>(
+                                                  u * imgBytes
+                                                  + static_cast<long long>((ih * a.wi + iw) * a.c)
+                                                        * static_cast<int>(sizeof(T))
+                                                  + lofj[j])
+                                            : K1_OUT_OF_RANGE;
+                    if(HW % XPI == 0 || x < HW)
+                        __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                            xr,
+                            (__attribute__((address_space(3))) void*)(st + h * ROWG + xg * WAVE
+                                                                      + j * SPAN),
+                            4,
+                            off,
+                            cbytes,
+                            0,
+                            0);
+                }
+                continue;
+            }
+            const int col0 = tc.ow0 - a.pw + xg * XPI; // the run's first column
+            // The run's first pixel in bytes from the window, uniform: into soffset when it is in
+            // the image (a run left of the image keeps the negative part in the lane offset; a row
+            // outside the image adds nothing, so its out-of-range lanes stay out of range).
+            const int base = ((ih - rb) * a.wi + col0) * a.c * static_cast<int>(sizeof(T));
+            const int sbase = hok && base > 0 ? base : 0;
+            const int vbase = hok ? base - sbase : 0;
+#pragma unroll
+            for(int j = 0; j < SUB; ++j)
+            {
+                const int lx = lxj[j];
+                const int iw = col0 + lx;
+                const bool ok
+                    = hok & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cokj[j];
+                const unsigned off = ok ? static_cast<unsigned>(lofj[j] + vbase) : K1_OUT_OF_RANGE;
+                if(HW % XPI == 0 || xg * XPI + lx < HW)
+                    __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                        xr,
+                        (__attribute__((address_space(3))) void*)(st + h * ROWG + xg * WAVE
+                                                                  + j * SPAN),
+                        4,
+                        off,
+                        cbytes + sbase,
+                        0,
+                        0);
+            }
+        }
+    };
+#endif
+
+#else
 #if K2R_DMA16
     auto dmaPrep = [&](const Tile& tc, int cc) __attribute__((always_inline))
     {
@@ -746,6 +990,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows(const K2Args& a CONV_E
     };
 #endif
 
+#endif
     // Weights (k2rFormatWeights): this wave's run of FN fragments for (kc, s, r) is contiguous.
     const __amdgpu_buffer_rsrc_t wr = k1Rsrc(
         a.w, static_cast<long long>(a.ca) * a.kpad * KA * R * S * static_cast<int>(sizeof(T)));
@@ -1256,10 +1501,13 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
         c.ow0 = tq * BQ;
         return c;
     };
+#if K2_LARGE
+#else
     const long long imgElems = KD > 1 ? static_cast<long long>(a.di) * a.hi * a.wi * a.c
                                       : static_cast<long long>(a.hi) * a.wi * a.c;
     const long long imgBytes = imgElems * static_cast<long long>(sizeof(T));
 
+#endif
     // Chunk v of tile tc: its channel chunk and (3-D) its input plane.
     auto chunkOf = [&](const Tile& tc, int v, int& cc, int& plane) __attribute__((always_inline))
     {
@@ -1275,10 +1523,152 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
             plane = 0;
         }
     };
+#if K2_LARGE
+    // A chunk's loads address the window of its image from row rb (the halo's first row; it may
+    // lie in the padding) of its input plane, 64-bit; their offsets, from that row on, stay 32-bit
+    // whatever the image's size (the planner keeps the halo rows within 2 GiB). A plane outside
+    // the input reads nothing (pok), so it takes plane 0's window.
+    auto rowBase = [&](const Tile& tc) __attribute__((always_inline))
+    {
+        return tc.oh0 - a.ph;
+    };
+    // The image's elements, and a row's: the window is the image's base (as an image buffer would
+    // take it) plus the row within the image, a 32 x 32-bit product, so a DMA step's window costs
+    // little more than an image buffer and holds no registers across the step.
+    const long long imgElems = KD > 1 ? static_cast<long long>(a.di) * a.hi * a.wi * a.c
+                                      : static_cast<long long>(a.hi) * a.wi * a.c;
+    const int rowElems = a.wi * a.c;
+    auto window = [&](const Tile& tc, int plane, bool pok, int rb) __attribute__((always_inline))
+    {
+        const int row = (KD > 1 && pok ? plane * a.hi : 0) + rb;
+        return k2Window(static_cast<const T*>(a.x),
+                        tc.img * imgElems + static_cast<long long>(row) * rowElems);
+    };
 
+#else
+#endif
     // This wave's DMA instructions [i0, i1) of chunk cc of tile tc into stage st. Lane l takes
     // column x = XPI xg + l / G and slot l % G, so its granule g = (l % G - x) mod G is the same
     // for every instruction. Out-of-image pixels and channels past c read as zero.
+#if K2_LARGE
+#if K2R_DMA16
+    auto dma = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
+    {
+        int cc, plane;
+        chunkOf(tc, v, cc, plane);
+        const bool pok = KD > 1 ? static_cast<unsigned>(plane) < static_cast<unsigned>(a.di) : true;
+        const int rb = rowBase(tc);
+        const __amdgpu_buffer_rsrc_t xr = window(tc, plane, pok, rb);
+        const int cbytes = cc * BC * static_cast<int>(sizeof(T));
+        const int ln = olane();
+        const int lx = ln / G;
+        const int gofs = static_cast<int>(static_cast<unsigned>(ln % G - lx) & (G - 1)) * GE;
+        const int iwl = tc.ow0 - a.pw + lx;
+        const bool cok = gofs < a.c - cc * BC;
+        int wv = wave;
+        asm volatile("" : "+s"(wv)); // per-call scalar decode, not hoisted
+#pragma unroll
+        for(int it = 0; it < IPW; ++it)
+        {
+            if(it < i0 || it >= i1)
+                continue;
+            const int i = it * NW + wv; // wave-uniform
+            if(i >= NI)
+                continue;
+            const int h = i / XG, xg = i - h * XG;
+            const int ih = tc.oh0 - a.ph + h;
+            const int iw = iwl + xg * XPI;
+            const bool ok = (static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi))
+                            & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cok & pok;
+            const unsigned off = ok ? static_cast<unsigned>((((ih - rb) * a.wi + iw) * a.c + gofs)
+                                                            * static_cast<int>(sizeof(T)))
+                                    : K1_OUT_OF_RANGE;
+            if(HW % XPI == 0 || xg * XPI + lx < HW)
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                    xr,
+                    (__attribute__((address_space(3))) void*)(st + h * ROWG + xg * WAVE),
+                    16,
+                    off,
+                    cbytes,
+                    0,
+                    0);
+        }
+    };
+#else
+    // Dword DMA: sub-instruction j of run (h, xg) fills granules 16 j .. 16 j + 15 of the run,
+    // lane l granule 16 j + l / 4 (column x = that / G, slot that % G) and its dword l % 4. The
+    // fetch address is the rotation's inverse, as above, plus the dword.
+    auto dma = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
+    {
+        int cc, plane;
+        chunkOf(tc, v, cc, plane);
+        const bool pok = KD > 1 ? static_cast<unsigned>(plane) < static_cast<unsigned>(a.di) : true;
+        constexpr int SUB = K2R_DMA_SUB;
+        constexpr int SPAN = WAVE / SUB; // granules per instruction
+        const int rb = rowBase(tc);
+        const __amdgpu_buffer_rsrc_t xr = window(tc, plane, pok, rb);
+        const int cbytes = cc * BC * static_cast<int>(sizeof(T));
+        const int ln = olane();
+        const int dword = (ln % SUB) * (4 / static_cast<int>(sizeof(T)));
+        // Per call (one channel chunk): each sub-instruction's lane column within the run, its
+        // lane byte offset from the run's first pixel (column, granule, dword), and whether its
+        // granule is past the channels. The run's pixel goes into the scalar offset below.
+        int lxj[SUB], lofj[SUB];
+        bool cokj[SUB];
+#pragma unroll
+        for(int j = 0; j < SUB; ++j)
+        {
+            const int q = j * SPAN + ln / SUB; // granule within the run
+            const int lx = q / G;
+            const int gran = static_cast<int>(static_cast<unsigned>(q % G - lx) & (G - 1));
+            lxj[j] = lx;
+            lofj[j] = (lx * a.c + gran * GE + dword) * static_cast<int>(sizeof(T));
+            cokj[j] = gran * GE < a.c - cc * BC;
+        }
+        int wv = wave;
+        asm volatile("" : "+s"(wv)); // per-call scalar decode, not hoisted
+#pragma unroll
+        for(int it = 0; it < IPW; ++it)
+        {
+            if(it < i0 || it >= i1)
+                continue;
+            const int i = it * NW + wv; // wave-uniform
+            if(i >= NI)
+                continue;
+            const int h = i / XG, xg = i - h * XG;
+            const int ih = tc.oh0 - a.ph + h;
+            const bool hok = (static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)) & pok;
+            const int col0 = tc.ow0 - a.pw + xg * XPI; // the run's first column
+            // The run's first pixel in bytes, uniform: into soffset when it is in the image (a
+            // run left of the image keeps the negative part in the lane offset; a row outside
+            // the image adds nothing, so its out-of-range lanes stay out of range).
+            const int base = ((ih - rb) * a.wi + col0) * a.c * static_cast<int>(sizeof(T));
+            const int sbase = hok && base > 0 ? base : 0;
+            const int vbase = hok ? base - sbase : 0;
+#pragma unroll
+            for(int j = 0; j < SUB; ++j)
+            {
+                const int lx = lxj[j];
+                const int iw = col0 + lx;
+                const bool ok
+                    = hok & (static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)) & cokj[j];
+                const unsigned off = ok ? static_cast<unsigned>(lofj[j] + vbase) : K1_OUT_OF_RANGE;
+                if(HW % XPI == 0 || xg * XPI + lx < HW)
+                    __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                        xr,
+                        (__attribute__((address_space(3))) void*)(st + h * ROWG + xg * WAVE
+                                                                  + j * SPAN),
+                        4,
+                        off,
+                        cbytes + sbase,
+                        0,
+                        0);
+            }
+        }
+    };
+#endif
+
+#else
 #if K2R_DMA16
     auto dma = [&](Raw16 * st, const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
     {
@@ -1398,6 +1788,7 @@ __device__ __attribute__((always_inline)) void k2ConvRows3d(const K2Args& a CONV
     };
 #endif
 
+#endif
     // Weights (k2rFormatWeights): this wave's run of FN fragments for (kc, s, t r) is contiguous;
     // the pre-pass orders a depth tap's filter rows as KD R rows (tap t, row r: t R + r).
     const __amdgpu_buffer_rsrc_t wr = k1Rsrc(
@@ -1802,6 +2193,94 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf(const K2Args& a CONV
         return c;
     };
     const int xoff = (GE - a.pw % GE) % GE;
+#if K2_LARGE
+    const long long plane = static_cast<long long>(a.hi) * a.wi;
+    const int nCh = (a.c + BC - 1) / BC;
+    const unsigned planeBytes = static_cast<unsigned>(plane) * static_cast<unsigned>(sizeof(T));
+
+    // This wave's DMA issue slots [i0, i1) of chunk cc of tile tc. Raw slot u = (h BC + c) RUNS +
+    // xr: run xr of channel row c of halo row h. The loads address the window of the image from
+    // the chunk's first channel at row rb (the halo's first row; it may lie in the padding),
+    // 64-bit; the chunk's BC channel rows from there stay 32-bit (the planner bounds them).
+    auto dma = [&](const Tile& tc, int cc, int i0, int i1) __attribute__((always_inline))
+    {
+        const int rb = tc.oh0 - a.ph;
+        const __amdgpu_buffer_rsrc_t xr
+            = k2Window(static_cast<const T*>(a.x),
+                       (static_cast<long long>(tc.img) * a.c + cc * BC) * plane
+                           + static_cast<long long>(rb) * a.wi);
+        const int ln = olane();
+        const int xal = tc.ow0 - a.pw - xoff;
+        int wv = wave;
+        asm volatile("" : "+s"(wv)); // per-call scalar decode, not hoisted
+#pragma unroll
+        for(int it = 0; it < IPW; ++it)
+        {
+            if(it < i0 || it >= i1)
+                continue;
+            const int i = it * NW + wv; // wave-uniform
+            if(i >= NI)
+                continue;
+            const int u = i * WAVE + ln;
+            const int xrun = u % RUNS;
+            const int c = (u / RUNS) % BC;
+            const int h = u / (RUNS * BC);
+            const int ih = tc.oh0 - a.ph + h;
+            const int iw = xal + GE * xrun;
+            const bool ok = u < NSLOT && static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)
+                            && static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)
+                            && cc * BC + c < a.c;
+            const unsigned off
+                = ok ? static_cast<unsigned>(c) * planeBytes
+                           + (static_cast<unsigned>(ih - rb) * static_cast<unsigned>(a.wi)
+                              + static_cast<unsigned>(iw))
+                                 * static_cast<unsigned>(sizeof(T))
+                     : K1_OUT_OF_RANGE;
+#if K2R_DMA16
+            __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                xr, (__attribute__((address_space(3))) void*)(raw + i * WAVE), 16, off, 0, 0, 0);
+#else
+            (void)off;
+            // Sub-instruction j fills slots 16 j .. 16 j + 15 of the 64: lane l slot
+            // i WAVE + 16 j + l / 4, dword l % 4.
+#pragma unroll
+            for(int j = 0; j < K2R_DMA_SUB; ++j)
+            {
+                const int uj = i * WAVE + j * (WAVE / K2R_DMA_SUB) + ln / K2R_DMA_SUB;
+                const int xrj = uj % RUNS;
+                const int cj = (uj / RUNS) % BC;
+                const int hj = uj / (RUNS * BC);
+                const int ihj = tc.oh0 - a.ph + hj;
+                const int iwj = xal + GE * xrj;
+                // Per dword: with an even width (no 16-byte run alignment), a run may cross the
+                // row's end; each dword (2 columns) lies wholly inside or outside the row.
+                const int iwd = iwj + (ln % K2R_DMA_SUB) * (4 / static_cast<int>(sizeof(T)));
+                const bool okj = uj < NSLOT
+                                 && static_cast<unsigned>(ihj) < static_cast<unsigned>(a.hi)
+                                 && static_cast<unsigned>(iwd) < static_cast<unsigned>(a.wi)
+                                 && cc * BC + cj < a.c;
+                const unsigned offj
+                    = okj ? static_cast<unsigned>(cj) * planeBytes
+                                + (static_cast<unsigned>(ihj - rb) * static_cast<unsigned>(a.wi)
+                                   + static_cast<unsigned>(iwj))
+                                      * static_cast<unsigned>(sizeof(T))
+                                + static_cast<unsigned>(ln % K2R_DMA_SUB) * 4u
+                          : K1_OUT_OF_RANGE;
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                    xr,
+                    (__attribute__((address_space(3))) void*)(raw + i * WAVE
+                                                              + j * (WAVE / K2R_DMA_SUB)),
+                    4,
+                    offj,
+                    0,
+                    0,
+                    0);
+            }
+#endif
+        }
+    };
+
+#else
     const long long plane = static_cast<long long>(a.hi) * a.wi;
     const long long imgBytes = plane * a.c * static_cast<long long>(sizeof(T));
     const int nCh = (a.c + BC - 1) / BC;
@@ -1883,6 +2362,7 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf(const K2Args& a CONV
         }
     };
 
+#endif
     // Raw [h][c][x'] to the channels-last stage: task (h, granule g, 16-column block xb); lane j of
     // the group gets channels 8 g .. 8 g + 7 of column x' = 16 xb + j, written to stage column
     // x = x' - x_off when that is in the halo.
@@ -2225,6 +2705,116 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf3d(const K2Args& a CO
         return c;
     };
     const int xoff = (GE - a.pw % GE) % GE;
+#if K2_LARGE
+    const long long plane = static_cast<long long>(a.hi) * a.wi;
+    const int dI = KD > 1 ? a.di : 1; // input planes
+    const int dO = KD > 1 ? a.dout : 1; // output planes
+    const unsigned planeBytes = static_cast<unsigned>(plane) * static_cast<unsigned>(sizeof(T));
+    // A channel's bytes (its input planes); chunk v's channel chunk and input plane.
+    const unsigned chanBytes = planeBytes * static_cast<unsigned>(dI);
+    auto chunkOf = [&](const Tile& tc, int v, int& cc, int& pl) __attribute__((always_inline))
+    {
+        if constexpr(KD > 1)
+        {
+            const int tap = v / nCh;
+            cc = v - tap * nCh;
+            pl = tc.od - a.pd + tc.t0 + tap;
+        }
+        else
+        {
+            cc = v;
+            pl = 0;
+        }
+    };
+
+    // This wave's DMA issue slots [i0, i1) of chunk cc of tile tc. Raw slot u = (h BC + c) RUNS +
+    // xr: run xr of channel row c of halo row h. The loads address the window of the image from
+    // the chunk's first channel, at its input plane's row rb (the halo's first row; it may lie in
+    // the padding), 64-bit; the chunk's BC channel rows from there stay 32-bit (the planner
+    // bounds them). A plane outside the input reads nothing (pok) and takes plane 0's window.
+    auto dma = [&](const Tile& tc, int v, int i0, int i1) __attribute__((always_inline))
+    {
+        int cc, pl;
+        chunkOf(tc, v, cc, pl);
+        const bool pok = KD > 1 ? static_cast<unsigned>(pl) < static_cast<unsigned>(a.di) : true;
+        const int rb = tc.oh0 - a.ph;
+        const __amdgpu_buffer_rsrc_t xr = k2Window(
+            static_cast<const T*>(a.x),
+            ((static_cast<long long>(tc.img) * a.c + cc * BC) * dI + (KD > 1 && pok ? pl : 0))
+                    * plane
+                + static_cast<long long>(rb) * a.wi);
+        const int ln = olane();
+        const int xal = tc.ow0 - a.pw - xoff;
+        int wv = wave;
+        asm volatile("" : "+s"(wv)); // per-call scalar decode, not hoisted
+#pragma unroll
+        for(int it = 0; it < IPW; ++it)
+        {
+            if(it < i0 || it >= i1)
+                continue;
+            const int i = it * NW + wv; // wave-uniform
+            if(i >= NI)
+                continue;
+            const int u = i * WAVE + ln;
+            const int xrun = u % RUNS;
+            const int c = (u / RUNS) % BC;
+            const int h = u / (RUNS * BC);
+            const int ih = tc.oh0 - a.ph + h;
+            const int iw = xal + GE * xrun;
+            const bool ok = u < NSLOT && static_cast<unsigned>(ih) < static_cast<unsigned>(a.hi)
+                            && static_cast<unsigned>(iw) < static_cast<unsigned>(a.wi)
+                            && cc * BC + c < a.c && pok;
+            const unsigned off
+                = ok ? static_cast<unsigned>(c) * chanBytes
+                           + (static_cast<unsigned>(ih - rb) * static_cast<unsigned>(a.wi)
+                              + static_cast<unsigned>(iw))
+                                 * static_cast<unsigned>(sizeof(T))
+                     : K1_OUT_OF_RANGE;
+#if K2R_DMA16
+            __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                xr, (__attribute__((address_space(3))) void*)(raw + i * WAVE), 16, off, 0, 0, 0);
+#else
+            (void)off;
+            // Sub-instruction j fills slots 16 j .. 16 j + 15 of the 64: lane l slot
+            // i WAVE + 16 j + l / 4, dword l % 4.
+#pragma unroll
+            for(int j = 0; j < K2R_DMA_SUB; ++j)
+            {
+                const int uj = i * WAVE + j * (WAVE / K2R_DMA_SUB) + ln / K2R_DMA_SUB;
+                const int xrj = uj % RUNS;
+                const int cj = (uj / RUNS) % BC;
+                const int hj = uj / (RUNS * BC);
+                const int ihj = tc.oh0 - a.ph + hj;
+                const int iwj = xal + GE * xrj;
+                // Per dword: with an even width (no 16-byte run alignment), a run may cross the
+                // row's end; each dword (2 columns) lies wholly inside or outside the row.
+                const int iwd = iwj + (ln % K2R_DMA_SUB) * (4 / static_cast<int>(sizeof(T)));
+                const bool okj = uj < NSLOT
+                                 && static_cast<unsigned>(ihj) < static_cast<unsigned>(a.hi)
+                                 && static_cast<unsigned>(iwd) < static_cast<unsigned>(a.wi)
+                                 && cc * BC + cj < a.c && pok;
+                const unsigned offj
+                    = okj ? static_cast<unsigned>(cj) * chanBytes
+                                + (static_cast<unsigned>(ihj - rb) * static_cast<unsigned>(a.wi)
+                                   + static_cast<unsigned>(iwj))
+                                      * static_cast<unsigned>(sizeof(T))
+                                + static_cast<unsigned>(ln % K2R_DMA_SUB) * 4u
+                          : K1_OUT_OF_RANGE;
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(
+                    xr,
+                    (__attribute__((address_space(3))) void*)(raw + i * WAVE
+                                                              + j * (WAVE / K2R_DMA_SUB)),
+                    4,
+                    offj,
+                    0,
+                    0,
+                    0);
+            }
+#endif
+        }
+    };
+
+#else
     const long long plane = static_cast<long long>(a.hi) * a.wi;
     const int dI = KD > 1 ? a.di : 1; // input planes
     const int dO = KD > 1 ? a.dout : 1; // output planes
@@ -2327,6 +2917,7 @@ __device__ __attribute__((always_inline)) void k2ConvRowsCf3d(const K2Args& a CO
         }
     };
 
+#endif
     // Raw [h][c][x'] to the channels-last stage: task (h, granule g, 16-column block xb); lane j of
     // the group gets channels 8 g .. 8 g + 7 of column x' = 16 xb + j, written to stage column
     // x = x' - x_off when that is in the halo.
