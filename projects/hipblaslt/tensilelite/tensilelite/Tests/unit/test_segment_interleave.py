@@ -645,6 +645,48 @@ def test_brotate_applies_on_aligned_22():
 def test_brotate_needs_even_vidx_count():
     assert "even" in b_rotate_reason(_brot_state(VectorWidthB=4))
 
+def _brot_odd_state(miwt1, vwb, **ovr):
+    pt = dict(DataType=_FakeDataType(bf16=False, f8=True, nbytes=1.0))
+    pt.update(ovr.pop("ProblemType", {}))
+    s = _vw8_state(DepthU=256, MatrixInstM=16, MatrixInstN=16, MIWaveTile=[4, miwt1],
+                   VectorWidthA=4, VectorWidthB=vwb, LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=256,
+                   LdsPadA=16, LdsPadB=16, PrefetchGlobalRead=2, LDSSegmentInterleave=1, MaxLDS=5*SEG,
+                   LDSSegmentBRotate=1, ProblemType=pt)
+    s.update(ovr)
+    r = evaluate(s)
+    assert r["applicable"], r["reason"]
+    s.update({"LDSSegInterleaveOffsets": r["offsets"], "NumLdsBlk": 2, "1LDSBuffer": 0,
+              "LdsOffsetA_Blk": 131072, "StoreSwapAddr": False, "ExpandPointerSwap": 0,
+              "HalfPLR": 0, "LocalSplitU": 1})
+    return s
+
+@pytest.mark.parametrize("miwt1, vwb", [(3, 1), (5, 1), (7, 1), (6, 2)])
+def test_brotate_accepts_odd_vidx_count(miwt1, vwb):
+    from tensilelite.SolutionStructs.segment_interleave import b_rotate_mid_group
+    s = _brot_odd_state(miwt1, vwb)
+    assert not s["LDSSegInterleaveOffsets"].get("bBaseline")
+    assert b_rotate_reason(s) is None
+    assert b_rotate_mid_group(s) == miwt1 // vwb // 2
+
+def test_odd_vidx_without_rotate_keeps_b_whole():
+    from tensilelite.SolutionStructs.segment_interleave import b_rotate_mid_group
+    r = evaluate(_vw8_state(DepthU=256, MatrixInstM=16, MatrixInstN=16, MIWaveTile=[4, 5],
+                            VectorWidthA=4, VectorWidthB=1, PrefetchGlobalRead=2,
+                            LDSSegmentInterleave=1, LDSSegmentBRotate=0))
+    assert r["applicable"] and r["offsets"].get("bBaseline") is True
+    assert b_rotate_mid_group({"LDSSegmentBRotate": 0, "MIWaveGroup": [2, 2],
+                               "VectorWidthB": 1, "MIWaveTile": [4, 5]}) == 0
+
+def test_brotate_odd_vidx_rejects():
+    assert "even" in b_rotate_reason(_brot_odd_state(4, 4))
+    mx = _brot_odd_state(5, 1, ProblemType=dict(MXBlockB=32))
+    assert "MX: odd" in b_rotate_reason(mx)
+    s = _brot_odd_state(5, 1)
+    o = s["LDSSegInterleaveOffsets"]
+    S = o.get("readStrideBytesB", o["writeStrideBytes"])
+    s["LDSSegInterleaveOffsets"] = {**o, "ldsBaseB": S - SEG}
+    assert "one B wave block" in b_rotate_reason(s)
+
 def test_brotate_needs_lsi_aligned_layout():
     assert "LDSSegmentInterleave" in b_rotate_reason(_brot_state(LDSSegmentInterleave=0))
     s = _brot_state()

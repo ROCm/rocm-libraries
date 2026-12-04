@@ -33,7 +33,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
 
 from ..Component import LocalRead
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateSplit
-from ..SolutionStructs.segment_interleave import num_components as segNumComponents
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -2038,6 +2038,9 @@ class LocalReadMFMA(LocalRead):
                                     "LDSSegmentBRotate: B read vIdx=%u uses LocalReadAddrB+%u" % (vIdx, addrIdx)
                             addressWindows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
                             registerIndex = addressWindows.index(addrIdx) if addressWindows is not None else addrIdx
+                            if tc == "B" and kernel.get("LDSSegmentBRotate") and vIdx == segBRotateMidGroup(kernel) > 0:
+                                assert addrIdx == 0
+                                registerIndex = 2
                             if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") == 1:
                                 numLra = (writer.states.a if tc == "A" else writer.states.b).numVgprLocalReadAddr
                                 assert registerIndex < numLra, \

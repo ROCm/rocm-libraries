@@ -294,10 +294,28 @@ def _port_split(state, tc):
 def _port_split_a(state):
     return _port_split(state, "A")
 
+def b_rotate_mid_group(state):
+    if not state.get("LDSSegmentBRotate") or list(state["MIWaveGroup"]) != [2, 2]:
+        return 0
+    vw, wt = state["VectorWidthB"], state["MIWaveTile"][1]
+    if vw <= 0 or wt % vw != 0:
+        return 0
+    nV = wt // vw
+    return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
+
+def b_rotate_col_bytes(state, cols):
+    bpe = _bpe(state, "B")
+    blk, pad = state["LdsBlockSizePerPadB"], state["LdsPadB"]
+    stride = state.get("_DepthUB", state["DepthU"]) + (pad if blk == 0 else 0)
+    x = int(cols * stride * bpe)
+    return x + _pad(x, blk, pad, bpe)
+
 def _b_readable(state):
     # True if B can be split across segments and still read correctly: either B covers a full
     # component (coarse), or its per-vIdx column span (vIdxColsB) divides compColsB evenly so no
     # single ds_load straddles the component boundary. WaveTileB=7 -> 112 % 32 != 0 -> False.
+    if b_rotate_mid_group(state):
+        return True
     numComp = num_components(state)
     if wave_tile_span(state, "B") >= state["MacroTile1"] // numComp:
         return True
@@ -601,8 +619,14 @@ def b_rotate_reason(state):
     if state.get("PrefetchGlobalRead") not in (1, 2):          return "needs PrefetchGlobalRead=1 or 2"
     if state.get("ExpandPointerSwap"):                        return "needs ExpandPointerSwap=0"
     vwb, wtb = state["VectorWidthB"], state["MIWaveTile"][1]
-    if vwb <= 0 or wtb % vwb != 0 or (wtb // vwb) % 2 != 0:
-        return "MIWaveTile[1]/VectorWidthB must be even"
+    if vwb <= 0 or wtb % vwb != 0 or ((wtb // vwb) % 2 != 0 and not b_rotate_mid_group(state)):
+        return "MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3"
+    if b_rotate_mid_group(state):
+        if pt.get("MXBlockA") or pt.get("MXBlockB"):         return "MX: odd MIWaveTile[1]/VectorWidthB not supported"
+        if pt.get("SwizzleTensorB"):                          return "SwizzleTensorB: odd MIWaveTile[1]/VectorWidthB not supported"
+        waveCols = state["MatrixInstN"] * state.get("MatrixInstBN", 1) * vwb
+        if baseB < S - SEG + b_rotate_col_bytes(state, waveCols):
+            return "ldsBaseB below S - 64K + one B wave block"
     if pt.get("MXBlockB"):
         # MXSB must follow the rotation. MXSA needs nothing (A is not rotated).
         # - TileSpan (MatrixInstN == wave/2, G = nV/2 groups): group g holds vIdx g / g + G in the
