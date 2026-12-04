@@ -181,7 +181,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 111954,
-          "sha256": "89f1689e408b111b35ce5d05cf170088634b9c85af2035444a3f77329894bd67"
+          "sha256": "263712a507c0b503de67ac64a221bce0c7d766ea04edbea3a3d892b2505154d4"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 230238,
@@ -505,7 +505,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 112050,
-          "sha256": "dfc3e48c2194d6f3109cab011c565e36e5fae655f57d287dfa97307e9bcf48b1"
+          "sha256": "99232b7633500f9fb8c657bd4f589b22d86ec646489cd8ea44bc6d6ab24985e8"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 230334,
@@ -829,7 +829,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 112114,
-          "sha256": "84c007023f1f6a229542af1b5ad3014d46ab96485aa638e6d64131cd016b8076"
+          "sha256": "283693b90082a534dde583517342ee778fc7d9fa828e142e29e4cebb610be74b"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 230398,
@@ -1153,7 +1153,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 112114,
-          "sha256": "84c007023f1f6a229542af1b5ad3014d46ab96485aa638e6d64131cd016b8076"
+          "sha256": "283693b90082a534dde583517342ee778fc7d9fa828e142e29e4cebb610be74b"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 230398,

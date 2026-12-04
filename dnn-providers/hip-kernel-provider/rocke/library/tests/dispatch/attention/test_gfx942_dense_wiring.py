@@ -1043,10 +1043,91 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
             for kw, block_m in cases:
                 with self.subTest(**kw):
                     self.assertEqual(_spec(_req(**kw)).block_m, block_m)
-            wide_window = _spec(
+            # A window as wide as both lengths masks no key: the request takes the
+            # under-filled tile of the same request without it.
+            inert_window = _spec(
                 _req(nhead_q=32, seqlen_q=2048, seqlen_k=2048, sliding_window=4096)
             )
-            self.assertEqual(wide_window.block_m, 256)
+            self.assertEqual(inert_window.block_m, 128)
+            self.assertEqual(inert_window.sliding_window, 4096)
+            # A window that masks keys keeps the shared tile.
+            for window in (1024, 1984):
+                with self.subTest(sliding_window=window):
+                    masking_window = _spec(
+                        _req(
+                            nhead_q=32,
+                            seqlen_q=2048,
+                            seqlen_k=2048,
+                            sliding_window=window,
+                        )
+                    )
+                    self.assertEqual(masking_window.block_m, 256)
+
+
+class TestGfx942D64SinksDefault(unittest.TestCase):
+    """D64 sinks requests take the 128-row tile at every work count, and bf16 ones
+    with fewer than two 128-row items per CU run at 2 waves per EU."""
+
+    @staticmethod
+    def _d64(**kw):
+        base = dict(hdim_q=64, hdim_v=64, nhead_q=64, use_sinks=True, num_cus=304)
+        base.update(kw)
+        return _spec(_req(**base))
+
+    def test_tile_is_128_rows_past_the_under_fill_count(self):
+        with _Gfx942Arch():
+            for dtype in ("bf16", "fp16"):
+                for mask_type in (0, 1):
+                    for batch, seqlen in ((1, 2048), (4, 4096)):
+                        with self.subTest(
+                            dtype=dtype, mask_type=mask_type, batch=batch, s=seqlen
+                        ):
+                            spec = self._d64(
+                                dtype=dtype,
+                                mask_type=mask_type,
+                                batch=batch,
+                                seqlen_q=seqlen,
+                                seqlen_k=seqlen,
+                            )
+                            self.assertEqual(spec.block_m, 128)
+                            self.assertFalse(spec.persistent)
+
+    def test_near_misses_keep_the_shared_tile(self):
+        big = dict(batch=4, seqlen_q=4096, seqlen_k=4096)
+        with _Gfx942Arch():
+            cases = {
+                "no sinks": self._d64(use_sinks=False, **big),
+                "D128": _spec(_req(use_sinks=True, num_cus=304, **big)),
+                "masking window": self._d64(sliding_window=1024, **big),
+            }
+            for name, spec in cases.items():
+                with self.subTest(name):
+                    self.assertEqual(spec.block_m, 256)
+            chunked = self._d64(mask_type=2, batch=4, seqlen_q=1024, seqlen_k=4096)
+            self.assertTrue(chunked.causal_bottom_right)
+            self.assertEqual(chunked.block_m, 256)
+
+    def test_bf16_waves_per_eu_follows_the_work_count(self):
+        from kernels.gfx942.attention_dense import _tuned_waves_per_eu
+
+        with _Gfx942Arch():
+            # 4 query blocks x 64 heads = 256 items, under 2 x 304.
+            small = self._d64(dtype="bf16", seqlen_q=512, seqlen_k=512)
+            self.assertEqual(small.waves_per_eu, 2)
+            # 32 x 64 x 4 = 8192 items: the kernel's per-config policy.
+            large = self._d64(dtype="bf16", batch=4, seqlen_q=4096, seqlen_k=4096)
+            self.assertEqual(large.waves_per_eu, _tuned_waves_per_eu(64, "bf16"))
+            policy = {
+                "fp16": self._d64(dtype="fp16", seqlen_q=512, seqlen_k=512),
+                "no sinks": self._d64(
+                    dtype="bf16", use_sinks=False, seqlen_q=512, seqlen_k=512
+                ),
+            }
+            for name, spec in policy.items():
+                with self.subTest(name):
+                    self.assertEqual(
+                        spec.waves_per_eu, _tuned_waves_per_eu(64, spec.dtype)
+                    )
 
 
 class TestGfx942SlidingWindow(unittest.TestCase):
