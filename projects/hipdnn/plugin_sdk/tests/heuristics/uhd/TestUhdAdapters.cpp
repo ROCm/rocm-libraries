@@ -80,11 +80,39 @@ TEST(TestIngestorUhdAdapters, TheFactoryDeclinesAKindItCannotBuild)
 {
     // An unknown kind (a newer schema) must not fall through to a default kind.
     UhdConfig config;
-    config.adapterType = "onnx";
+    config.adapterType = "future_kind";
     config.featuresHash = FEATURES_HASH;
 
     EXPECT_EQ(makeUhdAdapter(config), nullptr);
 }
+
+#ifndef HIPDNN_UHD_ENABLE_ONNX
+TEST(TestIngestorUhdAdapters, TheFactoryDeclinesOnnxInABuildWithoutTheRuntime)
+{
+    // Without ONNX Runtime linked, `onnx` is a kind this binary cannot build.
+    UhdConfig config;
+    config.adapterType = "onnx";
+    config.modelArtifactPath = "model.onnx";
+    config.featuresHash = FEATURES_HASH;
+
+    EXPECT_EQ(makeUhdAdapter(config), nullptr);
+}
+#else
+TEST(TestIngestorUhdAdapters, TheFactoryBuildsAnOnnxAdapterFromItsConfig)
+{
+    UhdConfig config;
+    config.adapterType = "onnx";
+    config.modelArtifactPath = (test::onnxFixtureDir() / "good_test_hash.onnx").string();
+    config.featuresHash = FEATURES_HASH;
+    config.scoreMetric = "tflops";
+
+    const auto adapter = makeUhdAdapter(config);
+    ASSERT_NE(adapter, nullptr);
+    // The fixture's single tree splits feature 0 at 96.
+    EXPECT_DOUBLE_EQ(adapter->score({64.0, 0.0}), 1.0) << "not the onnx fixture";
+    EXPECT_DOUBLE_EQ(adapter->score({128.0, 0.0}), 9.0) << "not the onnx fixture";
+}
+#endif
 
 TEST(TestIngestorUhdAdapters, TheFactoryDeclinesANativeKindWithNoSymbol)
 {

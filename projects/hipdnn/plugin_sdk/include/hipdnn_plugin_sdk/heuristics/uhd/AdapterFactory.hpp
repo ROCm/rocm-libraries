@@ -16,6 +16,9 @@
 #include <hipdnn_plugin_sdk/heuristics/uhd/adapters/NativeAdapter.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/adapters/TableAdapter.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/adapters/TreeDataAdapter.hpp>
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+#include <hipdnn_plugin_sdk/heuristics/uhd/adapters/OnnxAdapter.hpp>
+#endif
 
 /// @file AdapterFactory.hpp
 /// @brief Builds the scorer a UhdConfig names.
@@ -25,7 +28,8 @@ namespace hipdnn_plugin_sdk::uhd
 /// @brief Construct the adapter @p cfg names, or nullptr if it cannot be built.
 ///
 /// nullptr never changes applicability. `static_order` always yields nullptr (it is ranked
-/// by declared order), as does `onnx`, whose runtime not every provider links.
+/// by declared order). `onnx` is built only in a binary that defines HIPDNN_UHD_ENABLE_ONNX
+/// and links ONNX Runtime (HIPDNN_ENABLE_UHD_ONNX); elsewhere it yields nullptr.
 inline std::shared_ptr<IUhdAdapter> makeUhdAdapter(const UhdConfig& cfg)
 {
     if(cfg.adapterType == "tree_data")
@@ -68,6 +72,17 @@ inline std::shared_ptr<IUhdAdapter> makeUhdAdapter(const UhdConfig& cfg)
                 cfg.modelArtifactPath, cfg.featuresHash, cfg.scoreMetric, cfg.modelHash);
         }
     }
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+    else if(cfg.adapterType == "onnx")
+    {
+        if(!cfg.modelArtifactPath.empty())
+        {
+            // The model's metadata names its metric, which must be the UHD's.
+            return OnnxAdapter::load(
+                cfg.modelArtifactPath, cfg.featuresHash, cfg.scoreMetric, cfg.modelHash);
+        }
+    }
+#endif
     else if(cfg.adapterType == "native")
     {
         // In-process scorer; nothing is loaded from disk (RFC 0019 §7.1).

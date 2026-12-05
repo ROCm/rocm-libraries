@@ -306,7 +306,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     add_executable(hipdnn_validate_descriptors IngestorGenerator/ValidateDescriptors.cpp)
     target_compile_definitions(hipdnn_validate_descriptors PRIVATE __HIP_PLATFORM_AMD__)
-    target_link_libraries(hipdnn_validate_descriptors PRIVATE hipdnn_plugin_sdk hipdnn_tools_common hip::host)
+    target_link_libraries(
+        hipdnn_validate_descriptors PRIVATE hipdnn_plugin_sdk_uhd_onnx hipdnn_tools_common hip::host
+    )
     install(TARGETS hipdnn_validate_descriptors RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
     # Smoke test: run the validator over a real descriptor bundle and assert it reports

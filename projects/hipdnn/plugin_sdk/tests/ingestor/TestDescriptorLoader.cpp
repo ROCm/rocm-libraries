@@ -2629,6 +2629,9 @@ TEST(TestDescriptorLoader, ReadsEachDataArtifactAdapterAsItsOwn)
         {"tree_data", UhdAdapter::TREE_DATA},
         {"linear_data", UhdAdapter::LINEAR_DATA},
         {"mlp_data", UhdAdapter::MLP_DATA},
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+        {"onnx", UhdAdapter::ONNX},
+#endif
     };
     for(const auto& [name, expected] : adapters)
     {
@@ -2646,6 +2649,49 @@ TEST(TestDescriptorLoader, ReadsEachDataArtifactAdapterAsItsOwn)
             std::filesystem::path(sets.front().heuristic->modelArtifactPath).filename().string(),
             "model.bin");
     }
+}
+
+#ifndef HIPDNN_UHD_ENABLE_ONNX
+/// A binary without ONNX Runtime refuses an `onnx` UHD by name, naming the build option,
+/// rather than ranking its engines by declared order as if the model were absent.
+TEST(TestDescriptorLoader, RejectsAnOnnxModelInABuildWithoutTheRuntime)
+{
+    const ScopedSymbols symbols;
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("onnx_off"));
+    writeModelHeuristicSet(dir.path(), "test:onnx_off", "model.onnx", "onnx");
+    writeArtifact(dir.path() / "model.onnx");
+
+    EXPECT_TRUE(loadDescriptorCatalog(dir.path()).heuristics.empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "HIPDNN_ENABLE_UHD_ONNX"))
+        << recorder.getRecordedLogsAsString();
+}
+#endif
+
+/// The list of adapters an unknown name is refused with names only the adapters this binary
+/// can build, so a build without ONNX Runtime does not offer `onnx`. The parser rejects an
+/// unknown adapter before the loader sees it, so the converter is called directly.
+TEST(TestDescriptorLoader, ListsOnlyTheAdaptersThisBuildCanBuildForAnUnknownName)
+{
+    std::string message;
+    try
+    {
+        detail::uhdAdapterFromString("future_kind", "set.uhd.json");
+        FAIL() << "an unknown adapter name was accepted";
+    }
+    catch(const std::exception& error)
+    {
+        message = error.what();
+    }
+
+    EXPECT_NE(message.find("future_kind"), std::string::npos) << message;
+    EXPECT_NE(message.find("mlp_data"), std::string::npos) << message;
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+    EXPECT_NE(message.find("mlp_data, onnx or custom_library)"), std::string::npos) << message;
+#else
+    EXPECT_NE(message.find("mlp_data or custom_library)"), std::string::npos) << message;
+#endif
 }
 
 /// The packer copies a shared model UHD and its artifact into every arch shard. Each copy
@@ -7669,7 +7715,14 @@ public:
 // effective limit, so the depth leaves room for dozens of them.
 TEST(TestDescriptorLoaderDeath, WalkIsNotBoundedByOpenDirectoryHandles)
 {
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+    // Constructing the ONNX Runtime environment, which earlier tests in this binary do,
+    // starts a runtime thread, and a child forked without exec then never exits. The
+    // threadsafe style re-executes the binary in the child instead.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#else
     GTEST_FLAG_SET(death_test_style, "fast");
+#endif
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
     buildNestedLevels(dir.path());
 
