@@ -35,6 +35,10 @@ _EXPECTED_BLOBS = sorted(
             for args in ("", "_affine")
             for keys in ("", "_stream")
         ),
+        *(
+            f"o1_mega{norms}_affine_stream_resq"
+            for norms in ("", "_qres", "_ln", "_qres_ln")
+        ),
         "o1_resident",
         "qloop",
     )
@@ -104,11 +108,12 @@ class TestConstraints(unittest.TestCase):
                 else (
                     "GdpaQLoopPolicy"
                     if not mega
-                    else "GdpaMegaPolicy<{}, {}, {}, {}>".format(
+                    else "GdpaMegaPolicy<{}, {}, {}, {}, {}>".format(
                         "true" if "_qres" in k.filename else "false",
                         "true" if "_ln_" in k.filename else "false",
                         "true" if "_affine" in k.filename else "false",
                         "true" if "_stream" in k.filename else "false",
+                        "true" if "_resq" in k.filename else "false",
                     )
                 )
             )
@@ -176,11 +181,12 @@ struct gdpa_fwd_args {
         int nhead_q; int nhead_k; long stride_o; long nhead_stride_o; long batch_stride_o;
     const void* rms_norm_weight_ptr = nullptr; const void* layernorm_weight_ptr = nullptr;
     const void* layernorm_bias_ptr = nullptr; const void* norm_residual_ptr = nullptr;
+    const void* q_ptr = nullptr; long stride_q = 0; long nhead_stride_q = 0; long batch_stride_q = 0;
 };
 template <ck_tile::index_t HDim_, typename DataType_, bool kIsGroupMode_, ck_tile::index_t kBlockPerCu_,
           bool kPadS_, bool kPadSK_, ck_tile::BlockAttentionActivationEnum Activation_,
           bool kRmsNorm_ = false, bool kQResidual_ = false, bool kLayerNorm_ = false,
-          bool kAffine_ = false, bool kStreamKV_ = false>
+          bool kAffine_ = false, bool kStreamKV_ = false, bool kQKept_ = false>
 struct gdpa_fwd_traits_ {};
 template <typename Traits_, typename Arch_>
 float gdpa_fwd_(const ck_tile::stream_config&, gdpa_fwd_args) {
@@ -194,7 +200,8 @@ _HOST_MAIN = """#include "gdpa_fwd.hpp"
 int main(int argc, char** argv) {
     // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign nhead_k
         // norms (1: RMS norm, 2: Q residual, 4: layer norm; arguments: 8: an RMS norm weight,
-    // 16: a layer norm weight, 32: a layer norm bias, 64: a residual)
+    // 16: a layer norm weight, 32: a layer norm bias, 64: a residual, 128: the residual is Q,
+    // 256: ... at another row stride)
     gdpa_fwd_traits t{std::atoi(argv[2]), std::atoi(argv[2]), argv[1], std::atoi(argv[3]) != 0,
                       static_cast<ck_tile::BlockAttentionActivationEnum>(std::atoi(argv[4]))};
     const int norms = std::atoi(argv[11]);
@@ -208,6 +215,9 @@ int main(int argc, char** argv) {
     if(norms & 16) a.layernorm_weight_ptr = o;
     if(norms & 32) a.layernorm_bias_ptr = o;
     if(norms & 64) a.norm_residual_ptr = o;
+    a.q_ptr = (norms & 128) ? o : o + 32;
+    a.stride_q = a.stride_o + ((norms & 256) ? 8 : 0);
+    a.nhead_stride_q = a.nhead_stride_o; a.batch_stride_q = a.batch_stride_o;
     if(gdpa_fwd(t, a, ck_tile::stream_config{}) < 0) std::printf("none\\n");
     return 0;
 }
@@ -289,17 +299,18 @@ class TestDispatch(unittest.TestCase):
         m = re.search(
             r"gdpa_fwd_traits_<128, (GdpaFwd\w+), (\w+), (-?\d+), (\w+), (\w+), "
             r"ck_tile::BlockAttentionActivationEnum::FAST_GELU, "
-            r"(\w+), (\w+), (\w+), (\w+), (\w+)>",
+            r"(\w+), (\w+), (\w+), (\w+), (\w+), (\w+)>",
             out,
         )
         self.assertIsNotNone(m, out)
-        dt, grp, occ, pad_s, pad_sk, rms, qres, ln, affine, stream = m.groups()
+        dt, grp, occ, pad_s, pad_sk, rms, qres, ln, affine, stream, kept = m.groups()
         mega = (
             "mega"
             + ("_qres" if qres == "true" else "")
             + ("_ln" if ln == "true" else "")
             + ("_affine" if affine == "true" else "")
             + ("_stream" if stream == "true" else "")
+            + ("_resq" if kept == "true" else "")
         )
         return (
             dt,
@@ -381,6 +392,21 @@ class TestDispatch(unittest.TestCase):
             self.select(norms=7 + 8 + 16 + 32 + 64)[2], "mega_qres_ln_affine_stream"
         )
         self.assertEqual(self.select(norms=5 + 32, seqlen_k=128)[2], "mega_ln_affine")
+        # a residual that is Q, in Q's layout: the instance that keeps Q, whatever the keys
+        for seqlen_k in (1, 128, 129, 1000):
+            self.assertEqual(
+                self.select(norms=1 + 64 + 128, seqlen_k=seqlen_k)[2],
+                "mega_affine_stream_resq",
+            )
+        self.assertEqual(
+            self.select(norms=7 + 8 + 16 + 32 + 64 + 128, seqlen_k=100)[2],
+            "mega_qres_ln_affine_stream_resq",
+        )
+        # (Q's pointer without the residual, or another row stride: not that instance)
+        self.assertEqual(self.select(norms=1 + 8 + 128, seqlen_k=100)[2], "mega_affine")
+        self.assertEqual(
+            self.select(norms=1 + 64 + 128 + 256, seqlen_k=100)[2], "mega_affine"
+        )
         for norms in (8, 64, 16, 32, 1 + 16, 1 + 32, 3 + 16):
             self.assertIsNone(self.select(norms=norms), norms)
 

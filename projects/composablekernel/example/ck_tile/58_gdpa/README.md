@@ -64,8 +64,13 @@ the Q residual, the layer norm, the norms' arguments (weights, bias or residual 
 code costs registers, so the plain instances leave it out) and how the keys reach a team: up
 to 128 keys a batch (`max_seqlen_k <= 128`) stay staged in LDS, more stream through it.
 
+A residual that is Q itself (`norm_residual_ptr == q_ptr`, Q and O of one layout: the
+pre-norm block `x + RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`) has instances of its
+own (`_resq`): a team keeps a tile's Q in LDS until its O takes it, so the residual is not
+read from memory a second time. They serve any number of keys.
+
 Runner: `-rms_norm=1`, `-q_residual=1`, `-layernorm=1`, `-norm_weights=1`,
-`-norm_residual=1`, `-norm_eps=`.
+`-norm_residual=1` (a tensor of its own) or `2` (Q), `-norm_eps=`.
 
 `max_seqlen_k` is a dispatch hint as well as a bound: a caller that knows its batches' key
 lengths are short passes them so the resident kernel can be chosen.

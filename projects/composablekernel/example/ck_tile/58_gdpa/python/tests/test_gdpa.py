@@ -236,11 +236,12 @@ def norms_ref(q, k, v, q_lens, k_lens, scale, q_residual, layernorm, rms_w, ln_w
     return y.view(q.shape)
 
 
-# The fused norms: three query heads; up to 128 keys a batch staged, more streaming
+# The fused norms: three query heads; up to 128 keys a batch staged, more streaming.
+# with_args "q": the residual is q itself (the kernel keeps q for it instead of reading it)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("q_residual", [False, True])
 @pytest.mark.parametrize("layernorm", [False, True])
-@pytest.mark.parametrize("with_args", [False, True])
+@pytest.mark.parametrize("with_args", [False, True, "q"])
 @pytest.mark.parametrize("keys", [100, 300])
 def test_gdpa_fused_norms(dtype, q_residual, layernorm, with_args, keys):
     torch.manual_seed(0)
@@ -250,7 +251,11 @@ def test_gdpa_fused_norms(dtype, q_residual, layernorm, with_args, keys):
     rms_w = ln_w = ln_b = residual = None
     if with_args:
         rms_w = (1 + 0.5 * torch.rand(c, device="cuda")).to(dtype)
-        residual = torch.randn(q.shape[0], c, device="cuda", dtype=dtype)
+        residual = (
+            q.view(q.shape[0], c)
+            if with_args == "q"
+            else torch.randn(q.shape[0], c, device="cuda", dtype=dtype)
+        )
         if layernorm:
             ln_w = (1 + 0.5 * torch.rand(c, device="cuda")).to(dtype)
             ln_b = (0.25 * torch.randn(c, device="cuda")).to(dtype)

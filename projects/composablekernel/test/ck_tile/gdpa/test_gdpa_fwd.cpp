@@ -101,9 +101,9 @@ std::string param_name(const testing::TestParamInfo<Param>& info)
     return s.str();
 }
 
-// (dtype, group mode, Q residual, layer norm, nhead_k, keys, queries, the norms' weights, bias,
-// residual and another eps)
-using MegaParam = std::tuple<std::string, bool, bool, bool, int, int, int, bool>;
+// (dtype, group mode, Q residual, layer norm, nhead_k, keys, queries, the norms' arguments: 0,
+// or weights, a bias, another eps and a residual, 1: a tensor of its own, 2: Q)
+using MegaParam = std::tuple<std::string, bool, bool, bool, int, int, int, int>;
 
 class GdpaFwdMega : public testing::TestWithParam<MegaParam>
 {
@@ -115,9 +115,9 @@ TEST_P(GdpaFwdMega, MatchesReference)
         GetParam();
 
     gdpa_fwd_problem p;
-    p.norm_weights  = norm_args;
+    p.norm_weights  = norm_args != 0;
     p.norm_residual = norm_args;
-    p.norm_eps      = norm_args ? 1e-3f : 1e-5f;
+    p.norm_eps      = norm_args != 0 ? 1e-3f : 1e-5f;
     p.mode          = group ? mode_enum::group : mode_enum::batch;
     p.nhead_q       = 3; // a head a team
     p.nhead_k       = nhead_k;
@@ -149,10 +149,13 @@ TEST_P(GdpaFwdMega, MatchesReference)
                                                    : run_gdpa_fwd<GdpaFwdBf16>(p, config);
     ASSERT_EQ(result, gdpa_fwd_result::success);
     // (the instance with the arguments' code where they are given; up to 128 keys a batch
-    // staged, more streaming)
+    // staged, more streaming; a residual that is Q: kept in LDS, the keys streaming)
     const std::string path = std::string("_mega") + (q_residual ? "_qres" : "") +
-                             (layernorm ? "_ln" : "") + (norm_args ? "_affine" : "") +
-                             (keys > 128 ? "_stream" : "") + (group ? "_pssk_" : "_npad_");
+                             (layernorm ? "_ln" : "") + (norm_args != 0 ? "_affine" : "") +
+                             (norm_args == 2 ? "_stream_resq"
+                              : keys > 128   ? "_stream"
+                                             : "") +
+                             (group ? "_pssk_" : "_npad_");
     EXPECT_NE(kname.find(path), std::string::npos) << kname;
 }
 
@@ -163,7 +166,9 @@ std::string mega_param_name(const testing::TestParamInfo<MegaParam>& info)
     std::ostringstream s;
     s << dtype << (group ? "_group" : "_batch") << (q_residual ? "_qres" : "")
       << (layernorm ? "_ln" : "") << "_hk" << nhead_k << "_k" << keys << "_q" << queries
-      << (norm_args ? "_args" : "");
+      << (norm_args == 2   ? "_args_resq"
+          : norm_args == 1 ? "_args"
+                           : "");
     return s.str();
 }
 
@@ -178,7 +183,7 @@ INSTANTIATE_TEST_SUITE_P(Norms,
                                           testing::Values(3, 1),
                                           testing::Values(1, 33, 128, 129, 256, 500),
                                           testing::Values(1, 128, 300, 5252),
-                                          testing::Values(false)),
+                                          testing::Values(0)),
                          mega_param_name);
 
 // ... with weights, a bias, a residual past the RMS norm and another eps
@@ -191,7 +196,21 @@ INSTANTIATE_TEST_SUITE_P(NormArguments,
                                           testing::Values(3),
                                           testing::Values(128, 500),
                                           testing::Values(300, 5252),
-                                          testing::Values(true)),
+                                          testing::Values(1)),
+                         mega_param_name);
+
+// ... the residual Q itself: a tile's Q kept in LDS for it (one tile, a partial one, several;
+// keys within a key tile and many)
+INSTANTIATE_TEST_SUITE_P(QResidualKept,
+                         GdpaFwdMega,
+                         testing::Combine(testing::Values("fp16", "bf16"),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Values(3, 1),
+                                          testing::Values(1, 33, 128, 129, 500),
+                                          testing::Values(1, 128, 300, 5252),
+                                          testing::Values(2)),
                          mega_param_name);
 
 const std::vector<std::tuple<int, int>> kHeads{{3, 3}, {4, 1}};

@@ -64,6 +64,21 @@ GFX125_GDPA_MEGA_AFFINE = (
     "(a.rms_norm_weight_ptr != nullptr || a.layernorm_weight_ptr != nullptr || "
     "a.layernorm_bias_ptr != nullptr || a.norm_residual_ptr != nullptr)"
 )
+# The residual past the RMS norm is Q, in Q's layout: a kQKept instance takes it from the Q
+# rows it keeps in LDS instead of reading it.
+GFX125_GDPA_MEGA_Q_KEPT = (
+    "(a.norm_residual_ptr != nullptr && a.norm_residual_ptr == a.q_ptr && "
+    "a.stride_q == a.stride_o && a.nhead_stride_q == a.nhead_stride_o && "
+    "(t.is_group_mode || a.batch_stride_q == a.batch_stride_o))"
+)
+# (affine, stream, kept) of the mega instances
+GDPA_MEGA_VARIANTS = (
+    (False, False, False),
+    (False, True, False),
+    (True, False, False),
+    (True, True, False),
+    (True, True, True),
+)
 # (q residual, layer norm) of the mega instances
 GDPA_MEGA_NORMS = ((False, False), (True, False), (False, True), (True, True))
 
@@ -72,7 +87,7 @@ _PATHS = {
     "mega": (
         GFX125_GDPA_MEGA_OCCUPANCY,
         "ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy<{q_residual}, {layernorm}, "
-        "{affine}, {stream}>",
+        "{affine}, {stream}, {kept}>",
         CppConstraint(GFX125_GDPA_MEGA),
     ),
     "resident": (
@@ -296,6 +311,7 @@ class GdpaFwdKernel:
     layernorm: bool = False  # mega: the layer norm of Q
     affine: bool = False  # mega: the norms' weights and bias
     stream: bool = False  # mega: the keys stream through LDS
+    kept: bool = False  # mega: the residual is Q, kept in LDS
     arch = GFX125
 
     @property
@@ -309,6 +325,7 @@ class GdpaFwdKernel:
             layernorm=BOOL_MAP[self.layernorm],
             affine=BOOL_MAP[self.affine],
             stream=BOOL_MAP[self.stream],
+            kept=BOOL_MAP[self.kept],
         )
 
     @property
@@ -339,6 +356,7 @@ class GdpaFwdKernel:
             + ("_ln" if self.layernorm else "")
             + ("_affine" if self.affine else "")
             + ("_stream" if self.stream else "")
+            + ("_resq" if self.kept else "")
         )
         return (
             f"gdpa_fwd_d{GDPA_HDIM}_{self.dtype}_{self.mode}_{tile}{occ}_{self.path}{norms}"
@@ -355,7 +373,8 @@ class GdpaFwdKernel:
             f"gdpa_fwd_traits_<{GDPA_HDIM}, {DTYPE_MAP[self.dtype]}, {BOOL_MAP[self.is_group]}, "
             f"{self.occupancy}, {pad}, {pad}, {ACTIVATION_MAP[self.activation]}, "
             f"{BOOL_MAP[self.is_mega]}, {BOOL_MAP[self.q_residual]}, "
-            f"{BOOL_MAP[self.layernorm]}, {BOOL_MAP[self.affine]}, {BOOL_MAP[self.stream]}>"
+            f"{BOOL_MAP[self.layernorm]}, {BOOL_MAP[self.affine]}, {BOOL_MAP[self.stream]}, "
+            f"{BOOL_MAP[self.kept]}>"
         )
 
     def dispatch_condition(self) -> str:
@@ -383,6 +402,15 @@ class GdpaFwdKernel:
         staged = (
             f"!({GFX125_GDPA_MEGA_STAGED})" if self.stream else GFX125_GDPA_MEGA_STAGED
         )
+        # (a residual that is Q: the kQKept instance, whatever the keys)
+        if self.kept:
+            return CppConstraint(GFX125_GDPA_MEGA_Q_KEPT)
+        if self.affine:
+            return (
+                CppConstraint(affine)
+                & CppConstraint(staged)
+                & CppConstraint(f"!{GFX125_GDPA_MEGA_Q_KEPT}")
+            )
         return CppConstraint(affine) & CppConstraint(staged)
 
     def render(self) -> str:
@@ -439,11 +467,9 @@ def get_gdpa_fwd_blobs(
                 for activation in GDPA_ACTIVATIONS:
                     norms = GDPA_MEGA_NORMS if path == "mega" else ((False, False),)
                     variants = (
-                        [(a, s) for a in (False, True) for s in (False, True)]
-                        if path == "mega"
-                        else [(False, False)]
+                        GDPA_MEGA_VARIANTS if path == "mega" else ((False, False, False),)
                     )
-                    for affine, stream in variants:
+                    for affine, stream, kept in variants:
                         for q_residual, layernorm in norms:
                             k = GdpaFwdKernel(
                                 dtype,
@@ -454,6 +480,7 @@ def get_gdpa_fwd_blobs(
                                 layernorm,
                                 affine,
                                 stream,
+                                kept,
                             )
                             if patterns is None or any(
                                 fnmatch.fnmatch(k.name, p) for p in patterns

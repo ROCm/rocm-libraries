@@ -30,7 +30,7 @@ int main(int argc, char* argv[])
         .insert("q_residual", "0", "1: O + Q before the RMS norm (with -rms_norm=1)")
         .insert("layernorm", "0", "1: Q = LayerNorm(Q) over a row's heads (with -rms_norm=1)")
         .insert("norm_weights", "0", "1: the norms take weights (the layer norm a bias too)")
-        .insert("norm_residual", "0", "1: a residual tensor added past the RMS norm")
+        .insert("norm_residual", "0", "a residual added past the RMS norm, 1: a tensor, 2: Q")
         .insert("norm_eps", "1e-5", "eps of the norms")
         .insert("prec", "bf16", "data type: fp16/bf16")
         .insert("init", "nf", "init method. uf: uniform floats, ui: uniform integers, nf: normal")
@@ -56,7 +56,7 @@ int main(int argc, char* argv[])
     problem.q_residual    = arg_parser.get_bool("q_residual");
     problem.layernorm     = arg_parser.get_bool("layernorm");
     problem.norm_weights  = arg_parser.get_bool("norm_weights");
-    problem.norm_residual = arg_parser.get_bool("norm_residual");
+    problem.norm_residual = arg_parser.get_int("norm_residual");
     problem.norm_eps      = arg_parser.get_float("norm_eps");
 
     gdpa_fwd_run_config config;

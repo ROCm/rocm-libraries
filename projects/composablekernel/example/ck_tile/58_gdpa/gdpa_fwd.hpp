@@ -287,7 +287,8 @@ template <ck_tile::index_t HDim_,
           bool kQResidual_ = false, // ... the Q residual
           bool kLayerNorm_ = false, // ... the layer norm of Q
           bool kAffine_    = false, // ... the norms' weights and bias
-          bool kStreamKV_  = false>  // ... the keys streaming through LDS
+          bool kStreamKV_  = false, // ... the keys streaming through LDS
+          bool kQKept_     = false>     // ... the residual past the RMS norm Q itself
 struct gdpa_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim        = HDim_;
@@ -302,6 +303,7 @@ struct gdpa_fwd_traits_
     static constexpr bool kLayerNorm              = kLayerNorm_;
     static constexpr bool kAffine                 = kAffine_;
     static constexpr bool kStreamKV               = kStreamKV_;
+    static constexpr bool kQKept                  = kQKept_;
 };
 
 template <typename Traits_, typename Arch = void>

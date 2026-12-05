@@ -50,7 +50,8 @@ out = gdpa_infer(q, k, v, ..., fused_rms_norm=True, fused_q_residual_add=True,
 ```
 
 Each norm is over a query row's `h * 128` values; the weights and the bias have that many,
-`residual` out's size. A call no kernel serves (other head counts) raises
+`residual` out's size (passing `q` itself, or a view of it, as `residual` is the fastest:
+the kernel then reads it once). A call no kernel serves (other head counts) raises
 `NotImplementedError`.
 
 `max_seqlen_k` also selects the kernel: up to 384 keys a batch on a grid that fills the GPU

@@ -36,6 +36,9 @@ for prec in "fp16" "bf16"; do
                 run -prec=$prec -mode=$mode -b=3 -h=3 -s=700 -s_k=$keys -rms_norm=1 $norms
                 run -prec=$prec -mode=$mode -b=3 -h=3 -s=700 -s_k=$keys -rms_norm=1 $norms \
                     -norm_weights=1 -norm_residual=1 -norm_eps=1e-3
+                # (the residual Q itself: kept in LDS)
+                run -prec=$prec -mode=$mode -b=3 -h=3 -s=700 -s_k=$keys -rms_norm=1 $norms \
+                    -norm_weights=1 -norm_residual=2
             done
         done
     done
@@ -45,5 +48,7 @@ run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=100,128,0,64
 run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=100,128,0,64 -rms_norm=1 -q_residual=1
 run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=300,128,0,64 -rms_norm=1 -q_residual=1 \
     -layernorm=1 -norm_weights=1 -norm_residual=1
+run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=300,128,0,64 -rms_norm=1 -q_residual=1 \
+    -layernorm=1 -norm_weights=1 -norm_residual=2
 
 echo "GDPA forward smoke test passed"
