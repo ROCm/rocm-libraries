@@ -241,6 +241,7 @@ private:
                 auto const ptr = calloc(nmemb, sizeof(T));
                 if(ptr == nullptr)
                 {
+                    this->free_memory();
                     throw(std::bad_alloc{});
                 }
 

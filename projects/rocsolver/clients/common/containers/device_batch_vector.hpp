@@ -266,6 +266,7 @@ private:
             auto const ptr = calloc(this->m_batch_count, sizeof(T*));
             if(ptr == nullptr)
             {
+                this->free_memory();
                 throw(std::bad_alloc{});
             }
 
