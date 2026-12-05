@@ -12,6 +12,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   gfx90a / gfx942 / gfx950 code objects are byte-identical.
 - [minor] mfma (2): xf32 atoms (gfx942): `atom{ab = "xf32", shape = "32x32x4" | "16x16x8"}`, `ab = "f32"`,
   `math = "xf32"`, `round(v)` (nearest-even TF32, NaN quiet, inf kept).
+- [minor] mfma (2): the `4x4x4` shape (f16 everywhere, bf16 `.1k` from gfx90a): 16 independent blocks
+  (`blocks = 16`, `block(ln)`, `k_lane_invariant`); block.gemm and frag.convert decline block atoms.
 - [patch] sched: the `fence` header comment says what it does not do: instruction selection can still move pure
   instructions such as MFMAs across it. Comment only; no code object changes.
 - [patch] sched: `prio(n)` emits `s_setprio` with an i16 immediate (through `jitkc.setprio`); LLVM 24 rejected the

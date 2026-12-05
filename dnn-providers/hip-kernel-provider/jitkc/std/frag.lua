@@ -104,7 +104,7 @@ function M.convert(F, to, opts)
   end
   if A.kind == "wmma_gfx12" or A.kind == "mfma" then
     if o.via and o.via ~= "direct" then layout_error(F, to, "the only mechanism is \"direct\"") end
-    if A.kind == "mfma" and A.k_per_lane ~= 4 then
+    if A.kind == "mfma" and (A.k_per_lane ~= 4 or (A.blocks or 1) ~= 1) then
       layout_error(F, to, "C groups of 4 rows match a B run only for atoms with k_per_lane 4 (32x32x8, 16x16x16)")
     end
     local per = A.kind == "mfma" and 4 or A.acc_slots

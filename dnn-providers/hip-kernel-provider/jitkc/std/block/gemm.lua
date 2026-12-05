@@ -47,6 +47,7 @@ function M.new(p)
   local A = p.atom
   jitkc.require(A.kind == "mfma" or A.kind == "wmma_gfx11" or A.kind == "wmma_gfx12",
               "std.block.gemm: needs a matrix atom (mfma / wmma), got " .. tostring(A.kind))
+  jitkc.require((A.blocks or 1) == 1, "std.block.gemm: the atom is " .. tostring(A.blocks) .. " independent blocks (4x4x4)")
   local WMn, WNn = p.waves_m or 1, p.waves_n or 1
   local BM, BN, BK = p.bm, p.bn, p.bk
   if BM % (A.m * WMn) ~= 0 or BN % (A.n * WNn) ~= 0 or BK % A.k ~= 0 then

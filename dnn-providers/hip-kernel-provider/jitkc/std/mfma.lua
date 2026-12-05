@@ -17,12 +17,16 @@
 --   A (src0)  lane: row idx, K elements grp * kpl .. grp * kpl + kpl - 1
 --   B (src1)  lane: column idx, the same K elements
 --   C slot i  row (i / 4) * 4G + 4 * grp + i % 4, column idx       (32x32: 8*(i/4) + 4*grp + i%4)
+-- The 4x4x4 shape is 16 independent 4x4x4 products (blocks): lane l works in block l / 4 (grp), row /
+-- column l % 4 (idx) and holds all 4 K elements (k_lane_invariant); C slot i is row i, column idx of its
+-- block. A:block(ln) is the lane's block; the other coordinates are within the block (blocks = 16).
 -- Shapes (f32 accumulate) and targets:
 --   "32x32x8", "16x16x16"   f16 all; bf16 (".1k", raw-bit vec<i16,4> operands) gfx90a, gfx942, gfx950
 --   "32x32x4", "16x16x8"    bf16 (CDNA1 form: 2 bf16 a lane, vec<i16,2> operands) gfx908, gfx90a;
 --                           xf32 (f32 data, multiplied at TF32 precision, vec<f32,2>) gfx942
 --   "32x32x16", "16x16x32"  f16 / bf16 (vec<bf16,8> as is) gfx950
 --   "32x32x2", "16x16x4"    f32 (kpl = 1) all
+--   "4x4x4"                 f16 all; bf16 (".1k") gfx90a, gfx942, gfx950; 16 blocks
 -- Default shape (M.default_shape): "32x32x8"; bf16 on gfx908 (no .1k forms) "32x32x4"; xf32 "32x32x4"; f32
 -- "32x32x2". M.has(ab [, shape]): whether this target has the atom (never declines).
 -- xf32: A.ab = "f32" (the element type in memory and registers), A.math = "xf32". The instruction itself
@@ -33,8 +37,8 @@
 -- call, the FlyDSL ports' form). Same instruction; the BIR text (and so the byte-identity of a
 -- migration) depends on it.
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
--- acc_type, acc_slots, intrinsic, k_lane_invariant = false, ab_replicated = false, c_layout = "mfma"; also
--- math (ab, or "xf32").
+-- acc_type, acc_slots, intrinsic, k_lane_invariant, ab_replicated = false, c_layout = "mfma"; also
+-- math (ab, or "xf32") and blocks (1, or 16 for 4x4x4: std.block.gemm and std.frag decline it).
 -- Targets: gfx942, gfx950 VERIFIED(hw) (32x32x8 / 32x32x16 in an LDS-tiled GEMM; std self-test mma.jitkc);
 -- gfx908, gfx90a COMPILED (every form: std self-test mma.jitkc, tests/test_mfma.cpp). Others:
 -- jitkc.require (clean decline), as is a shape or element type the target lacks.
@@ -61,6 +65,7 @@ local SHAPES = {
   ["16x16x32"] = {f16 = {"16x16x32.f16", nil, G950}, bf16 = {"16x16x32.bf16", nil, G950}},
   ["32x32x2"]  = {f32 = {"32x32x2f32", "f32"}},
   ["16x16x4"]  = {f32 = {"16x16x4f32", "f32"}},
+  ["4x4x4"]    = {f16 = {"4x4x4f16"}, bf16 = {"4x4x4bf16.1k", "vec<i16,4>", NO_908}},
 }
 
 local function names(set)
@@ -121,21 +126,23 @@ function M.atom(p, acc, shape)
   end
   local elem = e[4] or ab
   local m, n, k = shape_dims(sh)
-  local groups = 64 // m
+  local blocks = m == 4 and 16 or 1
+  local groups = 64 // (m * blocks)
   local kpl = k // groups
   local frag = types.vec(elem, kpl)
   local a = setmetatable({
     family = "mfma", kind = "mfma", wave = 64,
     ab = elem, math = ab, acc = "f32", shape = sh,
     m = m, n = n, k = k,
-    groups = groups,                   -- lane groups along K (lane / m)
+    groups = groups,                   -- lane groups along K (lane / m); 1 for 4x4x4
+    blocks = blocks,                   -- independent products (16 for 4x4x4: lane / 4)
     k_per_lane = kpl,
     frag_type = frag,                  -- an A/B fragment as loaded
     operand_type = e[2] or frag,       -- what the intrinsic takes
-    acc_type = "vec<f32," .. (m * n // 64) .. ">",
-    acc_slots = m * n // 64,
+    acc_type = "vec<f32," .. (m * n * blocks // 64) .. ">",
+    acc_slots = m * n * blocks // 64,
     intrinsic = "llvm.amdgcn.mfma.f32." .. e[1],
-    k_lane_invariant = false, ab_replicated = false, c_layout = "mfma",
+    k_lane_invariant = groups == 1, ab_replicated = false, c_layout = "mfma",
   }, Atom)
   if p.mods == "const" then a.mod0 = jitkc.const("i32", 0) end
   return a
@@ -147,6 +154,12 @@ function Atom:lanes(lane)
 end
 -- The same for a jkl lane number (std.mma.publish): jkl integer coordinates through the same c_row / a_coord.
 function Atom:lanes_static(lane) return {lane = lane, idx = lane % self.m, grp = lane // self.m} end
+
+-- The lane's block (4x4x4: 0..15; every other shape: 0).
+function Atom:block(ln)
+  if self.blocks == 1 then return 0 end
+  return ln.grp
+end
 
 function Atom:zero_acc() return jitkc.splat(jitkc.const("f32", 0.0), self.acc_slots) end
 
@@ -209,17 +222,27 @@ function Atom:load(ptr, off, align)
   return ptr:load(off, self.frag_type, align or math.min(16, types.bytes(self.frag_type)))
 end
 
--- First K element of this lane's A/B run (device: grp * kpl).
-function Atom:k0(ln) return ln.grp * self.k_per_lane end
+-- First K element of this lane's A/B run (device: grp * kpl; 0 for 4x4x4).
+function Atom:k0(ln)
+  if self.blocks > 1 then return 0 end
+  return ln.grp * self.k_per_lane
+end
 
 -- Element offset of this lane's run in a row-major tile with leading dimension ld (A as M x K, or B
--- stored N x K): row idx, K offset k0.
-function Atom:lane_offset(ln, ld) return ln.idx * ld + ln.grp * self.k_per_lane end
+-- stored N x K): row idx, K offset k0 (4x4x4: within the lane's block).
+function Atom:lane_offset(ln, ld)
+  if self.blocks > 1 then return ln.idx * ld end
+  return ln.idx * ld + ln.grp * self.k_per_lane
+end
 
 -- Accumulator slot i (jkl 0 .. acc_slots-1): first row of its group of 4 rows (slot i = row0 + i % 4).
-function Atom:c_group_row0(ln, g) return (4 * self.groups) * g + 4 * ln.grp end
+function Atom:c_group_row0(ln, g)
+  if self.blocks > 1 then return 0 end
+  return (4 * self.groups) * g + 4 * ln.grp
+end
 function Atom:c_row(ln, i, base)
-  local r = (4 * self.groups) * (i // 4) + i % 4 + 4 * ln.grp
+  local r
+  if self.blocks > 1 then r = i else r = (4 * self.groups) * (i // 4) + i % 4 + 4 * ln.grp end
   if base then return base + r end
   return r
 end
@@ -229,8 +252,8 @@ function Atom:c_col(ln, base)
 end
 
 -- Lane-map contract (std.mma): A element e of this lane -> (row, k); B -> (k, col); C slot -> (row, col).
-function Atom:a_coord(ln, e) return ln.idx, ln.grp * self.k_per_lane + e end
-function Atom:b_coord(ln, e) return ln.grp * self.k_per_lane + e, ln.idx end
+function Atom:a_coord(ln, e) return ln.idx, self:k0(ln) + e end
+function Atom:b_coord(ln, e) return self:k0(ln) + e, ln.idx end
 function Atom:c_coord(ln, i) return self:c_row(ln, i), ln.idx end
 
 return M

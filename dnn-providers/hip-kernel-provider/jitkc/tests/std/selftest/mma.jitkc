@@ -3,7 +3,7 @@
 
 # std.mma / std.mfma / std.wmma self-test: one wave. For every atom the target has (std.mma's family
 # atom for f16 and bf16; every std.mfma shape and element type the target has, std.mfma.has: CDNA1 bf16,
-# xf32; and the VALU "dot" atom),
+# xf32, the 4x4x4 blocks; and the VALU "dot" atom),
 # each lane builds its A and B fragments from the contract's lane maps (A:a_coord / A:b_coord) with small exact integers
 #   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,
 # runs one atom (C = A B^T over the atom's K), and each accumulator slot i is checked against the
@@ -31,12 +31,15 @@ code:
   end
   local function run(A)
     local ln = A:lanes(F.mma == "mfma" and A.kind == "mfma" and (tid % 64) or tid)
+    -- 4x4x4 (16 blocks): block b's rows and columns are 4b + row / col of the value functions
+    local boff = (A.blocks or 1) > 1 and A:block(ln) * 4 or nil
+    local function off(x) if boff then return x + boff end return x end
     local ea, eb = {}, {}
     for e = 0, A.k_per_lane - 1 do
       local r, k = A:a_coord(ln, e)
-      ea[e + 1] = (aval(r, k) + 0):cast(A.ab)
+      ea[e + 1] = (aval(off(r), k) + 0):cast(A.ab)
       local k2, c = A:b_coord(ln, e)
-      eb[e + 1] = (bval(c, k2) + 0):cast(A.ab)
+      eb[e + 1] = (bval(off(c), k2) + 0):cast(A.ab)
     end
     local fa = #ea == 1 and ea[1] or jitkc.vec(table.unpack(ea))
     local fb = #eb == 1 and eb[1] or jitkc.vec(table.unpack(eb))
@@ -45,7 +48,7 @@ code:
     for i = 0, A.acc_slots - 1 do
       local row, col = A:c_coord(ln, i)
       local s = jitkc.const("i32", 0)
-      for k = 0, A.k - 1 do s = s + aval(row, k) * bval(col, k) end
+      for k = 0, A.k - 1 do s = s + aval(off(row), k) * bval(off(col), k) end
       put_near(A.acc_slots == 1 and acc or acc:extract(i), s:cast("f32"))
     end
   end
@@ -56,7 +59,7 @@ code:
   if F.mma == "mfma" then
     -- every atom the target has (std.mfma.has); the 32x32x8 defaults ran above
     local mfma = jitkc.import("std.mfma")
-    for _, sh in ipairs({"16x16x16", "32x32x2", "16x16x4", "32x32x4", "16x16x8", "32x32x16", "16x16x32"}) do
+    for _, sh in ipairs({"16x16x16", "32x32x2", "16x16x4", "32x32x4", "16x16x8", "4x4x4", "32x32x16", "16x16x32"}) do
       for _, ab in ipairs({"f16", "bf16", "f32", "xf32"}) do
         local mods = (ab == "bf16" and sh == "16x16x32") and "const" or nil
         if mfma.has(ab, sh) then run(mfma.atom{ab = ab, shape = sh, mods = mods}) end
