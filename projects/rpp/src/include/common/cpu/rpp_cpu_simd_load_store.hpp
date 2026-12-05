@@ -699,10 +699,9 @@ inline void rpp_store96_u8pln3_to_u8pkd3(Rpp8u* dstPtr, __m256i* px) {
         (__m128i*)(dstPtr + 72),
         _mm256_extractf128_si256(
             pxDst[6], 1)); /* store [R25|G25|B25|R26|G26|B26|R27|G27|B27|R28|G28|B28|00|00|00|00] */
-    _mm_storeu_si128(
-        (__m128i*)(dstPtr + 84),
-        _mm256_extractf128_si256(
-            pxDst[7], 1)); /* store [R29|G29|B29|R30|G30|B30|R31|G31|B31|R32|G32|B32|00|00|00|00] */
+    __m128i pxLast = _mm256_extractf128_si256(pxDst[7], 1);
+    _mm_storel_epi64((__m128i*)(dstPtr + 84), pxLast); /* store [R29|G29|B29|R30|G30|B30|R31|G31] */
+    rpp_storeu_si32(dstPtr + 92, _mm_srli_si128(pxLast, 8)); /* store [B31|R32|G32|B32] */
 }
 
 inline void rpp_load16_u8_to_f32(Rpp8u* srcPtr, __m128* p) {
