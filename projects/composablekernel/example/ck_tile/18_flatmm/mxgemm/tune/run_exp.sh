@@ -64,7 +64,7 @@ if [ $pull = 1 ] && [ -z "${RUN_EXP_PULLED:-}" ]; then
   RUN_EXP_PULLED=1 SRC=$SRC exec bash "$SRC/$REL/run_exp.sh" --no-pull "${args[@]}" "$job" "$@"
 fi
 commit=$(git -C "$SRC" rev-parse --short=11 HEAD)
-echo "== $SRC at $commit ($(git -C "$SRC" log -1 --format=%s | cut -c1-70))"
+echo "== $SRC at $commit: $(git -C "$SRC" log -1 --format=%s)"
 
 # 2. Build when the commit changed (or --rebuild).
 EX=$BUILD/bin/tile_example_mx_moe_flatmm; TEST=$BUILD/bin/test_tile_mx_moe_flatmm
@@ -75,11 +75,12 @@ if [ $build = 1 ]; then
   for t in $targets; do [ -x "$BUILD/bin/$t" ] || need=1; done
   [ "$(cat "$stamp" 2>/dev/null)" = "$commit" ] || need=1
   if [ $need = 1 ]; then
+    [ -f "$BUILD/CMakeCache.txt" ] || echo "== configuring $BUILD (log: $BUILD.cmake.log, a minute or two)"
     [ -f "$BUILD/CMakeCache.txt" ] || cmake -S "$SRC/projects/composablekernel" -B "$BUILD" \
         -DCMAKE_PREFIX_PATH=/opt/rocm -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
         -DGPU_TARGETS="$ARCH" -DCMAKE_BUILD_TYPE=Release > "$BUILD.cmake.log" 2>&1 \
       || { echo "cmake failed: $BUILD.cmake.log"; exit 1; }
-    echo "== building $targets (log: $BUILD.make.log)"
+    echo "== building $targets (log: $BUILD.make.log; about 10 min from scratch)"
     make -C "$BUILD" -j"$JOBS" $targets > "$BUILD.make.log" 2>&1 \
       || { grep -m5 -E 'error' "$BUILD.make.log"; echo "build failed: $BUILD.make.log"; exit 1; }
     echo "$commit" > "$stamp"
