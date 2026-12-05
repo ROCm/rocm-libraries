@@ -16,8 +16,11 @@
  */
 
 #include <thrust/generate.h>
+#include <thrust/iterator/counting_iterator.h>
 #include <thrust/random.h>
+#include <thrust/transform.h>
 
+#include <cmath>
 #include <sstream>
 
 #include "test_param_fixtures.hpp"
@@ -926,6 +929,65 @@ TEST(RandomTests, TestNormalDistributionSaveRestore)
 
   TestDistributionSaveRestore<float_dist>();
   TestDistributionSaveRestore<double_dist>();
+}
+
+// Constructs and samples a normal_distribution inside device code, which
+// requires normal_distribution's constructor to be __host__ __device__.
+template <typename RealType>
+struct SampleNormalDistribution
+{
+  RealType mean;
+  RealType stddev;
+
+  THRUST_HOST_DEVICE RealType operator()(unsigned int i) const
+  {
+    thrust::minstd_rand rng(12345);
+    rng.discard(i);
+    thrust::random::normal_distribution<RealType> dist(mean, stddev);
+    return dist(rng);
+  }
+};
+
+template <typename RealType>
+void TestNormalDistributionConstructedOnDevice()
+{
+  const RealType mean   = RealType(2);
+  const RealType stddev = RealType(3);
+  const unsigned int n  = 1 << 16;
+
+  thrust::device_vector<RealType> d(n);
+  thrust::transform(thrust::counting_iterator<unsigned int>(0),
+                    thrust::counting_iterator<unsigned int>(n),
+                    d.begin(),
+                    SampleNormalDistribution<RealType>{mean, stddev});
+
+  thrust::host_vector<RealType> h = d;
+
+  double sum    = 0;
+  double sum_sq = 0;
+  for (unsigned int i = 0; i < n; ++i)
+  {
+    const double v = static_cast<double>(h[i]);
+    ASSERT_TRUE(std::isfinite(v)) << "non-finite sample at index " << i;
+    sum += v;
+    sum_sq += v * v;
+  }
+
+  const double sample_mean   = sum / n;
+  const double sample_stddev = std::sqrt(sum_sq / n - sample_mean * sample_mean);
+
+  // The standard error of the mean is stddev / sqrt(n) ~= 0.012; these bounds are loose
+  // enough to be deterministic for the fixed seed while catching a broken sampler.
+  EXPECT_NEAR(sample_mean, static_cast<double>(mean), 0.1);
+  EXPECT_NEAR(sample_stddev, static_cast<double>(stddev), 0.1);
+}
+
+TEST(RandomTests, TestNormalDistributionConstructedOnDevice)
+{
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  TestNormalDistributionConstructedOnDevice<float>();
+  TestNormalDistributionConstructedOnDevice<double>();
 }
 
 TEST(RandomTests, erfcinvFunction)
