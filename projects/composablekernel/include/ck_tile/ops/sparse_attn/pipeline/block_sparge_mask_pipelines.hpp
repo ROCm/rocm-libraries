@@ -424,8 +424,12 @@ struct BlockSpargePreprocessPipeline
             float a          = 0.0f;
             for(index_t t = 0; t < tps; ++t)
                 a = max(a, s_absmax[g0 + t]);
-            my_scale              = a / kQuantDivisor;
-            params.scale_out[tid] = my_scale; // global output (per-block scales)
+            my_scale = a / kQuantDivisor;
+            // Global output (per-block scales). A group that starts past the last valid token has
+            // no slot: the batch layout holds ceil(seqlen / tps) scales per (batch, head), so
+            // writing it would land on the next head's first scale.
+            if(g0 < count)
+                params.scale_out[tid] = my_scale;
         }
         // Stage the group scales back into LDS so the quant sweep reads them locally instead of
         // re-reading global scale_out (a cross-thread global round-trip that block_sync_lds does
