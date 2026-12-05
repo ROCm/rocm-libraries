@@ -287,35 +287,31 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
         auto compute_skip_flag = [&](const auto& m_local_t, const auto& m_ij_t) -> bool {
             if(!stage2_enabled)
                 return false;
-            float lane_max_diff    = -ck_tile::numeric<float>::infinity();
+            // Keep the block if any row's local max is within pvthreshd of its running max.
+            bool lane_keep         = false;
             constexpr auto m_spans = remove_cvref_t<decltype(m_ij_t)>::get_distributed_spans();
             sweep_tile_span(m_spans[number<0>{}], [&](auto idx0) {
                 constexpr auto i_idx = make_tuple(idx0);
                 const float diff =
                     static_cast<float>(m_local_t[i_idx]) - static_cast<float>(m_ij_t[i_idx]);
-                if(diff > lane_max_diff)
-                    lane_max_diff = diff;
+                lane_keep |= (diff >= skip_threshold);
             });
-            for(index_t o = get_warp_size() / 2; o > 0; o /= 2) // intra-warp max
-            {
-                const float v_remote = warp_shuffle_down(lane_max_diff, static_cast<uint32_t>(o));
-                if(v_remote > lane_max_diff)
-                    lane_max_diff = v_remote;
-            }
+            // Warp-wide OR through a ballot (SGPR only). A ds_bpermute max-reduction here, next
+            // to the LDS fence below, pushes this kernel past the VGPR budget and makes the
+            // whole hot loop spill to scratch.
+            const bool warp_keep  = __builtin_amdgcn_ballot_w64(lane_keep) != 0;
             const index_t lane_id = ck_tile::get_lane_id();
             const index_t warp_id = ck_tile::get_warp_id();
             if(lane_id == 0)
-                skip_scratch[warp_id] = lane_max_diff;
+                skip_scratch[warp_id] = warp_keep ? 1.0f : 0.0f;
             block_sync_lds();
-            float block_max_diff = -ck_tile::numeric<float>::infinity();
+            bool block_keep = false;
 #pragma unroll
             for(index_t w = 0; w < kNumWarps; ++w)
             {
-                const float v = skip_scratch[w];
-                if(v > block_max_diff)
-                    block_max_diff = v;
+                block_keep |= (skip_scratch[w] != 0.0f);
             }
-            return block_max_diff < skip_threshold;
+            return !block_keep;
         };
 
         do
@@ -512,6 +508,37 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
                 }
             };
 
+            // Rescale by exp2(m_old - m) outside the pv-skip branch: it does not depend on P, and
+            // keeping o_acc's only in-branch updates to the gemm_1 accumulation avoids o_acc phi copies.
+            {
+            constexpr auto o_spans = decltype(o_acc)::get_distributed_spans();
+            sweep_tile_span(o_spans[number<0>{}], [&](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+                const auto tmp = [&]() {
+                    if constexpr((BiasEnum != BlockAttentionBiasEnum::NO_BIAS) ||
+                                 kHasLogitsSoftCap)
+                    {
+                        // s_acc already in log2-space (BIAS path / LogitsTransform).
+                        return exp2(m_old[i_idx] - get_validated_m(m[i_idx]));
+                    }
+                    else
+                    {
+                        auto row_max = scale_s * get_validated_m(m[i_idx]);
+                        return exp2(scale_s * m_old[i_idx] - row_max);
+                    }
+                }();
+#else
+                const auto tmp = exp(m_old[i_idx] - get_validated_m(m[i_idx]));
+#endif
+                l(i_idx) = tmp * l[i_idx];
+                sweep_tile_span(o_spans[number<1>{}], [&](auto idx1) {
+                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                    o_acc(i_j_idx) *= tmp;
+                });
+            });
+            }
+
             if(!skip_block)
             {
                 auto p_compute =
@@ -544,31 +571,10 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
                     p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
                 block_tile_reduce_sync(rowsum_p, f_sum, bool_constant<false>{});
 
-                constexpr auto o_spans = decltype(o_acc)::get_distributed_spans();
-                sweep_tile_span(o_spans[number<0>{}], [&](auto idx0) {
+                constexpr auto l_spans = decltype(l)::get_distributed_spans();
+                sweep_tile_span(l_spans[number<0>{}], [&](auto idx0) {
                     constexpr auto i_idx = make_tuple(idx0);
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-                    const auto tmp = [&]() {
-                        if constexpr((BiasEnum != BlockAttentionBiasEnum::NO_BIAS) ||
-                                     kHasLogitsSoftCap)
-                        {
-                            // s_acc already in log2-space (BIAS path / LogitsTransform).
-                            return exp2(m_old[i_idx] - get_validated_m(m[i_idx]));
-                        }
-                        else
-                        {
-                            auto row_max = scale_s * get_validated_m(m[i_idx]);
-                            return exp2(scale_s * m_old[i_idx] - row_max);
-                        }
-                    }();
-#else
-                    const auto tmp = exp(m_old[i_idx] - get_validated_m(m[i_idx]));
-#endif
-                    l(i_idx) = tmp * l[i_idx] + rowsum_p[i_idx];
-                    sweep_tile_span(o_spans[number<1>{}], [&](auto idx1) {
-                        constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        o_acc(i_j_idx) *= tmp;
-                    });
+                    l(i_idx) += rowsum_p[i_idx];
                 });
 
                 const auto p = [&]() {

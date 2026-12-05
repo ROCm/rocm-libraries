@@ -63,6 +63,7 @@ set_property(TARGET ${SPARSE_ATTN_JENGA_INSTANCES} PROPERTY HIP_ARCHITECTURES ${
 target_compile_options(${SPARSE_ATTN_JENGA_INSTANCES} PRIVATE
   -DCK_TILE_USE_BUFFER_ADDRESSING_BUILTIN
   -DCK_TILE_FMHA_FWD_FAST_EXP2
+  -fgpu-flush-denormals-to-zero
   -Wno-undefined-func-template
   -Wno-float-equal
 )
@@ -108,6 +109,7 @@ set_property(TARGET ${SPARSE_ATTN_VSA_INSTANCES} PROPERTY HIP_ARCHITECTURES ${IN
 target_compile_options(${SPARSE_ATTN_VSA_INSTANCES} PRIVATE
   -DCK_TILE_USE_BUFFER_ADDRESSING_BUILTIN
   -DCK_TILE_FMHA_FWD_FAST_EXP2
+  -fgpu-flush-denormals-to-zero
   -Wno-undefined-func-template
   -Wno-float-equal
 )
@@ -153,6 +155,7 @@ set_property(TARGET ${SPARSE_ATTN_SPARGE_INSTANCES} PROPERTY HIP_ARCHITECTURES $
 target_compile_options(${SPARSE_ATTN_SPARGE_INSTANCES} PRIVATE
   -DCK_TILE_USE_BUFFER_ADDRESSING_BUILTIN
   -DCK_TILE_FMHA_FWD_FAST_EXP2
+  -fgpu-flush-denormals-to-zero
   -Wno-undefined-func-template
   -Wno-float-equal
 )
@@ -198,6 +201,7 @@ set_property(TARGET ${SPARSE_ATTN_SPARGE_SAGE_INSTANCES} PROPERTY HIP_ARCHITECTU
 target_compile_options(${SPARSE_ATTN_SPARGE_SAGE_INSTANCES} PRIVATE
   -DCK_TILE_USE_BUFFER_ADDRESSING_BUILTIN
   -DCK_TILE_FMHA_FWD_FAST_EXP2
+  -fgpu-flush-denormals-to-zero
   -Wno-undefined-func-template
   -Wno-float-equal
 )
