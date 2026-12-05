@@ -3,7 +3,8 @@
 
 // GPU reference RMSNorm forward kernel.
 // Compiled via HipRTC with -DINPUT_TYPE=<type> -DOUTPUT_TYPE=<type> -DSCALE_TYPE=<type>
-// -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value> -DHAS_BIAS=<0|1>.
+// -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value> -DHAS_BIAS=<0|1>, and optionally -DINV_RMS_TYPE=<type>
+// (the inverse RMS tensor's type; the compute type when not given).
 // Each thread block computes one normalization group (outerSize) reducing over the
 // innerSize elements in parallel across the threads to compute the RMS statistic
 // and then normalizing the input elements in the group to produce the output elements.
@@ -12,12 +13,16 @@
 
 using namespace gpu_ref;
 
+#ifndef INV_RMS_TYPE
+#define INV_RMS_TYPE COMPUTE_TYPE
+#endif
+
 extern "C" __global__ void RMSNormFwdRef(RMSNormFwdArgs args)
 {
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
     auto* scale = static_cast<const SCALE_TYPE*>(args.scale);
     auto* output = static_cast<OUTPUT_TYPE*>(args.output);
-    auto* rstd = static_cast<COMPUTE_TYPE*>(args.invRms);
+    auto* rstd = static_cast<INV_RMS_TYPE*>(args.invRms);
     [[maybe_unused]] auto* bias = static_cast<const SCALE_TYPE*>(args.bias);
 
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
@@ -62,7 +67,7 @@ extern "C" __global__ void RMSNormFwdRef(RMSNormFwdArgs args)
     // Thread 0 in the block writes the inverse RMS statistic for the group, if requested
     if(lid == 0 && rstd)
     {
-        rstd[gid] = prstd;
+        rstd[gid] = safeConvert<INV_RMS_TYPE>(prstd);
     }
 
     // Normalize each element using the group's invRms (prstd), then apply scale and optional bias

@@ -20,6 +20,7 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/SdpaRules.hpp>
 
 #include "GpuScalarOperand.hpp"
 #include "GpuSdpaFwdPlan.hpp" // reuse REFERENCE_SDPA_PROBABILITY_MODE
@@ -29,12 +30,8 @@
 namespace hipdnn_integration_tests::gpu_graph_executor::detail
 {
 
-// Runs the ragged SDPA GPU reference on the variant-pack device buffers.
-template <typename QDataType,
-          typename KDataType,
-          typename VDataType,
-          typename ODataType,
-          typename ComputeDataType = float>
+// Runs the ragged SDPA GPU reference on the variant-pack device buffers. The Q/K/V/O data types
+// are read at run time and passed to HipRTC as kernel defines.
 class GpuSdpaRaggedFwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -45,14 +42,15 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<QDataType> qTensor(
-            variantPack.at(_params.qTensor.uid), _params.qTensor.dims, _params.qTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<KDataType> kTensor(
-            variantPack.at(_params.kTensor.uid), _params.kTensor.dims, _params.kTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<VDataType> vTensor(
-            variantPack.at(_params.vTensor.uid), _params.vTensor.dims, _params.vTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ODataType> oTensor(
-            variantPack.at(_params.oTensor.uid), _params.oTensor.dims, _params.oTensor.strides);
+        const auto operand
+            = [&variantPack](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& t) {
+                  return hipdnn_gpu_ref::SdpaOperand{
+                      t.data_type, variantPack.at(t.uid), t.dims, t.strides};
+              };
+        const auto qOperand = operand(_params.qTensor);
+        const auto kOperand = operand(_params.kTensor);
+        const auto vOperand = operand(_params.vTensor);
+        const auto oOperand = operand(_params.oTensor);
 
         const auto bindOffsets
             = [&variantPack](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& t) {
@@ -144,50 +142,43 @@ public:
             multipliers.lse = _params.lseTensor->ragged_offset_multiplier;
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceSdpaRagged::
-            fpropRagged<QDataType, KDataType, VDataType, ODataType, ComputeDataType>(
-                qTensor,
-                kTensor,
-                vTensor,
-                oTensor,
-                raggedOffsetQTensor,
-                raggedOffsetKTensor,
-                raggedOffsetVTensor,
-                raggedOffsetOTensor,
-                attnScale,
-                _params.leftBound,
-                _params.rightBound,
-                _params.topLeftAlignment,
-                lseTensor.has_value() ? &lseTensor.value() : nullptr,
-                raggedOffsetLseTensor.has_value() ? &raggedOffsetLseTensor.value() : nullptr,
-                REFERENCE_SDPA_PROBABILITY_MODE,
-                descaleQ,
-                descaleK,
-                descaleV,
-                multipliers,
-                seqLenQTensor.has_value() ? &seqLenQTensor.value() : nullptr,
-                seqLenKvTensor.has_value() ? &seqLenKvTensor.value() : nullptr);
+        // The kernel computes in FLOAT whatever the node's compute type says.
+        hipdnn_gpu_ref::GpuFpReferenceSdpaRagged::fpropRagged(
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            qOperand,
+            kOperand,
+            vOperand,
+            oOperand,
+            raggedOffsetQTensor,
+            raggedOffsetKTensor,
+            raggedOffsetVTensor,
+            raggedOffsetOTensor,
+            attnScale,
+            _params.leftBound,
+            _params.rightBound,
+            _params.topLeftAlignment,
+            lseTensor.has_value() ? &lseTensor.value() : nullptr,
+            raggedOffsetLseTensor.has_value() ? &raggedOffsetLseTensor.value() : nullptr,
+            REFERENCE_SDPA_PROBABILITY_MODE,
+            descaleQ,
+            descaleK,
+            descaleV,
+            multipliers,
+            seqLenQTensor.has_value() ? &seqLenQTensor.value() : nullptr,
+            seqLenKvTensor.has_value() ? &seqLenKvTensor.value() : nullptr);
     }
 
 private:
     hipdnn_test_sdk::detail::RaggedSdpaFwdParams _params;
 };
 
-// Applicability is hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode, which the CPU
-// SdpaRaggedFwdPlanBuilder shares, plus this builder's Q/K/V/O data types.
-// GpuReferenceGraphExecutor::buildSignatureKey picks dense vs ragged.
-template <hipdnn_flatbuffers_sdk::data_objects::DataType QDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType KDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType VDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ODataTypeEnum>
+// Applicability is the shared data-type rule (reference_rules::acceptsSdpaRaggedFwd) plus
+// hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode, which the CPU SdpaRaggedFwdPlanBuilder
+// shares. The executor picks dense vs ragged (GpuOperationSignatureKey::variant) from
+// hasRaggedSdpaPrimary.
 class GpuSdpaRaggedFwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using QDataType = hipdnn_test_sdk::utilities::DataTypeToNative<QDataTypeEnum>;
-    using KDataType = hipdnn_test_sdk::utilities::DataTypeToNative<KDataTypeEnum>;
-    using VDataType = hipdnn_test_sdk::utilities::DataTypeToNative<VDataTypeEnum>;
-    using ODataType = hipdnn_test_sdk::utilities::DataTypeToNative<ODataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
@@ -196,16 +187,15 @@ public:
     {
         const auto* nodeAttributes = node.attributes_as_SdpaAttributes();
         if(nodeAttributes == nullptr
-           || !hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(*nodeAttributes, tensorMap))
+           || !hipdnn_test_sdk::utilities::reference_rules::sdpaFwdTensorsPresent(*nodeAttributes,
+                                                                                  tensorMap)
+           || !hipdnn_test_sdk::utilities::reference_rules::acceptsSdpaRaggedFwd(
+               hipdnn_test_sdk::utilities::reference_rules::sdpaFwdDataTypes(node, tensorMap)))
         {
             return false;
         }
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->q_tensor_uid(), QDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->k_tensor_uid(), KDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->v_tensor_uid(), VDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->o_tensor_uid(), ODataTypeEnum);
-        return true;
+        return hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(*nodeAttributes, tensorMap);
     }
 
     // fpropRagged checks that O (and a ragged LSE) has Q's per-batch lengths and V has K's.
@@ -222,10 +212,8 @@ public:
         auto [leftBound, rightBound, isTopLeft]
             = extractDiagonalBandParams(*nodeAttributes, "GpuSdpaRaggedFwdPlan");
 
-        return std::make_unique<
-            GpuSdpaRaggedFwdPlan<QDataType, KDataType, VDataType, ODataType, float>>(
-            hipdnn_test_sdk::detail::RaggedSdpaFwdParams(
-                *nodeAttributes, graph.getTensorMap(), leftBound, rightBound, isTopLeft));
+        return std::make_unique<GpuSdpaRaggedFwdPlan>(hipdnn_test_sdk::detail::RaggedSdpaFwdParams(
+            *nodeAttributes, graph.getTensorMap(), leftBound, rightBound, isTopLeft));
     }
 };
 

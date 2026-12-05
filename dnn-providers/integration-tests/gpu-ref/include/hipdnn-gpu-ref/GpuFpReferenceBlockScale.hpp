@@ -46,11 +46,14 @@ public:
         static_assert(IS_SUPPORTED_SCALE_TYPE<ScaleDataType>);
         static_assert(std::is_same_v<ComputeDataType, float>);
 
-        validateStrides(x.dims(), x.strides(), "x");
-        validateStrides(y.dims(), y.strides(), "y");
-        validateStrides(scale.dims(), scale.strides(), "scale");
-        validateQuantize(x.dims(), y.dims(), scale.dims(), blockSize, axis);
-        const auto targetAxis = axis.value_or(static_cast<int64_t>(x.dims().size()) - 1);
+        const auto targetAxis = validateQuantizeArguments(x.dims(),
+                                                          y.dims(),
+                                                          scale.dims(),
+                                                          x.strides(),
+                                                          y.strides(),
+                                                          scale.strides(),
+                                                          blockSize,
+                                                          axis);
         const auto defines = buildDefines<XDataType, YDataType, ScaleDataType, ComputeDataType>();
         launchQuantize(x.memory().deviceData(),
                        x.dims(),
@@ -80,11 +83,8 @@ public:
         static_assert(IS_SUPPORTED_SCALE_TYPE<ScaleDataType>);
         static_assert(std::is_same_v<ComputeDataType, float>);
 
-        validateStrides(x.dims(), x.strides(), "x");
-        validateStrides(y.dims(), y.strides(), "y");
-        validateStrides(scale.dims(), scale.strides(), "scale");
-        const auto effectiveBlockSize
-            = validateDequantize(x.dims(), y.dims(), scale.dims(), blockSize);
+        const auto effectiveBlockSize = validateDequantizeArguments(
+            x.dims(), y.dims(), scale.dims(), x.strides(), y.strides(), scale.strides(), blockSize);
         const auto defines = buildDefines<XDataType, YDataType, ScaleDataType, ComputeDataType>();
         launchDequantize(x.memory().deviceData(),
                          x.dims(),
@@ -98,6 +98,42 @@ public:
                          defines);
         y.memory().markDeviceModified();
     }
+
+    // Raw device pointers with run-time data types. The kernel is compiled by HipRTC for this
+    // type combination the first time it is launched and cached after that; a compile failure
+    // throws. Throws std::invalid_argument for a type no kernel can name or a `yType` whose
+    // output range is not known.
+    static void quantize(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                         hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                         hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
+                         hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                         const void* x,
+                         void* y,
+                         void* scale,
+                         const std::vector<int64_t>& xDims,
+                         const std::vector<int64_t>& yDims,
+                         const std::vector<int64_t>& scaleDims,
+                         const std::vector<int64_t>& xStrides,
+                         const std::vector<int64_t>& yStrides,
+                         const std::vector<int64_t>& scaleStrides,
+                         int32_t blockSize,
+                         std::optional<int64_t> axis = std::nullopt);
+
+    static void dequantize(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                           const void* x,
+                           const void* scale,
+                           void* y,
+                           const std::vector<int64_t>& xDims,
+                           const std::vector<int64_t>& scaleDims,
+                           const std::vector<int64_t>& yDims,
+                           const std::vector<int64_t>& xStrides,
+                           const std::vector<int64_t>& scaleStrides,
+                           const std::vector<int64_t>& yStrides,
+                           const std::vector<int32_t>& blockSize,
+                           bool isNegativeScale = false);
 
 private:
     static void validateStrides(const std::vector<int64_t>& dims,
@@ -118,18 +154,49 @@ private:
     static constexpr bool IS_SUPPORTED_SCALE_TYPE
         = std::is_same_v<T, float> || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e8m0>;
 
+    // The typed entry points always define GPU_REF_USE_HIP_MX, whatever their types.
     template <typename XDataType,
               typename YDataType,
               typename ScaleDataType,
               typename ComputeDataType>
     static std::vector<std::string> buildDefines()
     {
-        return {"-DGPU_REF_USE_HIP_MX",
-                std::string("-DX_TYPE=") + detail::HipRtcTypeName<XDataType>::VALUE,
-                std::string("-DY_TYPE=") + detail::HipRtcTypeName<YDataType>::VALUE,
-                std::string("-DSCALE_TYPE=") + detail::HipRtcTypeName<ScaleDataType>::VALUE,
-                std::string("-DCOMPUTE_TYPE=") + detail::HipRtcTypeName<ComputeDataType>::VALUE};
+        return buildDefines(detail::nativeTypeToDataType<XDataType>(),
+                            detail::nativeTypeToDataType<YDataType>(),
+                            detail::nativeTypeToDataType<ScaleDataType>(),
+                            detail::nativeTypeToDataType<ComputeDataType>(),
+                            true);
     }
+
+    // The defines from graph data types. GPU_REF_USE_HIP_MX (the HIP fp4/fp6/fp8-E8M0 headers) is
+    // defined when `alwaysUseHipMx` is set or a role uses one of those types, so a run-time typed
+    // graph without them compiles without the headers.
+    static std::vector<std::string>
+        buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                     bool alwaysUseHipMx = false);
+
+    // Checks the strides and dims of a quantize and returns its blocked axis.
+    static int64_t validateQuantizeArguments(const std::vector<int64_t>& xDims,
+                                             const std::vector<int64_t>& yDims,
+                                             const std::vector<int64_t>& scaleDims,
+                                             const std::vector<int64_t>& xStrides,
+                                             const std::vector<int64_t>& yStrides,
+                                             const std::vector<int64_t>& scaleStrides,
+                                             int32_t blockSize,
+                                             std::optional<int64_t> axis);
+
+    // Checks the strides and dims of a dequantize and returns the block size of every dimension.
+    static std::vector<int64_t>
+        validateDequantizeArguments(const std::vector<int64_t>& xDims,
+                                    const std::vector<int64_t>& yDims,
+                                    const std::vector<int64_t>& scaleDims,
+                                    const std::vector<int64_t>& xStrides,
+                                    const std::vector<int64_t>& yStrides,
+                                    const std::vector<int64_t>& scaleStrides,
+                                    const std::vector<int32_t>& blockSize);
 
     static void validateQuantize(const std::vector<int64_t>& xDims,
                                  const std::vector<int64_t>& yDims,

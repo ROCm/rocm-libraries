@@ -20,14 +20,18 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
-template <typename XDataType, typename WDataType, typename YDataType, typename ComputeDataType>
-inline std::vector<std::string> buildConvDefines(bool useTf32 = false)
+inline std::vector<std::string>
+    buildConvDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType wType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                     bool useTf32 = false)
 {
     std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DX_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DW_TYPE=") + HipRtcTypeName<WDataType>::VALUE);
-    defines.emplace_back(std::string("-DY_TYPE=") + HipRtcTypeName<YDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
+    defines.emplace_back(typeDefine("X_TYPE", xType));
+    defines.emplace_back(typeDefine("W_TYPE", wType));
+    defines.emplace_back(typeDefine("Y_TYPE", yType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
     if(useTf32)
     {
         defines.emplace_back("-DUSE_TF32");
@@ -35,6 +39,15 @@ inline std::vector<std::string> buildConvDefines(bool useTf32 = false)
     return defines;
 }
 
+template <typename XDataType, typename WDataType, typename YDataType, typename ComputeDataType>
+inline std::vector<std::string> buildConvDefines(bool useTf32 = false)
+{
+    return buildConvDefines(nativeTypeToDataType<XDataType>(),
+                            nativeTypeToDataType<WDataType>(),
+                            nativeTypeToDataType<YDataType>(),
+                            nativeTypeToDataType<ComputeDataType>(),
+                            useTf32);
+}
 } // namespace detail
 
 class GpuFpReferenceConvolution
@@ -97,6 +110,48 @@ public:
         y.memory().markDeviceModified();
     }
 
+    // Raw device pointers with run-time data types. The kernel is compiled by HipRTC for this
+    // type combination the first time it is launched and cached after that; a compile failure
+    // throws.
+    static void fprop(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType wType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const void* xPtr,
+                      const void* wPtr,
+                      void* yPtr,
+                      const std::vector<int64_t>& xDims,
+                      const std::vector<int64_t>& wDims,
+                      const std::vector<int64_t>& yDims,
+                      const std::vector<int64_t>& xStrides,
+                      const std::vector<int64_t>& wStrides,
+                      const std::vector<int64_t>& yStrides,
+                      const std::vector<int64_t>& convStrides,
+                      const std::vector<int64_t>& dilations,
+                      const std::vector<int64_t>& prePadding,
+                      const std::vector<int64_t>& postPadding,
+                      double alpha = 1.0,
+                      double beta = 0.0,
+                      bool useTf32 = false)
+    {
+        fpropWithDefines(detail::buildConvDefines(xType, wType, yType, computeType, useTf32),
+                         xPtr,
+                         wPtr,
+                         yPtr,
+                         xDims,
+                         wDims,
+                         yDims,
+                         xStrides,
+                         wStrides,
+                         yStrides,
+                         convStrides,
+                         dilations,
+                         prePadding,
+                         postPadding,
+                         alpha,
+                         beta);
+    }
+
     // --- Backward data gradient (dgrad) ---
     // gradX and w are non-const because MigratableMemory::deviceData() triggers
     // lazy host-to-device synchronization, which mutates internal state.
@@ -133,81 +188,66 @@ public:
                       double alpha = 1.0,
                       double beta = 0.0)
     {
-        validateInput(
-            gradX.dims(), w.dims(), gradY.dims(), convStrides, dilations, prePadding, postPadding);
-
-        const auto nDims = gradX.dims().size();
-        const auto defines
-            = detail::buildConvDefines<DxDataType, WDataType, DyDataType, ComputeDataType>();
-
-        auto* dxPtr = gradX.memory().deviceData();
-        auto* wPtr = w.memory().deviceData();
-        auto* dyPtr = gradY.memory().deviceData();
-
-        // Only prePadding is passed to the kernel. Post-padding is implicitly
-        // handled by the output tensor dimensions and the kernel's bounds checks.
-        if(nDims == 3)
-        {
-            launchDgrad1d(dxPtr,
-                          wPtr,
-                          dyPtr,
-                          gradX.dims(),
-                          w.dims(),
-                          gradY.dims(),
-                          gradX.strides(),
-                          w.strides(),
-                          gradY.strides(),
-                          convStrides,
-                          dilations,
-                          prePadding,
-                          defines,
-                          alpha,
-                          beta);
-        }
-        else if(nDims == 4)
-        {
-            launchDgrad2d(dxPtr,
-                          wPtr,
-                          dyPtr,
-                          gradX.dims(),
-                          w.dims(),
-                          gradY.dims(),
-                          gradX.strides(),
-                          w.strides(),
-                          gradY.strides(),
-                          convStrides,
-                          dilations,
-                          prePadding,
-                          defines,
-                          alpha,
-                          beta);
-        }
-        else if(nDims == 5)
-        {
-            launchDgrad3d(dxPtr,
-                          wPtr,
-                          dyPtr,
-                          gradX.dims(),
-                          w.dims(),
-                          gradY.dims(),
-                          gradX.strides(),
-                          w.strides(),
-                          gradY.strides(),
-                          convStrides,
-                          dilations,
-                          prePadding,
-                          defines,
-                          alpha,
-                          beta);
-        }
-        else
-        {
-            throw std::invalid_argument(
-                "GPU kernels support 1D/2D/3D convolutions (tensor rank 3/4/5), got rank "
-                + std::to_string(nDims));
-        }
+        dgradWithDefines(
+            detail::buildConvDefines<DxDataType, WDataType, DyDataType, ComputeDataType>(),
+            gradX.memory().deviceData(),
+            w.memory().deviceData(),
+            gradY.memory().deviceData(),
+            gradX.dims(),
+            w.dims(),
+            gradY.dims(),
+            gradX.strides(),
+            w.strides(),
+            gradY.strides(),
+            convStrides,
+            dilations,
+            prePadding,
+            postPadding,
+            alpha,
+            beta);
 
         gradX.memory().markDeviceModified();
+    }
+
+    // Raw device pointers with run-time data types: dx has type dxType, dy has type dyType. The
+    // kernel is compiled by HipRTC for this type combination the first time it is launched and
+    // cached after that; a compile failure throws.
+    static void dgrad(hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType wType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      void* dxPtr,
+                      const void* wPtr,
+                      const void* dyPtr,
+                      const std::vector<int64_t>& dxDims,
+                      const std::vector<int64_t>& wDims,
+                      const std::vector<int64_t>& dyDims,
+                      const std::vector<int64_t>& dxStrides,
+                      const std::vector<int64_t>& wStrides,
+                      const std::vector<int64_t>& dyStrides,
+                      const std::vector<int64_t>& convStrides,
+                      const std::vector<int64_t>& dilations,
+                      const std::vector<int64_t>& prePadding,
+                      const std::vector<int64_t>& postPadding,
+                      double alpha = 1.0,
+                      double beta = 0.0)
+    {
+        dgradWithDefines(detail::buildConvDefines(dxType, wType, dyType, computeType),
+                         dxPtr,
+                         wPtr,
+                         dyPtr,
+                         dxDims,
+                         wDims,
+                         dyDims,
+                         dxStrides,
+                         wStrides,
+                         dyStrides,
+                         convStrides,
+                         dilations,
+                         prePadding,
+                         postPadding,
+                         alpha,
+                         beta);
     }
 
     // --- Backward weight gradient (wgrad) ---
@@ -246,81 +286,66 @@ public:
                       double alpha = 1.0,
                       double beta = 0.0)
     {
-        validateInput(
-            x.dims(), gradW.dims(), gradY.dims(), convStrides, dilations, prePadding, postPadding);
-
-        const auto nDims = x.dims().size();
-        const auto defines
-            = detail::buildConvDefines<XDataType, DwDataType, DyDataType, ComputeDataType>();
-
-        auto* xPtr = x.memory().deviceData();
-        auto* dwPtr = gradW.memory().deviceData();
-        auto* dyPtr = gradY.memory().deviceData();
-
-        // Only prePadding is passed to the kernel. Post-padding is implicitly
-        // handled by the output tensor dimensions and the kernel's bounds checks.
-        if(nDims == 3)
-        {
-            launchWgrad1d(xPtr,
-                          dwPtr,
-                          dyPtr,
-                          x.dims(),
-                          gradW.dims(),
-                          gradY.dims(),
-                          x.strides(),
-                          gradW.strides(),
-                          gradY.strides(),
-                          convStrides,
-                          dilations,
-                          prePadding,
-                          defines,
-                          alpha,
-                          beta);
-        }
-        else if(nDims == 4)
-        {
-            launchWgrad2d(xPtr,
-                          dwPtr,
-                          dyPtr,
-                          x.dims(),
-                          gradW.dims(),
-                          gradY.dims(),
-                          x.strides(),
-                          gradW.strides(),
-                          gradY.strides(),
-                          convStrides,
-                          dilations,
-                          prePadding,
-                          defines,
-                          alpha,
-                          beta);
-        }
-        else if(nDims == 5)
-        {
-            launchWgrad3d(xPtr,
-                          dwPtr,
-                          dyPtr,
-                          x.dims(),
-                          gradW.dims(),
-                          gradY.dims(),
-                          x.strides(),
-                          gradW.strides(),
-                          gradY.strides(),
-                          convStrides,
-                          dilations,
-                          prePadding,
-                          defines,
-                          alpha,
-                          beta);
-        }
-        else
-        {
-            throw std::invalid_argument(
-                "GPU kernels support 1D/2D/3D convolutions (tensor rank 3/4/5), got rank "
-                + std::to_string(nDims));
-        }
+        wgradWithDefines(
+            detail::buildConvDefines<XDataType, DwDataType, DyDataType, ComputeDataType>(),
+            x.memory().deviceData(),
+            gradW.memory().deviceData(),
+            gradY.memory().deviceData(),
+            x.dims(),
+            gradW.dims(),
+            gradY.dims(),
+            x.strides(),
+            gradW.strides(),
+            gradY.strides(),
+            convStrides,
+            dilations,
+            prePadding,
+            postPadding,
+            alpha,
+            beta);
 
         gradW.memory().markDeviceModified();
+    }
+
+    // Raw device pointers with run-time data types: dw has type dwType, dy has type dyType. The
+    // kernel is compiled by HipRTC for this type combination the first time it is launched and
+    // cached after that; a compile failure throws.
+    static void wgrad(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType dwType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const void* xPtr,
+                      void* dwPtr,
+                      const void* dyPtr,
+                      const std::vector<int64_t>& xDims,
+                      const std::vector<int64_t>& dwDims,
+                      const std::vector<int64_t>& dyDims,
+                      const std::vector<int64_t>& xStrides,
+                      const std::vector<int64_t>& dwStrides,
+                      const std::vector<int64_t>& dyStrides,
+                      const std::vector<int64_t>& convStrides,
+                      const std::vector<int64_t>& dilations,
+                      const std::vector<int64_t>& prePadding,
+                      const std::vector<int64_t>& postPadding,
+                      double alpha = 1.0,
+                      double beta = 0.0)
+    {
+        wgradWithDefines(detail::buildConvDefines(xType, dwType, dyType, computeType),
+                         xPtr,
+                         dwPtr,
+                         dyPtr,
+                         xDims,
+                         dwDims,
+                         dyDims,
+                         xStrides,
+                         dwStrides,
+                         dyStrides,
+                         convStrides,
+                         dilations,
+                         prePadding,
+                         postPadding,
+                         alpha,
+                         beta);
     }
 
 private:
@@ -347,11 +372,45 @@ private:
                       double beta = 0.0,
                       bool useTf32 = false)
     {
+        fpropWithDefines(
+            detail::buildConvDefines<XDataType, WDataType, YDataType, ComputeDataType>(useTf32),
+            xPtr,
+            wPtr,
+            yPtr,
+            xDims,
+            wDims,
+            yDims,
+            xStrides,
+            wStrides,
+            yStrides,
+            convStrides,
+            dilations,
+            prePadding,
+            postPadding,
+            alpha,
+            beta);
+    }
+
+    static void fpropWithDefines(const std::vector<std::string>& defines,
+                                 const void* xPtr,
+                                 const void* wPtr,
+                                 void* yPtr,
+                                 const std::vector<int64_t>& xDims,
+                                 const std::vector<int64_t>& wDims,
+                                 const std::vector<int64_t>& yDims,
+                                 const std::vector<int64_t>& xStrides,
+                                 const std::vector<int64_t>& wStrides,
+                                 const std::vector<int64_t>& yStrides,
+                                 const std::vector<int64_t>& convStrides,
+                                 const std::vector<int64_t>& dilations,
+                                 const std::vector<int64_t>& prePadding,
+                                 const std::vector<int64_t>& postPadding,
+                                 double alpha,
+                                 double beta)
+    {
         validateInput(xDims, wDims, yDims, convStrides, dilations, prePadding, postPadding);
 
         const auto nDims = xDims.size();
-        const auto defines
-            = detail::buildConvDefines<XDataType, WDataType, YDataType, ComputeDataType>(useTf32);
 
         // Only prePadding is passed to the kernel. Post-padding is implicitly
         // handled by the output tensor dimensions and the kernel's bounds checks.
@@ -414,6 +473,166 @@ private:
             throw std::invalid_argument(
                 "GPU kernels support 1D/2D/3D convolutions (tensor rank 3/4/5), got rank "
                 + std::to_string(nDims));
+        }
+    }
+
+    // --- Dgrad / wgrad with a prepared define list (implementation detail) ---
+
+    static void dgradWithDefines(const std::vector<std::string>& defines,
+                                 void* dxPtr,
+                                 const void* wPtr,
+                                 const void* dyPtr,
+                                 const std::vector<int64_t>& dxDims,
+                                 const std::vector<int64_t>& wDims,
+                                 const std::vector<int64_t>& dyDims,
+                                 const std::vector<int64_t>& dxStrides,
+                                 const std::vector<int64_t>& wStrides,
+                                 const std::vector<int64_t>& dyStrides,
+                                 const std::vector<int64_t>& convStrides,
+                                 const std::vector<int64_t>& dilations,
+                                 const std::vector<int64_t>& prePadding,
+                                 const std::vector<int64_t>& postPadding,
+                                 double alpha,
+                                 double beta)
+    {
+        validateInput(dxDims, wDims, dyDims, convStrides, dilations, prePadding, postPadding);
+
+        const auto nDims = dxDims.size();
+
+        // Only prePadding is passed to the kernel. Post-padding is implicitly
+        // handled by the output tensor dimensions and the kernel's bounds checks.
+        if(nDims == 3)
+        {
+            launchDgrad1d(dxPtr,
+                          wPtr,
+                          dyPtr,
+                          dxDims,
+                          wDims,
+                          dyDims,
+                          dxStrides,
+                          wStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta);
+        }
+        else if(nDims == 4)
+        {
+            launchDgrad2d(dxPtr,
+                          wPtr,
+                          dyPtr,
+                          dxDims,
+                          wDims,
+                          dyDims,
+                          dxStrides,
+                          wStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta);
+        }
+        else
+        {
+            launchDgrad3d(dxPtr,
+                          wPtr,
+                          dyPtr,
+                          dxDims,
+                          wDims,
+                          dyDims,
+                          dxStrides,
+                          wStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta);
+        }
+    }
+
+    static void wgradWithDefines(const std::vector<std::string>& defines,
+                                 const void* xPtr,
+                                 void* dwPtr,
+                                 const void* dyPtr,
+                                 const std::vector<int64_t>& xDims,
+                                 const std::vector<int64_t>& dwDims,
+                                 const std::vector<int64_t>& dyDims,
+                                 const std::vector<int64_t>& xStrides,
+                                 const std::vector<int64_t>& dwStrides,
+                                 const std::vector<int64_t>& dyStrides,
+                                 const std::vector<int64_t>& convStrides,
+                                 const std::vector<int64_t>& dilations,
+                                 const std::vector<int64_t>& prePadding,
+                                 const std::vector<int64_t>& postPadding,
+                                 double alpha,
+                                 double beta)
+    {
+        validateInput(xDims, dwDims, dyDims, convStrides, dilations, prePadding, postPadding);
+
+        const auto nDims = xDims.size();
+
+        // Only prePadding is passed to the kernel. Post-padding is implicitly
+        // handled by the output tensor dimensions and the kernel's bounds checks.
+        if(nDims == 3)
+        {
+            launchWgrad1d(xPtr,
+                          dwPtr,
+                          dyPtr,
+                          xDims,
+                          dwDims,
+                          dyDims,
+                          xStrides,
+                          dwStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta);
+        }
+        else if(nDims == 4)
+        {
+            launchWgrad2d(xPtr,
+                          dwPtr,
+                          dyPtr,
+                          xDims,
+                          dwDims,
+                          dyDims,
+                          xStrides,
+                          dwStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta);
+        }
+        else
+        {
+            launchWgrad3d(xPtr,
+                          dwPtr,
+                          dyPtr,
+                          xDims,
+                          dwDims,
+                          dyDims,
+                          xStrides,
+                          dwStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta);
         }
     }
 

@@ -10,8 +10,8 @@ magnitude: the quantize that produces an MX operand. The features come from
 ``inputs`` (``x``) and ``outputs`` (``y``, ``scale``); it leaves a
 ``block_size`` of 0 and an unset ``axis`` out, and its reader takes a
 missing ``transpose`` as false. No provider implements the op, so the dtypes
-are those the CPU reference executor registers
-(``BlockScaleQuantizeSignatureKey``). By group:
+are a subset of those the reference executors accept
+(``reference_rules/BlockScaleRules.hpp`` in the test SDK). By group:
 
 - ``dtype`` (exclusive): the dtype of ``x``, a float one.
 - ``out_dtype`` (exclusive): the dtype of ``y``: an OCP MX dtype (fp8, fp6

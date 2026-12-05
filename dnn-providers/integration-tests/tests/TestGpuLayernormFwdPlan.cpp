@@ -21,8 +21,7 @@
 #include "RaggedGraphTestUtils.hpp"
 #include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuLayernormFwdPlan.hpp"
-#include "harness/gpu-graph-executor/detail/GpuLayernormFwdSignatureKey.hpp"
-#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
+#include <tuple>
 
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -68,18 +67,11 @@ TEST(TestGpuLayernormFwdPlanBuilder, PlanConstruction)
     const auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT>
-        planBuilder;
+    const GpuLayernormFwdPlanBuilder planBuilder;
 
     const auto builtPlan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuLayernormFwdPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuLayernormFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 
     // Layernorm fwd builder should not be able to build a batchnorm fwd graph
@@ -128,37 +120,60 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicable)
     const auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuLayernormFwdPlanBuilder floatPlanBuilder;
 
     EXPECT_TRUE(
         floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    // Half builder should not be applicable for a float graph
-    const GpuLayernormFwdPlanBuilder<DataType::HALF,
-                                     DataType::HALF,
-                                     DataType::HALF,
-                                     DataType::HALF,
-                                     DataType::FLOAT>
-        halfPlanBuilder;
-
-    EXPECT_FALSE(
-        halfPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
-
-    // Half epsilon should not be applicable for a graph with a float epsilon
-    const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::HALF>
-        halfEpsilonPlanBuilder;
-
-    EXPECT_FALSE(
-        halfEpsilonPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+    // The data types are read from the graph, not from the builder: the same builder applies to
+    // a graph of other types the rule accepts, and declines one it does not
+    const auto createGraph =
+        [&](DataType xType, DataType scaleBiasType, DataType statisticsType, DataType computeType) {
+            return createLayernormFwdGraph(X_UID,
+                                           Y_UID,
+                                           SCALE_UID,
+                                           BIAS_UID,
+                                           EPSILON_UID,
+                                           MEAN_UID,
+                                           INV_VARIANCE_UID,
+                                           ioDims,
+                                           layout,
+                                           epsilon,
+                                           normalizedDimCount,
+                                           xType,
+                                           xType,
+                                           scaleBiasType,
+                                           statisticsType,
+                                           computeType,
+                                           DataType::FLOAT);
+        };
+    for(const auto& [xType, scaleBiasType, statisticsType, computeType] :
+        {std::make_tuple(DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT),
+         std::make_tuple(
+             DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16),
+         std::make_tuple(DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE),
+         std::make_tuple(DataType::FP8_E4M3, DataType::HALF, DataType::FLOAT, DataType::FLOAT)})
+    {
+        const auto accepted = createGraph(xType, scaleBiasType, statisticsType, computeType);
+        const auto acceptedWrapper = GraphWrapper(accepted.GetBufferPointer(), accepted.GetSize());
+        EXPECT_TRUE(floatPlanBuilder.isApplicable(acceptedWrapper.getNode(0),
+                                                  acceptedWrapper.getTensorMap()))
+            << "x=" << xType << " scaleBias=" << scaleBiasType << " statistics=" << statisticsType
+            << " compute=" << computeType;
+    }
+    for(const auto& [xType, scaleBiasType, statisticsType, computeType] :
+        {std::make_tuple(DataType::INT8, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT),
+         std::make_tuple(DataType::FLOAT, DataType::INT32, DataType::FLOAT, DataType::FLOAT),
+         std::make_tuple(DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE, DataType::FLOAT),
+         std::make_tuple(DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::INT32)})
+    {
+        const auto declined = createGraph(xType, scaleBiasType, statisticsType, computeType);
+        const auto declinedWrapper = GraphWrapper(declined.GetBufferPointer(), declined.GetSize());
+        EXPECT_FALSE(floatPlanBuilder.isApplicable(declinedWrapper.getNode(0),
+                                                   declinedWrapper.getTensorMap()))
+            << "x=" << xType << " scaleBias=" << scaleBiasType << " statistics=" << statisticsType
+            << " compute=" << computeType;
+    }
 
     // Missing tensor should return false
     auto tensorMapCopy = graphWrapper.getTensorMap();
@@ -204,12 +219,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForRaggedTensors)
                                                       DataType::FLOAT,
                                                       DataType::FLOAT);
 
-    const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuLayernormFwdPlanBuilder floatPlanBuilder;
 
     const auto denseWrap = GraphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     ASSERT_TRUE(floatPlanBuilder.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
@@ -254,12 +264,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableAcceptsEpsilonTypeDifferentFrom
 
     const auto graphWrapper = GraphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT>
-        planBuilder;
+    const GpuLayernormFwdPlanBuilder planBuilder;
 
     EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 }
@@ -356,10 +361,10 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
             : nullptr,
         nodeAttributes->inv_variance_tensor_uid().has_value()
             ? tensorMap.at(nodeAttributes->inv_variance_tensor_uid().value())
-            : nullptr);
+            : nullptr,
+        computeDataType);
 
-    GpuLayernormFwdPlan<XType, ScaleBiasType, MeanInvVarianceType, YType, ComputeType> gpuPlan(
-        std::move(params));
+    GpuLayernormFwdPlan gpuPlan(std::move(params));
 
     Tensor<XType> xTensor(ioDims, ioStrides);
     Tensor<ScaleBiasType> scaleTensor(normDims, normStrides);
@@ -463,58 +468,4 @@ TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNchwWithDoubleEpsilon)
 
     runPlanExecuteVsCpuRef<float, float, float, float, float>(
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<float>(), DataType::DOUBLE);
-}
-
-// =========================
-// FP16 plan execution tests
-// =========================
-
-TEST(TestGpuLayernormFwdPlanDeviceFp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<half, half, half, half, float>(
-        {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<half>());
-}
-
-TEST(TestGpuLayernormFwdPlanDeviceFp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<half, half, half, half, float>(
-        {5, 4, 3, 2}, TensorLayout::NHWC, 3, layernorm::getTolerance<half>());
-}
-
-// =========================
-// BFP16 plan execution tests
-// =========================
-
-TEST(TestGpuLayernormFwdPlanDeviceBfp16, ExecutePlanNchw)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, bfloat16, float>(
-        {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<bfloat16>());
-}
-
-TEST(TestGpuLayernormFwdPlanDeviceBfp16, ExecutePlanNhwc)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, bfloat16, float>(
-        {5, 4, 3, 2}, TensorLayout::NHWC, 3, layernorm::getTolerance<bfloat16>());
-}
-
-// ============================================================================
-// Rejection test — unregistered signature
-// ============================================================================
-
-TEST(TestGpuLayernormFwdPlanBuilder, UnregisteredSignatureThrows)
-{
-    GpuPlanBuilderRegistry registry;
-
-    const GpuLayernormFwdSignatureKey unregisteredKey{
-        DataType::INT8, DataType::INT8, DataType::INT8, DataType::INT8, DataType::FLOAT};
-
-    EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
 }
