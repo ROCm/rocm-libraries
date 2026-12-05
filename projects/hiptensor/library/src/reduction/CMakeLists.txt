@@ -26,6 +26,7 @@
 
 set(HIPTENSOR_REDUCTION_SOURCES
    ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_reduction.cpp
+   ${CMAKE_CURRENT_SOURCE_DIR}/reduction_copy.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_solution.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_solution_1_1_f16_f32_instance.cpp
    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_solution_2_1_f16_f32_instance.cpp
