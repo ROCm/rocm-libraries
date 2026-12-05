@@ -114,9 +114,10 @@ end
 -- targets not listed are COMPILED when the module's compile matrix passes, else unsupported.
 -- gfx1151: jitkc_test_std / gemm_std / layernorm_bwd / fused kernel; gfx942 (MI325X) and gfx950
 -- (MI355X): the same binaries, 2026-11-19; gfx1201: the std.wmma kernels. Until a074cd4a43b jitkc_test_std
--- ran no module self-test (its file match never hit). Since then its 12 module self-tests passed on gfx908
--- (MI100) and gfx942 (MI325X), 2026-12-03: every module they import is confirmed there (std.block.rows on
--- gfx942 rests on the 2026-11-19 kernels). gfx1151 and gfx950 rows await their own module-test runs.
+-- ran no module self-test (its file match never hit). Since then its 12 module self-tests passed, 2026-12-03,
+-- on gfx908 (MI100), gfx90a (MI210), gfx942 (MI325X) and gfx1201 (wave32, also the legacy std_selftest):
+-- every module they import is confirmed there (std.block.rows
+-- on gfx942 rests on the 2026-11-19 kernels). gfx1151 and gfx950 rows await their own module-test runs.
 -- gfx908, gfx90a: std.mfma / std.mma / std.block.gemm also by jitkc_test_mfma, 2026-12-03.
 local HW = {
   ["std.wmma"]       = {gfx1151 = true, gfx1201 = true},
@@ -125,33 +126,33 @@ local HW = {
   ["std.softmax"]    = {gfx1151 = true},
   ["std.epilogue"]   = {gfx1151 = true},
   ["std.mask"]       = {gfx1151 = true},
-  ["std.sched"]      = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.reduce"]      = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.shuffle"]     = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.buffer"]      = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.convert"]     = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.quant"]       = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.rng"]         = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.math"]        = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.mma"]         = {gfx1151 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
-  ["std.target"]      = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.version"]     = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.index"]       = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.view"]        = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.lds"]         = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.copy"]        = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.grid"]        = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.welford"]     = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.scan"]        = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.xwg"]         = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.frag"]        = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.tiles"]       = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.pipeline"]    = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
+  ["std.sched"]      = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.reduce"]      = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.shuffle"]     = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.buffer"]      = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.convert"]     = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.quant"]       = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.rng"]         = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.math"]        = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.mma"]         = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.target"]      = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.version"]     = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.index"]       = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.view"]        = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.lds"]         = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.copy"]        = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.grid"]        = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.welford"]     = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.scan"]        = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.xwg"]         = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.frag"]        = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.tiles"]       = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.pipeline"]    = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
   ["std.block.rows"]  = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.block.gemm"]  = {gfx1151 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
-  ["std.block.quant"] = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.block.moe"]   = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
-  ["std.block.igemm"] = {gfx1151 = true, gfx908 = true, gfx942 = true, gfx950 = true},
+  ["std.block.quant"] = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.block.moe"]   = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
+  ["std.block.igemm"] = {gfx1151 = true, gfx1201 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
 }
 function M.status(module)
   local row = HW[module]
