@@ -602,6 +602,90 @@ namespace
         return std::is_same_v<real_of<T>, float> ? 1.0e-6f : 1.0e-12;
     }
 
+    template <typename T>
+    struct filled_buffer_run
+    {
+        rocsparse_status        status   = rocsparse_status_internal_error;
+        rocsparse_int           nmaxiter = 0;
+        std::vector<T>          ilu;
+        std::vector<real_of<T>> history;
+    };
+
+    // Public interface run from a zero starting iterate, with every byte of the work
+    // buffer set to `fill` before the analysis.
+    template <typename T>
+    filled_buffer_run<T> run_with_filled_buffer(rocsparse_handle     handle,
+                                                rocsparse_itilu0_alg alg,
+                                                const csr_matrix<T>& a,
+                                                rocsparse_int        options,
+                                                rocsparse_int        nmaxiter,
+                                                int                  fill)
+    {
+        const rocsparse_index_base   base = rocsparse_index_base_zero;
+        filled_buffer_run<T>         out;
+        device_vector<rocsparse_int> drow{as_rocsparse_int(a.ptr)};
+        device_vector<rocsparse_int> dcol{as_rocsparse_int(a.ind)};
+        device_vector<T>             dval{a.val};
+        device_vector<T>             dilu{std::vector<T>(a.val.size(), make_value<T>(0.0))};
+
+        size_t buffer_size = 0;
+        EXPECT_EQ(rocsparse_csritilu0_buffer_size(handle,
+                                                  alg,
+                                                  options,
+                                                  nmaxiter,
+                                                  a.n,
+                                                  a.nnz(),
+                                                  drow,
+                                                  dcol,
+                                                  base,
+                                                  dt_of<T>(),
+                                                  &buffer_size),
+                  rocsparse_status_success);
+        device_vector<char> buffer{buffer_size ? buffer_size : size_t{1}};
+        EXPECT_EQ(hipMemset(buffer.ptr, fill, buffer_size), hipSuccess);
+        EXPECT_EQ(rocsparse_csritilu0_preprocess(handle,
+                                                 alg,
+                                                 options,
+                                                 nmaxiter,
+                                                 a.n,
+                                                 a.nnz(),
+                                                 drow,
+                                                 dcol,
+                                                 base,
+                                                 dt_of<T>(),
+                                                 buffer_size,
+                                                 buffer.ptr),
+                  rocsparse_status_success);
+
+        out.nmaxiter = nmaxiter;
+        out.status   = compute_ex<T>(handle,
+                                   alg,
+                                   options,
+                                   &out.nmaxiter,
+                                   0,
+                                   default_tol<T>(),
+                                   a.n,
+                                   a.nnz(),
+                                   drow,
+                                   dcol,
+                                   dval,
+                                   dilu,
+                                   base,
+                                   buffer_size,
+                                   buffer.ptr);
+        EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+        out.ilu = to_host(dilu);
+        if(out.status == rocsparse_status_success)
+        {
+            rocsparse_int niter = -1;
+            out.history.assign(2 * static_cast<size_t>(nmaxiter), real_of<T>(-1));
+            EXPECT_EQ(history<T>(handle, alg, &niter, out.history.data(), buffer_size, buffer.ptr),
+                      rocsparse_status_success);
+            out.history.resize(2 * static_cast<size_t>(std::max(niter, 0)));
+        }
+        return out;
+    }
+
     // The sync_split algorithm of the extended interface: buffer size, analysis and
     // compute with hand-built L, U and D, checked against a host ILU(0). The residual norm
     // is always requested.
@@ -1555,4 +1639,52 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.nfreeiter = 0;
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
+}
+
+// Starting from zero, the first sweeps produce non-finite updates (zero pivots); the
+// result must not depend on what the work buffer held before the analysis.
+TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
+{
+    const auto check = [&](auto tag, rocsparse_itilu0_alg alg) {
+        using T = decltype(tag);
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        // Only sync_split computes the correction norm.
+        const rocsparse_int options
+            = stopping | nrm_residual | history_opt
+              | (alg == rocsparse_itilu0_alg_sync_split ? nrm_correction : 0);
+        const auto a     = make_band_matrix<T>(24, 2);
+        const auto zeros = run_with_filled_buffer<T>(handle, alg, a, options, 200, 0x00);
+        const auto ones  = run_with_filled_buffer<T>(handle, alg, a, options, 200, 0xff);
+        ASSERT_EQ(zeros.status, rocsparse_status_success);
+        ASSERT_EQ(ones.status, rocsparse_status_success);
+        if(alg == rocsparse_itilu0_alg_sync_split)
+        {
+            EXPECT_EQ(zeros.nmaxiter, ones.nmaxiter);
+            EXPECT_EQ(zeros.ilu, ones.ilu);
+            EXPECT_EQ(zeros.history, ones.history);
+            return;
+        }
+
+        // Asynchronous sweeps depend on the scheduling, so each run is checked on its own.
+        for(const auto* r : {&zeros, &ones})
+        {
+            EXPECT_GE(r->nmaxiter, 1);
+            EXPECT_LT(r->nmaxiter, 200);
+            expect_close(r->ilu, host_ilu0(a), iterative_tolerance<T>(true, max_row_length(a)));
+            ASSERT_EQ(r->history.size(), 2 * static_cast<size_t>(r->nmaxiter));
+            for(rocsparse_int i = 0; i < r->nmaxiter; ++i)
+            {
+                // The correction norm was not requested, so its slots are left untouched.
+                EXPECT_EQ(r->history[i], real_of<T>(-1)) << "correction " << i;
+                const real_of<T> residual = r->history[r->nmaxiter + i];
+                EXPECT_TRUE(std::isfinite(residual)) << "residual " << i;
+                EXPECT_GE(residual, real_of<T>(0)) << "residual " << i;
+            }
+        }
+    };
+    for(const auto alg : algorithms)
+    {
+        check(double{}, alg);
+        check(float{}, alg);
+    }
 }

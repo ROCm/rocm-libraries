@@ -284,37 +284,35 @@ namespace rocsparse
                         }
 
                         //
-                        // Assign.
+                        // Assign; the next iterate is separate, so keep the value if not finite.
                         //
-                        auto ss = std::abs(s);
-                        if(!std::isinf(ss) && !std::isnan(ss))
+                        auto       ss     = std::abs(s);
+                        const bool finite = !std::isinf(ss) && !std::isnan(ss);
+                        if(in_L)
                         {
-                            if(in_L)
+                            for(J h = i; h < nl; ++h)
                             {
-                                for(J h = i; h < nl; ++h)
+                                if((lind_[lshift + h] - lbase_) == col)
                                 {
-                                    if((lind_[lshift + h] - lbase_) == col)
-                                    {
-                                        lval_[lshift + h] = s;
-                                        break;
-                                    }
+                                    lval_[lshift + h] = finite ? s : lval0_[lshift + h];
+                                    break;
                                 }
                             }
-                            else if(in_U)
+                        }
+                        else if(in_U)
+                        {
+                            for(J h = j; h < nu; ++h)
                             {
-                                for(J h = j; h < nu; ++h)
+                                if((uind_[ushift + h] - ubase_) == row)
                                 {
-                                    if((uind_[ushift + h] - ubase_) == row)
-                                    {
-                                        uval_[ushift + h] = s;
-                                        break;
-                                    }
+                                    uval_[ushift + h] = finite ? s : uval0_[ushift + h];
+                                    break;
                                 }
                             }
-                            else
-                            {
-                                dval_[col] = s;
-                            }
+                        }
+                        else
+                        {
+                            dval_[col] = finite ? s : dval0_[col];
                         }
                     }
                 }
