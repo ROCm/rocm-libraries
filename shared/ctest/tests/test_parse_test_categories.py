@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import json
+import os
 import re
 import shlex
 import shutil
@@ -15,6 +16,7 @@ import platform
 _TESTS_DIR = Path(__file__).resolve().parent
 _CTEST_DIR = _TESTS_DIR.parent
 _PARSER = _CTEST_DIR / "parse_test_categories.py"
+_CATCH2_PARSER = _CTEST_DIR / "parse_catch2_categories.py"
 
 sys.path.insert(0, str(_CTEST_DIR))
 import parse_test_categories as ptc  # noqa: E402
@@ -119,6 +121,18 @@ execution_settings:
   category_timeouts:
     quick: 60
     standard: 60
+"""
+
+CATCH2_YAML = """
+test_categories:
+  quick:
+    test_tags:
+      - "[kernel-graph]"
+    labels:
+      - quick
+execution_settings:
+  category_timeouts:
+    quick: 60
 """
 
 # Partial exclusion: some tests still run, so the suite must stay enabled.
@@ -455,6 +469,122 @@ class TestCliIntegration(unittest.TestCase):
         )
         self.assertIn("[[--test-config]] [[config.json]]", install_contents)
         self.assertIn("--gtest_filter=*quick*", install_contents)
+
+    def _install_timeouts(self, install_contents, **env):
+        """Evaluate an install-tree test file with ctest; return {test: TIMEOUT}."""
+        ctest = shutil.which("ctest")
+        if ctest is None:
+            self.skipTest("ctest not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "CTestTestfile.cmake").write_text(
+                install_contents, encoding="utf-8"
+            )
+            run_env = {
+                k: v for k, v in os.environ.items() if k != ptc.TIMEOUT_MULTIPLIER_ENV
+            }
+            run_env.update(env)
+            result = subprocess.run(
+                [ctest, "--show-only=json-v1"],
+                cwd=tmp,
+                env=run_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        timeouts = {}
+        for test in json.loads(result.stdout)["tests"]:
+            for prop in test.get("properties", []):
+                if prop["name"] == "TIMEOUT":
+                    timeouts[test["name"]] = prop["value"]
+        return timeouts
+
+    # Values that must leave the timeout unchanged: not a 1 to 4 digit positive
+    # integer, or the name of a CMake variable or if() keyword, which ctest 3.x
+    # would otherwise expand.
+    _INVALID_MULTIPLIERS = (
+        "0",
+        "-2",
+        "01",
+        "1.5",
+        "fast",
+        "",
+        "12345",
+        "200000000000000000",
+        "_rocm_test_timeout",
+        "UNIX",
+        "MATCHES",
+    )
+
+    def _run_catch2_parser(self, yaml_text):
+        with tempfile.TemporaryDirectory() as tmp:
+            yaml_path = Path(tmp) / "test_categories_catch2.yaml"
+            yaml_path.write_text(yaml_text, encoding="utf-8")
+            install_path = Path(tmp) / "install_CTestTestfile.cmake"
+            cmd = [
+                sys.executable,
+                str(_CATCH2_PARSER),
+                str(yaml_path),
+                "rocroller-tests-catch",
+                tmp,
+                str(install_path),
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            return result, install_path.read_text(encoding="utf-8")
+
+    def _assert_install_timeouts_scale(self, install_contents, suites):
+        """Check every suite's installed timeout under each multiplier value."""
+        base = {suite: 60 for suite in suites}
+        self.assertEqual(self._install_timeouts(install_contents), base)
+        multiplied = {ptc.TIMEOUT_MULTIPLIER_ENV: "20"}
+        self.assertEqual(
+            self._install_timeouts(install_contents, **multiplied),
+            {suite: 1200 for suite in suites},
+        )
+        for invalid in self._INVALID_MULTIPLIERS:
+            with self.subTest(invalid=invalid):
+                env = {ptc.TIMEOUT_MULTIPLIER_ENV: invalid}
+                self.assertEqual(self._install_timeouts(install_contents, **env), base)
+
+    def test_install_timeout_honours_runtime_multiplier(self):
+        """ctest scales the installed timeout by the variable when the tests run."""
+        result, install_contents = self._run_parser(
+            PATTERNS_ONLY_YAML, install_file="install_CTestTestfile.cmake"
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("TIMEOUT 60", result.stdout)
+        self._assert_install_timeouts_scale(
+            install_contents, ["rocblas-test_quick_suite"]
+        )
+
+    def test_install_timeout_multiplier_covers_gpu_exclusion_suites(self):
+        result, install_contents = self._run_parser(
+            EXCLUDE_GPU_PARTIAL_YAML, install_file="install_CTestTestfile.cmake"
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertNotIn("_rocm_test_timeout", result.stdout)
+        self._assert_install_timeouts_scale(
+            install_contents,
+            ["rocblas-test_quick_suite", "rocblas-test_quick_gfx110X_suite"],
+        )
+
+    def test_install_timeout_multiplier_covers_catch2_suites(self):
+        result, install_contents = self._run_catch2_parser(CATCH2_YAML)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertNotIn("_rocm_test_timeout", result.stdout)
+        self._assert_install_timeouts_scale(
+            install_contents, ["rocroller-tests-catch_quick_suite"]
+        )
+
+    def test_catch2_parser_runs_with_safe_path(self):
+        """The Catch2 generator finds its sibling module under PYTHONSAFEPATH."""
+        result = subprocess.run(
+            [sys.executable, str(_CATCH2_PARSER), "--help"],
+            env={**os.environ, "PYTHONSAFEPATH": "1"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
 
     def test_cli_invalid_yaml_exits_nonzero(self):
         result, _ = self._run_parser("test_categories:\n  bad:\n    labels: [quick]\n")

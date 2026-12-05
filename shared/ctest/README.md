@@ -133,6 +133,8 @@ execution_settings:
   - Use values like `1.5`, `1.75`, `2` to extend timeouts where needed
 - `category_timeouts`: Timeouts for specific categories (before multiplier is applied)
 
+**Slow test runners (`ROCM_TEST_TIMEOUT_MULTIPLIER`):** The timeouts above are fixed when the project is built. A runner that runs the installed tests many times slower than a GPU, such as a GPU emulator, sets `ROCM_TEST_TIMEOUT_MULTIPLIER` to a positive integer of up to 4 digits, and every installed category suite's timeout is multiplied by it when ctest runs. The install-tree test file computes each timeout from the environment; an unset or invalid value (including a leading zero or more than 4 digits) leaves the timeout unchanged. Build-tree tests keep the fixed value. A test with its own internal deadline should multiply that deadline by the same variable.
+
 **Environment (optional):** Under `execution_settings`, an `environment` map sets env vars for all category tests (e.g. `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`). Keys and values are strings; they are passed to CTest as `ENVIRONMENT "VAR1=val1;VAR2=val2"`.
 
 **Test YAML (optional, per-category):** A category may set `test_yaml` to a basename (e.g. `rocblas_smoke.yaml`). For direct gtest invocations, the parser injects `--yaml <file>` **before** `--gtest_filter=...`. A category may define `test_yaml` only, `test_patterns` only, or both. When `--use-rtest-driver` is enabled, the project's rtest XML must still define matching `--yaml` / filter behavior for `ctest_<category>` suites.
