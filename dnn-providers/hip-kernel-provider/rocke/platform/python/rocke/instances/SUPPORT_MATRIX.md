@@ -442,8 +442,8 @@ parity runs on the matching device and is not implied by the ✅ here.
     per-wave train / backward, and read-once persistent-grid train / backward
     (admitted only for tensors of at least 8,000,000 bytes with a per-channel
     split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32` (flat
-    inference serves `f32` with vectors 1 / 2 / 4). NHWC serves `f32` (vectors 1 / 2 / 4), any `C`
-    (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
+    inference serves `f32` with vectors 1 / 2 / 4). NHWC serves `f32` (vectors
+    1 / 2 / 4), any `C` (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
     `N * spatial == 1` is refused at the dispatch entry points. All per-channel parameters
     and statistics are `f32` (ABI `hipkg-batchnorm2d/v5`). For an `f16` / `bf16`
     `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
@@ -468,7 +468,7 @@ parity runs on the matching device and is not implied by the ✅ here.
     backward (`reg_chunks`, one CTA per channel, every thread's chunks of `X` / `dY`
     loaded up front and kept in registers, one reduction round; `H*W % vec == 0`,
     `N*H*W <= reg_chunks * block_size * vec`; also available with saved statistics).
-    Python-only so far (no C++ mirror yet). Byte-identity-verified in both engines
+    Byte-identity-verified in both engines
     (`batchnorm2d_{flat,dyn_split,bwd,nhwc,mcw,ro}_emit.py`/`.c` and the
     extended `batchnorm2d_emit.py`/`.c`, all 4 LLVM flavors) and
     GPU-numeric-verified against an fp64 numpy reference without torch
