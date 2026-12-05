@@ -11,6 +11,8 @@
   --aot-select defaults (vadd), the KMD fields, the bundle, the external manifest and its object sha256 map, no
   build path in any descriptor; AOT_SELECT none (vaddjit): one JIT KDP of every vector, the bundle, no object,
   and the configure errors for AOT_SELECT none with VERIFY or ARTIFACT_FIELDS;
+- the hip kernel provider's packer (descriptor-packaging/python/hkp_pack, beside jitkc) loads every catalog tree as
+  an extra root, its structural schema check, and rejects a JIT KDP without `arch`;
 - the jitkc_aot_verify_* ctests pass; --verify-only passes on fresh output, writes nothing, and fails on a
   tampered object, a stray object, metadata that is not a subset of artifact.knobs, an input changed with the
   object unchanged, a bundled module removed, and two UKDs of one KDP with the same metadata tuple;
@@ -361,6 +363,62 @@ def check_vadd_jit(build, W):
             fail("vaddjit: no bundled %s" % f)
     check_no_build_paths(vd, W)
     print("vaddjit: 12 JIT UKDs, no object")
+
+
+PACKER = os.path.join(os.path.dirname(B), "descriptor-packaging", "python")
+
+
+def check_packer_schema(build, W):
+    """The hip kernel provider's packer loads every catalog tree as an extra root (its structural validation of each
+    KDP, UKD, KMD, UED, UMD, UHD and UDD, the bundle and the references), and fails a KDP without `arch`.
+    """
+    if not os.path.isdir(os.path.join(PACKER, "hkp_pack")):
+        print(
+            "SKIP packer schema check: the hip kernel provider's packer (%s) is not beside jitkc"
+            % PACKER
+        )
+        return
+    sys.path.insert(0, PACKER)
+    from hkp_pack.descriptors import load_flat_input
+    from hkp_pack.errors import HkpPackError
+    from hkp_pack.generic_targets import DEFAULT_TABLE_PATH, GenericTargets
+    from hkp_pack.source_tree import SourceTree
+
+    table = GenericTargets.load(DEFAULT_TABLE_PATH)
+    root = os.path.join(W, "packer_root")
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+
+    def load_tree(name, d):
+        flat = load_flat_input(
+            SourceTree.mount(root, {"jitkc/" + name: d}), table, log=lambda *_: None
+        )
+        return sorted(x.path.name for x in flat.descriptors)
+
+    for name in ("rownorm", "vadd", "vaddcat", "vaddjit"):
+        d = os.path.join(build, "aot", name)
+        try:
+            names = load_tree(name, d)
+        except HkpPackError as e:
+            fail("the packer rejects %s: %s" % (d, e))
+        if not any(n.endswith(".kdp.json") for n in names):
+            fail("the packer found no KDP in %s: %s" % (d, names))
+        print("packer: %s loads (%s)" % (name, ", ".join(names)))
+    # the check bites: a JIT KDP without `arch` (what the first JIT-only build shipped)
+    bad = os.path.join(W, "packer_bad_vaddjit")
+    shutil.rmtree(bad, ignore_errors=True)
+    shutil.copytree(os.path.join(build, "aot", "vaddjit"), bad)
+    kp = os.path.join(bad, "vadd.kdp.json")
+    k = load(kp)
+    k.pop("arch", None)
+    json.dump(k, open(kp, "w"), indent=1)
+    try:
+        load_tree("vaddjit", bad)
+        fail("the packer accepted a KDP without arch")
+    except HkpPackError as e:
+        if "arch" not in str(e):
+            fail("the packer rejected a KDP without arch for another reason: %s" % e)
+    print("packer: a KDP without arch is rejected")
 
 
 def check_jit_only_options(W, K, cmake_gen):
@@ -1180,6 +1238,9 @@ def main():
     check_vadd(build, W)
     check_vadd_jit(build, W)
     check_jit_only_options(W, K, cmake_gen)
+
+    print("== the hip kernel provider packer's schema check")
+    check_packer_schema(build, W)
 
     print("== jitkc_aot_verify_* ctests")
     ctest = shutil.which("ctest")
