@@ -63,12 +63,10 @@ inline void execute_cpu_fft(const fft_params&            cpu_fft_params,
     cpu_fft_params.apply_host_load_ops(*input_ptr);
     fftw_run<Tfloat>(cpu_fft_params.transform_type, cpu_plan, *input_ptr, cpu_output);
     // clean up
-    // ask FFTW to fully clean up, since it tries to cache plan details
+    // ask the reference FFT library to fully clean up, since it may try to
+    // cache plan details
     cpu_plan.reset();
-    if constexpr(std::is_same<Tfloat, double>::value)
-        fftw_cleanup();
-    else
-        fftwf_cleanup();
+    reference_fft_cleanup<Tfloat>();
     cpu_fft_params.apply_host_store_ops(cpu_output);
     apply_store_callback(cpu_fft_params, cpu_output);
 }

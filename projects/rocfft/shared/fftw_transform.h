@@ -25,8 +25,17 @@
 #include "hostbuf.h"
 #include "rocfft_complex.h"
 #include "test_params.h"
-#include <fftw3.h>
+#include <string>
 #include <vector>
+
+// The CPU reference FFT is computed by FFTW, unless REFERENCE_FFT_AOCL_FFTZ is
+// defined, in which case it is computed by AOCL-FFTZ (see fftz_transform.h).
+// In both cases, the clients use the template wrappers that are declared in
+// this header (fftw_trait, fftw_plan_guru64_*, fftw_plan_execute_*,
+// reference_fft_*), whose names are historical.
+#ifndef REFERENCE_FFT_AOCL_FFTZ
+#include <fftw3.h>
+#endif
 
 // Function to return maximum error for float and double types.
 //
@@ -75,6 +84,7 @@ static constexpr double default_double_epsilon()
     return 1e-15;
 }
 
+#ifndef REFERENCE_FFT_AOCL_FFTZ
 // C++ traits to simplify type selection for FFTW plans, complex and/or real
 // FFTW types, based on the base real type of the floating-point arithmetic of
 // interest. The correct FFTW complex type can be accessed via, for example,
@@ -121,6 +131,7 @@ template <typename T>
 using fftw_complex_t = typename fftw_trait<T>::complex_t;
 template <typename T>
 using fftw_real_t = typename fftw_trait<T>::real_t;
+#endif // !REFERENCE_FFT_AOCL_FFTZ
 
 // Copies the half-precision input buffer to a single-precision buffer.
 static hostbuf half_to_single_copy(const hostbuf& in)
@@ -148,6 +159,52 @@ void narrow_precision_inplace(hostbuf& in)
 static void single_to_half_inplace(hostbuf& in)
 {
     narrow_precision_inplace<float, rocfft_fp16>(in);
+}
+
+#ifdef REFERENCE_FFT_AOCL_FFTZ
+
+// AOCL-FFTZ implementation of the wrappers below
+#include "fftz_transform.h"
+
+#else // FFTW implementation of the wrappers
+
+// Name of the reference FFT library
+inline std::string reference_fft_name()
+{
+    return "FFTW";
+}
+
+// Let the reference FFT library use up to the given number of threads.  This
+// only has an effect if multi-threaded FFTW libraries are linked, which the
+// build system indicates by defining FFTW_MULTITHREAD.
+inline void reference_fft_init_threads(int num_threads)
+{
+#ifdef FFTW_MULTITHREAD
+    fftw_init_threads();
+    fftwf_init_threads();
+    fftw_plan_with_nthreads(num_threads);
+    fftwf_plan_with_nthreads(num_threads);
+#else
+    (void)num_threads;
+#endif
+}
+
+// Check that the reference FFT library is fit for use.  Returns an empty
+// string if it is, and a description of the problem otherwise.
+inline std::string reference_fft_self_test()
+{
+    return {};
+}
+
+// Release whatever the reference FFT library caches across plans of the given
+// precision (FFTW tries to cache plan details).
+template <typename Tfloat>
+inline void reference_fft_cleanup()
+{
+    if constexpr(std::is_same<Tfloat, double>::value)
+        fftw_cleanup();
+    else
+        fftwf_cleanup();
 }
 
 // Template wrappers for real-valued FFTW allocators:
@@ -506,5 +563,7 @@ inline char* fftw_sprint_plan<double>(const fftw_plan_wrapper_t<double>& plan)
     return fftw_sprint_plan(plan.get());
 }
 #endif
+
+#endif // REFERENCE_FFT_AOCL_FFTZ
 
 #endif
