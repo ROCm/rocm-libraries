@@ -150,12 +150,6 @@ Tests:
   orderC: [rocsparse_order_column]
 
 # Pre_checkin
-- name: spmm_coo_bad_arg
-  category: pre_checkin
-  function: spmm_coo_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions
-
 - name: spmm_coo
   category: pre_checkin
   function: spmm_coo

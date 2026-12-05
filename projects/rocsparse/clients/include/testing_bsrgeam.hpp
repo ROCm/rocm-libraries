@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_bsrgeam_bad_arg(const Arguments& arg);
 void testing_bsrgeam_extra(const Arguments& arg);
 template <typename T>
 void testing_bsrgeam(const Arguments& arg);

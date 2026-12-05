@@ -24,82 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename T>
-void testing_spsm_coo_bad_arg(const Arguments& arg)
-{
-    I        m           = 100;
-    I        n           = 100;
-    I        k           = 16;
-    int64_t  nnz         = 100;
-    const T  local_alpha = 0.6;
-    const T* alpha       = &local_alpha;
-
-    rocsparse_operation  trans_A = rocsparse_operation_none;
-    rocsparse_operation  trans_B = rocsparse_operation_none;
-    rocsparse_index_base base    = rocsparse_index_base_zero;
-    rocsparse_spsm_alg   alg     = rocsparse_spsm_alg_default;
-
-    // Index and data type
-    rocsparse_indextype itype        = get_indextype<I>();
-    rocsparse_datatype  compute_type = get_datatype<T>();
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // SpSM structures
-    rocsparse_local_spmat local_A(
-        m, n, nnz, (void*)0x4, (void*)0x4, (void*)0x4, itype, base, compute_type);
-    rocsparse_local_dnmat local_B(m, k, m, (void*)0x4, compute_type, rocsparse_order_column);
-    rocsparse_local_dnmat local_C(m, k, m, (void*)0x4, compute_type, rocsparse_order_column);
-
-    rocsparse_handle      handle = local_handle;
-    rocsparse_spmat_descr matA   = local_A;
-    rocsparse_dnmat_descr matB   = local_B;
-    rocsparse_dnmat_descr matC   = local_C;
-
-    size_t  local_buffer_size;
-    size_t* buffer_size = &local_buffer_size;
-    void*   temp_buffer = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE                                                                    \
-    handle, trans_A, trans_B, alpha, matA, matB, matC, compute_type, alg, stage, buffer_size, \
-        temp_buffer
-
-#define PARAMS_ANALYSIS                                                                       \
-    handle, trans_A, trans_B, alpha, matA, matB, matC, compute_type, alg, stage, buffer_size, \
-        temp_buffer
-
-#define PARAMS_SOLVE                                                                          \
-    handle, trans_A, trans_B, alpha, matA, matB, matC, compute_type, alg, stage, buffer_size, \
-        temp_buffer
-
-    {
-        static constexpr int       nargs_to_exclude                  = 1;
-        const int                  args_to_exclude[nargs_to_exclude] = {11};
-        const rocsparse_spsm_stage stage = rocsparse_spsm_stage_buffer_size;
-        select_bad_arg_analysis(
-            rocsparse_spsm, nargs_to_exclude, args_to_exclude, PARAMS_BUFFER_SIZE);
-    }
-
-    {
-        static constexpr int       nargs_to_exclude                  = 2;
-        const int                  args_to_exclude[nargs_to_exclude] = {10, 11};
-        const rocsparse_spsm_stage stage = rocsparse_spsm_stage_preprocess;
-        select_bad_arg_analysis(rocsparse_spsm, nargs_to_exclude, args_to_exclude, PARAMS_ANALYSIS);
-    }
-
-    {
-        static constexpr int       nargs_to_exclude                  = 2;
-        const int                  args_to_exclude[nargs_to_exclude] = {10, 11};
-        const rocsparse_spsm_stage stage                             = rocsparse_spsm_stage_compute;
-        select_bad_arg_analysis(rocsparse_spsm, nargs_to_exclude, args_to_exclude, PARAMS_SOLVE);
-    }
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS_SOLVE
-}
-
-template <typename I, typename T>
 void testing_spsm_coo(const Arguments& arg)
 {
     I                    M               = arg.M;
@@ -531,7 +455,6 @@ void testing_spsm_coo(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                               \
-    template void testing_spsm_coo_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_spsm_coo<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

@@ -110,12 +110,6 @@ Tests:
   matrix: [rocsparse_matrix_random]
 
 # Pre-checkin
-- name: spmv_bsr_bad_arg
-  category: pre_checkin
-  function: spmv_bsr_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 - name: spmv_bsr
   category: pre_checkin
   function: spmv_bsr

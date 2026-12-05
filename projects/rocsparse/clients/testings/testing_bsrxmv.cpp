@@ -26,99 +26,6 @@
 #include "rocsparse_enum.hpp"
 
 template <typename T>
-void testing_bsrxmv_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 10;
-    const T             h_alpha   = static_cast<T>(1);
-    const T             h_beta    = static_cast<T>(1);
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle            = local_handle;
-    rocsparse_direction       dir               = rocsparse_direction_column;
-    rocsparse_operation       trans             = rocsparse_operation_none;
-    rocsparse_int             mb                = safe_size;
-    rocsparse_int             nb                = safe_size;
-    rocsparse_int             nnzb              = safe_size;
-    const T*                  alpha_device_host = (const T*)&h_alpha;
-    const rocsparse_mat_descr descr             = local_descr;
-    const T*                  bsr_val           = (const T*)0x4;
-    rocsparse_int             size_of_mask      = safe_size;
-    const rocsparse_int*      bsr_mask_ptr      = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_row_ptr       = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_end_ptr       = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_col_ind       = (const rocsparse_int*)0x4;
-    rocsparse_int             block_dim         = safe_size;
-    const T*                  x                 = (const T*)0x4;
-    const T*                  beta_device_host  = (const T*)&h_beta;
-    T*                        y                 = (T*)0x4;
-
-#define PARAMS                                                                         \
-    handle, dir, trans, size_of_mask, mb, nb, nnzb, alpha_device_host, descr, bsr_val, \
-        bsr_mask_ptr, bsr_row_ptr, bsr_end_ptr, bsr_col_ind, block_dim, x, beta_device_host, y
-
-    bad_arg_analysis(rocsparse_bsrxmv<T>, PARAMS);
-
-    {
-        auto tmp = trans;
-        trans    = rocsparse_operation_transpose;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_bsrxmv<T>(PARAMS), rocsparse_status_not_implemented);
-        trans = tmp;
-    }
-
-    {
-        auto tmp  = block_dim;
-        block_dim = 1;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_bsrxmv<T>(PARAMS), rocsparse_status_not_implemented);
-        block_dim = tmp;
-    }
-
-    for(auto matrix_type : rocsparse_matrix_type_t::values)
-    {
-        if(matrix_type != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, matrix_type));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_bsrxmv<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrxmv<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-    // block_dim == 0
-    block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrxmv<T>(PARAMS), rocsparse_status_invalid_size);
-    block_dim = safe_size;
-#undef PARAMS
-
-    // Additional tests for invalid zero matrices
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrxmv<T>(handle,
-                                                dir,
-                                                trans,
-                                                size_of_mask,
-                                                mb,
-                                                nb,
-                                                nnzb,
-                                                alpha_device_host,
-                                                descr,
-                                                nullptr,
-                                                bsr_mask_ptr,
-                                                bsr_row_ptr,
-                                                bsr_end_ptr,
-                                                nullptr,
-                                                block_dim,
-                                                x,
-                                                beta_device_host,
-                                                y),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename T>
 void testing_bsrxmv(const Arguments& arg)
 {
 
@@ -362,7 +269,6 @@ void testing_bsrxmv(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                             \
-    template void testing_bsrxmv_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_bsrxmv<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

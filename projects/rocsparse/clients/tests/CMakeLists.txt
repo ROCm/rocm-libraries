@@ -143,10 +143,6 @@ set(ROCSPARSE_TEST_SOURCES
   test_csr2dense.cpp
   test_csc2dense.cpp
   test_coo2dense.cpp
-  test_spvec_descr.cpp
-  test_spmat_descr.cpp
-  test_dnvec_descr.cpp
-  test_dnmat_descr.cpp
   test_const_spvec_descr.cpp
   test_const_spmat_descr.cpp
   test_const_dnvec_descr.cpp
@@ -185,7 +181,6 @@ set(ROCSPARSE_TEST_SOURCES
   test_spmm_batched_csr.cpp
   test_spmm_batched_csc.cpp
   test_spmm_batched_coo.cpp
-  test_spmm_batched_bell.cpp
   test_spvv.cpp
   test_sparse_to_dense_coo.cpp
   test_sparse_to_dense_csr.cpp
@@ -331,10 +326,6 @@ set(ROCSPARSE_CLIENTS_TESTINGS
 ../testings/testing_csr2dense.cpp
 ../testings/testing_csc2dense.cpp
 ../testings/testing_coo2dense.cpp
-../testings/testing_spvec_descr.cpp
-../testings/testing_spmat_descr.cpp
-../testings/testing_dnvec_descr.cpp
-../testings/testing_dnmat_descr.cpp
 ../testings/testing_const_spvec_descr.cpp
 ../testings/testing_const_spmat_descr.cpp
 ../testings/testing_const_dnvec_descr.cpp

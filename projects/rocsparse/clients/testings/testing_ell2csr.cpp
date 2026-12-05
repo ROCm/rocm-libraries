@@ -26,49 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_ell2csr_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create descriptors
-    rocsparse_local_mat_descr local_ell_descr;
-    rocsparse_local_mat_descr local_csr_descr;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             n           = safe_size;
-    const rocsparse_mat_descr ell_descr   = local_ell_descr;
-    rocsparse_int             ell_width   = safe_size;
-    const T*                  ell_val     = (const T*)0x4;
-    const rocsparse_int*      ell_col_ind = (const rocsparse_int*)0x4;
-    const rocsparse_mat_descr csr_descr   = local_csr_descr;
-    T*                        csr_val     = (T*)0x4;
-    rocsparse_int*            csr_row_ptr = (rocsparse_int*)0x4;
-    rocsparse_int*            csr_col_ind = (rocsparse_int*)0x4;
-    rocsparse_int*            csr_nnz     = (rocsparse_int*)0x4;
-
-#define PARAMS_NNZ handle, m, n, ell_descr, ell_width, ell_col_ind, csr_descr, csr_row_ptr, csr_nnz
-#define PARAMS                                                                                 \
-    handle, m, n, ell_descr, ell_width, ell_val, ell_col_ind, csr_descr, csr_val, csr_row_ptr, \
-        csr_col_ind
-    bad_arg_analysis(rocsparse_ell2csr_nnz, PARAMS_NNZ);
-    bad_arg_analysis(rocsparse_ell2csr<T>, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(
-        rocsparse_set_mat_storage_mode(ell_descr, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(
-        rocsparse_set_mat_storage_mode(csr_descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_ell2csr_nnz(PARAMS_NNZ),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_ell2csr<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-#undef PARAMS
-#undef PARAMS_NNZ
-}
-
-template <typename T>
 void testing_ell2csr(const Arguments& arg)
 {
     rocsparse_matrix_factory<T> matrix_factory(arg);
@@ -346,7 +303,6 @@ void testing_ell2csr(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_ell2csr_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_ell2csr<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

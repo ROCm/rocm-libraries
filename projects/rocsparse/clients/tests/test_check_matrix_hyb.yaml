@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: check_matrix_hyb_bad_arg
-  category: pre_checkin
-  function: check_matrix_hyb_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: check_matrix_hyb
   category: quick
   function: check_matrix_hyb

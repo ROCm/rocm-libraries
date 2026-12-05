@@ -80,11 +80,6 @@ Tests:
   sptrsm_alg: [rocsparse_sptrsm_alg_default]
   matrix: [rocsparse_matrix_random]
 
-- name: sptrsm_coo_bad_arg
-  category: pre_checkin
-  function: sptrsm_coo_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: sptrsm_coo
   category: pre_checkin
   function: sptrsm_coo

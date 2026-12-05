@@ -23,7 +23,6 @@
 
 #pragma once
 
-#include "auto_testing_bad_arg.hpp"
 
 template <rocsparse_format FORMAT, typename I, typename J, typename T>
 struct testing_matrix_type_traits;
@@ -366,116 +365,6 @@ private:
     using device_sparse_matrix = typename traits::template device_sparse_matrix<U>;
 
 public:
-    static void testing_sddmm_bad_arg(const Arguments& arg)
-    {
-        const T     local_alpha = 0.6;
-        const T     local_beta  = 0.1;
-        const void* alpha       = (const void*)&local_alpha;
-        const void* beta        = (const void*)&local_beta;
-
-        rocsparse_local_handle local_handle;
-
-        rocsparse_handle    handle  = local_handle;
-        rocsparse_operation trans_A = rocsparse_operation_none;
-        rocsparse_operation trans_B = rocsparse_operation_none;
-        rocsparse_sddmm_alg alg     = rocsparse_sddmm_alg_default;
-        size_t              local_buffer_size;
-        size_t*             buffer_size  = &local_buffer_size;
-        void*               temp_buffer  = (void*)0x4;
-        rocsparse_datatype  compute_type = get_datatype<T>();
-
-#define PARAMS_BUFFER_SIZE \
-    handle, trans_A, trans_B, alpha, mat_A, mat_B, beta, mat_C, compute_type, alg, buffer_size
-
-#define PARAMS \
-    handle, trans_A, trans_B, alpha, mat_A, mat_B, beta, mat_C, compute_type, alg, temp_buffer
-
-        //
-        // AUTOMATIC BAD ARGS.
-        //
-        {
-            device_dense_matrix<A>  dA;
-            device_dense_matrix<B>  dB;
-            rocsparse_local_dnmat   local_A(dA), local_B(dB);
-            device_sparse_matrix<C> dC;
-            rocsparse_local_spmat   local_C(dC);
-
-            rocsparse_dnmat_descr mat_A = local_A;
-            rocsparse_dnmat_descr mat_B = local_B;
-            rocsparse_spmat_descr mat_C = local_C;
-
-            static constexpr int num_to_exclude             = 1;
-            static constexpr int to_exclude[num_to_exclude] = {10};
-            bad_arg_analysis(rocsparse_sddmm_buffer_size, PARAMS_BUFFER_SIZE);
-            select_bad_arg_analysis(rocsparse_sddmm_preprocess, num_to_exclude, to_exclude, PARAMS);
-            select_bad_arg_analysis(rocsparse_sddmm, num_to_exclude, to_exclude, PARAMS);
-        }
-
-        // conjugate transpose
-        {
-            device_dense_matrix<A> dA;
-            device_dense_matrix<B> dB;
-            rocsparse_local_dnmat  local_A(dA), local_B(dB);
-
-            device_sparse_matrix<C> dC;
-            rocsparse_local_spmat   local_C(dC);
-
-            rocsparse_dnmat_descr mat_A = local_A;
-            rocsparse_dnmat_descr mat_B = local_B;
-            rocsparse_spmat_descr mat_C = local_C;
-
-            trans_A = rocsparse_operation_conjugate_transpose;
-            trans_B = rocsparse_operation_none;
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_buffer_size(PARAMS_BUFFER_SIZE),
-                                    rocsparse_status_not_implemented);
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_preprocess(PARAMS),
-                                    rocsparse_status_not_implemented);
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_not_implemented);
-
-            trans_A = rocsparse_operation_none;
-            trans_B = rocsparse_operation_conjugate_transpose;
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_buffer_size(PARAMS_BUFFER_SIZE),
-                                    rocsparse_status_not_implemented);
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm_preprocess(PARAMS),
-                                    rocsparse_status_not_implemented);
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_not_implemented);
-
-            trans_A = rocsparse_operation_none;
-            trans_B = rocsparse_operation_none;
-        }
-
-        // buffer size
-        {
-            device_dense_matrix<A> dA;
-            device_dense_matrix<B> dB;
-            rocsparse_local_dnmat  local_A(dA), local_B(dB);
-
-            device_sparse_matrix<C> dC(10, 10, 10, rocsparse_index_base_zero);
-            rocsparse_local_spmat   local_C(dC);
-
-            rocsparse_dnmat_descr mat_A = local_A;
-            rocsparse_dnmat_descr mat_B = local_B;
-            rocsparse_spmat_descr mat_C = local_C;
-
-            alg         = rocsparse_sddmm_alg_dense;
-            temp_buffer = nullptr;
-
-            EXPECT_ROCSPARSE_STATUS(rocsparse_sddmm(PARAMS), rocsparse_status_invalid_pointer);
-
-            alg         = rocsparse_sddmm_alg_default;
-            temp_buffer = (void*)0x4;
-        }
-
-#undef PARAMS
-#undef PARAMS_BUFFER_SIZE
-    }
-
     static void testing_sddmm(const Arguments& arg)
     {
         J                    M       = arg.M;

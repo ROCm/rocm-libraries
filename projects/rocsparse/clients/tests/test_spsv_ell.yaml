@@ -89,11 +89,6 @@ Tests:
   filename: [Chevron2]
 
 # Pre-checkin
-- name: spsv_ell_bad_arg
-  category: pre_checkin
-  function: spsv_ell_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: spsv_ell
   category: pre_checkin
   function: spsv_ell

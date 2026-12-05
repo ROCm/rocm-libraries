@@ -27,7 +27,5 @@
 #include "rocsparse_arguments.hpp"
 
 template <typename T>
-void testing_csritilu0_bad_arg(const Arguments& arg);
-template <typename T>
 void testing_csritilu0(const Arguments& arg);
 void testing_csritilu0_extra(const Arguments& arg);

@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_hybmv_bad_arg(const Arguments& arg);
 void testing_hybmv_extra(const Arguments& arg);
 template <typename T>
 void testing_hybmv(const Arguments& arg);

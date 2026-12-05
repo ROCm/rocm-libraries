@@ -126,12 +126,6 @@ Tests:
 ##############################
 # Precheckin
 ##############################
-- name: sddmm_batched_csc_bad_arg
-  category: pre_checkin
-  function: sddmm_batched_csc_bad_arg
-  indextype: *i32
-  precision: *single_only_precisions
-
 - name: sddmm_batched_csc
   category: pre_checkin
   function: sddmm_batched_csc

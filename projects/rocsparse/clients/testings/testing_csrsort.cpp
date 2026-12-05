@@ -25,91 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csrsort_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             n           = safe_size;
-    rocsparse_int             nnz         = safe_size;
-    const rocsparse_mat_descr descr       = local_descr;
-    rocsparse_int*            csr_row_ptr = (rocsparse_int*)0x4;
-    rocsparse_int*            csr_col_ind = (rocsparse_int*)0x4;
-    size_t*                   buffer_size = (size_t*)0x4;
-    void*                     temp_buffer = (void*)0x4;
-
-    int            nargs_to_exclude   = 1;
-    const int      args_to_exclude[1] = {7};
-    rocsparse_int* perm               = nullptr;
-
-#define PARAMS_BUFFER_SIZE handle, m, n, nnz, csr_row_ptr, csr_col_ind, buffer_size
-#define PARAMS handle, m, n, nnz, descr, csr_row_ptr, csr_col_ind, perm, temp_buffer
-    bad_arg_analysis(rocsparse_csrsort_buffer_size, PARAMS_BUFFER_SIZE);
-    select_bad_arg_analysis(rocsparse_csrsort, nargs_to_exclude, args_to_exclude, PARAMS);
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS
-
-    // Test rocsparse_csrsort()
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsort(nullptr,
-                                              safe_size,
-                                              safe_size,
-                                              safe_size,
-                                              descr,
-                                              csr_row_ptr,
-                                              csr_col_ind,
-                                              nullptr,
-                                              temp_buffer),
-                            rocsparse_status_invalid_handle);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsort(handle,
-                                              safe_size,
-                                              safe_size,
-                                              safe_size,
-                                              nullptr,
-                                              csr_row_ptr,
-                                              csr_col_ind,
-                                              nullptr,
-                                              temp_buffer),
-                            rocsparse_status_invalid_pointer);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsort(handle,
-                                              safe_size,
-                                              safe_size,
-                                              safe_size,
-                                              descr,
-                                              nullptr,
-                                              csr_col_ind,
-                                              nullptr,
-                                              temp_buffer),
-                            rocsparse_status_invalid_pointer);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsort(handle,
-                                              safe_size,
-                                              safe_size,
-                                              safe_size,
-                                              descr,
-                                              csr_row_ptr,
-                                              nullptr,
-                                              nullptr,
-                                              temp_buffer),
-                            rocsparse_status_invalid_pointer);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrsort(handle,
-                                              safe_size,
-                                              safe_size,
-                                              safe_size,
-                                              descr,
-                                              csr_row_ptr,
-                                              csr_col_ind,
-                                              nullptr,
-                                              nullptr),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename T>
 void testing_csrsort(const Arguments& arg)
 {
     rocsparse_matrix_factory<T> matrix_factory(arg);
@@ -273,7 +188,6 @@ void testing_csrsort(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_csrsort_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csrsort<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

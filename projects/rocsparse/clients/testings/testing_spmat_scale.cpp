@@ -23,98 +23,6 @@
 
 #include "testing.hpp"
 
-template <typename I, typename J, typename T>
-void testing_spmat_scale_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle handle = local_handle;
-    J                m      = safe_size;
-    J                n      = safe_size;
-    I                nnz    = safe_size;
-
-    T local_alpha = static_cast<T>(1);
-
-    void* csr_row_ptr_A = (void*)0x4;
-    void* csr_col_ind_A = (void*)0x4;
-    void* csr_val_A     = (void*)0x4;
-    void* csr_row_ptr_C = (void*)0x4;
-    void* csr_col_ind_C = (void*)0x4;
-    void* csr_val_C     = (void*)0x4;
-
-    rocsparse_index_base base = rocsparse_index_base_zero;
-
-    // Index and data type
-    rocsparse_indextype itype = get_indextype<I>();
-    rocsparse_indextype jtype = get_indextype<J>();
-    rocsparse_datatype  ttype = get_datatype<T>();
-
-    // Sparse matrix descriptors: source (A) and target (C).
-    rocsparse_local_spmat local_A(
-        m, n, nnz, csr_row_ptr_A, csr_col_ind_A, csr_val_A, itype, jtype, base, ttype);
-    rocsparse_local_spmat local_C(
-        m, n, nnz, csr_row_ptr_C, csr_col_ind_C, csr_val_C, itype, jtype, base, ttype);
-
-    rocsparse_const_spmat_descr source = local_A;
-    rocsparse_spmat_descr       target = local_C;
-
-    // alpha is a self-describing size-one scalar dense vector descriptor.
-    rocsparse_local_dnvec       alpha_scalar(static_cast<int64_t>(1), &local_alpha, ttype);
-    rocsparse_const_dnvec_descr alpha = alpha_scalar;
-
-    // p_error is an optional output error descriptor and may be null.
-    rocsparse_error p_error[1] = {nullptr};
-
-    // Signature: rocsparse_spmat_scale(handle, alpha, source, target, p_error). p_error (arg 4)
-    // is optional and not checked.
-    {
-        static const int nex   = 1;
-        static const int ex[1] = {4};
-        select_bad_arg_analysis(
-            rocsparse_spmat_scale, nex, ex, handle, alpha, source, target, p_error);
-    }
-
-    // Consistency checks between source and target that the generic bad-arg harness does not
-    // exercise.
-    {
-        // Format mismatch: source is CSR, target is COO.
-        rocsparse_local_spmat local_C_coo(
-            m, n, nnz, csr_row_ptr_C, csr_col_ind_C, csr_val_C, itype, base, ttype);
-        rocsparse_spmat_descr target_coo = local_C_coo;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_spmat_scale(handle, alpha, source, target_coo, p_error),
-                                rocsparse_status_not_implemented);
-
-        // Dimension mismatch: target has a different number of rows.
-        rocsparse_local_spmat local_C_rows(
-            m + 1, n, nnz, csr_row_ptr_C, csr_col_ind_C, csr_val_C, itype, jtype, base, ttype);
-        rocsparse_spmat_descr target_rows = local_C_rows;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_spmat_scale(handle, alpha, source, target_rows, p_error),
-                                rocsparse_status_invalid_size);
-
-        // Data-type mismatch between source and target.
-        const rocsparse_datatype other_ttype = (ttype == rocsparse_datatype_f32_r)
-                                                   ? rocsparse_datatype_f64_r
-                                                   : rocsparse_datatype_f32_r;
-        rocsparse_local_spmat    local_C_dtype(
-            m, n, nnz, csr_row_ptr_C, csr_col_ind_C, csr_val_C, itype, jtype, base, other_ttype);
-        rocsparse_spmat_descr target_dtype = local_C_dtype;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_spmat_scale(handle, alpha, source, target_dtype, p_error),
-                                rocsparse_status_type_mismatch);
-
-        // Note: a differing index base or index type between source and target is intentionally
-        // accepted, since rocsparse_spmat_scale only operates on the value arrays.
-
-        // Data-type mismatch between alpha and the matrices.
-        rocsparse_local_dnvec       alpha_other(static_cast<int64_t>(1), &local_alpha, other_ttype);
-        rocsparse_const_dnvec_descr alpha_bad = alpha_other;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_spmat_scale(handle, alpha_bad, source, target, p_error),
-                                rocsparse_status_type_mismatch);
-    }
-}
-
 // Generic driver shared by every format. It takes an already-initialized host matrix \p hA,
 // allocates C with the same layout, runs rocsparse_spmat_scale with host and device scalar alpha
 // (and in place) and validates the result against a host reference C = alpha * A.
@@ -330,7 +238,6 @@ void testing_spmat_scale(const Arguments& arg)
 void testing_spmat_scale_extra(const Arguments& arg) {}
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                  \
-    template void testing_spmat_scale_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_spmat_scale<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

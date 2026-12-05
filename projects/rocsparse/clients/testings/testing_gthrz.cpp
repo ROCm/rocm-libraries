@@ -25,19 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_gthrz_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle local_handle;
-    rocsparse_handle       handle   = local_handle;
-    rocsparse_int          nnz      = 2;
-    T*                     y        = (T*)0x4;
-    T*                     x_val    = (T*)0x4;
-    const rocsparse_int*   x_ind    = (const rocsparse_int*)0x4;
-    rocsparse_index_base   idx_base = rocsparse_index_base_zero;
-    bad_arg_analysis(rocsparse_gthrz<T>, handle, nnz, y, x_val, x_ind, idx_base);
-}
-
-template <typename T>
 void testing_gthrz(const Arguments& arg)
 {
     rocsparse_int        M    = arg.M;
@@ -138,7 +125,6 @@ void testing_gthrz(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_gthrz_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gthrz<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

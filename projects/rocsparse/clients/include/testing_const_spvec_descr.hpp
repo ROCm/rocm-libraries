@@ -27,8 +27,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename T>
-void testing_const_spvec_descr_bad_arg(const Arguments& arg);
 void testing_const_spvec_descr_extra(const Arguments& arg);
 template <typename I, typename T>
 void testing_const_spvec_descr(const Arguments& arg);

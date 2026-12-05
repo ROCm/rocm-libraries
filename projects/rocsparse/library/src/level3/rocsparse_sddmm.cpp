@@ -1456,6 +1456,14 @@ try
              || alg != rocsparse_sddmm_alg_default)),
         rocsparse_status_not_implemented);
 
+    // The temporary buffer is only used by the deprecated dense algorithm, which stores C as
+    // a dense matrix in it (see rocsparse_sddmm_buffer_size).
+    ROCSPARSE_CHECKARG(10,
+                       temp_buffer,
+                       (alg == deprecated_rocsparse_sddmm_alg_dense && mat_C->nnz > 0
+                        && temp_buffer == nullptr),
+                       rocsparse_status_invalid_pointer);
+
     if(mat_C->nnz == 0)
     {
         return rocsparse_status_success;

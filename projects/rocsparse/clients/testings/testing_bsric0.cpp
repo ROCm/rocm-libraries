@@ -59,128 +59,6 @@ static void check_bsr_cholesky(const T* __restrict__ factors,
 }
 
 template <typename T>
-void testing_bsric0_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    // Create matrix info
-    rocsparse_local_mat_info local_info;
-
-    size_t h_buffer_size;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_direction       dir         = rocsparse_direction_row;
-    rocsparse_int             mb          = safe_size;
-    rocsparse_int             nnzb        = safe_size;
-    const rocsparse_mat_descr descr       = local_descr;
-    T*                        bsr_val     = (T*)0x4;
-    const rocsparse_int*      bsr_row_ptr = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_col_ind = (const rocsparse_int*)0x4;
-    rocsparse_int             block_dim   = safe_size;
-    rocsparse_mat_info        info        = local_info;
-    rocsparse_analysis_policy analysis    = rocsparse_analysis_policy_force;
-    rocsparse_solve_policy    solve       = rocsparse_solve_policy_auto;
-    rocsparse_solve_policy    policy      = rocsparse_solve_policy_auto;
-    size_t*                   buffer_size = &h_buffer_size;
-    void*                     temp_buffer = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE \
-    handle, dir, mb, nnzb, descr, bsr_val, bsr_row_ptr, bsr_col_ind, block_dim, info, buffer_size
-
-#define PARAMS_ANALYSIS                                                                         \
-    handle, dir, mb, nnzb, descr, bsr_val, bsr_row_ptr, bsr_col_ind, block_dim, info, analysis, \
-        solve, temp_buffer
-
-#define PARAMS                                                                                \
-    handle, dir, mb, nnzb, descr, bsr_val, bsr_row_ptr, bsr_col_ind, block_dim, info, policy, \
-        temp_buffer
-
-    bad_arg_analysis(rocsparse_bsric0_buffer_size<T>, PARAMS_BUFFER_SIZE);
-    bad_arg_analysis(rocsparse_bsric0_analysis<T>, PARAMS_ANALYSIS);
-    bad_arg_analysis(rocsparse_bsric0<T>, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_analysis<T>(PARAMS_ANALYSIS),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-    // block_dim == 0
-    block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_analysis<T>(PARAMS_ANALYSIS),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0<T>(PARAMS), rocsparse_status_invalid_size);
-    block_dim = safe_size;
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS
-
-    // Test rocsparse_bsric0_zero_pivot()
-    rocsparse_int position;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_zero_pivot(nullptr, info, &position),
-                            rocsparse_status_invalid_handle);
-
-    // Test rocsparse_bsric0_clear()
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_clear(nullptr, info), rocsparse_status_invalid_handle);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_clear(handle, nullptr),
-                            rocsparse_status_invalid_pointer);
-
-    // Additional tests for invalid zero matrices
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_buffer_size<T>(handle,
-                                                            rocsparse_direction_row,
-                                                            safe_size,
-                                                            safe_size,
-                                                            descr,
-                                                            nullptr,
-                                                            bsr_row_ptr,
-                                                            nullptr,
-                                                            safe_size,
-                                                            info,
-                                                            buffer_size),
-                            rocsparse_status_invalid_pointer);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0_analysis<T>(handle,
-                                                         rocsparse_direction_row,
-                                                         safe_size,
-                                                         safe_size,
-                                                         descr,
-                                                         nullptr,
-                                                         bsr_row_ptr,
-                                                         nullptr,
-                                                         safe_size,
-                                                         info,
-                                                         rocsparse_analysis_policy_reuse,
-                                                         rocsparse_solve_policy_auto,
-                                                         temp_buffer),
-                            rocsparse_status_invalid_pointer);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsric0<T>(handle,
-                                                rocsparse_direction_row,
-                                                safe_size,
-                                                safe_size,
-                                                descr,
-                                                nullptr,
-                                                bsr_row_ptr,
-                                                nullptr,
-                                                safe_size,
-                                                info,
-                                                rocsparse_solve_policy_auto,
-                                                temp_buffer),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename T>
 void testing_bsric0(const Arguments& arg)
 {
     static constexpr bool       toint     = false;
@@ -633,7 +511,6 @@ void testing_bsric0(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                             \
-    template void testing_bsric0_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_bsric0<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

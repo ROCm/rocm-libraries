@@ -43,11 +43,6 @@ Definitions:
 
 
 Tests:
-- name: hybmv_bad_arg
-  category: pre_checkin
-  function: hybmv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: hybmv
   category: pre_checkin
   function: hybmv

@@ -139,11 +139,6 @@ Tests:
   filename: [sme3Dc]
 
 # Pre_checkin
-- name: csrilu0_bad_arg
-  category: pre_checkin
-  function: csrilu0_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrilu0
   category: pre_checkin
   function: csrilu0

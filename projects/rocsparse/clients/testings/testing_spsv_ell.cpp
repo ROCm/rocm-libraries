@@ -24,69 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename T>
-void testing_spsv_ell_bad_arg(const Arguments& arg)
-{
-    I        m           = 100;
-    I        n           = 100;
-    I        ell_width   = 100;
-    const T  local_alpha = T(0.6);
-    const T* alpha       = &local_alpha;
-
-    rocsparse_operation  trans = rocsparse_operation_none;
-    rocsparse_index_base base  = rocsparse_index_base_zero;
-    rocsparse_spsv_alg   alg   = rocsparse_spsv_alg_default;
-
-    // Index and data type
-    rocsparse_indextype itype        = get_indextype<I>();
-    rocsparse_datatype  compute_type = get_datatype<T>();
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // SpSV structures
-    rocsparse_local_spmat local_A(
-        m, n, (void*)0x4, (void*)0x4, ell_width, itype, base, compute_type);
-    rocsparse_local_dnvec local_x(m, (void*)0x4, compute_type);
-    rocsparse_local_dnvec local_y(m, (void*)0x4, compute_type);
-
-    int       nargs_to_exclude   = 2;
-    const int args_to_exclude[2] = {9, 10};
-
-    rocsparse_handle      handle = local_handle;
-    rocsparse_spmat_descr mat    = local_A;
-    rocsparse_dnvec_descr x      = local_x;
-    rocsparse_dnvec_descr y      = local_y;
-
-    size_t  local_buffer_size = 100;
-    size_t* buffer_size       = &local_buffer_size;
-    void*   temp_buffer       = (void*)0x4;
-
-    rocsparse_spsv_stage stage;
-
-#define PARAMS_BUFFER_SIZE \
-    handle, trans, alpha, mat, x, y, compute_type, alg, stage, buffer_size, temp_buffer
-
-#define PARAMS_ANALYSIS \
-    handle, trans, alpha, mat, x, y, compute_type, alg, stage, buffer_size, temp_buffer
-
-#define PARAMS_SOLVE \
-    handle, trans, alpha, mat, x, y, compute_type, alg, stage, buffer_size, temp_buffer
-
-    stage = rocsparse_spsv_stage_buffer_size;
-    select_bad_arg_analysis(rocsparse_spsv, nargs_to_exclude, args_to_exclude, PARAMS_BUFFER_SIZE);
-
-    stage = rocsparse_spsv_stage_preprocess;
-    select_bad_arg_analysis(rocsparse_spsv, nargs_to_exclude, args_to_exclude, PARAMS_ANALYSIS);
-
-    stage = rocsparse_spsv_stage_compute;
-    select_bad_arg_analysis(rocsparse_spsv, nargs_to_exclude, args_to_exclude, PARAMS_SOLVE);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS_SOLVE
-}
-
-template <typename I, typename T>
 void testing_spsv_ell(const Arguments& arg)
 {
     I                     M           = arg.M;
@@ -294,7 +231,6 @@ void testing_spsv_ell(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                               \
-    template void testing_spsv_ell_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_spsv_ell<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

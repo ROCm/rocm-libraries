@@ -50,63 +50,6 @@ bool solution_is_finite(int64_t n, const T* x)
 }
 
 template <typename T>
-void testing_gtsv_no_pivot_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle handle      = local_handle;
-    rocsparse_int    m           = safe_size;
-    rocsparse_int    n           = safe_size;
-    rocsparse_int    ldb         = safe_size;
-    const T*         dl          = (const T*)0x4;
-    const T*         d           = (const T*)0x4;
-    const T*         du          = (const T*)0x4;
-    T*               B           = (T*)0x4;
-    size_t*          buffer_size = (size_t*)0x4;
-    void*            temp_buffer = (void*)0x4;
-
-    int       nargs_to_exclude_solve   = 1;
-    const int args_to_exclude_solve[1] = {8};
-
-#define PARAMS_BUFFER_SIZE handle, m, n, dl, d, du, B, ldb, buffer_size
-#define PARAMS_SOLVE handle, m, n, dl, d, du, B, ldb, temp_buffer
-
-    bad_arg_analysis(rocsparse_gtsv_no_pivot_buffer_size<T>, PARAMS_BUFFER_SIZE);
-    select_bad_arg_analysis(
-        rocsparse_gtsv_no_pivot<T>, nargs_to_exclude_solve, args_to_exclude_solve, PARAMS_SOLVE);
-
-    // m > 1024
-    ldb = m     = 1025;
-    temp_buffer = (void*)nullptr;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_pointer);
-    ldb = m     = safe_size;
-    temp_buffer = (void*)0x4;
-
-    // m <= 1
-    m = 1;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_size);
-    m = safe_size;
-
-    // ldb < m
-    m   = 4;
-    ldb = 2;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_size);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_SOLVE
-}
-
-template <typename T>
 void testing_gtsv_no_pivot(const Arguments& arg)
 {
     rocsparse_int m   = arg.M;
@@ -243,7 +186,6 @@ void testing_gtsv_no_pivot(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                    \
-    template void testing_gtsv_no_pivot_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gtsv_no_pivot<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_csrmv_managed_bad_arg(const Arguments& arg);
 void testing_csrmv_managed_extra(const Arguments& arg);
 template <typename T>
 void testing_csrmv_managed(const Arguments& arg);

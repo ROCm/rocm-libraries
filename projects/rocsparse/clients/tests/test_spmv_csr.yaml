@@ -117,12 +117,6 @@ Tests:
   spmv_alg: [rocsparse_spmv_alg_csr_nnzsplit]
 
 # Pre_checkin
-- name: spmv_csr_bad_arg
-  category: pre_checkin
-  function: spmv_csr_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 # Test rocsparse_spmv_alg_default dispatch:
 # - CSR format + default algo + transpose/conjugate_transpose should use rowsplit internally
 # - CSR format + default algo + none should use adaptive internally

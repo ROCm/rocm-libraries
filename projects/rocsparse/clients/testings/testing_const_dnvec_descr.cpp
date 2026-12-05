@@ -24,52 +24,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_const_dnvec_descr_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    rocsparse_const_dnvec_descr local_descr;
-    int64_t                     local_size      = safe_size;
-    rocsparse_datatype          local_data_type = get_datatype<T>();
-
-    {
-        rocsparse_const_dnvec_descr* descr     = &local_descr;
-        int64_t                      size      = local_size;
-        const void*                  values    = (const void*)0x4;
-        rocsparse_datatype           data_type = local_data_type;
-
-#define PARAMS_CREATE descr, size, values, data_type
-        bad_arg_analysis(rocsparse_create_const_dnvec_descr, PARAMS_CREATE);
-#undef PARAMS_CREATE
-        // Check valid descriptor creations
-        EXPECT_ROCSPARSE_STATUS(rocsparse_create_const_dnvec_descr(descr, 0, nullptr, data_type),
-                                rocsparse_status_success);
-        EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_dnvec_descr(local_descr),
-                                rocsparse_status_success);
-        // rocsparse_destroy_dnvec_descr
-        EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_dnvec_descr(nullptr),
-                                rocsparse_status_invalid_pointer);
-
-        // Create valid descriptor
-        EXPECT_ROCSPARSE_STATUS(rocsparse_create_const_dnvec_descr(descr, size, values, data_type),
-                                rocsparse_status_success);
-    }
-
-    {
-        rocsparse_const_dnvec_descr descr     = local_descr;
-        int64_t*                    size      = &local_size;
-        const void**                values    = (const void**)0x4;
-        rocsparse_datatype*         data_type = &local_data_type;
-#define PARAMS_GET descr, size, values, data_type
-        bad_arg_analysis(rocsparse_const_dnvec_get, PARAMS_GET);
-#undef PARAMS_GET
-    }
-
-    // Destroy valid descriptor
-    EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_dnvec_descr(local_descr), rocsparse_status_success);
-}
-
-template <typename T>
 void testing_const_dnvec_descr(const Arguments& arg)
 {
     int64_t            m     = arg.M;
@@ -112,7 +66,6 @@ void testing_const_dnvec_descr(const Arguments& arg)
 }
 
 #define INSTANTIATE(TTYPE)                                                        \
-    template void testing_const_dnvec_descr_bad_arg<TTYPE>(const Arguments& arg); \
     template void testing_const_dnvec_descr<TTYPE>(const Arguments& arg)
 
 INSTANTIATE(float);

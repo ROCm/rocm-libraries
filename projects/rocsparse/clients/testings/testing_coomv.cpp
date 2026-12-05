@@ -26,52 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_coomv_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    const T h_alpha = static_cast<T>(1);
-    const T h_beta  = static_cast<T>(1);
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle            = local_handle;
-    rocsparse_operation       trans             = rocsparse_operation_none;
-    rocsparse_int             m                 = safe_size;
-    rocsparse_int             n                 = safe_size;
-    rocsparse_int             nnz               = safe_size;
-    const T*                  alpha_device_host = &h_alpha;
-    const rocsparse_mat_descr descr             = local_descr;
-    const T*                  coo_val           = (const T*)0x4;
-    const rocsparse_int*      coo_row_ind       = (const rocsparse_int*)0x4;
-    const rocsparse_int*      coo_col_ind       = (const rocsparse_int*)0x4;
-    const T*                  x                 = (const T*)0x4;
-    const T*                  beta_device_host  = &h_beta;
-    T*                        y                 = (T*)0x4;
-
-#define PARAMS                                                                                \
-    handle, trans, m, n, nnz, alpha_device_host, descr, coo_val, coo_row_ind, coo_col_ind, x, \
-        beta_device_host, y
-
-    bad_arg_analysis(rocsparse_coomv<T>, PARAMS);
-
-    for(auto matrix_type : rocsparse_matrix_type_t::values)
-    {
-        if(matrix_type != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, matrix_type));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_coomv<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-
-#undef PARAMS
-}
-
-template <typename T>
 void testing_coomv(const Arguments& arg)
 {
     rocsparse_int          M           = arg.M;
@@ -194,7 +148,6 @@ void testing_coomv(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_coomv_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_coomv<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

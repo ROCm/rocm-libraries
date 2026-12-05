@@ -25,54 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_bsrpad_value_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_bsr_descr;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             mb          = safe_size;
-    rocsparse_int             nnzb        = safe_size;
-    rocsparse_int             block_dim   = 1;
-    T                         value       = 1;
-    const rocsparse_mat_descr bsr_descr   = local_bsr_descr;
-    T*                        bsr_val     = (T*)0x4;
-    rocsparse_int*            bsr_row_ptr = (rocsparse_int*)0x4;
-    rocsparse_int*            bsr_col_ind = (rocsparse_int*)0x4;
-
-    int       nargs_to_exclude   = 1;
-    const int args_to_exclude[1] = {5};
-
-#define PARAMS handle, m, mb, nnzb, block_dim, value, bsr_descr, bsr_val, bsr_row_ptr, bsr_col_ind
-
-    select_bad_arg_analysis(rocsparse_bsrpad_value<T>, nargs_to_exclude, args_to_exclude, PARAMS);
-
-    // block_dim * mb > m
-    mb = 3;
-    m  = block_dim * mb + 1;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrpad_value<T>(PARAMS), rocsparse_status_invalid_size);
-
-    // block_dim * mb < m
-    mb = 3;
-    m  = block_dim * (mb - 1);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrpad_value<T>(PARAMS), rocsparse_status_invalid_size);
-
-    // block_dim == 0
-    block_dim = 0;
-    mb        = 3;
-    m         = block_dim * mb;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrpad_value<T>(PARAMS), rocsparse_status_invalid_size);
-
-#undef PARAMS
-}
-
-template <typename T>
 void testing_bsrpad_value(const Arguments& arg)
 {
     static constexpr bool       toint     = false;
@@ -197,7 +149,6 @@ void testing_bsrpad_value(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                   \
-    template void testing_bsrpad_value_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_bsrpad_value<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

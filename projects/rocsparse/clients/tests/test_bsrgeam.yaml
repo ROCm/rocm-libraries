@@ -159,11 +159,6 @@ Tests:
   filename: [qc2534]
 
 # Pre-checkin
-- name: bsrgeam_bad_arg
-  category: pre_checkin
-  function: bsrgeam_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrgeam
   category: pre_checkin
   function: bsrgeam

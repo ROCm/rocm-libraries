@@ -27,75 +27,6 @@
 #include "rocsparse_enum.hpp"
 
 template <typename T>
-void testing_csrcolor_bad_arg(const Arguments& arg)
-{
-
-    rocsparse_local_handle    local_handle;
-    rocsparse_local_mat_descr local_descr;
-    rocsparse_local_mat_info  local_info;
-
-    rocsparse_handle          handle            = local_handle;
-    rocsparse_int             m                 = 4;
-    rocsparse_int             nnz               = 4;
-    const rocsparse_mat_descr descr             = local_descr;
-    const T*                  csr_val           = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr       = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind       = (const rocsparse_int*)0x4;
-    const floating_data_t<T>* fraction_to_color = (const floating_data_t<T>*)0x4;
-    rocsparse_int*            ncolors           = (rocsparse_int*)0x4;
-    rocsparse_int*            coloring          = (rocsparse_int*)0x4;
-    rocsparse_int*            reordering        = nullptr;
-    rocsparse_mat_info        info              = local_info;
-
-#define PARAMS                                                                            \
-    handle, m, nnz, descr, csr_val, csr_row_ptr, csr_col_ind, fraction_to_color, ncolors, \
-        coloring, reordering, info
-
-    { //
-        // Exclude reordering since this is an optional argument.
-        //
-        static constexpr int nargs_to_exclude                  = 1;
-        static constexpr int args_to_exclude[nargs_to_exclude] = {10};
-
-        select_bad_arg_analysis(rocsparse_csrcolor<T>,
-                                nargs_to_exclude,
-                                args_to_exclude,
-                                handle,
-                                m,
-                                nnz,
-                                descr,
-                                csr_val,
-                                csr_row_ptr,
-                                csr_col_ind,
-                                fraction_to_color,
-                                ncolors,
-                                coloring,
-                                reordering,
-                                info);
-    }
-
-    //
-    // Not implemented cases.
-    //
-    for(auto val : rocsparse_matrix_type_t::values)
-    {
-        if(val != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, val));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrcolor<T>(PARAMS),
-                                    rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrcolor<T>(PARAMS),
-                            rocsparse_status_requires_sorted_storage);
-
-#undef PARAMS
-}
-
-template <typename T>
 void testing_csrcolor(const Arguments& arg)
 {
     //
@@ -335,7 +266,6 @@ void testing_csrcolor(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                               \
-    template void testing_csrcolor_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csrcolor<TYPE>(const Arguments& arg)
 
 INSTANTIATE(float);

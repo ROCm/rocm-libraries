@@ -23,7 +23,6 @@
 
 #pragma once
 
-#include "auto_testing_bad_arg.hpp"
 
 template <rocsparse_format FORMAT, typename I, typename J, typename T>
 struct testing_check_spmat_dispatch_traits;

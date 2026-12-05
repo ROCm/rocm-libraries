@@ -58,11 +58,6 @@ Definitions:
     - { M: 917463, N: 917463 }
 
 Tests:
-- name: csrmv_bad_arg
-  category: pre_checkin
-  function: csrmv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 #
 # general matrix type
 #

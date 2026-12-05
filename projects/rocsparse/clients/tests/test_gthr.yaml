@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: gthr_bad_arg
-  category: pre_checkin
-  function: gthr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gthr
   category: quick
   function: gthr

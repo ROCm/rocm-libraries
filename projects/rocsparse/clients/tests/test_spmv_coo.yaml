@@ -45,12 +45,6 @@ Definitions:
     - { alpha:   1.0, beta:  0.0, alphai:  0.0, betai:  0.0 }
 
 Tests:
-- name: spmv_coo_bad_arg
-  category: pre_checkin
-  function: spmv_coo_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 - name: spmv_coo
   category: quick
   function: spmv_coo

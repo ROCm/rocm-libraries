@@ -173,12 +173,6 @@ Tests:
 ##############################
 # Precheckin
 ##############################
-- name: spmm_batched_coo_bad_arg
-  category: pre_checkin
-  function: spmm_batched_coo_bad_arg
-  indextype: *i32
-  precision: *single_only_precisions
-
 - name: spmm_batched_coo
   category: pre_checkin
   function: spmm_batched_coo

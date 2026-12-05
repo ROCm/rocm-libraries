@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename T>
-void testing_dense_to_sparse_coo_bad_arg(const Arguments& arg);
 void testing_dense_to_sparse_coo_extra(const Arguments& arg);
 template <typename I, typename T>
 void testing_dense_to_sparse_coo(const Arguments& arg);

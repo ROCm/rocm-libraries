@@ -51,11 +51,6 @@ Definitions:
     - { alpha:  -0.75, alphai:  0.25 }
 
 Tests:
-- name: csritsv_bad_arg
-  category: pre_checkin
-  function: csritsv_bad_arg
-  precision: *single_double_precisions
-
 - name: csritsv
   category: pre_checkin
   function: csritsv

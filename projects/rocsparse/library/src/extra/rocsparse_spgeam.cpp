@@ -376,6 +376,7 @@ namespace rocsparse
                            rocsparse_status_invalid_pointer);
 
         ROCSPARSE_CHECKARG_ENUM(5, stage);
+        ROCSPARSE_CHECKARG_POINTER(6, buffer_size);
 
         ROCSPARSE_CHECKARG(2, mat_A, (mat_A->init == false), rocsparse_status_not_initialized);
         ROCSPARSE_CHECKARG(3, mat_B, (mat_B->init == false), rocsparse_status_not_initialized);

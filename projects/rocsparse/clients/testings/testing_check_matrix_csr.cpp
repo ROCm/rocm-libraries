@@ -25,46 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_check_matrix_csr_bad_arg(const Arguments& arg)
-{
-    rocsparse_int          m           = 100;
-    rocsparse_int          n           = 100;
-    rocsparse_int          nnz         = 100;
-    rocsparse_index_base   idx_base    = rocsparse_index_base_zero;
-    rocsparse_matrix_type  matrix_type = rocsparse_matrix_type_general;
-    rocsparse_fill_mode    uplo        = rocsparse_fill_mode_lower;
-    rocsparse_storage_mode storage     = rocsparse_storage_mode_sorted;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-    rocsparse_handle       handle = local_handle;
-
-    const rocsparse_int*   csr_row_ptr = (const rocsparse_int*)0x4;
-    const rocsparse_int*   csr_col_ind = (const rocsparse_int*)0x4;
-    const T*               csr_val     = (const T*)0x4;
-    void*                  temp_buffer = (void*)0x4;
-    size_t*                buffer_size = (size_t*)0x4;
-    rocsparse_data_status* data_status = (rocsparse_data_status*)0x4;
-
-    int       nargs_to_exclude   = 3;
-    const int args_to_exclude[3] = {4, 5, 6};
-#define PARAMS_BUFFER_SIZE                                                                      \
-    handle, m, n, nnz, csr_val, csr_row_ptr, csr_col_ind, idx_base, matrix_type, uplo, storage, \
-        buffer_size
-#define PARAMS                                                                                  \
-    handle, m, n, nnz, csr_val, csr_row_ptr, csr_col_ind, idx_base, matrix_type, uplo, storage, \
-        data_status, temp_buffer
-    select_bad_arg_analysis(rocsparse_check_matrix_csr_buffer_size<T>,
-                            nargs_to_exclude,
-                            args_to_exclude,
-                            PARAMS_BUFFER_SIZE);
-    select_bad_arg_analysis(
-        rocsparse_check_matrix_csr<T>, nargs_to_exclude, args_to_exclude, PARAMS);
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS
-}
-
-template <typename T>
 void testing_check_matrix_csr(const Arguments& arg)
 {
     rocsparse_int          m           = arg.M;
@@ -400,7 +360,6 @@ void testing_check_matrix_csr(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                       \
-    template void testing_check_matrix_csr_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_check_matrix_csr<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

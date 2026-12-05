@@ -25,26 +25,16 @@
 #include "testing_v2_spmv.hpp"
 
 template <typename I, typename J, typename A, typename X, typename Y, typename T>
-void testing_v2_spmv_csc_bad_arg(const Arguments& arg)
-{
-    testing_v2_spmv_dispatch<rocsparse_format_csc, I, J, A, X, Y, T>::testing_v2_spmv_bad_arg(arg);
-}
-
-template <typename I, typename J, typename A, typename X, typename Y, typename T>
 void testing_v2_spmv_csc(const Arguments& arg)
 {
     testing_v2_spmv_dispatch<rocsparse_format_csc, I, J, A, X, Y, T>::testing_v2_spmv(arg);
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                 \
-    template void testing_v2_spmv_csc_bad_arg<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
-        const Arguments& arg);                                                           \
     template void testing_v2_spmv_csc<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(         \
         const Arguments& arg)
 
 #define INSTANTIATE_MIXED(ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE)                      \
-    template void testing_v2_spmv_csc_bad_arg<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>( \
-        const Arguments& arg);                                                           \
     template void testing_v2_spmv_csc<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>(         \
         const Arguments& arg)
 

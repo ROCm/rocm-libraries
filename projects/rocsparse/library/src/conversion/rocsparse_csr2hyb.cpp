@@ -179,7 +179,7 @@ rocsparse_status rocsparse::csr2hyb_template(rocsparse_handle          handle,
     // Check user_ell_width
     if(partition_type == rocsparse_hyb_partition_user)
     {
-        // ELL width cannot be 0 or negative
+        // ELL width cannot be negative (0 is valid: the ELL part is then empty)
         if(user_ell_width < 0)
         {
             // LCOV_EXCL_START
