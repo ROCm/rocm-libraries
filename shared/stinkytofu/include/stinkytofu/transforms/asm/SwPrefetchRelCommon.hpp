@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "stinkytofu/Export.hpp"
@@ -141,17 +142,37 @@ STINKYTOFU_EXPORT int insertSwPrefetchLabelsDynamic(
     bool allowSwPrefetchInsertion,
     const char* debugPassTag = "SwInstructionPrefetchRelDynamicPass");
 
+/// Drops a per-BB-grid hint closer than minBytes to the previous emitted one, in layout order.
+struct SwPrefetchSpacing {
+    int64_t minBytes = 0;
+    int64_t lastInsertGlobal = -1;
+    int suppressed = 0;
+    bool tooClose(int64_t p) const {
+        return minBytes > 0 && lastInsertGlobal >= 0 && p >= lastInsertGlobal &&
+               p - lastInsertGlobal < minBytes;
+    }
+};
+
+/// Prefetches [0, min(windowBytes, kernel size)) before the entry block's first instruction.
+/// Returns the number of hints inserted.
+STINKYTOFU_EXPORT int insertSwPrefetchEntryWindow(
+    Function& func, GfxArchID archId, int64_t windowBytes,
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
+    std::ostream* dbgOut, const char* debugPassTag = "SwInstructionPrefetchRelDynamicPass");
+
 /// Alternate Phase-2 pipeline: same two-condition insert test (with **closed-left** match when
 /// `P == bbGridAnchorGlobal == layoutBefore` so `P_bb(0)==A==layoutStart` inserts **before** the
 /// first insn at the anchor), opcode, and getpc rules as `insertSwPrefetchLabelsDynamic`, but
 /// grid targets are **`bbGridAnchorGlobal + localK * kSwPrefetchSpacingBytes`** (anchor from
 /// `SwPrefetchRelPhase1Accum::firstPostCpLayoutByte`), not **`32640 + k * step`**. Phase 1 /
 /// `accumByte` unchanged. If `bbGridAnchorGlobal == kSwPrefetchNoPerBbGridAnchor`, inserts nothing.
+/// \p spacing  Minimum-spacing state shared across the blocks of one walk; nullptr = off.
 STINKYTOFU_EXPORT int insertSwPrefetchLabelsDynamicPerBbAnchor(
     BasicBlock& bb, int64_t blockGlobalByteOffset, int64_t bbEntryAccum, int64_t bbGridAnchorGlobal,
     int64_t kLocalNextIn, GfxArchID archId, std::ostream* dbgOut,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
     bool allowSwPrefetchInsertion,
-    const char* debugPassTag = "SwInstructionPrefetchRelDynamicPassPerBbAnchor");
+    const char* debugPassTag = "SwInstructionPrefetchRelDynamicPassPerBbAnchor",
+    SwPrefetchSpacing* spacing = nullptr);
 
 }  // namespace stinkytofu
