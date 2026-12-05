@@ -182,14 +182,14 @@ TEST_F(IntegrationGpuGfx950BatchnormInferAot, TheDocumentedRefusalsAreNotOffered
                            DataType::HALF));
 }
 
-TEST_F(IntegrationGpuGfx950BatchnormInferAot, MisalignedBuffersAreRefusedAtExecute)
+TEST_F(IntegrationGpuGfx950BatchnormInferAot, LaunchGuardsRefuseBadBuffersAndScalars)
 {
-    misalignedBuffersAreRefusedAtExecute(makeCase("Guard",
-                                                  Form::INFER_INV_VARIANCE,
-                                                  {32, 64, 28, 28},
-                                                  false,
-                                                  DataType::HALF,
-                                                  DataType::HALF));
+    launchGuardsRefuseBadBuffersAndScalars(makeCase("Guard",
+                                                    Form::INFER_VARIANCE_EPSILON,
+                                                    {32, 64, 28, 28},
+                                                    false,
+                                                    DataType::HALF,
+                                                    DataType::HALF));
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,

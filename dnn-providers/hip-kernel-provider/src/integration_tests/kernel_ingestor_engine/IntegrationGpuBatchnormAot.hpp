@@ -7,10 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -104,6 +106,8 @@ struct BnCase
     float looseness = 1.0F;
     /// The activations' strides when they are not the packed ones (a case the engines refuse).
     std::vector<int64_t> activationStridesOverride;
+    /// Epsilon and momentum supplied at execute (host scalars) instead of baked into the graph.
+    bool runtimeScalars = false;
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming) -- gtest customization point
@@ -228,9 +232,18 @@ inline void asOutput(const std::shared_ptr<TensorAttributes>& tensor,
         .set_output(true);
 }
 
+/// A scalar operand: @p v baked into the graph, or (@p runtime) an f32 the execute supplies.
 inline std::shared_ptr<TensorAttributes>
-    scalarTensor(int64_t uid, const std::string& name, double v)
+    scalarTensor(int64_t uid, const std::string& name, double v, bool runtime = false)
 {
+    if(runtime)
+    {
+        auto tensor = std::make_shared<TensorAttributes>();
+        tensor->set_uid(uid).set_name(name).set_dim({1}).set_stride({1}).set_data_type(
+            DataType::FLOAT);
+        tensor->set_as_runtime_parameter();
+        return tensor;
+    }
     auto tensor = std::make_shared<TensorAttributes>(v);
     tensor->set_uid(uid).set_name(name);
     return tensor;
@@ -291,7 +304,8 @@ inline BuiltGraph buildBatchnormGraph(const BnCase& testCase)
         }
         else
         {
-            const auto epsilon = scalarTensor(UID_EPSILON, "epsilon", 1e-5);
+            const auto epsilon
+                = scalarTensor(UID_EPSILON, "epsilon", 1e-5, testCase.runtimeScalars);
             y = graph.batchnorm_inference_variance_ext(
                 x, mean, stat, scale, bias, epsilon, BatchnormInferenceAttributesVarianceExt());
         }
@@ -301,7 +315,7 @@ inline BuiltGraph buildBatchnormGraph(const BnCase& testCase)
     {
         const auto bias = makeTensor(UID_BIAS, "bias", cDims, cStrides, f32);
         BatchnormAttributes attributes;
-        attributes.set_epsilon(scalarTensor(UID_EPSILON, "epsilon", 1e-5));
+        attributes.set_epsilon(scalarTensor(UID_EPSILON, "epsilon", 1e-5, testCase.runtimeScalars));
         const bool running = form == Form::TRAIN_RUNNING_SAVED || form == Form::TRAIN_RUNNING;
         const bool saved = form == Form::TRAIN_RUNNING_SAVED || form == Form::TRAIN_SAVED;
         if(running)
@@ -312,7 +326,9 @@ inline BuiltGraph buildBatchnormGraph(const BnCase& testCase)
                 = makeTensor(UID_PREV_VARIANCE, "prev_running_variance", cDims, cStrides, f32);
             built.positiveUids.insert(prevVariance->get_uid());
             attributes.set_previous_running_stats(
-                prevMean, prevVariance, scalarTensor(UID_MOMENTUM, "momentum", 0.1));
+                prevMean,
+                prevVariance,
+                scalarTensor(UID_MOMENTUM, "momentum", 0.1, testCase.runtimeScalars));
         }
         const auto outputs = graph.batchnorm(x, scale, bias, attributes);
         asOutput(outputs[0], UID_OUT0, "Y", dims, strides, testCase.out);
@@ -617,9 +633,12 @@ protected:
 
     /// The launch guards: a plan the matcher admitted still refuses, at execute and without a
     /// launch, an X pointer or a workspace that is not 16-byte aligned (the kernels' vector
-    /// accesses). The same plan runs with aligned buffers first.
-    void misalignedBuffersAreRefusedAtExecute(const BnCase& testCase)
+    /// accesses) and, for a graph whose epsilon and momentum are runtime scalars, a negative or
+    /// non-finite epsilon and a non-finite momentum. The same plan runs with good buffers and
+    /// scalars first.
+    void launchGuardsRefuseBadBuffersAndScalars(BnCase testCase)
     {
+        testCase.runtimeScalars = true;
         auto built = buildBatchnormGraph(testCase);
         ASSERT_EQ(tryBuild(*built.graph, {}), "");
         hipdnn_test_sdk::utilities::GraphTensorBundle cpuBundle;
@@ -634,21 +653,56 @@ protected:
         auto* aligned = workspace.get();
         ASSERT_EQ(reinterpret_cast<uintptr_t>(aligned) % 16, 0U);
         auto pack = gpuBundle.toDeviceVariantPack();
-        result = built.graph->execute(this->_handle, pack, aligned);
+        // Host scalars, as the frontend requires of a runtime pass-by-value operand.
+        float epsilon = 1e-5F;
+        float momentum = 0.1F;
+        const bool hasEpsilon = pack.count(UID_EPSILON) != 0;
+        const bool hasMomentum = pack.count(UID_MOMENTUM) != 0;
+        if(hasEpsilon)
+        {
+            pack[UID_EPSILON] = &epsilon;
+        }
+        if(hasMomentum)
+        {
+            pack[UID_MOMENTUM] = &momentum;
+        }
+        const auto execute = [&](std::unordered_map<int64_t, void*> buffers, void* ws) {
+            const auto status = built.graph->execute(this->_handle, buffers, ws);
+            EXPECT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
+            return status;
+        };
+        result = execute(pack, aligned);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        ASSERT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
 
         auto shifted = pack;
         shifted[UID_X] = static_cast<char*>(pack.at(UID_X)) + 4;
-        result = built.graph->execute(this->_handle, shifted, aligned);
-        EXPECT_NE(result.code, ErrorCode::OK) << testCase.name << ": X 4 bytes past alignment";
+        EXPECT_NE(execute(shifted, aligned).code, ErrorCode::OK)
+            << testCase.name << ": X 4 bytes past alignment";
         if(workspaceSize > 0)
         {
-            result = built.graph->execute(this->_handle, pack, static_cast<char*>(aligned) + 4);
-            EXPECT_NE(result.code, ErrorCode::OK)
+            EXPECT_NE(execute(pack, static_cast<char*>(aligned) + 4).code, ErrorCode::OK)
                 << testCase.name << ": workspace 4 bytes past alignment";
         }
-        ASSERT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
+        if(hasEpsilon)
+        {
+            for(const float bad : {-1e-5F, std::numeric_limits<float>::quiet_NaN()})
+            {
+                epsilon = bad;
+                EXPECT_NE(execute(pack, aligned).code, ErrorCode::OK)
+                    << testCase.name << ": epsilon " << bad;
+            }
+            epsilon = 1e-5F;
+        }
+        if(hasMomentum)
+        {
+            momentum = std::numeric_limits<float>::infinity();
+            EXPECT_NE(execute(pack, aligned).code, ErrorCode::OK)
+                << testCase.name << ": momentum " << momentum;
+            momentum = 0.1F;
+        }
+        // The guards changed nothing: the plan still runs.
+        result = execute(pack, aligned);
+        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     }
 
     /// Whether the engine offers @p graph at all (the other operations, the documented refusals).

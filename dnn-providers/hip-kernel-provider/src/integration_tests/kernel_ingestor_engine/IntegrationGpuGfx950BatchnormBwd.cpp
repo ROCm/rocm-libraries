@@ -242,9 +242,9 @@ TEST_F(IntegrationGpuGfx950BatchnormBwdAot, TheDocumentedRefusalsAreNotOffered)
         "Huge", Form::BWD_SAVED, {2048, 2048, 8, 64}, true, DataType::HALF, DataType::HALF));
 }
 
-TEST_F(IntegrationGpuGfx950BatchnormBwdAot, MisalignedBuffersAreRefusedAtExecute)
+TEST_F(IntegrationGpuGfx950BatchnormBwdAot, LaunchGuardsRefuseBadBuffersAndScalars)
 {
-    misalignedBuffersAreRefusedAtExecute(makeCase(
+    launchGuardsRefuseBadBuffersAndScalars(makeCase(
         "Guard", Form::BWD_NOT_SAVED, {32, 64, 28, 28}, false, DataType::HALF, DataType::HALF));
 }
 
