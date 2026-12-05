@@ -26,27 +26,38 @@ int main(int argc, char* argv[])
         .insert("d", "128", "head dim of q, k and v")
         .insert("scale", "1", "scale factor of S = scale * Q K^T")
         .insert("act", "fast_gelu", "activation, P = act(S): fast_gelu")
+        .insert("rms_norm", "0", "1: O = RMSNorm(O) over a query row's every head (mega kernel)")
+        .insert("q_residual", "0", "1: O + Q before the RMS norm (with -rms_norm=1)")
+        .insert("layernorm", "0", "1: Q = LayerNorm(Q) over a row's heads (with -rms_norm=1)")
+        .insert("norm_weights", "0", "1: the norms take weights (the layer norm a bias too)")
+        .insert("norm_residual", "0", "1: a residual tensor added past the RMS norm")
+        .insert("norm_eps", "1e-5", "eps of the norms")
         .insert("prec", "bf16", "data type: fp16/bf16")
         .insert("init", "nf", "init method. uf: uniform floats, ui: uniform integers, nf: normal")
         .insert("seed", "11939", "random seed of the inputs")
         .insert("warmup", "5", "number of iterations before benchmark the kernel")
         .insert("repeat", "20", "number of iterations to benchmark the kernel")
-        .insert("kname", "0", "if set to 1 will print the selected kernel name")
-        .insert("log", "0", "log level of the launches");
+        .insert("kname", "0", "if set to 1 will print kernel name");
 
     if(!arg_parser.parse(argc, argv))
         return -1;
 
     gdpa_fwd_problem problem;
-    problem.mode       = arg_parser.get_int("mode") == 0 ? mode_enum::batch : mode_enum::group;
-    problem.batch      = arg_parser.get_int("b");
-    problem.nhead_q    = arg_parser.get_int("h");
-    problem.nhead_k    = arg_parser.get_int("h_k");
-    problem.seqlen_q   = arg_parser.get_int_vec("s");
-    problem.seqlen_k   = arg_parser.get_int_vec("s_k");
-    problem.hdim       = arg_parser.get_int("d");
-    problem.scale      = arg_parser.get_float("scale");
-    problem.activation = arg_parser.get_str("act");
+    problem.mode          = arg_parser.get_int("mode") == 0 ? mode_enum::batch : mode_enum::group;
+    problem.batch         = arg_parser.get_int("b");
+    problem.nhead_q       = arg_parser.get_int("h");
+    problem.nhead_k       = arg_parser.get_int("h_k");
+    problem.seqlen_q      = arg_parser.get_int_vec("s");
+    problem.seqlen_k      = arg_parser.get_int_vec("s_k");
+    problem.hdim          = arg_parser.get_int("d");
+    problem.scale         = arg_parser.get_float("scale");
+    problem.activation    = arg_parser.get_str("act");
+    problem.rms_norm      = arg_parser.get_bool("rms_norm");
+    problem.q_residual    = arg_parser.get_bool("q_residual");
+    problem.layernorm     = arg_parser.get_bool("layernorm");
+    problem.norm_weights  = arg_parser.get_bool("norm_weights");
+    problem.norm_residual = arg_parser.get_bool("norm_residual");
+    problem.norm_eps      = arg_parser.get_float("norm_eps");
 
     gdpa_fwd_run_config config;
     config.verify      = arg_parser.get_int("v");
@@ -55,7 +66,6 @@ int main(int argc, char* argv[])
     config.warmup      = arg_parser.get_int("warmup");
     config.repeat      = arg_parser.get_int("repeat");
     config.print_kname = arg_parser.get_bool("kname");
-    config.log_level   = arg_parser.get_int("log");
 
     const std::string prec = arg_parser.get_str("prec");
     gdpa_fwd_result result;

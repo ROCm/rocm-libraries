@@ -33,6 +33,14 @@ struct gdpa_fwd_problem
     int hdim               = 128;
     float scale            = 1.f;
     std::string activation = "fast_gelu";
+    // the fused norms (gdpa_fwd_traits), with weights (and a bias) or not, and a residual
+    // past the RMS norm
+    bool rms_norm      = false;
+    bool q_residual    = false;
+    bool layernorm     = false;
+    bool norm_weights  = false;
+    bool norm_residual = false;
+    float norm_eps     = 1e-5f;
 };
 
 struct gdpa_fwd_run_config
@@ -42,9 +50,8 @@ struct gdpa_fwd_run_config
     uint32_t seed    = 11939;
     int warmup       = 5;
     int repeat       = 20;
-    bool print_kname = false;
+    bool print_kname = false;               // the selected instance's name in the result line
     std::string* selected_kernel = nullptr; // set to the selected instance's name
-    int log_level                = 0;
 };
 
 // The relative L2 error the reference allows: P rounded to the input type, its products summed
@@ -120,46 +127,100 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     seqstart_k_buf.ToDevice(seqstart_k.data());
     o_buf.SetBytePattern(0xff); // NaN: rows the kernel leaves unwritten fail the check
 
+    // the norms' weights and bias [nhead_q * d] (around 1 and 0) and residual (O's layout)
+    const size_t row_values = static_cast<size_t>(p.nhead_q) * d;
+    std::vector<T> rms_w, ln_w, ln_b, residual;
+    if(p.norm_weights && p.rms_norm)
+    {
+        rms_w.resize(row_values);
+        gdpa_fwd_fill(rms_w, "uf", 0.5f, c.seed + 3);
+        for(auto& w : rms_w)
+            w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
+    }
+    if(p.norm_weights && p.layernorm)
+    {
+        ln_w.resize(row_values);
+        ln_b.resize(row_values);
+        gdpa_fwd_fill(ln_w, "uf", 0.5f, c.seed + 4);
+        gdpa_fwd_fill(ln_b, "uf", 0.25f, c.seed + 5);
+        for(auto& w : ln_w)
+            w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
+    }
+    if(p.norm_residual)
+    {
+        residual.resize(o.size());
+        gdpa_fwd_fill(residual, c.init, 1.f, c.seed + 6);
+    }
+    const auto buf_bytes = [](const std::vector<T>& x) {
+        return std::max<size_t>(x.size(), 1) * sizeof(T);
+    };
+    ck_tile::DeviceMem rms_w_buf(buf_bytes(rms_w)), ln_w_buf(buf_bytes(ln_w)),
+        ln_b_buf(buf_bytes(ln_b)), residual_buf(buf_bytes(residual));
+    if(!rms_w.empty())
+        rms_w_buf.ToDevice(rms_w.data());
+    if(!ln_w.empty())
+    {
+        ln_w_buf.ToDevice(ln_w.data());
+        ln_b_buf.ToDevice(ln_b.data());
+    }
+    if(!residual.empty())
+        residual_buf.ToDevice(residual.data());
+
     const bool group = p.mode == mode_enum::group;
     gdpa_fwd_traits traits{d, d, prec, group, ck_tile::BlockAttentionActivationEnum::FAST_GELU};
+    traits.fused_rms_norm       = p.rms_norm;
+    traits.fused_q_residual_add = p.q_residual;
+    traits.fused_layernorm      = p.layernorm;
     gdpa_fwd_args args{};
-    args.q_ptr          = q_buf.GetDeviceBuffer();
-    args.k_ptr          = k_buf.GetDeviceBuffer();
-    args.v_ptr          = v_buf.GetDeviceBuffer();
-    args.o_ptr          = o_buf.GetDeviceBuffer();
-    args.seqstart_q_ptr = group ? seqstart_q_buf.GetDeviceBuffer() : nullptr;
-    args.seqstart_k_ptr = group ? seqstart_k_buf.GetDeviceBuffer() : nullptr;
-    args.seqlen_q       = group ? rows_q : max_seqlen_q;
-    args.seqlen_k       = group ? rows_k : max_seqlen_k;
-    args.batch          = p.batch;
-    args.max_seqlen_q   = max_seqlen_q;
-    args.max_seqlen_k   = max_seqlen_k;
-    args.hdim_q         = d;
-    args.hdim_v         = d;
-    args.nhead_q        = p.nhead_q;
-    args.nhead_k        = nhead_k;
-    args.scale_s        = p.scale;
-    args.stride_q       = p.nhead_q * d;
-    args.stride_k       = nhead_k * d;
-    args.stride_v       = nhead_k * d;
-    args.stride_o       = p.nhead_q * d;
-    args.nhead_stride_q = d;
-    args.nhead_stride_k = d;
-    args.nhead_stride_v = d;
-    args.nhead_stride_o = d;
-    args.batch_stride_q = max_seqlen_q * p.nhead_q * d;
-    args.batch_stride_k = max_seqlen_k * nhead_k * d;
-    args.batch_stride_v = max_seqlen_k * nhead_k * d;
-    args.batch_stride_o = max_seqlen_q * p.nhead_q * d;
+    args.q_ptr                = q_buf.GetDeviceBuffer();
+    args.k_ptr                = k_buf.GetDeviceBuffer();
+    args.v_ptr                = v_buf.GetDeviceBuffer();
+    args.o_ptr                = o_buf.GetDeviceBuffer();
+    args.seqstart_q_ptr       = group ? seqstart_q_buf.GetDeviceBuffer() : nullptr;
+    args.seqstart_k_ptr       = group ? seqstart_k_buf.GetDeviceBuffer() : nullptr;
+    args.seqlen_q             = group ? rows_q : max_seqlen_q;
+    args.seqlen_k             = group ? rows_k : max_seqlen_k;
+    args.batch                = p.batch;
+    args.max_seqlen_q         = max_seqlen_q;
+    args.max_seqlen_k         = max_seqlen_k;
+    args.hdim_q               = d;
+    args.hdim_v               = d;
+    args.nhead_q              = p.nhead_q;
+    args.nhead_k              = nhead_k;
+    args.scale_s              = p.scale;
+    args.stride_q             = p.nhead_q * d;
+    args.stride_k             = nhead_k * d;
+    args.stride_v             = nhead_k * d;
+    args.stride_o             = p.nhead_q * d;
+    args.nhead_stride_q       = d;
+    args.nhead_stride_k       = d;
+    args.nhead_stride_v       = d;
+    args.nhead_stride_o       = d;
+    args.batch_stride_q       = max_seqlen_q * p.nhead_q * d;
+    args.batch_stride_k       = max_seqlen_k * nhead_k * d;
+    args.batch_stride_v       = max_seqlen_k * nhead_k * d;
+    args.batch_stride_o       = max_seqlen_q * p.nhead_q * d;
+    args.rms_norm_weight_ptr  = rms_w.empty() ? nullptr : rms_w_buf.GetDeviceBuffer();
+    args.layernorm_weight_ptr = ln_w.empty() ? nullptr : ln_w_buf.GetDeviceBuffer();
+    args.layernorm_bias_ptr   = ln_b.empty() ? nullptr : ln_b_buf.GetDeviceBuffer();
+    args.norm_residual_ptr    = residual.empty() ? nullptr : residual_buf.GetDeviceBuffer();
+    args.rms_norm_eps         = p.norm_eps;
+    args.layernorm_eps        = p.norm_eps;
     std::string kname;
     args.selected_kernel_name = &kname;
 
+    // the result line, in tile_example_fmha_fwd's style
     std::cout << "[" << prec << "|" << p.mode << "] b:" << p.batch << ", h:" << p.nhead_q << "/"
-              << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d
-              << ", scale:" << p.scale << ", act:" << p.activation << std::flush;
+              << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d << "/" << d
+              << ", scale_s:" << p.scale << ", act:" << p.activation << ", rms_norm:" << p.rms_norm
+              << ", q_residual:" << p.q_residual << ", layernorm:" << p.layernorm
+              << ", norm_weights:" << p.norm_weights << ", norm_residual:" << p.norm_residual
+              << std::flush;
 
-    // one untimed run for the check, then the timed ones
-    const float r = gdpa_fwd(traits, args, ck_tile::stream_config{nullptr, false, c.log_level});
+    // one untimed run for the check (it prints the instance's name at log level 1), then the
+    // timed ones
+    const float r =
+        gdpa_fwd(traits, args, ck_tile::stream_config{nullptr, false, c.print_kname ? 1 : 0});
     if(r < 0)
     {
         std::cout << ", not supported yet" << std::endl;
@@ -168,9 +229,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     o_buf.FromDevice(o.data());
     const float ave_time =
         c.repeat > 0
-            ? gdpa_fwd(traits,
-                       args,
-                       ck_tile::stream_config{nullptr, true, c.log_level, c.warmup, c.repeat})
+            ? gdpa_fwd(traits, args, ck_tile::stream_config{nullptr, true, 0, c.warmup, c.repeat})
             : 0.f;
 
     double qk_pairs = 0;
@@ -178,19 +237,27 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         qk_pairs += static_cast<double>((*seqlens_q)[b]) * (*seqlens_k)[b];
     const double flop  = 4.0 * qk_pairs * p.nhead_q * d;
     const double bytes = static_cast<double>(q.size() + k.size() + v.size() + o.size()) * sizeof(T);
-    std::cout << std::fixed << std::setprecision(4) << ", " << ave_time << " ms, "
-              << std::setprecision(2) << (ave_time > 0 ? flop / 1e9 / ave_time : 0.0) << " TFlops, "
-              << (ave_time > 0 ? bytes / 1e6 / ave_time : 0.0) << " GB/s" << std::flush;
+    if(c.repeat > 0)
+        std::cout << std::fixed << ", " << std::setprecision(3) << ave_time << " ms, "
+                  << std::setprecision(2) << (ave_time > 0 ? flop / 1e9 / ave_time : 0.0)
+                  << " TFlops, " << std::setprecision(2)
+                  << (ave_time > 0 ? bytes / 1e6 / ave_time : 0.0) << " GB/s" << std::flush;
     if(c.selected_kernel != nullptr)
         *c.selected_kernel = kname;
-    if(c.print_kname)
-        std::cout << ", " << kname << std::flush;
 
     if(c.verify == 0)
     {
         std::cout << std::endl;
         return gdpa_fwd_result::success;
     }
+    const int n = static_cast<int>(row_values);
+    if(p.layernorm)
+        q = reference_gdpa_layernorm(q.data(),
+                                     static_cast<size_t>(rows_q),
+                                     n,
+                                     p.norm_eps,
+                                     ln_w.empty() ? nullptr : ln_w.data(),
+                                     ln_b.empty() ? nullptr : ln_b.data());
     std::vector<float> ref(o.size());
     reference_gdpa(q.data(),
                    k.data(),
@@ -203,6 +270,14 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                    d,
                    d,
                    p.scale);
+    if(p.rms_norm)
+        reference_gdpa_rms_norm(ref.data(),
+                                p.q_residual ? q.data() : nullptr,
+                                static_cast<size_t>(rows_q),
+                                n,
+                                p.norm_eps,
+                                rms_w.empty() ? nullptr : rms_w.data(),
+                                residual.empty() ? nullptr : residual.data());
     double err2 = 0, ref2 = 0, max_err = 0;
     for(size_t i = 0; i < o.size(); ++i)
     {
@@ -214,8 +289,11 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     }
     const double rel_l2 = std::sqrt(err2) / std::max(std::sqrt(ref2), 1e-30);
     const bool pass     = std::isfinite(rel_l2) && rel_l2 <= gdpa_fwd_tolerance(prec);
-    std::cout << std::scientific << std::setprecision(2) << ", rel_l2:" << rel_l2
-              << ", max_err:" << max_err << ", valid:" << (pass ? "y" : "n") << std::defaultfloat
-              << std::endl;
+    if(!pass)
+        std::cerr << std::endl
+                  << "OUT Error: Incorrect results! rel_l2:" << std::scientific
+                  << std::setprecision(2) << rel_l2 << ", max_err:" << max_err << std::defaultfloat
+                  << std::endl;
+    std::cout << ", valid:" << (pass ? "y" : "n") << std::flush << std::endl;
     return pass ? gdpa_fwd_result::success : gdpa_fwd_result::failure;
 }

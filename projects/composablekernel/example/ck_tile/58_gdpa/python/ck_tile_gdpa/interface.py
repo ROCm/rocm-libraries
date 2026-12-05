@@ -156,8 +156,8 @@ def gdpa_varlen_func(
     is rounded to q's dtype before the second gemm.
 
     q: [total_q, nheads, d], k/v: [total_k, nheads_k, d] (nheads % nheads_k == 0),
-    cu_seqlens_q/k: GPU int32 [batch + 1]. FP16/BF16, d 128 (the kernels are specialized to
-    TCX's calls). No gradient: inputs that need one raise. Arguments no kernel of this build
+    cu_seqlens_q/k: GPU int32 [batch + 1]. FP16/BF16, d 128 (the only head dim with
+    kernels). No gradient: inputs that need one raise. Arguments no kernel of this build
     serves raise NotImplementedError.
     """
     _gdpa_check("gdpa_varlen_func", q, k, v, activation)

@@ -55,7 +55,7 @@ def jagged(q_lens, k_lens, nheads, nheads_k, dtype, d=128):
     return q, k, v
 
 
-# GDPA is specialized to meta-tcx's calls: d128 (other head dims have no kernel)
+# GDPA has d128 kernels only (other head dims have no kernel)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("mha_type", ["mha", "gqa"])
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_gdpa_varlen(q_lens, k_lens, mha_type, dtype):
 @pytest.mark.parametrize(
     "k_len, hint",
     [
-        (256, 256),  # TCX6-TCX8's keys
+        (256, 256),  # the resident kernel's keys
         (384, 384),  # the LDS full
         (100, 100),  # a partial key tile
         (1000, 384),  # longer than the hint: three chunks

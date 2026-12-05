@@ -68,6 +68,12 @@ struct gdpa_fwd_traits
     bool is_group_mode;
     ck_tile::BlockAttentionActivationEnum activation =
         ck_tile::BlockAttentionActivationEnum::FAST_GELU;
+    // Fused norms: O = RMSNorm(GDPA(Q', K, V) [+ Q']) [+ residual], Q' = Q or LayerNorm(Q), each
+    // norm over a query row's every head (nhead_q * hdim values), with gdpa_fwd_args' weights,
+    // bias, eps and residual. The Q residual and the layer norm come with the RMS norm only.
+    bool fused_rms_norm       = false;
+    bool fused_q_residual_add = false;
+    bool fused_layernorm      = false;
 };
 
 // Q [*, nhead_q, hdim_q], K [*, nhead_k, hdim_q], V [*, nhead_k, hdim_v], O [*, nhead_q, hdim_v],
@@ -112,6 +118,16 @@ struct gdpa_fwd_args
     ck_tile::index_t batch_stride_k = 0;
     ck_tile::index_t batch_stride_v = 0;
     ck_tile::index_t batch_stride_o = 0;
+
+    // The fused norms (gdpa_fwd_traits): weights and a bias of nhead_q * hdim values of the
+    // tensors' type, a row's heads one after another (null: 1 and 0), and a residual of O's
+    // type and layout (O's strides), added to the rounded RMS norm (null: none).
+    const void* rms_norm_weight_ptr  = nullptr;
+    const void* layernorm_weight_ptr = nullptr;
+    const void* layernorm_bias_ptr   = nullptr;
+    const void* norm_residual_ptr    = nullptr;
+    float rms_norm_eps               = 1e-5f;
+    float layernorm_eps              = 1e-5f;
 
     // set to the selected instance's name when not null
     std::string* selected_kernel_name = nullptr;
@@ -244,6 +260,16 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         }
     }();
 
+    if constexpr(Kernel::kHasRowNormKargs)
+    {
+        kargs.rms_norm_weight_ptr  = args.rms_norm_weight_ptr;
+        kargs.layernorm_weight_ptr = args.layernorm_weight_ptr;
+        kargs.layernorm_bias_ptr   = args.layernorm_bias_ptr;
+        kargs.norm_residual_ptr    = args.norm_residual_ptr;
+        kargs.rms_norm_eps         = args.rms_norm_eps;
+        kargs.layernorm_eps        = args.layernorm_eps;
+    }
+
     // (the q-loop orders its tiles itself: no uniform_seqlens hint, no padded-seqlen_k grid)
     const dim3 grids = Kernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v);
     return ck_tile::make_tuple(kargs, grids);
@@ -256,7 +282,12 @@ template <ck_tile::index_t HDim_,
           ck_tile::index_t kBlockPerCu_, // 1: K and V resident, -1: the q-loop
           bool kPadS_,
           bool kPadSK_,
-          ck_tile::BlockAttentionActivationEnum Activation_>
+          ck_tile::BlockAttentionActivationEnum Activation_,
+          bool kRmsNorm_   = false, // the mega kernel, with ...
+          bool kQResidual_ = false, // ... the Q residual
+          bool kLayerNorm_ = false, // ... the layer norm of Q
+          bool kAffine_    = false, // ... the norms' weights and bias
+          bool kStreamKV_  = false>  // ... the keys streaming through LDS
 struct gdpa_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim        = HDim_;
@@ -266,6 +297,11 @@ struct gdpa_fwd_traits_
     static constexpr bool kPadS                   = kPadS_;
     static constexpr bool kPadSK                  = kPadSK_;
     static constexpr auto Activation              = Activation_;
+    static constexpr bool kRmsNorm                = kRmsNorm_;
+    static constexpr bool kQResidual              = kQResidual_;
+    static constexpr bool kLayerNorm              = kLayerNorm_;
+    static constexpr bool kAffine                 = kAffine_;
+    static constexpr bool kStreamKV               = kStreamKV_;
 };
 
 template <typename Traits_, typename Arch = void>
@@ -273,5 +309,6 @@ float gdpa_fwd_(const ck_tile::stream_config&, gdpa_fwd_args);
 
 // Runs the GDPA instance the arguments select; -1 when none supports them (other data types,
 // head dims or activations, a bad O layout, nhead_q not a positive multiple of a positive
-// nhead_k, negative lengths). With no batches or no queries it launches nothing and returns 0.
+// nhead_k, negative lengths, norm arguments without their norm). With no batches or no queries it
+// launches nothing and returns 0.
 float gdpa_fwd(gdpa_fwd_traits, gdpa_fwd_args, const ck_tile::stream_config&);

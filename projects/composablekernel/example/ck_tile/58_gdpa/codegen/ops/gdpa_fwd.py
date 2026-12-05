@@ -30,7 +30,7 @@ GDPA_WV = (16, 16, 32)
 # waves, one workgroup a CU, each keeping a batch's K and V in LDS while it walks the batch's
 # query tiles. It holds up to GFX125_GDPA_RESIDENT_MAX_KEYS keys, and pays only when the grid
 # fills the CUs twice over, counting one workgroup per GFX125_GDPA_RESIDENT_ROWS queries
-# (TCX6-8 shapes: 768 batches x 3 heads, 256 keys).
+# (measured on 768 batches x 3 heads, 256 keys).
 GFX125_GDPA_RESIDENT_OCCUPANCY = 1
 GFX125_GDPA_RESIDENT_MAX_KEYS = 384
 GFX125_GDPA_RESIDENT_ROWS = 128 * 96
@@ -50,8 +50,31 @@ GFX125_GDPA_O_LAYOUT = (
     "127 * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{1} << 32)"
 )
 
+# The mega kernel (BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy): the resident workgroup with a
+# head a team, so nhead_q is its three teams; it normalizes each query row over its heads.
+# A team keeps up to GFX125_GDPA_MEGA_STAGED_KEYS keys of a batch staged; the kStreamKV
+# instances stream longer batches' keys through the same LDS. The kAffine instances take the
+# norms' arguments: weights, bias and the residual past the RMS norm.
+GFX125_GDPA_MEGA_OCCUPANCY = 1
+GFX125_GDPA_MEGA_HEADS = 3
+GFX125_GDPA_MEGA_STAGED_KEYS = 128
+GFX125_GDPA_MEGA = f"a.nhead_q == {GFX125_GDPA_MEGA_HEADS}"
+GFX125_GDPA_MEGA_STAGED = f"a.max_seqlen_k <= {GFX125_GDPA_MEGA_STAGED_KEYS}"
+GFX125_GDPA_MEGA_AFFINE = (
+    "(a.rms_norm_weight_ptr != nullptr || a.layernorm_weight_ptr != nullptr || "
+    "a.layernorm_bias_ptr != nullptr || a.norm_residual_ptr != nullptr)"
+)
+# (q residual, layer norm) of the mega instances
+GDPA_MEGA_NORMS = ((False, False), (True, False), (False, True), (True, True))
+
 _PATHS = {
     # path: (kBlockPerCu, policy, extra dispatch constraint); resident first
+    "mega": (
+        GFX125_GDPA_MEGA_OCCUPANCY,
+        "ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy<{q_residual}, {layernorm}, "
+        "{affine}, {stream}>",
+        CppConstraint(GFX125_GDPA_MEGA),
+    ),
     "resident": (
         GFX125_GDPA_RESIDENT_OCCUPANCY,
         "ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy",
@@ -242,6 +265,13 @@ float gdpa_fwd([[maybe_unused]] gdpa_fwd_traits t, [[maybe_unused]] gdpa_fwd_arg
        a.max_seqlen_q < 0 || a.max_seqlen_k < 0) {
         return -1;
     }
+        // the norms' arguments come with their norm
+    if((!t.fused_rms_norm && (t.fused_q_residual_add || t.fused_layernorm ||
+                              a.rms_norm_weight_ptr != nullptr || a.norm_residual_ptr != nullptr)) ||
+       (!t.fused_layernorm &&
+        (a.layernorm_weight_ptr != nullptr || a.layernorm_bias_ptr != nullptr))) {
+        return -1;
+    }
     const gdpa_fwd_device_info* device_info = get_device_info();
     if(device_info == nullptr) {
         return -1;
@@ -260,9 +290,26 @@ _API_FOOTER = """    return -1;
 class GdpaFwdKernel:
     dtype: str  # "fp16" / "bf16"
     mode: str  # "batch" / "group"
-    path: str  # "resident" / "qloop"
+    path: str  # "mega" / "resident" / "qloop"
     activation: str = "fast_gelu"
+    q_residual: bool = False  # mega: the Q residual
+    layernorm: bool = False  # mega: the layer norm of Q
+    affine: bool = False  # mega: the norms' weights and bias
+    stream: bool = False  # mega: the keys stream through LDS
     arch = GFX125
+
+    @property
+    def is_mega(self) -> bool:
+        return self.path == "mega"
+
+    @property
+    def policy(self) -> str:
+        return _PATHS[self.path][1].format(
+            q_residual=BOOL_MAP[self.q_residual],
+            layernorm=BOOL_MAP[self.layernorm],
+            affine=BOOL_MAP[self.affine],
+            stream=BOOL_MAP[self.stream],
+        )
 
     @property
     def is_group(self) -> bool:
@@ -287,8 +334,14 @@ class GdpaFwdKernel:
         )
         occ = f"_o{self.occupancy}" if self.occupancy != -1 else ""
         pad = "pssk" if self.pad else "npad"
+        norms = (
+            ("_qres" if self.q_residual else "")
+            + ("_ln" if self.layernorm else "")
+            + ("_affine" if self.affine else "")
+            + ("_stream" if self.stream else "")
+        )
         return (
-            f"gdpa_fwd_d{GDPA_HDIM}_{self.dtype}_{self.mode}_{tile}{occ}_{self.path}"
+            f"gdpa_fwd_d{GDPA_HDIM}_{self.dtype}_{self.mode}_{tile}{occ}_{self.path}{norms}"
             f"_{pad}_{self.activation}{self.arch.filename_suffix}"
         )
 
@@ -300,23 +353,45 @@ class GdpaFwdKernel:
         pad = BOOL_MAP[self.pad]
         return (
             f"gdpa_fwd_traits_<{GDPA_HDIM}, {DTYPE_MAP[self.dtype]}, {BOOL_MAP[self.is_group]}, "
-            f"{self.occupancy}, {pad}, {pad}, {ACTIVATION_MAP[self.activation]}>"
+            f"{self.occupancy}, {pad}, {pad}, {ACTIVATION_MAP[self.activation]}, "
+            f"{BOOL_MAP[self.is_mega]}, {BOOL_MAP[self.q_residual]}, "
+            f"{BOOL_MAP[self.layernorm]}, {BOOL_MAP[self.affine]}, {BOOL_MAP[self.stream]}>"
         )
 
     def dispatch_condition(self) -> str:
         constraint = (
             CppConstraint(f"t.is_group_mode == {BOOL_MAP[self.is_group]}")
             & CppConstraint(f"t.activation == {ACTIVATION_MAP[self.activation]}")
+            & CppConstraint(
+                f"t.fused_rms_norm == {BOOL_MAP[self.is_mega]} && "
+                f"t.fused_q_residual_add == {BOOL_MAP[self.q_residual]} && "
+                f"t.fused_layernorm == {BOOL_MAP[self.layernorm]}"
+            )
+            & self.mega_constraint()
             & _PATHS[self.path][2]
             & CppConstraint(GFX125_GDPA_O_LAYOUT)
         )
         return str(constraint)
 
+    def mega_constraint(self) -> CppConstraint:
+        """The mega instance of a call: with weights or without, keys staged or streaming."""
+        if not self.is_mega:
+            return CppConstraint()
+        affine = (
+            GFX125_GDPA_MEGA_AFFINE if self.affine else f"!{GFX125_GDPA_MEGA_AFFINE}"
+        )
+        staged = (
+            f"!({GFX125_GDPA_MEGA_STAGED})" if self.stream else GFX125_GDPA_MEGA_STAGED
+        )
+        return CppConstraint(affine) & CppConstraint(staged)
+
     def render(self) -> str:
         bm0, bn0, bk0, bn1, bk1, bk0max = GDPA_BLOCK_TILE
         return _KERNEL_TEMPLATE.format(
             F_team_define=(
-                "#define CK_TILE_WARP_TEAM_SIZE 4\n" if self.path == "resident" else ""
+                "#define CK_TILE_WARP_TEAM_SIZE 4\n"
+                if self.path in ("resident", "mega")
+                else ""
             ),
             F_arch=self.arch,
             F_dtype=DTYPE_MAP[self.dtype],
@@ -343,7 +418,7 @@ class GdpaFwdKernel:
             F_occupancy=self.occupancy,
             F_activation=ACTIVATION_MAP[self.activation],
             F_mode=BOOL_MAP[self.is_group],
-            F_policy=_PATHS[self.path][1],
+            F_policy=self.policy,
             F_trait=self.trait(),
             F_name=self.name,
         )
@@ -362,11 +437,28 @@ def get_gdpa_fwd_blobs(
         for mode in _MODES:
             for path in _PATHS:
                 for activation in GDPA_ACTIVATIONS:
-                    k = GdpaFwdKernel(dtype, mode, path, activation)
-                    if patterns is None or any(
-                        fnmatch.fnmatch(k.name, p) for p in patterns
-                    ):
-                        kernels.append(k)
+                    norms = GDPA_MEGA_NORMS if path == "mega" else ((False, False),)
+                    variants = (
+                        [(a, s) for a in (False, True) for s in (False, True)]
+                        if path == "mega"
+                        else [(False, False)]
+                    )
+                    for affine, stream in variants:
+                        for q_residual, layernorm in norms:
+                            k = GdpaFwdKernel(
+                                dtype,
+                                mode,
+                                path,
+                                activation,
+                                q_residual,
+                                layernorm,
+                                affine,
+                                stream,
+                            )
+                            if patterns is None or any(
+                                fnmatch.fnmatch(k.name, p) for p in patterns
+                            ):
+                                kernels.append(k)
     return kernels
 
 

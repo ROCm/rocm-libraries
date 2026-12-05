@@ -54,6 +54,20 @@ struct is_q_tile_loop<Pipeline, std::void_t<decltype(Pipeline::kQTileLoop)>>
 template <typename Pipeline>
 inline constexpr bool is_q_tile_loop_v = is_q_tile_loop<Pipeline>::value;
 
+// ... whose workgroup's teams of waves take a head each (kTeams of them: the grid has one head,
+// a wave's head is its team)
+template <typename Pipeline, typename = void>
+struct is_head_teams : std::false_type
+{
+};
+template <typename Pipeline>
+struct is_head_teams<Pipeline, std::void_t<decltype(Pipeline::kHeadTeams)>>
+    : std::bool_constant<Pipeline::kHeadTeams>
+{
+};
+template <typename Pipeline>
+inline constexpr bool is_head_teams_v = is_head_teams<Pipeline>::value;
+
 // Persistent pipelines: a grid of a few workgroups a CU, each running RunItems over the
 // (batch, head) items first, first + grid size, ...
 template <typename Pipeline, typename = void>
@@ -625,6 +639,20 @@ struct FmhaFwdKernel
     };
     static constexpr bool kHasPingPongGroupKargs = kPipelineName == "qr_tdm_pingpong";
 
+    // The mega GDPA kernel's norms (is_head_teams_v): weights and a bias of num_head_q * hdim
+    // values of the tensors' type (or null), and a residual in O's layout (o_ptr's strides),
+    // added past the RMS norm (or null).
+    struct FmhaFwdRowNormKargs
+    {
+        const void* rms_norm_weight_ptr  = nullptr;
+        const void* layernorm_weight_ptr = nullptr;
+        const void* layernorm_bias_ptr   = nullptr;
+        const void* norm_residual_ptr    = nullptr;
+        float rms_norm_eps               = 1e-5f;
+        float layernorm_eps              = 1e-5f;
+    };
+    static constexpr bool kHasRowNormKargs = detail::is_head_teams_v<FmhaPipeline>;
+
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
           std::conditional_t<BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS,
@@ -649,7 +677,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasDropout, FmhaFwdBatchModeDropoutKargs, FmhaFwdEmptyKargs<4>>,
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
-          std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<7>>
+          std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<7>>,
+          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<8>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -688,8 +717,10 @@ struct FmhaFwdKernel
           std::conditional_t<kSkipMinSeqlenQ, FmhaFwdSkipMinSeqlenQKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<7>>,
           std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<8>>,
-          std::
-              conditional_t<kHasPingPongGroupKargs, FmhaFwdPingPongGroupKargs, FmhaFwdEmptyKargs<9>>
+          std::conditional_t<kHasPingPongGroupKargs,
+                             FmhaFwdPingPongGroupKargs,
+                             FmhaFwdEmptyKargs<9>>,
+          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<10>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -809,6 +840,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for logits_soft_cap
                     {},               // placeholder for max_logits
                     {},               // placeholder for split-kv
+                    {},               // placeholder for the GDPA row norms
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
@@ -1285,6 +1317,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for max_logits
                     {},               // placeholder for split-kv
                     {},               // placeholder for qr_tdm_pingpong's group hints
+                    {},               // placeholder for the GDPA row norms
                     reinterpret_cast<const int32_t*>(seqstart_q_ptr),
                     reinterpret_cast<const int32_t*>(seqstart_k_ptr),
                     reinterpret_cast<const int32_t*>(seqlen_q_ptr),
@@ -1824,6 +1857,12 @@ struct FmhaFwdKernel
             // the GDPA q-loop's async O store (its codegen constraint repeats this)
             if(!IsAsyncOStoreLayout(kargs))
                 return false;
+            // a head a team
+            if constexpr(detail::is_head_teams_v<FmhaPipeline>)
+            {
+                if(kargs.num_head_q != FmhaPipeline::kTeams)
+                    return false;
+            }
         }
 
         if constexpr(kPipelineName == "qr_tdm_pingpong")
@@ -2000,6 +2039,36 @@ struct FmhaFwdKernel
         return true;
     }
 
+    // The mega GDPA kernel's norm arguments of head i_nhead (FmhaFwdRowNormKargs), its
+    // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr.
+    CK_TILE_DEVICE static auto RowNormArgs([[maybe_unused]] const Kargs& kargs,
+                                           [[maybe_unused]] index_t i_nhead,
+                                           [[maybe_unused]] const ODataType* o_ptr,
+                                           [[maybe_unused]] index_t i_m0)
+    {
+        typename FmhaPipeline::NormArgs norm{};
+        if constexpr(kHasRowNormKargs)
+        {
+            const auto head = [&](const void* ptr, index_t hdim) -> const void* {
+                return ptr == nullptr ? nullptr
+                                      : static_cast<const void*>(
+                                            static_cast<const ODataType*>(ptr) + i_nhead * hdim);
+            };
+            static_assert(sizeof(ODataType) == sizeof(QDataType));
+            norm.rms_norm_weight  = head(kargs.rms_norm_weight_ptr, kargs.hdim_v);
+            norm.layernorm_weight = head(kargs.layernorm_weight_ptr, kargs.hdim_q);
+            norm.layernorm_bias   = head(kargs.layernorm_bias_ptr, kargs.hdim_q);
+            norm.rms_norm_eps     = kargs.rms_norm_eps;
+            norm.layernorm_eps    = kargs.layernorm_eps;
+            if(kargs.norm_residual_ptr != nullptr)
+                norm.residual = static_cast<const ODataType*>(kargs.norm_residual_ptr) +
+                                (o_ptr - static_cast<const ODataType*>(kargs.o_ptr)) +
+                                static_cast<long_index_t>(i_m0) * kargs.stride_o;
+            norm.residual_stride = kargs.stride_o;
+            norm.residual_rows   = kargs.seqlen_q - i_m0;
+        }
+        return norm;
+    }
     // batches a query-tile-loop grid runs at a time (see GetTileIndex)
     static constexpr ck_tile::index_t kQLoopBatchGroup = 16;
     // query rows a workgroup takes: kM0, or kQTilesPerBlock tiles of it
@@ -2025,6 +2094,9 @@ struct FmhaFwdKernel
                                                 ck_tile::index_t keys_per_batch_ = 0,
                                                 bool uniform_lengths_            = false)
     {
+        // (a head a team: the workgroup takes a query tile group's every head)
+        if constexpr(detail::is_head_teams_v<FmhaPipeline>)
+            nhead_ = 1;
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
@@ -2105,8 +2177,14 @@ struct FmhaFwdKernel
                 const index_t num_batch = gridDim.z;
                 const index_t linear_id =
                     blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
-                const index_t rest    = linear_id / num_head;
-                const index_t i_nhead = linear_id - rest * num_head;
+                const index_t rest = linear_id / num_head;
+                // (a head a team: one head in the grid, a wave's head its team)
+                const index_t i_nhead = [&]() -> index_t {
+                    if constexpr(detail::is_head_teams_v<FmhaPipeline>)
+                        return get_warp_team_id();
+                    else
+                        return linear_id - rest * num_head;
+                }();
                 // groups of kQLoopBatchGroup batches, one after another (the K/V the running
                 // workgroups read stays in L2); tile group major within a group
                 const index_t num_block  = gridDim.y;
@@ -4486,7 +4564,7 @@ struct FmhaFwdKernel
                     kargs.seqlen_k,
                     scale_s,
                     smem_ptr,
-                    [&](const auto& o_acc, index_t i_q, void* o_lds) {
+                    [&](const auto& o_acc, index_t i_q, void* o_lds, bool staged = false) {
                         // O from the tile's first row to the batch's last: the store writes no
                         // row past it, and its 32-bit offsets stay within the tile
                         // (IsAsyncOStoreLayout)
@@ -4501,8 +4579,9 @@ struct FmhaFwdKernel
                             o_dram,
                             make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                             {0, i_n1});
-                        FmhaPipeline::StoreOTile(o_dram_window, o_acc, o_lds);
-                    });
+                        FmhaPipeline::StoreOTile(o_dram_window, o_acc, o_lds, staged);
+                    },
+                    RowNormArgs(kargs, i_nhead, o_ptr, i_m0));
                 return;
             }
 

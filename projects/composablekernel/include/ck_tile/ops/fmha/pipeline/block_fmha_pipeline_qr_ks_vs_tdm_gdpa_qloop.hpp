@@ -65,7 +65,16 @@ struct QrTdmGdpaQLoopLdsArenaLayout
 // The resident-K/V arena: one workgroup of kTeams teams (4 waves each) takes a WGP's whole LDS.
 // Every key tile of a batch of up to kKSlots * kN0 keys is staged once ([K tiles][V tiles]) and
 // read by every team; behind them each team has a Q / O region.
-template <typename Problem, typename QPadding, typename KPadding, typename VPadding>
+//
+// kHeadTeams (the mega kernel): a team takes a head of its own, every team the same query
+// tiles, so each team stages its head's key tiles ([K tiles][V tiles], kHeadStride apart, up to
+// kKSlots * kN0 keys at a time), and behind the Q / O regions the teams exchange their heads'
+// row sums (two buffers of kNormSums sums of kM0 rows a team, taken in turn).
+template <typename Problem,
+          typename QPadding,
+          typename KPadding,
+          typename VPadding,
+          bool kHeadTeams_ = false>
 struct QrTdmGdpaResidentLdsArenaLayout
     : QrTdmGdpaQLoopLdsArenaLayout<Problem, QPadding, KPadding, VPadding>
 {
@@ -73,9 +82,11 @@ struct QrTdmGdpaResidentLdsArenaLayout
     using PingPong = typename Stream::PingPong;
     using Shape    = typename Stream::Shape;
 
-    static constexpr index_t kTeams = 3; // BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy's
-    // key tiles staged at once: a batch's 384 keys (codegen's GFX125_GDPA_RESIDENT_MAX_KEYS)
-    static constexpr index_t kKSlots = 384 / Shape::kN0;
+    static constexpr index_t kTeams  = 3; // BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy's
+    static constexpr bool kHeadTeams = kHeadTeams_;
+    // key tiles staged at once: a batch's 384 keys (codegen's GFX125_GDPA_RESIDENT_MAX_KEYS);
+    // a team's 128 with a head a team
+    static constexpr index_t kKSlots = (kHeadTeams ? 128 : 384) / Shape::kN0;
     static constexpr index_t kKStride =
         integer_least_multiple(Stream::kKBytes, PingPong::kKAlignment);
     static constexpr index_t kVStride =
@@ -95,13 +106,32 @@ struct QrTdmGdpaResidentLdsArenaLayout
     static_assert(Stream::kQBytes == ((Shape::kM0 - 1) * kORowStride + Shape::kN1) *
                                          static_cast<index_t>(sizeof(typename Problem::ODataType)),
                   "O is staged over Q's rows");
-    static constexpr index_t kTeamOffset =
+    // a head's key tiles (kHeadTeams: one block a team)
+    static constexpr index_t kHeadStride =
         integer_least_multiple(kVResOffset + kKSlots * kVStride, Stream::kRegionAlignment);
+    static constexpr index_t kTeamOffset = (kHeadTeams ? kTeams : 1) * kHeadStride;
     static constexpr index_t kTeamBytes =
         integer_least_multiple(max(Stream::kQBytes, kOBytes), Stream::kRegionAlignment);
-    static constexpr index_t kArenaBudget = 320 * 1024; // a WGP's LDS
-    static constexpr index_t kArenaBytes =
-        integer_least_multiple(kTeamOffset + kTeams * kTeamBytes, 1024);
+    // the teams' row sums (kHeadTeams)
+    static constexpr index_t kNormSums   = 2; // a layer norm's sum and sum of squares
+    static constexpr index_t kNormBufs   = 2;
+    static constexpr index_t kNormOffset = kTeamOffset + kTeams * kTeamBytes;
+    static constexpr index_t kNormBufSize =
+        kNormSums * kTeams * Shape::kM0 * static_cast<index_t>(sizeof(float));
+    static constexpr index_t kArenaBudget =
+        320 * 1024; // a WGP's LDS
+                    // ... and each team keeps its norm arguments here between the tiles (kParkBytes
+                    // a team)
+    static constexpr index_t kParkOffset = kNormOffset + kNormBufs * kNormBufSize;
+    static constexpr index_t kParkBytes  = 64;
+    // ... and its head's RMS norm weights (a value a column of O)
+    static constexpr index_t kWeightOffset = kParkOffset + kTeams * kParkBytes;
+    static constexpr index_t kWeightBytes =
+        Shape::kN1 * static_cast<index_t>(sizeof(typename Problem::ODataType));
+    static constexpr index_t kArenaBytes = integer_least_multiple(
+        kNormOffset +
+            (kHeadTeams ? kNormBufs * kNormBufSize + kTeams * (kParkBytes + kWeightBytes) : 0),
+        1024);
     static_assert(kArenaBytes <= kArenaBudget);
 };
 
@@ -136,20 +166,98 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy : BlockFmhaPipelineQRKSVSTdm
         detail::QrTdmGdpaResidentLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
 };
 
+// The mega kernel: BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy's workgroup with a head a team
+// (kHeadTeams: nhead_q == kTeams), every team on the same query tiles, so the workgroup holds a
+// query row's every head and normalizes it:
+//   O = RMSNorm(GDPA(Q', K, V) [+ Q']) [+ residual], Q' = Q or LayerNorm(Q),
+// both norms over a row's kTeams * kN1 values, with the weights, bias and eps of
+// QrTdmGdpaRowNormArgs.
+// kAffine: the norms take their arguments, weights (the layer norm a bias too) and the residual
+// past the RMS norm; without it their code is not compiled in (its registers would cost every
+// call). kStreamKV: the key tiles stream through a team's slots (any number of keys);
+// without it a team keeps them staged (up to LdsArenaLayout::kKSlots key tiles a batch).
+template <bool kQResidual_ = false,
+          bool kLayerNorm_ = false,
+          bool kAffine_    = false,
+          bool kStreamKV_  = false>
+struct BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
+{
+    static constexpr index_t kTeams  = 3;
+    static constexpr bool kHeadTeams = true;
+    static constexpr bool kQResidual = kQResidual_;
+    static constexpr bool kLayerNorm = kLayerNorm_;
+    static constexpr bool kAffine    = kAffine_;
+    static constexpr bool kStreamKV  = kStreamKV_;
+
+    template <typename Problem,
+              typename QPadding = LdsPaddingConfigQ<Problem>,
+              typename KPadding = LdsPaddingConfigK<Problem>,
+              typename VPadding = LdsPaddingConfigV<Problem>>
+    using LdsArenaLayout =
+        detail::QrTdmGdpaResidentLdsArenaLayout<Problem, QPadding, KPadding, VPadding, true>;
+};
+
+// The mega kernel's norms: a weight (and bias) a column of this wave's head, kN1 values of the
+// tensors' type each, or null (1 and 0).
+struct QrTdmGdpaRowNormArgs
+{
+    const void* rms_norm_weight  = nullptr;
+    const void* layernorm_weight = nullptr;
+    const void* layernorm_bias   = nullptr;
+    // the residual added past the RMS norm, or null: this (batch, head)'s rows from the
+    // workgroup's first on (residual_rows of them), residual_stride elements apart
+    const void* residual    = nullptr;
+    index_t residual_stride = 0;
+    index_t residual_rows   = 0;
+    float rms_norm_eps      = 1e-5f;
+    float layernorm_eps     = 1e-5f;
+};
+
+namespace detail {
+// (the policies whose norms take arguments: kAffine)
+template <typename Policy, typename = void>
+struct qr_tdm_gdpa_norm_args : std::false_type
+{
+};
+template <typename Policy>
+struct qr_tdm_gdpa_norm_args<Policy, std::void_t<decltype(Policy::kAffine)>>
+    : std::bool_constant<Policy::kAffine>
+{
+};
+template <typename Policy, typename = void>
+struct qr_tdm_gdpa_stream_kv : std::false_type
+{
+};
+template <typename Policy>
+struct qr_tdm_gdpa_stream_kv<Policy, std::void_t<decltype(Policy::kStreamKV)>>
+    : std::bool_constant<Policy::kStreamKV>
+{
+};
+template <typename Policy, typename = void>
+struct qr_tdm_gdpa_head_teams : std::false_type
+{
+};
+template <typename Policy>
+struct qr_tdm_gdpa_head_teams<Policy, std::void_t<decltype(Policy::kHeadTeams)>>
+    : std::bool_constant<Policy::kHeadTeams>
+{
+};
+} // namespace detail
+
 // GDPA (P = act(scale_s S), no softmax) over several query tiles per workgroup: one software
 // pipeline walks the (query tile, key tile) pairs, so the K/V transfers run on across query
 // tiles, the next Q tile is staged under the current tile's gemms, and each tile's O is
-// stored as its last key tile completes. With few keys per batch (TCX: 256)
+// stored as its last key tile completes. With few keys per batch (256, say)
 // a workgroup per query tile spends a third of its time starting and finishing a tile.
 //
 // With BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy (kTeams > 1) a workgroup is kTeams teams of
 // the tile's 4 waves on a WGP of its own, and K and V are resident: every key tile of the batch
 // is staged once and read by every team, so a trip issues and waits for nothing and has no
-// barrier (the K / V transfers of every trip cost 11% at TCX's 256 keys, the gfx1250 at its
+// barrier (the K / V transfers of every trip cost 11% at 256 keys, the gfx1250 at its
 // power limit). The workgroup's query tiles are split evenly between the teams; a wave
 // transfers the Q rows it reads and stages its O over them. A batch of more keys than the LDS
 // holds is staged a chunk at a time. gfx1250 at its power limit, 768 x 256 keys x 3 heads, d128
-// bf16: 12288 queries a batch (TCX7/8) and 5252 (TCX6) both -13% against the streaming q-loop.
+// bf16: 12288 queries a batch and 5252 both -13% against the streaming q-loop.
 template <typename Problem_,
           typename Policy_          = BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
@@ -186,10 +294,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     static constexpr index_t kBlockSize = PingPong::kBlockSize * kTeams;
     // query tiles a workgroup takes (FmhaFwdKernel sizes the grid by kM0 * kQTilesPerBlock)
     static constexpr bool kQTileLoop = true;
-    // (resident: 32, a (batch, head) of TCX7/8's 12288 queries a workgroup, K and V staged
-    // once for it; TCX6/7/8 at 4 .. 32: the more the faster)
-    static constexpr index_t kTeamQTiles     = kResident ? 32 : 8;
-    static constexpr index_t kQTilesPerBlock = kTeamQTiles * kTeams;
+    // (resident: 32, a (batch, head) of 12288 queries a workgroup, K and V staged
+    // once for it; 5252 and 12288 queries at 4 .. 32: the more the faster)
+    static constexpr index_t kTeamQTiles = kResident ? 32 : 8;
+    // a head a team (the mega kernel): the teams take the same query tiles, each its head
+    static constexpr bool kHeadTeams         = detail::qr_tdm_gdpa_head_teams<Policy>::value;
+    using NormArgs                           = QrTdmGdpaRowNormArgs; // (RunQTiles')
+    static constexpr index_t kQTilesPerBlock = kHeadTeams ? kTeamQTiles : kTeamQTiles * kTeams;
     // three workgroups per WGP (the arena takes a third of the LDS), one wave per SIMD each
     // (resident: one workgroup of three teams): the kernel's launch bound holds the registers
     // to three waves per SIMD (at the default two the compiler took 338 VGPRs, two waves, +12%
@@ -199,10 +310,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // the transfers of two heads before it, so at three the Q has landed by the last trip's)
     static constexpr index_t kQIssueAhead = 3;
     // how many WMMAs ahead of its WMMA a B-operand read is issued, QK and PV gemm (measured
-    // on gfx1250 at TCX's 256 keys)
-    // (resident: every read of a gemm ahead of its WMMAs, -1.3% / -1.9% at TCX7/8 / TCX6)
-    static constexpr index_t kQkReadAheadWmma = kResident ? 16 : 8;
-    static constexpr index_t kPvReadAheadWmma = kResident ? 16 : 12;
+    // on gfx1250 at 256 keys)
+    // (resident: every read of a gemm ahead of its WMMAs, -1.3% / -1.9% at 12288 / 5252 queries)
+    // (a head a team with its keys streaming, kStreamKV: as the streaming q-loop)
+    static constexpr bool kKvStaged = kResident && !detail::qr_tdm_gdpa_stream_kv<Policy>::value;
+    static constexpr index_t kQkReadAheadWmma = kKvStaged ? 16 : 8;
+    static constexpr index_t kPvReadAheadWmma = kKvStaged ? 16 : 12;
 
     static_assert(!Base::kIsSoftmax, "qr_tdm_gdpa_qloop: GDPA only");
     static_assert(
@@ -226,9 +339,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // wave waits on its own LDS writes only). Rows and columns past o_dram_window's tensor are
     // not written (bounds checked only for a tile that crosses them). The copy is in flight on
     // return (ASYNCcnt): the caller waits before o_lds is written again.
+
     template <typename ODramWindow, typename OAccTile>
-    CK_TILE_DEVICE static void
-    StoreOTile(ODramWindow& o_dram_window, const OAccTile& o_acc_tile, void* o_lds)
+    CK_TILE_DEVICE static void StoreOTile(ODramWindow& o_dram_window,
+                                          const OAccTile& o_acc_tile,
+                                          void* o_lds,
+                                          bool staged = false)
     {
         using ODataType = remove_cvref_t<typename ODramWindow::DataType>;
         using Layout    = typename Policy::template LdsArenaLayout<Problem>;
@@ -270,7 +386,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                           sequence<1, 1, 2>,
                                           sequence<0, 2, 1>>{}));
 
-        store_tile(o_lds_write_window, cast_tile<ODataType>(o_acc_tile));
+        // (staged: the caller staged the tile already, o_acc_tile is not it)
+        if(!staged)
+            store_tile(o_lds_write_window, cast_tile<ODataType>(o_acc_tile));
         s_wait_dscnt<0>();
         // a tile inside O (all but a batch's last) copies without the per-access bounds check
         const auto o_lengths =
@@ -304,13 +422,468 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // rounded to its type once more.
     static constexpr bool kPrescaleKV = kResident && kActFactorOnO;
 
+    // A head a team: the teams' sums of this wave's rows, exchanged through LDS. Each team
+    // writes its head's partial sums (kSums tensors of a value a row, every lane of a row the
+    // same) to its slot of buffer `event & 1`, and past a barrier adds the other teams'. The
+    // buffers alternate by event (a query tile's layer norm, then its RMS norm): a team writes
+    // a buffer again two barriers later, when every team has read it.
+    template <typename... Sums>
+    CK_TILE_DEVICE static void
+    ExchangeRowSums(char* arena, index_t team, index_t event, Sums&... sums)
+    {
+        using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        static_assert(sizeof...(Sums) <= Layout::kNormSums);
+        float* const buf       = reinterpret_cast<float*>(arena + Layout::kNormOffset +
+                                                    (event & 1) * Layout::kNormBufSize);
+        const auto slot_window = [&](index_t i_sum, index_t i_team, const auto& sum) {
+            auto view = make_naive_tensor_view<address_space_enum::lds>(
+                buf + (i_sum * kTeams + i_team) * kM0,
+                make_tuple(number<kM0>{}),
+                make_tuple(number<1>{}),
+                number<1>{},
+                number<1>{});
+            return make_tile_window(
+                view, make_tuple(number<kM0>{}), {0}, sum.get_tile_distribution());
+        };
+        index_t i_sum    = 0;
+        const auto store = [&](const auto& sum) {
+            auto window = slot_window(i_sum++, team, sum);
+            store_tile(window, sum);
+        };
+        (store(sums), ...);
+        block_sync_lds<0>();
+        for(index_t d = 1; d < kTeams; ++d)
+        {
+            const index_t other = team + d < kTeams ? team + d : team + d - kTeams;
+            i_sum               = 0;
+            const auto add      = [&](auto& sum) {
+                auto window     = slot_window(i_sum++, other, sum);
+                const auto part = load_tile(window);
+                tile_elementwise_inout([](auto& a, const auto& b) { a += b; }, sum, part);
+            };
+            (add(sums), ...);
+        }
+    }
+
+    // this wave's rows of a (kM0, kN1) tile: the sum over a row's columns of f(x), every lane
+    // of a row the same
+    template <typename Tile, typename F>
+    CK_TILE_DEVICE static auto RowSum(const Tile& x, const F& f)
+    {
+        using DataType = typename Tile::DataType;
+        auto sum       = block_tile_reduce<float>(
+            x,
+            sequence<1>{},
+            [&](float acc, DataType e) { return acc + f(type_convert<float>(e)); },
+            DataType{0});
+        Base::ReduceRowSync(sum, [](auto e0, auto e1) { return e0 + e1; });
+        return sum;
+    }
+
+    // A head a team: a team's norm arguments stay in LDS between the tiles and are read where
+    // a tile's end needs them (in registers, they and the addresses the compiler derives from
+    // them ahead of the loop would not fit beside the trips' operands).
+    CK_TILE_DEVICE static void
+    ParkNormArgs(char* arena, index_t team, const QrTdmGdpaRowNormArgs& norm)
+    {
+        using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        static_assert(sizeof(QrTdmGdpaRowNormArgs) <= Layout::kParkBytes);
+#if defined(__gfx125__)
+        auto* slot = to_lds(reinterpret_cast<QrTdmGdpaRowNormArgs*>(arena + Layout::kParkOffset +
+                                                                    team * Layout::kParkBytes));
+        *slot      = norm;
+        // (a zero the compiler does not know: ParkedZero)
+        static_assert(sizeof(QrTdmGdpaRowNormArgs) + sizeof(float) <= Layout::kParkBytes);
+        *to_lds(reinterpret_cast<float*>(arena + Layout::kParkOffset + team * Layout::kParkBytes +
+                                         sizeof(QrTdmGdpaRowNormArgs))) = 0.f;
+        s_wait_dscnt<0>();
+#else
+        ignore = arena;
+        ignore = team;
+        ignore = norm;
+#endif
+    }
+    // 0, read from LDS (see MegaSwapQO)
+    CK_TILE_DEVICE static float ParkedZero(char* arena, index_t team)
+    {
+#if defined(__gfx125__)
+        using Layout                     = typename Policy::template LdsArenaLayout<Problem>;
+        const volatile float* const zero = to_lds(
+            reinterpret_cast<float*>(arena + Layout::kParkOffset + team * Layout::kParkBytes +
+                                     sizeof(QrTdmGdpaRowNormArgs)));
+        return *zero;
+#else
+        ignore = arena;
+        ignore = team;
+        return 0.f;
+#endif
+    }
+    CK_TILE_DEVICE static QrTdmGdpaRowNormArgs NormArgsOf(char* arena, index_t team)
+    {
+        using Layout [[maybe_unused]] = typename Policy::template LdsArenaLayout<Problem>;
+        // (volatile: a read each time, never the values parked)
+        QrTdmGdpaRowNormArgs norm;
+#if defined(__gfx125__)
+        const volatile auto* slot = to_lds(reinterpret_cast<QrTdmGdpaRowNormArgs*>(
+            arena + Layout::kParkOffset + team * Layout::kParkBytes));
+        norm.rms_norm_weight      = slot->rms_norm_weight;
+        norm.layernorm_weight     = slot->layernorm_weight;
+        norm.layernorm_bias       = slot->layernorm_bias;
+        norm.residual             = slot->residual;
+        norm.residual_stride      = slot->residual_stride;
+        norm.residual_rows        = slot->residual_rows;
+        norm.rms_norm_eps         = slot->rms_norm_eps;
+        norm.layernorm_eps        = slot->layernorm_eps;
+#else
+        ignore = arena;
+        ignore = team;
+#endif
+        return norm;
+    }
+
+    // A head a team, kAffine: the team's first wave copies its head's RMS norm weights to LDS
+    // (1 without weights), where MegaSwapQO reads them: no load from memory at a tile's end.
+    // The workgroup's next barrier publishes them.
+    CK_TILE_DEVICE static void ParkRmsWeights(char* arena, index_t team, const void* weights)
+    {
+#if defined(__gfx125__)
+        using Layout    = typename Policy::template LdsArenaLayout<Problem>;
+        using ODataType = typename Problem::ODataType;
+        using Vec       = ext_vector_t<ODataType, kNormLaneN>;
+        static_assert(kN1 / kNormLaneN <= get_warp_size());
+        const index_t lane = get_lane_id();
+        if(get_warp_id() == 0 && lane < kN1 / kNormLaneN)
+        {
+            Vec v{};
+            for(index_t j = 0; j < kNormLaneN; ++j)
+                v[j] = weights == nullptr
+                           ? type_convert<ODataType>(1.f)
+                           : static_cast<const ODataType*>(weights)[lane * kNormLaneN + j];
+            auto* slot = to_lds(reinterpret_cast<Vec*>(arena + Layout::kWeightOffset +
+                                                       team * Layout::kWeightBytes)) +
+                         lane;
+            *slot = v;
+            s_wait_dscnt<0>();
+        }
+#else
+        ignore = arena;
+        ignore = team;
+        ignore = weights;
+#endif
+    }
+    // the parked weights of this lane's kNormLaneN columns of slice s, as fp32
+    CK_TILE_DEVICE static auto ParkedRmsWeights(char* arena, index_t team, index_t s)
+    {
+        array<float, kNormLaneN> columns;
+#if defined(__gfx125__)
+        using Layout              = typename Policy::template LdsArenaLayout<Problem>;
+        using ODataType           = typename Problem::ODataType;
+        using Vec                 = ext_vector_t<ODataType, kNormLaneN>;
+        const volatile auto* slot = to_lds(reinterpret_cast<Vec*>(arena + Layout::kWeightOffset +
+                                                                  team * Layout::kWeightBytes)) +
+                                    (s * kNormSliceN + SliceColumn()) / kNormLaneN;
+        const Vec v = *slot;
+        for(index_t j = 0; j < kNormLaneN; ++j)
+            columns(j) = type_convert<float>(v[j]);
+#else
+        ignore = arena;
+        ignore = team;
+        ignore = s;
+        static_for<0, kNormLaneN, 1>{}([&](auto j) { columns(j) = 1.f; });
+#endif
+        return columns;
+    }
+    // A head a team, kAffine: touches the residual's rows of the tile from row0 on, a row a
+    // lane of the team, so they are in cache when the tile's end reads them.
+    CK_TILE_DEVICE static void TouchResidual(char* arena, index_t team, index_t row0)
+    {
+        const QrTdmGdpaRowNormArgs norm = NormArgsOf(arena, team);
+        if(norm.residual == nullptr || norm.residual_rows <= row0)
+            return;
+        using ODataType = typename Problem::ODataType;
+        const index_t row =
+            min(row0 + get_warp_id() * get_warp_size() + get_lane_id(), norm.residual_rows - 1);
+        const volatile char* const p = reinterpret_cast<const volatile char*>(
+            static_cast<const ODataType*>(norm.residual) +
+            static_cast<long_index_t>(row) * norm.residual_stride);
+        constexpr index_t kRowBytes = kN1 * static_cast<index_t>(sizeof(ODataType));
+        // (a 64-byte line each, and the row's last byte)
+        static_for<0, kRowBytes / 64, 1>{}([&](auto i) { ignore = p[i * 64]; });
+        ignore = p[kRowBytes - 1];
+    }
+
+    // A head a team: the norms read and write this wave's rows of Q's region as O's rows, a
+    // slice of kNormSliceN columns at a time (a tile's worth of registers would not fit beside
+    // o_acc).
+    static constexpr index_t kNormSliceN = 16;
+    // slices whose residual loads are in flight together (MegaSwapQO)
+    static constexpr index_t kNormSliceBatch = 4;
+    // The columns of a slice a lane holds: kNormLaneN of them in a row, from SliceColumn()
+    // on (an O tile's lanes take a WMMA output block's 16 rows in turn, its two halves of
+    // lanes the block's two halves of columns), in the order a row's elements are swept.
+    static constexpr index_t kNormLaneN = kNormSliceN / 2;
+    CK_TILE_DEVICE static index_t SliceColumn() { return (get_lane_id() >> 4) * kNormLaneN; }
+    // values' kNormLaneN columns of this lane in slice s (values: a column each, of DataType),
+    // as fp32
+    template <typename DataType>
+    CK_TILE_DEVICE static auto SliceColumns(const void* values, index_t s)
+    {
+        const DataType* const p =
+            static_cast<const DataType*>(values) + s * kNormSliceN + SliceColumn();
+        array<float, kNormLaneN> columns;
+        static_for<0, kNormLaneN, 1>{}([&](auto j) { columns(j) = type_convert<float>(p[j]); });
+        return columns;
+    }
+
+    // A head a team, past a query tile's trips: o_acc (this team's head of GDPA(Q', K, V), on
+    // its Q residual) takes the RMS norm over the row's every head (its weight: MegaSwapQO).
+    template <typename OAccTile>
+    CK_TILE_DEVICE static void
+    MegaRmsNorm(OAccTile& o_acc, char* arena, index_t team, index_t event)
+    {
+        constexpr float kInvN  = 1.f / (kTeams * kN1);
+        constexpr auto o_spans = OAccTile::get_distributed_spans();
+        auto sum_sq            = RowSum(o_acc, [](float x) { return x * x; });
+        ExchangeRowSums(arena, team, event, sum_sq);
+        const QrTdmGdpaRowNormArgs norm = NormArgsOf(arena, team);
+        // a row's 1 / rms
+        tile_elementwise_inout(
+            [&](auto& r) { r = __builtin_amdgcn_rsqf(r * kInvN + norm.rms_norm_eps); }, sum_sq);
+        sweep_tile_span(o_spans[I0], [&](auto idx0) {
+            constexpr auto i_idx = make_tuple(idx0);
+            sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                o_acc(i_j_idx) *= sum_sq[i_idx];
+            });
+        });
+    }
+
+    // A head a team, kLayerNorm: this wave's rows of the next Q in LDS become LayerNorm(Q) over
+    // the row's every head, rounded to Q's type (the QK gemm and the Q residual read them).
+    template <typename OAccTile, typename QLdsView>
+    CK_TILE_DEVICE static void MegaLayerNorm(
+        const OAccTile& o_acc, QLdsView& q_lds_view, char* arena, index_t team, index_t event)
+    {
+        constexpr float kInvN = 1.f / (kTeams * kN1);
+        const auto f_sum      = [](auto e0, auto e1) { return e0 + e1; };
+        // a row's sum and sum of squares, a slice at a time
+        auto sum    = block_tile_reduce<float>(o_acc, sequence<1>{}, f_sum, 0.f);
+        auto sum_sq = sum;
+        clear_tile(sum);
+        clear_tile(sum_sq);
+        const auto slice_window = [&](auto s) {
+            constexpr index_t n0 = s * kNormSliceN;
+            const auto like =
+                get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
+            return make_tile_window(q_lds_view,
+                                    make_tuple(number<kM0>{}, number<kNormSliceN>{}),
+                                    {0, n0},
+                                    like.get_tile_distribution());
+        };
+        static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
+            auto window  = slice_window(s);
+            const auto q = load_tile(window);
+            // (into the tile's sums: a slice has the tile's rows)
+            block_tile_reduce(sum, q, sequence<1>{}, [](float acc, QDataType e) {
+                return acc + type_convert<float>(e);
+            });
+            block_tile_reduce(sum_sq, q, sequence<1>{}, [](float acc, QDataType e) {
+                const float x = type_convert<float>(e);
+                return acc + x * x;
+            });
+        });
+        Base::ReduceRowSync(sum, f_sum);
+        Base::ReduceRowSync(sum_sq, f_sum);
+        ExchangeRowSums(arena, team, event, sum, sum_sq);
+        const QrTdmGdpaRowNormArgs norm = NormArgsOf(arena, team);
+        // a row's mean (sum) and 1 / std (sum_sq): Var(x) = E[x^2] - E[x]^2
+        tile_elementwise_inout(
+            [&](auto& m, auto& r) {
+                m *= kInvN;
+                r = __builtin_amdgcn_rsqf(r * kInvN - m * m + norm.layernorm_eps);
+            },
+            sum,
+            sum_sq);
+        const bool has_weight = Policy::kAffine && norm.layernorm_weight != nullptr;
+        const bool has_bias   = Policy::kAffine && norm.layernorm_bias != nullptr;
+        static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
+            auto window          = slice_window(s);
+            auto q               = load_tile(window);
+            constexpr auto spans = decltype(q)::get_distributed_spans();
+            // (the lane's columns of the slice: their weights and bias)
+            array<float, kNormLaneN> weight, bias;
+            static_for<0, kNormLaneN, 1>{}([&](auto j) {
+                weight(j) = 1.f;
+                bias(j)   = 0.f;
+            });
+            if constexpr(Policy::kAffine)
+            {
+                if(has_weight)
+                    weight = SliceColumns<QDataType>(norm.layernorm_weight, s);
+                if(has_bias)
+                    bias = SliceColumns<QDataType>(norm.layernorm_bias, s);
+            }
+            sweep_tile_span(spans[I0], [&](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                index_t j            = 0;
+                sweep_tile_span(spans[I1], [&](auto idx1) {
+                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                    q(i_j_idx)             = type_convert<QDataType>(
+                        (type_convert<float>(q[i_j_idx]) - sum[i_idx]) * sum_sq[i_idx] * weight[j] +
+                        bias[j]);
+                    ++j;
+                });
+            });
+            store_tile(window, q);
+        });
+    }
+
+    // A head a team: this wave's rows of Q's region hold the next tile's Q' (have_next) and take
+    // the tile done (store_o: o_acc with its norm's weight, rounded to O's type, plus the
+    // residual of its rows, row0 on of the workgroup's; staged for StoreOTile's copy), while
+    // o_acc starts the next tile: at its Q residual (kQResidual: Q' / o_factor, o_factor what
+    // O takes past its trips) or at 0. A slice at a time, each O slice written once its Q is
+    // read.
+    template <typename OAccTile, typename QLdsView>
+    CK_TILE_DEVICE static void MegaSwapQO(OAccTile& o_acc,
+                                          QLdsView& q_lds_view,
+                                          char* arena,
+                                          index_t team,
+                                          float o_factor,
+                                          index_t row0,
+                                          bool store_o,
+                                          bool have_next)
+    {
+        using ODataType = typename Problem::ODataType;
+        static_assert(std::is_same_v<QDataType, ODataType>);
+        // o_acc starts at Q' * start. Without the Q residual start is 0, one the compiler does
+        // not know (ParkedZero): a tile starting at a literal 0, or at one value for every
+        // element, has its first trip specialized, a second copy of the trip's code whose
+        // registers the tile's end then lacks.
+        const float start = [&]() {
+            if constexpr(Policy::kQResidual)
+                return 1.f / o_factor;
+            else
+            {
+                ignore = o_factor;
+                return ParkedZero(arena, team);
+            }
+        }();
+        [[maybe_unused]] const QrTdmGdpaRowNormArgs norm = [&]() {
+            if constexpr(Policy::kAffine)
+                return NormArgsOf(arena, team);
+            else
+            {
+                ignore = arena;
+                ignore = team;
+                return QrTdmGdpaRowNormArgs{};
+            }
+        }();
+        [[maybe_unused]] const index_t rows_left = norm.residual_rows - row0;
+        [[maybe_unused]] const bool add_residual = store_o && norm.residual != nullptr;
+        // the residual's slice s of the tile, as O's rows (a tile inside the tensor loads
+        // without the per-access bounds check)
+        const auto load_residual = [&](auto s) {
+            constexpr index_t n0 = s * kNormSliceN;
+            const auto like =
+                get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
+            const auto r_view = make_naive_tensor_view<address_space_enum::global>(
+                static_cast<const ODataType*>(norm.residual) +
+                    static_cast<long_index_t>(row0) * norm.residual_stride,
+                make_tuple(rows_left, number<kN1>{}),
+                make_tuple(norm.residual_stride, number<1>{}),
+                number<kNormLaneN>{},
+                number<1>{});
+            auto r_window = make_tile_window(r_view,
+                                             make_tuple(number<kM0>{}, number<kNormSliceN>{}),
+                                             {0, n0},
+                                             like.get_tile_distribution());
+            auto r        = make_static_distributed_tensor<ODataType>(like.get_tile_distribution());
+            if(add_residual)
+            {
+                if(rows_left >= kM0)
+                    r = load_tile(r_window, number<-1>{}, bool_constant<false>{});
+                else
+                    r = load_tile(r_window);
+            }
+            return r;
+        };
+        const auto swap_slice = [&](auto s, [[maybe_unused]] const auto& r) {
+            constexpr index_t n0 = s * kNormSliceN;
+            auto o_slice =
+                get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
+            auto window = make_tile_window(q_lds_view,
+                                           make_tuple(number<kM0>{}, number<kNormSliceN>{}),
+                                           {0, n0},
+                                           o_slice.get_tile_distribution());
+            auto q = make_static_distributed_tensor<QDataType>(o_slice.get_tile_distribution());
+            if(have_next)
+                q = load_tile(window);
+            if(store_o)
+            {
+                if constexpr(Policy::kAffine)
+                {
+                    {
+                        // (the lane's columns of the slice: their parked weights)
+                        const auto weight    = ParkedRmsWeights(arena, team, s);
+                        constexpr auto spans = decltype(o_slice)::get_distributed_spans();
+                        sweep_tile_span(spans[I0], [&](auto idx0) {
+                            index_t j = 0;
+                            sweep_tile_span(spans[I1], [&](auto idx1) {
+                                o_slice(make_tuple(idx0, idx1)) *= weight[j];
+                                ++j;
+                            });
+                        });
+                    }
+                    // O = round(round(O) + residual), as an add after the kernel
+                    if(add_residual)
+                        tile_elementwise_inout(
+                            [](auto& o, const auto& e) {
+                                o = type_convert<float>(type_convert<ODataType>(o)) +
+                                    type_convert<float>(e);
+                            },
+                            o_slice,
+                            r);
+                }
+                store_tile(window, cast_tile<QDataType>(o_slice));
+            }
+            if(have_next)
+            {
+                tile_elementwise_inout(
+                    [&](auto& o, const auto& e) { o = type_convert<float>(e) * start; },
+                    o_slice,
+                    q);
+                set_slice_tile(
+                    o_acc, o_slice, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
+            }
+        };
+        // kNormSliceBatch slices at a time: their residual loads are in flight together
+        constexpr index_t kSlices = kN1 / kNormSliceN;
+        static_assert(kSlices % kNormSliceBatch == 0);
+        static_for<0, kSlices / kNormSliceBatch, 1>{}([&](auto g) {
+            if constexpr(Policy::kAffine)
+            {
+                const auto residual = generate_tuple(
+                    [&](auto j) { return load_residual(number<g * kNormSliceBatch + j>{}); },
+                    number<kNormSliceBatch>{});
+                static_for<0, kNormSliceBatch, 1>{}(
+                    [&](auto j) { swap_slice(number<g * kNormSliceBatch + j>{}, residual[j]); });
+            }
+            else
+            {
+                static_for<0, kNormSliceBatch, 1>{}(
+                    [&](auto j) { swap_slice(number<g * kNormSliceBatch + j>{}, nullptr); });
+            }
+        });
+    }
+
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a
     // barrier, every wave done with the last trip's buffers) waits for the transfers issued
     // before the last head (its V and K, and the next trip's K: its first slice is read under
     // this trip's PV gemm and the next QK starts on registers) and issues V two trips ahead and
     // K three (three V and four K buffers, rotating), then, kQIssueAhead trips before a query
     // tile's last, the next Q. Waiting for every transfer instead (V and K a trip ahead and two)
-    // GDPA took 2.2% longer at TCX's 256 keys.
+    // GDPA took 2.2% longer at 256 keys.
     // store_o(o_acc, i_tile, o_lds) stores query tile i_tile (of this workgroup) from o_acc
     // through o_lds, Q's region: the next Q is read into registers first, and the copy is
     // waited for before that region takes the Q after it.
@@ -326,7 +899,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                   index_t seqlen_k,
                                   float scale_s,
                                   void* smem_arena,
-                                  StoreO&& store_o) const
+                                  StoreO&& store_o,
+                                  [[maybe_unused]] const QrTdmGdpaRowNormArgs& norm = {}) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
 
@@ -350,11 +924,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // (the workgroup's tiles split evenly, the first teams one more: a batch's last
         // workgroup keeps every team busy)
         const index_t team         = kResident ? get_warp_team_id() : 0;
-        const index_t team_share   = num_block_q_tiles / kTeams;
-        const index_t team_extra   = num_block_q_tiles - team_share * kTeams;
+        const index_t team_share   = kHeadTeams ? 0 : num_block_q_tiles / kTeams;
+        const index_t team_extra   = kHeadTeams ? 0 : num_block_q_tiles - team_share * kTeams;
         const index_t first_q_tile = team * team_share + min(team, team_extra);
         const index_t num_q_tiles =
-            kResident ? team_share + (team < team_extra ? 1 : 0) : num_block_q_tiles;
+            kResident && !kHeadTeams ? team_share + (team < team_extra ? 1 : 0) : num_block_q_tiles;
         char* const q_region = [&]() {
             if constexpr(kResident)
                 return arena + Layout::kTeamOffset + team * Layout::kTeamBytes;
@@ -409,10 +983,17 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 return array<index_t, 2>{0, 0};
         }();
-        KDataType* k_buf0 = reinterpret_cast<KDataType*>(arena + kBufOffsets[0]);
-        KDataType* k_buf1 = reinterpret_cast<KDataType*>(arena + kBufOffsets[1]);
-        KDataType* k_buf2 = reinterpret_cast<KDataType*>(arena + kBufOffsets[2]);
-        KDataType* k_buf3 = reinterpret_cast<KDataType*>(arena + kBufOffsets[3]);
+        // (a head a team: the team's key tiles)
+        char* const kv_arena = [&]() {
+            if constexpr(kHeadTeams)
+                return arena + team * Layout::kHeadStride;
+            else
+                return arena;
+        }();
+        KDataType* k_buf0 = reinterpret_cast<KDataType*>(kv_arena + kBufOffsets[0]);
+        KDataType* k_buf1 = reinterpret_cast<KDataType*>(kv_arena + kBufOffsets[1]);
+        KDataType* k_buf2 = reinterpret_cast<KDataType*>(kv_arena + kBufOffsets[2]);
+        KDataType* k_buf3 = reinterpret_cast<KDataType*>(kv_arena + kBufOffsets[3]);
         auto k_lds_view   = make_tensor_view<address_space_enum::lds>(
             k_buf0, Policy::template MakeKLdsBlockDescriptor<Problem>());
         auto k_lds_write_window = make_tile_window(
@@ -428,9 +1009,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                              PingPong::VSeqOffset(0),
                              Policy::template MakeVDramTileDistribution<Problem>());
         // the V buffers of this trip, the next one and a free one, rotated as K's
-        VDataType* v_buf0 = reinterpret_cast<VDataType*>(arena + kBufOffsets[4]);
-        VDataType* v_buf1 = reinterpret_cast<VDataType*>(arena + kBufOffsets[5]);
-        VDataType* v_buf2 = reinterpret_cast<VDataType*>(arena + kBufOffsets[6]);
+        VDataType* v_buf0 = reinterpret_cast<VDataType*>(kv_arena + kBufOffsets[4]);
+        VDataType* v_buf1 = reinterpret_cast<VDataType*>(kv_arena + kBufOffsets[5]);
+        VDataType* v_buf2 = reinterpret_cast<VDataType*>(kv_arena + kBufOffsets[6]);
         auto v_lds_view   = make_tensor_view<address_space_enum::lds>(
             v_buf0, Policy::template MakeVLdsBlockDescriptor<Problem>());
         auto v_lds_write_window = make_tile_window(
@@ -449,19 +1030,28 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         constexpr index_t k1_loops = kN0 / kK1;
         char* const o_stage        = q_region;
         // the staged key tiles (resident)
-        char* const k_res = arena + kBufOffsets[0];
-        char* const v_res = arena + kBufOffsets[4];
+        char* const k_res = kv_arena + kBufOffsets[0];
+        char* const v_res = kv_arena + kBufOffsets[4];
         char* k_res_end   = k_res + nk * kResStrides[0];
         char* v_res_end   = v_res + nk * kResStrides[1];
         if constexpr(kResident)
             k_buf1 = reinterpret_cast<KDataType*>(nk > 1 ? k_res + kResStrides[0] : k_res);
+        // A head a team whose key tiles stream through its slots (kStreamKV): they stay as they
+        // are, the activation takes scale_s and O its factor.
+        constexpr bool stream = [] {
+            if constexpr(kHeadTeams)
+                return Policy::kStreamKV;
+            else
+                return false;
+        }();
+        constexpr bool prescaled = kPrescaleKV && !stream;
         // query tile i_q of this team, of the workgroup's
         const auto store_o_tile = [&](const auto& o_tile, index_t i_q) {
             store_o(o_tile, i_q + first_q_tile, static_cast<void*>(o_stage));
         };
 
-        // no keys (a batch's empty key set): O is 0
-        if(nk == 0)
+        // no keys (a batch's empty key set): O is 0 (a head a team: its norms of that, below)
+        if(!kHeadTeams && nk == 0)
         {
             clear_tile(o_acc);
             for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
@@ -543,9 +1133,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
 
         // A trip: S = Q K_i^T, P = act(S), O += P V_i, the next trip's first K slice read under
         // the PV gemm. Resident: then on to the next staged key tile, the first after the last.
-        auto q_tile     = decltype(load_tile(q_lds_read_window)){};
-        index_t i_k     = 0; // key tile of this trip
-        const auto trip = [&]() {
+        auto q_tile = decltype(load_tile(q_lds_read_window)){};
+        index_t i_k = 0; // key tile of this trip
+
+        // (prefetch: the trip reads the next trip's first K slice under its PV gemm. A head a
+        // team keeps no K slice across a tile's end, where the registers are short: it reads
+        // a tile's first one before the tile's trips.)
+        const auto trip = [&](bool prefetch = true) {
             // S = Q K^T: the first slice already in registers
             clear_tile(s_acc);
             static_for<0, k0_loops, 1>{}([&](auto i_k0) {
@@ -579,7 +1173,16 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // P = act(scale_s S), without its constant factor where O takes it
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
-            if constexpr(kPrescaleKV)
+            if constexpr(kPrescaleKV && kHeadTeams)
+            {
+                if(prescaled)
+                    attention_activation_prescaled_x2<Base::Activation>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
+                else
+                    attention_activation_x2<Base::Activation, kActFactorOnO>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+            }
+            else if constexpr(kPrescaleKV)
                 attention_activation_prescaled_x2<Base::Activation>(s_acc.get_thread_buffer(),
                                                                     p_compute.get_thread_buffer());
             else
@@ -590,7 +1193,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
 
             // the next trip's first K slice, under this trip's PV gemm (past the last trip:
             // a landed tile, unused)
-            prefetch_k(k_buf1);
+            if(prefetch)
+                prefetch_k(k_buf1);
 
             // O += P V_i
             v_lds_read_window.set_bottom_tensor_view_data_ptr(v_buf0);
@@ -614,19 +1218,24 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                                      kPvReadAheadWmma>();
             if constexpr(kResident)
             {
-                k_buf0              = k_buf1;
-                char* const k_after = reinterpret_cast<char*>(k_buf1) + kResStrides[0];
-                k_buf1 = reinterpret_cast<KDataType*>(k_after == k_res_end ? k_res : k_after);
-                char* const v_after = reinterpret_cast<char*>(v_buf0) + kResStrides[1];
-                v_buf0 = reinterpret_cast<VDataType*>(v_after == v_res_end ? v_res : v_after);
+                // (streaming: the caller rotates its buffers)
+                if constexpr(!stream)
+                {
+                    k_buf0              = k_buf1;
+                    char* const k_after = reinterpret_cast<char*>(k_buf1) + kResStrides[0];
+                    k_buf1 = reinterpret_cast<KDataType*>(k_after == k_res_end ? k_res : k_after);
+                    char* const v_after = reinterpret_cast<char*>(v_buf0) + kResStrides[1];
+                    v_buf0 = reinterpret_cast<VDataType*>(v_after == v_res_end ? v_res : v_after);
+                }
             }
         };
 
         // Resident: the first team stages `tiles` key tiles (the next ones of the batch, round
         // and round) and, once they landed and every wave is past a barrier, scales them in place
-        // (its waves a tile's rows, the lanes a row's columns: kPrescaleKV).
+        // (its waves a tile's rows, the lanes a row's columns: kPrescaleKV). A head a team:
+        // each team its head's.
         const auto stage_tiles = [&](index_t tiles) {
-            if(team == 0)
+            if(kHeadTeams || team == 0)
             {
                 for(index_t t = 0; t < tiles; ++t)
                 {
@@ -638,7 +1247,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         const auto prescale_tiles = [&](index_t tiles) {
             if constexpr(kPrescaleKV)
             {
-                if(team == 0)
+                if(kHeadTeams || team == 0)
                 {
                     const auto scale_tiles = [&](auto& lds_view,
                                                  char* base,
@@ -693,6 +1302,186 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             k_buf1    = reinterpret_cast<KDataType*>(tiles > 1 ? k_res + kResStrides[0] : k_res);
             v_buf0    = reinterpret_cast<VDataType*>(v_res);
         };
+
+        if constexpr(kHeadTeams)
+        {
+            // A head a team: every team walks the workgroup's query tiles, on its head, and
+            // between two tiles the teams normalize the rows over their heads. Up to kKSlots
+            // key tiles are staged once for the workgroup: a trip issues and waits for
+            // nothing, the next Q is issued kQIssueAhead trips before a tile's last (the last O
+            // copy out of its rows done by then) and the tile done is staged over it as o_acc
+            // takes it (MegaSwapQO).
+            static_assert(sizeof(QDataType) == sizeof(typename Problem::ODataType) &&
+                              kSubQKHeaddim == kN1,
+                          "O is staged over the Q rows");
+            ParkNormArgs(arena, team, norm);
+            if constexpr(Policy::kAffine)
+                ParkRmsWeights(arena, team, norm.rms_norm_weight);
+            // what O takes past a tile's trips (a Q residual starts o_acc without it)
+            const float o_factor = [&]() {
+                if constexpr(kActFactorOnO)
+                    return prescaled ? 1.f
+                                     : attention_activation_out_factor<Base::Activation>(scale_s);
+                else
+                    return 1.f;
+            }();
+            // a tile done: staged over its Q rows (MegaSwapQO), copied out
+            const auto store_tile_o = [&](index_t i_q, bool next) {
+                MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, i_q * kM0, true, next);
+                store_o(o_acc, i_q + first_q_tile, static_cast<void*>(o_stage), true);
+                if constexpr(Policy::kAffine)
+                {
+                    if(next)
+                        TouchResidual(arena, team, (i_q + 1) * kM0);
+                }
+            };
+            // the next tile's Q' (its rows landed): the layer norm, the QK gemm's registers
+            // (the norms take the two buffers of row sums in turn: ExchangeRowSums)
+            const auto begin_tile = [&]() {
+                if constexpr(Policy::kLayerNorm)
+                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0);
+                q_tile = load_tile(q_lds_read_window);
+                s_wait_dscnt<0>();
+            };
+            // the tile done: O's factor and the RMS norm
+            const auto end_tile = [&]() {
+                if constexpr(kActFactorOnO)
+                {
+                    if(!prescaled)
+                        tile_elementwise_inout([&](auto& o) { o *= o_factor; }, o_acc);
+                }
+                MegaRmsNorm(o_acc, arena, team, 1);
+            };
+            if constexpr(!stream)
+            {
+                stage_tiles(nk);
+                issue_q();
+                s_wait_tensorcnt_barrier<0>();
+                if(prescaled)
+                {
+                    prescale_tiles(nk);
+                    block_sync_lds<0>();
+                }
+                begin_tile();
+                MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
+                if constexpr(Policy::kAffine)
+                    TouchResidual(arena, team, 0);
+                for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
+                {
+                    const bool next = i_q + 1 < num_q_tiles;
+                    // (the tile's first K slice)
+                    if(nk > 0)
+                        prefetch_k(k_buf0);
+                    // (a pass even without keys: the next Q's issue)
+                    i_k = 0;
+                    do
+                    {
+                        if(i_k == q_issue_trip && next)
+                        {
+                            // Q's region takes the next Q: the last O copy out of it done
+                            s_wait_asynccnt<0>();
+                            issue_q();
+                        }
+                        if(i_k < nk)
+                            trip(i_k + 1 < nk);
+                    } while(++i_k < nk);
+                    end_tile();
+                    if(next)
+                    {
+                        s_wait_tensorcnt<0>(); // this wave's next Q rows
+                        begin_tile();
+                        store_tile_o(i_q, true);
+                    }
+                    else
+                        store_tile_o(i_q, false);
+                }
+                s_wait_tensorcnt<0>();
+                s_wait_asynccnt<0>();
+                return;
+            }
+            else
+            {
+                // More key tiles than a team keeps staged: its slots are four K and three V
+                // buffers, and the key tiles stream through them as in the q-loop below (a trip's
+                // head, a barrier, waits for the transfers issued before the last head and issues
+                // V two trips ahead and K three), round and round over the query tiles.
+                // The buffers rotate by two counters (the first of this trip's K and V slots),
+                // not as pointers: the fewer scalars the loop carries the better.
+                static_assert(Layout::kKSlots >= 4, "four K and three V buffers");
+                index_t k_first = 0, v_first = 0;
+                const auto k_slot = [&](index_t ahead) {
+                    return reinterpret_cast<KDataType*>(arena + team * Layout::kHeadStride +
+                                                        Layout::kKResOffset +
+                                                        ((k_first + ahead) & 3) * Layout::kKStride);
+                };
+                const auto v_slot = [&](index_t ahead) {
+                    const index_t slot = v_first + ahead;
+                    return reinterpret_cast<VDataType*>(
+                        arena + team * Layout::kHeadStride + Layout::kVResOffset +
+                        (slot < 3 ? slot : slot - 3) * Layout::kVStride);
+                };
+                issue_q();
+                issue_v(v_slot(0));
+                issue_v(v_slot(1));
+                issue_k(k_slot(0));
+                issue_k(k_slot(1));
+                issue_k(k_slot(2));
+                s_wait_tensorcnt_barrier<0>();
+                begin_tile();
+                MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
+                if constexpr(Policy::kAffine)
+                    TouchResidual(arena, team, 0);
+                for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
+                {
+                    const bool next = i_q + 1 < num_q_tiles;
+                    // (the tile's first K slice: its tile landed by the last head)
+                    if(nk > 0)
+                        prefetch_k(k_slot(0));
+                    // (a pass even without keys: the next Q's issue)
+                    i_k = 0;
+                    do
+                    {
+                        const bool run = i_k < nk;
+                        if(run)
+                        {
+                            // this trip's V and K and the next trip's K landed (the transfers
+                            // of the last head, and a Q issued after them, may be in flight);
+                            // every wave is done with the last trip's buffers
+                            s_wait_tensorcnt<2>();
+                            block_sync_lds<0>();
+                            issue_v(v_slot(2));
+                            issue_k(k_slot(3));
+                        }
+                        if(i_k == q_issue_trip && next)
+                        {
+                            s_wait_asynccnt<0>();
+                            issue_q();
+                        }
+                        if(run)
+                        {
+                            k_buf0 = k_slot(0);
+                            k_buf1 = k_slot(1);
+                            v_buf0 = v_slot(0);
+                            trip(i_k + 1 < nk);
+                            k_first = (k_first + 1) & 3;
+                            v_first = v_first == 2 ? 0 : v_first + 1;
+                        }
+                    } while(++i_k < nk);
+                    end_tile();
+                    if(next)
+                    {
+                        s_wait_tensorcnt<0>(); // this wave's next Q rows
+                        begin_tile();
+                        store_tile_o(i_q, true);
+                    }
+                    else
+                        store_tile_o(i_q, false);
+                }
+                s_wait_tensorcnt<0>();
+                s_wait_asynccnt<0>();
+                return;
+            }
+        }
 
         if constexpr(kResident)
         {

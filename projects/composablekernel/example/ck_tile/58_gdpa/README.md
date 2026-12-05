@@ -29,7 +29,7 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
 
 ## Dispatch
 
-`gdpa_fwd()` has two kernels per data type and mode:
+`gdpa_fwd()` has two plain kernels per data type and mode (and the mega kernel below):
 
 - **K/V resident** (`BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy`, occupancy 1): one workgroup
   of three teams of four waves a CU, which stages a batch's K and V in LDS once and walks the
@@ -41,16 +41,34 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
   takes several 128-row query tiles of a batch and head, streaming the keys through LDS for
   each.
 
+## Fused norms (the mega kernel)
+
+With `gdpa_fwd_traits::fused_rms_norm` the kernel also normalizes its output, each query row
+over all its heads (`nhead_q * 128` values):
+
+```
+Q' = LayerNorm(Q) * w_ln + b_ln                        (fused_layernorm; else Q' = Q)
+O  = RMSNorm(GDPA(Q', K, V) + Q') * w_rms + residual   (the + Q' with fused_q_residual_add)
+```
+
+The weights, the bias, the residual (a tensor of O's layout, added to the rounded RMS norm)
+and the eps of each norm are `gdpa_fwd_args` (`rms_norm_weight_ptr`, `layernorm_weight_ptr`,
+`layernorm_bias_ptr`, `norm_residual_ptr`, `rms_norm_eps`, `layernorm_eps`; null pointers: 1,
+0 and no residual). The Q residual and the layer norm come with the RMS norm only.
+
+It is the resident workgroup with a head a team
+(`BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy`), so it takes `nhead_q == 3` only: every team
+runs the same query tiles on its head, and between two tiles the teams exchange their heads'
+row sums through LDS. Per data type and mode there is an instance for each combination of
+the Q residual, the layer norm, the norms' arguments (weights, bias or residual given: their
+code costs registers, so the plain instances leave it out) and how the keys reach a team: up
+to 128 keys a batch (`max_seqlen_k <= 128`) stay staged in LDS, more stream through it.
+
+Runner: `-rms_norm=1`, `-q_residual=1`, `-layernorm=1`, `-norm_weights=1`,
+`-norm_residual=1`, `-norm_eps=`.
+
 `max_seqlen_k` is a dispatch hint as well as a bound: a caller that knows its batches' key
 lengths are short passes them so the resident kernel can be chosen.
-
-Performance on gfx1250, 768 batches x 3 heads, 256 keys a batch, bf16, at the GPU's power
-limit (steady state), resident vs q-loop:
-
-| shape | queries a batch | q-loop | resident |
-|-------|-----------------|--------|----------|
-| TCX6   | 5252  | 1.26 ms | 1.11 ms |
-| TCX7/8 | 12288 | 2.86 ms | 2.53 ms |
 
 ## Build
 
@@ -84,13 +102,14 @@ tile_example_gdpa_fwd [-option=value ...]
   -kname   0        1: print the selected kernel
 ```
 
-For example, the TCX6 shape (resident kernel):
+For example, 768 batches of 5252 queries and 256 keys (resident kernel):
 
 ```bash
 ./bin/tile_example_gdpa_fwd -prec=bf16 -mode=1 -b=768 -h=3 -s=5252 -s_k=256 -kname=1
 ```
 
-The result line gives the time, TFlops, GB/s and, with `-v=1`, the relative L2 error of O
-against the CPU reference (`P` rounded to the input type before `P V`, as the kernels do) and
-`valid:y` when it is within 2e-3 (fp16) or 1e-2 (bf16). The exit code is non-zero on
+The result line follows `tile_example_fmha_fwd`'s: the problem, the kernel's name (`-kname=1`),
+the time, TFlops, GB/s and, with `-v=1`, `valid:y` when the relative L2 error of O against the
+CPU reference (`P` rounded to the input type before `P V`, as the kernels do) is within 2e-3
+(fp16) or 1e-2 (bf16). The exit code is non-zero on
 `valid:n` and when no kernel takes the arguments (`not supported yet`).

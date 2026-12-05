@@ -3,7 +3,9 @@
 
 // gdpa_fwd against the CPU reference on gfx1250: both kernels (the K/V-resident one on a grid
 // that fills the CUs twice over with at most 384 keys, the q-loop otherwise), batch and group
-// mode, MHA and GQA, key lengths around a key tile and the resident limit.
+// mode, MHA and GQA, key lengths around a key tile and the resident limit; and the mega kernel
+// (the RMS norm over a row's three heads, with the Q residual and the layer norm of Q) around
+// the keys a team keeps staged.
 
 #include "gdpa_fwd_runner.hpp"
 
@@ -99,6 +101,99 @@ std::string param_name(const testing::TestParamInfo<Param>& info)
     return s.str();
 }
 
+// (dtype, group mode, Q residual, layer norm, nhead_k, keys, queries, the norms' weights, bias,
+// residual and another eps)
+using MegaParam = std::tuple<std::string, bool, bool, bool, int, int, int, bool>;
+
+class GdpaFwdMega : public testing::TestWithParam<MegaParam>
+{
+};
+
+TEST_P(GdpaFwdMega, MatchesReference)
+{
+    const auto [dtype, group, q_residual, layernorm, nhead_k, keys, queries, norm_args] =
+        GetParam();
+
+    gdpa_fwd_problem p;
+    p.norm_weights  = norm_args;
+    p.norm_residual = norm_args;
+    p.norm_eps      = norm_args ? 1e-3f : 1e-5f;
+    p.mode          = group ? mode_enum::group : mode_enum::batch;
+    p.nhead_q       = 3; // a head a team
+    p.nhead_k       = nhead_k;
+    p.batch         = 5;
+    p.scale         = 1.f / 16;
+    p.rms_norm      = true;
+    p.q_residual    = q_residual;
+    p.layernorm     = layernorm;
+    if(group)
+    {
+        p.seqlen_q.clear();
+        p.seqlen_k.clear();
+        for(int b = 0; b < p.batch; ++b)
+        {
+            p.seqlen_q.push_back(b == 0 ? queries : std::max(0, queries - 37 * b));
+            p.seqlen_k.push_back(b == 0 ? keys : std::max(1, keys - b % 5));
+        }
+    }
+    else
+    {
+        p.seqlen_q = {queries};
+        p.seqlen_k = {keys};
+    }
+    gdpa_fwd_run_config config;
+    config.repeat = 0; // no timing
+    std::string kname;
+    config.selected_kernel       = &kname;
+    const gdpa_fwd_result result = dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
+                                                   : run_gdpa_fwd<GdpaFwdBf16>(p, config);
+    ASSERT_EQ(result, gdpa_fwd_result::success);
+    // (the instance with the arguments' code where they are given; up to 128 keys a batch
+    // staged, more streaming)
+    const std::string path = std::string("_mega") + (q_residual ? "_qres" : "") +
+                             (layernorm ? "_ln" : "") + (norm_args ? "_affine" : "") +
+                             (keys > 128 ? "_stream" : "") + (group ? "_pssk_" : "_npad_");
+    EXPECT_NE(kname.find(path), std::string::npos) << kname;
+}
+
+std::string mega_param_name(const testing::TestParamInfo<MegaParam>& info)
+{
+    const auto [dtype, group, q_residual, layernorm, nhead_k, keys, queries, norm_args] =
+        info.param;
+    std::ostringstream s;
+    s << dtype << (group ? "_group" : "_batch") << (q_residual ? "_qres" : "")
+      << (layernorm ? "_ln" : "") << "_hk" << nhead_k << "_k" << keys << "_q" << queries
+      << (norm_args ? "_args" : "");
+    return s.str();
+}
+
+// up to 128 keys a batch (staged once) and more (streaming);
+// one query tile, a partial one, several, and more than a workgroup's 4096 rows
+INSTANTIATE_TEST_SUITE_P(Norms,
+                         GdpaFwdMega,
+                         testing::Combine(testing::Values("fp16", "bf16"),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Values(3, 1),
+                                          testing::Values(1, 33, 128, 129, 256, 500),
+                                          testing::Values(1, 128, 300, 5252),
+                                          testing::Values(false)),
+                         mega_param_name);
+
+// ... with weights, a bias, a residual past the RMS norm and another eps
+INSTANTIATE_TEST_SUITE_P(NormArguments,
+                         GdpaFwdMega,
+                         testing::Combine(testing::Values("fp16", "bf16"),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Values(3),
+                                          testing::Values(128, 500),
+                                          testing::Values(300, 5252),
+                                          testing::Values(true)),
+                         mega_param_name);
+
 const std::vector<std::tuple<int, int>> kHeads{{3, 3}, {4, 1}};
 
 // the q-loop on a small grid, up to 5252 queries (several query tiles a workgroup)
@@ -139,6 +234,30 @@ TEST(GdpaFwdEdge, EmptyBatches)
         p.seqlen_k[1] = 0;
         p.seqlen_q[2] = 0;
         run_case<GdpaFwdBf16>(p, 200, 256);
+    }
+}
+
+// ... and the mega kernel's: the norms of no keys' O (0, or the Q residual)
+TEST(GdpaFwdEdge, MegaEmptyBatches)
+{
+    for(int norms = 0; norms < 4; ++norms)
+    {
+        gdpa_fwd_problem p;
+        p.mode       = mode_enum::group;
+        p.nhead_q    = 3;
+        p.nhead_k    = 3;
+        p.batch      = 4;
+        p.scale      = 1.f / 16;
+        p.rms_norm   = true;
+        p.q_residual = norms & 1;
+        p.layernorm  = norms & 2;
+        p.seqlen_q.assign(p.batch, 200);
+        p.seqlen_k.assign(p.batch, 256);
+        p.seqlen_k[1] = 0;
+        p.seqlen_q[2] = 0;
+        gdpa_fwd_run_config config;
+        config.repeat = 0;
+        EXPECT_EQ(run_gdpa_fwd<GdpaFwdBf16>(p, config), gdpa_fwd_result::success) << norms;
     }
 }
 
