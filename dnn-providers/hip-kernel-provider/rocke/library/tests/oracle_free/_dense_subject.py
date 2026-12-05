@@ -14,8 +14,8 @@ functions that use them, so CPU collection and the analytical contracts need
 neither a GPU nor ROCm.
 
 A lane describes its case through :class:`DenseCase`. Adding an architecture is
-one :data:`DENSE_SUBJECTS` entry plus its cases in :data:`QUICK_SUBJECT_CASES` or
-:data:`PERMUTATION_SUBJECT_CASES`.
+one :data:`DENSE_SUBJECTS` entry plus its cases in :data:`QUICK_SUBJECT_CASES`,
+:data:`PERMUTATION_SUBJECT_CASES` or :data:`KEY_TRANSLATION_SUBJECT_CASES`.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import Protocol
 import numpy as np
 
 from ._analytical import UNIFORM_QUICK_CASES, UniformCase
+from ._key_translation import KEY_TRANSLATION_QUICK_CASES, KeyTranslationCase
 from ._permutation import PERMUTATION_QUICK_CASES, PermutationCase
 
 _POINTER_ALIGNMENT = 16
@@ -104,6 +105,10 @@ QUICK_SUBJECT_CASES: tuple[tuple[str, UniformCase], ...] = tuple(
 # The key-permutation lane's (arch, case) matrix: unmasked cases on gfx942.
 PERMUTATION_SUBJECT_CASES: tuple[tuple[str, PermutationCase], ...] = tuple(
     ("gfx942", case) for case in PERMUTATION_QUICK_CASES
+)
+# The key-translation lane's (arch, case) matrix: same unmasked cases.
+KEY_TRANSLATION_SUBJECT_CASES: tuple[tuple[str, KeyTranslationCase], ...] = tuple(
+    ("gfx942", case) for case in KEY_TRANSLATION_QUICK_CASES
 )
 
 
