@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "f950b167-133a-55cf-a65e-07173ffe36cb",
+  "name": "AOTriton gfx1250 padded rectangular backward kernel match",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.aotriton_sdpa_bwd_gfx1250_d59.kernel_match"
+}

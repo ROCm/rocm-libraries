@@ -979,6 +979,216 @@ compilation::KpackModuleCache& moduleCache()
     return s_cache;
 }
 
+constexpr std::string_view D59_ENGINE = "hipkernel:aotriton_sdpa_bwd_gfx1250_d59";
+constexpr float D59_SCALE = 0.13018891098082389F;
+constexpr size_t D59_WIDTH = 59;
+constexpr size_t D59_Q_ROWS = 1023;
+constexpr size_t D59_KV_ROWS = 1024;
+constexpr size_t D59_HEADS = 8;
+constexpr size_t D59_Q_ELEMENTS = D59_Q_ROWS * D59_HEADS * D59_WIDTH;
+constexpr size_t D59_KV_ELEMENTS = D59_KV_ROWS * D59_WIDTH;
+constexpr size_t D59_DELTA_BYTES = D59_HEADS * D59_Q_ROWS * sizeof(float);
+constexpr size_t D59_PART_K
+    = (D59_DELTA_BYTES + WORKSPACE_ALIGNMENT - 1) / WORKSPACE_ALIGNMENT * WORKSPACE_ALIGNMENT;
+constexpr size_t D59_PART_BYTES = D59_HEADS * D59_KV_ROWS * 64 * sizeof(float);
+constexpr size_t D59_PART_V = D59_PART_K + D59_PART_BYTES;
+constexpr size_t D59_WORKSPACE = D59_PART_V + D59_PART_BYTES;
+
+constexpr std::array<const char*, 4> D59_LAUNCHES{"prep", "dkdv", "dq", "reduce"};
+constexpr std::array<const char*, 4> D59_LDS_FIELDS{
+    "prep_shared_bytes", "dkdv_shared_bytes", "dq_shared_bytes", "reduce_shared_bytes"};
+constexpr std::array<unsigned int, 4> D59_LDS{256, 4096, 4096, 512};
+constexpr std::array<std::array<unsigned int, 2>, 4> D59_GRID{
+    {{32, 8}, {32, 8}, {64, 8}, {256, 1}}};
+constexpr OperandBytes D59_OPERAND_BYTES{
+    2 * D59_Q_ELEMENTS, 2 * D59_KV_ELEMENTS, 2 * D59_KV_ELEMENTS,
+    2 * D59_Q_ELEMENTS, 2 * D59_Q_ELEMENTS, D59_DELTA_BYTES, sizeof(int32_t),
+    sizeof(int32_t), 2 * D59_Q_ELEMENTS, 2 * D59_KV_ELEMENTS, 2 * D59_KV_ELEMENTS};
+
+std::optional<BwdBinding> matchD59Problem(const MatchContext& context, bool log = false)
+{
+    auto binding = matchBwdBinding(context, log, D59_ENGINE);
+    if(!binding)
+    {
+        return std::nullopt;
+    }
+    const auto& p = binding->bwd;
+    if(p.dtype != DataType::HALF || !p.paddingMask || p.masked || p.alignBottomRight
+       || p.windowLeft != bwd::NO_WINDOW || p.windowRight != bwd::NO_WINDOW
+       || p.batch != 1 || p.numHeads != D59_HEADS || p.numKvHeads != 1 || p.numVHeads != 1
+       || p.seqLenQ != D59_Q_ROWS || p.seqLenKv != D59_KV_ROWS || p.headDimQk != D59_WIDTH
+       || p.headDimV != D59_WIDTH || p.scaleSource != bwd::ScaleSource::VALUE
+       || p.scaleValue != D59_SCALE)
+    {
+        return reject("specialization", "not the supported padded FP16 rectangle", log, D59_ENGINE);
+    }
+    // Kernel indexing is fixed. Check authored strides, including singleton
+    // axes that are otherwise normalized away by the common matcher.
+    const auto packed = [&](Operand operand, const std::array<int64_t, 4>& expected) {
+        const auto* tensor = sdpa_graph::findTensor(context, binding->uids[operand]);
+        const auto* strides = tensor == nullptr ? nullptr : tensor->strides();
+        return strides != nullptr && strides->size() == expected.size()
+               && std::equal(strides->begin(), strides->end(), expected.begin());
+    };
+    for(const auto operand : {Q, O, DO, DQ})
+    {
+        if(!packed(operand, {D59_Q_ELEMENTS, D59_WIDTH, D59_HEADS * D59_WIDTH, 1}))
+        {
+            return reject("layout", "query-side operands must be packed BSHD", log, D59_ENGINE);
+        }
+    }
+    for(const auto operand : {K, V, DK, DV})
+    {
+        if(!packed(operand, {D59_KV_ELEMENTS, D59_WIDTH, D59_WIDTH, 1}))
+        {
+            return reject("layout", "KV-side operands must be packed BSHD", log, D59_ENGINE);
+        }
+    }
+    if(!packed(STATS, {D59_HEADS * D59_Q_ROWS, D59_Q_ROWS, 1, 1})
+       || !packed(Q_LENGTH, {1, 1, 1, 1}) || !packed(KV_LENGTH, {1, 1, 1, 1}))
+    {
+        return reject("layout", "Stats and both lengths must be packed", log, D59_ENGINE);
+    }
+    return binding;
+}
+
+std::optional<BoundTokens> d59GraphMatches(const MatchContext& context)
+{
+    if(!matchD59Problem(context, true))
+    {
+        return std::nullopt;
+    }
+    return BoundTokens{};
+}
+
+bool matchesD59Objects(const MatchContext& context, const KernelDefinition& kernel)
+{
+    const auto lds = matchKpackStages(context, kernel, D59_LAUNCHES, D59_LDS_FIELDS);
+    return intMetadataEquals(kernel, "layout_version", 1) && lds && *lds == D59_LDS;
+}
+
+bool d59KernelMatches(const MatchContext& context, const BoundTokens&, const KernelDefinition& kernel)
+{
+    return matchD59Problem(context) && matchesD59Objects(context, kernel);
+}
+
+std::vector<KernelArgument> d59Signature(size_t stage)
+{
+    const auto ptr = pointerArg();
+    if(stage == 0)
+    {
+        return std::vector<KernelArgument>(6, ptr);
+    }
+    // Pointer arguments preceding the FP32 scale, then two scratch pointers.
+    constexpr std::array<size_t, 4> SCALE_INDEX{0, 10, 9, 5};
+    std::vector<KernelArgument> result(SCALE_INDEX.at(stage), ptr);
+    result.insert(result.end(), {valueArg<float>(), ptr, ptr});
+    return result;
+}
+
+struct D59Prepared final : PreparedDispatch
+{
+    D59Prepared(BwdBinding problemIn, DeviceId deviceIn, std::array<IngestorKernelCode, 4> stagesIn)
+        : problem(std::move(problemIn))
+        , device(deviceIn)
+        , stages(std::move(stagesIn))
+        , prep(stages[0].kernelFor(device))
+        , dkdv(stages[1].kernelFor(device))
+        , dq(stages[2].kernelFor(device))
+        , reduce(stages[3].kernelFor(device))
+    {
+    }
+
+    BwdBinding problem;
+    DeviceId device;
+    std::array<IngestorKernelCode, 4> stages;
+    const compilation::IRunnableKernel& prep;
+    const compilation::IRunnableKernel& dkdv;
+    const compilation::IRunnableKernel& dq;
+    const compilation::IRunnableKernel& reduce;
+};
+
+class D59DispatchHandler final : public IKernelDispatchHandler<Handle>
+{
+public:
+    explicit D59DispatchHandler(compilation::KpackModuleCache& cache)
+        : _loader(cache)
+    {
+    }
+
+    std::set<std::string> launchNames() const override
+    {
+        return {D59_LAUNCHES.begin(), D59_LAUNCHES.end()};
+    }
+
+    size_t workspaceBytes(const MatchContext& context,
+                          const BoundTokens&,
+                          const KernelDefinition& kernel) const override
+    {
+        if(!matchD59Problem(context) || !matchesD59Objects(context, kernel))
+        {
+            badParam("incompatible graph or kernel candidate", D59_ENGINE);
+        }
+        return D59_WORKSPACE;
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                              const BoundTokens&,
+                                              const KernelDefinition& kernel) const override
+    {
+        auto problem = matchD59Problem(context);
+        if(!problem || !matchesD59Objects(context, kernel))
+        {
+            badParam("incompatible graph or kernel candidate", D59_ENGINE);
+        }
+        const auto stage = [&](size_t i) {
+            auto code = buildIngestorKernelCode(_loader,
+                                                context,
+                                                launchKernelDefinition(kernel, D59_LAUNCHES[i]),
+                                                d59Signature(i));
+            code.setBlockSize(BLOCK_THREADS, 1, 1);
+            code.setGridSize(D59_GRID[i][0], D59_GRID[i][1], 1);
+            code.setSharedMemBytes(D59_LDS[i]);
+            return code;
+        };
+        return std::make_unique<D59Prepared>(std::move(*problem),
+                                              context.deviceId,
+                                              std::array{stage(0), stage(1), stage(2), stage(3)});
+    }
+
+    void launch(const Handle& handle,
+                const PreparedDispatch& dispatch,
+                const hipdnnPluginDeviceBuffer_t* buffers,
+                uint32_t count,
+                void* workspace) const override
+    {
+        const auto& prepared = dynamic_cast<const D59Prepared&>(dispatch);
+        const auto stream = handle.getStream();
+        if(buffers == nullptr || launchDeviceOrdinal(stream) != prepared.device)
+        {
+            badParam("device buffers on the prepare device are required", D59_ENGINE);
+        }
+        const auto ptr = resolvePointers(prepared.problem, buffers, count, workspace,
+                                         D59_WORKSPACE, "a separate aligned workspace is required",
+                                         D59_ENGINE, &D59_OPERAND_BYTES);
+        auto* const partK = static_cast<char*>(workspace) + D59_PART_K;
+        auto* const partV = static_cast<char*>(workspace) + D59_PART_V;
+        const auto scale = prepared.problem.bwd.scaleValue;
+        void* const scratch = nullptr;
+        // workspace is Delta; Stats stays in its original natural-log format.
+        prepared.prep.launch(stream, ptr[O], ptr[DO], workspace, ptr[Q_LENGTH], scratch, scratch);
+        prepared.dkdv.launch(stream, ptr[Q], ptr[K], ptr[V], ptr[DO], ptr[STATS], workspace,
+                             ptr[Q_LENGTH], ptr[KV_LENGTH], partK, partV, scale, scratch, scratch);
+        prepared.dq.launch(stream, ptr[Q], ptr[K], ptr[V], ptr[DO], ptr[STATS], workspace,
+                           ptr[Q_LENGTH], ptr[KV_LENGTH], ptr[DQ], scale, scratch, scratch);
+        prepared.reduce.launch(stream, partK, partV, ptr[DK], ptr[DV], ptr[KV_LENGTH],
+                               scale, scratch, scratch);
+    }
+
+private:
+    compilation::KpackKernelLoader _loader;
+};
+
 constexpr auto DECODE_ENGINE = AOTRITON_SDPA_BWD_GFX1250_DECODE_ENGINE_NAME;
 constexpr int64_t DECODE_HEAD_TILE = 16;
 constexpr int64_t DECODE_REDUCE_WIDTH = 16;
@@ -1494,6 +1704,12 @@ void registerAotritonSdpaBwdGfx1250Symbols(SymbolScope<Handle>& scope)
     scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250.kernel_match", &kernelMatches);
     scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250.score", &score);
     scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250.dispatch", &s_handler);
+    // Separate descriptor set and four-stage ABI; reuse module-cache lifetime.
+    static const D59DispatchHandler s_d59Handler(moduleCache());
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_d59.graph_match", &d59GraphMatches);
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_d59.kernel_match", &d59KernelMatches);
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_d59.score", &score);
+    scope.add("hipkernel.aotriton_sdpa_bwd_gfx1250_d59.dispatch", &s_d59Handler);
 }
 
 void resetAotritonSdpaBwdGfx1250ModuleCache()

@@ -1037,11 +1037,31 @@ bool matchesLocalSchedule(const MatchContext& context,
 }
 
 constexpr size_t C2_WORKSPACE_CEILING = 33 * 1024 * 1024;
+constexpr int64_t SELECTIVE_PREFIX_POLICY = 9;
+constexpr int32_t SELECTIVE_PREFIX_KEYS = 896;
+constexpr int64_t SELECTIVE_UNMASKED_POLICY = 13;
+constexpr int64_t ORDINARY_H32_PREFIX_POLICY = 14;
+constexpr int64_t CAUSAL_RELAY_POLICY = 15;
+
+bool isPrefixPolicy(int64_t policy)
+{
+    return policy == SELECTIVE_PREFIX_POLICY || policy == ORDINARY_H32_PREFIX_POLICY;
+}
+
+bool matchesSelectiveShape(const GraphFacts& facts)
+{
+    return facts.seqLenQ == 2048 && facts.numHeads == 28;
+}
 
 unsigned int gradientSplits(int64_t policy)
 {
     switch(policy)
     {
+    case SELECTIVE_PREFIX_POLICY:
+    case ORDINARY_H32_PREFIX_POLICY:
+    case 10: return 2;
+    case 11: return 3;
+    case 12: return 4;
     case 2: return 2;
     case 6: return 3;
     case 7: return 4;
@@ -1119,6 +1139,89 @@ bool matchesLongCausalBshd(const MatchContext& context, const GraphFacts& facts,
     const auto& strides = *stats->strides();
     return dims.Get(0) == 1 && dims.Get(1) == heads && dims.Get(2) == sq && dims.Get(3) == 1
            && strides.Get(1) == sq && strides.Get(2) == 1;
+}
+
+bool matchesRelayBshd(const MatchContext& context, const GraphFacts& facts, bool causal)
+{
+    const auto batch = facts.batch;
+    const auto qHeads = facts.numHeads;
+    const auto kvHeads = facts.numKvHeads;
+    const auto seq = facts.seqLenQ;
+    constexpr std::array<int64_t, 5> H32_LENGTHS{6144, 13376, 17556, 30240, 37632};
+    constexpr std::array<int64_t, 5> H40_LENGTHS{7800, 17160, 32760, 48360, 75600};
+    const bool mha = batch == 1 && kvHeads == qHeads
+                     && ((qHeads == 9 && seq == 62208)
+                         || (qHeads == 32 && std::find(H32_LENGTHS.begin(), H32_LENGTHS.end(), seq)
+                                                 != H32_LENGTHS.end())
+                         || (qHeads == 40 && std::find(H40_LENGTHS.begin(), H40_LENGTHS.end(), seq)
+                                                 != H40_LENGTHS.end()));
+    const bool gqa = qHeads == 64 && kvHeads == 8
+                     && ((batch == 2 && (seq == 16384 || seq == 32768))
+                         || (batch == 16 && seq == 8192));
+    const bool causalGqa = batch == 2 && qHeads == 64 && kvHeads == 8
+                           && (seq == 8192 || seq == 16384 || seq == 32768);
+    if(!(causal ? causalGqa : (mha || gqa)) || context.graph.nodeCount() != 1
+       || facts.dtype != "bf16" || facts.graphClass != (causal ? CLASS_CAUSAL : CLASS_PLAIN)
+       || facts.numVHeads != kvHeads || facts.seqLenKv != seq || facts.headDimQk != 128
+       || facts.headDimV != 128 || facts.dropout || facts.dbias
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
+    {
+        return false;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
+    {
+        return false;
+    }
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
+    if(a.padding_mask() || a.alibi_mask() || a.attn_mask_tensor_uid().has_value()
+       || a.scale_tensor_uid().has_value() || a.causal_mask() != causal || a.causal_mask_bottom_right()
+       || (causal && a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT)
+       || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+       || a.right_bound().value_or(causal ? 0 : bwd::NO_WINDOW) != (causal ? 0 : bwd::NO_WINDOW)
+       || a.attn_scale_value().value_or(1.0F) != 0.08838834764831845F)
+    {
+        return false;
+    }
+    const auto packed = [&](int64_t uid, int64_t heads) {
+        constexpr int64_t WIDTH = 128;
+        const auto* tensor = flydsl_sdpa::findTensor(context, uid);
+        if(tensor == nullptr || tensor->ragged_offset_tensor_uid().has_value()
+           || tensor->data_type() != data_objects::DataType::BFLOAT16 || tensor->dims() == nullptr
+           || tensor->strides() == nullptr || tensor->dims()->size() != 4
+           || tensor->strides()->size() != 4)
+        {
+            return false;
+        }
+        const auto& dims = *tensor->dims();
+        const auto& strides = *tensor->strides();
+        return dims.Get(0) == batch && dims.Get(1) == heads && dims.Get(2) == seq
+               && dims.Get(3) == WIDTH && (batch == 1 || strides.Get(0) == heads * seq * WIDTH)
+               && strides.Get(1) == WIDTH && strides.Get(2) == heads * WIDTH
+               && strides.Get(3) == 1;
+    };
+    for(const auto uid : {a.q_tensor_uid(), a.o_tensor_uid(), a.do_tensor_uid(), a.dq_tensor_uid()})
+    {
+        if(!packed(uid, qHeads))
+        {
+            return false;
+        }
+    }
+    for(const auto uid : {a.k_tensor_uid(), a.v_tensor_uid(), a.dk_tensor_uid(), a.dv_tensor_uid()})
+    {
+        if(!packed(uid, kvHeads))
+        {
+            return false;
+        }
+    }
+    const auto* stats = flydsl_sdpa::findTensor(context, a.stats_tensor_uid());
+    return stats != nullptr && !stats->ragged_offset_tensor_uid().has_value()
+           && stats->data_type() == data_objects::DataType::FLOAT && stats->dims() != nullptr
+           && stats->strides() != nullptr && stats->dims()->size() == 4 && stats->strides()->size() == 4
+           && stats->dims()->Get(0) == batch && stats->dims()->Get(1) == qHeads
+           && stats->dims()->Get(2) == seq && stats->dims()->Get(3) == 1
+           && stats->strides()->Get(1) == seq && stats->strides()->Get(2) == 1
+           && (batch == 1 || stats->strides()->Get(0) == qHeads * seq);
 }
 
 bool matchesNativeMixedWidth(const MatchContext& context, const GraphFacts& facts)
@@ -1300,6 +1403,31 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                 return false;
             }
             break;
+        case SELECTIVE_PREFIX_POLICY:
+        case 10:
+        case 11:
+        case 12:
+            if(SLOT != Slot::DKDV || !matchesSelectiveShape(*facts)
+               || !matchesLongCausalBshd(context, *facts, true))
+            {
+                return false;
+            }
+            break;
+        case ORDINARY_H32_PREFIX_POLICY:
+            if(SLOT != Slot::DKDV || facts->seqLenQ != 2048 || facts->numHeads != 32
+               || !matchesLongCausalBshd(context, *facts, true))
+            {
+                return false;
+            }
+            break;
+        case SELECTIVE_UNMASKED_POLICY:
+        case CAUSAL_RELAY_POLICY:
+            if(SLOT == Slot::PREP || row->tile != 128 || row->padded != 0
+               || !matchesRelayBshd(context, *facts, *policy == CAUSAL_RELAY_POLICY))
+            {
+                return false;
+            }
+            break;
         case 6:
         case 7:
         {
@@ -1441,6 +1569,7 @@ struct SplitPlan : native::BwdPlanCommon
     size_t c2PartK = 0;
     size_t c2PartV = 0;
     size_t c2Bytes = 0;
+    int32_t prefixKeys = 0;
     /// The row serves a graph whose V heads differ from K's (`u2_role` not `none`): the
     /// kernel takes `num_head_v`, and the dq slot's tail-zero launch is the V-head object.
     bool u2 = false;
@@ -2268,19 +2397,25 @@ struct C2Layout
 
 C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
                   const native::WorkspaceLayout& shared,
-                  unsigned int splits)
+                  int64_t policy)
 {
     const auto length = problem.seqLenKv;
+    const auto splits = gradientSplits(policy);
+    const bool prefix = isPrefixPolicy(policy);
+    const auto partialLength = prefix ? SELECTIVE_PREFIX_KEYS : length;
     if(length < 2048 || length > 4096 || problem.seqLenQ != length || problem.batch != 1
        || problem.numHeads < 24 || problem.numHeads > 40 || problem.numHeads % 4 != 0
        || problem.numKvHeads != 4
        || problem.headDimQk != 128 || problem.headDimV != 128 || shared.reduces
        || shared.scratchOffset != c2SharedBytes(length, problem.numHeads)
-       || splits == 0 || shared.scratchOffset + c2PartialBytes(length, splits) > C2_WORKSPACE_CEILING)
+       || (prefix && (length != 2048
+                      || problem.numHeads != (policy == SELECTIVE_PREFIX_POLICY ? 28 : 32)))
+       || splits == 0 || shared.scratchOffset + c2PartialBytes(partialLength, splits)
+                            > C2_WORKSPACE_CEILING)
     {
         native::failBadParam(ERROR_SCOPE, "C2 shape or workspace outside contract");
     }
-    const auto bytes = c2PartialBytes(length, splits);
+    const auto bytes = c2PartialBytes(partialLength, splits);
     return {shared.scratchOffset, shared.scratchOffset + bytes / 2, bytes};
 }
 
@@ -2329,7 +2464,7 @@ public:
             const auto problem = problemOf(context);
             const auto policy = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd");
             return c2Layout(problem, native::workspaceLayout(problem, requestFor(problem)),
-                            gradientSplits(policy.value_or(0))).bytes;
+                            policy.value_or(0)).bytes;
         }
         if constexpr(SLOT == Slot::DQ)
         {
@@ -2356,7 +2491,10 @@ public:
             {
                 native::failBadParam(ERROR_SCOPE, "C2 invocation outside contract");
             }
-            const auto layout = c2Layout(plan.problem, plan.workspace, splits);
+            const auto layout = c2Layout(plan.problem, plan.workspace, policy.value_or(0));
+            const auto prefixTiles
+                = isPrefixPolicy(policy.value_or(0)) ? SELECTIVE_PREFIX_KEYS / 64 : 0;
+            plan.prefixKeys = prefixTiles * 64;
             plan.c2PartK = layout.partK;
             plan.c2PartV = layout.partV;
             plan.c2Bytes = layout.bytes;
@@ -2365,12 +2503,14 @@ public:
                 _kernelCompiler, _kpackLoader, context, launchKernelDefinition(kernel, "producer"),
                 options, native::signatureOf<C2ProducerArgs>());
             producer.setBlockSize(256, 1, 1);
-            producer.setGridSize(plan.grid.x, plan.grid.y, splits);
+            producer.setGridSize(plan.grid.x + static_cast<unsigned>(prefixTiles),
+                                 plan.grid.y, prefixTiles ? 1 : splits);
             auto merge = buildIngestorKernelCode(
                 _kernelCompiler, _kpackLoader, context, launchKernelDefinition(kernel, "merge"),
                 options, native::signatureOf<C2MergeArgs>());
             merge.setBlockSize(128, 1, 1);
-            merge.setGridSize(plan.grid.x, plan.grid.y, 1);
+            merge.setGridSize(prefixTiles ? static_cast<unsigned>(prefixTiles) : plan.grid.x,
+                              plan.grid.y, 1);
             return std::make_unique<PreparedFlydslSdpaBwdSplit>(
                 std::move(plan), std::move(producer), std::nullopt, std::move(merge), std::nullopt);
         }
@@ -2527,7 +2667,8 @@ public:
             const auto& d = std::get<DkdvKernargs>(arguments.kernel);
             auto* partK = static_cast<char*>(workspace) + plan.c2PartK;
             auto* partV = static_cast<char*>(workspace) + plan.c2PartV;
-            if(hipMemsetAsync(partK, 0, plan.c2Bytes, stream) != hipSuccess)
+            // Each prefix owner overwrites its entire FP32 tile; no preclear is needed.
+            if(plan.prefixKeys == 0 && hipMemsetAsync(partK, 0, plan.c2Bytes, stream) != hipSuccess)
             {
                 native::failBadParam(ERROR_SCOPE, "C2 workspace initialization failed");
             }
@@ -2536,7 +2677,7 @@ public:
                 preparedSplit.kernelForStream(stream).launch(stream, args...);
             }, producer.tie());
             const C2MergeArgs merge{partK, partV, d.dK, d.dV, d.strideDK, d.strideDV,
-                                    d.smScale, d.maxSeqlenK};
+                                    d.smScale, plan.prefixKeys ? plan.prefixKeys : d.maxSeqlenK};
             std::apply([&](const auto&... args) {
                 preparedSplit.reduceForStream(stream).launch(stream, args...);
             }, merge.tie());

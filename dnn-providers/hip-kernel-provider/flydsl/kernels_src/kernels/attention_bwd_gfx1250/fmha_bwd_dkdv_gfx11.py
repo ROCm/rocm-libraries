@@ -181,15 +181,29 @@ def _when(cond, body):
 
 
 def build_fmha_bwd_dkdv_gfx11_module_primary(
-    meta, knobs, runtime_axes=(), *, split_kv=False, native_k32=False, split_count=2
+    meta, knobs, runtime_axes=(), *, split_kv=False, native_k32=False, split_count=2,
+    prefix_keys=0, score_relay=False,
 ):
     """Build the concrete gfx1250 dK/dV kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
         raise ValueError("this dK/dV kernel requires the concrete gfx1250 target")
     if not knobs.legal:
         raise ValueError(f"the dK/dV knob record is not legal: {knobs.illegal_reason}")
+    if score_relay and (
+        split_kv or prefix_keys or native_k32
+        or (meta.dtype, meta.tile, meta.hdim_qk, meta.hdim_vo) != ("bf16", 128, 128, 128)
+        or meta.cls not in ("plain", "causal")
+        or meta.padded or meta.dropout or knobs.u2 or knobs.dump or not knobs.rne
+        or not getattr(knobs, "transpose_load", False) or not knobs.split_head_dim
+        or (knobs.block_q, knobs.block_kv, knobs.num_waves, knobs.contraction_shards)
+        != (32, 64, 8, 1)
+    ):
+        raise ValueError("score relay requires exact BF16 D128 Q32/BK64 with split roles")
     if split_count != 2 and not (split_kv and split_count in (3, 4)):
         raise ValueError("dK/dV partial producer supports only 2, 3, or 4 splits")
+    if prefix_keys and (not split_kv or split_count != 2 or prefix_keys < 0
+                        or prefix_keys % 64 or knobs.grid_order == "head_fastest"):
+        raise ValueError("prefix dK/dV requires two splits of whole KV tiles in KV-first order")
     if split_kv and not (
         meta.dtype == "bf16" and meta.cls == "causal" and meta.tile == 128
         and not meta.padded and not meta.dropout and not knobs.u2 and not knobs.dump
@@ -456,7 +470,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
         # ---- Varlen prologue (the forward's, through the shared decoders) ----
         z_i32 = fx.Int32(gpu.block_idx.z)
-        if const_expr(split_kv):
+        if const_expr(prefix_keys):
+            total_tiles = (max_seqlen_k + fx.Int32(BLOCK_N - 1)) // fx.Int32(BLOCK_N)
+            second = fx.Int32(gpu.block_idx.x) >= total_tiles
+            owner_x = fx.Int32(gpu.block_idx.x) - second.select(total_tiles, fx.Int32(0))
+            split_id = second.select(fx.Int32(1), fx.Int32(0))
+            prefix_owner = owner_x < fx.Int32(prefix_keys // BLOCK_N)
+        elif const_expr(split_kv):
             split_id = z_i32 % fx.Int32(split_count)
             z_i32 = z_i32 // fx.Int32(split_count)
         seqlen_q_i32, _, _ = fmha.decode_addressing(
@@ -505,7 +525,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             head_k = fx.Index(gpu.block_idx.x)
             kv_tile_idx = fx.Index(gpu.block_idx.y)
         else:
-            kv_tile_idx = fx.Index(gpu.block_idx.x)
+            kv_tile_idx = fx.Index(owner_x) if const_expr(prefix_keys) else fx.Index(gpu.block_idx.x)
             head_k = fx.Index(gpu.block_idx.y)
         start_k_i32 = fx.Int32(kv_tile_idx) * fx.Int32(BLOCK_N)
         start_k = fx.Index(start_k_i32)
@@ -956,8 +976,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         loop_results = init_args
         task_begin, task_end = fx.Int32(0), _total_i32
         if const_expr(split_kv):
-            task_begin = split_id * _total_i32 // fx.Int32(split_count)
-            task_end = (split_id + fx.Int32(1)) * _total_i32 // fx.Int32(split_count)
+            begin = split_id * _total_i32 // fx.Int32(split_count)
+            end = (split_id + fx.Int32(1)) * _total_i32 // fx.Int32(split_count)
+            if const_expr(prefix_keys):
+                task_begin = prefix_owner.select(begin, fx.Int32(0))
+                task_end = prefix_owner.select(end, _total_i32)
+            else:
+                task_begin, task_end = begin, end
         for _it, _iter_args in range(
             fx.Index(task_begin), fx.Index(task_end), 1, init=init_args
         ):
@@ -1177,14 +1202,15 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         for ks in range_constexpr(D_STEPS)
                     ]
 
-            for qsub in range_constexpr(Q_SUBTILES):
-                _qs = qsub * WMMA_M
-
-                # ==== GEMM1 (and dP): partial or full S [q][kv] = Q . K^T ====
-                if const_expr(SPLIT_HEAD_DIM):
-                    # One GEMM per wave: role 0 makes S, role 1 makes dP, over its shard's columns.
+            if const_expr(score_relay):
+                # Publish both score fragments into disjoint LDS buffers before
+                # exchanging S and dP; the consumer still processes one fragment at a time.
+                _mine_all = []
+                for qsub in range_constexpr(Q_SUBTILES):
+                    _qs = qsub * WMMA_M
                     _mine = fx.as_ir_value(c_zero_v8f32)
-                    for ks in range_constexpr(D_STEPS_SHARD):
+
+                    def score_operand(ks):
                         if const_expr(CONTRACTION_SHARDS > 1):
                             _kc = fx.Index(
                                 (_shard_k0 + fx.Int32(ks)) * fx.Int32(WMMA_K)
@@ -1203,7 +1229,15 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             + _rm_base_off,
                             OPW,
                         )
-                        _mine = wmma_acc(_a_op, packs[ks], _mine)
+                        return _a_op
+
+                    for pair in range_constexpr(D_STEPS_SHARD // 2):
+                        lo = pair * 2
+                        _mine = Vec(wmma_k16(
+                            elem_dtype, score_operand(lo), packs[lo], _mine,
+                            a_hi=score_operand(lo + 1), b_hi=packs[lo + 1],
+                        ))
+                    _mine_all.append(_mine)
                     _buf = (qsub % LY.pds_bufs) * PDS_BUF_F32
                     for _si in range_constexpr(ACC):
                         fmha.lds_f32_store(
@@ -1212,7 +1246,48 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             _pds_mine + fx.Int32(_buf + _si * WARP_SIZE),
                             fx.Float32(Vec(_mine)[_si]),
                         )
-                    gpu.barrier()
+                gpu.barrier()
+
+            for qsub in range_constexpr(Q_SUBTILES):
+                _qs = qsub * WMMA_M
+
+                # ==== GEMM1 (and dP): partial or full S [q][kv] = Q . K^T ====
+                if const_expr(SPLIT_HEAD_DIM):
+                    # One GEMM per wave: role 0 makes S, role 1 makes dP, over its shard's columns.
+                    if const_expr(score_relay):
+                        _mine = _mine_all[qsub]
+                        _buf = (qsub % LY.pds_bufs) * PDS_BUF_F32
+                    else:
+                        _mine = fx.as_ir_value(c_zero_v8f32)
+                        for ks in range_constexpr(D_STEPS_SHARD):
+                            if const_expr(CONTRACTION_SHARDS > 1):
+                                _kc = fx.Index(
+                                    (_shard_k0 + fx.Int32(ks)) * fx.Int32(WMMA_K)
+                                )
+                            else:
+                                _kc = fx.Index(ks * WMMA_K)
+                            _a_op = _lds_vec(
+                                lay.lds_rowmajor_operand(
+                                    QRM_BASE,
+                                    QRM_STRIDE,
+                                    fx.Index(_qs) + lane16,
+                                    _kc,
+                                    klane,
+                                    ABI,
+                                )
+                                + _rm_base_off,
+                                OPW,
+                            )
+                            _mine = wmma_acc(_a_op, packs[ks], _mine)
+                        _buf = (qsub % LY.pds_bufs) * PDS_BUF_F32
+                        for _si in range_constexpr(ACC):
+                            fmha.lds_f32_store(
+                                _lds_byte_base,
+                                PDS_BYTE0,
+                                _pds_mine + fx.Int32(_buf + _si * WARP_SIZE),
+                                fx.Float32(Vec(_mine)[_si]),
+                            )
+                        gpu.barrier()
                     if const_expr(CONTRACTION_SHARDS == 1):
                         # Relay: write mine, read the partner's; both waves then hold S and dP.
                         _other = [
@@ -1626,10 +1701,10 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             def write_dv_elem(row, col, val):
                 store_global_elem(dv_ptr, dv_base, dv_toff(row, col), val)
 
-        if _row_live:
-            if const_expr(split_kv):
+        def store_partial():
                 plane = (fx.Int64(z_i32) * fx.Int64(num_head_k) + fx.Int64(head_k)) * fx.Int64(split_count)
-                base = ((plane + fx.Int64(split_id)) * fx.Int64(max_seqlen_k)
+                pitch = fx.Int64(prefix_keys) if const_expr(prefix_keys) else fx.Int64(max_seqlen_k)
+                base = ((plane + fx.Int64(split_id)) * pitch
                         + fx.Int64(kv_row_abs_i32)) * fx.Int64(128)
                 for dc in range_constexpr(D_STEPS_SHARD):
                     rows = lay.acc_to_rows8(
@@ -1651,7 +1726,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                 fx.as_ir_value(fx.Float32(rows[i])),
                                 buffer_ops.get_element_ptr(out, base + col + fx.Int64(i), elem_type=f32_ty),
                             )
-            elif const_expr(SPLIT_HEAD_DIM):
+
+        def store_role():
                 for dc in range_constexpr(D_STEPS_SHARD):
                     _rows = lay.acc_to_rows8(
                         [
@@ -1678,6 +1754,17 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     store_chunk(
                         my_cols, write_out, write_out_elem, kv_row_in_tile, _gc, _t
                     )
+
+        if _row_live:
+            if const_expr(prefix_keys):
+                if prefix_owner:
+                    store_partial()
+                else:
+                    store_role()
+            elif const_expr(split_kv):
+                store_partial()
+            elif const_expr(SPLIT_HEAD_DIM):
+                store_role()
             else:
                 if const_expr(not NO_DK):
                     for dc in range_constexpr(D_STEPS):
@@ -2102,8 +2189,11 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 stride_b_batch, stride_b_head, stride_b_seq_q, rt_flags, part_k, part_v,
                 value_attrs=_value_attrs,
             )
-            _run(kernel, stream, (fx.Index(max_seqlen_k) + BLOCK_N - 1) // BLOCK_N,
-                 fx.Index(num_head_k), fx.Index(split_count))
+            tiles = (fx.Index(max_seqlen_k) + BLOCK_N - 1) // BLOCK_N
+            if const_expr(prefix_keys):
+                _run(kernel, stream, tiles + prefix_keys // BLOCK_N, fx.Index(num_head_k), fx.Index(1))
+            else:
+                _run(kernel, stream, tiles, fx.Index(num_head_k), fx.Index(split_count))
 
         return launch_c2
 

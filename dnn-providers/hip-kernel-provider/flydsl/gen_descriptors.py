@@ -835,8 +835,8 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 if (source_role, dtype) in by_key
             }
             split_policy = knobs.get("gfx1250_long_causal_bshd")
-            if op == "sdpa_bwd_dkdv" and split_policy in (2, 6, 7):
-                count = {2: 2, 6: 3, 7: 4}[split_policy]
+            if op == "sdpa_bwd_dkdv" and split_policy in (2, 6, 7, 9):
+                count = {2: 2, 6: 3, 7: 4, 9: 2}[split_policy]
                 merge = by_key.get((f"c{count}_merge", record["dtype"]))
                 if merge is None or not backward:
                     raise HkpPackError(f"{path}: missing concrete C{count} merge object")
@@ -1558,6 +1558,77 @@ class SplitEngine:
         return {f"{self.stem}.ued.json": ued}
 
 
+def _selective_backward_documents(folders, slot_packs, arch):
+    """Emit the cap-selective engine without changing incumbent rows or IDs."""
+    [split_ued] = folders[Path(SPLIT_ENGINE)].values()
+    engine_id = _uuid("ued/sdpa_bwd_selective")
+    folders[Path("sdpa_bwd_selective")] = {
+        "flydsl_sdpa_bwd_selective.ued.json": {
+            **split_ued, "id": engine_id, "name": "hipkernel:flydsl_sdpa_bwd_selective",
+        },
+    }
+    for slot, packs in slot_packs.items():
+        selected = []
+        for pack in packs:
+            rows = pack["kernelDescriptors"]
+            for row in tuple(rows):
+                meta = row["metadata"]
+                policy = meta.get("gfx1250_long_causal_bshd")
+                if slot == "dkdv" and policy in (2, 6, 7, 9):
+                    selected.append((pack, row, {2: 10, 6: 11, 7: 12, 9: 9}[policy]))
+                    if policy == 9:
+                        # The established H32 engine must retain its normal high-cap
+                        # C2/C3/C4 objects; this is only an extra low-cap row.
+                        prefix = {
+                            **row, "id": _uuid(f"kernel/sdpa_bwd_h32_prefix/{row['id']}"),
+                            "priority": row["priority"] + 1,
+                            "metadata": {**meta, "gfx1250_long_causal_bshd": 14},
+                        }
+                        folders[Path("sdpa_bwd_dkdv") / arch]["bounded-prefix-dkdv.kdp.json"] = {
+                            **pack, "id": _uuid("kdp/sdpa_bwd_h32_prefix"),
+                            "name": "flydsl H32 bounded prefix backward dK/dV",
+                            "kernelDescriptors": [prefix],
+                        }
+                    else:
+                        # The H32 prefix takes the priority just above the ordinary
+                        # unsplit fallback; preserve the order of every full split.
+                        row["priority"] += 1
+                elif policy == 13 and slot in ("dkdv", "dq"):
+                    selected.append((pack, row, policy))
+                else:
+                    if slot == "dq" and policy == 3:
+                        selected.append((pack, row, policy))
+                    elif slot == "prep" and (meta["dtype"], meta["head_dim"], meta["floor"]) == ("bf16", 128, "96"):
+                        selected.append((pack, row, None))
+                if policy in (9, 13):
+                    rows.remove(row)
+        if len(selected) != {"dkdv": 5, "dq": 2, "prep": 1}[slot]:
+            raise HkpPackError(f"{arch}: missing or ambiguous selective backward {slot} rows")
+        groups = {}
+        for template, row, policy in selected:
+            # dK/dV's ordinary dispatcher is distinct from the producer/merge ABI.
+            suffix = "unmasked-dkdv" if slot == "dkdv" and policy == 13 else slot
+            first, clones = groups.setdefault(suffix, (template, []))
+            if first is not template:
+                raise HkpPackError(f"{arch}: selective backward {suffix} has different dispatchers")
+            metadata = dict(row["metadata"])
+            if policy is not None:
+                metadata["gfx1250_long_causal_bshd"] = policy
+            clones.append({**row, "id": _uuid(f"kernel/sdpa_bwd_selective/{row['id']}"), "metadata": metadata})
+        for suffix, (template, clones) in groups.items():
+            contract = template["provenance"]["specialization_contract"]
+            folders[Path(f"sdpa_bwd_{slot}") / arch][f"selective-{suffix}.kdp.json"] = {
+                **template, "id": _uuid(f"kdp/sdpa_bwd_selective/{suffix}"),
+                "name": f"flydsl selective backward {suffix}", "engine": engine_id,
+                "kernelDescriptors": clones,
+                "provenance": {"specialization_contract": {
+                    **contract, "consumers": [
+                        {**consumer, "engine_id": engine_id} for consumer in contract["consumers"]
+                    ],
+                }},
+            }
+
+
 def build_documents(
     entries: list[KernelEntry], arch: str, content_dir: Path = CONTENT_DIR
 ) -> dict[Path, dict[str, dict[str, Any]]]:
@@ -1594,6 +1665,8 @@ def build_documents(
         _require_disjoint_ids(slot_packs)
         engine = SplitEngine({op: slot_ops[op] for op in SPLIT_SLOT_OPS})
         folders[Path(SPLIT_ENGINE)] = engine.documents()
+        if arch == "gfx1250":
+            _selective_backward_documents(folders, slot_packs, arch)
     return folders
 
 

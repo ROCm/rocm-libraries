@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "id": "ffed7b94-787c-58a2-9801-a2783f1efb60",
+  "name": "hipkernel:aotriton_sdpa_bwd_gfx1250_d59",
+  "sdk_version": "1.6.0",
+  "graph_match": {
+    "native": "hipkernel.aotriton_sdpa_bwd_gfx1250_d59.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "1e6ffebc-612c-5ccd-992c-ebfa089a422e"
+  },
+  "metadata": "a15ffc9e-cc98-5aec-801a-b1592b098f1e",
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

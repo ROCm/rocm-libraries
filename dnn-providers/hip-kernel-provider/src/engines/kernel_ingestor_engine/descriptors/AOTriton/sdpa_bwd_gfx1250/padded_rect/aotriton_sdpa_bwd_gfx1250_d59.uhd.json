@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "1e6ffebc-612c-5ccd-992c-ebfa089a422e",
+  "name": "AOTriton gfx1250 padded rectangular backward selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.aotriton_sdpa_bwd_gfx1250_d59.score"
+  }
+}

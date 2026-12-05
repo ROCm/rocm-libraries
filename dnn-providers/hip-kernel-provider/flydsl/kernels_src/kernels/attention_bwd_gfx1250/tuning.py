@@ -19,11 +19,12 @@ class BwdDqKnobs(_dq.BwdDqKnobsGfx11):
     transpose_load: bool = False
 
 
-def _transpose_scope(dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo):
+def _transpose_scope(dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, *, unmasked=False):
+    expected_class = "plain" if unmasked else "causal"
     if (dtype, tile, cls, bool(dropout), bool(padded), hdim_qk, hdim_vo) != (
-        "bf16", 128, "causal", False, False, 128, 128
+        "bf16", 128, expected_class, False, False, 128, 128
     ):
-        raise ValueError("transpose loads require exact BF16 D128 causal without dropout")
+        raise ValueError(f"transpose loads require exact BF16 D128 {expected_class} without dropout")
 
 
 def dkdv_lds_layout(block_q, hd, hdv, num_waves, split_head_dim, transposed_source, transpose_load=False):
@@ -46,13 +47,22 @@ def _resolve(factory, arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo,
     return replace(knobs, arch=arch)
 
 
-def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, *, transpose_load=False, **pins):
+def bwd_dkdv_knobs(
+    arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo,
+    *, transpose_load=False, score_relay=False, **pins,
+):
     knobs = _resolve(
         _dkdv.bwd_dkdv_knobs, arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, pins
     )
+    if score_relay and (
+        not transpose_load or not knobs.split_head_dim or knobs.u2 or knobs.dump or not knobs.rne
+        or (knobs.num_waves, knobs.contraction_shards) != (8, 1)
+    ):
+        raise ValueError("score relay requires transpose loads and eight waves with split roles")
     if not transpose_load:
         return knobs
-    _transpose_scope(dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo)
+    _transpose_scope(dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo,
+                     unmasked=score_relay and cls == "plain")
     if (knobs.block_q, knobs.block_kv) != (32, 64):
         raise ValueError("transpose dK/dV requires Q32/BK64")
     layout = dkdv_lds_layout(
@@ -63,13 +73,23 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, *,
     )))
 
 
-def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, *, transpose_load=False, **pins):
+def bwd_dq_knobs(
+    arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo,
+    *, transpose_load=False, single_shard=False, **pins,
+):
     knobs = _resolve(
         _dq.bwd_dq_knobs, arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, pins
     )
+    if single_shard and (
+        not transpose_load or knobs.u2 or knobs.dump or not knobs.rne
+        or (knobs.num_waves, knobs.contraction_shards) != (4, 1)
+    ):
+        raise ValueError("single-shard dQ requires transpose loads and four waves")
     if not transpose_load:
         return knobs
-    _transpose_scope(dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo)
+    _transpose_scope(
+        dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, unmasked=single_shard and cls == "plain"
+    )
     if (knobs.BLOCK_M, knobs.block_n, knobs.kt_lds_layout) != (64, 32, "scalar"):
         raise ValueError("transpose dQ requires M64/N32 scalar K layout")
     return BwdDqKnobs(**(asdict(knobs) | dict(

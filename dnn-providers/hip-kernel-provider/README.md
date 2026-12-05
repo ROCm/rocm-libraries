@@ -264,6 +264,26 @@ unmasked direct row without changing ordinary generation. The source-built
 triplet passed GPU gradient checks but did not beat the retained package;
 do not include the option in the default payload.
 
+The optional `hipkernel:aotriton_sdpa_bwd_gfx1250_d59` pack specializes
+the unmasked padded FP16 B1/Hq8/Hkv1 Q1023/KV1024 D59 BSHD rectangle
+with contiguous FP32 Stats, contiguous device lengths and the measured
+scale. It splits dK/dV by query head, then merges FP32 partials in fixed
+order. The four-stage plan requires 4,227,072 bytes; a tighter cap falls
+back to the incumbent. Other shapes, layouts and masks keep their
+existing engines. Generate the separate payload with the pinned
+Triton 3.9.0 environment:
+
+```bash
+ROCR_VISIBLE_DEVICES= HIP_VISIBLE_DEVICES= "$PY" -B \
+  "$PROVIDER/aotriton/backward/padded_rect/generate.py" \
+  --arch gfx1250 --out-dir "$OUT"
+"$PY" -B "$PROVIDER/aotriton/backward/padded_rect/generate.py" \
+  --arch gfx1250 --out-dir "$OUT" --check
+```
+
+Pack the generated `AOTriton/sdpa_bwd_gfx1250/padded_rect/gfx1250`
+payload alongside the shared descriptors in the same `padded_rect` bundle.
+
 The optional `hipkernel:aotriton_sdpa_bwd_gfx1250_decode` pack accelerates
 measured unmasked, packed BSHD BF16 shapes with batch 1, one query token,
 and equal Q/K and V widths of 128 or 256. Each workgroup computes dK/dV and partial dQ

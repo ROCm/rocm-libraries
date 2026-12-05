@@ -88,7 +88,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        guarded = policy in (1, 2, 3, 4, 6, 7, 8)
+        guarded = policy in (1, 2, 3, 4, 6, 7, 8, 9, 13, 15)
         lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
@@ -97,8 +97,8 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
                 spec = replace(spec, block_q=32)
             else:
                 spec = replace(spec, block_m=64, block_n=32,
-                               num_waves=4 if policy == 4 else 8,
-                               contraction_shards=1 if policy == 4 else 2)
+                               num_waves=4 if policy in (4, 13, 15) else 8,
+                               contraction_shards=1 if policy in (4, 13, 15) else 2)
         elif policy == 5:
             spec = replace(spec, num_waves=4, block_q=32)
         rows.append((instance, spec))
@@ -180,7 +180,7 @@ def verify_record(
     kind: str, record: dict, blob: bytes, described: dict, where: str
 ) -> None:
     """Check every slot or companion against the native dispatch wire contract."""
-    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") in (2, 6, 7):
+    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") in (2, 6, 7, 9):
         kind = "c2_producer"
     verify_target(blob, described, where)
     signature, size, args = _expected_arguments(kind)
@@ -288,6 +288,8 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     overrides = {"split_head_dim": False} if policy == 5 else {}
     if policy == 8:
         overrides = {"num_waves": 4, "transposed_source": "derived"}
+    if policy in (13, 15):
+        overrides = {"score_relay": True} if kind == "dkdv" else {"single_shard": True}
     knobs = resolve(
         env.TARGET,
         meta.dtype,
@@ -353,9 +355,17 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True, transport="tdm")
     elif policy == 5:
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
+    elif policy in (13, 15):
+        if kind == "dkdv":
+            launch = builder(meta, knobs, runtime_axes=(), score_relay=True)
+        else:
+            launch = builder(meta, knobs, runtime_axes=(), native_k32=True,
+                             single_shard=True)
     elif split_kv:
         # Keep the legacy C2 call intact; C3/C4 use the identical producer ABI.
         split_options = {"split_count": policy - 3} if policy in (6, 7) else {}
+        if policy == 9:
+            split_options["prefix_keys"] = 896
         launch = builder(meta, knobs, runtime_axes=(), split_kv=True, **split_options)
     else:
         launch = builder(meta, knobs, runtime_axes=())
@@ -399,13 +409,13 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     if kind in ("c2_merge", "c3_merge", "c4_merge"):
         return _compile_c2_merge(kind)
     policy = instance.knobs.get("gfx1250_long_causal_bshd", 0) if instance else 0
-    split_kv = policy in (2, 6, 7)
+    split_kv = policy in (2, 6, 7, 9)
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
         launch, hints, tuning = _launcher(
             kind, dtype, spec, tile=tile,
-            transpose_load=policy in (1, 2, 3, 4, 6, 7),
+            transpose_load=policy in (1, 2, 3, 4, 6, 7, 9, 13, 15),
             split_kv=split_kv, policy=policy,
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)

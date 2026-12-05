@@ -1050,6 +1050,82 @@ TEST(TestFlydslSdpaBwdSplitKernel, LongCausalScheduleKeepsIncumbentAtContractBou
     }
 }
 
+TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packed = [](int64_t heads, int64_t seq, int64_t batch = 1, int64_t kv = 0) {
+        auto spec = dimsSpec(batch, heads, seq, seq, 128);
+        spec.kvHeads = kv == 0 ? heads : kv;
+        spec.dtype = DataType::BFLOAT16;
+        return spec.withEdit([](SdpaBwdGraph& graph) {
+            graph.attributes.attnScaleValue = 0.08838834764831845F;
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor.name != "stats")
+                {
+                    const auto h = tensor.dims[1];
+                    const auto s = tensor.dims[2];
+                    const auto d = tensor.dims[3];
+                    tensor.strides = {h * s * d, d, h * d, 1};
+                }
+            }
+        });
+    };
+    const auto layoutMismatch = packed(40, 17160).withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = denseStrides(dq.dims);
+    });
+    auto grouped = packed(40, 17160);
+    grouped.kvHeads = 8;
+    auto row = plainRow(128);
+    row.dtype = "bf16";
+    row.blockQ = 32;
+    row.gqaPack = 0;
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        const auto incumbent = makeRow(slot, row);
+        auto causal = row;
+        causal.causal = 1;
+        const auto causalIncumbent = makeRow(slot, causal);
+        const auto& pack = splitSymbols(slot);
+        const auto check = [&](const SdpaBwdSpec& spec, bool expected, bool masked = false) {
+            const auto& base = masked ? causalIncumbent : incumbent;
+            auto relay = base;
+            relay.metadata["gfx1250_long_causal_bshd"] = masked ? int64_t{15} : int64_t{13};
+            const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), base, *bound));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound), expected);
+        };
+        check(packed(32, 13376), true);
+        check(packed(32, 17556), true);
+        check(packed(40, 75600), true);
+        check(packed(9, 62208), true);
+        check(packed(64, 16384, 2, 8), true);
+        check(packed(64, 32768, 2, 8), true);
+        check(packed(64, 8192, 16, 8), true);
+        check(packed(40, 13376), false);
+        check(packed(40, 75601), false);
+        check(layoutMismatch, false);
+        check(grouped, false);
+        check(packed(64, 8192, 2, 8), false);
+        check(packed(64, 16384, 2, 4), false);
+        const auto wrongBatchPitch = packed(64, 32768, 2, 8).withEdit([](SdpaBwdGraph& graph) {
+            graph.tensor("dq").strides[0] += 128;
+        });
+        check(wrongBatchPitch, false);
+        check(withCausal(packed(64, 8192, 2, 8)), true, true);
+        check(withCausal(packed(64, 16384, 2, 8)), true, true);
+        check(withCausal(packed(64, 32768, 2, 8)), true, true);
+        check(withCausal(packed(64, 8192, 1, 8)), false, true);
+        check(withCausal(wrongBatchPitch), false, true);
+        check(withWindow(packed(64, 8192, 2, 8)), false, true);
+    }
+}
+
 TEST(TestFlydslSdpaBwdSplitKernel, NativeMixedWidthDkdvLeavesUnqualifiedGraphsOnIncumbent)
 {
     auto arch = testDeviceProperties();

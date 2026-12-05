@@ -734,6 +734,32 @@ and Hkv=Hv=2. It serves only `(Hq, Sq)` of `(16, 12288)`,
 `(16, 16385)` and `(24, 16384)`. It leaves prep, dQ and the shared
 workspace requirement unchanged. Other shapes retain the incumbent.
 
+Policies 9–12 generate `hipkernel:flydsl_sdpa_bwd_selective` for packed
+BF16 D128 B1/Hq28/Hkv4 top-left causal S2048. Its dK/dV slot selects
+C4, C3, C2, or the 896-key prefix split in descending priority as the
+workspace cap allows. The prefix requires 7,798,784 bytes including
+shared scratch. Below that, the selective engine declines so the
+ranked frontend can try hosted AOTriton, then the generic split engine.
+Policy 13 adds the unmasked BF16 D128 BSHD triplet to the selective
+engine: the Q32/BK64 dK/dV relay and M64/N32 single-shard dQ share the
+ordinary prep. B1 MHA serves H9 at S62208, H32 at S6144/S13376/S17556/S30240/S37632,
+or H40 at S7800/S17160/S32760/S48360/S75600. Hq64/Hkv8 GQA serves B2 at
+S16384/S32768 or B16 at S8192. Exact-fit scratch is `8 * B * Hq * Sq`
+bytes. Other lengths, head groupings, or nonpacked layouts keep their
+incumbent routes.
+
+Policy 14 adds the 896-key prefix row to the **ordinary** split engine,
+only for packed BF16 D128 B1/Hq32/Hkv4 top-left causal S2048. It needs
+7,864,320 bytes. The prefix ranks below C2/C3/C4 and above unsplit,
+so larger caps keep the existing full-split route and undersized caps
+keep the existing fallback. S4096 is not included.
+
+Policy 15 uses the score relay and single-shard dQ in the ordinary split
+engine for BF16 D128 B2/Hq64/Hkv8 packed BSHD, top-left causal and square
+at S8192, S16384 or S32768. It preserves visibility checks, uses the
+ordinary prep and needs no additional scratch beyond its row statistics.
+Other masks, layouts and head groupings retain their incumbent rows.
+
 These policies are matcher-only. The merge is compiled for wave32
 from `c2_merge.hip` using the `ROCM_PATH` SDK, with fast math and
 contraction disabled. The cap and exact/missing-row fallback are part of

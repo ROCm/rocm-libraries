@@ -1,0 +1,27 @@
+{
+  "version": "1.0",
+  "id": "a15ffc9e-cc98-5aec-801a-b1592b098f1e",
+  "name": "AOTriton gfx1250 padded rectangular backward fields",
+  "fields": [
+    {
+      "name": "layout_version",
+      "type": "int"
+    },
+    {
+      "name": "prep_shared_bytes",
+      "type": "int"
+    },
+    {
+      "name": "dkdv_shared_bytes",
+      "type": "int"
+    },
+    {
+      "name": "dq_shared_bytes",
+      "type": "int"
+    },
+    {
+      "name": "reduce_shared_bytes",
+      "type": "int"
+    }
+  ]
+}

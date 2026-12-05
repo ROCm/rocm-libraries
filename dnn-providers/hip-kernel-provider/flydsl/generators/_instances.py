@@ -7441,6 +7441,10 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                     long_row, priority=long_row.priority + policy - 3,
                     knobs=long_row.knobs | {"gfx1250_long_causal_bshd": policy},
                 ))
+            instances.append(replace(
+                long_row, priority=long_row.priority + 1,
+                knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 9},
+            ))
         if kind == "dq":
             instances.append(replace(
                 long_row, priority=long_row.priority + 2,
@@ -7467,6 +7471,20 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                                        block_threads=128, block_q=32, block_kv=16,
                                        gfx1250_long_causal_bshd=8),
             ))
+        plain = next(row for row in instances if row.dtype == "bf16"
+                     and row.knobs["head_dim"] == 128 and row.knobs["floor"] == "g1"
+                     and not row.knobs["causal"] and not row.knobs["has_bias"]
+                     and not row.knobs["has_dropout"])
+        exact = (dict(block_q=32, block_kv=64, num_waves=8, block_threads=256)
+                 if kind == "dkdv" else dict(block_m=64, block_n=32, num_waves=4, block_threads=128))
+        instances.append(replace(
+            plain, priority=max(row.priority for row in instances) + 1,
+            knobs=plain.knobs | exact | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=13),
+        ))
+        instances.append(replace(
+            anchor, priority=max(row.priority for row in instances) + 1,
+            knobs=anchor.knobs | exact | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=15),
+        ))
     return instances
 
 

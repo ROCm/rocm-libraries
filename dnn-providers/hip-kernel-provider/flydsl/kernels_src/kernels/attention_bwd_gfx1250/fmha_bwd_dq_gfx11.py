@@ -174,7 +174,7 @@ def _ceil16(n):
 
 
 def build_fmha_bwd_dq_gfx11_module_primary(
-    meta, knobs, runtime_axes=(), *, native_k32=False, transport="sync"
+    meta, knobs, runtime_axes=(), *, native_k32=False, transport="sync", single_shard=False
 ):
     """Build the concrete gfx1250 dQ kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -186,6 +186,16 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         )
     if not knobs.legal:
         raise ValueError(f"the knob record is not legal: {knobs.why}")
+    if single_shard and (
+        not native_k32 or transport != "sync"
+        or (meta.dtype, meta.tile, meta.hdim_qk, meta.hdim_vo) != ("bf16", 128, 128, 128)
+        or meta.cls not in ("plain", "causal")
+        or meta.padded or meta.dropout or knobs.u2 or knobs.dump or not knobs.rne
+        or not getattr(knobs, "transpose_load", False) or knobs.kt_lds_layout != "scalar"
+        or (knobs.BLOCK_M, knobs.block_n, knobs.num_waves, knobs.contraction_shards)
+        != (64, 32, 4, 1)
+    ):
+        raise ValueError("single-shard dQ requires exact BF16 D128 M64/N32 with native K32")
     if (meta.dtype, meta.tile) != (knobs.dtype, knobs.tile):
         raise ValueError(
             f"meta ({meta.dtype}, {meta.tile}) and knobs ({knobs.dtype}, {knobs.tile}) disagree"
@@ -1309,10 +1319,18 @@ def build_fmha_bwd_dq_gfx11_module_primary(
 
             # ==== GEMM3: dQ^T[d][q] += K^T[d][kv] . dS^T[kv][q] ====
             for dc in range_constexpr(D_CHUNKS):
-                for a_idx in range_constexpr(NUM_S_ACCS):
-                    dq_accs[dc] = wmma_acc(
-                        _load_kt(dc, a_idx), ds_packs[a_idx], dq_accs[dc]
-                    )
+                if const_expr(single_shard):
+                    for pair in range_constexpr(NUM_S_ACCS // 2):
+                        lo = 2 * pair
+                        dq_accs[dc] = wmma_k16(
+                            elem_dtype, _load_kt(dc, lo), ds_packs[lo], dq_accs[dc],
+                            a_hi=_load_kt(dc, lo + 1), b_hi=ds_packs[lo + 1],
+                        )
+                else:
+                    for a_idx in range_constexpr(NUM_S_ACCS):
+                        dq_accs[dc] = wmma_acc(
+                            _load_kt(dc, a_idx), ds_packs[a_idx], dq_accs[dc]
+                        )
 
             if const_expr(DUMP):
                 if _do:

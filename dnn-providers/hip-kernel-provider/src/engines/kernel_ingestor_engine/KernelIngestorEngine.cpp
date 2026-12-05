@@ -321,12 +321,14 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
 #endif
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD
     if(engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250_decode"
+       || engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250_d59"
        || engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250")
     {
         engine.advertiseWorkspaceLimit = true;
     }
 #endif
-    if(engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+    if((engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+        || engine.name == "hipkernel:flydsl_sdpa_bwd_selective")
        && std::any_of(set.slots.begin(), set.slots.end(), [](const auto& slot) {
               return std::any_of(slot.packs.begin(), slot.packs.end(), [](const auto& pack) {
                   return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& k) {

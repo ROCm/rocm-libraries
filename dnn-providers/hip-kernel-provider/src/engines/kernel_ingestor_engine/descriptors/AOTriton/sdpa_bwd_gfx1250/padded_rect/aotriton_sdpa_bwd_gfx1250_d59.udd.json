@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "889fd0b3-fecd-5002-bb14-5af783f6a1d7",
+  "name": "AOTriton gfx1250 padded rectangular backward dispatch",
+  "dispatch_symbol": "hipkernel.aotriton_sdpa_bwd_gfx1250_d59.dispatch"
+}

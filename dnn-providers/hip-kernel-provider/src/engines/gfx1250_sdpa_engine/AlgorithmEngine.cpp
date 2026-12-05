@@ -299,7 +299,9 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     const auto directTail = engineNameToId("hipkernel:aotriton_sdpa_gfx1250_direct_tail");
     const auto aotBwd = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250");
     const auto aotBwdDecode = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250_decode");
+    const auto aotBwdD59 = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250_d59");
     const auto flyBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
+    const auto selectiveBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_selective");
     const auto available = [&](int64_t id) { return std::find(ids.begin(), ids.end(), id); };
     const auto prefer = [&](int64_t first, int64_t second) {
         const auto a = available(first);
@@ -315,6 +317,8 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
            && (available(fwd) == ids.end() || available(aot) == ids.end())
            && available(grouped) == ids.end()
            && available(aotBwdDecode) == ids.end()
+           && available(aotBwdD59) == ids.end()
+           && available(selectiveBwd) == ids.end()
            && (available(aotBwd) == ids.end() || available(flyBwd) == ids.end())))
     {
         return;
@@ -489,6 +493,14 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
         // Descriptor discovery order can change as optional packs are added.
         prefer(flyBwd, aotBwd);
     }
+    // The selective engine has no generic unsplit row. Below its minimum fit,
+    // hosted is faster; leave generic split reachable when hosted cannot run.
+    if(available(selectiveBwd) != ids.end())
+    {
+        prefer(aotBwd, flyBwd);
+        prefer(selectiveBwd, flyBwd);
+        prefer(selectiveBwd, aotBwd);
+    }
     if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
        && available(aotBwdDecode) != ids.end())
     {
@@ -497,6 +509,16 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
         for(const auto other : {grouped, aotBwd, flyBwd})
         {
             prefer(aotBwdDecode, other);
+        }
+    }
+    if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+       && available(aotBwdD59) != ids.end())
+    {
+        // The four-stage engine advertises only the measured padded D59 rectangle.
+        // Leave the incumbent order intact if it cannot fit or its pack is absent.
+        for(const auto other : {aotBwdDecode, grouped, flyBwd, aotBwd})
+        {
+            prefer(aotBwdD59, other);
         }
     }
 }
