@@ -23,7 +23,9 @@ from typing import Sequence, Tuple
 
 from rocke.dispatch.families.batchnorm import (
     BatchNormRequest,
+    dynamic_batchnorm_bwd_cached_candidates,
     dynamic_batchnorm_bwd_candidates,
+    dynamic_batchnorm_bwd_recompute_candidates,
     dynamic_batchnorm_bwd_split_candidates,
     dynamic_batchnorm_candidates,
     dynamic_batchnorm_split_candidates,
@@ -162,7 +164,36 @@ def batchnorm_bwd_dynamic_combos(
         out_dtype=out_dtype,
     )
     out = []
-    for candidate in dynamic_batchnorm_bwd_candidates():
+    for candidate in (
+        *dynamic_batchnorm_bwd_candidates(),
+        *dynamic_batchnorm_bwd_cached_candidates(False),
+    ):
+        ok, _why = candidate.admits(req)
+        if ok:
+            out.append((candidate, candidate.select_spec(req)))
+    return out
+
+
+def batchnorm_bwd_recompute_combos(
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
+) -> Sequence[Combo]:
+    """Every fused (statistics + backward in one launch) no-saved ``(candidate, spec)`` pair."""
+    req = BatchNormRequest(
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        dtype=dtype,
+        backward=True,
+        saved=False,
+        out_dtype=out_dtype,
+    )
+    out = []
+    for candidate in (
+        *dynamic_batchnorm_bwd_recompute_candidates(),
+        *dynamic_batchnorm_bwd_cached_candidates(True),
+    ):
         ok, _why = candidate.admits(req)
         if ok:
             out.append((candidate, candidate.select_spec(req)))

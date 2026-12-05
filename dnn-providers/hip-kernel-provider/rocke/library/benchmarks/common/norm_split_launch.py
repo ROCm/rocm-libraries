@@ -448,6 +448,34 @@ class SingleBwdRun:
         self.launcher(self.v, config=self.cfg)
 
 
+class SingleBwdRsRun:
+    """One launch of a compiled fused (statistics + backward) single-launch kernel
+    (``bufs`` without ``mean`` / ``invstd``; ``eps`` is the kernel's scalar)."""
+
+    def __init__(self, art, spec, *, n, c, h, w, bufs, eps=1e-5):
+        from rocke.instances.common.batchnorm2d import batchnorm2d_bwd_grid
+
+        self._keep = bufs
+        self.v = bwd_values(
+            {**bufs, "mean": _NullPtr, "invstd": _NullPtr}, n=n, c=c, h=h, w=w
+        )
+        del self.v["Mean"], self.v["InvStd"]
+        self.v["eps"] = eps
+        self.launcher = KernelLauncher.from_artifact(art)
+        self.cfg = LaunchConfig(
+            grid=batchnorm2d_bwd_grid(c, spec), block=(spec.block_size, 1, 1)
+        )
+
+    def __call__(self) -> None:
+        self.launcher(self.v, config=self.cfg)
+
+
+class _NullPtr:
+    @staticmethod
+    def data_ptr() -> int:
+        return 0
+
+
 def bwd_recompute_run(
     cand,
     rplan,
@@ -481,9 +509,29 @@ def bwd_recompute_run(
     runs the same-dtype training kernel)."""
     from rocke.dispatch.families import batchnorm as dsp
 
+    dims = {"n": n, "c": c, "h": h, "w": w}
+    if (
+        rplan.stats_candidate is None
+    ):  # fused single launch: statistics inside the kernel
+        probe = dsp.BatchNormRequest(
+            n=n,
+            c=c,
+            h=h,
+            w=w,
+            arch=arch,
+            dtype=dtype,
+            backward=True,
+            saved=False,
+            out_dtype=out_dtype,
+        )
+        return BwdRecomputeRun(
+            [],
+            SingleBwdRsRun(
+                arts[0], cand.select_spec(probe), **dims, bufs=bufs, eps=eps
+            ),
+        )
     bwd_bufs, st_bufs, scratch = recompute_views(bufs, ws, c, rplan)
     twin = rplan.stats_candidate
-    dims = {"n": n, "c": c, "h": h, "w": w}
     if isinstance(cand, dsp.BatchNormSplitCandidate):
         stats = SplitRun(
             twin,
