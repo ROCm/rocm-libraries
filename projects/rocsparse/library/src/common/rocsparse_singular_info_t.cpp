@@ -40,8 +40,13 @@ rocsparse_status
     if(that != nullptr && that != this)
     {
         this->m_singular_tol_host_value[0] = that->m_singular_tol_host_value[0];
-        this->m_singular_tol_pointer       = that->m_singular_tol_pointer;
-        this->m_singular_tol_pointer_mode  = that->m_singular_tol_pointer_mode;
+        // A tolerance owned by the source is rebased onto the copy; a borrowed one is shared.
+        this->m_singular_tol_pointer
+            = (that->m_singular_tol_pointer == &that->m_singular_tol_host_value[0])
+                  ? &this->m_singular_tol_host_value[0]
+                  : that->m_singular_tol_pointer;
+        this->m_singular_tol_pointer_mode = that->m_singular_tol_pointer_mode;
+        this->m_singular_tol_datatype     = that->m_singular_tol_datatype;
     }
     RETURN_IF_ROCSPARSE_ERROR(this->copy_position_async(that, stream));
     return rocsparse_status_success;
