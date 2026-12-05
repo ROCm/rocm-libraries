@@ -166,8 +166,8 @@ def build_gemm_kernel(
 
     if K % tile_k:
         raise ValueError(
-            f"K={K} is not a multiple of tile_k={tile_k}: the direct-to-LDS "
-            "loader has no K mask"
+            f"build_gemm_kernel failed - K={K}, expected a multiple of "
+            f"tile_k={tile_k}: the direct-to-LDS loader has no K mask"
         )
     tile = TileSpec(
         tile_m=16,

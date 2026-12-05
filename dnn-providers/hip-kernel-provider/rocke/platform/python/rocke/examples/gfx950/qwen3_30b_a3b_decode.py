@@ -130,8 +130,8 @@ def _build_dsl_gemm(M, N, K):
     chiplet_chunk_size = tuned.get("chiplet_chunk_size", 64)
     if K % tile_k:
         raise ValueError(
-            f"K={K} is not a multiple of tile_k={tile_k}: the direct-to-LDS "
-            "loader has no K mask"
+            f"_build_dsl_gemm failed - K={K}, expected a multiple of "
+            f"tile_k={tile_k}: the direct-to-LDS loader has no K mask"
         )
 
     from rocke.instances.common.gemm_universal import (

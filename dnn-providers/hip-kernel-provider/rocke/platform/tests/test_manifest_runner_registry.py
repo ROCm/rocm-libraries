@@ -195,7 +195,7 @@ class TestRunnerRegistry(unittest.TestCase):
                         rm, "Runtime", side_effect=AssertionError("device touched")
                     ),
                     self.assertRaisesRegex(
-                        TypeError,
+                        ValueError,
                         r"manifest runner failed - problem builder for kind "
                         r"'recipe_length_test_only_kind' returned 8 elements, "
                         r"expected 6",

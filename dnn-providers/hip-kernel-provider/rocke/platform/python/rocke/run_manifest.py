@@ -322,7 +322,7 @@ def _prepared_launch(
     builder = resolve_manifest_runner(manifest)
     recipe = builder(manifest, shape, verify)
     if len(recipe) not in (6, 7):
-        raise TypeError(
+        raise ValueError(
             f"manifest runner failed - problem builder for kind "
             f"{manifest['kind']!r} returned {len(recipe)} elements, expected 6 "
             "(make_args, grid, block, flop, bytes_xfer, check) or 7 (with "

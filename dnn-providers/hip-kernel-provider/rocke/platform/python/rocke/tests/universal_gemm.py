@@ -25,6 +25,7 @@ from rocke.instances.common.gemm_universal import (
 )
 from rocke.numeric.bf16 import f32_to_bf16
 from rocke.runtime.packing import pack_args
+from rocke.tests.engines import available_builder_engines
 
 __all__ = [
     "assert_both_engines_refuse_universal_gemm",
@@ -67,8 +68,6 @@ def assert_both_engines_refuse_universal_gemm(
     """Assert that ``is_valid_spec`` refuses ``spec`` on ``arch`` with a verdict
     containing ``reason``, and that the C++ engine's validator, when its Python
     modules are built, returns the same verdict word for word."""
-    from rocke.tests.engines import available_builder_engines
-
     admitted, verdict = is_valid_spec(spec, arch=arch)
     assert not admitted and reason in verdict, verdict
     if "cpp" in available_builder_engines():
