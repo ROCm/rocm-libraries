@@ -745,6 +745,99 @@ protected:
 using IntegrationGpuDeterministicBinaryPointwiseFp32 = DeterministicBinaryPointwise<float>;
 using IntegrationGpuDeterministicBinaryPointwiseFp16 = DeterministicBinaryPointwise<half>;
 
+// ============================================================================
+// LayerNorm Forward Determinism Test
+// ============================================================================
+
+struct LayernormDeterministicCase
+{
+    std::vector<int64_t> dims;
+    int64_t normalizedDimCount;
+};
+
+template <typename DataType>
+class DeterministicLayernormFwd : public DeterministicTestBase<LayernormDeterministicCase>
+{
+protected:
+    void runDeterminismTest()
+    {
+        const auto& testCase = DeterministicTestBase<LayernormDeterministicCase>::GetParam();
+        const unsigned seed = hipdnn_test_sdk::utilities::getGlobalTestSeed();
+
+        const auto& dims = testCase.dims;
+        const auto k = static_cast<size_t>(testCase.normalizedDimCount);
+        std::vector<int64_t> affineDims(dims.size(), 1);
+        std::copy(dims.end() - static_cast<std::ptrdiff_t>(k),
+                  dims.end(),
+                  affineDims.end() - static_cast<std::ptrdiff_t>(k));
+
+        Graph graphObj;
+        graphObj.set_name("DeterministicLayernormFwdTest");
+        graphObj.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
+
+        const auto dataType = getDataTypeEnumFromType<DataType>();
+        graphObj.set_intermediate_data_type(dataType)
+            .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_io_data_type(dataType);
+
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("x", dims, generateStrides(dims)));
+        const auto scaleTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("scale", affineDims, generateStrides(affineDims)));
+        const auto biasTensorAttr = std::make_shared<TensorAttributes>(
+            makeTensorAttributes("bias", affineDims, generateStrides(affineDims)));
+        auto epsilonTensorAttr = std::make_shared<TensorAttributes>();
+        epsilonTensorAttr->set_name("epsilon")
+            .set_dim({1})
+            .set_stride({1})
+            .set_data_type(hipdnn_frontend::DataType::FLOAT)
+            .set_compile_time_constant(1e-5f);
+
+        auto [yTensorAttr, meanTensorAttr, invVarianceTensorAttr]
+            = graphObj.layernorm(xTensorAttr,
+                                 scaleTensorAttr,
+                                 biasTensorAttr,
+                                 LayernormAttributes()
+                                     .set_epsilon(epsilonTensorAttr)
+                                     .set_forward_phase(NormFwdPhase::TRAINING)
+                                     .set_normalized_dim_count(testCase.normalizedDimCount));
+        yTensorAttr->set_output(true);
+        meanTensorAttr->set_output(true);
+        invVarianceTensorAttr->set_output(true);
+
+        auto result = graphObj.build(_handle);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        GraphTensorBundle bundle1;
+        GraphTensorBundle bundle2;
+        populateBundleFromGraph(graphObj, bundle1);
+        populateBundleFromGraph(graphObj, bundle2);
+        randomizeBundle(bundle1, seed);
+        randomizeBundle(bundle2, seed);
+
+        int64_t workspaceSize = 0;
+        result = graphObj.get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const Workspace workspace(static_cast<size_t>(workspaceSize));
+
+        auto variantPack1 = bundle1.toDeviceVariantPack();
+        result = graphObj.execute(_handle, variantPack1, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        auto variantPack2 = bundle2.toDeviceVariantPack();
+        result = graphObj.execute(_handle, variantPack2, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        assertBundleOutputsMatch(bundle1, bundle2, yTensorAttr->get_uid(), _stream);
+        assertBundleOutputsMatch(bundle1, bundle2, meanTensorAttr->get_uid(), _stream);
+        assertBundleOutputsMatch(bundle1, bundle2, invVarianceTensorAttr->get_uid(), _stream);
+    }
+};
+
+using IntegrationGpuDeterministicLayernormFwdFp32 = DeterministicLayernormFwd<float>;
+using IntegrationGpuDeterministicLayernormFwdFp16 = DeterministicLayernormFwd<half>;
+using IntegrationGpuDeterministicLayernormFwdBfp16 = DeterministicLayernormFwd<bfloat16>;
+
 } // namespace
 
 // ============================================================================
@@ -1202,3 +1295,35 @@ INSTANTIATE_TEST_SUITE_P(Smoke,
 INSTANTIATE_TEST_SUITE_P(Smoke,
                          IntegrationGpuDeterministicBinaryPointwiseFp16,
                          testing::ValuesIn(pointwise_common::getBinaryModeCases()));
+
+// ============================================================================
+// LayerNorm Forward Determinism Tests
+// ============================================================================
+
+TEST_P(IntegrationGpuDeterministicLayernormFwdFp32, Determinism)
+{
+    runDeterminismTest();
+}
+
+TEST_P(IntegrationGpuDeterministicLayernormFwdFp16, Determinism)
+{
+    runDeterminismTest();
+}
+
+TEST_P(IntegrationGpuDeterministicLayernormFwdBfp16, Determinism)
+{
+    runDeterminismTest();
+}
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicLayernormFwdFp32,
+                         testing::Values(LayernormDeterministicCase{{2, 8, 4, 4}, 3},
+                                         LayernormDeterministicCase{{4, 3, 16}, 1}));
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicLayernormFwdFp16,
+                         testing::Values(LayernormDeterministicCase{{2, 8, 4, 4}, 3}));
+
+INSTANTIATE_TEST_SUITE_P(Smoke,
+                         IntegrationGpuDeterministicLayernormFwdBfp16,
+                         testing::Values(LayernormDeterministicCase{{2, 8, 4, 4}, 3}));

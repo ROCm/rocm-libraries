@@ -4,6 +4,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -2201,6 +2204,220 @@ inline flatbuffers::FlatBufferBuilder
         flatbuffers::nullopt,
         overrideShapeEnabled);
     builder.Finish(graphOffset);
+    return builder;
+}
+
+/// A tensor in a spec-driven LayerNorm graph. Flags can deliberately omit fields
+/// or the tensor itself so applicability tests can submit malformed graphs.
+struct LayernormTensorSpec
+{
+    int64_t uid;
+    hipdnn_flatbuffers_sdk::data_objects::DataType dataType;
+    std::vector<int64_t> dims;
+    std::optional<std::vector<int64_t>> strides = std::nullopt;
+    bool omitStrides = false;
+    bool isVirtual = false;
+    bool omitDims = false;
+    bool isRuntimePassByValue = false;
+    std::optional<double> bakedValue = std::nullopt;
+    bool bakedValueAsDouble = false;
+    std::optional<int64_t> raggedOffsetTensorUid = std::nullopt;
+    bool inGraph = true;
+};
+
+/// Defaults to a packed FP32 LayerNorm over the trailing three dimensions, without saved stats.
+struct LayernormFwdGraphSpec
+{
+    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using NormFwdPhase = hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase;
+
+    LayernormTensorSpec x{1, DataType::FLOAT, {2, 3, 4, 4}};
+    LayernormTensorSpec scale{2, DataType::FLOAT, {}};
+    LayernormTensorSpec bias{3, DataType::FLOAT, {}};
+    LayernormTensorSpec epsilon{
+        4, DataType::FLOAT, {1}, std::nullopt, false, false, false, false, 1e-5};
+    LayernormTensorSpec y{5, DataType::FLOAT, {}};
+    std::optional<LayernormTensorSpec> mean;
+    std::optional<LayernormTensorSpec> invVariance;
+    int64_t normalizedDimCount = 3;
+    NormFwdPhase phase = NormFwdPhase::INFERENCE;
+    DataType computeDataType = DataType::FLOAT;
+    bool overrideShapeEnabled = false;
+    uint32_t nodeCount = 1;
+};
+
+/// Encode a LayerNorm graph for tests of applicability and bindings. Empty y,
+/// affine or statistic shapes use graph-derived defaults; graph tensor uids are
+/// unique, so an aliased tensor whose uid was already emitted is emitted once.
+/// Explicitly supplied malformed inputs are serialized without validation.
+inline flatbuffers::FlatBufferBuilder createLayernormFwdGraph(const LayernormFwdGraphSpec& spec
+                                                              = {})
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    using data_objects::DataType;
+
+    const auto& xDims = spec.x.dims;
+    const auto rank = static_cast<int64_t>(xDims.size());
+    const auto k = std::clamp(spec.normalizedDimCount, int64_t{0}, rank);
+    const auto split = xDims.end() - k;
+    std::vector<int64_t> defaultScaleDims;
+    if(spec.scale.dims.empty())
+    {
+        defaultScaleDims.reserve(xDims.size());
+        defaultScaleDims.assign(static_cast<size_t>(rank - k), 1);
+        defaultScaleDims.insert(defaultScaleDims.end(), split, xDims.end());
+    }
+    const auto& scaleDims = spec.scale.dims.empty() ? defaultScaleDims : spec.scale.dims;
+    const auto& biasDims = spec.bias.dims.empty() ? scaleDims : spec.bias.dims;
+    const auto& yDims = spec.y.dims.empty() ? xDims : spec.y.dims;
+    const auto& yStrides = spec.y.dims.empty() && !spec.y.strides ? spec.x.strides : spec.y.strides;
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
+    tensors.reserve(7);
+    std::vector<int64_t> emittedUids;
+    emittedUids.reserve(7);
+
+    const auto addTensor = [&](const LayernormTensorSpec& tensor,
+                               const char* name,
+                               const std::vector<int64_t>& dims,
+                               const std::optional<std::vector<int64_t>>& explicitStrides) {
+        if(!tensor.inGraph
+           || std::find(emittedUids.begin(), emittedUids.end(), tensor.uid) != emittedUids.end())
+        {
+            return;
+        }
+        emittedUids.push_back(tensor.uid);
+        std::vector<int64_t> packed;
+        const std::vector<int64_t>* strides = nullptr;
+        if(!tensor.omitStrides)
+        {
+            if(explicitStrides)
+            {
+                strides = &*explicitStrides;
+            }
+            else
+            {
+                packed.resize(dims.size());
+                int64_t count = 1;
+                for(size_t i = dims.size(); i > 0; --i)
+                {
+                    const auto dim = dims[i - 1];
+                    if(dim <= 0 || count > std::numeric_limits<int64_t>::max() / dim)
+                    {
+                        throw std::invalid_argument(
+                            "Malformed LayerNorm fixture requires explicit strides");
+                    }
+                    packed[i - 1] = count;
+                    count *= dim;
+                }
+                strides = &packed;
+            }
+        }
+
+        using data_objects::TensorValue;
+        auto valueType = TensorValue::NONE;
+        flatbuffers::Offset<void> value;
+        if(tensor.bakedValue)
+        {
+            const auto baked = *tensor.bakedValue;
+            switch(tensor.bakedValueAsDouble ? DataType::DOUBLE : tensor.dataType)
+            {
+            case DataType::FLOAT:
+                valueType = TensorValue::Float32Value;
+                value = builder.CreateStruct(data_objects::Float32Value(static_cast<float>(baked)))
+                            .Union();
+                break;
+            case DataType::DOUBLE:
+                valueType = TensorValue::Float64Value;
+                value = builder.CreateStruct(data_objects::Float64Value(baked)).Union();
+                break;
+            case DataType::HALF:
+                valueType = TensorValue::Float16Value;
+                value = builder.CreateStruct(data_objects::Float16Value(static_cast<float>(baked)))
+                            .Union();
+                break;
+            case DataType::BFLOAT16:
+                valueType = TensorValue::BFloat16Value;
+                value = builder.CreateStruct(data_objects::BFloat16Value(static_cast<float>(baked)))
+                            .Union();
+                break;
+            default:
+                throw std::invalid_argument("Unsupported baked value type in LayerNorm fixture");
+            }
+        }
+        tensors.push_back(
+            data_objects::CreateTensorAttributesDirect(builder,
+                                                       tensor.uid,
+                                                       name,
+                                                       tensor.dataType,
+                                                       strides,
+                                                       tensor.omitDims ? nullptr : &dims,
+                                                       tensor.isVirtual,
+                                                       valueType,
+                                                       value,
+                                                       tensor.isRuntimePassByValue,
+                                                       tensor.raggedOffsetTensorUid));
+    };
+
+    addTensor(spec.x, "x", xDims, spec.x.strides);
+    addTensor(spec.scale, "scale", scaleDims, spec.scale.strides);
+    addTensor(spec.bias, "bias", biasDims, spec.bias.strides);
+    addTensor(spec.epsilon, "epsilon", spec.epsilon.dims, spec.epsilon.strides);
+    addTensor(spec.y, "y", yDims, yStrides);
+    std::vector<int64_t> defaultStatDims;
+    if((spec.mean && spec.mean->inGraph && spec.mean->dims.empty())
+       || (spec.invVariance && spec.invVariance->inGraph && spec.invVariance->dims.empty()))
+    {
+        defaultStatDims.resize(xDims.size(), 1);
+        std::copy(xDims.begin(), split, defaultStatDims.begin());
+    }
+    const auto addStat = [&](const std::optional<LayernormTensorSpec>& stat, const char* name) {
+        if(stat)
+        {
+            const auto& dims = stat->dims.empty() ? defaultStatDims : stat->dims;
+            addTensor(*stat, name, dims, stat->strides);
+        }
+    };
+    addStat(spec.mean, "mean");
+    addStat(spec.invVariance, "inv_variance");
+    const auto uid
+        = [](const std::optional<LayernormTensorSpec>& tensor) -> flatbuffers::Optional<int64_t> {
+        return tensor ? flatbuffers::Optional<int64_t>(tensor->uid) : flatbuffers::nullopt;
+    };
+    const auto attributes = data_objects::CreateLayernormAttributes(builder,
+                                                                    spec.x.uid,
+                                                                    spec.scale.uid,
+                                                                    spec.bias.uid,
+                                                                    spec.epsilon.uid,
+                                                                    spec.y.uid,
+                                                                    spec.normalizedDimCount,
+                                                                    uid(spec.mean),
+                                                                    uid(spec.invVariance),
+                                                                    spec.phase);
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    nodes.reserve(spec.nodeCount);
+    for(uint32_t i = 0; i < spec.nodeCount; ++i)
+    {
+        const auto nodeName
+            = spec.nodeCount == 1 ? std::string("layernorm") : ("layernorm_" + std::to_string(i));
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           nodeName.c_str(),
+                                           spec.computeDataType,
+                                           data_objects::NodeAttributes::LayernormAttributes,
+                                           attributes.Union()));
+    }
+    const auto graph = data_objects::CreateGraphDirect(builder,
+                                                       "test",
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       &tensors,
+                                                       &nodes,
+                                                       flatbuffers::nullopt,
+                                                       spec.overrideShapeEnabled);
+    builder.Finish(graph);
     return builder;
 }
 

@@ -1,5 +1,20 @@
 {
   "claims": {
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "2_2_3_2_2_fp16_ncdhw_normalized_dim_count2",
+          "2_2_3_2_2_fp32_ncdhw_normalized_dim_count4",
+          "2_2_3_2_bfp16_nchw_normalized_dim_count3",
+          "2_2_3_2_fp32_nchw_normalized_dim_count1"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ],
     "hipkernel:LayernormFwd": [
       {
         "cases": [

@@ -203,7 +203,11 @@ free can fall inside the capture. Run the plan more than once before the capture
 briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FAST``.
 
 The fused convolution, bias, and activation plans (the fusion API) and the batchnorm inference
-plans were captured on the first execution with no extra setup.
+plans were captured on the first execution with no extra setup. Standalone LayerNorm forward plans
+compile and load MIOpen's kernel lazily on the first ``execute()`` (MIOpen exposes no build-time
+compile hook for ``miopenLayerNormForward``); on ``gfx90a`` Linux with ``global.benchmarking`` off,
+first-execute stream capture succeeded with no extra setup, whereas benchmarking-enabled tuning
+runs (``global.benchmarking`` enabled or ``MIOPEN_FIND_ENFORCE``) are not capturable.
 
 Test an engine with the integration tests
 =========================================
