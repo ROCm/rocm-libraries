@@ -882,9 +882,9 @@ private:
 
 std::optional<BackwardPreview> previewBackward(const MatchContext& context, size_t cap)
 {
-    if(shortMhaBackwardWorkspace(context))
+    if(const auto bytes = shortMhaBackwardWorkspace(context); bytes && *bytes <= cap)
     {
-        return BackwardPreview{BackwardTier::ShortMha, 0};
+        return BackwardPreview{BackwardTier::ShortMha, *bytes};
     }
     if(const auto problem = matchSingleVisible(context))
     {
@@ -910,7 +910,7 @@ std::optional<BackwardPreview> previewBackward(const MatchContext& context, size
 
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
 {
-    if(auto plan = makeShortMhaBackwardPlan(context))
+    if(auto plan = makeShortMhaBackwardPlan(context, cap))
     {
         return plan;
     }

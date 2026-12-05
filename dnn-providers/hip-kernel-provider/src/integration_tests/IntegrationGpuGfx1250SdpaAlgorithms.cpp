@@ -427,6 +427,73 @@ protected:
     }
 };
 
+TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceBoundary)
+{
+    constexpr int64_t SEQ = 32, HEADS = 16, BYTES = 264192;
+    constexpr auto DTYPE = DataType::BFLOAT16;
+    const std::vector<int64_t> dims{1, HEADS, SEQ, HEAD_DIM};
+    const std::vector<int64_t> bshd{SEQ * HEADS * HEAD_DIM, HEAD_DIM, HEADS * HEAD_DIM, 1};
+    const auto makeGraph = [&] {
+        auto graph = std::make_unique<Graph>();
+        graph->set_io_data_type(DTYPE)
+            .set_intermediate_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT);
+        const auto data = [&](int64_t uid, const char* name) {
+            auto tensor = makeTensor(uid, name, DTYPE, dims);
+            tensor->set_stride(bshd);
+            return tensor;
+        };
+        SdpaBackwardAttributes attributes;
+        attributes.set_attn_scale(SCALE);
+        auto [dq, dk, dv] = graph->sdpa_backward(
+            data(Q_UID, "Q"), data(K_UID, "K"), data(V_UID, "V"), data(O_UID, "O"),
+            data(DO_UID, "dO"), makeTensor(STATS_UID, "Stats", DataType::FLOAT, {1, HEADS, SEQ, 1}),
+            attributes);
+        for(const auto& grad : {dq, dk, dv})
+        {
+            grad->set_output(true).set_data_type(DTYPE).set_dim(dims).set_stride(bshd);
+        }
+        return graph;
+    };
+
+    const auto native = engineNameToId(GROUPED_BACKWARD_ENGINE_NAME);
+    const auto flydsl = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
+    auto graph = makeGraph();
+    ASSERT_TRUE(graph->validate().is_good());
+    ASSERT_TRUE(graph->build_operation_graph(_handle).is_good());
+    std::vector<int64_t> ranked;
+    ASSERT_TRUE(graph->get_ranked_engine_ids(ranked).is_good());
+    ASSERT_FALSE(ranked.empty());
+    EXPECT_EQ(ranked.front(), native);
+    ASSERT_TRUE(graph->create_execution_plans({HeuristicMode::FALLBACK}).is_good());
+    ASSERT_TRUE(graph->check_support().is_good());
+    ASSERT_TRUE(graph->build_plans().is_good());
+    int64_t selected{}, workspace{};
+    ASSERT_TRUE(graph->get_execution_plan_engine_id(selected).is_good());
+    EXPECT_EQ(selected, native);
+    ASSERT_TRUE(graph->get_workspace_size(workspace).is_good());
+    EXPECT_EQ(workspace, BYTES);
+
+    auto limited = makeGraph();
+    ASSERT_TRUE(limited->validate().is_good());
+    ASSERT_TRUE(limited->build_operation_graph(_handle).is_good());
+    const std::vector<KnobSetting> cap{
+        {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, BYTES - 1}};
+    EXPECT_TRUE(limited->create_execution_plan_ext(native, cap).is_bad());
+    if(const auto fallback = std::find(ranked.begin(), ranked.end(), flydsl);
+       fallback != ranked.end())
+    {
+        EXPECT_EQ(fallback, ranked.begin() + 1);
+        ASSERT_TRUE(limited->create_execution_plan_ext(flydsl, cap).is_good());
+        ASSERT_TRUE(limited->check_support().is_good());
+        ASSERT_TRUE(limited->build_plans().is_good());
+        ASSERT_TRUE(limited->get_execution_plan_engine_id(selected).is_good());
+        EXPECT_EQ(selected, flydsl);
+        ASSERT_TRUE(limited->get_workspace_size(workspace).is_good());
+        EXPECT_LT(workspace, BYTES);
+    }
+}
+
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, AllGradientsMatchCpuThroughCapture)
 {
     constexpr int64_t SEQ_Q = 17;

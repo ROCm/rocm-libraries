@@ -57,20 +57,29 @@ __device__ __forceinline__ float exp2(float value)
 
 // The upper K16 half carries the BF16 residual of P or dS. This is the
 // compensated contraction from tile_shared_backward.py, not a BF16-only P/dS.
-__device__ __forceinline__ F8 compensated(U8 source, F8 weights)
+template<bool GuardResidual = false>
+__device__ __forceinline__ F8 compensated(U8 source, F8 weights, F8 acc = {})
 {
     const auto lo = narrow(weights);
-    const auto hi = narrow(weights - widen(lo));
+    auto hi = narrow(weights - widen(lo));
     auto finiteSource = source;
 #pragma unroll
     for(int i = 0; i < 8; ++i)
     {
+        if constexpr(GuardResidual)
+        {
+            // Match the split pack: the main product owns nonfinite weights.
+            if((lo[i] & 0x7FFF) >= 0x7F80)
+            {
+                hi[i] = 0;
+            }
+        }
         if((source[i] & 0x7FFF) >= 0x7F80)
         {
             finiteSource[i] = 0;
         }
     }
-    return mma(source, lo, F8{}, finiteSource, hi);
+    return mma(source, lo, acc, finiteSource, hi);
 }
 
 template<int Heads>
@@ -186,6 +195,123 @@ hipError_t enqueue(hipStream_t stream, float scale, Buffers buffers)
     shortMhaKernel<Heads><<<dim3(1, Heads, 2), THREADS, 0, stream>>>(buffers, scale);
     return hipGetLastError();
 }
+
+constexpr int DELTA_WAVES = 4;
+
+__global__ void prepareDelta(Buffers buffers, int seq, int heads, float* delta)
+{
+    const int lane = threadIdx.x % THREADS;
+    const int row = blockIdx.x;
+    const int head = blockIdx.y * DELTA_WAVES + threadIdx.x / THREADS;
+    const int base = (row * heads + head) * HEAD_DIM;
+    const auto* o = static_cast<const __bf16*>(buffers.data[O]) + base;
+    const auto* dy = static_cast<const __bf16*>(buffers.data[DO]) + base;
+    float sum = float(o[lane]) * float(dy[lane])
+                + float(o[lane + THREADS]) * float(dy[lane + THREADS]);
+    for(int step = THREADS / 2; step; step /= 2)
+        sum += __shfl_down(sum, step, THREADS);
+    if(lane == 0)
+        delta[head * seq + row] = sum;
+}
+
+__device__ __forceinline__ U8 transpose16(const uint16_t* base, int pitch, int feature, int low)
+{
+    U8 result{};
+#pragma unroll
+    for(int i = 0; i < 8; ++i)
+        result[i] = base[(low + i) * pitch + feature];
+    return result;
+}
+
+__global__ __launch_bounds__(THREADS)
+void kvOwned(Buffers buffers, int seq, int heads, float scale, const float* delta, float* partials)
+{
+    const int inner = threadIdx.x % SEQUENCE, low = threadIdx.x / SEQUENCE * 8;
+    const int keyTile = blockIdx.x, head = blockIdx.y, pitch = heads * HEAD_DIM;
+    const int keyBase = keyTile * SEQUENCE * pitch + head * HEAD_DIM;
+    const auto* k = static_cast<const uint16_t*>(buffers.data[K]) + keyBase;
+    const auto* v = static_cast<const uint16_t*>(buffers.data[V]) + keyBase;
+    const auto* lse = static_cast<const float*>(buffers.data[LSE]) + head * seq;
+    F8 dk[HEAD_DIM / SEQUENCE]{}, dv[HEAD_DIM / SEQUENCE]{};
+    __shared__ float ds[SEQUENCE][SEQUENCE + 1];
+    for(int query = 0; query < seq; query += SEQUENCE)
+    {
+        const int queryBase = query * pitch + head * HEAD_DIM;
+        const auto* q = static_cast<const uint16_t*>(buffers.data[Q]) + queryBase;
+        const auto* dy = static_cast<const uint16_t*>(buffers.data[DO]) + queryBase;
+        const int row = inner * pitch + low;
+        F8 score{}, dp{}, p{}, grad{};
+#pragma unroll
+        for(int d = 0; d < HEAD_DIM; d += 32)
+        {
+            score = mma(load8(q + row + d), load8(k + row + d), score,
+                        load8(q + row + d + 16), load8(k + row + d + 16));
+            dp = mma(load8(dy + row + d), load8(v + row + d), dp,
+                     load8(dy + row + d + 16), load8(v + row + d + 16));
+        }
+#pragma unroll
+        for(int r = 0; r < 8; ++r)
+        {
+            const int index = query + low + r;
+            p[r] = exp2((score[r] * scale - lse[index]) * LOG2E);
+            grad[r] = p[r] * (dp[r] - delta[head * seq + index]);
+        }
+        if(blockIdx.z == 0)
+        {
+#pragma unroll
+            for(int r = 0; r < 8; ++r)
+                ds[low + r][inner] = grad[r];
+            __syncthreads();
+            F8 weights{};
+#pragma unroll
+            for(int r = 0; r < 8; ++r)
+                weights[r] = ds[inner][low + r];
+            __syncthreads();
+            auto* plane = partials
+                          + ((head * (seq / SEQUENCE) + keyTile) * seq + query + inner)
+                                * HEAD_DIM + low;
+#pragma unroll
+            for(int d = 0; d < HEAD_DIM; d += SEQUENCE)
+                *reinterpret_cast<F8*>(plane + d)
+                    = compensated<true>(transpose16(k, pitch, d + inner, low), weights);
+        }
+        else
+        {
+#pragma unroll
+            for(int d = 0; d < HEAD_DIM / SEQUENCE; ++d)
+            {
+                dk[d] = compensated<true>(
+                    transpose16(q, pitch, d * SEQUENCE + inner, low), grad, dk[d]);
+                dv[d] = compensated<true>(
+                    transpose16(dy, pitch, d * SEQUENCE + inner, low), p, dv[d]);
+            }
+        }
+    }
+    if(blockIdx.z == 1)
+    {
+#pragma unroll
+        for(int d = 0; d < HEAD_DIM / SEQUENCE; ++d)
+        {
+            const int index = keyBase + inner * pitch + d * SEQUENCE + low;
+            *reinterpret_cast<U8*>(static_cast<uint16_t*>(buffers.data[DK]) + index)
+                = narrow(dk[d] * scale);
+            *reinterpret_cast<U8*>(static_cast<uint16_t*>(buffers.data[DV]) + index) = narrow(dv[d]);
+        }
+    }
+}
+
+__global__ void reduceDq(Buffers buffers, int seq, int heads, float scale, const float* partials)
+{
+    const int elem = blockIdx.x * blockDim.x + threadIdx.x, head = blockIdx.y;
+    const int planeSize = seq * HEAD_DIM, tiles = seq / SEQUENCE;
+    if(elem >= planeSize)
+        return;
+    float sum = 0;
+    for(int tile = 0; tile < tiles; ++tile)
+        sum += partials[(head * tiles + tile) * planeSize + elem];
+    static_cast<__bf16*>(buffers.data[DQ])
+        [(elem / HEAD_DIM * heads + head) * HEAD_DIM + elem % HEAD_DIM] = __bf16(sum * scale);
+}
 } // namespace
 
 hipError_t resolveKernels(int heads)
@@ -210,5 +336,36 @@ hipError_t launch(hipStream_t stream, int heads, float scale, Buffers buffers)
     case 32: return enqueue<32>(stream, scale, buffers);
     default: return hipErrorInvalidValue;
     }
+}
+
+hipError_t resolveKvOwnedKernels()
+{
+    hipFuncAttributes attributes{};
+    for(const auto* kernel : {reinterpret_cast<const void*>(prepareDelta),
+                              reinterpret_cast<const void*>(kvOwned),
+                              reinterpret_cast<const void*>(reduceDq)})
+    {
+        if(const auto status = hipFuncGetAttributes(&attributes, kernel); status != hipSuccess)
+        {
+            return status;
+        }
+    }
+    return hipSuccess;
+}
+
+hipError_t launchKvOwned(hipStream_t stream, int seq, int heads, float scale,
+                         Buffers buffers, float* partials, float* delta)
+{
+    prepareDelta<<<dim3(seq, heads / DELTA_WAVES), DELTA_WAVES * THREADS, 0, stream>>>(
+        buffers, seq, heads, delta);
+    if(auto status = hipGetLastError(); status != hipSuccess)
+        return status;
+    kvOwned<<<dim3(seq / SEQUENCE, heads, 2), THREADS, 0, stream>>>(
+        buffers, seq, heads, scale, delta, partials);
+    if(auto status = hipGetLastError(); status != hipSuccess)
+        return status;
+    reduceDq<<<dim3(seq * HEAD_DIM / 128, heads), 128, 0, stream>>>(
+        buffers, seq, heads, scale, partials);
+    return hipGetLastError();
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward

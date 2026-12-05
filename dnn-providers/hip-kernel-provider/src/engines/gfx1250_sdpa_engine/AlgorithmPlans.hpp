@@ -21,7 +21,7 @@ std::optional<size_t> forwardWorkspace(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap);
 std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap);
 std::optional<size_t> shortMhaBackwardWorkspace(const MatchContext& context);
-std::unique_ptr<Plan> makeShortMhaBackwardPlan(const MatchContext& context);
+std::unique_ptr<Plan> makeShortMhaBackwardPlan(const MatchContext& context, size_t cap);
 
 enum class BackwardTier { Grouped, RowDelta, Scalar, SingleVisibleKey, PaddedSingleVisibleKey, ShortMha };
 // A rocBLAS-free preview. Grouped is a preference, not a guarantee that

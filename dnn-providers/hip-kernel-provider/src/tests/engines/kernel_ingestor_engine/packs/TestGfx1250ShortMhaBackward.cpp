@@ -35,7 +35,8 @@ SdpaBwdSpec shortSpec(int64_t heads = 8)
 }
 
 std::optional<native::BackwardPreview> preview(const SdpaBwdSpec& spec,
-                                              const char* arch = "gfx1250", int warp = 32)
+                                              const char* arch = "gfx1250", int warp = 32,
+                                              size_t cap = 0)
 {
     const auto builder = buildSdpaBwdGraph(spec);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
@@ -43,7 +44,7 @@ std::optional<native::BackwardPreview> preview(const SdpaBwdSpec& spec,
     hipdnn_plugin_sdk::ingestor::DeviceProperties properties;
     properties.gcnArchName = arch;
     properties.warpSize = warp;
-    return native::previewBackward({graph, 0, properties}, 0);
+    return native::previewBackward({graph, 0, properties}, cap);
 }
 
 bool selectsShort(const SdpaBwdSpec& spec, const char* arch = "gfx1250", int warp = 32)
@@ -64,6 +65,23 @@ TEST(TestGfx1250ShortMhaBackward, QualifiedHeadsSelectDirectTierAtZeroWorkspaceC
     }
     EXPECT_FALSE(selectsShort(shortSpec(), "gfx1251"));
     EXPECT_FALSE(selectsShort(shortSpec(), "gfx1250", 64));
+}
+
+TEST(TestGfx1250ShortMhaBackward, KvOwnedRequiresExactWorkspaceFit)
+{
+    for(const auto [seq, heads, bytes] : std::array<std::array<int64_t, 3>, 4>{{
+            {32, 16, 264192}, {64, 16, 1052672}, {128, 16, 4202496}, {256, 8, 8396800}}})
+    {
+        SCOPED_TRACE(seq);
+        auto spec = shortSpec(heads);
+        spec.seqQ = spec.seqKv = seq;
+        const auto fit = preview(spec, "gfx1250", 32, static_cast<size_t>(bytes));
+        ASSERT_TRUE(fit.has_value());
+        EXPECT_EQ(fit->preferredTier, native::BackwardTier::ShortMha);
+        EXPECT_EQ(fit->maxWorkspaceBytes, static_cast<size_t>(bytes));
+        EXPECT_FALSE(preview(spec, "gfx1250", 32, static_cast<size_t>(bytes - 1)).has_value());
+        EXPECT_FALSE(preview(withCausal(spec), "gfx1250", 32, static_cast<size_t>(bytes)));
+    }
 }
 
 TEST(TestGfx1250ShortMhaBackward, DeclinesUnmeasuredGeometryAndNonPlainGraphs)

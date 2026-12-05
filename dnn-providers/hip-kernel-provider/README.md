@@ -140,6 +140,11 @@ off and does not require DVC artifacts for these two engines.
   and dK/dV. All data operands must be packed BSHD and FP32 LSE must be
   contiguous BHSD. Mixed layouts, masks, dropout, and scale tensors decline
   this short route without changing the existing fallbacks.
+  The same layout also supports a KV-owned route for plain B1 BF16 D64 MHA
+  at `(Sq=Skv, H) = (32,16), (64,16), (128,16), (256,8)`. It writes FP32
+  Delta and disjoint dQ partials to caller workspace, then sums the partials
+  in key-tile order. The plan declines when the cap is below its exact
+  requirement; the FlyDSL split path remains eligible.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general

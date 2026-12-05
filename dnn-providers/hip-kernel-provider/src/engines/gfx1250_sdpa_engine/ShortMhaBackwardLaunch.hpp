@@ -21,4 +21,7 @@ struct Buffers
 // One launch: z=0 owns dQ, z=1 owns dK/dV; there are no partials or workspace.
 hipError_t resolveKernels(int heads);
 hipError_t launch(hipStream_t stream, int heads, float scale, Buffers buffers);
+hipError_t resolveKvOwnedKernels();
+hipError_t launchKvOwned(hipStream_t stream, int seq, int heads, float scale,
+                         Buffers buffers, float* partials, float* delta);
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward

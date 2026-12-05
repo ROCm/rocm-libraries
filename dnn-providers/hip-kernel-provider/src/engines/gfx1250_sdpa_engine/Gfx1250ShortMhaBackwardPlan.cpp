@@ -34,6 +34,18 @@ struct ShortMhaProblem
     float scale;
     std::array<int64_t, short_mha::COUNT> uids;
     std::array<size_t, short_mha::COUNT> bytes;
+    int seq;
+    size_t partialBytes() const
+    {
+        return seq == short_mha::SEQUENCE ? 0
+            : static_cast<size_t>(heads * seq * (seq / short_mha::SEQUENCE)
+                                  * short_mha::HEAD_DIM) * sizeof(float);
+    }
+    size_t workspaceBytes() const
+    {
+        const auto partial = partialBytes();
+        return partial == 0 ? 0 : partial + static_cast<size_t>(heads * seq) * sizeof(float);
+    }
 };
 
 std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
@@ -46,10 +58,13 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
     const auto matched = bwd::matchSdpaBackward(context);
     const auto* p = std::get_if<bwd::SdpaBwdProblem>(&matched);
     constexpr std::array<int64_t, 4> heads{4, 8, 16, 32};
+    const bool measured = p != nullptr
+        && ((p->numHeads == 16 && (p->seqLenQ == 32 || p->seqLenQ == 64 || p->seqLenQ == 128))
+            || (p->numHeads == 8 && p->seqLenQ == 256));
     if(p == nullptr || p->dtype != fb::DataType::BFLOAT16 || p->batch != 1
        || std::find(heads.begin(), heads.end(), p->numHeads) == heads.end()
        || p->numKvHeads != p->numHeads || p->numVHeads != p->numHeads
-       || p->seqLenQ != short_mha::SEQUENCE || p->seqLenKv != short_mha::SEQUENCE
+       || (p->seqLenQ != short_mha::SEQUENCE && !measured) || p->seqLenKv != p->seqLenQ
        || p->headDimQk != short_mha::HEAD_DIM || p->headDimV != short_mha::HEAD_DIM
        || p->masked || p->alignBottomRight || p->windowLeft != bwd::NO_WINDOW
        || p->windowRight != bwd::NO_WINDOW || p->biasUid != bwd::NO_UID
@@ -71,7 +86,7 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
         static_cast<int>(p->numHeads), p->scaleValue,
         {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
          a.do_tensor_uid(), a.stats_tensor_uid(), a.dq_tensor_uid(), a.dk_tensor_uid(),
-         a.dv_tensor_uid()}, {}};
+         a.dv_tensor_uid()}, {}, static_cast<int>(p->seqLenQ)};
     auto sorted = problem.uids;
     std::sort(sorted.begin(), sorted.end());
     if(sorted.front() == bwd::NO_UID
@@ -92,11 +107,11 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
         const auto* strides = tensor->strides();
         if(i == short_mha::LSE)
         {
-            if(strides->Get(1) != short_mha::SEQUENCE || strides->Get(2) != 1)
+            if(strides->Get(1) != problem.seq || strides->Get(2) != 1)
             {
                 return std::nullopt;
             }
-            problem.bytes[i] = static_cast<size_t>(p->numHeads * short_mha::SEQUENCE) * sizeof(float);
+            problem.bytes[i] = static_cast<size_t>(p->numHeads * problem.seq) * sizeof(float);
         }
         else
         {
@@ -104,7 +119,7 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
             {
                 return std::nullopt;
             }
-            problem.bytes[i] = static_cast<size_t>(p->numHeads * short_mha::SEQUENCE
+            problem.bytes[i] = static_cast<size_t>(p->numHeads * problem.seq
                                                     * short_mha::HEAD_DIM) * sizeof(uint16_t);
         }
     }
@@ -133,12 +148,12 @@ public:
     {
     }
 
-    size_t getWorkspaceSize(const Handle&) const override { return 0; }
+    size_t getWorkspaceSize(const Handle&) const override { return _problem.workspaceBytes(); }
 
     void execute(const Handle& handle,
                  const hipdnnPluginDeviceBuffer_t* deviceBuffers,
                  uint32_t count,
-                 void*) const override
+                 void* workspace) const override
     {
         if(deviceBuffers == nullptr)
         {
@@ -179,6 +194,23 @@ public:
         {
             badParam("cannot bind short MHA backward execution device");
         }
+        if(_problem.seq != short_mha::SEQUENCE)
+        {
+            const auto start = reinterpret_cast<uintptr_t>(workspace);
+            uintptr_t end;
+            if(start == 0 || start % 32 != 0
+               || __builtin_add_overflow(start, _problem.workspaceBytes(), &end))
+                badParam("invalid KV-owned MHA backward workspace");
+            for(size_t i = 0; i < starts.size(); ++i)
+                if(start < ends[i] && starts[i] < end)
+                    badParam("KV-owned MHA backward workspace aliases an operand");
+            auto* partials = static_cast<float*>(workspace);
+            checkHip(short_mha::launchKvOwned(stream, _problem.seq, _problem.heads,
+                                             _problem.scale, buffers, partials,
+                                             partials + _problem.partialBytes() / sizeof(float)),
+                     "launch KV-owned MHA backward");
+            return;
+        }
         checkHip(short_mha::launch(stream, _problem.heads, _problem.scale, buffers),
                  "launch short MHA backward");
     }
@@ -191,13 +223,14 @@ private:
 
 std::optional<size_t> shortMhaBackwardWorkspace(const MatchContext& context)
 {
-    return matchShortMha(context) ? std::optional<size_t>{0} : std::nullopt;
+    const auto problem = matchShortMha(context);
+    return problem ? std::optional<size_t>{problem->workspaceBytes()} : std::nullopt;
 }
 
-std::unique_ptr<Plan> makeShortMhaBackwardPlan(const MatchContext& context)
+std::unique_ptr<Plan> makeShortMhaBackwardPlan(const MatchContext& context, size_t cap)
 {
     auto problem = matchShortMha(context);
-    if(!problem)
+    if(!problem || problem->workspaceBytes() > cap)
     {
         return nullptr;
     }
@@ -206,7 +239,14 @@ std::unique_ptr<Plan> makeShortMhaBackwardPlan(const MatchContext& context)
     {
         badParam("cannot bind short MHA backward preparation device");
     }
-    checkHip(short_mha::resolveKernels(problem->heads), "resolve short MHA backward kernel");
+    if(problem->seq == short_mha::SEQUENCE)
+    {
+        checkHip(short_mha::resolveKernels(problem->heads), "resolve short MHA backward kernel");
+    }
+    else
+    {
+        checkHip(short_mha::resolveKvOwnedKernels(), "resolve KV-owned MHA backward kernels");
+    }
     return std::make_unique<ShortMhaPlan>(std::move(*problem), context.deviceId);
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine
