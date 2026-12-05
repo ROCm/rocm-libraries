@@ -78,6 +78,22 @@ def _single_threaded_parallel_map():
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_helper_kernel_caches(tmp_path_factory):
+    """Keep the helper-kernel caches of unit-test builds out of ``~/.tensile``.
+
+    Tests that run the real helper compile would otherwise leave entries in the user's
+    home that stay for 30 days: about 15 MB per helper PCH. One directory per session (per
+    xdist worker), so those tests still share their entries. A test that needs its own
+    cache sets the variables itself.
+    """
+    cacheRoot = tmp_path_factory.mktemp("tensile_caches")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TENSILE_HELPER_CACHE_DIR", str(cacheRoot / "helper_cache"))
+        patch.setenv("TENSILE_HELPER_PCH_DIR", str(cacheRoot / "helper_pch"))
+        yield
+
+
 # Shared toolchain fixtures. Each is one object for the whole run, and the capability
 # maps are read-only (see toolchain_test_helpers): a test that needs to change one takes
 # a copy with copy_isa_info_map.
