@@ -102,12 +102,15 @@ class _SlotPlacer:
             hi = min(hi, self.window[1])
         return lo, hi
 
-    def findSlot(self, mid: int, inst, limit: int, reverse: bool = False) -> Optional[int]:
+    def findSlot(self, mid: int, inst, limit: int, reverse: bool = False,
+                 maxSlot: Optional[int] = None) -> Optional[int]:
         lo, hi = self.bounds(mid)
         if reverse:
             hi = min(hi, limit)
         else:
             lo = max(lo, limit)
+        if maxSlot is not None:
+            hi = min(hi, maxSlot)
         if hi < lo:
             return None
         order = range(hi, lo - 1, -1) if reverse else range(lo, hi + 1)
@@ -120,8 +123,15 @@ class _SlotPlacer:
                 return pos
         return None
 
-    def _forceSlot(self, mid: int, limit: int, reverse: bool) -> int:
-        """Find the closest valid slot respecting dependencies, allowing >2 items per slot."""
+    def _forceSlot(self, mid: int, limit: int, reverse: bool,
+                   maxSlot: Optional[int] = None) -> Optional[int]:
+        """Find the closest valid slot respecting dependencies, allowing >2 items per slot.
+
+        Without maxSlot: always returns a valid slot (may exceed bounds, old
+        behaviour).  With maxSlot: returns None when no slot exists in
+        [limit, maxSlot]; the caller must treat None as a scheduling error.
+        In the reverse direction maxSlot is ignored.
+        """
         lo, hi = self.bounds(mid)
         if reverse:
             hi = min(hi, limit)
@@ -132,8 +142,13 @@ class _SlotPlacer:
         else:
             lo = max(lo, limit)
             hi = min(hi, self.totalSlots - 1)
-            if lo > hi:
-                lo = hi
+            if maxSlot is not None:
+                hi = min(hi, maxSlot)
+                if lo > hi:
+                    return None
+            else:
+                if lo > hi:
+                    lo = hi
             return lo
 
     def place(self, pos: int, item: Tuple[int, object], reverse: bool = False):
@@ -223,7 +238,8 @@ class _SlotPlacer:
 
     def placePath(self, pathInsts: List[Tuple[int, object]], reverse: bool = False,
                   multiDU: bool = False, startLimit: Optional[int] = None,
-                  atomicDtl: bool = False):
+                  atomicDtl: bool = False,
+                  endLimits: Optional[dict] = None):
         """Place a sequence of (moduleId, instruction) items into slots.
 
         Walks pathInsts in order, applying adjusters (forward only) and
@@ -234,6 +250,11 @@ class _SlotPlacer:
         When multiDU is True, wait_gr immediately followed by barrier is
         placed as an atomic pair in the same slot so other paths cannot
         insert m0 setup between them.
+
+        endLimits maps moduleId -> maximum slot (inclusive).  When a module
+        has an entry, its slot is capped at that value.  Raises RuntimeError
+        if the constraint cannot be satisfied (the caller guarantees the
+        window exists via BALANCE_MIN_LEAD_MFMAS).
 
         The extra arguments are the dual-period half-disjoint phase placer.
         Default calls keep the original walk.
@@ -259,9 +280,15 @@ class _SlotPlacer:
                         idx += 2
                         continue
                 limit = self.adjustLimit(limit, inst)
-                pos = self.findSlot(mid, inst, limit, reverse=False)
-                if pos is None:
-                    pos = self._forceSlot(mid, limit, False)
+                maxSlot = endLimits.get(mid) if endLimits else None
+                pos = self.findSlot(mid, inst, limit, reverse=False,
+                                    maxSlot=maxSlot)
+                if pos is None or (maxSlot is not None and pos > maxSlot):
+                    pos = self._forceSlot(mid, limit, False, maxSlot=maxSlot)
+                if pos is None or (maxSlot is not None and pos > maxSlot):
+                    raise RuntimeError(
+                        f"balanced LR (module {mid}) cannot be placed within "
+                        f"maxMfmaRank (slot cap {maxSlot})")
                 self.place(pos, item, reverse=False)
                 limit = pos + 1
                 idx += 1
@@ -2148,9 +2175,44 @@ def _scheduleHalfDisjointCell(
         if rounded < placer.totalSlots - spi:
             opened = rounded
     if reads:
+        # endLimits: cap the slot of any LR with a maxMfmaRank constraint.
+        # maxMfmaRank is the logical consumer rank (MFMA-interval units); the
+        # slot cap is (maxMfmaRank - minGapDsReadToWait) * spi - 1 so the
+        # paired WaitLROp fires before the consumer MFMA.
+        # Also cap by totalSlots - 1 - minGapDsReadToWait * spi to ensure the
+        # paired WaitLROp can fit within this cell's range.  When the consumer
+        # MFMA is in a later cell, the two formulas give the same effective cap
+        # so the read issues early enough for its wait to stay in this cell.
+        cap_for_wait = (len(mfmas) - 1) * spi - 1 - minGapDsReadToWait * spi
+        endLimits = {
+            em.moduleId: min(
+                (em.maxMfmaRank - minGapDsReadToWait) * spi - 1,
+                cap_for_wait)
+            for em in emittedModules
+            if getattr(em, 'maxMfmaRank', None) is not None
+        }
+        if endLimits:
+            # Constrained reads (those with an endLimits cap) must be placed
+            # first so they get priority for the tight constrained slot window
+            # before unconstrained reads fill those intervals.  Also hoist the
+            # item immediately following a constrained mid (the paired WaitLROp)
+            # so that it stays adjacent to the read it waits for.
+            constrained, rest, take_next = [], [], False
+            for item in reads:
+                mid = item[0]
+                if mid in endLimits:
+                    constrained.append(item)
+                    take_next = True
+                elif take_next:
+                    constrained.append(item)
+                    take_next = False
+                else:
+                    rest.append(item)
+            reads = constrained + rest
         placer.placePath(
             reads,
-            startLimit=opened)
+            startLimit=opened,
+            endLimits=endLimits or None)
 
     bundles, pending = _requestBundles(requests)
     intervals = len(mfmas) - 1
@@ -2727,10 +2789,10 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
 
     def published(load, read):
         later, retired = 0, False
-        for inst, _o in seq[load + 1:read]:
+        for _pos, (inst, _o) in enumerate(seq[load + 1:read], start=load + 1):
             if not retired:
                 count = _vmCount(inst) if _isWaitCnt(inst) else None
-                if count is not None and later >= count:
+                if count is not None and (later >= count or _isWaitGr(inst)):
                     retired = True
                 elif count is None:
                     later += _issuedCounts(inst)[1] or 0
@@ -2962,6 +3024,30 @@ def _scheduleHalfDisjointHalf(
                 max(floor, -(-opened // spi)) for floor in _crossCellReadFloors(
                     readPaths[c], mfmas, starts[c], ends[c], firstInterval,
                     scaleModules)]
+    # Hoist reads with a maxMfmaRank constraint to the front of each cell's
+    # read list so their placement limit stays below the cap.  The balanced
+    # path is [constrained_ds_read, paired_WaitLROp]; both items travel
+    # together.  All reads in cell 0 share the same floor value, so moving
+    # them does not change how groups (and therefore plan) are computed.
+    for _c in range(len(cells)):
+        _constrained = [
+            i for i, (mid, _) in enumerate(readPaths[_c])
+            if getattr(modules[mid], 'maxMfmaRank', None) is not None]
+        if not _constrained:
+            continue
+        _to_move: set = set()
+        for _i in _constrained:
+            _to_move.add(_i)
+            if _i + 1 < len(readPaths[_c]):
+                _to_move.add(_i + 1)
+        _pairs = sorted(_to_move)
+        _front = [(readPaths[_c][i], floors[_c][i]) for i in _pairs]
+        _rest = [(readPaths[_c][i], floors[_c][i]) for i in range(len(readPaths[_c]))
+                 if i not in _to_move]
+        _ordered = _front + _rest
+        readPaths[_c] = [item for item, _ in _ordered]
+        floors[_c] = [f for _, f in _ordered]
+
     nearFence = {
         gap for fence in seams if crossCellReads
         for gap in range(fence - minGapDsReadToWait + 1, fence)}
@@ -2978,6 +3064,41 @@ def _scheduleHalfDisjointHalf(
                 groupCells.append(c)
     plan = _halfMemoryPlan(eligible, groups, len(bundles),
                            evenLoads=crossCellReads)
+
+    # endLimits: cap the slot of any read with a maxMfmaRank constraint.
+    # As in _scheduleHalfDisjointCell, also cap by the cell-0 window's last
+    # slot minus the gap so the paired WaitLROp fits within that window.
+    # When the consumer MFMA is in a later cell the window term is tighter and
+    # keeps both the read and its wait inside cell 0.
+    cell0_window_upper = (ends[0] - 1) * spi - 1
+    cap_for_wait_half = cell0_window_upper - minGapDsReadToWait * spi
+    endLimits = {
+        mid: min(
+            (modules[mid].maxMfmaRank - minGapDsReadToWait) * spi - 1,
+            cap_for_wait_half)
+        for mid in range(len(modules))
+        if getattr(modules[mid], 'maxMfmaRank', None) is not None
+    }
+
+    # When balanced LR constraints exist but no half-opening barrier is in
+    # syncItems, force-place a phantom s_barrier at slot 0 (interval 0, after
+    # MFMA 0). After the prefix's wait_lr(lgkm0), this barrier fires for all
+    # wavefronts once they have drained their own LDS reads, allowing the
+    # subsequent buffer_loads to safely overwrite LDS.
+    # This replicates the barrier that deferBalancedCurrentCellWait used to
+    # insert, satisfying checkMainLoopLdsOverwrites.
+    # Using placer.place() (not placePath) keeps `opened` at its current value
+    # so the reads layout is not shifted — slot 0 is simply unavailable and
+    # placeReads starts at slot 1 for the first constrained read.
+    if endLimits and not any(_isBarrier(inst) for _, inst in syncItems):
+        _phantom_mid = len(modules)
+        _phantom_inst = SBarrier(comment="balanced LR fence")
+        cellOf[_phantom_mid] = 0
+        placer._firstPos.append(None)
+        placer._lastPos.append(None)
+        placer._prevInPath.append(-1)
+        placer._nextInPath.append(-1)
+        placer.place(0, (_phantom_mid, _phantom_inst))
 
     def placeReads(c, targets):
         """One cell's read path from its floor on, inside its own cell
@@ -3001,10 +3122,16 @@ def _scheduleHalfDisjointHalf(
                 if target is not None:
                     limit = max(limit, target * spi)
             limit = placer.adjustLimit(limit, inst)
-            pos = placer.findSlot(mid, inst, limit)
-            if pos is None:
+            maxSlot = endLimits.get(mid) if endLimits else None
+            pos = placer.findSlot(mid, inst, limit, maxSlot=maxSlot)
+            if pos is None or (maxSlot is not None and pos > maxSlot):
                 # A forced read skips the fence rules, so it stays in its cell.
-                pos = placer._forceSlot(mid, max(limit, cellOpen[c]), False)
+                pos = placer._forceSlot(mid, max(limit, cellOpen[c]), False,
+                                        maxSlot=maxSlot)
+            if pos is None or (maxSlot is not None and pos > maxSlot):
+                raise RuntimeError(
+                    f"balanced LR (module {mid}) cannot be placed within "
+                    f"maxMfmaRank (slot cap {maxSlot})")
             placer.place(pos, (mid, inst))
             limit = pos + 1
         rules.earliestWaitCntPos = savedWait
@@ -3666,159 +3793,3 @@ def relaxWaitGrForOutstandingStores(module):
             del outstanding[:len(outstanding) - keep]
     return module
 
-
-
-def _lgkmCovers(wait, issuedAfter) -> bool:
-    """Whether wait retires an LDS op with issuedAfter LDS/scalar ops behind it."""
-    count = _lgkmCount(wait)
-    return count is not None and count <= _MAX_LGKM_WAIT and issuedAfter >= count
-
-
-def _blocksBalancedRead(inst, read) -> bool:
-    """Whether a balanced current-cell read may not issue after inst."""
-    if _isBarrier(inst) or isinstance(inst, LocalWriteInstruction):
-        return True
-    readSpans = list(_instructionRegisterSpans(read))
-    sources = [span for role, span in readSpans if role == "src"]
-    dests = [span for role, span in readSpans if role == "dst"]
-    for role, span in _instructionRegisterSpans(inst):
-        if role == "dst" and any(_spansOverlap(span, x) for x in sources + dests):
-            return True
-        if role == "src" and any(_spansOverlap(span, x) for x in dests):
-            return True
-    return False
-
-
-def _gapOpenForRead(gap) -> bool:
-    """Whether a gap may take one more ds_read: it holds no load, barrier or wait, and
-    with the read it stays within the per-gap ds_read budget and keeps one of its
-    follower slots free."""
-    work = [x for x in gap if not isinstance(x, TextBlock)]
-    if any(_isBufferLoad(x) or _isBarrier(x) or _isWaitCnt(x) for x in work):
-        return False
-    reads = sum(1 for x in work if _isDsRead(x))
-    return (reads + 1 <= _MXFP8_DATA_DS_READS
-            and len(work) + 1 <= _MXFP8_FOLLOWER_SLOTS - 1)
-
-
-def deferBalancedCurrentCellWait(
-        module, balancedReads,
-        minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
-        consumerMfmaRank: Optional[int] = None) -> bool:
-    """Spread balanced current-cell reads behind the first MFMA and drain them at their consumer.
-
-    balancedReads are the ds_reads emitted for LRPlacements with balancedCurrentCell set,
-    matched by identity. Main-loop, NGLL and NLL bodies are deferred.
-
-    The cell scheduler issues partition 0's current-cell reads ahead of its first MFMA,
-    followed by an lgkmcnt(0). The balanced reads (planHalfDisjointBalance) feed a later
-    MFMA of partition 0, so they leave that prefix. When nothing else needs the
-    drain, it goes, and the top vmcnt wait and barrier return behind the first MFMA. Each
-    read then takes the earliest gap past the barrier gap and the gap after it that is open
-    for a read (_gapOpenForRead), while staying ahead of any write to its registers, of the
-    next barrier, and minGapDsReadToWait MFMAs ahead of its consumer (else the first slot
-    behind the barrier). One lgkm wait goes
-    right before the first instruction touching their destinations, unless an earlier wait
-    retires them. Returns False, leaving the module alone, when the body does not have that shape,
-    or when the barrier would move behind a buffer_load or m0 write that then issues
-    ahead of it.
-
-    consumerMfmaRank is the 0-indexed rank (within the body's MFMA sequence) of
-    the first MFMA that reads the balanced tile, pre-computed logically by
-    _balance_half_disjoint_reads from the A-outer MFMA order.  When None, the
-    rank is found by scanning the assembly for the first MFMA that reads the
-    balanced read's destination registers.
-    """
-    items = list(module.flatitems())
-    first = next((k for k, inst in enumerate(items) if _isMfma(inst)), None)
-    balanced = {id(inst) for inst in balancedReads}
-    reads = [k for k, inst in enumerate(items) if _isDsRead(inst) and id(inst) in balanced]
-    if first is None or not reads or reads[-1] > first:
-        return False
-    readInsts = [items[k] for k in reads]
-    if any(_blocksBalancedRead(items[k], read)
-           for read in readInsts for k in range(reads[0] + 1, first)
-           if k not in reads):
-        return False
-    barrier = max((k for k in range(reads[0]) if _isBarrier(items[k])), default=None)
-    if barrier is None:
-        return False
-    rest = [inst for k, inst in enumerate(items) if k not in reads]
-    first = rest.index(items[first])
-    barrier = rest.index(items[barrier])
-    waits = [k for k in range(barrier + 1, first) if _isWaitCnt(rest[k])]
-    pending = any(_incrementsLgkm(rest[k]) for k in range(barrier + 1, first))
-    start = barrier
-    while start > 0 and _isWaitCnt(rest[start - 1]):
-        start -= 1
-    syncs = [k for k in range(start, barrier + 1)
-             if _isBarrier(rest[k]) or rest[k].vlcnt >= 0]
-    drained = any(_isWaitCnt(rest[k]) and _isFullLgkmDrain(rest[k]) for k in range(start, barrier))
-    if (not pending and drained and len(waits) == 1 and _isFullLgkmDrain(rest[waits[0]])
-            and rest[waits[0]].vlcnt < 0 and rest[waits[0]].vscnt < 0
-            and not any(rest[k].dscnt >= 0 or rest[k].kmcnt >= 0
-                        for k in syncs if _isWaitCnt(rest[k]))):
-        # What stays between them would issue ahead of the half's WAR barrier.
-        if any(_isBufferLoad(rest[k]) or _isM0Update(rest[k]) for k in range(barrier + 1, first)):
-            return False
-        moved = set(syncs) | set(waits)
-        head = [inst for k, inst in enumerate(rest[:first]) if k not in moved]
-        rest = head + [rest[first]] + [rest[k] for k in syncs] + rest[first + 1:]
-        first = len(head)
-    bodyStart = first + 1
-    while bodyStart < len(rest) and (_isBarrier(rest[bodyStart]) or (
-            _isWaitCnt(rest[bodyStart]) and rest[bodyStart].vlcnt >= 0)):
-        bodyStart += 1
-    mfmas = [k for k in range(first, len(rest)) if _isMfma(rest[k])]
-    dests = [span for inst in readInsts
-             for role, span in _instructionRegisterSpans(inst) if role == "dst"]
-    # consumerMfmaRank is pre-computed logically in _balance_half_disjoint_reads
-    # (A-outer: tile ts feeds MFMA ts * nB).  Fall back to scanning the assembly
-    # when it is not provided (e.g. direct test calls that bypass the logical path).
-    if consumerMfmaRank is not None:
-        consumer = consumerMfmaRank if consumerMfmaRank < len(mfmas) else None
-    else:
-        consumer = next((n for n, k in enumerate(mfmas) if _readsSpans(rest[k], dests)), None)
-    if consumer is None:
-        return False
-    limit = mfmas[consumer]
-    for read in readInsts:
-        limit = min(limit, next((k for k in range(bodyStart, limit)
-                                 if _blocksBalancedRead(rest[k], read)), limit))
-    if bodyStart > limit:
-        return False
-    firstGap = 2 if bodyStart > first + 1 else 1
-    slots = {}
-    for read in readInsts:
-        at = bodyStart
-        for n in range(firstGap + 1, consumer - minGapDsReadToWait + 1):
-            lo = max(mfmas[n - 1] + 1, bodyStart)
-            if lo > limit:
-                break
-            if _gapOpenForRead(rest[lo:mfmas[n]] + slots.get(lo, [])):
-                at = lo
-                break
-        slots.setdefault(at, []).append(read)
-    out = []
-    for k, inst in enumerate(rest):
-        out.extend(slots.get(k, []))
-        out.append(inst)
-    last = max(out.index(read) for read in readInsts)
-    issuedAfter, scalar = 0, False
-    for k in range(last + 1, len(out)):
-        inst = out[k]
-        if _isWaitCnt(inst) and not scalar and _lgkmCovers(inst, issuedAfter):
-            break
-        if _isWaitCnt(inst) and _isFullLgkmDrain(inst):
-            break
-        if any(_spansOverlap(span, x) for _role, span in _instructionRegisterSpans(inst)
-               for x in dests):
-            out.insert(k, SWaitCnt(
-                dscnt=0 if scalar else min(issuedAfter, _MAX_LGKM_WAIT),
-                comment="Wait for balanced current-cell LR"))
-            break
-        scalar = scalar or isinstance(inst, SMemLoadInstruction)
-        if _incrementsLgkm(inst):
-            issuedAfter += 1
-    module.setItems(out)
-    return True

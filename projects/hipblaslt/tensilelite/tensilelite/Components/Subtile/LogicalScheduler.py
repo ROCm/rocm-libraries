@@ -985,6 +985,10 @@ class EmittedModule:
     instructionMetadata: list = field(default_factory=list)
     before: Optional[int] = None   # moduleId that must complete before this module
     source: Optional[Emittable] = None
+    # When set, the instruction scheduler restricts this module's slot to
+    # slot < maxMfmaRank * spi.  Used to enforce that the balanced current-cell
+    # LR issues early enough for its paired drain to fire before the consumer MFMA.
+    maxMfmaRank: Optional[int] = None
 
     @property
     def opType(self) -> str:
@@ -1125,6 +1129,11 @@ class LogicalScheduler:
         # (tensor, atom tile start) -> half its GR issues in, or None without
         # a uniform epoch.  Set by place_LRs.
         self._halfLoadHalf: Optional[Dict[Tuple[str, int], int]] = None
+        # The balanced current-cell LRPlacement and its consumer MFMA rank.
+        # Set by _balance_half_disjoint_reads; used by emit() to build a
+        # standalone regularPath with maxMfmaRank constraint.
+        self._balanced_lr_placement: Optional['LRPlacement'] = None
+        self._balanced_lr_consumer_rank: Optional[int] = None
 
     @property
     def halfDisjoint(self) -> bool:
@@ -1319,14 +1328,20 @@ class LogicalScheduler:
         wrapA.tiles = MFMATileRange(k.subIterK_start, k.subIterK_end, k.tileId_start, ts)
         # In A-outer MFMA order, A tile ts first feeds MFMA ts * nB
         # (where nB = partition 0's B-tile count).  Record this logically so
-        # deferBalancedCurrentCellWait can use it without scanning assembly.
+        # the instruction scheduler can use it as an upper slot bound.
         nB = ranges[0]['B'][1] - ranges[0]['B'][0]
         balanced = LRPlacement(
             tensor='A', mtIteration=0,
             tiles=MFMATileRange(k.subIterK_start, k.subIterK_end, ts, te),
             subIterK_slot=0, partition=0, targetPartition=0, balancedCurrentCell=True,
             balancedConsumerMfmaRank=ts * nB)
+        # Keep the balanced LR in partition 0's slot 0 so assign_vgpr_tiles
+        # (Pass.VGPR_TILES) assigns its vgpr_tile_map.  emit() will skip it
+        # from the preMfma chain and emit it as a standalone regularPath with
+        # a maxMfmaRank constraint instead.
         partitions[0][0].lrs.insert(0, balanced)
+        self._balanced_lr_placement = balanced
+        self._balanced_lr_consumer_rank = ts * nB
 
     def _half_cross_cell_reads_allowed(self, partitions) -> bool:
         """Whether reads in a half may cross cell boundaries in joint scheduling.
@@ -3387,8 +3402,13 @@ class LogicalScheduler:
                     by_unroll.append(_sum(self._half_loads(prev, 1),
                                           self._half_loads(body, 0)))
             slot = self._partitions[opener][0]
-            if slot.lrs:
-                target = slot.lrs[0]
+            # Skip the balanced current-cell LR: it is emitted as a standalone
+            # regularPath (without preOps) so the half-opener must attach to the
+            # first ordinary LR (or GR/MFMA fallback) in this slot.
+            schedulable_lrs = [lr for lr in slot.lrs
+                               if lr is not self._balanced_lr_placement]
+            if schedulable_lrs:
+                target = schedulable_lrs[0]
             elif slot.grs:
                 target = min(slot.grs, key=self._gr_sort_key)
             else:
@@ -3688,7 +3708,8 @@ class LogicalScheduler:
             for slot in slots:
                 # ── Phase 1: LR chain ──
                 ordered_lrs = sorted(
-                    slot.lrs,
+                    (lr for lr in slot.lrs
+                     if lr is not self._balanced_lr_placement),
                     key=lambda lr: order.index(lr.tensor))
 
                 if len(ordered_lrs) > 1:
@@ -3981,7 +4002,7 @@ class LogicalScheduler:
         all_partitions = []
         for pi, slots in enumerate(self._partitions):
             partition_emitted = []
-            for slot in slots:
+            for si, slot in enumerate(slots):
                 emitted: List[EmittedModule] = []
                 placement_to_id = {}
 
@@ -4005,6 +4026,12 @@ class LogicalScheduler:
                 if slot.mfma:
                     placements.append(slot.mfma)
                 for lr in slot.lrs:
+                    # The balanced current-cell LR is kept in slot.lrs so
+                    # assign_vgpr_tiles can populate its vgpr_tile_map, but it
+                    # must NOT enter the preMfma chain.  It is emitted below as
+                    # a standalone regularPath with a maxMfmaRank constraint.
+                    if lr is self._balanced_lr_placement:
+                        continue
                     placements.append(lr)
                 for gr in slot.grs:
                     placements.append(gr)
@@ -4085,6 +4112,22 @@ class LogicalScheduler:
                     elif prevId is not None:
                         setBefore(curId, prevId)
 
+                # Change C: emit the balanced current-cell LR as a standalone
+                # 2-node regularPath.  The maxMfmaRank field encodes the
+                # consumer rank so the instruction scheduler can enforce the
+                # upper slot bound via endLimits (see _scheduleHalfDisjointCell).
+                # This path is not in the MFMA's before-chain, so
+                # extractPathsFromBeforeDeps classifies it as a regularPath;
+                # _splitHalfDisjointCell sees hasRead=True and routes it to the
+                # reads bucket (not prefix) because keepUntil stays -1 for
+                # regularPaths (the preMfma iteration is skipped).
+                if (pi == 0 and si == 0
+                        and self._balanced_lr_placement is not None):
+                    balanced_lr_id = add(self._balanced_lr_placement)
+                    emitted[balanced_lr_id].maxMfmaRank = (
+                        self._balanced_lr_consumer_rank)
+                    paired_wait_id = add(WaitLROp())
+                    emitted[paired_wait_id].before = balanced_lr_id
                 partition_emitted.append(emitted)
             all_partitions.append(partition_emitted)
 
@@ -5025,7 +5068,8 @@ class LogicalScheduler:
             return False
 
         reads = [em for em in ems if em.opType == 'lr'
-                 and getattr(em.source, 'mtIteration', None) == 0]
+                 and getattr(em.source, 'mtIteration', None) == 0
+                 and not getattr(em.source, 'balancedCurrentCell', False)]
         return bool(reads) and all(behind(em) for em in reads)
 
     def _order_preloop_mt0_by_first_reads(self, grs: List[GRPlacement],
@@ -5623,8 +5667,6 @@ class LogicalScheduler:
         for interleaving. When schedule=False, emits instructions sequentially.
         """
         from .InstructionScheduler import (
-            deferBalancedCurrentCellWait,
-            dropDominatedLgkmWaits,
             instructionSchedule,
             instructionScheduleHalf,
             issueSaluFirst,
@@ -5926,43 +5968,9 @@ class LogicalScheduler:
         # The NLL keeps its exit schedule but takes the same body post-passes.
         # Its FUSED copy is excluded: the woven stores are placed against it.
         bodyPasses = steady or self._isNllBody(label)
-        # The deferral removes a drain and moves reads behind it, so it runs
-        # before dropDominatedLgkmWaits proves drops against the final order.
-        if self.halfDisjoint and bodyPasses:
-            balanced_reads = lr_reads(lambda lr: lr.balancedCurrentCell)
-            # The deferral skips the barrier gap and the gap after it, then keeps
-            # each read minGapDsReadToWait MFMAs ahead of its consumer. Dual-period
-            # is gfx950-only, where the gap is 4.
-            # Pure check (no side effect): stripped under `python -O`.
-            assert not balanced_reads or BALANCE_MIN_LEAD_MFMAS >= minGapDsReadToWait + 2, \
-                "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read"
-            # planHalfDisjointBalance only pays off once the reads leave the
-            # partition-0 prefix; kept there they are slower than no balance.
-            # An exit body that refuses keeps the prefix, as it had before.
-            # The consumer MFMA rank was pre-computed logically in
-            # _balance_half_disjoint_reads and is passed here so
-            # deferBalancedCurrentCellWait does not need to scan the assembly.
-            _balanced_lr = next(
-                (lr for slot in self._partitions[0] for lr in slot.lrs
-                 if lr.balancedCurrentCell), None)
-            _consumer_rank = (
-                _balanced_lr.balancedConsumerMfmaRank if _balanced_lr else None)
-            if (balanced_reads and not deferBalancedCurrentCellWait(
-                    module, balanced_reads, minGapDsReadToWait, _consumer_rank)
-                    and label.startswith("MAINLOOP")):
-                raise RuntimeError(
-                    f"{label}: the balanced current-cell reads could not leave "
-                    "partition 0's prefix (deferBalancedCurrentCellWait refused)")
-        if bodyPasses and self.halfDisjoint:
-            # The deferral removes a drain and moves reads behind it, so
-            # dropDominatedLgkmWaits runs after to prove drops against the
-            # final order.
-            dropDominatedLgkmWaits(module)
         if self.halfDisjoint and bodyPasses:
             barrier_gap_reads = (label == "MAINLOOP_C1" and self.config.dualPeriodScale
                                  and self._mainloopC0Schedule is not None)
-            # The moved read can leave a VALU leading its old gap, so the
-            # VALU-leader pass sees each body after the move.
             if barrier_gap_reads:
                 readInOpeningBarrierGap(module, lr_reads(is_data_lr))
             issueSaluFirst(module)

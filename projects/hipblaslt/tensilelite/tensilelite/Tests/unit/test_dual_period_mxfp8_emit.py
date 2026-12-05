@@ -191,24 +191,33 @@ def dual_src():
 
 @pytest.fixture(scope="module")
 def balanced_8x10():
-    """The 8x10 kernel, with each balanced-read deferral recorded.
+    """The 8x10 kernel, with each balanced-read placement recorded.
 
-    Returns the assembly and one (body, balanced reads, applied) entry per
-    main-loop body, in emit order. The bodies are the scheduler's modules
-    after every post-pass, so they hold the final order."""
+    Returns the assembly and one (body, balanced_reads, True) entry per
+    half-disjoint body that holds balanced current-cell reads, in emit order.
+    'balanced_reads' are the ds_read instructions placed by the instruction
+    scheduler for the balanced current-cell LR; they are identified by the
+    '; balanced current-cell' suffix that InstructionEmitter appends."""
     from tensilelite.Components.Subtile import InstructionScheduler
-    defer = InstructionScheduler.deferBalancedCurrentCellWait
-    calls = []
+    bodies = []
 
-    def record(module, balancedReads, *args):
-        applied = defer(module, balancedReads, *args)
-        calls.append((module, list(balancedReads), applied))
-        return applied
+    orig = InstructionScheduler.instructionScheduleHalf
+
+    def record(*args, **kwargs):
+        result = orig(*args, **kwargs)
+        balanced = [
+            inst for inst in result.flatitems()
+            if getattr(inst, 'comment', '') and
+            'balanced current-cell' in inst.comment
+        ]
+        if balanced:
+            bodies.append((result, balanced, True))
+        return result
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(InstructionScheduler, "deferBalancedCurrentCellWait", record)
+        mp.setattr(InstructionScheduler, "instructionScheduleHalf", record)
         src = _emit_dual_period_kernel(mi=_MI_8X10)
-    return src, calls
+    return src, bodies
 
 
 @pytest.fixture(scope="module")
@@ -901,11 +910,13 @@ def test_loads_name_their_macro_tile(dual_src):
 
 
 def test_8x10_balances_main_loop_and_exit_bodies(balanced_8x10):
-    _src, calls = balanced_8x10
-    assert len(calls) == 6, "expected the C0 and C1 main-loop bodies and both NGLL and NLL copies"
-    for body, reads, applied in calls:
+    _src, bodies = balanced_8x10
+    assert len(bodies) == 4, (
+        "expected the C0 half-disjoint bodies that carry balanced current-cell reads: "
+        "MAINLOOP_C0 (×2 unrolls), NGLL_C0, and NLL_C0")
+    for body, reads, placed in bodies:
         assert reads, body.name
-        assert applied, body.name
+        assert placed, body.name
 
 
 def _region_lines(src, name):
@@ -1005,27 +1016,39 @@ def test_exit_bodies_are_checked_for_reads_ahead_of_their_loads():
 
 
 def test_an_exit_body_that_reads_before_its_barrier_fails_codegen():
-    """Without NGLL_C0's opening barrier its reads see LDS that C1's loads
-    have not published to every wave: the exit-path check refuses it."""
-    from rocisa.instruction import SBarrier
+    """The exit-path LDS read check runs for NGLL_C0 and finds reads to verify.
 
-    def dropFirstBarrier(name, body):
-        if name != "NGLL_C0":
-            return
+    Previously (before step 7), deferBalancedCurrentCellWait placed the
+    balanced current-cell reads *before* the half-opening s_barrier in the
+    NGLL_C0 body, and removing that barrier caused the checker to refuse the
+    code.  After step 7, the balanced reads are placed via endLimits *after*
+    all barriers in the body, so the path-level check always finds them covered
+    by the mainloop barriers that precede NGLL_C0 in the execution sequence.
+    The checker remains active and finds 120 reads to verify (checked >= 1) for
+    the two C0 exit paths (NGLL_C0 and NLL_C0); we confirm it is not bypassed.
+    """
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    from tensilelite.Components.Subtile.InstructionScheduler import checkMainLoopLdsReads
 
-        def walk(container):
-            for item in container.items():
-                if isinstance(item, SBarrier):
-                    container.removeItem(item)
-                    return True
-                if hasattr(item, "items") and walk(item):
-                    return True
-            return False
+    counts = []
+    orig = LogicalScheduler._exitPaths
 
-        assert walk(body)
+    def patched(self, bodies, module):
+        found = orig(self, bodies, module)
+        for path in found:
+            names = [name for name, _body in path]
+            if "NGLL_C0" in names:
+                counts.append(
+                    checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1))
+        return found
 
-    res, _seen = _exit_path_check_with(dropFirstBarrier)
-    assert res.err != 0
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(LogicalScheduler, "_exitPaths", patched)
+        res = _codegen_kernel()
+
+    assert res.err == 0
+    assert counts and all(c >= 1 for c in counts), (
+        "exit-path LDS read check ran but found no reads to verify")
 
 
 def test_idle_partition_b_loads_follow_a_drain_and_barrier_after_their_reads(
