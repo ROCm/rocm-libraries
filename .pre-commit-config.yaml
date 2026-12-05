@@ -91,9 +91,11 @@ repos:
         # Opted out of the formatting hooks, but still scanned by the security
         # gate below. Anchored here and aliased onto the other hooks that would
         # otherwise pick these up from the top level exclude.
+        # hipBLASLt's Python bindings (projects/hipblaslt/python/) do use the formatting
+        # hooks, so this and the other hipBLASLt excludes below leave them out.
         exclude: &opted_out_but_scanned |
           (?x)
-          projects/hipblaslt/.*|
+          projects/hipblaslt/(?!python/).*|
           projects/hipsparse/.*|
           projects/rocsparse/.*|
           shared/tensile/.*|
@@ -105,7 +107,7 @@ repos:
       - id: check-yaml
         exclude: |
           (?x)
-          projects/hipblaslt/.*|
+          projects/hipblaslt/(?!python/).*|
           projects/hipsparse/.*|
           projects/rocsparse/.*|
           shared/tensile/.*|
@@ -123,7 +125,7 @@ repos:
         # under a descriptor set's heuristics/. Each is regenerated, never edited by hand.
         exclude: |
           (?x)
-          projects/hipblaslt/.*|
+          projects/hipblaslt/(?!python/).*|
           shared/tensile/.*|
           ^projects/hipdnn/tools/IngestorGenerator/configs/gfx950_conv_fwd_aot_(fp16|bf16)\.instances\.json$|
           ^dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_fwd_aot/gfx950_conv_fwd_aot_(fp16|bf16)_(mem_(plain|unroll|async)|compv[34]_(plain|unroll)|direct)\.kdp\.json$|
@@ -335,6 +337,20 @@ repos:
         files: ^projects/miopen/script/(check_public_abi|test_check_public_abi|check_plugin_reentry|test_check_plugin_reentry|generate_wrapper_sources|test_generate_wrapper_sources)\.py$
         pass_filenames: false
 
+      - id: changelog-fragments
+        name: Validate opted-in changelog fragments
+        entry: python .github/scripts/changelog_fragments.py --validate
+        language: python
+        files: ^projects/[^/]+/changelog\.d/
+        types: []
+
+      - id: changelog-fragments-tests
+        name: Changelog assembler self-tests
+        entry: python .github/scripts/test_changelog_fragments.py
+        language: python
+        files: ^\.github/scripts/(test_)?changelog_fragments\.py$
+        pass_filenames: false
+
       # The GPU-free dbsync runner exits 0 when it validates nothing (an unknown family, or a
       # gtest run in which every StaticFDBSync param skipped). Its self-tests feed it gtest JSON
       # fixtures and family tables a bad merge can produce, and check that each of them fails. They
@@ -443,7 +459,7 @@ repos:
       - id: cmake-lint
         exclude: |
           (?x)
-          projects/hipblaslt/.*|
+          projects/hipblaslt/(?!python/).*|
           projects/hipsparse/.*|
           projects/rocsparse/.*|
           shared/tensile/.*|

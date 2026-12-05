@@ -782,6 +782,65 @@ the old one are unavailable until they are restamped or retrained. The report's
 `predict_engine` models installed beside the ranker
 (`l1_models_to_restamp_or_retrain`).
 
+### Re-stamping an L1 model
+
+Any edit to an engine's selector inputs changes its selector revision, and the loader then
+refuses every L1 model recording the old one, including after edits that cannot move a
+prediction. `restamp` rebinds such a model instead of a retrain, and only with proof:
+
+```bash
+python -m uhd_gen restamp <tree>/.../predict_engine/<arch>/<metric>/heuristic.uhd.json \
+    --selector-before <document at the model's revision> \
+    --selector-after <document of this build> \
+    [--rows-before <L1 corpus at the old revision> --rows-after <L1 corpus at the new one>] \
+    [--report FILE] [--write]
+```
+
+The selector documents come from the build. For an engine built from a UED (FlyDSL, rocKE,
+any kernel-ingestor engine) the hip-kernel-provider census writes
+engineSelectorDocument() as `<build>/selector_revisions/<engine>.<arch>.selector.json`, and
+the tool recomputes the revision from it; run the census on the commit the model was trained
+at (or on the branch's base) for `--selector-before`. A native engine whose revision digests
+its own sources writes a dump of them (ASM SDPA:
+`<build>/selector_revisions/ASM_SDPA_ENGINE.selector.json`). `--selector-before` must hash to
+the revision the model records.
+
+Every difference between the documents is judged, and only these rules vouch for one:
+
+| Kind | Rule | Covers |
+|---|---|---|
+| `generic-untuned-v1` (UED engines) | `toc-key-moved` | a kernel's or launch's TOC key changed while the code identity the document records for it (`identity`, or a non-empty `sha256`) held |
+| | `dispatch-renamed` | a kernel kept its pack and its dispatch function while the dispatch entry's id changed; dispatch table entries added, removed or renamed |
+| | `pack-listing` | a pack added or removed; each kernel moved in or out of it is judged, and refused, on its own |
+| `hkp-source-digest-v1` (native) | `measured-parity` | a host source changed (not a `.co`, `.csv`, `.hip`, `kernels/` or `codegen.py` input), and the engine's own L1 corpora at the two revisions, each collected at its revision over the same graphs, agree per graph: median `\|ln(after/before)\|` of the label <= 0.03, at most 5% of graphs over 0.10, at least 30 graphs, and no graph newly served (a newly declined one is allowed and counted) |
+
+Anything else is refused: a rebuilt code object, a priority, metadata, symbol or architecture
+change, a kernel or launch added or removed, a kernel moved to another pack (a pack owns the
+matchers that decide which graphs its kernels serve, which the document does not record), an
+embedded-source kernel's `source_file` (the document records no digest of that source), a TOC
+key whose code the document does not pin, another dispatch function, a ranker, knob, matcher
+or descriptor change, a slot change, and any input the tool has no rule for. A
+refusal prints each change grouped by kind, with why it can move what the model measured and
+examples, then what to do instead, in this order:
+
+1. **Retrain** (the default): collect at the new revision and train a new L1; a changed L2
+   is trained first.
+2. **Edit the restamp tool**: when the two documents alone prove a refused change harmless,
+   add the rule to `restamp.py` with a test that also refuses the unsafe form of the change.
+3. **Edit the revision hashing**: when an input never affects which kernel runs, how it is
+   launched or how fast, stop hashing it (engineSelectorDocument() in the plugin SDK's
+   `MakeEngine.hpp`, or the native engine's input list); every engine of that kind then
+   moves once.
+4. **Edit the revision by hand**: when the judgment rests on something neither document
+   shows; the printed step names both revisions and both documents to attach to the pull
+   request.
+
+A pass sets `trained_against.selector_revision` and appends `{from, to, proof, changes}` (and
+`parity`) to `trained_against["x-restamps"]`, which the loader, `hkp_pack` and uhd_gen ignore;
+without `--write` it only judges. `--report` writes the verdict as
+`uhd_gen.restamp_report/2`, and the exit status is 1 on a refusal. The runtime rule is
+unchanged: the loaded model must match the engine's revision exactly.
+
 ### Feature exclusions, `feature-search`, and overriding
 
 **Exclusions.** A proposal (and a search) never reads these published columns, because a model

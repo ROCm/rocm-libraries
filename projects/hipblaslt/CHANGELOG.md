@@ -10,7 +10,6 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
 * Fused Swish/SiLU GEMM with auxiliary pre-activation output, with or without bias, enabled by `HIPBLASLT_EPILOGUE_SWISH_AUX_EXT` and `HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT`.
-* Added `GemmInstance::setStreamKTileSchedulingMode()` to select Hybrid scheduling.
 * Device scalar alpha on gfx1250 through
   `HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT`, Extension API
   `GemmInputs::setScaleAlphaScalar()` / `getScaleAlphaScalar()`, and
@@ -46,6 +45,10 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * Public functions whose C++ exceptions reach the shared exception handler now log
   the function name and exception message at `HIPBLASLT_LOG_LEVEL=1` (error).
   The returned status is unchanged.
+* In a build without rocRoller (`HIPBLASLT_ENABLE_ROCROLLER=OFF`), a GEMM that hipBLASLt routes to rocRoller now runs the checked-in kernel for the configuration the rocRoller build would pick, or gets no algorithm. Previously it could run the kernel of a lower-ranked configuration or, through the `hipblaslt_ext` API, a TensileLite kernel. This applies to `hipblasLtMatmul`, `hipblasLtMatmulAlgoGetHeuristic` and the `hipblaslt_ext` API.
+  A rocRoller Stream-K launch is rejected with `HIPBLAS_STATUS_INVALID_VALUE` only when uniform summation order is on and its grid does not divide the output tiles. Otherwise that kernel runs, and no other kernel is substituted for a rejected one.
+  A routed GEMM with bias, or with `batch_count` other than 1, returns `HIPBLAS_STATUS_INVALID_VALUE`, including from the `hipblaslt_ext` heuristic. With `HIPBLASLT_USE_ROCROLLER` set so that its first character is `1`, every GEMM is routed, and one that has no checked-in kernel gets no algorithm.
+  Tuning files, cache replay and adaptive re-selection are not consulted for a routed GEMM, so they cannot replace the checked-in kernel with a TensileLite one. An algorithm the caller supplies must be one of those rocRoller kernels; any other index returns `HIPBLAS_STATUS_INVALID_VALUE`.
 
 ### Optimized
 
@@ -57,7 +60,6 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Resolved issues
 
-* Fixed C++ GEMMs losing descriptor scheduling settings and the benchmark ignoring C++ scheduling options.
 * Fixed `hipblaslt-bench` and `hipblaslt-test` rejecting a compute-input type override for A alone and accepting an unsupported override for B alone.
 * `hipblasLtMatmul` with a null algo failed for a problem that `hipblasLtMatmulAlgoGetHeuristic` finds an algorithm for, when no ranked library row covers the problem: for example, FP32 with A and B transposed on gfx1151, whose libraries for that case select by exact size only. The null-algo path now tops up with the same size-independent algorithms as the heuristic.
 * `hipblasLtMatmul` with a null algo returned `HIPBLAS_STATUS_INTERNAL_ERROR` when no algorithm supports the problem. It now returns `HIPBLAS_STATUS_NOT_SUPPORTED`, and logs the problem with `HIPBLASLT_LOG_LEVEL` set to 1 (error) or higher. Block-scaled problems that rocRoller generates kernels for still return `HIPBLAS_STATUS_INTERNAL_ERROR`, because rocRoller reports a failed kernel generation the same way as no algorithm.
