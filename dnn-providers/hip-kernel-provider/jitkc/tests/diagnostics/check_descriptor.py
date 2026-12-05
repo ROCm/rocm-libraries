@@ -377,6 +377,34 @@ def main():
         json.dumps(r),
     )
 
+    # pow2(n) = 2^n for 0 <= n <= 62 (host-side magic numbers: 2^l with l = ceil(log2 d))
+    d2 = copy.deepcopy(BASE)
+    d2["let"] = dict(
+        d2["let"],
+        p10="pow2(10)",
+        ceil_l="n == 1 ? 0 : log2(n - 1) + 1",
+        p_l="pow2(ceil_l)",
+        p62="pow2(62)",
+    )
+    k2 = api.load_text(json.dumps(d2), KERNEL)
+    r2 = k2.resolve(k2.knobs({"block": 64}), "gfx1151", {"n": 1000})
+    check(
+        r2["let"]["p10"] == 1024
+        and r2["let"]["ceil_l"] == 10
+        and r2["let"]["p_l"] == 1024
+        and r2["let"]["p62"] == 2**62,
+        "pow2: 2^n for 0 <= n <= 62",
+        json.dumps(r2["let"]),
+    )
+    d3 = copy.deepcopy(d2)
+    d3["let"]["p63"] = "n > 0 ? pow2(63) : 0"
+    k3 = api.load_text(json.dumps(d3), KERNEL)
+    expect_error(
+        "pow2 past 62",
+        lambda: k3.resolve(k3.knobs({"block": 64}), "gfx1151", {"n": 1000}),
+        "pow2 of 63 (0 <= n <= 62)",
+    )
+
     # lets in constraints and applicability
     expect_error(
         "constraint through a let fails for the target",

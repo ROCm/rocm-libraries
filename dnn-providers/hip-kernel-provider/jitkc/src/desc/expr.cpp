@@ -546,6 +546,18 @@ struct Evaluator
                 }
                 return Val(args[0] > 0 && (args[0] & (args[0] - 1)) == 0);
             }
+            if(n.name == "pow2")
+            {
+                if(!need(1))
+                {
+                    return std::nullopt;
+                }
+                if(args[0] < 0 || args[0] > 62)
+                {
+                    return fail("pow2 of " + std::to_string(args[0]) + " (0 <= n <= 62)");
+                }
+                return Val(int64_t{1} << args[0]);
+            }
             if(n.name == "log2")
             {
                 if(!need(1))

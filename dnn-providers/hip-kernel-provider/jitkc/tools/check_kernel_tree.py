@@ -121,7 +121,17 @@ def check_notes(root, bases):
     return bad
 
 
-C_FUNCS = {"ceil_div", "align_up", "min", "max", "log2", "is_pow2", "true", "false"}
+C_FUNCS = {
+    "ceil_div",
+    "align_up",
+    "min",
+    "max",
+    "log2",
+    "pow2",
+    "is_pow2",
+    "true",
+    "false",
+}
 
 
 def expr_names(text):
