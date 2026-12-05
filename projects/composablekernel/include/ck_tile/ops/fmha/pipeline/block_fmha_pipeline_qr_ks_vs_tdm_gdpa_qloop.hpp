@@ -465,17 +465,55 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         }
     }
 
-    // this wave's rows of a (kM0, kN1) tile: the sum over a row's columns of f(x), every lane
-    // of a row the same
+    // An fp32 tile's elements two at a time, f(i_row, pair) for the pairs of this lane's row
+    // i_row in turn: the pair a packed operation takes where it is (element by element, the
+    // compiler pairs the rows' elements instead, each pair moved together first).
+    using FloatPair = ext_vector_t<float, 2>;
     template <typename Tile, typename F>
-    CK_TILE_DEVICE static auto RowSum(const Tile& x, const F& f)
+    CK_TILE_DEVICE static void SweepRowPairs(Tile& x, const F& f)
     {
-        using DataType = typename Tile::DataType;
-        auto sum       = block_tile_reduce<float>(
-            x,
-            sequence<1>{},
-            [&](float acc, DataType e) { return acc + f(type_convert<float>(e)); },
-            DataType{0});
+        static_assert(std::is_same_v<typename Tile::DataType, float>);
+        constexpr auto spans = Tile::get_distributed_spans();
+        index_t i_row        = 0;
+        sweep_tile_span(spans[I0], [&](auto idx0) {
+            float* even = nullptr;
+            sweep_tile_span(spans[I1], [&](auto idx1) {
+                float& e = x(make_tuple(idx0, idx1));
+                if(even == nullptr)
+                    even = &e;
+                else
+                {
+                    FloatPair pair{*even, e};
+                    f(i_row, pair);
+                    *even = pair[0];
+                    e     = pair[1];
+                    even  = nullptr;
+                }
+            });
+            ++i_row;
+        });
+    }
+    // a tile of a value a row from a pair's partial sums a row (see SweepRowPairs)
+    template <typename Sum, typename Pairs>
+    CK_TILE_DEVICE static void AddRowPairs(Sum& sum, const Pairs& pairs)
+    {
+        auto& buf = sum.get_thread_buffer();
+        for(index_t i = 0; i < pairs.size(); ++i)
+            buf(i) += pairs[i][0] + pairs[i][1];
+    }
+
+    // this wave's rows of a (kM0, kN1) fp32 tile: the sum over a row's columns of f(x), every
+    // lane of a row the same
+    template <typename Tile, typename F>
+    CK_TILE_DEVICE static auto RowSum(Tile& x, const F& f)
+    {
+        auto sum =
+            block_tile_reduce<float>(x, sequence<1>{}, [](float acc, float) { return acc; }, 0.f);
+        array<FloatPair, std::remove_reference_t<decltype(sum.get_thread_buffer())>::size()> acc;
+        for(index_t i = 0; i < acc.size(); ++i)
+            acc(i) = FloatPair{0.f, 0.f};
+        SweepRowPairs(x, [&](index_t i_row, const FloatPair& pair) { acc(i_row) += f(pair); });
+        AddRowPairs(sum, acc);
         Base::ReduceRowSync(sum, [](auto e0, auto e1) { return e0 + e1; });
         return sum;
     }
@@ -518,27 +556,35 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         return 0.f;
 #endif
     }
-    CK_TILE_DEVICE static QrTdmGdpaRowNormArgs NormArgsOf(char* arena, index_t team)
+    // one of the norm arguments parked (volatile: a read each time, never the value parked)
+    template <typename T>
+    CK_TILE_DEVICE static T NormArgOf(char* arena, index_t team, T QrTdmGdpaRowNormArgs::*arg)
     {
-        using Layout [[maybe_unused]] = typename Policy::template LdsArenaLayout<Problem>;
-        // (volatile: a read each time, never the values parked)
-        QrTdmGdpaRowNormArgs norm;
 #if defined(__gfx125__)
+        using Layout              = typename Policy::template LdsArenaLayout<Problem>;
         const volatile auto* slot = to_lds(reinterpret_cast<QrTdmGdpaRowNormArgs*>(
             arena + Layout::kParkOffset + team * Layout::kParkBytes));
-        norm.rms_norm_weight      = slot->rms_norm_weight;
-        norm.layernorm_weight     = slot->layernorm_weight;
-        norm.layernorm_bias       = slot->layernorm_bias;
-        norm.residual             = slot->residual;
-        norm.residual_stride      = slot->residual_stride;
-        norm.residual_rows        = slot->residual_rows;
-        norm.rms_norm_eps         = slot->rms_norm_eps;
-        norm.layernorm_eps        = slot->layernorm_eps;
+        return slot->*arg;
 #else
         ignore = arena;
         ignore = team;
+        ignore = arg;
+        return T{};
 #endif
-        return norm;
+    }
+
+    // Two bf16 of a 32-bit word as fp32, each the high half of its fp32: a shift and a mask.
+    // opaque: the word is one the compiler does not see through (where it otherwise moves the
+    // low element to a register of its own first; the word then stays in a register).
+    CK_TILE_DEVICE static void
+    Bf16PairAsFloat(uint32_t pair, float& low, float& high, [[maybe_unused]] bool opaque = false)
+    {
+#if defined(__gfx125__)
+        if(opaque)
+            __asm__ volatile("" : "+v"(pair));
+#endif
+        low  = bit_cast<float>(pair << 16);
+        high = bit_cast<float>(pair & 0xffff0000u);
     }
 
     // A head a team, kAffine: the team's first wave copies its head's RMS norm weights to LDS
@@ -583,8 +629,21 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                                                   team * Layout::kWeightBytes)) +
                                     (s * kNormSliceN + SliceColumn()) / kNormLaneN;
         const Vec v = *slot;
-        for(index_t j = 0; j < kNormLaneN; ++j)
-            columns(j) = type_convert<float>(v[j]);
+        if constexpr(std::is_same_v<ODataType, bf16_t> && kNormLaneN % 2 == 0)
+        {
+            for(index_t j = 0; j < kNormLaneN; j += 2)
+            {
+                uint32_t pair;
+                __builtin_memcpy(
+                    &pair, reinterpret_cast<const char*>(&v) + j * sizeof(ODataType), sizeof(pair));
+                Bf16PairAsFloat(pair, columns(j), columns(j + 1));
+            }
+        }
+        else
+        {
+            for(index_t j = 0; j < kNormLaneN; ++j)
+                columns(j) = type_convert<float>(v[j]);
+        }
 #else
         ignore = arena;
         ignore = team;
@@ -616,20 +675,45 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         return columns;
     }
 
+    // a tile as fp32 (bf16: two elements a 32-bit word, Bf16PairAsFloat)
+    template <typename Tile>
+    CK_TILE_DEVICE static auto TileAsFloat(const Tile& x, bool opaque = false)
+    {
+        if constexpr(std::is_same_v<typename Tile::DataType, bf16_t>)
+        {
+            auto y            = make_static_distributed_tensor<float>(x.get_tile_distribution());
+            const auto& x_buf = x.get_thread_buffer();
+            auto& y_buf       = y.get_thread_buffer();
+            constexpr index_t kElements = std::remove_reference_t<decltype(x_buf)>::size();
+            static_assert(kElements % 2 == 0);
+            for(index_t i = 0; i < kElements; i += 2)
+            {
+                uint32_t pair;
+                __builtin_memcpy(&pair, &x_buf[i], sizeof(pair));
+                Bf16PairAsFloat(pair, y_buf(i), y_buf(i + 1), opaque);
+            }
+            return y;
+        }
+        else
+            return cast_tile<float>(x);
+    }
+
     // A head a team, past a query tile's trips: o_acc (this team's head of GDPA(Q', K, V), on
-    // its Q residual) takes the RMS norm over the row's every head (its weight: MegaSwapQO).
+    // its Q residual, o_factor of O still to take) takes the RMS norm over the row's every
+    // head (its weight: MegaSwapQO). The factor goes into a row's 1 / rms, not over the tile.
     template <typename OAccTile>
     CK_TILE_DEVICE static void
-    MegaRmsNorm(OAccTile& o_acc, char* arena, index_t team, index_t event)
+    MegaRmsNorm(OAccTile& o_acc, char* arena, index_t team, index_t event, float o_factor)
     {
         constexpr float kInvN  = 1.f / (kTeams * kN1);
         constexpr auto o_spans = OAccTile::get_distributed_spans();
-        auto sum_sq            = RowSum(o_acc, [](float x) { return x * x; });
+        auto sum_sq            = RowSum(o_acc, [](auto x) { return x * x; });
         ExchangeRowSums(arena, team, event, sum_sq);
-        const QrTdmGdpaRowNormArgs norm = NormArgsOf(arena, team);
+        const float eps = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::rms_norm_eps);
         // a row's 1 / rms
+        const float mean_factor = o_factor * o_factor * kInvN;
         tile_elementwise_inout(
-            [&](auto& r) { r = __builtin_amdgcn_rsqf(r * kInvN + norm.rms_norm_eps); }, sum_sq);
+            [&](auto& r) { r = __builtin_amdgcn_rsqf(r * mean_factor + eps) * o_factor; }, sum_sq);
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
             sweep_tile_span(o_spans[I1], [&](auto idx1) {
@@ -652,6 +736,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         auto sum_sq = sum;
         clear_tile(sum);
         clear_tile(sum_sq);
+        array<FloatPair, std::remove_reference_t<decltype(sum.get_thread_buffer())>::size()>
+            pair_sum, pair_sum_sq;
+        for(index_t i = 0; i < pair_sum.size(); ++i)
+            pair_sum(i) = pair_sum_sq(i) = FloatPair{0.f, 0.f};
         const auto slice_window = [&](auto s) {
             constexpr index_t n0 = s * kNormSliceN;
             const auto like =
@@ -662,60 +750,76 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                     like.get_tile_distribution());
         };
         static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
-            auto window  = slice_window(s);
-            const auto q = load_tile(window);
-            // (into the tile's sums: a slice has the tile's rows)
-            block_tile_reduce(sum, q, sequence<1>{}, [](float acc, QDataType e) {
-                return acc + type_convert<float>(e);
-            });
-            block_tile_reduce(sum_sq, q, sequence<1>{}, [](float acc, QDataType e) {
-                const float x = type_convert<float>(e);
-                return acc + x * x;
+            auto window = slice_window(s);
+            auto q      = TileAsFloat(load_tile(window), true);
+            // (a slice has the tile's rows)
+            SweepRowPairs(q, [&](index_t i_row, const FloatPair& pair) {
+                pair_sum(i_row) += pair;
+                pair_sum_sq(i_row) += pair * pair;
             });
         });
+        AddRowPairs(sum, pair_sum);
+        AddRowPairs(sum_sq, pair_sum_sq);
         Base::ReduceRowSync(sum, f_sum);
         Base::ReduceRowSync(sum_sq, f_sum);
         ExchangeRowSums(arena, team, event, sum, sum_sq);
-        const QrTdmGdpaRowNormArgs norm = NormArgsOf(arena, team);
-        // a row's mean (sum) and 1 / std (sum_sq): Var(x) = E[x^2] - E[x]^2
+        const float eps = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::layernorm_eps);
+        // a row's 1 / std (sum_sq) and -mean / std (sum): Var(x) = E[x^2] - E[x]^2, and
+        // (x - mean) / std a fused multiply-add an element
         tile_elementwise_inout(
             [&](auto& m, auto& r) {
                 m *= kInvN;
-                r = __builtin_amdgcn_rsqf(r * kInvN - m * m + norm.layernorm_eps);
+                r = __builtin_amdgcn_rsqf(r * kInvN - m * m + eps);
+                m *= -r;
             },
             sum,
             sum_sq);
-        const bool has_weight = Policy::kAffine && norm.layernorm_weight != nullptr;
-        const bool has_bias   = Policy::kAffine && norm.layernorm_bias != nullptr;
+        [[maybe_unused]] const void* const weight_ptr = [&]() -> const void* {
+            if constexpr(Policy::kAffine)
+                return NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::layernorm_weight);
+            else
+                return nullptr;
+        }();
+        [[maybe_unused]] const void* const bias_ptr = [&]() -> const void* {
+            if constexpr(Policy::kAffine)
+                return NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::layernorm_bias);
+            else
+                return nullptr;
+        }();
         static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
-            auto window          = slice_window(s);
-            auto q               = load_tile(window);
-            constexpr auto spans = decltype(q)::get_distributed_spans();
+            auto window                           = slice_window(s);
+            auto q                                = TileAsFloat(load_tile(window), true);
+            [[maybe_unused]] constexpr auto spans = decltype(q)::get_distributed_spans();
             // (the lane's columns of the slice: their weights and bias)
-            array<float, kNormLaneN> weight, bias;
-            static_for<0, kNormLaneN, 1>{}([&](auto j) {
-                weight(j) = 1.f;
-                bias(j)   = 0.f;
+            [[maybe_unused]] array<float, kNormLaneN> weight, bias;
+            if constexpr(Policy::kAffine)
+            {
+                static_for<0, kNormLaneN, 1>{}([&](auto j) {
+                    weight(j) = 1.f;
+                    bias(j)   = 0.f;
+                });
+                if(weight_ptr != nullptr)
+                    weight = SliceColumns<QDataType>(weight_ptr, s);
+                if(bias_ptr != nullptr)
+                    bias = SliceColumns<QDataType>(bias_ptr, s);
+            }
+            const auto& scale = sum_sq.get_thread_buffer();
+            const auto& shift = sum.get_thread_buffer();
+            SweepRowPairs(q, [&](index_t i_row, FloatPair& pair) {
+                pair = pair * scale[i_row] + shift[i_row];
             });
             if constexpr(Policy::kAffine)
             {
-                if(has_weight)
-                    weight = SliceColumns<QDataType>(norm.layernorm_weight, s);
-                if(has_bias)
-                    bias = SliceColumns<QDataType>(norm.layernorm_bias, s);
-            }
-            sweep_tile_span(spans[I0], [&](auto idx0) {
-                constexpr auto i_idx = make_tuple(idx0);
-                index_t j            = 0;
-                sweep_tile_span(spans[I1], [&](auto idx1) {
-                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                    q(i_j_idx)             = type_convert<QDataType>(
-                        (type_convert<float>(q[i_j_idx]) - sum[i_idx]) * sum_sq[i_idx] * weight[j] +
-                        bias[j]);
-                    ++j;
+                sweep_tile_span(spans[I0], [&](auto idx0) {
+                    index_t j = 0;
+                    sweep_tile_span(spans[I1], [&](auto idx1) {
+                        constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                        q(i_j_idx)             = q[i_j_idx] * weight[j] + bias[j];
+                        ++j;
+                    });
                 });
-            });
-            store_tile(window, q);
+            }
+            store_tile(window, cast_tile<QDataType>(q));
         });
     }
 
@@ -750,16 +854,14 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 return ParkedZero(arena, team);
             }
         }();
-        [[maybe_unused]] const QrTdmGdpaRowNormArgs norm = [&]() {
-            if constexpr(Policy::kAffine)
-                return NormArgsOf(arena, team);
-            else
-            {
-                ignore = arena;
-                ignore = team;
-                return QrTdmGdpaRowNormArgs{};
-            }
-        }();
+        // (kAffine: the residual, read where the tile's end needs it)
+        [[maybe_unused]] QrTdmGdpaRowNormArgs norm{};
+        if constexpr(Policy::kAffine)
+        {
+            norm.residual        = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::residual);
+            norm.residual_stride = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::residual_stride);
+            norm.residual_rows   = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::residual_rows);
+        }
         [[maybe_unused]] const index_t rows_left = norm.residual_rows - row0;
         [[maybe_unused]] const bool add_residual = store_o && norm.residual != nullptr;
         // the residual's slice s of the tile, as O's rows (a tile inside the tensor loads
@@ -780,13 +882,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                              {0, n0},
                                              like.get_tile_distribution());
             auto r        = make_static_distributed_tensor<ODataType>(like.get_tile_distribution());
-            if(add_residual)
-            {
-                if(rows_left >= kM0)
-                    r = load_tile(r_window, number<-1>{}, bool_constant<false>{});
-                else
-                    r = load_tile(r_window);
-            }
+            if(rows_left >= kM0)
+                r = load_tile(r_window, number<-1>{}, bool_constant<false>{});
+            else
+                r = load_tile(r_window);
             return r;
         };
         const auto swap_slice = [&](auto s, [[maybe_unused]] const auto& r) {
@@ -817,23 +916,24 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         });
                     }
                     // O = round(round(O) + residual), as an add after the kernel
-                    if(add_residual)
+                    if constexpr(!std::is_null_pointer_v<std::decay_t<decltype(r)>>)
+                    {
+                        const auto r_f32 = TileAsFloat(r);
                         tile_elementwise_inout(
                             [](auto& o, const auto& e) {
-                                o = type_convert<float>(type_convert<ODataType>(o)) +
-                                    type_convert<float>(e);
+                                o = type_convert<float>(type_convert<ODataType>(o)) + e;
                             },
                             o_slice,
-                            r);
+                            r_f32);
+                    }
                 }
                 store_tile(window, cast_tile<QDataType>(o_slice));
             }
             if(have_next)
             {
+                const auto q_f32 = TileAsFloat(q);
                 tile_elementwise_inout(
-                    [&](auto& o, const auto& e) { o = type_convert<float>(e) * start; },
-                    o_slice,
-                    q);
+                    [&](auto& o, const auto& e) { o = e * start; }, o_slice, q_f32);
                 set_slice_tile(
                     o_acc, o_slice, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
             }
@@ -841,21 +941,35 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // kNormSliceBatch slices at a time: their residual loads are in flight together
         constexpr index_t kSlices = kN1 / kNormSliceN;
         static_assert(kSlices % kNormSliceBatch == 0);
-        static_for<0, kSlices / kNormSliceBatch, 1>{}([&](auto g) {
-            if constexpr(Policy::kAffine)
-            {
-                const auto residual = generate_tuple(
-                    [&](auto j) { return load_residual(number<g * kNormSliceBatch + j>{}); },
-                    number<kNormSliceBatch>{});
-                static_for<0, kNormSliceBatch, 1>{}(
-                    [&](auto j) { swap_slice(number<g * kNormSliceBatch + j>{}, residual[j]); });
-            }
+        const auto swap_slices = [&](auto with_residual) {
+            static_for<0, kSlices / kNormSliceBatch, 1>{}([&](auto g) {
+                if constexpr(with_residual)
+                {
+                    const auto residual = generate_tuple(
+                        [&](auto j) { return load_residual(number<g * kNormSliceBatch + j>{}); },
+                        number<kNormSliceBatch>{});
+                    static_for<0, kNormSliceBatch, 1>{}([&](auto j) {
+                        swap_slice(number<g * kNormSliceBatch + j>{}, residual[j]);
+                    });
+                }
+                else
+                {
+                    static_for<0, kNormSliceBatch, 1>{}(
+                        [&](auto j) { swap_slice(number<g * kNormSliceBatch + j>{}, nullptr); });
+                }
+            });
+        };
+        // (a tile without a residual takes a path of its own: none of the residual's
+        // registers set up, no branch a slice)
+        if constexpr(Policy::kAffine)
+        {
+            if(add_residual)
+                swap_slices(bool_constant<true>{});
             else
-            {
-                static_for<0, kNormSliceBatch, 1>{}(
-                    [&](auto j) { swap_slice(number<g * kNormSliceBatch + j>{}, nullptr); });
-            }
-        });
+                swap_slices(bool_constant<false>{});
+        }
+        else
+            swap_slices(bool_constant<false>{});
     }
 
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a
@@ -1319,15 +1433,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 q_tile = load_tile(q_lds_read_window);
                 s_wait_dscnt<0>();
             };
-            // the tile done: O's factor and the RMS norm
-            const auto end_tile = [&]() {
-                if constexpr(kActFactorOnO)
-                {
-                    if(!prescaled)
-                        tile_elementwise_inout([&](auto& o) { o *= o_factor; }, o_acc);
-                }
-                MegaRmsNorm(o_acc, arena, team, 1);
-            };
+            // the tile done: the RMS norm (O's factor with it)
+            const auto end_tile = [&]() { MegaRmsNorm(o_acc, arena, team, 1, o_factor); };
             if constexpr(!stream)
             {
                 stage_tiles(nk);
