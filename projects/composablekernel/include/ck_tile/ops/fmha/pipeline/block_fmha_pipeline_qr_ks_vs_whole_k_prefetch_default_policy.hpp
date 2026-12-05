@@ -75,7 +75,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         constexpr auto config = BlockGemm::Policy::template GetWarpGemmMWarpNWarp<Problem>();
         using WG              = remove_cvref_t<decltype(config.template at<0>())>;
 
-        return WG::WarpGemmAttribute::kKPerThread;
+        return WG::kKPerThread;
     };
 
     template <typename Problem>
@@ -85,7 +85,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         constexpr auto config = BlockGemm::Policy::template GetWarpGemmMWarpNWarp<Problem>();
         using WG              = remove_cvref_t<decltype(config.template at<0>())>;
 
-        return WG::WarpGemmAttribute::kKPerThread;
+        return WG::kKPerThread;
     };
 
     template <typename Problem>
@@ -251,6 +251,26 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         return max(GetKSingleSmemElementSpaceSize<Problem>(),
                    GetVSingleSmemElementSpaceSize<Problem>());
     };
+
+    // Distance, in elements, between two consecutive K sub-tile slots of the LDS area that K and V
+    // share. It has to match the way MakeKLdsBlockDescriptor() places the slots.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr auto GetKLdsBufferStep()
+    {
+        constexpr index_t kNPerBlock = Problem::BlockFmhaShape::kK0;
+        constexpr index_t kKPerBlock = Problem::BlockFmhaShape::kQKHeaddim;
+
+        if constexpr(kKPerBlock >= Problem::BlockFmhaShape::kSubQKHeaddim &&
+                     GetQKWarpGemmKPerThreadSize<Problem>() >= 8)
+        {
+            // the slots are packed back to back, without the padding the V slots have
+            return kKPerBlock * kNPerBlock;
+        }
+        else
+        {
+            return GetSingleSmemElementSpaceSize<Problem>();
+        }
+    }
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKLdsBlockDescriptor()

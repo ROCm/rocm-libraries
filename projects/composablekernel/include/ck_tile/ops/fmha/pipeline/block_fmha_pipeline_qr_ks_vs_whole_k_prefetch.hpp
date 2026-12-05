@@ -55,6 +55,19 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
     static constexpr index_t kQKHeaddim    = BlockFmhaShape::kQKHeaddim;
     static constexpr index_t kSubQKHeaddim = BlockFmhaShape::kSubQKHeaddim;
 
+    // Whether K slot i_k and V slot i_v of the shared K/V LDS area cover common memory.
+    CK_TILE_HOST_DEVICE static constexpr bool IsKVLdsSlotOverlapped(index_t i_k, index_t i_v)
+    {
+        static_assert(sizeof(KDataType) == sizeof(VDataType));
+
+        constexpr index_t k_step = Policy::template GetKLdsBufferStep<Problem>();
+        constexpr index_t k_size = Policy::template GetKSingleSmemElementSpaceSize<Problem>();
+        constexpr index_t v_step = Policy::template GetSingleSmemElementSpaceSize<Problem>();
+        constexpr index_t v_size = Policy::template GetVSingleSmemElementSpaceSize<Problem>();
+
+        return i_k * k_step < i_v * v_step + v_size && i_v * v_step < i_k * k_step + k_size;
+    }
+
     static_assert(kSubQKHeaddim <= 256, "hdim bigger than 256 is not suitable for this pipeline!");
 
     static constexpr bool kIsGroupMode      = Problem::kIsGroupMode;
@@ -66,6 +79,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
     static constexpr bool kStoreLSE         = Problem::kStoreLSE;
     static constexpr bool kHasDropout       = Problem::kHasDropout;
     static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasSink          = Problem::kHasSink;
 
     // since this pipeline is only used by the inference path of xformers, the Dropout function is
     // not well tested with the pipeline, so here we have Dropout disabled
@@ -609,9 +623,11 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
                 Policy::template MakeShuffledVRegTileDistribution<Problem>());
             shuffle_tile(v_shuffled_tile, tile_elementwise_in(v_element_func, v_tiles[I0]));
 
-            // check whether first V-LdsBufer overlap with last K-LdsBuffer,
-            // this does not occur when k1_loops == 2 and NumKVLdsBuffers == 4
-            if constexpr((n0_loops - 1) % NumKVLdsBuffers == 2 % NumKVLdsBuffers)
+            // The first V slot must not be written while another wave still reads the last K
+            // slot. K and V slots share one LDS area but can differ in size and spacing, so
+            // compare the memory they cover, not their indices.
+            if constexpr(IsKVLdsSlotOverlapped((n0_loops - 1) % NumKVLdsBuffers,
+                                               2 % NumKVLdsBuffers))
             {
                 __builtin_amdgcn_s_barrier();
             };
@@ -739,9 +755,9 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
                 };
             });
 
-            // check whether last V-LdsBuffer overlap with first K-LdsBuffer,
-            // this does not occur when k1_loops == 2 and NumKVLdsBuffers == 4
-            if constexpr((k1_loops - 1 + 2) % NumKVLdsBuffers == 0)
+            // Likewise the first K slot of the next iteration must not be written while
+            // another wave still reads the last V slot.
+            if constexpr(IsKVLdsSlotOverlapped(0, (k1_loops - 1 + 2) % NumKVLdsBuffers))
             {
                 __builtin_amdgcn_s_barrier();
             };

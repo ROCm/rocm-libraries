@@ -65,6 +65,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchTrLoad
     static constexpr bool kStoreLSE         = Problem::kStoreLSE;
     static constexpr bool kHasDropout       = Problem::kHasDropout;
     static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasSink          = Problem::kHasSink;
 
     static_assert(Problem::kUseTrLoad == true, "Check failed!");
 
