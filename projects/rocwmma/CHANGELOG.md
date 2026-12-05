@@ -11,6 +11,8 @@ Documentation for rocWMMA is available at
 
 ### Changed
 
+* `rocwmma::is_arithmetic`, `rocwmma::is_floating_point`, and `rocwmma::is_signed`, including their `_v` forms, are now rocWMMA-owned traits rather than aliases of the `std::` traits. Use them to classify the FP8/BF8 types and XF32. Code that imports both `std` and `rocwmma` and names these traits unqualified can become ambiguous, and code that relies on the old aliases' type identity must be updated. On MSVC STL, the `rocwmma::*_v` forms now also report these types correctly. HIPRTC's trait implementation is unchanged.
+* rocWMMA no longer specializes `std::is_arithmetic`, `std::is_floating_point`, or `std::is_signed` by default with libc++ 20 or later, or with an MSVC STL that annotates these traits, when the compiler supports the `no_specializations` attribute. These standard libraries reject such specializations, so rocWMMA now compiles there without extra flags. In this configuration the `std::` traits are false for the FP8/BF8 types and XF32. Other toolchains keep the legacy specializations by default. Define `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS` as `0` or `1` to override the selection.
 * Enabled existing FP32 GEMM validation cases on gfx1250 and gfx1251 in the test harness.
 * int8 WMMA on gfx11, gfx1170, gfx1171, gfx1200 and gfx1201 now wraps on int32 overflow instead of saturating. This matches gfx1250, uint8 inputs, MFMA targets and the reference implementations. Results differ only when an int32 result overflows.
 * Restructured the WMMA backend. Each native WMMA operation is described once, each target lists its operations explicitly, and smaller K values are served by one padding rule. Supported operations, selection and generated code are unchanged.
@@ -22,6 +24,10 @@ Documentation for rocWMMA is available at
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
+
+### Upcoming changes
+
+* The legacy `std::` specializations of `is_arithmetic`, `is_floating_point`, and `is_signed` for the FP8/BF8 types and XF32 are deprecated. The C++ standard forbids them. Uses of the specialized `std::` class traits now emit deprecation warnings; define `ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION=1` to suppress them temporarily. Standard-library `_v` forms and traits queried inside system headers might not warn, so the diagnostics cannot find every use. rocWMMA 4.0.0 is planned to disable the specializations by default and rocWMMA 5.0.0 to remove them. Define `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=0` to adopt the permanent behavior now. See the [migration guide](docs/conceptual/migration-guide.rst).
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 
