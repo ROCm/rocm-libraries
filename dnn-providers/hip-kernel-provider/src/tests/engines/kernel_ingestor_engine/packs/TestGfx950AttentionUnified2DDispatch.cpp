@@ -517,9 +517,19 @@ TEST(TestGfx950AttentionUnified2DDispatch, RefusesToPrepareAnAttnMaskPastThirtyT
 {
     const Graph graph(withBias(GraphSpec{}));
     auto tampered = bindingsFor(graph);
-    tampered[std::string(BIAS_STRIDE_BATCH_TOKEN)] = int64_t{1} << 31;
-    EXPECT_NE(prepareFailure(graph, tampered, biasKpackKernel()).find("outside [0, 2^31)"),
-              std::string::npos);
+    for(const std::string_view token :
+        {BIAS_STRIDE_BATCH_TOKEN, BIAS_STRIDE_HEAD_TOKEN, BIAS_STRIDE_QUERY_TOKEN})
+    {
+        for(const int64_t value : {int64_t{-1}, int64_t{1} << 31})
+        {
+            SCOPED_TRACE(std::string(token) + " = " + std::to_string(value));
+            auto outOfRange = tampered;
+            outOfRange[std::string(token)] = value;
+            const std::string failure = prepareFailure(graph, outOfRange, biasKpackKernel());
+            EXPECT_NE(failure.find("outside [0, 2^31)"), std::string::npos) << failure;
+            EXPECT_NE(failure.find(token), std::string::npos) << failure;
+        }
+    }
 
     tampered[std::string(BIAS_STRIDE_BATCH_TOKEN)] = std::numeric_limits<int32_t>::max();
     EXPECT_NE(prepareFailure(graph, tampered, biasKpackKernel()).find("reaches element 2^31"),

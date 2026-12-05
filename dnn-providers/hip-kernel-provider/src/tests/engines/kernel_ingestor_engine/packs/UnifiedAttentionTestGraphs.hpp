@@ -446,6 +446,32 @@ std::vector<BiasCase<Spec>> declinedBiasCases(const Spec& base)
         add("attn_mask with a batch stride of 2^31", spec);
     }
     {
+        Spec spec = withBias(base);
+        spec.biasDims = std::vector<int64_t>{b, h, sq, skv};
+        spec.biasStrides = std::vector<int64_t>{h * sq * skv, -sq * skv, skv, 1};
+        add("attn_mask with a negative head stride", spec);
+    }
+    {
+        Spec spec = withBias(base);
+        spec.biasDims = std::vector<int64_t>{b, h, sq, skv};
+        spec.biasStrides = std::vector<int64_t>{h * sq * skv, int64_t{1} << 31, skv, 1};
+        add("attn_mask with a head stride of 2^31", spec);
+    }
+    // An extent-1 axis reads as stride 0 whatever its stride says, so a decode graph has no
+    // query-row stride to refuse.
+    if(sq > 1)
+    {
+        for(const int64_t stride : {-skv, int64_t{1} << 31})
+        {
+            Spec spec = withBias(base);
+            spec.biasDims = std::vector<int64_t>{b, h, sq, skv};
+            spec.biasStrides = std::vector<int64_t>{h * sq * skv, sq * skv, stride, 1};
+            add(stride < 0 ? "attn_mask with a negative query-row stride"
+                           : "attn_mask with a query-row stride of 2^31",
+                spec);
+        }
+    }
+    {
         Spec spec = base;
         spec.extra = [](data_objects::SdpaAttributesBuilder& builder) {
             builder.add_attn_mask_tensor_uid(EXTRA_UID);
