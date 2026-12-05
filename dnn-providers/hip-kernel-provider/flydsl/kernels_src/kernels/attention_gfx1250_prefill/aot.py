@@ -86,8 +86,13 @@ def build_prefill(
     n_block: int | None = None,
     aligned_causal: bool = False,
     single_kv_tile: bool = False,
+    ring_head_carry: int | None = None,
 ):
     """Build one statically tuned genuine gfx1250 prefill kernel and AOT launcher."""
+    if ring_head_carry is not None and (
+        not 0 <= ring_head_carry <= core.PVQK_HEAD_CARRY or single_kv_tile
+    ):
+        raise ValueError("ring_head_carry requires a valid multi-tile carry depth")
     if dtype not in core.SUPPORTED_DTYPES:
         raise ValueError(f"unsupported prefill dtype {dtype!r}")
     if qk_hdim not in core.SUPPORTED_QK_HDIM or v_hdim not in core.SUPPORTED_V_HDIM:
@@ -333,6 +338,7 @@ def build_prefill(
                             lds_base=lds_base,
                             aligned_causal=aligned_causal,
                             prologue=prologue,
+                            ring_head_carry=ring_head_carry,
                             **state_kwargs,
                         )
                     else:
@@ -342,6 +348,7 @@ def build_prefill(
                             lds_base=lds_base,
                             aligned_causal=aligned_causal,
                             prologue=prologue,
+                            ring_head_carry=ring_head_carry,
                             **state_kwargs,
                         )
                 core._attention_epilogue(

@@ -7847,6 +7847,17 @@ def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
         and not row.knobs["has_sink"]
         and not row.knobs.get("single_kv_tile")
     )
+    # The native matcher restricts these M256/N128 rows to the measured
+    # tuples. Within that region they outrank the M128/N64 causal fallback.
+    instances.extend(
+        replace(row, priority=row.priority + 2, knobs=row.knobs | {"carry_zero": 1})
+        for row in tuple(instances)
+        if row.dtype == "bf16"
+        and row.knobs["head_dim"] == 128
+        and row.knobs["query_tiles"] == 2
+        and row.knobs["gqa_ratio"] in (1, 4)
+        and not row.knobs["has_sink"]
+    )
     _assert_unique(instances)
     return instances
 

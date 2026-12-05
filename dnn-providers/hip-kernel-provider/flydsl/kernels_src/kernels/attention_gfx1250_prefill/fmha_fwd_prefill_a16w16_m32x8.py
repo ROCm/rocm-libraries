@@ -1189,6 +1189,7 @@ def _attention_core_multi_kv_tiles(
     prologue,  # dict from _attention_prologue: managers, LDS map, KV span, Q fragments
     elem_dtype,  # compile-time fx.BFloat16 / fx.Float16 for Q/K/V/P/O fragments
     aligned_causal=False,
+    ring_head_carry=None,
 ):
     """Layout-agnostic m32x8 compute, shared by the THD and BSHD kernel entries.
 
@@ -1344,8 +1345,9 @@ def _attention_core_multi_kv_tiles(
     # The lagging half opens its body with softmax, so its ring head is issued there and
     # consumed after the barrier -- within one body, nothing to carry.
     # The carry is issued a body early, where only V is resident, so it cannot run past V.
+    carry_depth = PVQK_HEAD_CARRY if ring_head_carry is None else ring_head_carry
     _num_head_carry = (
-        0 if _is_lagging_softmax else min(PVQK_HEAD_CARRY, _num_prefetch, _num_vld)
+        0 if _is_lagging_softmax else min(carry_depth, _num_prefetch, _num_vld)
     )
     assert _num_head_carry <= _num_vld, "carried head must be V loads only"
     _head_carry_idx = len(_init)

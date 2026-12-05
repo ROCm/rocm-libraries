@@ -317,6 +317,7 @@ GRAPH_DETERMINED_FIELDS = {
     "gqa_ratio",
     "aligned_causal",
     "single_kv_tile",
+    "carry_zero",
     "head_pad_op",
     "dropout_mask_op",
     "gfx1250_long_causal_bshd",
@@ -392,7 +393,7 @@ KMD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sdpa_bwd_dkdv": {"gfx1250_long_causal_bshd": 0},
     "sdpa_bwd_dq": {"gfx1250_long_causal_bshd": 0},
     "sdpa_gfx1250": {"fp32_wmma": 0},
-    "sdpa_gfx1250_prefill": {"aligned_causal": 0, "single_kv_tile": 0},
+    "sdpa_gfx1250_prefill": {"aligned_causal": 0, "single_kv_tile": 0, "carry_zero": 0},
 }
 
 

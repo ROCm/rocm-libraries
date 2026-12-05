@@ -3,6 +3,7 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -10,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
@@ -48,6 +50,7 @@ constexpr int64_t ALIGNED_CAUSAL_QUERY_TILE = 32;
 constexpr int64_t ALIGNED_CAUSAL_WIDTH = 256;
 constexpr std::string_view ALIGNED_CAUSAL_FIELD = "aligned_causal";
 constexpr std::string_view SINGLE_KV_TILE_FIELD = "single_kv_tile";
+constexpr std::string_view CARRY_ZERO_FIELD = "carry_zero";
 
 // The m32x8 performance family serves dense and compact ragged sequences.
 // Padding/used lengths need a tail fill absent from this algorithm; the broad
@@ -154,6 +157,55 @@ bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& bin
                requireTensor(context, binding.stats), binding.packed(), sizeof(float));
 }
 
+// Exact measured BSHD tuples. S4096, B2, GQA8 and 8K without Stats
+// deliberately remain on the incumbent until independently qualified.
+bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
+{
+    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS
+       || binding.sink != NO_SINK || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP
+       || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0
+       || binding.scaleSource != ScaleSource::BAKED
+       || launchScale(binding, std::nullopt, nullptr, 0, false) != 0x1.6a09e6p-4F)
+    {
+        return false;
+    }
+    const auto& q = requireTensor(context, binding.q);
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    const auto& o = requireTensor(context, binding.o);
+    const auto p = problemFor(q, k);
+    if(p.dataType != data_objects::DataType::BFLOAT16 || p.batch != 1 || p.numHeads != 32
+       || (p.numKvHeads != 8 && p.numKvHeads != 32) || p.seqLenQ != p.seqLenKv
+       || (binding.rightBound != 0 && binding.rightBound != UNBOUNDED))
+    {
+        return false;
+    }
+    if(p.seqLenQ == 2048)
+    {
+        if(p.numKvHeads != 32 || binding.rightBound != UNBOUNDED)
+        {
+            return false;
+        }
+    }
+    else if(p.seqLenQ != 8192 || binding.stats == NO_STATS)
+    {
+        return false;
+    }
+    const auto packed = [&](const auto& tensor, int64_t heads, int64_t width, int64_t bytes) {
+        const auto& dims = *tensor.dims();
+        const auto& strides = *tensor.strides();
+        return tensor.alignment() >= (width == 1 ? 4 : 16) && dims.Get(BATCH_AXIS) == 1
+               && dims.Get(HEAD_AXIS) == heads && dims.Get(SEQ_AXIS) == p.seqLenQ
+               && dims.Get(HEAD_DIM_AXIS) == width && strides.Get(HEAD_DIM_AXIS) == 1
+               && strides.Get(HEAD_AXIS) == width && strides.Get(SEQ_AXIS) == heads * width
+               && sequenceSpanFits(tensor, false, bytes);
+    };
+    return packed(q, 32, 128, 2) && packed(k, p.numKvHeads, 128, 2)
+           && packed(v, p.numKvHeads, 128, 2) && packed(o, 32, 128, 2)
+           && (binding.stats == NO_STATS
+               || packed(requireTensor(context, binding.stats), 32, 1, 4));
+}
+
 bool kernelMatches(const MatchContext& context,
                    const BoundTokens& bound,
                    const KernelDefinition& kernel)
@@ -231,6 +283,14 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
     const auto singleKvTile = integerMetadata(kernel, SINGLE_KV_TILE_FIELD).value_or(0);
+    const auto carryZero = integerMetadata(kernel, CARRY_ZERO_FIELD).value_or(0);
+    if(carryZero != 0
+       && (carryZero != 1 || *alignedCausal != 0 || singleKvTile != 0 || *tiles != 2
+           || integerMetadata(kernel, BLOCK_N_FIELD) != 128
+           || !matchesCarryZeroGraph(context, binding)))
+    {
+        return false;
+    }
     if(singleKvTile != 0)
     {
         const bool wide = problem.headDim == 256;
@@ -469,6 +529,60 @@ const flydsl_sdpa::HeadPadDispatchHandler& dispatchHandler()
 
 using Matchers = flydsl_sdpa::HeadPadMatchers<&graphMatches, &kernelMatches, &score>;
 } // namespace
+
+bool shouldPreferCarryZeroGfx1250Prefill(const MatchContext& context,
+                                        const std::vector<DescriptorSet>& sets)
+{
+    const auto bound = graphMatches(context);
+    if(!bound || !matchesCarryZeroGraph(context, flydslSdpaRdnaBinding(*bound)))
+    {
+        return false;
+    }
+    const auto binding = flydslSdpaRdnaBinding(*bound);
+    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    const int64_t causal = binding.rightBound == 0;
+    for(const auto& set : sets)
+    {
+        if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250_prefill")
+        {
+            continue;
+        }
+        for(const auto& pack : set.packs)
+        {
+            for(const auto& row : pack.kernels)
+            {
+                const auto is = [&](const char* key, int64_t expected) {
+                    const auto it = row.metadata.find(key);
+                    const auto* value
+                        = it == row.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
+                    return value && *value == expected;
+                };
+                if(!is("carry_zero", 1))
+                {
+                    continue;
+                }
+                const auto& arch = row.arch.empty() ? pack.arch : row.arch;
+                const auto dtype = row.metadata.find("dtype");
+                const auto* dt = dtype == row.metadata.end()
+                                     ? nullptr
+                                     : std::get_if<std::string>(&dtype->second);
+                if(dt && *dt == "bf16"
+                   && std::find(arch.begin(), arch.end(), "gfx1250") != arch.end()
+                   && is("head_dim", 128) && is("head_dim_v", 128) && is("head_dim_max", 128)
+                   && is("gqa_ratio", p.numHeads / p.numKvHeads) && is("causal", causal)
+                   && is("query_tiles", 2) && is("block_m", 256) && is("block_n", 128)
+                   && is("block_threads", 256) && is("has_sink", 0) && is("has_bias", 0)
+                   && is("has_dropout", 0)
+                   && (row.metadata.count("aligned_causal") == 0 || is("aligned_causal", 0))
+                   && (row.metadata.count("single_kv_tile") == 0 || is("single_kv_tile", 0)))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
 
 bool shouldPreferAlignedGfx1250Prefill(const MatchContext& context)
 {

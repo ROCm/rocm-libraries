@@ -104,6 +104,10 @@ void resetFlydslSdpaGfx1250ModuleCache();
 void registerFlydslSdpaGfx1250PrefillSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaGfx1250PrefillModuleCache();
+/// Only prefer the new route when this graph has a matching installed carry-zero row.
+bool shouldPreferCarryZeroGfx1250Prefill(
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
 /// Graph-only eligibility; callers must separately require an installed aligned object.
 bool shouldPreferAlignedGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 /// Ranking preference for the measured dense, unmasked BF16 BSHD prefill cohort.

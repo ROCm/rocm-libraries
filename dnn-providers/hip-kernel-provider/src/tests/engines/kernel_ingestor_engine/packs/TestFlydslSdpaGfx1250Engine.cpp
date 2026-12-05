@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Common.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
@@ -364,6 +365,56 @@ TEST(TestFlydslSdpaGfx1250Graph, WideSingleKvTileRequiresSingleQuery)
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
     spec.seqLenQ = 2;
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1;
+    spec.heads = 32;
+    spec.kvHeads = 8;
+    spec.seqLenQ = spec.seqLenKv = 8192;
+    spec.headDim = 128;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.statsSequenceMajor = true;
+    spec.scale = 0x1.6a09e6p-4F;
+    auto candidate = fastCandidate(spec);
+    candidate.metadata["carry_zero"] = int64_t{1};
+    std::vector<DescriptorSet> sets(1);
+    auto& set = sets.front();
+    set.engine.name = "hipkernel:flydsl_sdpa_gfx1250_prefill";
+    set.packs.resize(1);
+    auto& pack = set.packs.front();
+    pack.arch = {"gfx1250"};
+    const auto prefers = [&](const auto& graphSpec) {
+        const GraphFixture graph(buildFlydslSdpaRdnaGraph(graphSpec),
+                                 devicePropertiesFor("gfx1250"));
+        return shouldPreferCarryZeroGfx1250Prefill(graph.context(), sets);
+    };
+    EXPECT_FALSE(prefers(spec));
+    pack.kernels.resize(1);
+    auto& row = pack.kernels.front();
+    row.metadata = candidate.metadata;
+    row.metadata.erase("aligned_causal");
+    row.metadata["gqa_ratio"] = int64_t{1};
+    EXPECT_FALSE(prefers(spec));
+    row.metadata["gqa_ratio"] = int64_t{4};
+    EXPECT_TRUE(prefers(spec));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
+    auto nearMiss = spec;
+    nearMiss.layout = SdpaLayout::BHSD;
+    EXPECT_FALSE(prefers(nearMiss));
+    nearMiss = spec;
+    nearMiss.scale = 0.125F;
+    EXPECT_FALSE(prefers(nearMiss));
+    nearMiss = spec;
+    nearMiss.alignment[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    EXPECT_FALSE(prefers(nearMiss));
+    spec.stats = SdpaStats::NONE;
+    EXPECT_FALSE(prefers(spec));
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
 }
 

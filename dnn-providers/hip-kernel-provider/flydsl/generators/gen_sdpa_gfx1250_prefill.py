@@ -103,6 +103,7 @@ def _build_one(instance: Instance, dump_dir: Path) -> tuple[bytes, dict]:
         n_block=knobs["block_n"],
         aligned_causal=bool(knobs.get("aligned_causal", 0)),
         single_kv_tile=bool(knobs.get("single_kv_tile", 0)),
+        ring_head_carry=0 if knobs.get("carry_zero") else None,
     )
     for attribute, expected in (
         ("block_size", knobs["block_threads"]),
