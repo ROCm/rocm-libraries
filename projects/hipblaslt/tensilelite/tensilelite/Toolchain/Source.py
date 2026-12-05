@@ -26,15 +26,21 @@ import re
 import shutil
 
 from pathlib import Path
+from textwrap import shorten
 from timeit import default_timer as timer
-from typing import List, Union, NamedTuple
+from typing import List, NamedTuple, Sequence, Union
 
-from ..Common import print1, ensurePath
+from ..Common import print1, printWarning, ensurePath
 from ..Common.TimingInstrumentation import timing_context
 
 from .Component import Compiler, Bundler
 from .HelperKernelCache import HelperKernelCache
+from .HelperKernelChunks import compileHelperChunks, supportsChunkedCompile
 from .HelperKernelPch import HelperKernelPch
+
+# Whether this process has warned that a chunked helper compile failed where the one-piece
+# compile of the same source succeeded (see _warnChunkedCompileFallback).
+_chunkedCompileFallbackWarned = False
 
 class SourceToolchain(NamedTuple):
    compiler: Compiler
@@ -129,6 +135,47 @@ def _compileHelperSource(
         pch.discard(pchPath)
 
 
+def _compileHelperChunks(
+        compiler: Compiler,
+        pchPath: Union[Path, None],
+        includeDir: str,
+        cmdlineArchs: List[str],
+        chunkPaths: Sequence[Union[Path, str]],
+        objPath: str,
+    ) -> Union[Exception, None]:
+    """Compiles the chunks of the helper-kernel source (see HelperKernelChunks) into objPath.
+
+    Returns the error if that fails in any way (a compile error, a stale PCH, a driver whose
+    jobs are not the expected ones), else None: the caller then compiles the whole source in one
+    piece, which reports a real error in it as before.
+    """
+    try:
+        compileHelperChunks(
+            compiler, includeDir, cmdlineArchs[0], chunkPaths, objPath,
+            None if pchPath is None else str(pchPath)
+        )
+        return None
+    except Exception as err:
+        print1(f"# Helper kernel chunked compile failed, compiling in one piece: {err}")
+        return err
+
+
+def _warnChunkedCompileFallback(err: Exception):
+    """Warn, once per process, that the chunked compile failed where the one-piece compile of
+    the same source succeeded: the chunked path itself is broken (e.g. a driver whose `-###`
+    jobs changed shape), and every helper compile now runs in one piece. A real error in the
+    source fails both compiles, and the one-piece compile reports it."""
+    global _chunkedCompileFallbackWarned
+    if _chunkedCompileFallbackWarned:
+        return
+    _chunkedCompileFallbackWarned = True
+    reason = shorten(str(err).partition("\n")[0], width=160, placeholder="...")
+    printWarning(
+        "Helper kernels compiled in one piece: the chunked compile failed where the one-piece"
+        f" compile succeeded ({reason}). Later fallbacks in this process are not reported."
+    )
+
+
 def buildSourceCodeObjectFiles(
         compiler: Compiler,
         bundler: Bundler,
@@ -137,6 +184,7 @@ def buildSourceCodeObjectFiles(
         includeDir: Union[Path, str],
         kernelPath: Union[Path, str],
         cmdlineArchs: List[str],
+        chunkPaths: Sequence[Union[Path, str]] = (),
     ) -> List[str]:
     """Compiles a HIP source code file into a code object file.
 
@@ -149,6 +197,9 @@ def buildSourceCodeObjectFiles(
         tmpObjDir: The directory where HIP source object files are created.
         includeDir: The include directory path.
         kernelPath: The path to the kernel source file.
+        chunkPaths: The same kernels split into chunks (writeHelpers), compiled in parallel
+            instead of kernelPath when there are two or more; kernelPath is compiled if that
+            fails. Only for a single target (HelperKernelChunks.supportsChunkedCompile).
 
     Returns:
         List of paths to the created code objects.
@@ -165,14 +216,18 @@ def buildSourceCodeObjectFiles(
         coPathsRaw = []
         coPaths= []
 
-    # Try to restore pre-built code objects from the helper-kernel cache.
-    # On a hit we skip compilation/unbundling entirely and return early.
-    # The cache restore routes each file to its per-base subdir under destRoot.
-    with timing_context("python_kernel_build_src_co.cache_check"):
-        hit, coPaths = cache.restore(kernelPath, includeDir, cmdlineArchs, compiler, destRoot)
+    def restore(*, chunked):
+        with timing_context("python_kernel_build_src_co.cache_check"):
+            hit, paths = cache.restore(
+                kernelPath, includeDir, cmdlineArchs, compiler, destRoot, chunked=chunked
+            )
+        if hit:
+            print1(f"buildSourceCodeObjectFile time (s): {(timer()-start):3.2f}  [cache hit]")
+        return hit, paths
+
+    chunked = len(chunkPaths) >= 2 and supportsChunkedCompile(compiler, cmdlineArchs)
+    hit, coPaths = restore(chunked=chunked)
     if hit:
-        stop = timer()
-        print1(f"buildSourceCodeObjectFile time (s): {(stop-start):3.2f}  [cache hit]")
         return coPaths
 
     objPath = str(tmpObjDir / objFilename)
@@ -180,9 +235,23 @@ def buildSourceCodeObjectFiles(
     with timing_context("python_kernel_build_src_co.pch"):
         pchPath = pch.get(compiler, cmdlineArchs, includeDir)
     with timing_context("python_kernel_build_src_co.compile"):
-        _compileHelperSource(
-            compiler, pch, pchPath, str(includeDir), cmdlineArchs, str(kernelPath), objPath
-        )
+        chunkError = None
+        if chunked:
+            chunkError = _compileHelperChunks(
+                compiler, pchPath, str(includeDir), cmdlineArchs, chunkPaths, objPath
+            )
+            if chunkError is not None:
+                # Retry under the one-piece key, both for this lookup and the store on a miss.
+                hit, coPaths = restore(chunked=False)
+                if hit:
+                    _warnChunkedCompileFallback(chunkError)
+                    return coPaths
+        if not chunked or chunkError is not None:
+            _compileHelperSource(
+                compiler, pch, pchPath, str(includeDir), cmdlineArchs, str(kernelPath), objPath
+            )
+        if chunkError is not None:
+            _warnChunkedCompileFallback(chunkError)
 
     with timing_context("python_kernel_build_src_co.unbundle"):
         for target in bundler.targets(objPath):
