@@ -140,8 +140,12 @@ test_categories:
     # parallelize codegen and builds. 4 is what Math CI runs (tox default);
     # the 16 used by the FFM categories assumes one emulator per worker.
     parallel_workers: 4
+    # --client-timeout kills a hung client and fails its test. It is below the
+    # hw-common per-test timeout, which stops the test but leaves its client
+    # running on the GPU (ROCM-33651).
     pytest_args:
       - "--dist=worksteal"
+      - "--client-timeout=3600"
       - "--prebuilt-client={ROCM_PATH}/libexec/hipblaslt/tensilelite/tensilelite-client"
       - "--global-parameters=LibraryFormat='msgpack'"
       - "--tensile-options=--cxx-compiler,{ROCM_PATH}/bin/amdclang++"
