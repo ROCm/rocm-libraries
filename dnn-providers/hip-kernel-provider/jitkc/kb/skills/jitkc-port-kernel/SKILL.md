@@ -19,6 +19,9 @@ journal any finding the port produced (for example where it beat or lost to the 
 | what is baked vs runtime | template args / constexpr (HIP), `Constexpr` args or spec fields (FlyDSL, other DSLs) → jitkc knobs (`bucket`/`semantic`/`tuning`); runtime ints → params |
 | validity rules | `is_valid_spec`, static_asserts, host checks → constraints (knob/target-only) and applicability (per problem) |
 | launch geometry | host launch code → `launch.workgroup` (knobs only) and `launch.grid` (workgroups) |
+| host-side problem rewrites: a pointwise problem viewed as one long row, folded widths, channels-last operands staged through a transpose | the original's launch and plan path (the functions that build the launch problem from the caller's problem). Each rewrite is a port item, with a host test that checks the extents the kernel is bound with |
+| compile-time forms with no config field: variants chosen by arch, dtype or tile shape | `if constexpr` and template selection in the original's kernel entry and its host config resolver; search for functions that return a form or a count from (arch, tile). Each form is a port item even though no config string names it |
+| planner-derived counts: split count, blocks per unit, reduce lane groups, register sets | the original's planner functions. Port the function, not the value one measurement chose; a constant where the original derives a count is a gap until measured |
 | numerics | accumulation type, conversion points, rounding, fast-math, special values → keep identical |
 | fusion points | epilogue functors / prologue transforms → descriptor hooks |
 
@@ -53,6 +56,9 @@ escaping bodies without `jitkc.var`, `//` on device values. See pitfalls.md.
 
 ## 4. Verify in this order
 
+0. The original's selection log for the target shapes: per shape, the form, the problem view and the planner
+   counts it chose. Pin the same choices on the jitkc side; a comparison that does not pin them on both sides is
+   not a same-config comparison.
 1. Correctness against the oracle on every dtype and shape class (tails, padding, smallest shape).
 2. ISA parity on the inner loop: same matrix-op count per iteration, same load widths, comparable waits and
    barriers, no spills where the original has none: `isa_stats.py --diff orig.s port.s --text` (names differ;
