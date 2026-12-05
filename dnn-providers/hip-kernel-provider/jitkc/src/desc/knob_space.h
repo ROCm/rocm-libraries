@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -80,11 +81,11 @@ uint64_t filterSize(const std::vector<KnobAxis>& axes,
                     const std::vector<std::vector<std::vector<bool>>>& filter);
 
 // The structured diagnostic for a walk that reached its budget: names the descriptor, the target(s), the visited
-// nodes and the product, and the policy (a budget hit is a defect to root-cause).
+// nodes and the product (nullopt: past 2^64), and the policy (a budget hit is a defect to root-cause).
 std::string knobWalkBudgetDiagnostic(const Descriptor& d,
                                      const std::string& command,
                                      const std::vector<std::string>& targets,
                                      uint64_t visited,
-                                     uint64_t product);
+                                     std::optional<uint64_t> product);
 
 } // namespace jitkc::desc

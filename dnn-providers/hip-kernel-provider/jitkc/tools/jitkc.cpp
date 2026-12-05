@@ -1597,13 +1597,15 @@ int runHipdnn(const Args& a,
             });
         if(r.budgetHit)
         {
+            const std::optional<uint64_t> product
+                = counted ? std::optional<uint64_t>(total) : std::nullopt;
             return report(false,
                           {{"stage", "knob space"},
                            {"diagnostic",
                             jitkc::desc::knobWalkBudgetDiagnostic(
-                                jitkc::api::descriptorOf(k), "hipdnn", archs, r.visited, total)},
+                                jitkc::api::descriptorOf(k), "hipdnn", archs, r.visited, product)},
                            {"visited", r.visited},
-                           {"space", total}});
+                           {"space", counted ? json(total) : json(nullptr)}});
         }
         std::ranges::sort(found, [&](const Found& x, const Found& y) {
             return counted ? x.index < y.index : jitkc::desc::knobIndexLess(x.digits, y.digits);

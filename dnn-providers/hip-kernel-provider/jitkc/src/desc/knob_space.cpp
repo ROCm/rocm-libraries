@@ -481,7 +481,7 @@ std::string knobWalkBudgetDiagnostic(const Descriptor& d,
                                      const std::string& command,
                                      const std::vector<std::string>& targets,
                                      uint64_t visited,
-                                     uint64_t product)
+                                     std::optional<uint64_t> product)
 {
     std::string ts;
     for(const std::string& t : targets)
@@ -490,7 +490,8 @@ std::string knobWalkBudgetDiagnostic(const Descriptor& d,
     }
     return "knob space: the walk of descriptor '" + d.name + "' for " + ts + " ('jitkc " + command
            + "') stopped at its budget of " + std::to_string(visited)
-           + " visited nodes, in a space of " + std::to_string(product)
+           + " visited nodes, in a space of "
+           + (product ? std::to_string(*product) : std::string("more than 2^64"))
            + " points; a descriptor or jitkc defect to root-cause (kb/policy/memory.md): a "
              "constraint that "
              "prunes only late in the walk, or a catalog entry that leaves knobs unnamed. "

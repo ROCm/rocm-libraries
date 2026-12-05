@@ -11,7 +11,8 @@
 - kw_big (10^12 points): a target where no point is valid finishes at once; on a valid target the first points come
   at once; a walk that must visit too much stops at its budget with a structured diagnostic (flag and environment).
 - kw_huge (10^20 points, past 2^64; written at run time): hipdnn with a hipdnn.catalog filter ships the filtered
-  points in index order, ordered by their digits, with outside_catalog null; without a filter it is refused.
+  points in index order, ordered by their digits, with outside_catalog null; without a filter it is refused; its
+  budget diagnostic names a space of more than 2^64 points.
 
   python3 tests/robust/knob_walk.py <build-dir>
 """
@@ -210,6 +211,18 @@ def main():
             "kw_huge hipdnn: outside_catalog is null past 2^64",
             rc == 0 and "outside_catalog" in j and j["outside_catalog"] is None,
             j,
+        )
+        rc, j, err = run(
+            "hipdnn", hd, "-o", out, "--arch", "gfx942", "--walk-budget", "5"
+        )
+        check(
+            "kw_huge hipdnn --walk-budget 5: the budget diagnostic, space null",
+            rc == 1
+            and j.get("stage") == "knob space"
+            and "more than 2^64 points" in j.get("diagnostic", "")
+            and "space" in j
+            and j["space"] is None,
+            (rc, j, err),
         )
         del desc["hipdnn"]["catalog"]
         with open(hd, "w") as f:
