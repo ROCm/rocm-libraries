@@ -558,9 +558,11 @@ void expectStagedMatchesReference(const SdpaGraphSpec& spec, bool fast, bool cap
     const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec), packedArchDeviceProperties());
     const auto bound = matchesGraph(engine, fixture.context());
     ASSERT_TRUE(bound.has_value());
+    const auto& schema = loadedSet(engine.engineName).schema;
     std::optional<KernelDefinition> best;
-    for(const auto& kernel : stagedKernels(engine.engineName))
+    for(auto& kernel : stagedKernels(engine.engineName))
     {
+        fillStagedMetadataDefaults(kernel, schema);
         if(matchesKernel(engine, fixture.context(), kernel, *bound)
            && (!best.has_value() || kernel.priority > best->priority))
         {

@@ -101,8 +101,9 @@ off and does not require DVC artifacts for these two engines.
   Split outputs are normalized in FP32 before the merge, which combines
   them using their local softmax masses rather than summing numerators.
   The qualified B1/Hq32/Hkv8/Q1/KV2048/D128 BSHD decode schedule can use
-  2, 4, or 8 splits when the cap excludes the preferred 16. The qualified
-  Q32 schedule remains single-pass.
+  2, 4, or 8 splits when the cap excludes the preferred 16. Dense unmasked
+  BF16 BSHD B1/Hq32/Hkv8/Q32/KV8192/D128 uses four splits at 2,129,920
+  bytes, two at 1,064,960 bytes, and a single pass below that.
   It also serves the qualified D128 FP32 top-left causal prefill geometry
   (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
   prefix split and merge that stages the first partial in O. If the split

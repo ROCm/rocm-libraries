@@ -29,19 +29,20 @@ bool installedSupports(const PackSymbols& engine, const SdpaGraphSpec& spec)
     {
         for(const auto& descriptor : pack.kernels)
         {
-            const KernelDefinition kernel{descriptor.id,
-                                          pack.id,
-                                          pack.dispatchId,
-                                          descriptor.source,
-                                          descriptor.metadata,
-                                          descriptor.priority,
-                                          descriptor.arch.empty() ? pack.arch : descriptor.arch,
-                                          descriptor.originDirectory,
-                                          descriptor.name,
-                                          descriptor.treeRoot,
-                                          descriptor.sources,
-                                          nullptr,
-                                          nullptr};
+            KernelDefinition kernel{descriptor.id,
+                                    pack.id,
+                                    pack.dispatchId,
+                                    descriptor.source,
+                                    descriptor.metadata,
+                                    descriptor.priority,
+                                    descriptor.arch.empty() ? pack.arch : descriptor.arch,
+                                    descriptor.originDirectory,
+                                    descriptor.name,
+                                    descriptor.treeRoot,
+                                    descriptor.sources,
+                                    nullptr,
+                                    nullptr};
+            fillStagedMetadataDefaults(kernel, set.schema);
             if(matchesKernel(engine, graph.context(), kernel, *bound))
             {
                 return true;
