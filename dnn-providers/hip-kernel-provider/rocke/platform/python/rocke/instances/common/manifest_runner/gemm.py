@@ -50,8 +50,9 @@ def run_gemm_manifest_problem(
     allocates the output in the dtype ``args_signature`` declares, returns a
     ``reset_outputs`` that zeroes it when the manifest says ``c_accumulates``,
     and rounds an f32 output to the operand dtype on the host before checking
-    it. ``split_k > 1`` without ``c_accumulates`` is refused: several K-slices
-    can only share an output they add into.
+    it. ``split_k < 1``, and ``split_k > 1`` without ``c_accumulates``, are
+    refused (``helpers.manifest.require_gemm_split_k_fields``): several
+    K-slices can only share an output they add into.
     """
     from ....numeric import storage
 

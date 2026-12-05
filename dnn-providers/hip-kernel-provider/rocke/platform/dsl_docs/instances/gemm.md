@@ -142,7 +142,7 @@ Shipped tile geometries cover `64..256 x 64..256 x 16..128` with warp grids `1x1
 - requested epilogue is implemented;
 - scheduler and pipeline names are recognized.
 
-K is a runtime argument, so nothing checks it. The VGPR and direct-to-LDS loaders read whole `tile_k` tiles: with them, K must be a multiple of `tile_k` unless `pad_k` is set on the VGPR loader (`direct_to_lds=False`), and a multiple of `tile_k * split_k` with split-K. Any other K returns wrong results with no error.
+K is a runtime argument, so nothing checks it. The VGPR loader without `pad_k`, and the direct-to-LDS loader always (it has no K mask, so `is_valid_spec` refuses it with `pad_k`), read whole `tile_k` tiles: with them K must be a multiple of `tile_k`, and of `tile_k * split_k` with split-K. Any other K returns wrong results with no error. The TDM loader (`tdm=True`) clips its last tile to K; a no-GPU test checks that each TDM K loop reaches that tile, but no device test has run a ragged K with it yet.
 
 Validation is part of the performance story: many "optimizations" are illegal without preserving tile / atom / LDS invariants.
 

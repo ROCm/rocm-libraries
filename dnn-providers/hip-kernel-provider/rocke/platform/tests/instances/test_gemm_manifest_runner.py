@@ -345,15 +345,24 @@ class TestGemmManifestRunnerSplitK(unittest.TestCase):
         _packed, ptrs = make_args_fn(rt)
         self.assertEqual(len(rt._store[ptrs[2]]), 2 * M * N)
 
-    def test_split_k_without_an_accumulating_output_is_refused(self):
-        manifest = self._manifest("fp16")
-        manifest["c_accumulates"] = False
-        with self.assertRaisesRegex(
-            ValueError,
-            r"gemm manifest failed - split_k=4 with c_accumulates=False, "
-            r"expected c_accumulates=True",
+    def test_split_k_fields_that_cannot_launch_are_refused_when_read(self):
+        for split_k, c_accumulates, refusal in (
+            (0, True, r"gemm manifest failed - split_k=0, expected >= 1"),
+            (
+                4,
+                False,
+                r"gemm manifest failed - split_k=4 with c_accumulates=False, "
+                r"expected c_accumulates=True",
+            ),
         ):
-            run_gemm_manifest_problem(manifest, _SHAPE, True)
+            manifest = self._manifest("fp16")
+            manifest["split_k"] = split_k
+            manifest["c_accumulates"] = c_accumulates
+            with (
+                self.subTest(split_k=split_k, c_accumulates=c_accumulates),
+                self.assertRaisesRegex(ValueError, refusal),
+            ):
+                run_gemm_manifest_problem(manifest, _SHAPE, True)
 
 
 class TestGemmManifestSplitKFields(unittest.TestCase):
@@ -387,9 +396,7 @@ class TestGemmManifestSplitKFields(unittest.TestCase):
         manifest = self._manifest(split_k=8, c_accumulates=True)
         self.assertEqual((manifest["split_k"], manifest["c_accumulates"]), (8, True))
 
-    def test_split_k_fields_no_launch_can_run_are_refused(self):
-        # The runner refuses such fields when it reads them; the writer refuses
-        # to write them in the first place.
+    def test_split_k_fields_that_cannot_launch_are_refused_when_written(self):
         for split_k, refusal in (
             (0, r"gemm manifest failed - split_k=0, expected >= 1"),
             (
