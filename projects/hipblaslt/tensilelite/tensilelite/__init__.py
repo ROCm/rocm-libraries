@@ -26,6 +26,11 @@
 from __future__ import print_function
 from os import path
 
+# Reject a rocisa built from another source tree on its first import (looks nothing up now).
+from ._binding_check import install_rocisa_check as _install_rocisa_check
+_install_rocisa_check()
+del _install_rocisa_check
+
 # Compatibility generator version written to logic and configuration files.
 GENERATOR_VERSION = "5.0.0"
 __version__ = GENERATOR_VERSION
