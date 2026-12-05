@@ -59,12 +59,91 @@ float2 box_muller(unsigned int x, unsigned int y)
     float  u = fmaf(x, ROCRAND_2POW32_INV, ROCRAND_2POW32_INV);
     float  v = fmaf(y, ROCRAND_2POW32_INV_2PI, ROCRAND_2POW32_INV_2PI);
 
+#if defined(ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    float s;
+    float sn, cs;
+    #if defined(ROCRAND_FAST_INEXACT_BOX_MULLER) || defined(ROCRAND_FAST_INEXACT_BOX_MULLER_SINCOSF)
+    {
+        // Opt-in ROCRAND_FAST_INEXACT_BOX_MULLER: NOT the bits of the generic code. The raw
+        // v_log_f32 and v_sqrt_f32 with no correction steps, s = sqrt(-2 ln 2 * log2(u)) with
+        // one rounded constant.
+        const float l2 = __builtin_amdgcn_logf(u);
+        #if defined(ROCRAND_FAST_INEXACT_BOX_MULLER_SINCOSF)
+        // ROCRAND_FAST_INEXACT_BOX_MULLER_SINCOSF (implies ROCRAND_FAST_INEXACT_BOX_MULLER): sin and
+        // cos as the generic code computes them (__sincosf(v)), so the outputs are bit for bit those
+        // of the reference patch (sqrt_raw(-1.3862943611198906f * log2_raw(u)) times
+        // __sincosf(v)): within 2 ulp / 4.8e-7 of the generic code's result.
+        __sincosf(v, &sn, &cs);
+        #else
+        // v_sin_f32 / v_cos_f32 take their argument in turns, so they get (y + 1) * 2^-32 directly
+        // instead of 2 pi (y + 1) * 2^-32 times 1 / (2 pi). Checked on all 2^32 x and all 2^32 y
+        // (three partners each): within 2.9e-6 of the generic code's result, never a different
+        // sign, zero or non-finite value, and on average closer than the generic code to the
+        // formula evaluated exactly.
+        const float t = fmaf(y, ROCRAND_2POW32_INV, ROCRAND_2POW32_INV);
+        static_cast<void>(v); // not used on this path
+        sn = __builtin_amdgcn_sinf(t);
+        cs = __builtin_amdgcn_cosf(t);
+        #endif
+        s = __builtin_amdgcn_sqrtf(-1.3862943611198906f * l2);
+    }
+    #else
+    {
+        #pragma clang fp contract(off)
+        // logf(u) as the device library expands it, less its denormal-input scaling and its
+        // non-finite select: u = (x + 1) * 2^-32 lies in [2^-32, 1], always normal and finite.
+        const float l2 = __builtin_amdgcn_logf(u);
+        // sin and cos issued while the log is in flight (inside the priority window when
+        // ROCRAND_BOX_MULLER_SETPRIO is defined)
+        __sincosf(v, &sn, &cs);
+        // -2 folded into ln2's hi/lo parts: a power of two, so every step is the original
+        // times -2 exactly (no overflow or underflow in this range); only a zero's sign
+        // can differ (u == 1 gives +0 here, -0 before), and sqrt keeps it a zero.
+        const float ln2_hi = -2.0f * __int_as_float(0x3f317217);
+        const float ln2_lo = -2.0f * __int_as_float(0x3377d1cf);
+        // The library's round(lr + round(l2*lo + (l2*hi - lr))), lr = round(l2*hi), equals
+        // round(l2*hi + round(l2*lo)) bit for bit for every float l2 in [-32, -4.7e-10]
+        // (exhaustive check), the range v_log_f32 gives for u here;
+        // l2 == 0 (u == 1) gives a zero either way.
+        const float le = l2 * ln2_lo;
+        // sqrtf(q) as the compiler expands it (v_sqrt_f32 and the one-ulp fma correction),
+        // less its small-input scaling and its zero/inf class select: q = -2 ln u is in
+        // {+-0} U [1.1e-7, 44.4], where both are no-ops (checked for q = +-0 by hand).
+        const float q  = fmaf(l2, ln2_hi, le);
+        const float r  = __builtin_amdgcn_sqrtf(q);
+        const int   ri = __float_as_int(r);
+        const float sm = __int_as_float(ri - 1);
+        const float sp = __int_as_float(ri + 1);
+        const float rm = fmaf(-sm, r, q);
+        // e = sp*r - q is -rp exactly (the same rounding, mirrored), and +0 where rp is a zero.
+        const float e = fmaf(sp, r, -q);
+        // The same selection as integer adds on the bits: rm <= 0 and rp > 0 exclude each other
+        // (sm*r < sp*r), so s = sm + [!(0 >= rm)] + [rp > 0]. [rp > 0] is e's sign bit (e is never
+        // NaN or -0: sp is finite for every r here, including r = +-0); rm is NaN for r = +-0
+        // (sm = r - 1 is a NaN pattern), where !(0 >= rm) is true and s = r.
+        const unsigned int c1 = (0.0f >= rm) ? 0u : 1u;
+        s = __int_as_float((int)((unsigned int)(ri - 1) + (__float_as_uint(e) >> 31) + c1));
+    }
+    #endif
+    result.x = sn * s;
+    // cs * s as an fma with a -0 addend: the same bits as the product (-0 is the additive
+    // identity, the sign of a zero product included), but not an fmul, so the compiler
+    // does not pair it with sn * s into one packed v_pk_mul_f32 (slower here). The -0 comes
+    // from v_sad_u8 (0 + 0x80000000) so that it is not folded back into an fmul; it is
+    // loop-invariant and computed once.
+    result.y = fmaf(cs, s, __uint_as_float(__builtin_amdgcn_sad_u8(0u, 0u, 0x80000000u)));
+    #if defined(ROCRAND_BOX_MULLER_SETPRIO)
+    // Opt-in (not in the default build): rocrand_normal raised the priority before the
+    // XORWOW steps; set it back to 0 before returning.
+    __builtin_amdgcn_s_setprio(0);
+    #endif
+#elif defined(__HIP_DEVICE_COMPILE__)
     float s = sqrtf(-2.0f * logf(u));
-#ifdef __HIP_DEVICE_COMPILE__
     __sincosf(v, &result.x, &result.y);
     result.x *= s;
     result.y *= s;
 #else
+    float s  = sqrtf(-2.0f * logf(u));
     result.x = sinf(v) * s;
     result.y = cosf(v) * s;
 #endif
@@ -770,9 +849,18 @@ float rocrand_normal(rocrand_state_xorwow* state)
     {
         return bm_helper::get_float(state);
     }
-    auto   state1 = rocrand(state);
-    auto   state2 = rocrand(state);
-    float2 r      = rocrand_device::detail::normal_distribution2(state1, state2);
+    #if defined(ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH)
+    unsigned int state1, state2;
+        #if defined(ROCRAND_BOX_MULLER_SETPRIO) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    // Opt-in: priority 1 to break the TRANS convoy; box_muller sets it back to 0.
+    __builtin_amdgcn_s_setprio(1);
+        #endif
+    state->next2(state1, state2);
+    #else
+    auto state1 = rocrand(state);
+    auto state2 = rocrand(state);
+    #endif
+    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
     bm_helper::save_float(state, r.y);
     return r.x;
 }
@@ -795,8 +883,20 @@ float rocrand_normal(rocrand_state_xorwow* state)
 __forceinline__ __device__ __host__
 float2 rocrand_normal2(rocrand_state_xorwow* state)
 {
+#if defined(ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH)
+    unsigned int state1, state2;
+    state->next2(state1, state2);
+    #if defined(ROCRAND_BOX_MULLER_SETPRIO) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    // Opt-in: the XORWOW steps (integer work) at the caller's priority, the Box-Muller
+    // transform (transcendental work) at priority 1, so that a wave holding transcendental
+    // work is picked first and overlaps with other waves' generator steps; box_muller sets
+    // the priority back to 0.
+    __builtin_amdgcn_s_setprio(1);
+    #endif
+#else
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
+#endif
     return rocrand_device::detail::normal_distribution2(state1, state2);
 }
 
