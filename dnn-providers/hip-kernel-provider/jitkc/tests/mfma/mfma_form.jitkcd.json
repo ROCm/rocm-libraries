@@ -1,0 +1,20 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "mfma_form",
+  "std": "1",
+  "kernel": "mfma_form.jitkc",
+  "doc": "One std.mfma atom (or 2:4-sparse atom) on one wave: C = A B^T with A, B, C dense row-major; tests/test_mfma.cpp checks it against a CPU reference.",
+  "params": [
+    {"name": "a", "type": "ptr<i32,global>", "readonly": true, "doc": "A, (blocks * m) x k elements of the atom's type"},
+    {"name": "b", "type": "ptr<i32,global>", "readonly": true, "doc": "B stored transposed, (blocks * n) x k"},
+    {"name": "c", "type": "ptr<f32,global>", "doc": "C, (blocks * m) x n f32"}
+  ],
+  "knobs": [
+    {"name": "ab", "type": "enum", "role": "semantic", "default": "f16", "values": ["f16", "bf16", "f32", "xf32"]},
+    {"name": "shape", "type": "enum", "role": "semantic", "default": "32x32x8",
+     "values": ["32x32x8", "16x16x16", "32x32x4", "16x16x8", "32x32x16", "16x16x32", "32x32x2", "16x16x4", "4x4x4"]},
+    {"name": "sparse", "type": "int", "role": "semantic", "default": 0, "values": [0, 1], "doc": "1: mfma.sparse_atom (shape 16x16x32)"},
+    {"name": "pat", "type": "int", "role": "semantic", "default": 0, "values": [0, 1, 2], "doc": "sparse: the A nonzero positions (mfma_form.jitkc POS)"}
+  ],
+  "launch": {"workgroup": [64], "grid": [1]}
+}
