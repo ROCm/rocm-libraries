@@ -75,7 +75,11 @@ CLAIM_ACTS = (
     "clamp",
 )  # rotated as ACTS[k % 4] in the plan
 CLIPS = ("relu_lo0", "relu6", "clamp")  # F20 claimed clips
-PROBE_ACTS = ("relu_lo0p1", "leaky")
+PROBE_ACTS = (
+    "relu_lo0p1",
+    "leaky",
+)  # F20 variants at the probe placements (section 4.2)
+DECLINED_ACTS = ("leaky",)  # F20 variants no engine runs
 
 # Elements of x per case, by level (section 3). None: no ceiling.
 CEILINGS = {
@@ -250,7 +254,7 @@ def probe_reasons(c):
         why.append("F15 statistics in the io type")
     if c["comp"] != "float":
         why.append("F16 node compute type")
-    if c["act"] in PROBE_ACTS:
+    if c["act"] in DECLINED_ACTS:
         why.append(f"F20 {c['act']}")
     if c["topo"] == "relu" and c["inter_t"] != "float":
         why.append("F21 io-type intermediate")

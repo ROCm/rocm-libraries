@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "MIOPEN_ENGINE": [
       {
         "cases": [
           "s1_1d_i64_n2c16_bf16_cf_clamp",
@@ -38,7 +38,7 @@
         }
       }
     ],
-    "MIOPEN_ENGINE": [
+    "hipkernel:BatchnormInference": [
       {
         "cases": [
           "s1_1d_i64_n2c16_bf16_cf_clamp",
@@ -57,6 +57,7 @@
           "s1_2d_i16x16_n2c16_fp16_cl_relu",
           "s1_2d_i16x16_n2c16_fp16_cl_relu6",
           "s1_2d_i16x16_n2c16_fp32_cf_relu",
+          "s1_2d_i16x16_n2c16_fp32_cf_relu_lo0p1",
           "s1_2d_i16x16_n2c16_fp32_cl_relu",
           "s1_2d_i16x16_n2c16_fp32_cl_relu_lo0",
           "s1_3d_i8x8x8_n2c16_bf16_cf_clamp",

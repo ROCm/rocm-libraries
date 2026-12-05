@@ -4855,7 +4855,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1725598578,
         "inputs": {
@@ -4889,8 +4889,7 @@
             "hi": 1.0,
             "seed": 367147064
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {

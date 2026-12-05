@@ -12359,7 +12359,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 667700274,
         "inputs": {
@@ -12393,8 +12393,7 @@
             "hi": 1.0,
             "seed": 699177678
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
@@ -12546,7 +12545,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 538874638,
         "inputs": {
@@ -12580,8 +12579,7 @@
             "hi": 1.0,
             "seed": 1354559663
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
