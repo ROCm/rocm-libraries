@@ -1036,6 +1036,19 @@ class BatchnormAotPlan:
                 return offset, size
         raise KeyError(f"the plan has no workspace region {name!r}")
 
+    def memset_spans(self) -> tuple[tuple[int, int], ...]:
+        """The zero-fills the executor issues, ``(offset, bytes)`` in launch order: regions
+        of ``memsets`` that follow each other in the workspace are one fill, so a
+        read-once plan costs one memset launch, not one per exchange region."""
+        spans: list[list[int]] = []
+        for name in self.memsets:
+            offset, size = self.region(name)
+            if spans and spans[-1][0] + spans[-1][1] == offset:
+                spans[-1][1] += size
+            else:
+                spans.append([offset, size])
+        return tuple((offset, size) for offset, size in spans)
+
     def serialize(self) -> list[int]:
         """The plan as one integer sequence, the native pack's format."""
         out = [self.workspace_bytes, len(self.workspaces)]
