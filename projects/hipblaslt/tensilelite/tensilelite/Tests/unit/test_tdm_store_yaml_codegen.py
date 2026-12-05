@@ -26,7 +26,11 @@ _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 _WORKSPACE_ON_BUFFER_STORE_GROUPS = {("tdm_store_gfx1250.yaml", 22)}
 # The groups whose GSU>1 pass writes a workspace of another compute type than fp32, which the TDM block takes: every
 # kernel stores its workspace, MB, as one TDM block.
-_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23), ("tdm_store_gfx1250.yaml", 24)}
+_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23), ("tdm_store_gfx1250.yaml", 24), ("tdm_store_gfx1250.yaml", 25)}
+# The groups of an AdaptiveGemmGSUA kernel, whose GSU>1 pass also holds the MBSK store: its slots keep buffer_store,
+# to SrdTD.
+_GSUA_GROUPS = {("tdm_store_gfx1250.yaml", 25)}
+_TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
 
 
 @pytest.mark.parametrize("config, index", _GROUPS, ids=["%s:%u" % group for group in _GROUPS])
@@ -74,6 +78,7 @@ def test_every_tdm_store_configuration_generates(config, index):
       if workspaceOnBufferStore else []
     postGSU = [(writer.getKernelName(), writer.getSourceFileString()[1]) for writer in postGSU]
   assert kernels and len(results) == len(kernels)
+  dualPath = 0
   for kernel, (name, source, error) in zip(kernels, results):
     assert error == 0 and "tensor_store_from_lds" in source, (config, index, name, error)
     if kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
@@ -88,7 +93,12 @@ def test_every_tdm_store_configuration_generates(config, index):
       workspace = [block for key, block in _stores(source).items() if key[0].split("_")[-1] == "MB" and key[1] == "0"]
       assert workspace and all(len(block["then"]) == 1 and block["tdm"] == block["then"] for block in workspace), \
         (config, index, name)
+    # A kernel whose batch stores one element at a time holds the MB store alone.
+    if (config, index) in _GSUA_GROUPS and ("MBSK", "0") in _stores(source):
+      dualPath += 1
+      assert _stores(source)[("MBSK", "0")]["stores"] and _TD_STORE.search(source), (config, index, name)
   assert (config, index) not in _WORKSPACE_TDM_GROUPS or any(k.get("_TDMStoreWorkspace") for k in kernels), (config, index)
+  assert (config, index) not in _GSUA_GROUPS or dualPath, (config, index)
   assert not workspaceOnBufferStore or postGSU
   for name, source in postGSU:
     assert name.endswith(TDM_STORE_INST_SUFFIX) and "tensor_store_from_lds" in source, (config, index, name)

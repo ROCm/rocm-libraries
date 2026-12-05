@@ -918,3 +918,38 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [127, 127, 1, 1024]
           - Exact: [128, 125, 2, 2048, 136, 136, 2048, 2048]
+  ########################################
+  # AdaptiveGemmGSUA at GlobalSplitU=-1 MultipleBuffer: the GSU>1 pass holds the store of each
+  # algorithm it picks at run time, MB and MBSK. The MultipleBuffer slice of MB goes through the
+  # workspace TDM block, one TDM block in place of its cascade, while the MultipleBufferSingleKernel
+  # slots of MBSK keep buffer_store. The K=512 sizes on few tiles run GSU > 1.
+  ########################################
+  -
+    - *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 1, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 4, 2, 2, 2]
+          - [16, 16, 32, 1, 1, 8, 2, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - AdaptiveGemmGSUA: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 64, 1, 512]
+          - Exact: [255, 64, 1, 512]
+          - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
