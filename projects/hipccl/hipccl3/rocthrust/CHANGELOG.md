@@ -9,6 +9,11 @@ Documentation for rocThrust available at
 
 * gfx1251 support.
 
+### Resolved issues
+
+* Fixed `thrust::normal_distribution` failing to compile when constructed in HIP device code. HIP builds now use the
+  `erfcinv`-based sampler again, as in rocThrust 4.7.0.
+
 ## rocThrust 5.1.0 for ROCm 10.3.0
 
 ### Added
