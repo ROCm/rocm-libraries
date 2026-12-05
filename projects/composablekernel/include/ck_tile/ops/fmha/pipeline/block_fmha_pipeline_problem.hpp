@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/block/block_attention_activation_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_kvcache_layout_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_rotary_embedding.hpp"
 #include "ck_tile/ops/fmha/pipeline/tile_fmha_traits.hpp"
@@ -125,6 +126,7 @@ struct BlockFmhaPipelineProblem
     static constexpr index_t kBlockPerCu    = Traits::kBlockPerCu;
     static constexpr bool kHasSink          = Traits::kHasSink;
     static constexpr bool kStoreMaxLogits   = Traits::kStoreMaxLogits;
+    static constexpr auto Activation        = detail::fmha_activation_v<Traits>;
 
     // Only TileFmhaMergeHeadsTraits sets it; other traits leave it false.
     static constexpr bool kMergeNumHeadGroupsSeqLenQ = kTraitsMergeNumHeadGroupsSeqLenQ<Traits>;
