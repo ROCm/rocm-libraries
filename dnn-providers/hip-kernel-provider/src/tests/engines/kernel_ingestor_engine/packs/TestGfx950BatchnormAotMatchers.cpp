@@ -710,7 +710,8 @@ struct ResidentCtas
 
 /// Every golden problem as a hipDNN graph: the graph matcher refuses exactly the problems the
 /// contract refuses, and over the catalog of the problem's dtype the kernel matcher serves
-/// exactly what the adapter serves; the best score goes to the first serving instance.
+/// exactly what the adapter serves; the best score goes to the instance the adapter's static
+/// default order picks.
 template <typename Vectors>
 void expectKernelMatchersServeWhatTheAdapterServes(const PackSymbols& pack, uint8_t packBase)
 {
@@ -759,7 +760,6 @@ void expectKernelMatchersServeWhatTheAdapterServes(const PackSymbols& pack, uint
         ASSERT_EQ(std::string_view(row.served).size(), kernels.size());
         double best = -1.0;
         std::optional<size_t> bestIndex;
-        std::optional<size_t> first;
         for(size_t i = 0; i < kernels.size(); ++i)
         {
             const bool matches = matchesKernel(pack, fixture.context(), kernels[i], *bound);
@@ -770,7 +770,6 @@ void expectKernelMatchersServeWhatTheAdapterServes(const PackSymbols& pack, uint
             if(matches)
             {
                 ++served;
-                first = first.value_or(i);
                 if(score > best)
                 {
                     best = score;
@@ -778,7 +777,8 @@ void expectKernelMatchersServeWhatTheAdapterServes(const PackSymbols& pack, uint
                 }
             }
         }
-        EXPECT_EQ(bestIndex, first) << support::describe(p);
+        EXPECT_EQ(bestIndex ? static_cast<int64_t>(*bestIndex) : int64_t{-1}, row.best)
+            << support::describe(p);
     }
     EXPECT_GT(served, 0U);
     EXPECT_LT(ambiguous, Vectors::servedMatrix().size() / 4);

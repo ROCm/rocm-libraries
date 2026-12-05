@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -14,6 +16,7 @@
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/BatchnormAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/BatchnormAotOrder.hpp"
 
 /// @file BatchnormAotTestCatalog.hpp
 /// The golden vectors of the batchnorm AOT engines (Gfx950Batchnorm{Infer,FwdTrain,Bwd}
@@ -157,6 +160,54 @@ inline uint64_t foldDigests(const std::vector<uint64_t>& digests)
         hash = bn::foldWord(hash, digest);
     }
     return hash;
+}
+
+/// The engine's score of every entry of @p entries on @p problem (nullopt when it does not
+/// serve): priority 0 plus the static order model plus the tie-break by the catalog order (one
+/// minus the place of the label among the sorted labels of the pack's primaries over their count
+/// plus one), as the native score computes it.
+inline std::vector<std::optional<double>> orderScores(const std::vector<Entry>& entries,
+                                                      bn::Op op,
+                                                      const bn::Problem& problem,
+                                                      const bn::LabelOf& labels,
+                                                      const bn::CapacityOf& capacity)
+{
+    std::vector<std::string> primaries;
+    for(const auto& entry : entries)
+    {
+        if(entry.instance && entry.instance->helper == 0)
+        {
+            primaries.push_back(entry.label);
+        }
+    }
+    std::sort(primaries.begin(), primaries.end());
+    std::vector<std::optional<double>> out;
+    for(const auto& entry : entries)
+    {
+        const auto result
+            = bn::instancePlan(*entry.instance, op, problem, bn::GFX950, labels, capacity);
+        if(!result.plan)
+        {
+            out.emplace_back(std::nullopt);
+            continue;
+        }
+        const auto place = static_cast<double>(
+            std::lower_bound(primaries.begin(), primaries.end(), entry.label) - primaries.begin());
+        const double order = 1.0 - place / static_cast<double>(primaries.size() + 1);
+        const double model
+            = bn::orderScore(op, bn::orderFeatures(*entry.instance, problem, *result.plan));
+        out.emplace_back(0.0 + model + bn::ORDER_TIE_WEIGHT * order);
+    }
+    return out;
+}
+
+/// The IEEE-754 bit pattern of @p value (the vectors' scoreDigest folds these).
+inline uint64_t doubleBits(double value)
+{
+    uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value));
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
 }
 
 /// The labels of a HelperRow, split at ';'.

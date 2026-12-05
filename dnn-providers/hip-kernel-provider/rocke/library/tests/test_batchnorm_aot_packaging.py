@@ -957,3 +957,186 @@ def test_corpus_rows_are_served(row, variant):
     )
     assert candidates, problem
     assert not any(s.helper for s in candidates)
+
+
+# ---------------------------------------------------------------------------
+# Geometry ranks
+# ---------------------------------------------------------------------------
+
+
+def _plan_families(specs):
+    return [s for s in specs if s.kernel_family in ("split", "nhwc", "ro")]
+
+
+def test_the_catalog_offers_a_plan_kernel_once_per_geometry_rank(op, specs):
+    catalog = bn.batchnorm_aot_catalog(specs)
+    by_label = {}
+    for spec in catalog:
+        by_label.setdefault((spec.dtype, spec.label, spec.out_dtype), []).append(spec)
+    for spec in specs:
+        entries = by_label[(spec.dtype, spec.label, spec.out_dtype)]
+        count = bn.geom_rank_count(spec)
+        assert [e.geom_rank for e in entries] == list(range(count))
+        assert entries[0] == spec
+        if spec.helper or spec.kernel_family not in ("split", "nhwc", "ro"):
+            assert count == 1
+        elif spec.role == bn.ROLE_FUSED:
+            assert count == 1
+        else:
+            assert count == bn.GEOM_RANKS
+    assert len({s.instance_id for s in catalog}) == len(catalog)
+    for spec in catalog:
+        ok, why = bn.supports_batchnorm_aot(spec)
+        assert ok, (spec.label, spec.geom_rank, why)
+    # Rank 0 keeps the id the instance had before the rank existed.
+    assert [s.instance_id for s in catalog if s.geom_rank == 0] == [
+        s.instance_id for s in specs
+    ]
+
+
+def test_every_rank_runs_the_same_kernel(op, specs):
+    for spec in bn.batchnorm_aot_catalog(specs):
+        base = replace(spec, geom_rank=0).with_instance_id()
+        assert spec.label == base.label
+        assert spec.dtype == base.dtype and spec.block_size == base.block_size
+        if spec.geom_rank:
+            assert spec.instance_id != base.instance_id
+
+
+def test_a_geometry_rank_beyond_the_kernels_ranks_is_not_supported(op, specs):
+    spec = next(s for s in _plan_families(specs) if not s.helper)
+    beyond = replace(spec, geom_rank=bn.geom_rank_count(spec)).with_instance_id()
+    ok, why = bn.supports_batchnorm_aot(beyond)
+    assert not ok and "geom_rank" in why
+    flat = next(s for s in specs if s.kernel_family in ("dyn", "flat", "bwd", "mcw"))
+    ok, _ = bn.supports_batchnorm_aot(replace(flat, geom_rank=1).with_instance_id())
+    assert not ok
+
+
+def test_rank_zero_is_the_plan_the_kernel_always_ran(op, specs):
+    """The plan of a catalog instance at rank 0 is the spec's own; the ranks that serve are
+    different geometries."""
+    checked = 0
+    for layout in ("NCHW", "NHWC"):
+        problem = _problem(op, layout=layout, n=32, c=256, h=28, w=28)
+        for spec in _plan_families(specs):
+            if spec.helper or spec.dtype != "fp16" or spec.layout != layout:
+                continue
+            plans = []
+            for entry in bn.batchnorm_aot_catalog([spec]):
+                plan, _ = bn.batchnorm_aot_plan(entry, problem, max_resident=2048)
+                plans.append(plan)
+            if plans[0] is None:
+                assert all(p is None for p in plans)
+                continue
+            checked += 1
+            base, _ = bn.batchnorm_aot_plan(spec, problem, max_resident=2048)
+            assert plans[0].digest() == base.digest()
+            served = [p for p in plans if p is not None]
+            assert len({p.digest() for p in served}) == len(served)
+    assert checked > 0
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [dict(n=1, c=4, h=2, w=2), dict(n=2, c=64, h=7, w=7), dict(n=8, c=96, h=9, w=5)],
+)
+def test_the_ranks_a_kernel_serves_are_a_prefix(op, specs, shape):
+    for layout in ("NCHW", "NHWC"):
+        problem = _problem(op, layout=layout, **shape)
+        for spec in _plan_families(specs):
+            if spec.helper or spec.dtype != "fp16" or spec.layout != layout:
+                continue
+            served = [
+                bn.batchnorm_aot_serves(entry, problem, max_resident=2048)[0]
+                for entry in bn.batchnorm_aot_catalog([spec])
+            ]
+            assert served == sorted(served, reverse=True), (spec.label, shape)
+
+
+# ---------------------------------------------------------------------------
+# The static default order
+# ---------------------------------------------------------------------------
+
+_ORDER_PROBLEMS = {
+    "infer": [
+        dict(n=1, c=64, h=28, w=28),
+        dict(n=8, c=2048, h=20, w=20),
+        dict(n=64, c=256, h=24, w=24, layout="NHWC"),
+    ],
+    "fwd_train": [
+        dict(n=8, c=64, h=28, w=28),
+        dict(n=128, c=320, h=8, w=8),
+        dict(n=16, c=512, h=65, w=65),
+        dict(n=16, c=128, h=30, w=30, layout="NHWC"),
+    ],
+    "bwd": [
+        dict(n=8, c=64, h=28, w=28),
+        dict(n=128, c=184, h=16, w=16, saved=False),
+        dict(n=16, c=512, h=65, w=65),
+        dict(n=16, c=128, h=30, w=30, layout="NHWC"),
+    ],
+}
+
+
+def test_the_order_model_files_state_their_features(op):
+    from dispatch import batchnorm_default_order as order
+
+    model = order.load_model(ARCH, op)
+    assert tuple(model["features"]) == order.FEATURES
+    assert model["op"] == op and len(model["trees"]) > 0
+    for tree in model["trees"]:
+        n = len(tree["feature"])
+        assert all(len(tree[k]) == n for k in ("threshold", "left", "right", "value"))
+        for i in range(n):
+            if tree["feature"][i] >= 0:
+                assert tree["feature"][i] < len(order.FEATURES)
+                assert 0 < tree["left"][i] < n and 0 < tree["right"][i] < n
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_the_default_order_ranks_the_serving_instances(op, specs, index):
+    problems = _ORDER_PROBLEMS[op]
+    if index >= len(problems):
+        pytest.skip("fewer problems for this engine")
+    problem = _problem(op, **problems[index])
+    catalog = [
+        s
+        for s in bn.batchnorm_aot_catalog(specs)
+        if s.dtype == problem.dtype and s.out_dtype == problem.out_dtype
+    ]
+    scores = bn.batchnorm_aot_default_scores(problem, catalog, max_resident=2048)
+    ordered = bn.batchnorm_aot_default_order(problem, catalog, max_resident=2048)
+    serving = [s for s, sc in zip(catalog, scores) if sc is not None]
+    assert serving and sorted(map(id, ordered)) == sorted(map(id, serving))
+    live = [sc for sc in scores if sc is not None]
+    assert all(0.0 < sc <= 1.0 + 1e-6 for sc in live)
+    assert scores[catalog.index(ordered[0])] == max(live)
+    # No helper ever serves, and a non-serving instance has no score.
+    assert all(not s.helper for s in ordered)
+    for spec, sc in zip(catalog, scores):
+        assert (sc is not None) == bn.batchnorm_aot_serves(
+            spec, problem, max_resident=2048
+        )[0]
+
+
+def test_the_default_order_features_are_the_plans(op, specs):
+    from dispatch import batchnorm_default_order as order
+
+    problem = _problem(op, n=32, c=256, h=28, w=28)
+    for spec in bn.batchnorm_aot_catalog(specs):
+        if spec.helper or spec.dtype != "fp16" or spec.layout != "NCHW":
+            continue
+        plan, _ = bn.batchnorm_aot_plan(spec, problem, max_resident=2048)
+        if plan is None:
+            continue
+        features = order.order_features(spec, problem, plan)
+        assert len(features) == len(order.FEATURES)
+        named = dict(zip(order.FEATURES, features))
+        assert named["geomRank"] == spec.geom_rank
+        assert named["nSteps"] == plan.launches
+        assert named["blockMain"] == plan.steps[-1].block
+        assert named["workspace"] == plan.workspace_bytes
+        assert named["fills"] == len(plan.memset_spans())
+        assert named["M"] == 32 * 28 * 28 and named["C"] == 256
+        assert all(isinstance(f, int) for f in features)

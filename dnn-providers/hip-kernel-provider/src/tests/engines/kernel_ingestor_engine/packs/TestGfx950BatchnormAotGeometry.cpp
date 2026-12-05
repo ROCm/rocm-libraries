@@ -21,7 +21,7 @@
  *        and hipkernel:Gfx950BatchnormBwdAot against the rocKE adapter's own
  *        (rocke/library/builders/common/batchnorm.py, batchnorm_aot_plan): every shipped catalog
  *        instance on every golden problem, plan for plan by digest (and one of each kind in
- *        full), the contract's refusals by reason, each primary's helper kernels and the kernel
+ *        full), the static default order's scores bit for bit, the contract's refusals by reason, each primary's helper kernels and the kernel
  *        argument order of each kernel kind. The vectors are Gfx950Batchnorm*TestVectors.hpp,
  *        written by IngestorGenerator's make_bn_aot_test_vectors.py. Host-only.
  */
@@ -96,6 +96,24 @@ size_t expectPlansMatchTheAdapter(bn::Op op)
             }
         }
         EXPECT_EQ(support::foldDigests(digests), row.digest) << support::describe(problem);
+        // The static default order: the scores are the adapter's bit for bit, so is the best.
+        const auto scores = support::orderScores(entries, op, problem, labels[dtype], capacity);
+        std::vector<uint64_t> bits;
+        int64_t best = -1;
+        for(size_t i = 0; i < scores.size(); ++i)
+        {
+            if(!scores[i])
+            {
+                continue;
+            }
+            bits.push_back(support::doubleBits(*scores[i]));
+            if(best < 0 || *scores[i] > *scores[static_cast<size_t>(best)])
+            {
+                best = static_cast<int64_t>(i);
+            }
+        }
+        EXPECT_EQ(support::foldDigests(bits), row.scoreDigest) << support::describe(problem);
+        EXPECT_EQ(best, row.best) << support::describe(problem);
     }
     return compared;
 }

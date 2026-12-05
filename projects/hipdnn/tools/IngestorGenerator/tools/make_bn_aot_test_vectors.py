@@ -13,7 +13,9 @@ fixed, seeded set of problems, and writes, for the C++ tests:
 * every catalog instance's KMD metadata, as the descriptor states it;
 * the problems (a sample of the corpus, seeded odd shapes and the contract's refusals), each with
   the problem-level refusal reason ("" when none), the instances of its dtype that serve it and one
-  digest folding the digest (``BatchnormAotPlan.digest``) of each one's plan;
+  digest folding the digest (``BatchnormAotPlan.digest``) of each one's plan, a digest folding the
+  scores (``batchnorm_aot_default_scores``, the static default order) of the served ones as IEEE
+  doubles and the index of the instance that scores highest;
 * the helper kernels of every primary instance, by label, in launch order;
 * the kernel argument order of every kernel kind (``ARG_ORDER``);
 * a few plans in full (``BatchnormAotPlan.serialize``), one of each kind, so a mismatch can be
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import struct
 import sys
 from pathlib import Path
 
@@ -290,6 +293,11 @@ def _fold(digests) -> int:
     return h
 
 
+def _double_bits(value: float) -> int:
+    """The IEEE-754 binary64 pattern of ``value`` as an unsigned word."""
+    return struct.unpack("<Q", struct.pack("<d", value))[0]
+
+
 def _cpp_int(value: int) -> str:
     """A 64-bit word as a C++ int64 literal (the plan hashes enter as unsigned words)."""
     value &= 0xFFFFFFFFFFFFFFFF
@@ -315,7 +323,7 @@ def render(specs, problems) -> str:
     cpp_namespace = namespace(arch, op)
     by_dtype = {dtype: [s for s in specs if s.dtype == dtype] for dtype in _cfg.DTYPES}
     index_of = {
-        (s.dtype, s.label): i
+        (s.dtype, s.label, s.geom_rank): i
         for dtype in by_dtype
         for i, s in enumerate(by_dtype[dtype])
     }
@@ -324,6 +332,9 @@ def render(specs, problems) -> str:
     for index, problem in enumerate(problems):
         served, digests = [], []
         refusal = adapter.problem_refusal(problem, arch)
+        scores = adapter.batchnorm_aot_default_scores(
+            problem, by_dtype[problem.dtype], max_resident=RO_CAPACITY
+        )
         for spec in by_dtype[problem.dtype]:
             plan, _ = adapter.batchnorm_aot_plan(
                 spec, problem, max_resident=RO_CAPACITY
@@ -339,14 +350,26 @@ def render(specs, problems) -> str:
                 plan.stats_launches > 0,
                 bool(plan.memsets),
                 plan.launches,
+                spec.geom_rank > 0,
             )
             if kind not in full:
                 full[kind] = (
                     index,
-                    index_of[(spec.dtype, spec.label)],
+                    index_of[(spec.dtype, spec.label, spec.geom_rank)],
                     plan.serialize(),
                 )
-        rows.append((index, "".join(served), digests, refusal))
+        live = [(sc, i) for i, sc in enumerate(scores) if sc is not None]
+        best = max(live, key=lambda p: (p[0], -p[1]))[1] if live else -1
+        rows.append(
+            (
+                index,
+                "".join(served),
+                digests,
+                refusal,
+                _fold(_double_bits(sc) for sc, _ in live),
+                best,
+            )
+        )
 
     string_fields = _string_fields()
     out = [
@@ -459,24 +482,29 @@ def render(specs, problems) -> str:
         "/// One problem; refusal is the contract's reason (empty when the problem is within it);",
         "/// served has one character per catalogInstances() entry of its dtype, in catalog",
         "/// order ('1' served), and digest folds the plan digest of each served one, in that",
-        "/// order, with FNV-1a 64 (each as 8 little-endian bytes).",
+        "/// order, with FNV-1a 64 (each as 8 little-endian bytes). scoreDigest folds, the same way, the",
+        "/// bit pattern of the static-default-order score of each served instance and best is the",
+        "/// catalog index of the highest score (the first of equal ones), -1 when none serves.",
         "struct ServedRow",
         "{",
         "    ProblemValues problem;",
         "    const char* refusal;",
         "    const char* served;",
         "    uint64_t digest;",
+        "    uint64_t scoreDigest;",
+        "    int64_t best;",
         "};",
         "",
         "inline const std::vector<ServedRow>& servedMatrix()",
         "{",
         "    static const std::vector<ServedRow> s_rows{",
     ]
-    for index, served, digests, refusal in rows:
+    for index, served, digests, refusal, score_digest, best in rows:
         values = ", ".join(str(v) for v in _problem_values(problems[index]))
         reason = refusal.replace("\\", "\\\\").replace('"', '\\"')
         out.append(
-            f'        {{{{{values}}}, "{reason}", "{served}", {_fold(digests)}ULL}},'
+            f'        {{{{{values}}}, "{reason}", "{served}", {_fold(digests)}ULL, '
+            f"{score_digest}ULL, {best}}},"
         )
     out += [
         "    };",
@@ -540,7 +568,7 @@ def main(argv=None) -> int:
             if spec.instance_id not in seen:
                 seen.add(spec.instance_id)
                 specs.append(spec)
-    specs.sort(key=lambda s: (_cfg.DTYPES.index(s.dtype), s.label))
+    specs.sort(key=lambda s: (_cfg.DTYPES.index(s.dtype), s.label, s.geom_rank))
     problems = synthetic_problems(args.op)
     args.output.write_text(render(specs, problems), encoding="utf-8", newline="")
     print(f"{len(specs)} instances, {len(problems)} problems written to {args.output}")

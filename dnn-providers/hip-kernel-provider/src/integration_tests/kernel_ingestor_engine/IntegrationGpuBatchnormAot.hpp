@@ -49,6 +49,7 @@ using namespace hipdnn_test_sdk::utilities;
 namespace ingestor = hipdnn_plugin_sdk::ingestor;
 
 inline constexpr const char* KERNEL_FAMILY_KNOB = "kernel_family";
+inline constexpr const char* GEOM_RANK_KNOB = "geom_rank";
 
 /// How a graph spells its operands. Inference: the inverse-std node or the variance + epsilon
 /// node. Forward training: running statistics and the saved pair in each combination.
@@ -503,13 +504,18 @@ protected:
                         const std::string& family,
                         unsigned int seed,
                         IsolatedLogRecorder& recorder,
-                        std::string& selected)
+                        std::string& selected,
+                        int64_t geomRank = -1)
     {
         auto built = buildBatchnormGraph(testCase);
         std::vector<KnobSetting> knobs;
         if(!family.empty())
         {
             knobs.emplace_back(KERNEL_FAMILY_KNOB, familyOrdinal(family));
+        }
+        if(geomRank >= 0)
+        {
+            knobs.emplace_back(GEOM_RANK_KNOB, geomRank);
         }
         recorder.clearLogs();
         const auto error = tryBuild(*built.graph, knobs);
@@ -564,6 +570,34 @@ protected:
                     << testCase.name << ": the plan pinned to " << family << " built with "
                     << selected;
                 std::cout << "BN_RAN " << testCase.name << " " << family << '\n';
+            }
+        }
+
+        // The geometry ranks: a split, NHWC or read-once kernel is offered at its three best
+        // geometries; each one that serves the case runs to the CPU reference's result. A rank
+        // a kernel has no geometry for is refused, not an error.
+        for(const auto& family : Traits::families())
+        {
+            if(family != "split" && family != "nhwc" && family != "ro")
+            {
+                continue;
+            }
+            for(int64_t rank = 1; rank < 3; ++rank)
+            {
+                const auto error
+                    = runPlan(testCase, family, 29, capture.recorder(), selected, rank);
+                ASSERT_FALSE(HasFailure()) << "family " << family << " rank " << rank;
+                if(!error.empty())
+                {
+                    std::cout << "BN_REFUSED " << testCase.name << " " << family << " rank " << rank
+                              << " " << error << '\n';
+                    continue;
+                }
+                EXPECT_EQ(familyOfKernel(selected), family)
+                    << testCase.name << ": the plan pinned to " << family << " rank " << rank
+                    << " built with " << selected;
+                std::cout << "BN_RAN " << testCase.name << " " << family << " rank " << rank
+                          << '\n';
             }
         }
     }

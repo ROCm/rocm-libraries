@@ -17,6 +17,7 @@ sys.path.insert(0, str(_TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import enumerate_bn_aot_instances as tool  # noqa: E402
+import make_bn_aot_config as _cfg  # noqa: E402
 import launch_surface  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
@@ -117,11 +118,38 @@ def test_the_lists_split_the_catalog_by_dtype(op, specs):
         path = _CONFIGS / tool.INSTANCE_LIST.format(arch="gfx950", op=op, dtype=dtype)
         records = json.loads(path.read_text())["instances"]
         assert all(r["dtype"] == dtype for r in records)
-        # primaries first, then helpers, each by label
-        keys = [(r.get("helper", 0), r["label"]) for r in records]
+        # primaries first, then helpers, each by label and geometry rank
+        keys = [
+            (r.get("helper", 0), r["label"], r.get("geom_rank", 0)) for r in records
+        ]
         assert keys == sorted(keys)
         total += len(records)
-    assert total == len(specs)
+    # The shipped catalog offers a kernel once per geometry rank.
+    assert total == len(_cfg._adapter().batchnorm_aot_catalog(specs))
+
+
+def test_the_split_nhwc_and_read_once_kernels_are_listed_at_every_geometry_rank(
+    op, specs
+):
+    adapter = _cfg._adapter()
+    listed = {}
+    for dtype in tool.DTYPES:
+        path = _CONFIGS / tool.INSTANCE_LIST.format(arch="gfx950", op=op, dtype=dtype)
+        for record in json.loads(path.read_text())["instances"]:
+            listed.setdefault(record["label"], []).append(record.get("geom_rank", 0))
+    ranked = 0
+    for spec in specs:
+        want = list(range(adapter.geom_rank_count(spec)))
+        assert sorted(listed[spec.label]) == want, spec.label
+        ranked += len(want) > 1
+    # The engines have plan families (split, NHWC, read-once) to rank, except inference
+    # (NHWC only).
+    assert ranked > 0
+    assert all(
+        s.geom_rank == 0
+        for s in specs
+        if s.helper or s.kernel_family not in ("split", "nhwc", "ro")
+    )
 
 
 def test_check_mode_passes_on_the_committed_lists(capsys):
