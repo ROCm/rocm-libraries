@@ -1200,6 +1200,38 @@ TEST_F(PrecondItilu0, stopping_criterion_with_unreachable_tolerance)
     }
 }
 
+// The stopping criteria without any norm option are evaluated on the residual (not logged),
+// and no option at all runs the requested number of sweeps, for every algorithm.
+TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
+{
+    for(const auto alg : algorithms)
+    {
+        for_all_types([&](auto tag) {
+            using T = decltype(tag);
+            SCOPED_TRACE("alg " + std::to_string(alg));
+            const auto a = make_band_matrix<T>(40, 2);
+            for(const rocsparse_int options : {stopping, stopping | history_opt})
+            {
+                SCOPED_TRACE("options " + std::to_string(options));
+                itilu0_run<T> r;
+                r.prepare(handle, alg, a, options, 200);
+                const auto out = r.compute(handle, default_tol<T>());
+                ASSERT_EQ(out.compute_status, rocsparse_status_success);
+                EXPECT_GT(out.nmaxiter, 1);
+                EXPECT_LT(out.nmaxiter, 200);
+                expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(true, 5));
+            }
+
+            itilu0_run<T> r;
+            r.prepare(handle, alg, a, 0, 60);
+            const auto out = r.compute(handle, default_tol<T>());
+            ASSERT_EQ(out.compute_status, rocsparse_status_success);
+            EXPECT_EQ(out.nmaxiter, 60);
+            expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(false, 5));
+        });
+    }
+}
+
 // The history can only be queried if the history option was given to the compute
 // call.
 TEST_F(PrecondItilu0, history_without_the_history_option)

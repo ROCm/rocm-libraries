@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -203,7 +203,7 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *  <table>
 *  <tr><th>Option                                              <th>Notes
 *  <tr><td>rocsparse_itilu0_option_verbose</td>                <td>Print to stdout convergence data as the routine runs. Useful for debugging.</td>
-*  <tr><td>rocsparse_itilu0_option_stopping_criteria</td>      <td>Enable stopping criteria.</td>
+*  <tr><td>rocsparse_itilu0_option_stopping_criteria</td>      <td>Enable stopping criteria. If no norm option is set, the normalized residual is computed for the test but not stored.</td>
 *  <tr><td>rocsparse_itilu0_option_compute_nrm_correction</td> <td>Compute and store normalized correction. The stored data can then be queried later with \ref rocsparse_scsritilu0_history "rocsparse_Xcsritilu0_history".</td>
 *  <tr><td>rocsparse_itilu0_option_compute_nrm_residual</td>   <td>Compute and store the normalized residual of the between the approximate solution and the exact solution per iteration. The stored data can then be queried later with \ref rocsparse_scsritilu0_history "rocsparse_Xcsritilu0_history".</td>
 *  <tr><td>rocsparse_itilu0_option_convergence_history</td>    <td>Enable collecting convergence history data with \ref rocsparse_scsritilu0_history "rocsparse_Xcsritilu0_history".</td>
