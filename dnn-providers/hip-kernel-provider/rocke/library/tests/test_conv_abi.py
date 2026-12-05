@@ -153,6 +153,13 @@ def test_fwd_abi_is_pipeline_independent(label, pipeline, extra):
     )
 
 
+# The addr64 ABI tests (test_fwd_addr64_abi_widens_only_the_n_facing_fields,
+# test_fwd_addr64_abi_rejects_split_k_and_3d, test_fwd_addr64_signature_matches_arg_names,
+# test_i64_kernarg_kind_is_8_byte_aligned, test_emit_param_block_declares_an_i64_param)
+# live in test_conv_fwd_addr64.py instead: this file is not enrolled in
+# library/tests/ctest_lists.cmake, and those tests need no torch or GPU.
+
+
 # ---------------------------------------------------------------------
 # wgrad — one case per optional trailing-arg combination
 # ---------------------------------------------------------------------
