@@ -3587,6 +3587,81 @@ void case_buffer_rsrc_refusals()
               "/*num_records=*/(int)n, ");
 }
 
+/* ---- buffer_rsrc word3: an explicit DWORD3 is an integer in [0, 2^32) ---- */
+
+/* build_buffer_rsrc with an i32 num_bytes whose op then carries `word3` as set
+ * by `set` -- the IR a hand-built or deserialized kernel can carry, which
+ * Python's IRBuilder.buffer_rsrc would have refused. */
+template <typename Set>
+static void build_buffer_rsrc_word3(rocke_ir_builder_t* b, Set set)
+{
+    rocke_value_t* X = rocke_b_param(b, "X", rocke_ptr_type(b, rocke_f32(), "global"), nullptr);
+    rocke_value_t* n = rocke_b_param(b, "n", rocke_i32(), nullptr);
+    rocke_value_t* rsrc = rocke_b_buffer_rsrc(b, X, n);
+    set(b, &rsrc->op->attrs);
+    rocke_b_buffer_load_vN(
+        b, rsrc, rocke_b_const_i32(b, 0), rocke_b_const_i32(b, 0), rocke_f32(), 1);
+}
+
+void case_buffer_rsrc_word3()
+{
+    struct Bad
+    {
+        const char* name;
+        void (*set)(rocke_ir_builder_t*, rocke_attr_map_t*);
+        rocke_status_t status;
+        const char* message;
+    };
+    static const Bad bad[] = {
+        {"rsrc_word3_negative",
+         [](rocke_ir_builder_t* b, rocke_attr_map_t* m) { rocke_attr_set_int(b, m, "word3", -1); },
+         ROCKE_ERR_VALUE,
+         "tile.buffer_rsrc failed - word3=-1, expected a u32"},
+        {"rsrc_word3_wide",
+         [](rocke_ir_builder_t* b, rocke_attr_map_t* m) {
+             rocke_attr_set_int(b, m, "word3", INT64_C(1) << 32);
+         },
+         ROCKE_ERR_VALUE,
+         "tile.buffer_rsrc failed - word3=4294967296, expected a u32"},
+        {"rsrc_word3_float",
+         [](rocke_ir_builder_t* b, rocke_attr_map_t* m) {
+             rocke_attr_set_float(b, m, "word3", 159744.0);
+         },
+         ROCKE_ERR_TYPE,
+         "tile.buffer_rsrc failed - word3=float, expected an integer"},
+        {"rsrc_word3_bool",
+         [](rocke_ir_builder_t* b, rocke_attr_map_t* m) {
+             rocke_attr_set_bool(b, m, "word3", true);
+         },
+         ROCKE_ERR_TYPE,
+         "tile.buffer_rsrc failed - word3=bool, expected an integer"},
+    };
+    for(const Bad& row : bad)
+    {
+        auto build = [&row](rocke_ir_builder_t* b) { build_buffer_rsrc_word3(b, row.set); };
+        std::string err;
+        const rocke_status_t st
+            = lower_expect_error(row.name, build, "gfx942", ROCKE_LLVM_FLAVOR_LLVM22, &err);
+        if(st != row.status || err.find(row.message) == std::string::npos)
+            fail((std::string(row.name) + " (LLVM): " + err).c_str(), __LINE__);
+        std::string hip_err;
+        const rocke_status_t hip_st = lower_hip_expect_error(row.name, build, "gfx942", &hip_err);
+        if(hip_st != row.status || hip_err.find(row.message) == std::string::npos)
+            fail((std::string(row.name) + " (HIP): " + hip_err).c_str(), __LINE__);
+    }
+
+    /* A word at or above 2^31 prints unsigned, as the Python engine prints it. */
+    auto high = [](rocke_ir_builder_t* b) {
+        build_buffer_rsrc_word3(b, [](rocke_ir_builder_t* bb, rocke_attr_map_t* m) {
+            rocke_attr_set_int(bb, m, "word3", INT64_C(0x80027000));
+        });
+    };
+    EXPECT_IR(lower_one("rsrc_word3_high", high, "gfx942", ROCKE_LLVM_FLAVOR_LLVM22),
+              "i32 2147643392)");
+    EXPECT_IR(lower_one_hip("rsrc_word3_high_hip", high, "gfx942"),
+              "/*flags=*/(int)0x80027000);");
+}
+
 /* ---- global-memory ops on a parameter declared addr_space="constant" ---- */
 
 /* A C++ sample of tests/core/test_constant_space_global_ops.py, for the lanes
@@ -4529,6 +4604,7 @@ const TestCase k_cases[] = {
     {"vmcnt_bits", case_vmcnt_bits},
     {"buffer_load_lds_async", case_buffer_load_lds_async},
     {"buffer_rsrc_refusals", case_buffer_rsrc_refusals},
+    {"buffer_rsrc_word3", case_buffer_rsrc_word3},
     {"constant_space_global_ops", case_constant_space_global_ops},
     {"buffer_load_vN_generic", case_buffer_load_vN_generic},
     {"buffer_store_vN_generic", case_buffer_store_vN_generic},

@@ -38,6 +38,7 @@ _EXPECTED_BITS = {
     CACHE_GLOBAL: {"sc0"},
     CACHE_STREAM: {"nt"},
     NON_TEMPORAL: {"sc0", "nt"},
+    CACHE_GLOBAL | 16: {"sc0", "sc1"},  # SC1 (gfx940+ scope bit)
 }
 
 
@@ -110,3 +111,9 @@ def test_buffer_load_lds_cache_policy_bits(arch, coherency):
     ]
     assert len(loads) == 1, loads
     assert set(loads[0]) & {"sc0", "sc1", "nt"} == _EXPECTED_BITS[coherency], loads[0]
+
+
+@pytest.mark.parametrize("coherency", [4, 8, 32, -1])
+def test_async_buffer_load_lds_addr_rejects_bits_outside_sc0_nt_sc1(coherency):
+    with pytest.raises(ValueError, match=r"coherency must be 0\.\.3, optionally \| 16"):
+        _buffer_lds_kernel(coherency)
