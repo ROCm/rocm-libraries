@@ -49,6 +49,11 @@ static const bn_flat_cfg_t CONFIGS[] = {
     {256, 8, 1, true, "f16", "", "inv_var"},
     {128, 1, 2, true, "bf16", "f32", "inv_var"},
     {128, 2, 4, false, "f16", "", "inv_var"},
+    /* 12..15 f32 X / Y */
+    {256, 4, 1, true, "f32"},
+    {512, 2, 2, false, "f32"},
+    {1024, 1, 4, true, "f32"},
+    {128, 4, 2, false, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))

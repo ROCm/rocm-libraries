@@ -42,6 +42,10 @@ CONFIGS = [
     (256, 8, 1, True, "f16", "", "inv_var"),  # 9  inv_var statistic form
     (128, 1, 2, True, "bf16", "f32", "inv_var"),  # 10 vec=1, f32 Y, inv_var
     (128, 2, 4, False, "f16", "", "inv_var"),  # 11 unaligned, inv_var
+    (256, 4, 1, True, "f32"),  # 12 f32 X / Y (16 B vectors)
+    (512, 2, 2, False, "f32"),  # 13 f32 unaligned, unroll 2
+    (1024, 1, 4, True, "f32"),  # 14 f32 vec=1, unroll 4
+    (128, 4, 2, False, "f32"),  # 15 f32 unaligned, vec 4
 ]
 
 
