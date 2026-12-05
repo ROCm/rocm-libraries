@@ -1037,8 +1037,9 @@ comprehensive tier or the `exhaustive` cohort (AICK-3471). The
 `HipDNN Linux Superbuild` and `HipDNN Windows Superbuild` jobs of
 `hipdnn-superbuild-ci.yml` configure with
 `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` (the provider's default is off,
-`dnn-providers/hip-kernel-provider/CMakeLists.txt`); the workflow's third job,
-`HipDNN Linux HIP MLOps Ingestor`, keeps it off and builds no rocKE. TheRock
+`dnn-providers/hip-kernel-provider/CMakeLists.txt`); the workflow's other
+build jobs, `HipDNN Linux HIP MLOps Ingestor` and `HipDNN Linux L1 Census`,
+keep it off and build no rocKE. TheRock
 jobs run the installed entries of their tier, and the superbuild runs the
 build-tree entries
 (the test binaries and Python checks that `platform/tests/cmake/` and
