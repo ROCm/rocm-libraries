@@ -3,7 +3,9 @@
 Documentation for rocFFT is available at
 [https://rocm.docs.amd.com/projects/rocFFT/en/latest/](https://rocm.docs.amd.com/projects/rocFFT/en/latest/).
 
-## (Unreleased) rocFFT 1.0.42
+## (Unreleased) rocFFT 1.0.43
+
+## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added
 
