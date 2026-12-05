@@ -1226,6 +1226,34 @@ TEST_F(PrecondItilu0, history_without_the_history_option)
     }
 }
 
+// The history option without the residual norm: the query succeeds and reports the
+// sweeps of the compute call.
+TEST_F(PrecondItilu0, history_without_the_residual_norm)
+{
+    for(const auto alg : algorithms)
+    {
+        for(const rocsparse_int options :
+            {history_opt, stopping | history_opt, stopping | nrm_correction | history_opt})
+        {
+            SCOPED_TRACE("alg " + std::to_string(alg) + " options " + std::to_string(options));
+            const auto         a = make_band_matrix<double>(16, 2);
+            itilu0_run<double> r;
+            r.prepare(handle, alg, a, options, 10);
+            const auto out = r.compute(handle, 1.0e-12);
+            ASSERT_EQ(out.compute_status, rocsparse_status_success);
+
+            rocsparse_int       niter = -1;
+            std::vector<double> log(20, -1.0);
+            testing::internal::CaptureStderr();
+            const rocsparse_status status
+                = history<double>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr);
+            const std::string err = testing::internal::GetCapturedStderr();
+            EXPECT_EQ(status, rocsparse_status_success) << err;
+            EXPECT_EQ(niter, out.nmaxiter);
+        }
+    }
+}
+
 // Quick returns on empty problems and argument checks of the buffer size and the
 // analysis.
 TEST_F(PrecondItilu0, empty_problems)

@@ -1640,6 +1640,11 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
             }
             else
             {
+                // The history query reads the options and the iteration count stored here.
+                rocsparse::itilu0x_convergence_info_t<floating_data_t<T>, J> setup;
+                setup.init(handle_, p_buffer, nmaxiter_[0], options_);
+                RETURN_IF_HIP_ERROR(
+                    rocsparse::on_device(setup.info.iter, nmaxiter_, handle_->stream));
 
                 RETURN_IF_ROCSPARSE_ERROR(
                     (compute_iter<BLOCKSIZE, T, I, J>::light_run)(handle_,
