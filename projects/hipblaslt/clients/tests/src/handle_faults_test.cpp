@@ -873,9 +873,13 @@ namespace
             ADD_FAILURE() << "couldn't run a copy of this binary";
             return false;
         }
-        // Well under hipblaslt-test's limit for the whole helper, so a hung child
-        // fails this case instead of stalling the run.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        // Well under hipblaslt-test's 120 s for the whole helper, so a hung child
+        // fails this case instead of stalling the run. A copy started by another
+        // copy gets less time than its parent, so the inner one times out first.
+        const bool nested = std::getenv(kLogChildMarker) != nullptr
+                            || std::getenv(kAdaptiveChildMarker) != nullptr;
+        const int  limit    = nested ? 45 : 60;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(limit);
         int        status   = 0;
         pid_t      done     = 0;
         while((done = waitpid(pid, &status, WNOHANG)) == 0
@@ -885,7 +889,8 @@ namespace
         {
             kill(pid, SIGKILL);
             static_cast<void>(waitpid(pid, &status, 0));
-            ADD_FAILURE() << "a copy of this binary didn't finish within 60 s and was killed";
+            ADD_FAILURE() << "a copy of this binary didn't finish within " << limit
+                          << " s and was killed";
             return false;
         }
         return done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;

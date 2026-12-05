@@ -749,9 +749,11 @@ namespace
     }
 
     // A pinned host buffer's slot holds its address with this bit set, so the
-    // retry frees it with hipHostFree. hipMalloc and hipHostMalloc results are at
-    // least 256-byte aligned, so the bit is otherwise clear, and a tagged address is
-    // even, so it can't equal the odd retrying() marker.
+    // retry frees it with hipHostFree. The tag needs only bits 0 and 1 of a buffer
+    // clear: hipHostMalloc documents a 4 KB allocation granularity, and hipMalloc
+    // returns aligned memory. hipblaslt_keep_refused_free rejects any pointer with
+    // either bit set, which then leaks with a log line. A tagged address is even,
+    // so it can't equal the odd retrying() marker.
     constexpr std::uintptr_t c_hostFreeTag = 2;
 
     // Best-effort: it never changes the caller's status. A retry claims a slot
