@@ -67,6 +67,7 @@ set(rocblas_no_tensile_test_source
     blas_ex/nrm2_ex_gtest.cpp
     blas_ex/rot_ex_gtest.cpp
     blas_ex/scal_ex_gtest.cpp
+    blas_ex/trsv_inverse_gtest.cpp
     # blas2
     blas2/trsv_gtest.cpp
     blas2/gbmv_gtest.cpp
@@ -137,7 +138,7 @@ endif( )
 target_link_libraries( rocblas-test PRIVATE roc::rocblas hip::host hip::device )
 
 if (NOT WIN32)
-  list( APPEND COMMON_LINK_LIBS "-lm -lstdc++fs" )
+  list( APPEND COMMON_LINK_LIBS "-lm -lstdc++fs" ${CMAKE_DL_LIBS} )
 endif()
 target_link_libraries( rocblas-test PRIVATE ${COMMON_LINK_LIBS} )
 apply_omp_settings( rocblas-test )
