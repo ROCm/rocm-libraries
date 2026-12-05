@@ -603,6 +603,7 @@ def _main_bwd(args) -> int:
     from rocke.dispatch.families.batchnorm import bwd_recompute_plan
     from benchmarks.common.norm_sweep_space import (
         batchnorm_bwd_dynamic_combos,
+        batchnorm_bwd_recompute_combos,
         batchnorm_bwd_split_combos,
     )
     from rocke.instances.common.batchnorm2d import batchnorm2d_bwd_grid
@@ -721,9 +722,29 @@ def _main_bwd(args) -> int:
                 best = (label, ms)
                 best_run = run
     else:
-        combos = batchnorm_bwd_dynamic_combos(
-            n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch, out_dtype=_odt(args)
+        combos = list(
+            batchnorm_bwd_dynamic_combos(
+                n=n,
+                c=c,
+                h=h,
+                w=w,
+                dtype=args.dtype,
+                arch=args.arch,
+                out_dtype=_odt(args),
+            )
         )
+        if args.no_saved:  # + the fused one-launch kernels
+            combos += list(
+                batchnorm_bwd_recompute_combos(
+                    n=n,
+                    c=c,
+                    h=h,
+                    w=w,
+                    dtype=args.dtype,
+                    arch=args.arch,
+                    out_dtype=_odt(args),
+                )
+            )
         if args.name_filter:
             combos = [cs for cs in combos if _name_ok(args.name_filter, cs[0].name)]
         if not combos:
@@ -746,7 +767,7 @@ def _main_bwd(args) -> int:
                 if rplan is None:
                     continue
                 if ws is None or ws.numel() < rplan.workspace_floats:
-                    ws = NormBuffer((rplan.workspace_floats,), "f32")
+                    ws = NormBuffer((max(1, rplan.workspace_floats),), "f32")
                 run = bwd_recompute_run(
                     candidate,
                     rplan,

@@ -682,9 +682,9 @@ of them are AOT-generic: `N`, `C`, `H`, `W` (and the launch geometry of the mult
 kinds) are runtime kernel arguments, so one compiled binary serves any shape that
 its runtime admission check accepts.
 
-Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel
-(`f16` / `bf16` only; `f32` inference is served by the one-block kernels). `f32` uses
-vector widths 2 and 4 (the NHWC kinds also 1); 16-bit data uses 2 to 8 (NHWC also 1). Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
+Dtypes: `f16`, `bf16` and `f32` for every kind. `f32` uses vector widths 2 and 4
+(the NHWC kinds, flat inference and the register-cached backward also 1); 16-bit
+data uses 2 to 8 (the same kinds also 1). Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
 below): `Gamma`, `Beta`, `Scale`
 and every statistic (inference `Mean` / `VarOrInvVar`, running statistics, saved
 mean / inverse standard deviation of a training forward and those a backward reads)
@@ -713,6 +713,8 @@ Inference kernels have no `momentum` argument. Every ABI choice that changes the
 | Flat elementwise inference | `BatchNorm2DFlatInferSpec` | infer | 1 |
 | Dynamic split reduction | `BatchNorm2DSplitDynSpec` | train | 2 (reduce, apply) |
 | Single-launch backward | `BatchNorm2DBwdSpec` | backward | 1 |
+| Fused-statistics backward (no saved statistics) | `BatchNorm2DBwdSpec(recompute_stats=True)` | backward | 1 |
+| Register-cached single-pass backward | `BatchNorm2DBwdSpec(reg_chunks=k)` | backward | 1 |
 | Split backward | `BatchNorm2DBwdSplitSpec` | backward | 2 |
 | Channels-last (NHWC) | `BatchNorm2DNhwcSpec` | infer, train, backward | 1 or 2 |
 | Multi-channel-per-wave | `BatchNorm2DMcwSpec` | train, backward | 1 |
@@ -734,7 +736,8 @@ The per-thread `(mean, M2, count)` triples are merged in the shifted frame (Welf
 Chan merge), and the true mean is `s` plus the merged shifted mean. Split kinds store the
 true mean of each partial in the workspace, so the combine kernel is unchanged. The NHWC,
 multi-channel-per-wave and read-once kinds use the same shift. The backward kinds read
-the statistics and compute none (without saved statistics they run the training twin).
+the saved statistics; without them they run the training twin, or the fused-statistics
+kernels compute them in the backward CTA with the same shift.
 The remaining error at a large mean is the `f32` rounding of the mean itself.
 
 Backward:
@@ -784,9 +787,28 @@ path; the backward candidate lists and plans are the same as with saved statisti
 `norm_split_launch.bwd_recompute_run` composes the passes for the benchmark and the
 validators.
 
+Two kernels serve a backward without saved statistics in ONE launch, with no
+workspace and no statistics pass (`bwd_recompute_plan` returns zero extra launches):
+
+- **Fused statistics** (`recompute_stats=True`, spec ids `batchnorm_bwd_rs_dyn_*`):
+  the single-launch backward that first reduces its channel's shifted sums
+  (the dynamic training kernel's Welford merge) to `mean` / `invstd`, then runs the
+  backward. The kernel has no `Mean` / `InvStd` arguments and takes `eps` after `W`:
+  `X, dY, Scale, dX, dScale, dBias, N, C, H, W, eps`. It reads `X` once more than the
+  saved-statistics kernel and serves only `saved=False` requests.
+- **Register-cached single pass** (`reg_chunks = k`, `k` in 1/2/3/4/6/8/12/16): one
+  CTA per channel (`channels_per_block = n_groups = 1`); every thread issues the
+  loads of its `k` chunks of `X` and `dY` up front and keeps them in registers, so
+  the channel is read from memory once. One block reduction round: four sums of the
+  shifted values (`sum(d)`, `sum(d^2)`, `sum(dy)`, `sum(dy * d)`, `d = x - s`) with
+  `recompute_stats`, or the two backward sums with saved statistics (then it takes
+  the saved-statistics ABI). Admitted at run time when `H*W % vec == 0` and
+  `N*H*W <= k * block_size * vec` (`bwd_cached_admits`); `vec = 1` is allowed.
+
 - **Flat inference.** A pure elementwise stream over the whole tensor (grid sized
   from the element count), `unroll` vectors per thread. `aligned=True` needs
-  `H*W % vec == 0`; `aligned=False` is for `H*W % vec != 0` rows. Never trains.
+  `H*W % vec == 0`; `aligned=False` is for `H*W % vec != 0` rows. `f32` uses
+  vectors 1 / 2 / 4 (16-byte accesses). Never trains.
 - **Dynamic split.** Reduce kernel: one CTA per `(channel, split)`, `Workspace`
   receives one `(mean, M2, count)` per split. Apply kernel: merges the splits of its
   channel, updates the running statistics, writes `Y`. The split geometry

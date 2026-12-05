@@ -47,6 +47,15 @@ static inline int rocke_bn_i32_index_fits(long long extent, long long margin)
     return extent + margin < (1LL << 31);
 }
 
+/* Python bn_channel_shift(b, spec, X, channel, hw) with a runtime H*W Value:
+ * the channel's first sample (sample 0, pixel 0) as f32, the shift of the
+ * training / fused-statistics sums. */
+rocke_value_t* rocke_bn_channel_shift(rocke_ir_builder_t* b,
+                                      const char* dtype,
+                                      rocke_value_t* X,
+                                      rocke_value_t* channel,
+                                      rocke_value_t* hw);
+
 /* Python _bwd_coefs(b, s1, s2, scale, mean, invstd, m_f): out = (a, k2, k3)
  * with dx = a * dy - k2 * (x - mean) - k3. */
 void rocke_bn_bwd_coefs(rocke_ir_builder_t* b,

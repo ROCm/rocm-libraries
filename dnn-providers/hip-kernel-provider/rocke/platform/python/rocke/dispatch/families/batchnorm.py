@@ -774,7 +774,7 @@ def _make_flat_infer_candidate(
         spec_id=spec_id,
         abi_version=BATCHNORM_ABI_VERSION,
         priority=priority,
-        capability=Capability(arches=_BATCHNORM_ARCHES, dtypes=("f16", "bf16")),
+        capability=Capability(arches=_BATCHNORM_ARCHES, dtypes=("f16", "bf16", "f32")),
         _supports=support,
         select_spec=select,
         signature=lambda _spec: (),
@@ -1003,13 +1003,17 @@ def _make_bwd_candidate(
     n_groups: int,
     fast_reduce: bool,
     priority: int,
+    recompute_stats: bool = False,
+    reg_chunks: int = 0,
 ) -> KernelCandidate:
     cpb_suffix = f"_cpb{channels_per_block}" if channels_per_block != 1 else ""
     ng_suffix = f"_ng{n_groups}" if n_groups != 1 else ""
+    ng_suffix += f"_k{reg_chunks}" if reg_chunks else ""
     fr_suffix = "_fr" if fast_reduce else ""
-    spec_id = (
-        f"batchnorm_bwd_dyn_b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
-    )
+    # The fused no-saved form has its own id stem so the two-launch twin lookup
+    # (``_single_bwd_stats_candidate``) can never pick it up.
+    stem = "batchnorm_bwd_rs_dyn" if recompute_stats else "batchnorm_bwd_dyn"
+    spec_id = f"{stem}_b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
     name = f"batchnorm2d_{spec_id}"
 
     def _spec(req: BatchNormRequest) -> _bn.BatchNorm2DBwdSpec:
@@ -1022,6 +1026,8 @@ def _make_bwd_candidate(
             n_groups=n_groups,
             fast_reduce=fast_reduce,
             wave_size=ArchTarget.from_gfx(req.arch).wave_size,
+            recompute_stats=recompute_stats,
+            reg_chunks=reg_chunks,
         )
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -1031,13 +1037,24 @@ def _make_bwd_candidate(
         assert isinstance(req, BatchNormRequest)
         if not req.backward:
             return False, "backward kernel needs a backward request"
+        if recompute_stats and req.saved:
+            return (
+                False,
+                "fused statistics kernel serves requests without saved statistics",
+            )
         ok, why = _nchw_only(req)
         if not ok:
             return False, why
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
-        return _bn.is_valid_bwd_spec(_spec(req), arch=req.arch)
+        spec = _spec(req)
+        ok, why = _bn.is_valid_bwd_spec(spec, arch=req.arch)
+        if ok and reg_chunks:
+            return _bn.bwd_cached_admits(
+                spec, int(req.n), int(req.c), int(req.h), int(req.w)
+            )
+        return ok, why
 
     def select(req: OperatorRequest) -> _bn.BatchNorm2DBwdSpec:
         ok, why = candidate.admits(req)
@@ -1073,7 +1090,71 @@ def _make_bwd_candidate(
     return candidate
 
 
-def _build_bwd_candidates() -> Tuple[KernelCandidate, ...]:
+# Shipped subsets of the fused / register-cached backward geometries: the greedy
+# cover of the A/B sweep (every geometry x every corpus row, cold-queued) that keeps
+# each row within 5 % (geomean 0.5 %) of its best geometry. Ids are the spec ids
+# without the family stem. Other geometries stay constructible through the specs.
+_FUSED_RS_SHIPPED = frozenset(
+    (
+        "b1024_v1_k16_fr",
+        "b1024_v1_k8_fr",
+        "b1024_v4_ng2",
+        "b1024_v4_ng8",
+        "b1024_v8_ng2",
+        "b1024_v8_ng4",
+        "b1024_v8_ng8",
+        "b256_v1_k1_fr",
+        "b256_v1_k2_fr",
+        "b256_v1_k4_fr",
+        "b256_v1_k8_fr",
+        "b256_v2_k1_fr",
+        "b256_v4_k16_fr",
+        "b256_v4_k1_fr",
+        "b256_v4_k2_fr",
+        "b256_v4_k4_fr",
+        "b256_v4_k8",
+        "b256_v4_k8_fr",
+        "b256_v8_k1_fr",
+        "b256_v8_k2_fr",
+        "b256_v8_k4_fr",
+        "b512_v1_k16_fr",
+        "b512_v1_k8_fr",
+        "b512_v4_k16_fr",
+        "b512_v4_k2_fr",
+        "b512_v4_k4_fr",
+        "b512_v4_k8_fr",
+        "b512_v8_k2_fr",
+        "b512_v8_k4_fr",
+    )
+)
+_FUSED_SV_SHIPPED = frozenset(
+    (
+        "b1024_v1_k8_fr",
+        "b1024_v4_k8_fr",
+        "b1024_v8_k1_fr",
+        "b1024_v8_k2_fr",
+        "b256_v1_k2_fr",
+        "b256_v1_k8_fr",
+        "b256_v2_k8_fr",
+        "b256_v4_k16_fr",
+        "b256_v4_k4_fr",
+        "b256_v4_k8_fr",
+        "b256_v8_k2_fr",
+        "b512_v1_k4_fr",
+        "b512_v2_k1",
+        "b512_v4_k16_fr",
+        "b512_v4_k1_fr",
+        "b512_v4_k8_fr",
+        "b512_v8_k1_fr",
+        "b512_v8_k2_fr",
+        "b512_v8_k8_fr",
+    )
+)
+
+
+def _build_bwd_candidates(
+    recompute_stats: bool = False,
+) -> Tuple[KernelCandidate, ...]:
     cands = []
     prio = 10
     for var_rank, (cpb, ng) in enumerate(_BWD_VARIANTS):
@@ -1088,6 +1169,7 @@ def _build_bwd_candidates() -> Tuple[KernelCandidate, ...]:
                             n_groups=ng,
                             fast_reduce=fr,
                             priority=prio + var_rank * 1000,
+                            recompute_stats=recompute_stats,
                         )
                     )
                     prio += 1
@@ -1100,6 +1182,73 @@ _DYNAMIC_BWD_CANDIDATES = _build_bwd_candidates()
 def dynamic_batchnorm_bwd_candidates() -> Tuple[KernelCandidate, ...]:
     """Every single-launch dynamic backward candidate, unfiltered by request."""
     return _DYNAMIC_BWD_CANDIDATES
+
+
+# Fused no-saved-statistics backward (one launch): the CTA computes its channel's
+# statistics from X, then runs the backward. Serves ``saved=False`` requests only;
+# kept out of ``_DYNAMIC_BWD_CANDIDATES`` because the kernel has no Mean / InvStd
+# arguments (and takes ``eps`` after ``W``), so the saved-statistics launch code
+# cannot drive it.
+_DYNAMIC_BWD_RS_CANDIDATES = tuple(
+    c
+    for c in _build_bwd_candidates(recompute_stats=True)
+    if c.spec_id.split("batchnorm_bwd_rs_dyn_")[1] in _FUSED_RS_SHIPPED
+)
+
+# Register-cached single-pass variants (one CTA per channel, the channel's chunks of
+# X / dY held in registers; see ``build_batchnorm2d_bwd_cached``), fused-statistics
+# form (``saved=False``) and saved-statistics form.
+_CACHED_BLOCK_SIZES = (1024, 512, 256)
+_CACHED_VECS = (8, 4, 2, 1)
+_CACHED_CHUNKS = (1, 2, 4, 8, 16)
+
+
+def _build_bwd_cached_candidates(
+    recompute_stats: bool,
+) -> Tuple[KernelCandidate, ...]:
+    cands = []
+    prio = 500000
+    for fr in (False, True):
+        for bs in _CACHED_BLOCK_SIZES:
+            for v in _CACHED_VECS:
+                for k in _CACHED_CHUNKS:
+                    cands.append(
+                        _make_bwd_candidate(
+                            block_size=bs,
+                            vec=v,
+                            channels_per_block=1,
+                            n_groups=1,
+                            fast_reduce=fr,
+                            priority=prio,
+                            recompute_stats=recompute_stats,
+                            reg_chunks=k,
+                        )
+                    )
+                    prio += 1
+    shipped = _FUSED_RS_SHIPPED if recompute_stats else _FUSED_SV_SHIPPED
+    stem = "batchnorm_bwd_rs_dyn_" if recompute_stats else "batchnorm_bwd_dyn_"
+    return tuple(c for c in cands if c.spec_id.split(stem)[1] in shipped)
+
+
+_DYNAMIC_BWD_RS_CACHED_CANDIDATES = _build_bwd_cached_candidates(True)
+_DYNAMIC_BWD_CACHED_CANDIDATES = _build_bwd_cached_candidates(False)
+
+
+def dynamic_batchnorm_bwd_cached_candidates(
+    recompute_stats: bool,
+) -> Tuple[KernelCandidate, ...]:
+    """Register-cached single-pass backward candidates, fused-statistics form
+    (``recompute_stats=True``, serves ``saved=False``) or saved-statistics form."""
+    return (
+        _DYNAMIC_BWD_RS_CACHED_CANDIDATES
+        if recompute_stats
+        else _DYNAMIC_BWD_CACHED_CANDIDATES
+    )
+
+
+def dynamic_batchnorm_bwd_recompute_candidates() -> Tuple[KernelCandidate, ...]:
+    """Every fused single-launch no-saved backward candidate, unfiltered by request."""
+    return _DYNAMIC_BWD_RS_CANDIDATES
 
 
 # ===================================================================== #
@@ -1702,6 +1851,9 @@ def bwd_recompute_plan(
     c = int(c)
     sf = bwd_stats_floats(c)
     if isinstance(cand, KernelCandidate):
+        if cand.spec_id.startswith("batchnorm_bwd_rs_"):
+            # fused: the kernel computes its statistics itself, no extra launch
+            return BwdRecomputePlan(None, 0, 1, 0, 0)
         twin = _single_bwd_stats_candidate(cand)
         if twin is None:
             return None

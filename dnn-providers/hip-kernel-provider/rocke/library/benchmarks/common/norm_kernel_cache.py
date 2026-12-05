@@ -313,6 +313,8 @@ def compile_bwd_stats_cached(rplan: Any, *, dtype: str, arch: str, cache_dir: st
     from rocke.dispatch.families import batchnorm as dsp
 
     twin = rplan.stats_candidate
+    if twin is None:  # fused kernel: no statistics pass
+        return []
     kw = {"dtype": dtype, "arch": arch, "cache_dir": cache_dir}
     if isinstance(twin, dsp.BatchNormSplitCandidate):
         return [compile_split_cached(twin, kd, **kw) for kd in ("reduce", "apply")]

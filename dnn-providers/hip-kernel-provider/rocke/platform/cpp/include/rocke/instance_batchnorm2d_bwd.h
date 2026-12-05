@@ -18,7 +18,10 @@
  *   BatchNorm2DBwdSpec.kernel_name()           rocke_batchnorm2d_bwd_kernel_name(...)
  *   is_valid_bwd_spec(spec, arch)              rocke_batchnorm2d_is_valid_bwd_spec(...)
  *   batchnorm2d_bwd_grid(c, spec)              rocke_batchnorm2d_bwd_grid(...)
+ *   bwd_cached_admits(spec, n, c, h, w)        rocke_batchnorm2d_bwd_cached_admits(...)
  *   build_batchnorm2d_bwd_dynamic(spec)        rocke_build_batchnorm2d_bwd_dynamic(b, spec)
+ *   build_batchnorm2d_bwd_cached(spec)         (dispatched by the dynamic builder when
+ *                                              reg_chunks > 0)
  *   class BatchNorm2DBwdSplitSpec              rocke_batchnorm2d_bwd_split_spec_t
  *   BatchNorm2DBwdSplitSpec.kernel_name(kind)  rocke_batchnorm2d_bwd_split_kernel_name(...)
  *   is_valid_split_dyn_spec(spec, arch)        rocke_batchnorm2d_is_valid_bwd_split_spec(...)
@@ -58,6 +61,14 @@ typedef struct rocke_batchnorm2d_bwd_spec
     int wave_size; /* default 64 */
     bool dynamic; /* default true */
     const char* name; /* default "rocke_batchnorm2d_bwd" */
+    /* > 0: register-cached single-pass form (build_batchnorm2d_bwd_cached):
+     * every thread keeps reg_chunks vector chunks of X and dY of the CTA's
+     * channel in registers; channels_per_block and n_groups stay 1. */
+    int reg_chunks; /* default 0 */
+    /* Fused no-saved-statistics form: the CTA computes its channel's mean /
+     * inverse std from X first (shifted sums), in the same launch; the kernel
+     * has no Mean / InvStd params and takes eps after W. */
+    bool recompute_stats; /* default false */
 } rocke_batchnorm2d_bwd_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
@@ -72,6 +83,17 @@ rocke_status_t rocke_batchnorm2d_bwd_kernel_name(const rocke_batchnorm2d_bwd_spe
 /* is_valid_bwd_spec(spec, arch) -> (ok, reason). `arch` NULL => "gfx950". */
 bool rocke_batchnorm2d_is_valid_bwd_spec(const rocke_batchnorm2d_bwd_spec_t* spec,
                                          const char* arch,
+                                         char* reason,
+                                         size_t reason_cap);
+
+/* bwd_cached_admits(spec, n, c, h, w): runtime-shape admission of a
+ * register-cached instance (H*W % vec == 0, N*H*W <= reg_chunks * block_size *
+ * vec, element count within i32). */
+bool rocke_batchnorm2d_bwd_cached_admits(const rocke_batchnorm2d_bwd_spec_t* spec,
+                                         long long n,
+                                         long long c,
+                                         long long h,
+                                         long long w,
                                          char* reason,
                                          size_t reason_cap);
 

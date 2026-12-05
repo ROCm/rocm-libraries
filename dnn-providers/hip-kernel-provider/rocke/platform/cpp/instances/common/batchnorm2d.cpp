@@ -549,6 +549,15 @@ static rocke_value_t* bn_channel_shift(rocke_ir_builder_t* b,
     return rocke_b_load_scalar_as_f32(b, X, flat, dtype);
 }
 
+rocke_value_t* rocke_bn_channel_shift(rocke_ir_builder_t* b,
+                                      const char* dtype,
+                                      rocke_value_t* X,
+                                      rocke_value_t* channel,
+                                      rocke_value_t* hw)
+{
+    return bn_channel_shift(b, dtype, X, channel, hw, 0);
+}
+
 /* x - shift, then 0 outside the row: the masked scalar tail of pass 1. */
 static rocke_value_t* bn_masked_shifted(rocke_ir_builder_t* b,
                                         rocke_value_t* valid,
@@ -3260,7 +3269,9 @@ bool rocke_batchnorm2d_is_valid_flat_infer_spec(const rocke_batchnorm2d_flat_inf
         bn_set_reason(reason, reason_cap, why);
         return false;
     }
-    if(spec->dtype == NULL || (strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0))
+    if(spec->dtype == NULL
+       || (strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0
+           && strcmp(spec->dtype, "f32") != 0))
     {
         snprintf(msg, sizeof msg, "unsupported dtype '%s'", spec->dtype ? spec->dtype : "None");
         bn_set_reason(reason, reason_cap, msg);
@@ -3269,6 +3280,11 @@ bool rocke_batchnorm2d_is_valid_flat_infer_spec(const rocke_batchnorm2d_flat_inf
     if(spec->vec != 1 && spec->vec != 2 && spec->vec != 4 && spec->vec != 8)
     {
         bn_set_reason(reason, reason_cap, "vec must be 1/2/4/8");
+        return false;
+    }
+    if(strcmp(spec->dtype, "f32") == 0 && spec->vec == 8)
+    {
+        bn_set_reason(reason, reason_cap, "f32 vec must be 1/2/4 (16-byte vectors)");
         return false;
     }
     if(spec->unroll != 1 && spec->unroll != 2 && spec->unroll != 4 && spec->unroll != 8

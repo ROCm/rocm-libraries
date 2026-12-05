@@ -2352,10 +2352,12 @@ def is_valid_flat_infer_spec(
     why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
     if why:
         return False, why
-    if spec.dtype not in ("f16", "bf16"):
+    if spec.dtype not in ("f16", "bf16", "f32"):
         return False, f"unsupported dtype {spec.dtype!r}"
     if spec.vec not in (1, 2, 4, 8):
         return False, "vec must be 1/2/4/8"
+    if spec.dtype == "f32" and spec.vec == 8:
+        return False, "f32 vec must be 1/2/4 (16-byte vectors)"
     if spec.unroll not in (1, 2, 4, 8, 16):
         return False, "unroll must be 1/2/4/8/16"
     if spec.block_size % spec.wave_size != 0 or not 0 < spec.block_size <= 1024:
@@ -2948,6 +2950,17 @@ class BatchNorm2DBwdSpec:
     wave_size: int = 64
     dynamic: bool = True
     name: str = "rocke_batchnorm2d_bwd"
+    reg_chunks: int = 0
+    """> 0: register-cached single-pass form (:func:`build_batchnorm2d_bwd_cached`): every
+    thread keeps ``reg_chunks`` vector chunks of ``X`` and ``dY`` of the CTA's channel in
+    registers, all loads issued up front, so the channel is read from memory once.
+    Admits only ``H*W % vec == 0`` and ``N*H*W <= reg_chunks * block_size * vec``;
+    ``channels_per_block`` and ``n_groups`` stay 1."""
+    recompute_stats: bool = False
+    """Fused no-saved-statistics form: the CTA first computes its channel's mean /
+    inverse std from ``X`` (the shifted-sum Welford of the training kernels) and then
+    runs the backward on them, in ONE launch. The kernel then has no ``Mean`` /
+    ``InvStd`` arguments and takes the ``eps`` scalar after ``W`` instead."""
 
     def kernel_name(self) -> str:
         return kernel_name_join(
@@ -2957,8 +2970,10 @@ class BatchNorm2DBwdSpec:
             f"v{self.vec}",
             f"cpb{self.channels_per_block}" if self.channels_per_block != 1 else "",
             f"ng{self.n_groups}" if self.n_groups != 1 else "",
+            f"k{self.reg_chunks}" if self.reg_chunks else "",
             flags={
                 "fr": self.fast_reduce,
+                "rs": self.recompute_stats,
                 "dyn": self.dynamic,
                 **bn_out_name_flag(self),
             },
@@ -2986,6 +3001,14 @@ def is_valid_bwd_spec(
     if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
         return False, "fast_reduce requires block_size divisible by wave_size"
     _vecs = (2, 4) if spec.dtype == "f32" else (2, 4, 8)
+    if spec.reg_chunks:
+        _vecs = (1, *_vecs)
+        if spec.reg_chunks not in (1, 2, 3, 4, 6, 8, 12, 16):
+            return False, "reg_chunks must be 1/2/3/4/6/8/12/16"
+        if spec.channels_per_block != 1 or spec.n_groups != 1:
+            return False, "register-cached backward is one channel per CTA, one group"
+        if spec.block_size % spec.wave_size != 0:
+            return False, "block_size must be a wave multiple"
     ok, why = validate_io(
         IOSpecRule(
             dtype=spec.dtype,
@@ -2999,8 +3022,23 @@ def is_valid_bwd_spec(
         return False, why
     if spec.block_size > target.max_threads_per_block:
         return False, "block_size exceeds max_threads_per_block"
-    if not target.fits_lds(2 * spec.block_size * 4):
+    if not target.fits_lds((5 if spec.recompute_stats else 2) * spec.block_size * 4):
         return False, "LDS budget exceeded"
+    return True, ""
+
+
+def bwd_cached_admits(
+    spec: BatchNorm2DBwdSpec, n: int, c: int, h: int, w: int
+) -> Tuple[bool, str]:
+    """Runtime-shape admission of a register-cached backward instance."""
+    hw = int(h) * int(w)
+    total = int(n) * hw
+    if hw % spec.vec != 0:
+        return False, "H*W not a multiple of vec"
+    if total > spec.reg_chunks * spec.block_size * spec.vec:
+        return False, "channel does not fit the register cache"
+    if not i32_index_fits(int(n) * int(c) * hw, spec.block_size * spec.vec):
+        return False, "element count out of i32 range"
     return True, ""
 
 
@@ -3022,6 +3060,41 @@ def _bwd_block_sums(b, spec, s1, s2, lds, tid):
     return block_lds_reduce_pair(
         b, s1, s2, lds_a, lds_c, tid, block_size=spec.block_size
     )
+
+
+def _bwd_block_sums4(b, spec, vals, lds, tid):
+    """Block-wide sums of four per-thread f32 partials in ONE reduction round (result
+    on every lane). ``fast_reduce``: the four wave butterflies, one barrier, then every
+    thread adds the per-wave partials; otherwise two paired LDS trees."""
+    if spec.fast_reduce:
+        warps = spec.block_size // spec.wave_size
+        parts = [
+            _warp_xor_reduce(b, v, combine="sum", wave_size=spec.wave_size)
+            for v in vals
+        ]
+        if warps == 1:
+            return parts
+        warp = b.div(tid, b.const_i32(spec.wave_size))
+        lane = b.mod(tid, b.const_i32(spec.wave_size))
+        with b.scf_if(b.cmp_eq(lane, b.const_i32(0))):
+            for part, buf in zip(parts, lds):
+                b.smem_store_vN_f32(buf, [warp], part, 1)
+        b.sync()
+        out = []
+        for buf in lds:
+            slots = [
+                b.vec_extract(b.smem_load_vN_f32(buf, b.const_i32(w), n=1), 0)
+                for w in range(warps)
+            ]
+            out.append(tree_reduce(b, b.fadd, slots))
+        return out
+    first = block_lds_reduce_pair(
+        b, vals[0], vals[1], lds[0], lds[1], tid, block_size=spec.block_size
+    )
+    second = block_lds_reduce_pair(
+        b, vals[2], vals[3], lds[2], lds[3], tid, block_size=spec.block_size
+    )
+    return [*first, *second]
 
 
 def bwd_saved_stats_params(b, spec):
@@ -3214,9 +3287,258 @@ def _bwd_apply_rows(
                 )
 
 
+def _bwd_recompute_stats(
+    b,
+    spec,
+    *,
+    X,
+    x_view,
+    channel,
+    HW,
+    p_n,
+    p_c,
+    tid,
+    tid_row,
+    hw_threads,
+    n_trip,
+    row_of,
+    lds3,
+    eps,
+):
+    """Statistics of one channel computed inside the backward CTA: returns
+    ``(mean, inv_std)`` (f32, on every lane).
+
+    The same shifted-sum / Welford-merge reduction as the dynamic training kernel
+    (``sum(x - s)`` and ``sum((x - s)^2)`` per thread with ``s`` the channel's first
+    sample, then the stable block merge), so the result equals what the training
+    twin of a two-launch no-saved backward would store."""
+    VEC = spec.vec
+    lds_mean, lds_m2, lds_count = lds3
+    shift = bn_channel_shift(b, spec, X, channel, HW)
+
+    def body(_n_off, x_scalars, iter_vars):
+        sum_p, sumsq_p = iter_vars
+        d_scalars = [b.fsub(xi, shift) for xi in x_scalars]
+        sq_scalars = [b.fmul(di, di) for di in d_scalars]
+        return [
+            b.fadd(sum_p, tree_reduce(b, b.fadd, d_scalars)),
+            b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars)),
+        ]
+
+    def outer_body(og, outer_iter_vars):
+        sum_p, sumsq_p, tail_count_p = outer_iter_vars
+        row_n = row_of(og)
+        x_tile_n = make_tile_window(
+            x_view, lengths=(1, 1), origin=(row_n, b.const_i32(0))
+        )
+        (sum_p, sumsq_p), main_elems, _tail = sweep_row_chunks_dynamic(
+            b,
+            x_tile_n,
+            tid=tid_row,
+            block_size=hw_threads,
+            vec=VEC,
+            length=HW,
+            iter_args=[("sum_p_rs", sum_p), ("sumsq_p_rs", sumsq_p)],
+            body=body,
+            iv_name="rs_hw",
+        )
+        for tc in range(VEC):
+            idx_col = b.add(b.add(main_elems, b.const_i32(tc * hw_threads)), tid_row)
+            valid = b.cmp_lt(idx_col, HW)
+            idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
+            flat = b.add(b.mul(row_n, HW), idx_safe)
+            x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
+            x_masked = b.select(valid, b.fsub(x_raw, shift), b.const_f32(0.0))
+            valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
+            sum_p = b.fadd(sum_p, x_masked)
+            sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
+            tail_count_p = b.fadd(tail_count_p, valid_f)
+        return [sum_p, sumsq_p, tail_count_p]
+
+    for_op = b.scf_for_iter(
+        b.const_i32(0),
+        n_trip,
+        b.const_i32(1),
+        [
+            ("sum_p", b.const_f32(0.0)),
+            ("sumsq_p", b.const_f32(0.0)),
+            ("tail_count_p", b.const_f32(0.0)),
+        ],
+        iv_name="rs_n",
+    )
+    with for_op as (n_iv, outer_iter_vars):
+        b.scf_yield(*outer_body(n_iv, outer_iter_vars))
+    sum_p, sumsq_p, tail_count_p = for_op.results
+    trip_count = b.div(HW, b.const_i32(hw_threads * VEC))
+    main_total = b.mul(n_trip, b.mul(trip_count, b.const_i32(VEC)))
+    count_val = b.fadd(b.sitofp_f32(main_total), tail_count_p)
+    count_safe = b.fmax(count_val, b.const_f32(1.0))
+    mean_p = b.fdiv(sum_p, count_safe)
+    m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
+    if spec.fast_reduce:
+        mean, var = welford_block_reduce_stable_wave_prologue(
+            b,
+            mean_p,
+            m2_p,
+            count_val,
+            lds_mean,
+            lds_m2,
+            lds_count,
+            tid,
+            block_size=spec.block_size,
+            wave_size=spec.wave_size,
+        )
+    else:
+        mean, var = welford_block_reduce_stable(
+            b,
+            mean_p,
+            m2_p,
+            count_val,
+            lds_mean,
+            lds_m2,
+            lds_count,
+            tid,
+            block_size=spec.block_size,
+        )
+    return b.fadd(mean, shift), b.rsqrt(b.fadd(var, eps))
+
+
+def build_batchnorm2d_bwd_cached(spec: BatchNorm2DBwdSpec) -> KernelDef:
+    """Register-cached single-pass backward: one CTA per channel, every thread loads
+    its ``reg_chunks`` chunks of ``X`` and ``dY`` up front (all loads in flight at
+    once), and everything after is register / LDS work, so a channel is read from
+    memory once instead of twice and the load latency is paid once, not per loop trip.
+
+    With ``recompute_stats`` the statistics come from the registers too, in the same
+    single reduction round (four sums of the values shifted by the channel's first
+    sample, so the variance does not cancel at a large mean); otherwise the saved mean /
+    inverse std are loaded and the round has two sums (``sum(dy), sum(dy * xhat)``)."""
+    ok, why = is_valid_bwd_spec(spec)
+    if not ok or not spec.reg_chunks:
+        raise ValueError(
+            f"invalid batchnorm2d cached backward spec: {why or 'reg_chunks == 0'}"
+        )
+    io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
+    BS, VEC, K = spec.block_size, spec.vec, spec.reg_chunks
+    RS = spec.recompute_stats
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = BS
+    P = _bwd_params(b, spec)
+    X, dY = P["X"], P["dY"]
+    Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
+    if not RS:
+        Mean, InvStd = bwd_saved_stats_params(b, spec)
+    dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    dScale = b.param("dScale", PtrType(F32, "global"), noalias=True, writeonly=True)
+    dBias = b.param("dBias", PtrType(F32, "global"), noalias=True, writeonly=True)
+    p_n = b.param("N", I32)
+    p_c = b.param("C", I32)
+    p_h = b.param("H", I32)
+    p_w = b.param("W", I32)
+    eps = b.param("eps", F32) if RS else None
+
+    HW = b.mul(p_h, p_w)
+    total = b.mul(p_n, HW)
+    tid = b.thread_id_x()
+    channel = b.block_id_x()
+    last_start = b.sub(total, b.const_i32(VEC))  # >= 0: HW % VEC == 0 and HW > 0
+    lds_a = tuple(
+        make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
+        for nm in ("lds_a1", "lds_a2")
+    )
+    lds_b = tuple(
+        make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
+        for nm in ("lds_b1", "lds_b2")
+    )
+    zero = b.const_f32(0.0)
+
+    def load(ptr, flat, dt):
+        if VEC == 1:
+            return [load_scalar_as_f32(b, ptr, flat, dtype=dt)]
+        return load_vec_as_f32(b, ptr, flat, dtype=dt, n=VEC)
+
+    # Phase 1: every chunk's address math and loads (clamped, always in bounds).
+    chunks = []
+    for j in range(K):
+        e0 = b.mul(b.add(tid, b.const_i32(j * BS)), b.const_i32(VEC))
+        valid = b.cmp_lt(e0, total)
+        e = b.smin(e0, last_start)
+        n_idx = b.div(e, HW)
+        col = b.sub(e, b.mul(n_idx, HW))
+        flat = b.add(b.mul(b.add(b.mul(n_idx, p_c), channel), HW), col)
+        chunks.append((valid, flat, load(X, flat, spec.dtype), load(dY, flat, out_dt)))
+    if not RS:
+        mean_c, invstd_c = bwd_load_saved_stats(b, spec, Mean, InvStd, channel)
+    scale_c = b.global_load_f32(Scale, channel)
+
+    def masked(valid, vals):
+        return [b.select(valid, v, zero) for v in vals]
+
+    m_f = b.sitofp_f32(total)
+    if RS:
+        # One reduction round over four sums of the shifted values d = x - s (s = the
+        # channel's first sample, as in the training kernels): sum(d), sum(d^2),
+        # sum(dy), sum(dy * d). mean = s + sum(d) / M, var = sum(d^2) / M - (sum(d) / M)^2,
+        # sum(dy * (x - mean)) = sum(dy * d) - (sum(d) / M) * sum(dy).
+        shift = bn_channel_shift(b, spec, X, channel, HW)
+        sd, sq, sdy, sdyd = zero, zero, zero, zero
+        for valid, _flat, xs, dys in chunks:
+            ds = [b.fsub(x, shift) for x in xs]
+            sd = b.fadd(sd, tree_reduce(b, b.fadd, masked(valid, ds)))
+            sq = b.fadd(
+                sq, tree_reduce(b, b.fadd, masked(valid, [b.fmul(d, d) for d in ds]))
+            )
+            sdy = b.fadd(sdy, tree_reduce(b, b.fadd, masked(valid, dys)))
+            sdyd = b.fadd(
+                sdyd,
+                tree_reduce(
+                    b, b.fadd, masked(valid, [b.fmul(dy, d) for dy, d in zip(dys, ds)])
+                ),
+            )
+        sd, sq, t1, sdyd = _bwd_block_sums4(
+            b, spec, [sd, sq, sdy, sdyd], (*lds_a, *lds_b), tid
+        )
+        inv_m = b.fdiv(b.const_f32(1.0), m_f)
+        mean_d = b.fmul(sd, inv_m)
+        mean_c = b.fadd(mean_d, shift)
+        var = b.fmax(b.fsub(b.fmul(sq, inv_m), b.fmul(mean_d, mean_d)), zero)
+        invstd_c = b.rsqrt(b.fadd(var, eps))
+        t2 = b.fmul(b.fsub(sdyd, b.fmul(mean_d, t1)), invstd_c)  # sum(dy * xhat)
+    else:
+        s1, s2 = zero, zero
+        for valid, _flat, xs, dys in chunks:
+            s1 = b.fadd(s1, tree_reduce(b, b.fadd, masked(valid, dys)))
+            prods = [
+                b.fmul(dy, b.fmul(b.fsub(x, mean_c), invstd_c))
+                for x, dy in zip(xs, dys)
+            ]
+            s2 = b.fadd(s2, tree_reduce(b, b.fadd, masked(valid, prods)))
+        t1, t2 = _bwd_block_sums(b, spec, s1, s2, lds_a, tid)
+    with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
+        b.global_store(dScale, channel, t2)
+        b.global_store(dBias, channel, t1)
+    a, k2, k3 = _bwd_coefs(b, t1, t2, scale_c, mean_c, invstd_c, m_f)
+    for valid, flat, xs, dys in chunks:
+        outs = [
+            b.fsub(b.fsub(b.fmul(a, dy), b.fmul(k2, b.fsub(x, mean_c))), k3)
+            for x, dy in zip(xs, dys)
+        ]
+        with b.scf_if(valid):
+            if VEC == 1:
+                store_scalar_from_f32(b, dX, flat, outs[0], dtype=spec.dtype)
+            else:
+                store_vec(b, dX, flat, pack_f32_to(b, outs, dtype=spec.dtype), n=VEC)
+    return b.kernel
+
+
 def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     """Single-launch dynamic backward: one CTA per ``channels_per_block``
     channels; ``n_groups`` splits the CTA's threads over samples."""
+    if spec.reg_chunks:
+        return build_batchnorm2d_bwd_cached(spec)
     ok, why = is_valid_bwd_spec(spec)
     if not ok:
         raise ValueError(f"invalid batchnorm2d backward spec: {why}")
@@ -3230,7 +3552,9 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     P = _bwd_params(b, spec)
     X, dY = P["X"], P["dY"]
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
-    Mean, InvStd = bwd_saved_stats_params(b, spec)
+    RS = spec.recompute_stats
+    if not RS:
+        Mean, InvStd = bwd_saved_stats_params(b, spec)
     dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     dScale = b.param("dScale", PtrType(F32, "global"), noalias=True, writeonly=True)
     dBias = b.param("dBias", PtrType(F32, "global"), noalias=True, writeonly=True)
@@ -3238,6 +3562,7 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     p_c = b.param("C", I32)
     p_h = b.param("H", I32)
     p_w = b.param("W", I32)
+    eps = b.param("eps", F32) if RS else None
 
     HW = b.mul(p_h, p_w)
     tid = b.thread_id_x()
@@ -3249,6 +3574,14 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     lds = tuple(
         make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
         for nm in ("lds_s1", "lds_s2")
+    )
+    lds3 = (
+        tuple(
+            make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
+            for nm in ("lds_mean", "lds_m2", "lds_count")
+        )
+        if RS
+        else None
     )
     m_f = b.sitofp_f32(b.mul(p_n, HW))
     hw_lo = b.const_i32(0)
@@ -3269,12 +3602,32 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
             channel = b.add(b.mul(base_channel, b.const_i32(CPB)), b.const_i32(cb))
             if cb > 0:
                 b.sync()
-        mean_c, invstd_c = bwd_load_saved_stats(b, spec, Mean, InvStd, channel)
+        if not RS:
+            mean_c, invstd_c = bwd_load_saved_stats(b, spec, Mean, InvStd, channel)
         scale_c = b.global_load_f32(Scale, channel)
 
         def row_of(og, _ch=channel):
             n_rt = og if NG == 1 else b.add(b.mul(og, b.const_i32(NG)), lidihw)
             return b.add(b.mul(n_rt, p_c), _ch)
+
+        if RS:
+            mean_c, invstd_c = _bwd_recompute_stats(
+                b,
+                spec,
+                X=X,
+                x_view=x_view,
+                channel=channel,
+                HW=HW,
+                p_n=p_n,
+                p_c=p_c,
+                tid=tid,
+                tid_row=tid_row,
+                hw_threads=hw_threads,
+                n_trip=n_trip,
+                row_of=row_of,
+                lds3=lds3,
+                eps=eps,
+            )
 
         s1, s2 = _bwd_accumulate(
             b,

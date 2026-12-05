@@ -18,8 +18,10 @@ from rocke.instances.common.batchnorm2d import (
     build_batchnorm2d_bwd_split_reduce,
 )
 
-# (kind, block_size, vec, dtype, channels_per_block, n_groups, fast_reduce[, out_dtype])
-# channels_per_block / n_groups apply to kind "bwd" only; out_dtype is the dY dtype.
+# (kind, block_size, vec, dtype, channels_per_block, n_groups, fast_reduce[, out_dtype
+#  [, recompute_stats, reg_chunks]])
+# channels_per_block / n_groups / recompute_stats / reg_chunks apply to kind "bwd" only;
+# out_dtype is the dY dtype.
 CONFIGS = [
     ("bwd", 256, 4, "f16", 1, 1, False),  # 0 defaults
     ("bwd", 256, 4, "bf16", 1, 1, False),  # 1
@@ -52,6 +54,132 @@ CONFIGS = [
     ("apply", 256, 8, "f16", 1, 1, False, "f32"),  # 28 f32 dY
     ("reduce", 512, 4, "bf16", 1, 1, True, "f32"),  # 29 f32 dY
     ("apply", 512, 4, "bf16", 1, 1, True, "f32"),  # 30 f32 dY
+    (
+        "bwd",
+        1024,
+        4,
+        "f16",
+        1,
+        2,
+        False,
+        "",
+        True,
+        0,
+    ),  # 31 fused statistics (loop), n_groups
+    (
+        "bwd",
+        1024,
+        8,
+        "bf16",
+        1,
+        8,
+        False,
+        "",
+        True,
+        0,
+    ),  # 32 fused statistics, n_groups 8
+    (
+        "bwd",
+        256,
+        4,
+        "f16",
+        1,
+        1,
+        True,
+        "",
+        True,
+        0,
+    ),  # 33 fused statistics, one group, fast_reduce
+    ("bwd", 256, 4, "f32", 1, 1, False, "", True, 0),  # 34 fused statistics f32
+    ("bwd", 1024, 8, "f16", 1, 4, False, "f32", True, 0),  # 35 fused statistics, f32 dY
+    (
+        "bwd",
+        256,
+        4,
+        "f16",
+        2,
+        1,
+        True,
+        "",
+        True,
+        0,
+    ),  # 36 fused statistics, channels_per_block
+    ("bwd", 256, 1, "f16", 1, 1, True, "", True, 1),  # 37 register-cached fused, vec 1
+    ("bwd", 512, 4, "bf16", 1, 1, True, "", True, 4),  # 38 register-cached fused
+    (
+        "bwd",
+        256,
+        4,
+        "f16",
+        1,
+        1,
+        False,
+        "",
+        True,
+        8,
+    ),  # 39 register-cached fused, LDS trees
+    ("bwd", 256, 2, "f32", 1, 1, True, "", True, 2),  # 40 register-cached fused f32
+    (
+        "bwd",
+        512,
+        8,
+        "f16",
+        1,
+        1,
+        True,
+        "f32",
+        True,
+        2,
+    ),  # 41 register-cached fused, f32 dY
+    (
+        "bwd",
+        64,
+        4,
+        "f16",
+        1,
+        1,
+        True,
+        "",
+        True,
+        3,
+    ),  # 42 register-cached fused, one wave
+    ("bwd", 1024, 8, "f16", 1, 1, True, "", False, 1),  # 43 register-cached saved
+    (
+        "bwd",
+        512,
+        2,
+        "bf16",
+        1,
+        1,
+        False,
+        "",
+        False,
+        1,
+    ),  # 44 register-cached saved, LDS trees
+    (
+        "bwd",
+        256,
+        1,
+        "f32",
+        1,
+        1,
+        True,
+        "",
+        False,
+        8,
+    ),  # 45 register-cached saved f32, vec 1
+    (
+        "bwd",
+        256,
+        4,
+        "bf16",
+        1,
+        1,
+        True,
+        "f32",
+        False,
+        16,
+    ),  # 46 register-cached saved, f32 dY
 ]
 
 
@@ -65,6 +193,7 @@ def _spec(idx: int):
         raise SystemExit(f"unknown config index {idx}")
     kind, bs, vec, dt, cpb, ng, fr = CONFIGS[idx][:7]
     od = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
+    rs, kk = CONFIGS[idx][8:10] if len(CONFIGS[idx]) > 8 else (False, 0)
     if kind == "bwd":
         spec = BatchNorm2DBwdSpec(
             block_size=bs,
@@ -74,6 +203,8 @@ def _spec(idx: int):
             n_groups=ng,
             fast_reduce=fr,
             out_dtype=od,
+            recompute_stats=rs,
+            reg_chunks=kk,
         )
     else:
         spec = BatchNorm2DBwdSplitSpec(

@@ -382,7 +382,7 @@ def test_dynamic_forward(arch, dtype, mode, variant, out, offset):
             case.check()
 
 
-@pytest.mark.parametrize("dtype", ("f16", "bf16"))
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "geom",
     (
@@ -397,7 +397,10 @@ def test_dynamic_forward(arch, dtype, mode, variant, out, offset):
 @pytest.mark.parametrize("stat_form", ("var_eps", "inv_var"))
 @OUTS
 def test_flat_inference(arch, dtype, geom, stat_form, out):
+    _skip_unmixable(dtype, out)
     bs, vec, unroll, aligned = geom
+    if dtype == "f32" and vec == 8:
+        pytest.skip("an f32 vector is at most 16 bytes")
     spec = bn.BatchNorm2DFlatInferSpec(
         block_size=bs, vec=vec, unroll=unroll, aligned=aligned, dtype=dtype,
         wave_size=_wave(arch), out_dtype=out or "",
@@ -611,6 +614,87 @@ def test_backward_single_launch_without_saved_stats(
         v["Mean"], v["InvStd"] = mean_p, inv_p
         _launch(bwd, v, bn.batchnorm2d_bwd_grid(c, bwd_spec), bs)
         case.check()
+
+
+# Fused (statistics + backward in one launch) and register-cached single-pass backward.
+_FUSED_VARIANTS = (
+    # (block, vec, cpb, ng, fast_reduce, reg_chunks): reg_chunks 0 = the loop kernel
+    (256, 4, 1, 1, False, 0),
+    (256, 2, 1, 4, True, 0),
+    (128, 4, 2, 1, False, 0),
+    (256, 4, 1, 1, False, 4),
+    (128, 8, 1, 1, True, 2),
+    (256, 2, 1, 1, False, 8),
+    (256, 1, 1, 1, True, 16),
+)
+
+
+@pytest.mark.parametrize("eps", (1e-5, 0.1))
+@OUTS
+@OFFSETS
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize(
+    "variant", _FUSED_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d_k%d" % v
+)
+def test_backward_fused_without_saved_stats(arch, dtype, variant, eps, out, offset):
+    _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
+    bs, vec, cpb, ng, fr, k = variant
+    spec = bn.BatchNorm2DBwdSpec(
+        block_size=bs, vec=vec, dtype=dtype, channels_per_block=cpb, n_groups=ng,
+        fast_reduce=fr, wave_size=_wave(arch), out_dtype=out or "",
+        recompute_stats=True, reg_chunks=k,
+    )  # fmt: skip
+    ok, why = bn.is_valid_bwd_spec(spec, arch)
+    if not ok:
+        pytest.skip(why)
+    launcher = _launcher(bn.build_batchnorm2d_bwd_dynamic(spec), arch)
+    ran = False
+    for shape in ((4, 8, 3, 5), (4, 8, 8, 8), (3, 8, 4, 4), (2, 3, 1, 1)):
+        if k and not bn.bwd_cached_admits(spec, *shape)[0]:
+            continue
+        if shape[1] % cpb or shape[0] % ng:
+            continue  # the candidate's divisibility relations
+        case = _Bwd(shape, dtype, out=out, offset=offset)
+        _recompute_reference(case, eps)
+        v = case.values()
+        del v["Mean"], v["InvStd"]
+        v["eps"] = eps
+        _launch(launcher, v, bn.batchnorm2d_bwd_grid(case.c, spec), bs)
+        case.check()
+        ran = True
+    if not ran:
+        pytest.skip("no test shape fits the register cache")
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@OUTS
+@pytest.mark.parametrize(
+    "variant",
+    [v for v in _FUSED_VARIANTS if v[5]],
+    ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d_k%d" % v,
+)
+def test_backward_cached_with_saved_stats(arch, dtype, variant, out):
+    _skip_unmixable(dtype, out)
+    bs, vec, cpb, ng, fr, k = variant
+    spec = bn.BatchNorm2DBwdSpec(
+        block_size=bs, vec=vec, dtype=dtype, fast_reduce=fr, wave_size=_wave(arch),
+        out_dtype=out or "", reg_chunks=k,
+    )  # fmt: skip
+    ok, why = bn.is_valid_bwd_spec(spec, arch)
+    if not ok:
+        pytest.skip(why)
+    launcher = _launcher(bn.build_batchnorm2d_bwd_dynamic(spec), arch)
+    ran = False
+    for shape in ((4, 8, 3, 5), (4, 8, 8, 8), (3, 8, 4, 4)):
+        if not bn.bwd_cached_admits(spec, *shape)[0]:
+            continue
+        case = _Bwd(shape, dtype, out=out)
+        _launch(launcher, case.values(), bn.batchnorm2d_bwd_grid(case.c, spec), bs)
+        case.check()
+        ran = True
+    if not ran:
+        pytest.skip("no test shape fits the register cache")
 
 
 @pytest.mark.parametrize("eps", (1e-5, 0.1))

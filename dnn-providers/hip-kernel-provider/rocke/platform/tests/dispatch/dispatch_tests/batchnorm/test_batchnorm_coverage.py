@@ -511,10 +511,11 @@ class TestForwardSpecs(unittest.TestCase):
             self.assertTrue(admitted, f"no f32 candidate (training={training})")
             for cand in admitted:
                 self.assertEqual(cand.select_spec(req).dtype, "f32")
-                self.assertTrue(
-                    bn.is_valid_spec(cand.select_spec(req), ARCH)[0]
-                    or isinstance(cand.select_spec(req), bn.BatchNorm2DFlatInferSpec)
-                )
+                spec = cand.select_spec(req)
+                if isinstance(spec, bn.BatchNorm2DFlatInferSpec):
+                    self.assertTrue(bn.is_valid_flat_infer_spec(spec, ARCH)[0])
+                else:
+                    self.assertTrue(bn.is_valid_spec(spec, ARCH)[0])
 
 
 class TestFlatInfer(unittest.TestCase):
@@ -1049,6 +1050,199 @@ class TestI32IndexGuards(unittest.TestCase):
 
         self.assertTrue(any("2**31" in e for e in errors(self.LIMIT)))
         self.assertEqual(errors(self.LIMIT - 1), [])
+
+
+class TestFlatInferF32(unittest.TestCase):
+    """The flat inference kernels also serve fp32 (vector widths up to 16 bytes)."""
+
+    def test_f32_validity(self):
+        S = bn.BatchNorm2DFlatInferSpec
+        for vec in (1, 2, 4):
+            self.assertTrue(
+                bn.is_valid_flat_infer_spec(S(dtype="f32", vec=vec), ARCH)[0], vec
+            )
+        self.assertFalse(bn.is_valid_flat_infer_spec(S(dtype="f32", vec=8), ARCH)[0])
+        # f32 x with a narrower Y stays refused (same rule as every other kind)
+        self.assertFalse(
+            bn.is_valid_flat_infer_spec(S(dtype="f32", vec=4, out_dtype="f16"), ARCH)[0]
+        )
+
+    def test_f32_rows_enumerate_flat_candidates(self):
+        req = _req(8, 64, 160, 160, training=False, dtype="fp32")
+        got = [c for c in dsp.flat_infer_batchnorm_candidates() if c.admits(req)[0]]
+        self.assertTrue(got)
+        # hw 25600 divides every vec: 3 widths x 3 unrolls x 4 blocks, all aligned
+        self.assertEqual(len(got), 36)
+        self.assertTrue(all("_v8_" not in c.spec_id for c in got))
+        odd = _req(8, 64, 7, 7, training=False, dtype="fp32")
+        got = [c for c in dsp.flat_infer_batchnorm_candidates() if c.admits(odd)[0]]
+        self.assertTrue([c for c in got if not c.spec_id.endswith("_al")])
+
+    def test_f32_flat_kernels_build_and_never_share_a_binary_with_f16(self):
+        names = set()
+        for vec, aligned in ((1, True), (2, True), (4, True), (2, False), (4, False)):
+            for dtype in ("f16", "f32"):
+                spec = (
+                    bn.BatchNorm2DFlatInferSpec(dtype=dtype, vec=vec, aligned=aligned)
+                    if not (dtype == "f16" and vec == 1 and not aligned)
+                    else None
+                )
+                if spec is None:
+                    continue
+                verify_or_raise(bn.build_batchnorm2d_flat_infer(spec))
+                names.add(spec.kernel_name())
+        self.assertEqual(len(names), 10)
+
+
+class TestFusedBackward(unittest.TestCase):
+    """Backward without saved statistics in ONE launch: the loop kernel computes
+    the channel statistics itself (``recompute_stats``), the register-cached kernel
+    (``reg_chunks``) keeps the channel in registers and reads it once."""
+
+    def _req(self, n=16, c=40, h=28, w=28, dtype="fp16", saved=False):
+        return _req(n, c, h, w, backward=True, saved=saved, dtype=dtype)
+
+    def test_set_sizes_and_unique_names(self):
+        rs = dsp.dynamic_batchnorm_bwd_recompute_candidates()
+        self.assertEqual(len(rs), 5)  # shipped subset of the loop kernels
+        rs_c = dsp.dynamic_batchnorm_bwd_cached_candidates(True)
+        sv_c = dsp.dynamic_batchnorm_bwd_cached_candidates(False)
+        self.assertEqual((len(rs_c), len(sv_c)), (24, 19))  # shipped subsets
+        every = [
+            c
+            for grp in (rs, rs_c, sv_c, dsp.dynamic_batchnorm_bwd_candidates())
+            for c in grp
+        ]
+        names = [c.name for c in every]
+        self.assertEqual(len(names), len(set(names)))
+        kernels = [
+            c.select_spec(self._req(dtype="fp16")).kernel_name()
+            for c in every
+            if c.admits(
+                self._req(
+                    dtype="fp16",
+                    saved=c in sv_c or c in dsp.dynamic_batchnorm_bwd_candidates(),
+                )
+            )[0]
+        ]
+        self.assertEqual(len(kernels), len(set(kernels)))
+
+    def test_requests_select_the_right_form(self):
+        rs = dsp.dynamic_batchnorm_bwd_recompute_candidates()[0]
+        self.assertTrue(rs.admits(self._req(saved=False))[0])
+        self.assertFalse(rs.admits(self._req(saved=True))[0])
+        # the two-launch stats-twin lookup never returns a fused candidate
+        for c in dsp.dynamic_batchnorm_bwd_recompute_candidates():
+            self.assertNotIn("batchnorm_bwd_dyn_", c.name)
+
+    def test_fused_plan_has_no_statistics_pass(self):
+        for dtype in ("fp16", "bf16", "fp32"):
+            for cand in (
+                dsp.dynamic_batchnorm_bwd_recompute_candidates()
+                + dsp.dynamic_batchnorm_bwd_cached_candidates(True)
+            )[::7]:
+                plan = dsp.bwd_recompute_plan(cand, 64, dtype=dtype)
+                self.assertIsNone(plan.stats_candidate)
+                self.assertEqual((plan.stats_launches, plan.bwd_launches), (0, 1))
+                self.assertEqual(
+                    (plan.launches, plan.workspace_floats, plan.sync_ints), (1, 0, 0)
+                )
+
+    def test_kernel_arguments(self):
+        for kw in ({}, {"reg_chunks": 4, "vec": 8}):
+            spec = bn.BatchNorm2DBwdSpec(recompute_stats=True, **kw)
+            k = bn.build_batchnorm2d_bwd_dynamic(spec)
+            verify_or_raise(k)
+            self.assertEqual(
+                [p.name for p in k.params],
+                [
+                    "X",
+                    "dY",
+                    "Scale",
+                    "dX",
+                    "dScale",
+                    "dBias",
+                    "N",
+                    "C",
+                    "H",
+                    "W",
+                    "eps",
+                ],
+            )
+            saved = bn.build_batchnorm2d_bwd_dynamic(
+                dataclasses.replace(spec, recompute_stats=False)
+            )
+            self.assertEqual(
+                [p.name for p in saved.params],
+                [
+                    "X",
+                    "dY",
+                    "Scale",
+                    "Mean",
+                    "InvStd",
+                    "dX",
+                    "dScale",
+                    "dBias",
+                    "N",
+                    "C",
+                    "H",
+                    "W",
+                ],
+            )
+            self.assertNotEqual(
+                spec.kernel_name(),
+                dataclasses.replace(spec, recompute_stats=False).kernel_name(),
+            )
+
+    def test_cached_validity_and_admission(self):
+        S = bn.BatchNorm2DBwdSpec
+        ok = S(block_size=512, vec=8, reg_chunks=4)
+        self.assertTrue(bn.is_valid_bwd_spec(ok, ARCH)[0])
+        for bad in (
+            S(reg_chunks=5),
+            S(reg_chunks=2, n_groups=2),
+            S(reg_chunks=2, channels_per_block=2),
+            S(dtype="f32", vec=8, reg_chunks=2),
+            S(block_size=100, reg_chunks=2),
+        ):
+            self.assertFalse(bn.is_valid_bwd_spec(bad, ARCH)[0], bad)
+        # vec 1 is a cached-only width
+        self.assertTrue(bn.is_valid_bwd_spec(S(vec=1, reg_chunks=2), ARCH)[0])
+        self.assertFalse(bn.is_valid_bwd_spec(S(vec=1), ARCH)[0])
+        # 16 * 28 * 28 = 12544 elements per channel <= 4 * 512 * 8 = 16384
+        self.assertTrue(bn.bwd_cached_admits(ok, 16, 40, 28, 28)[0])
+        self.assertFalse(
+            bn.bwd_cached_admits(ok, 32, 40, 28, 28)[0]
+        )  # does not fit the registers
+        self.assertFalse(bn.bwd_cached_admits(ok, 16, 40, 17, 17)[0])  # 289 % 8 != 0
+        self.assertTrue(
+            bn.bwd_cached_admits(
+                S(vec=1, block_size=512, reg_chunks=16), 16, 40, 17, 17
+            )[0]
+        )
+        # the candidate applies the same admission
+        cand = [
+            c
+            for c in dsp.dynamic_batchnorm_bwd_cached_candidates(True)
+            if c.spec_id == "batchnorm_bwd_rs_dyn_b512_v8_k4_fr"
+        ][0]
+        self.assertTrue(cand.admits(self._req(16, 40, 28, 28))[0])
+        self.assertFalse(cand.admits(self._req(16, 40, 17, 17))[0])
+        self.assertFalse(cand.admits(self._req(32, 40, 28, 28))[0])
+
+    def test_cached_kernels_build_for_every_dtype_and_form(self):
+        for dtype in ("f16", "bf16", "f32"):
+            for rs in (False, True):
+                for fr in (False, True):
+                    for vec in (1, 2, 4):
+                        for out in ("", "f32"):
+                            if dtype == "f32" and out:
+                                continue
+                            spec = bn.BatchNorm2DBwdSpec(
+                                dtype=dtype, vec=vec, block_size=256, fast_reduce=fr,
+                                recompute_stats=rs, reg_chunks=2, out_dtype=out,
+                            )  # fmt: skip
+                            verify_or_raise(bn.build_batchnorm2d_bwd_dynamic(spec))
 
 
 class TestShippedKernelsBuild(unittest.TestCase):

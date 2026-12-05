@@ -34,6 +34,8 @@ typedef struct
     int n_groups;
     bool fast_reduce;
     const char* out_dtype; /* dY dtype; NULL = "" (same as dtype) */
+    bool recompute_stats;
+    int reg_chunks;
 } bn_bwd_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_bwd_emit.py (index for index). */
@@ -69,7 +71,30 @@ static const bn_bwd_cfg_t CONFIGS[] = {
     {"reduce", 256, 8, "f16", 1, 1, false, "f32"},
     {"apply", 256, 8, "f16", 1, 1, false, "f32"},
     {"reduce", 512, 4, "bf16", 1, 1, true, "f32"},
-    {"apply", 512, 4, "bf16", 1, 1, true, "f32"},
+    {"apply",
+     512,
+     4,
+     "bf16",
+     1,
+     1,
+     true,
+     "f32"}, /* 31..36 fused statistics (loop), 37..42 register-cached fused, 43..46 register-cached saved */
+    {"bwd", 1024, 4, "f16", 1, 2, false, "", true, 0},
+    {"bwd", 1024, 8, "bf16", 1, 8, false, "", true, 0},
+    {"bwd", 256, 4, "f16", 1, 1, true, "", true, 0},
+    {"bwd", 256, 4, "f32", 1, 1, false, "", true, 0},
+    {"bwd", 1024, 8, "f16", 1, 4, false, "f32", true, 0},
+    {"bwd", 256, 4, "f16", 2, 1, true, "", true, 0},
+    {"bwd", 256, 1, "f16", 1, 1, true, "", true, 1},
+    {"bwd", 512, 4, "bf16", 1, 1, true, "", true, 4},
+    {"bwd", 256, 4, "f16", 1, 1, false, "", true, 8},
+    {"bwd", 256, 2, "f32", 1, 1, true, "", true, 2},
+    {"bwd", 512, 8, "f16", 1, 1, true, "f32", true, 2},
+    {"bwd", 64, 4, "f16", 1, 1, true, "", true, 3},
+    {"bwd", 1024, 8, "f16", 1, 1, true, "", false, 1},
+    {"bwd", 512, 2, "bf16", 1, 1, false, "", false, 1},
+    {"bwd", 256, 1, "f32", 1, 1, true, "", false, 8},
+    {"bwd", 256, 4, "bf16", 1, 1, true, "f32", false, 16},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -115,6 +140,8 @@ int main(int argc, char** argv)
         spec.fast_reduce = cfg->fast_reduce;
         if(cfg->out_dtype != NULL)
             spec.out_dtype = cfg->out_dtype;
+        spec.recompute_stats = cfg->recompute_stats;
+        spec.reg_chunks = cfg->reg_chunks;
         kernel = rocke_build_batchnorm2d_bwd_dynamic_new(&b, &spec);
     }
     else

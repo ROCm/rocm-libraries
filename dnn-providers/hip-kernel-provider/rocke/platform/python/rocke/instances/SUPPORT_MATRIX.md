@@ -441,9 +441,9 @@ parity runs on the matching device and is not implied by the ✅ here.
     backward, channels-last (NHWC) infer / train / backward, multi-channel-
     per-wave train / backward, and read-once persistent-grid train / backward
     (admitted only for tensors of at least 8,000,000 bytes with a per-channel
-    split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32`, except flat
-    inference (`f16` / `bf16`). NHWC serves `f32` (vectors 1 / 2 / 4), any `C`
-    (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
+    split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32` (flat
+    inference serves `f32` with vectors 1 / 2 / 4). NHWC serves `f32` (vectors
+    1 / 2 / 4), any `C` (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
     `N * spatial == 1` is refused at the dispatch entry points. All per-channel parameters
     and statistics are `f32` (ABI `hipkg-batchnorm2d/v5`). For an `f16` / `bf16`
     `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
@@ -461,7 +461,14 @@ parity runs on the matching device and is not implied by the ✅ here.
     with a caller-supplied `eps`): an extra statistics pass, the training twin of
     the backward candidate launched with a null `Y`, writes `f32` mean / inverse
     standard deviation into a caller workspace for every backward kind
-    (`bwd_recompute_plan` gives launches and workspace). Byte-identity-verified in both engines
+    (`bwd_recompute_plan` gives launches and workspace). Two opt-in kernels do it
+    in ONE launch with no workspace and no `Mean` / `InvStd` arguments (`eps`
+    follows `W`): the loop backward with `recompute_stats` (shifted-sum Welford
+    statistics in the CTA, then the backward) and the register-cached single-pass
+    backward (`reg_chunks`, one CTA per channel, every thread's chunks of `X` / `dY`
+    loaded up front and kept in registers, one reduction round; `H*W % vec == 0`,
+    `N*H*W <= reg_chunks * block_size * vec`; also available with saved statistics).
+    Byte-identity-verified in both engines
     (`batchnorm2d_{flat,dyn_split,bwd,nhwc,mcw,ro}_emit.py`/`.c` and the
     extended `batchnorm2d_emit.py`/`.c`, all 4 LLVM flavors) and
     GPU-numeric-verified against an fp64 numpy reference without torch
