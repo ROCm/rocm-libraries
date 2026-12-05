@@ -247,6 +247,11 @@ struct BlockFmhaFwdPagedKVPipelineProblem
     static constexpr bool kIsPagedKV        = Traits::kIsPagedKV;
     static constexpr index_t kBlockPerCu    = Traits::kBlockPerCu;
     static constexpr bool kHasSink          = Traits::kHasSink;
+
+    // Read by the shared qr_tdm policy. The paged-KV qr_tdm_sched pipeline only
+    // runs kQKHeaddim == 128, where this flag does not change the LDS padding
+    // gate, so it is fixed to false.
+    static constexpr bool kUseDoubleKVLdsBuffer = false;
 };
 
 template <typename QDataType_,
