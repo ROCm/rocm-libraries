@@ -520,6 +520,7 @@ typedef struct _rocblaslt_matrix_transform_desc
     hipblasLtPointerMode_t pointerMode{HIPBLASLT_POINTER_MODE_HOST};
     hipblasOperation_t     opA{HIPBLAS_OP_N};
     hipblasOperation_t     opB{HIPBLAS_OP_N};
+    hipblasLtMatmulMatrixScale_t scaleModeC{HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F};
 } rocblaslt_matrix_transform_desc;
 }
 
@@ -567,6 +568,8 @@ struct RocblasltContractionProblem
         Block_32_UE8M0_128_4_EXT,
         // E8M0 per 128 elements along K (1x128 blocks), packed like Block_32_UE8M0.
         Block_128_UE8M0,
+        // Block_32_UE8M0_128_4_EXT scales placed in 2 MiB pages (B only).
+        Block_32_UE8M0_128_4_PAGE24_EXT,
     };
 
     hipblasOperation_t trans_a;
@@ -675,6 +678,10 @@ struct RocblasltContractionProblem
     void*       streamKFlags = nullptr;
     bool        swizzleA;
     bool        swizzleB;
+    // Orders of A and B, which select the tile layout when swizzleA or swizzleB is set.
+    // Set after construction, like streamKFlags.
+    hipblasLtOrder_t     orderA = HIPBLASLT_ORDER_COL;
+    hipblasLtOrder_t     orderB = HIPBLASLT_ORDER_COL;
     hipblasLtBatchMode_t batchMode;   
     int32_t bias_stride; 
     // Mirrors HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT. Forwarded

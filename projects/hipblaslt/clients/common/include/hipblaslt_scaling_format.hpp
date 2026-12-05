@@ -38,4 +38,7 @@ typedef enum class _hipblaslt_scaling_format
     // E8M0 per 128 elements along K, packed like Block_32_UE8M0; equals
     // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT.
     Block_128_UE8M0 = 1019,
+    // The 1018 scales of a 4096-row A placed in 2 MiB pages; A in
+    // HIPBLASLT_ORDER_COL256_R128_P48_PAGE24_EXT only.
+    Block_32_UE8M0_128_4_PAGE24_EXT = 1020,
 } hipblaslt_scaling_format;
