@@ -4,7 +4,8 @@
 > module and the generator exist, the bundles of every level are generated from them, and the
 > case counts in §4.1 are the generator's `--report`. Every level ran on gfx1030 with both engines
 > and its claims are harvested for gfx1030 only (§4.5). No golden data exists yet (§5). Engine
-> behaviour was audited on `develop` at `f914885e2e7`.
+> behaviour was audited on `develop` at `023e6534122`, after `HIP_MLOPS_ENGINE` was replaced by
+> `hipkernel:BatchnormInference` (#16796).
 
 This plan lists every feature of batchnorm inference (`BatchnormInferenceAttributes`), plain and
 fused with a `relu_fwd` pointwise node, that a complete test sweep must exercise, and how the sweep
@@ -185,7 +186,7 @@ These are frontend unit tests, not sweep cases. Each must be rejected with `INVA
 - R7 y dims different from x
 
 The bare `[C]` form is the "reduced-rank statistics" case the ticket names. The frontend rejects it
-(R3), so it is not a legal graph and not a sweep case, even though `HIP_MLOPS_ENGINE` accepts `[C]`
+(R3), so it is not a legal graph and not a sweep case, even though `hipkernel:BatchnormInference` accepts `[C]`
 scale and bias. See D1 in §4.3.
 
 ## 3. Shape catalog
@@ -312,7 +313,7 @@ graph; the levels cascade through each provider's tier YAML.
 | Fused core (18) | S1 × every cell, plain ReLU | — | — | — |
 | F20 claimed clips (`relu_lo0`, ReLU6, clamp) | each clip once per rank, pair rotated (9) | each clip × every core cell; `relu_slope0` (2D, fp32 and fp16) | every S shape × every pair, ReLU variant rotated | L × every pair × every claimed variant; X1 fp16 × every claimed variant |
 | Fused shapes and upcast | — | S1 upcast × rank; each claimed clip × every upcast pair, rank rotated (12); S4, S6, S9 × rank, variant rotated | L1 × every pair; L4–L6 once; M1, M2, M5 × 2 pairs | — |
-| Fused probes | leaky; `relu_lo0p1` (2D) | leaky and `relu_lo0p1` × rank; F21 fp16 and bf16; F15 fused | leaky × every core cell; `relu_lo0p1` × rank × data type | — |
+| Fused probes and `relu_lo0p1` | leaky; `relu_lo0p1` (2D) | leaky and `relu_lo0p1` × rank; F21 fp16 and bf16; F15 fused | leaky × every core cell; `relu_lo0p1` × rank × data type | — |
 | Golden (§5) | G1–G9, G11 | G10, G12, G15 | G13, G14 | — |
 
 G8 and G9 sit in quick because the quick clip rotation already builds their graphs; a golden case
@@ -322,9 +323,9 @@ Cases generated (own level / cumulative), from the generator's `--report`:
 
 | Level | Plain | Fused | Own | Cumulative | Claim | Probe | Regression |
 |---|---|---|---|---|---|---|---|
-| quick | 26 | 29 | **55** | 55 | 51 | 4 | 0 |
-| PR | 71 | 78 | **149** | 204 | 122 | 27 | 0 |
-| nightly | 448 | 189 | **637** | 841 | 588 | 49 | 0 |
+| quick | 26 | 29 | **55** | 55 | 52 | 3 | 0 |
+| PR | 71 | 78 | **149** | 204 | 124 | 25 | 0 |
+| nightly | 448 | 189 | **637** | 841 | 594 | 43 | 0 |
 | full | 83 | 271 | **354** | 1,195 | 354 | 0 | 0 |
 
 By size class: quick S 55. PR S 136, H 11, M 2. Nightly S 423, L 93, H 99, M 22. Full L 315, M 24,
@@ -339,8 +340,8 @@ RFC 0022 §8.2 apply to the suite, not this op alone; §4.5 has the measured run
 - **Cases, purpose, plan items:** `sweep.json` per level, written by the generator.
 - **Golden:** `golden/{case-id}/tensors.dvc`, written by the golden generator.
 - **Claims:** `support.json`, harvested from runs, never hand-written. The generator keeps a claim only while its case id exists, so regenerating never erases a harvest; every captured id was retired, so the sidecars were re-harvested (§4.5).
-- **Tolerances and skips:** [MIOPEN_ENGINE.toml](../../../miopen-provider/config/MIOPEN_ENGINE.toml) and [HIP_MLOPS_ENGINE.toml](../../../hip-kernel-provider/config/HIP_MLOPS_ENGINE.toml), only from observed error. No entry names a `BatchnormInference` case id today.
-- **Lanes:** [test_categories_integration.yaml](../../../miopen-provider/test_categories_integration.yaml) and [HIP_MLOPS_ENGINE_test_categories_integration.yaml](../../../hip-kernel-provider/HIP_MLOPS_ENGINE_test_categories_integration.yaml). No batchnorm inference pins today.
+- **Tolerances and skips:** [MIOPEN_ENGINE.toml](../../../miopen-provider/config/MIOPEN_ENGINE.toml) and [hipkernel_BatchnormInference.toml](../../../hip-kernel-provider/config/hipkernel_BatchnormInference.toml), only from observed error. No entry names a `BatchnormInference` case id today.
+- **Lanes:** [test_categories_integration.yaml](../../../miopen-provider/test_categories_integration.yaml) and [hipkernel_BatchnormInference_test_categories_integration.yaml](../../../hip-kernel-provider/hipkernel_BatchnormInference_test_categories_integration.yaml), which selects both directories by suite name. No case id pins today.
 - **CMake:** `dnn-providers/miopen-provider/CMakeLists.txt` sets `BENCHMARK_REFERENCE_SMOKE_FILTER "quick_BatchnormFwdInference_Inference.*"`; it moves to the new quick ids when `BatchnormFwdInference/` is retired.
 
 **Case ids.** The scheme is
@@ -374,10 +375,10 @@ into `metadata.notes`:
 
 | Probe class | Items |
 |---|---|
-| Unsupported feature | F1 rank 2 and rank 6; F15 statistics in the io type; F16 fp16 or bf16 compute; F20 leaky and `relu_lo0p1` |
+| Unsupported feature | F1 rank 2 and rank 6; F15 statistics in the io type; F16 fp16 or bf16 compute; F20 leaky |
 | Awkward combination | F8 mixed layouts; F9 non-packed strides; F12 statistic rank below x rank; F21 io-type intermediate |
 
-- **claim:** ranks 3–5, both layouts, fp32, fp16 and bf16, upcast, the S, L, M and H shapes, X1 to X4 (X3 is a claim because MIOpen runs it, §9.1), every value regime of F17, plain ReLU, `relu_lo0`, ReLU6, clamp and `relu_slope0`, and the golden cases. Hazard shapes are claims here, not probes as in the convolution plan (D2).
+- **claim:** ranks 3–5, both layouts, fp32, fp16 and bf16, upcast, the S, L, M and H shapes, X1 to X4 (X3 is a claim because MIOpen runs it, §9.1), every value regime of F17, plain ReLU, `relu_lo0`, ReLU6, clamp, `relu_slope0` and `relu_lo0p1` (a claim because `hipkernel:BatchnormInference` runs it, §4.5), and the golden cases. Hazard shapes are claims here, not probes as in the convolution plan (D2).
 - **`relu_slope0`** is a claim: an explicit slope of 0 means plain ReLU. The engines disagree on it today (below); the case gives the accept side of that check a bundle.
 - **regression:** none yet. The exhaustive tool or an escaped bug adds them as concrete cases in the lowest affordable level, written after the rotated cases so they move no other case id.
 - When an engine adds a probe feature, the run reports `unclaimed_support`; the plan then moves those cases to `claim` and the generator is edited, not the bundles.
@@ -385,9 +386,10 @@ into `metadata.notes`:
 **From plan to engine.** No engine is named in the plan. What the engines accept, read from
 source and confirmed by the gfx1030 run (§4.5), is an input to the claim harvest only:
 
-- Both engines require packed tensors with one layout, fp32 statistics and affine tensors, and fp32 intermediates, and both decline leaky and `relu_lo0p1`. MIOpen runs a lower-clip-only ReLU as CLAMP elsewhere since #16513, but declines it after a batchnorm until ROCm/rocm-libraries#16803 is fixed (`REJECT_IF_WORKAROUND_ISSUE_16803`: the fused batchnorm invoker cache ignores the clip values); `HIP_MLOPS_ENGINE` declines it in `ApplicabilityChecks.cpp`. The `relu_lo0p1` probes become claims when an engine runs them.
+- The batchnorm engine of the hip kernel provider is `hipkernel:BatchnormInference`, the kernel ingestor's engine that replaced `HIP_MLOPS_ENGINE` (#16796) and runs the same kernels.
+- Both engines require packed tensors with one layout, fp32 statistics and affine tensors, and fp32 intermediates, and both decline leaky. MIOpen runs a lower-clip-only ReLU as CLAMP elsewhere since #16513, but declines it after a batchnorm until ROCm/rocm-libraries#16803 is fixed (`REJECT_IF_WORKAROUND_ISSUE_16803`: the fused batchnorm invoker cache ignores the clip values). `hipkernel:BatchnormInference` runs it as `CLAMP(lower_clip, FLT_MAX)` since #17043 (`Utils.cpp`), so the `relu_lo0p1` cases are claims.
 - MIOpen also requires x and y in the same type (no upcast), and statistic and affine tensors of the same rank as x (`getDerivedShape`), so it declines F12. Its rank ≥ 3 and `N × spatial > 1` checks (`validateSpatialDimensions`) run for training only, so the rank-2 probes (F1) decide what it does with `[N, C]`.
-- On a slope of exactly 0, MIOpen treats it as no leaky ramp (`MiopenUtils.hpp`); `HIP_MLOPS_ENGINE` declines any graph whose slope is set (`BatchnormApplicabilityChecks.cpp`).
+- On a slope of exactly 0, MIOpen treats it as no leaky ramp (`MiopenUtils.hpp`); `hipkernel:BatchnormInference` declines any graph whose slope is set (`BatchnormApplicabilityChecks.cpp`).
 
 Those limits show up as skips and harvested claims, not as plan edits. In the captured sweeps,
 `MIOPEN_ENGINE` claims exactly the cases that are neither upcast nor leaky, and `HIP_MLOPS_ENGINE`
@@ -415,7 +417,7 @@ probe of a feature from any level.
 
 | Id | RFC rule | This plan | Why |
 |---|---|---|---|
-| D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests. The harness never calls the frontend's `validate()`, so an engine that accepts an illegal graph (for example `HIP_MLOPS_ENGINE` with bare `[C]` scale and bias) is not caught by a bundle. | Same gap as the convolution plan's D1 (ALMIOPEN-3232). |
+| D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests. The harness never calls the frontend's `validate()`, so an engine that accepts an illegal graph (for example `hipkernel:BatchnormInference` with bare `[C]` scale and bias) is not caught by a bundle. | Same gap as the convolution plan's D1 (ALMIOPEN-3232). |
 | D2 | §9 (as applied by the convolution plan): hazard shapes are probes | H shapes, S8, S9 and X1 to X4 are claims. | The op is elementwise: an engine that accepts the op is expected to run any legal shape, and today's `support.json` already claims `1 × 256 × 1 × 1` for both engines. |
 
 ### 4.4 Cost
@@ -424,30 +426,34 @@ probe of a feature from any level.
 |---|---|
 | Elements per case | quick ≤ 16K; PR ≤ 262K (M7); nightly ≤ 6.4M (M1, M2); full ≤ 25.7M (X1, X2), plus X3 at 2.1G |
 | Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes, so X shapes must find a GPU reference. |
-| Compile | Paid once per unique shape on a cold cache: HIP_MLOPS takes about 1.7 s per new shape on gfx1030 (§4.5). The other architectures are not timed yet (I9). |
+| Compile | Paid once per unique shape on a cold cache: `hipkernel:BatchnormInference` takes about 1.7 s per new shape on gfx1030 (§4.5). The other architectures are not timed yet (I9). |
 | Device memory | X3's x and y are about 8.6 GB in fp16. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does; X3 asks for 16,385 MB, so it skips on 16 GB cards. |
 
 ### 4.5 Measured run
 
-One run of every level on gfx1030 (Linux, 16 GB), both engines, levels in order on a fresh build,
-so each engine's kernel cache was cold at the start of quick only. Seconds are the gtest total
-for the level's two directories.
+One run of every level on gfx1030 (Linux, 16 GB), both engines, levels in order on a fresh build
+of `develop` at `023e6534122`, so each engine's kernel cache was cold at the start of quick only.
+Seconds are the gtest total for the level's two directories.
 
-| Level | Cases | MIOPEN_ENGINE ran / skipped | s | HIP_MLOPS_ENGINE ran / skipped | s |
+| Level | Cases | MIOPEN_ENGINE ran / skipped | s | hipkernel:BatchnormInference ran / skipped | s |
 |---|---|---|---|---|---|
-| quick | 55 | 45 / 10 | 18 | 51 / 4 | 61 |
-| PR | 149 | 98 / 51 | 20 | 120 / 29 | 38 |
-| nightly | 637 | 495 / 142 | 26 | 588 / 49 | 165 |
-| full | 354 | 304 / 50 | 9 | 352 / 2 | 98 |
+| quick | 55 | 45 / 10 | 6 | 52 / 3 | 17 |
+| PR | 149 | 98 / 51 | 4 | 122 / 27 | 36 |
+| nightly | 637 | 495 / 142 | 12 | 594 / 43 | 165 |
+| full | 354 | 304 / 50 | 2 | 352 / 2 | 97 |
 
 - No case failed. Every case except X3 runs on at least one engine exactly when its purpose is
-  `claim`: 940 run on both, 171 on HIP_MLOPS only (the upcast cases MIOpen declines), 2 on MIOpen
-  only (the `relu_slope0` cases HIP_MLOPS declines), and the 80 probes on neither.
+  `claim`: 940 run on both, 180 on `hipkernel:BatchnormInference` only (the 171 upcast cases MIOpen
+  declines and the 9 `relu_lo0p1` cases), 2 on MIOpen only (the `relu_slope0` cases the hip kernel
+  engine declines), and the 71 probes on neither.
+- Against the same run on `HIP_MLOPS_ENGINE` before #16796, MIOpen gave the same result for every
+  case, and the hip kernel engine differed only on the 9 `relu_lo0p1` cases, which it now runs
+  (#17043).
 - X3 (both data types) skips on this card: it sets `minimum_vram_mb` 16,385 and the device reports
   16,368 MB. It runs only on cards with more memory; MIOpen ran it in CI (§9.1).
-- HIP_MLOPS compiles per shape: about 1.7 s per new shape cold, against milliseconds warm. A warm
-  rerun of quick and PR takes under 10 s for both engines together.
-- The claims of all four levels were harvested from this run for gfx1030 Linux (2,053 cells, claim
+- The hip kernel engine compiles per shape: about 1.7 s per new shape cold, against milliseconds
+  warm. A warm rerun of quick and PR takes under 10 s for both engines together.
+- The claims of all four levels were harvested from this run for gfx1030 Linux (2,062 cells, claim
   cases only) and enforced on a second run of quick and PR: no claim failure, nothing unclaimed.
   The claims of the captured sweeps spanned gfx90a, gfx942, gfx950, gfx1030, gfx1100, gfx1101,
   gfx1150, gfx1151, gfx1200 and gfx1201; the other architectures are harvested from CI runs (I9).
@@ -474,7 +480,7 @@ plan holds it now:
 | Fused ReLU6 and clamp (0.1, 0.5) | 48 | F20 claimed clips from quick; each clip × every core cell in PR; L × every pair × every claimed variant in full |
 | Fused ReLU6 and clamp with upcast | 32 | Each claimed clip × every upcast pair in PR |
 | Fused leaky (slope 0.01), with and without upcast | 40 | F20 leaky probes: quick, PR, nightly × every core cell (T5) |
-| Fused lower clip 0.1 with no upper clip (added by #16513) | 2 | F20 `relu_lo0p1` probes from quick (§4.2) |
+| Fused lower clip 0.1 with no upper clip (added by #16513) | 2 | F20 `relu_lo0p1` cases from quick, now claims (§4.2) |
 
 | Captured shape (N, C, spatial) | Now held by |
 |---|---|
@@ -550,7 +556,7 @@ ids are those of RFC 0022 §15.
 |---|---|---|---|
 | F1 rank 3 and rank 6 on the CPU reference | The document lists 4D and 5D layouts only; the plan builder accepts any rank ≥ 2 and indexes the statistics by `(0, c)`. | Confirm on a 1D bundle, then fix the document or the builder. | I6 |
 | F11 64-bit indexing | Not checked whether the GPU reference kernel indexes with 64 bits; in CI the X3 cases were verified by the CPU reference (§9.1). | Read `GpuFpReferenceBatchnorm::fwdInference`; fix if needed. | I6 |
-| F11 on `HIP_MLOPS_ENGINE` | The engine accepts X3, then fails to finalize a plan (`engine -247`) instead of declining (§9.1). | An engine fix: decline graphs above 2³¹ elements, or index with 64 bits. | — |
+| F11 on `hipkernel:BatchnormInference` | `HIP_MLOPS_ENGINE` accepted X3, then failed to finalize a plan (`engine -247`) instead of declining (§9.1). Its replacement runs the same kernels and has not run X3 yet: gfx1030 has too little memory. | An engine fix: decline graphs above 2³¹ elements, or index with 64 bits. | — |
 | F13 fp16 tolerance on gfx942 and gfx950 | Three fp16 claim cases differ from the GPU reference by one fp16 ULP, beyond the static tolerance (§9.1). | A tolerance decision in review: calibrated overrides in the engine TOMLs, or the dynamic inference tolerance. | — |
 | F12 statistic rank below x rank | Both references index the statistics through their own dims and strides; not checked with `[1, C]` against a rank-4 x. | Confirm both references before the probe can pass. | I6 |
 | F16 fp16 and bf16 compute | Only the CPU reference registers these signatures. | Add them to the GPU registry, or accept the CPU cost. | I6 |
@@ -618,7 +624,7 @@ The findings below come from these runs and baselines.
 | CI runs | TheRock Multi-Arch CI on commit `ead0c70051d`: [run 46628708933](https://github.com/ROCm/rocm-libraries/actions/runs/46628708933) (pull request; Linux gfx94X, Windows gfx110X) and [run 46628927238](https://github.com/ROCm/rocm-libraries/actions/runs/46628927238) (dispatch; Linux gfx94X, gfx950). Both succeeded. |
 | Build path | `Linux::release` and `Windows::release`, artifact group `multi-arch-release`; stage `Build Multi-Arch Stages / math-libs` for `gfx94X-dcgpu` (gfx942), `gfx950-dcgpu` (gfx950) and `gfx110X-all` (gfx1100–gfx1103; the test runner is gfx1101). |
 | Test jobs | `Test <family> / Test miopenprovider` (2 shards) and `Test <family> / Test hipkernelprovider` (4 shards), each running `ctest -L ^standard$ -LE ex_gpu` on `hipdnn_integration_tests`, which runs the quick and standard levels. |
-| Engines | `MIOPEN_ENGINE` (MIOpen provider, `build/bin/miopen_plugin`) and `HIP_MLOPS_ENGINE` (hip kernel provider, `build/bin/hip_kernel_provider`). |
+| Engines | `MIOPEN_ENGINE` (MIOpen provider, `build/bin/miopen_plugin`) and `HIP_MLOPS_ENGINE` (hip kernel provider, `build/bin/hip_kernel_provider`). These CI runs predate #16796, which replaced `HIP_MLOPS_ENGINE` with `hipkernel:BatchnormInference`; the local reference ran the new engine. |
 | Code baseline | `origin/develop` at `94a668bfbfd`: the 462 captured cases of §4.6. |
 | CI baseline | [Run 45343234841](https://github.com/ROCm/rocm-libraries/actions/runs/45343234841) on commit `80255e5dda1` (Linux gfx94X, gfx950): the captured cases plus the first 5 plan cases. |
 | Full-level run | [Run 46904271717](https://github.com/ROCm/rocm-libraries/actions/runs/46904271717) on commit `82213bd0f8b` (dispatch; Linux gfx94X, gfx950, Windows gfx110X), `pr_labels=test:miopenprovider,test:hipkernelprovider,test_filter:full`, reusing the build of run 46665136062. `ctest -L ^full$` runs all four levels. |
@@ -633,15 +639,15 @@ and data type cells of §4.1.
 | Level | Cases | Shapes | C values | Cells | Ranks | All > 1 | Upcast | Activations | Statistic dtypes | Value regimes | Probes | Plan items |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quick, develop | 27 | 4 | 2 | 8 | 3–5 | 0 | 10 | 5 | 1 | 0 | 0 | 0 |
-| quick, plan | 55 | 3 | 1 | 18 | 3–5 | 55 | 6 | 6 | 2 | 3 | 4 | 19 |
+| quick, plan | 55 | 3 | 1 | 18 | 3–5 | 55 | 6 | 6 | 2 | 3 | 3 | 19 |
 | standard, develop | 195 | 13 | 5 | 18 | 3–5 | 23 | 79 | 4 | 1 | 0 | 0 | 0 |
-| standard, plan | 149 | 41 | 12 | 22 | 2–6 | 126 | 24 | 7 | 3 | 4 | 27 | 39 |
+| standard, plan | 149 | 41 | 12 | 22 | 2–6 | 126 | 24 | 7 | 3 | 4 | 25 | 39 |
 | comprehensive, develop | 45 | 6 | 4 | 11 | 3–5 | 12 | 17 | 4 | 1 | 0 | 0 | 0 |
-| comprehensive, plan | 637 | 79 | 15 | 18 | 3–5 | 408 | 93 | 6 | 3 | 9 | 49 | 45 |
+| comprehensive, plan | 637 | 79 | 15 | 18 | 3–5 | 408 | 93 | 6 | 3 | 9 | 43 | 45 |
 | full, develop | 195 | 7 | 5 | 18 | 3–5 | 165 | 78 | 5 | 1 | 0 | 0 | 0 |
 | full, plan | 354 | 22 | 9 | 18 | 3–5 | 349 | 48 | 4 | 1 | 3 | 0 | 21 |
 | all levels, develop | 462 | 18 | 7 | 18 | 3–5 | 200 | 184 | 5 | 1 | 0 | 0 | 0 |
-| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 9 | 80 | 52 |
+| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 9 | 71 | 52 |
 
 Quick holds the S defaults only, so it has few shapes by design; shape breadth starts at
 standard. Standard has fewer cases than develop because develop repeated the same upcast
@@ -649,8 +655,10 @@ pattern across 13 shapes; the plan keeps one upcast case per cell in standard an
 combinations to comprehensive (§4.1).
 
 TheRock CI on this PR ran quick and standard (204 cases) on Linux gfx942, Linux gfx950 and
-Windows gfx1101, with identical results on each and no failures. The results match the local
-gfx1030 run (§4.5). Skips are the engine declines of §4.3; probes skip on both engines.
+Windows gfx1101, with identical results on each and no failures. The results matched the
+gfx1030 run of the same commit. Skips are the engine declines of §4.3; probes skip on both
+engines. The `relu_lo0p1` cases were probes then (4 of them in these two levels); they are
+claims since the rebase (§4.5).
 
 | Level | Engine | Passed | Claim cases skipped | Probes skipped |
 |---|---|---|---|---|
@@ -694,12 +702,12 @@ Batchnorm results of that run:
 - **Finding 2: 64-bit indexing (F11).** MIOpen runs both X3 cases (2,147,488,281 elements) and
   matches the CPU reference on all three architectures, so X3 is a claim (§4.2).
   `HIP_MLOPS_ENGINE` accepts X3, then fails to finalize a plan (`engine -247`) instead of
-  declining (§6).
+  declining (§6). Its replacement, `hipkernel:BatchnormInference`, has not run X3 yet.
 - **Finding 3: CI cannot run the full level for these providers today.** It needs a longer job
   limit and a fix for the aborting convolution and SDPA tests, or a filter to one op.
 
-Support claims per level, gfx1030 Linux, both engines combined: quick 51, standard 122,
-comprehensive 588, full 352 (2,053 claims in total). No other architecture has claims yet.
+Claimed cases per level, gfx1030 Linux, both engines combined: quick 52, standard 124,
+comprehensive 594, full 352 (2,062 claims in total). No other architecture has claims yet.
 
 ### 9.2 Questions
 
@@ -716,15 +724,16 @@ Open questions for review. Each needs an answer before the plan is final.
    in §4.1 right? Which tests matter most in each tier?
 6. **Matrix cases.** Which tensors, shapes, strides and depths (ranks) must the matrix cover?
    §2 and §3 list what the plan uses today.
-7. **Support claims.** Claims exist for gfx1030 Linux only (2,053). The TheRock runs on this PR
+7. **Support claims.** Claims exist for gfx1030 Linux only (2,062). The TheRock runs on this PR
    (Linux gfx942 and gfx950, Windows gfx1101) passed every quick and standard case, and the
-   harvester found 171 HIP_MLOPS and 143 MIOpen claims per architecture, with no failures. Until
-   those claims are written, these cases report `unclaimed_support` there, and a regression would
-   not fail CI. Should we write claims from these runs now, and which other architectures need
-   claims?
+   harvester found 171 HIP_MLOPS and 143 MIOpen claims per architecture, with no failures. Those
+   runs predate #16796, so their hip kernel cells name the retired `HIP_MLOPS_ENGINE`; the claims
+   need a new run on this branch. Until they are written, these cases report `unclaimed_support`
+   there, and a regression would not fail CI. Which architectures need claims: those TheRock tests
+   on a pull request (gfx942, gfx950, Windows gfx1101), or every target of the support matrix?
 8. **Coverage in CI.** PR CI runs quick and standard only: 204 cases per architecture and engine,
    against 222 captured cases on develop (§9.1). Those 204 cases cover 41 distinct shapes against
-   13, 181 cases with N, C and spatial all greater than 1 against 23, and 31 probes against none.
+   13, 181 cases with N, C and spatial all greater than 1 against 23, and 28 probes against none.
    Comprehensive and full (991 cases) ran once in CI, in a dispatched full-level run that could
    not finish for other operations (§9.1). They have no claims on any architecture except gfx1030.
    Is this coverage enough to gate PRs, and when do comprehensive and full run nightly and weekly?
