@@ -4,6 +4,12 @@ Documentation for hipSPARSE is available at
 [https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/](https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/).
 
 
+## (Unreleased) hipSPARSE 4.10.0
+
+### Resolved issues
+* Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
+* Fixed `hipsparse.h` not compiling as C99, C11, or C17 with `-pedantic-errors`, or as C++11 or C++14 with Clang and `-pedantic-errors`. Using a deprecated function or enumerator still warns with its message. The documentation now marks `HIPSPARSE_ORDER_COLUMN` and `hipsparseSpSM_solve` as deprecated, and the `HIPSPARSE_ORDER_COLUMN` message now says it will be removed in a future release.
+
 ## (Unreleased) hipSPARSE 4.9.0
 
 ### Changed

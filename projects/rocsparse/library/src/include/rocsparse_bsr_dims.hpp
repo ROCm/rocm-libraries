@@ -1,5 +1,6 @@
+/*! \file */
 /* ************************************************************************
- * Copyright (C) 2018-2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -22,40 +23,29 @@
  * ************************************************************************ */
 
 #pragma once
-#ifndef TESTING_LOCAL_STENCIL_HPP
-#define TESTING_LOCAL_STENCIL_HPP
 
-#include "utility.hpp"
+#include <cstdint>
 
-#include <gtest/gtest.h>
-#include <rocalution/rocalution.hpp>
-
-using namespace rocalution;
-
-template <typename T>
-void testing_local_stencil_bad_args(void)
+namespace rocsparse
 {
-    // Initialize rocALUTION
-    set_device_rocalution(device);
-    init_rocalution();
-
-    LocalStencil<T> stn(Laplace2D);
-    LocalVector<T>  vec;
-
-    // Apply
+    // True iff mb == ceil(m / block_dim), i.e. (mb - 1) * block_dim < m <= mb * block_dim.
+    // Evaluated without products so it cannot overflow at any index width. This equals
+    // mb == rocsparse::ceil_div(m, block_dim) from rocsparse_grid.hpp, which this header
+    // does not include so that the host-only unit test can use it.
+    // Requires m >= 0, mb >= 0 and block_dim > 0.
+    template <typename I>
+    constexpr bool bsr_block_count_matches(I m, I mb, I block_dim)
     {
-        LocalVector<T>* null_vec = nullptr;
-        ASSERT_DEATH(stn.Apply(vec, null_vec), ".*Assertion.*out != (NULL|__null)*");
+        return mb == m / block_dim + static_cast<I>(m % block_dim != 0);
     }
 
-    // ApplyAdd
+    // Offset of diagonal entry (i, i) of block block_index in bsr_val. Both terms are
+    // widened before multiplying: BSR_IND_R computes i * block_dim in I, which overflows
+    // 32 bits from block_dim = 46342.
+    template <typename I>
+    constexpr int64_t bsr_diag_offset(I block_index, I i, I block_dim)
     {
-        LocalVector<T>* null_vec = nullptr;
-        ASSERT_DEATH(stn.ApplyAdd(vec, 1.0, null_vec), ".*Assertion.*out != (NULL|__null)*");
+        return static_cast<int64_t>(block_index) * block_dim * block_dim
+               + static_cast<int64_t>(i) * block_dim + i;
     }
-
-    // Stop rocALUTION
-    stop_rocalution();
 }
-
-#endif // TESTING_LOCAL_STENCIL_HPP
