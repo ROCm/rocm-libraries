@@ -348,6 +348,14 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
         }
     }
     const auto bytesPerSplit = static_cast<size_t>(b * h * sq * (d + 2)) * sizeof(float);
+    // Four splits fill the device on this aligned GQA shape. Below exact fit,
+    // keep the incumbent two-split schedule (or its single-pass fallback).
+    if(m.bf16 && d == D && b == 1 && layout[true] && args.left < 0 && args.right < 0
+       && h == 32 && hk == 8 && sq == 32 && sk == 8192
+       && cap / bytesPerSplit >= 4)
+    {
+        splits = 4;
+    }
     const auto fitting = std::max<size_t>(1, cap / bytesPerSplit);
     if(allowIntermediateSplits)
     {
