@@ -883,3 +883,38 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [127, 127, 1, 4096]
           - Exact: [128, 125, 2, 8192, 136, 136, 8192, 8192]
+  ########################################
+  # complex float at GlobalSplitU=-1 MultipleBuffer: the GSU>1 pass writes 8-byte partials, one
+  # data_size unit each, which the workspace TDM block stages with ds_store_b64 and stores as one
+  # TDM block in place of the workspace store cascade. K is large enough for the GSU>1 path.
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: c
+      DestDataType: c
+      ComputeDataType: c
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1, 1, 2, 2, 2, 2]
+        - DepthU: [16]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchGlobalRead: [2]
+        - StoreVectorWidth: [1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [127, 127, 1, 1024]
+          - Exact: [128, 125, 2, 2048, 136, 136, 2048, 2048]

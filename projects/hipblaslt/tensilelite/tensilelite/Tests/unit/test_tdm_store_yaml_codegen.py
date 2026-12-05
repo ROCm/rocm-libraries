@@ -26,7 +26,7 @@ _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 _WORKSPACE_ON_BUFFER_STORE_GROUPS = {("tdm_store_gfx1250.yaml", 22)}
 # The groups whose GSU>1 pass writes a workspace of another compute type than fp32, which the TDM block takes: every
 # kernel stores its workspace, MB, as one TDM block.
-_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23)}
+_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23), ("tdm_store_gfx1250.yaml", 24)}
 
 
 @pytest.mark.parametrize("config, index", _GROUPS, ids=["%s:%u" % group for group in _GROUPS])
