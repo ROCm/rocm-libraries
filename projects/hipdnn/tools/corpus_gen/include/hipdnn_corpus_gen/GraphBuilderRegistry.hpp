@@ -572,9 +572,9 @@ inline std::string applySdpaLengths(const ArgumentResolution& resolved,
 ///
 /// Absent or `plain` binds none, so a declaration without a form builds the graph it always did.
 /// Returns the reason a form cannot be built, empty on success. The forms only one direction has
-/// (`sink` and `paged` forward, `sink`, `dsink` and `dbias` backward) and `ragged` (built
-/// differently per direction) are the adapters' own; here they are unknown, which is what an
-/// adapter that does not build them reports.
+/// (`paged` forward, `dsink` and `dbias` backward) and `ragged` (built differently per
+/// direction) are the adapters' own; here they are unknown, which is what an adapter that does
+/// not build them reports.
 inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
                                        const std::string& builder,
                                        const std::string& form,
@@ -591,6 +591,12 @@ inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
         // No tensor: the slopes are cuDNN's, fixed by the query head count (SEM-021).
         options.alibiMask = true;
         return {};
+    }
+    if(form == "sink")
+    {
+        // The sink logits, read by either direction (a frozen sink in the backward).
+        operands.sink = sdpaOperand(resolved, builder, form, SDPA_SINK_UID, "sink", "sink", error);
+        return error;
     }
     if(form == "scale_unset")
     {
@@ -773,9 +779,9 @@ inline std::string applySdpaPagedKv(const ArgumentResolution& resolved,
 }
 
 /// @brief Applies a backward form the forward does not have: `dbias` binds the bias and writes
-/// its gradient in the bias's dims and type; `sink` binds the sink logits a frozen sink leaves
-/// without a gradient; `dsink` binds them and writes their gradient, in the sink's dims and type.
-/// Any other form goes to applySdpaCommonForm. Returns the reason it cannot, empty on success.
+/// its gradient in the bias's dims and type; `dsink` binds the sink logits and writes their
+/// gradient, in the sink's dims and type. Any other form, `sink` (a frozen sink) among them,
+/// goes to applySdpaCommonForm. Returns the reason it cannot, empty on success.
 inline std::string applySdpaBackwardForm(const ArgumentResolution& resolved,
                                          const std::string& builder,
                                          const std::string& form,
@@ -790,14 +796,11 @@ inline std::string applySdpaBackwardForm(const ArgumentResolution& resolved,
             = sdpaOperand(resolved, builder, form, SDPA_DBIAS_UID, "dbias", "bias", error);
         return error;
     }
-    if(form == "sink" || form == "dsink")
+    if(form == "dsink")
     {
         operands.sink = sdpaOperand(resolved, builder, form, SDPA_SINK_UID, "sink", "sink", error);
-        if(form == "dsink")
-        {
-            operands.dsink
-                = sdpaOperand(resolved, builder, form, SDPA_DSINK_UID, "dsink", "sink", error);
-        }
+        operands.dsink
+            = sdpaOperand(resolved, builder, form, SDPA_DSINK_UID, "dsink", "sink", error);
         return error;
     }
     return applySdpaCommonForm(resolved, builder, form, options, operands);
@@ -952,12 +955,7 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              const auto form = detail::enumName(resolved, "form");
              builders::SdpaForwardOperands operands;
              std::string error;
-             if(form == "sink")
-             {
-                 operands.sink = detail::sdpaOperand(
-                     resolved, "sdpaForward", form, detail::SDPA_SINK_UID, "sink", "sink", error);
-             }
-             else if(form == "ragged")
+             if(form == "ragged")
              {
                  std::vector<builders::TensorSpec*> querySide{&qTensor, &oTensor};
                  if(stats.has_value())
