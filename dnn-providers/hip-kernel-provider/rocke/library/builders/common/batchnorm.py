@@ -34,6 +34,12 @@ serves a problem on its own: the ``reduce`` half of a two-launch kernel (the
 engine, the training kernels of the statistics pre-pass that a backward problem without
 saved statistics runs first (:func:`~rocke.dispatch.families.batchnorm.bwd_recompute_plan`).
 
+A split, NHWC (not ``fused``) or read-once kernel is offered as ``GEOM_RANKS`` catalog
+instances (:func:`batchnorm_aot_catalog`), the same compiled code run with its best, second
+and third best launch geometry for the problem (``geom_rank``, :func:`pick_plan`); which
+instance an engine runs first when nothing else decides is the static default order
+(:func:`batchnorm_aot_default_order`, ``dispatch/batchnorm_default_order``).
+
 :func:`batchnorm_aot_plan` is the launch of one instance on one problem -- rocKE's own
 admission and launch geometry, the plan choice inside the kernel, then its steps (kernel,
 grid, block, kernel arguments in ABI order), workspace regions and memsets -- and is what the
@@ -45,6 +51,7 @@ flavor, ABI version and kernel label).
 
 from __future__ import annotations
 
+import bisect
 import functools
 import hashlib
 import re
@@ -52,6 +59,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields, replace
 from typing import ClassVar
 
+from dispatch import batchnorm_default_order as _order
 from dispatch.batchnorm_instances import (
     DEFAULT_LLVM_FLAVORS,
     registered_instance_records,
@@ -213,6 +221,11 @@ class BatchnormAotSpec:
     cpw: int = 0
     npw: int = 0
     slots: int = 0
+    #: Which of the kernel's best geometries the instance runs (:func:`pick_plan`): 0 is the
+    #: plan a kernel always ran. A primary split / NHWC / read-once kernel is offered at
+    #: ``GEOM_RANKS`` ranks (:func:`geom_rank_count`); the compiled code is the same, the
+    #: instances differ in the plan the engine runs it with.
+    geom_rank: int = 0
 
     # -- identity -----------------------------------------------------------
 
@@ -307,10 +320,10 @@ GEOMETRY_FIELDS = SPEC_ORDER[SPEC_ORDER.index("instance_id") + 1 :]
 FAMILY_GEOMETRY = {
     "dyn": ("block_size", "vec", "channels_per_block", "n_groups", "fast_reduce"),
     "flat": ("block_size", "vec", "unroll", "aligned"),
-    "split": ("block_size", "vec", "fast_reduce"),
-    "nhwc": ("block_size", "tx", "vec", "unroll"),
+    "split": ("block_size", "vec", "fast_reduce", "geom_rank"),
+    "nhwc": ("block_size", "tx", "vec", "unroll", "geom_rank"),
     "mcw": ("waves", "cpw", "npw", "slots", "vec"),
-    "ro": ("block_size", "vec", "regs", "fast_reduce"),
+    "ro": ("block_size", "vec", "regs", "fast_reduce", "geom_rank"),
     "bwd": ("block_size", "vec", "channels_per_block", "n_groups", "fast_reduce"),
 }
 
@@ -468,17 +481,20 @@ def kernel_label(spec: BatchnormAotSpec) -> str:
 
 
 def instance_id_for(spec: BatchnormAotSpec) -> str:
-    """SHA-1 hex digest naming an instance: arch, operation, LLVM flavor, ABI, label."""
+    """SHA-1 hex digest naming an instance: arch, operation, LLVM flavor, ABI, label, and the
+    geometry rank when it is not 0 (so the ids of rank 0 are those the instances had before
+    the rank existed)."""
     target = spec.target()
-    text = "|".join(
-        (
-            spec.ARCH,
-            spec.OP,
-            target.llvm_flavor,
-            _dsp.BATCHNORM_ABI_VERSION,
-            kernel_label(replace(spec, instance_id="")),
-        )
+    parts = (
+        spec.ARCH,
+        spec.OP,
+        target.llvm_flavor,
+        _dsp.BATCHNORM_ABI_VERSION,
+        kernel_label(replace(spec, instance_id="")),
     )
+    if spec.geom_rank:
+        parts += (f"rank{spec.geom_rank}",)
+    text = "|".join(parts)
     return hashlib.sha1(text.encode()).hexdigest()
 
 
@@ -587,6 +603,8 @@ def supports_batchnorm_aot(
             return False, f"{spec.kernel_family} kernels do not take {name}"
     if spec.fast_reduce not in (0, 1) or spec.aligned not in (0, 1):
         return False, "fast_reduce and aligned are 0 or 1"
+    if not 0 <= spec.geom_rank < geom_rank_count(spec):
+        return False, "geom_rank is outside the geometry ranks the kernel is offered at"
     if (
         spec.out_dtype == OUT_F32
         and spec.kernel_family in ("split", "nhwc")
@@ -1226,7 +1244,7 @@ def reduce_helper(spec: BatchnormAotSpec) -> BatchnormAotSpec | None:
     if spec.role != ROLE_APPLY or spec.kernel_family not in ("split", "nhwc"):
         return None
     out = spec.out_dtype if spec.mode == "bwd" else OUT_SAME
-    return _same(spec, role=ROLE_REDUCE, out_dtype=out, helper=1)
+    return _same(spec, role=ROLE_REDUCE, out_dtype=out, helper=1, geom_rank=0)
 
 
 def stats_helpers(spec: BatchnormAotSpec) -> tuple[BatchnormAotSpec, ...]:
@@ -1241,7 +1259,7 @@ def stats_helpers(spec: BatchnormAotSpec) -> tuple[BatchnormAotSpec, ...]:
     ):
         return ()
     fam = spec.kernel_family
-    twin = replace(spec, mode="train", out_dtype=OUT_SAME, helper=1)
+    twin = replace(spec, mode="train", out_dtype=OUT_SAME, helper=1, geom_rank=0)
     if fam == "bwd":
         twin = replace(
             twin,
@@ -1309,10 +1327,25 @@ def _nhwc_iters(plan, spec: BatchnormAotSpec) -> int:
     return plan.rows_per_cta // base if plan.rows_per_cta >= base else 1
 
 
-def pick_plan(spec: BatchnormAotSpec, plans: Sequence, problem: BatchnormAotProblem):
-    """The geometry ``spec`` runs ``problem`` with among ``plans`` (rocKE's admissible
-    geometries, in rocKE's enumeration order), ``None`` when empty. All integer
-    arithmetic; the first plan of the minimal key wins a tie.
+#: Geometries one kernel is offered with: its ``GEOM_RANKS`` best admissible plans under the
+#: ranking key of :func:`pick_plan` (rank 0 is the plan the kernel always ran). A catalog
+#: instance of a split / NHWC / read-once kernel names its rank, so one compiled kernel is
+#: offered up to this many times and the choice among geometries is the engine's
+#: (a heuristic, or the autotune sweep).
+GEOM_RANKS = 3
+
+
+def geom_rank_count(spec: BatchnormAotSpec) -> int:
+    """How many catalog instances ``spec`` is offered as: one per geometry rank for a primary
+    split, NHWC (not ``fused``, whose plan is unique) or read-once kernel, else one."""
+    if spec.helper or spec.kernel_family not in ("split", "nhwc", "ro"):
+        return 1
+    return 1 if spec.role == ROLE_FUSED else GEOM_RANKS
+
+
+def plan_rank_key(spec: BatchnormAotSpec, problem: BatchnormAotProblem):
+    """The sort key of ``spec``'s plans for ``problem`` (smaller is better; all integer
+    arithmetic), or ``None`` for a kernel family with no plan choice.
 
     * split: fewer CTAs than ``SPLIT_MIN_CTAS`` last, then the sweeps per CTA nearest
       ``SPLIT_TARGET_ITERS``, then the fewest splits, then the fewest batch splits;
@@ -1321,28 +1354,38 @@ def pick_plan(spec: BatchnormAotSpec, plans: Sequence, problem: BatchnormAotProb
     * read-once: the fewest work items per channel, then the largest grid, then the fewest
       batch splits (a spatial split is preferred).
     """
-    if not plans:
-        return None
     c, hw = int(problem.c), int(problem.h) * int(problem.w)
     if spec.kernel_family == "split":
-        return min(
-            plans,
-            key=lambda p: (
-                c * p.splits < SPLIT_MIN_CTAS,
-                abs(_split_iters(p, spec, hw) - SPLIT_TARGET_ITERS),
-                p.splits,
-                -p.sn,
-            ),
+        return lambda p: (
+            c * p.splits < SPLIT_MIN_CTAS,
+            abs(_split_iters(p, spec, hw) - SPLIT_TARGET_ITERS),
+            p.splits,
+            -p.sn,
         )
     if spec.kernel_family == "nhwc":
-        return min(
-            plans,
-            key=lambda p: (
-                -(-p.ctas // NHWC_CTAS_PER_WAVE) * _nhwc_iters(p, spec),
-                p.splits,
-            ),
+        return lambda p: (
+            -(-p.ctas // NHWC_CTAS_PER_WAVE) * _nhwc_iters(p, spec),
+            p.splits,
         )
-    return min(plans, key=lambda p: (p.sn * p.sh, -p.grid, -p.sn))
+    if spec.kernel_family == "ro":
+        return lambda p: (p.sn * p.sh, -p.grid, -p.sn)
+    return None
+
+
+def pick_plan(
+    spec: BatchnormAotSpec,
+    plans: Sequence,
+    problem: BatchnormAotProblem,
+    rank: int = 0,
+):
+    """The geometry of ``spec`` for ``problem`` among ``plans`` (rocKE's admissible
+    geometries, in rocKE's enumeration order): the ``rank``-th best under
+    :func:`plan_rank_key` (0 = the best, the first of the minimal key wins a tie), ``None``
+    when there are not that many plans."""
+    if not 0 <= rank < len(plans):
+        return None
+    key = plan_rank_key(spec, problem)
+    return sorted(plans, key=key)[rank]
 
 
 # -- group admission and steps --------------------------------------------
@@ -1371,15 +1414,32 @@ def _capacity(max_resident, label: str) -> int | None:
     return int(max_resident(label)) if callable(max_resident) else int(max_resident)
 
 
+REASON_GEOM_RANK = "the kernel has no such geometry rank"
+REASON_GEOM_RANK_PLANS = "the kernel has fewer admissible geometries than the rank"
+
+
+def _ranked(spec, plans, problem, geom_rank: int):
+    plan = pick_plan(spec, plans, problem, geom_rank)
+    return (plan, "") if plan is not None else (None, REASON_GEOM_RANK_PLANS)
+
+
 def _admit(
-    spec: BatchnormAotSpec, req, problem: BatchnormAotProblem, arch: str, max_resident
+    spec: BatchnormAotSpec,
+    req,
+    problem: BatchnormAotProblem,
+    arch: str,
+    max_resident,
 ):
     """Admission and plan choice of one kernel group: ``(geometry, why)``.
 
-    ``geometry`` is the chosen split / NHWC / read-once plan, ``None`` for one-launch
-    kernels (``why`` is non-empty when the kernel does not serve ``req``)."""
+    ``geometry`` is the ``spec.geom_rank``-th best split / NHWC / read-once plan, ``None``
+    for one-launch kernels (``why`` is non-empty when the kernel does not serve ``req``).
+    """
     n, c, h, w = (int(getattr(problem, k)) for k in "nchw")
     fam = spec.kernel_family
+    geom_rank = spec.geom_rank
+    if not 0 <= geom_rank < geom_rank_count(spec):
+        return None, REASON_GEOM_RANK
     cand = spec.candidate()
     rs = spec.rocke_spec()
     if fam in ("dyn", "flat", "bwd"):
@@ -1394,14 +1454,14 @@ def _admit(
         plans = cand.plans(req)
         if not plans:
             return None, "no valid split plan"
-        return pick_plan(spec, plans, problem), ""
+        return _ranked(spec, plans, problem, geom_rank)
     if fam == "nhwc":
         plans = cand.plans(
             n, c, h, w, problem.dtype, arch, out_dtype=_out_token(problem.out_dtype)
         )
         if not plans:
             return None, "no valid NHWC plan"
-        return pick_plan(spec, plans, problem), ""
+        return _ranked(spec, plans, problem, geom_rank)
     cap = _capacity(max_resident, spec.label)
     if cap is None:
         return None, REASON_RO_CAPACITY
@@ -1410,7 +1470,7 @@ def _admit(
     )
     if not plans:
         return None, "no admissible read-once plan"
-    return pick_plan(spec, plans, problem), ""
+    return _ranked(spec, plans, problem, geom_rank)
 
 
 def _phase(
@@ -1519,7 +1579,8 @@ def batchnorm_aot_plan(
     max_resident=None,
 ) -> tuple[BatchnormAotPlan | None, str]:
     """The launch of instance ``spec`` on ``problem``, or ``(None, why)`` when the
-    instance does not compute it.
+    instance does not compute it. A split / NHWC / read-once instance runs the
+    ``spec.geom_rank``-th best of its kernel's geometries (see :func:`pick_plan`).
 
     The served predicate is rocKE's own offer (the dispatcher's candidate admission, plan
     enumeration and launch geometry) on top of the engine contract
@@ -1646,6 +1707,66 @@ def batchnorm_aot_runtime_candidates(
         for s in specs
         if batchnorm_aot_serves(s, problem, max_resident=max_resident)[0]
     ]
+
+
+def batchnorm_aot_catalog(specs: Sequence[BatchnormAotSpec]) -> list[BatchnormAotSpec]:
+    """The catalog instances of the kernels ``specs``: each kernel once per geometry rank it
+    is offered at (:func:`geom_rank_count`), rank 0 first, in the order of ``specs``. Rank 0
+    is the spec itself."""
+    out = []
+    for spec in specs:
+        out.append(spec)
+        out += [
+            replace(spec, geom_rank=rank).with_instance_id()
+            for rank in range(1, geom_rank_count(spec))
+        ]
+    return out
+
+
+def batchnorm_aot_default_scores(
+    problem: BatchnormAotProblem,
+    catalog: Sequence[BatchnormAotSpec],
+    *,
+    max_resident=DEFAULT_RO_RESIDENT_CTAS,
+    priority: int = 0,
+) -> list[float | None]:
+    """The engine's score of each instance of ``catalog`` (one pack: one dtype) on
+    ``problem``, ``None`` when the instance does not serve it. Higher runs first.
+
+    ``priority`` + the static order model (:mod:`dispatch.batchnorm_default_order`) +
+    ``TIE_WEIGHT`` times the catalog order: one minus the place of the instance's label among
+    the sorted labels of the pack's primaries over their count plus one."""
+    labels = sorted(s.label for s in catalog if not s.helper)
+    out: list[float | None] = []
+    for spec in catalog:
+        plan, _ = batchnorm_aot_plan(spec, problem, max_resident=max_resident)
+        if plan is None:
+            out.append(None)
+            continue
+        model = _order.load_model(spec.ARCH, spec.OP)
+        features = _order.order_features(spec, problem, plan)
+        place = bisect.bisect_left(labels, spec.label)
+        order = 1.0 - place / (len(labels) + 1)
+        out.append(
+            float(priority)
+            + _order.order_score(model, features)
+            + _order.TIE_WEIGHT * order
+        )
+    return out
+
+
+def batchnorm_aot_default_order(
+    problem: BatchnormAotProblem,
+    catalog: Sequence[BatchnormAotSpec],
+    *,
+    max_resident=DEFAULT_RO_RESIDENT_CTAS,
+) -> list[BatchnormAotSpec]:
+    """The instances of ``catalog`` that serve ``problem``, the one the engine runs by
+    default first (:func:`batchnorm_aot_default_scores`; a tie keeps catalog order)."""
+    scores = batchnorm_aot_default_scores(problem, catalog, max_resident=max_resident)
+    served = [(sc, i) for i, sc in enumerate(scores) if sc is not None]
+    served.sort(key=lambda p: (-p[0], p[1]))
+    return [catalog[i] for _, i in served]
 
 
 def _typed(engine_op: str):
