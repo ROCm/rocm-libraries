@@ -21,11 +21,11 @@
     "branch": 1,
     "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 72,
+    "instructions": 71,
     "s_waitcnt": 2,
     "salu": 45,
     "scalar_load": 1,
-    "valu": 13
+    "valu": 12
    }
   },
   "gfx1151": {
@@ -50,7 +50,7 @@
     "s_waitcnt": 2,
     "salu": 47,
     "scalar_load": 1,
-    "valu": 11
+    "valu": 10
    }
   },
   "gfx942": {
@@ -71,11 +71,11 @@
     "branch": 1,
     "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 62,
+    "instructions": 61,
     "s_waitcnt": 2,
     "salu": 45,
     "scalar_load": 1,
-    "valu": 11
+    "valu": 10
    }
   },
   "gfx950": {
@@ -96,11 +96,11 @@
     "branch": 1,
     "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 62,
+    "instructions": 61,
     "s_waitcnt": 2,
     "salu": 45,
     "scalar_load": 1,
-    "valu": 11
+    "valu": 10
    }
   }
  },

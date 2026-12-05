@@ -8,10 +8,10 @@
     {
      "branch": 1,
      "global.load.b128": 1,
-     "instructions": 75,
-     "s_waitcnt": 4,
+     "instructions": 77,
+     "s_waitcnt": 3,
      "salu": 2,
-     "valu": 56,
+     "valu": 57,
      "vopd_pairs": 3
     },
     {
@@ -41,13 +41,13 @@
     "branch": 20,
     "global.load.b128": 2,
     "global.store.b128": 1,
-    "instructions": 351,
+    "instructions": 353,
     "lds.load.b32": 20,
     "lds.store.b32": 18,
-    "s_waitcnt": 44,
+    "s_waitcnt": 43,
     "salu": 45,
     "scalar_load": 1,
-    "valu": 162,
+    "valu": 163,
     "vopd_pairs": 13
    }
   },
@@ -56,10 +56,10 @@
     {
      "branch": 1,
      "global.load.b128": 1,
-     "instructions": 75,
+     "instructions": 79,
      "s_waitcnt": 1,
      "salu": 2,
-     "valu": 56,
+     "valu": 57,
      "vopd_pairs": 3
     },
     {
@@ -89,13 +89,13 @@
     "branch": 20,
     "global.load.b128": 2,
     "global.store.b128": 1,
-    "instructions": 353,
+    "instructions": 357,
     "lds.load.b32": 20,
     "lds.store.b32": 18,
     "s_waitcnt": 39,
     "salu": 45,
     "scalar_load": 1,
-    "valu": 163,
+    "valu": 164,
     "vopd_pairs": 13
    }
   },

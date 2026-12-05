@@ -171,10 +171,35 @@ check(
     isa_ops,
 )
 check(
-    "hooks: the kernel's own add outside the chain does not contract",
-    re.search(r"fadd float [^\n]*1\.000000e\+00", f["ll"]) is not None,
+    "hooks: the kernel's own add carries the default contract flag",
+    re.search(r"fadd contract float [^\n]*1\.000000e\+00", f["ll"]) is not None,
     [l for l in f["ll"].splitlines() if "fadd" in l],
 )
+# Contraction is the default; a nocontract scope keeps its multiplies and adds separate.
+j, f = case("nocontract", "gfx942", emit="llvm,isa")
+check(
+    "nocontract: the scope's multiply and add round on their own",
+    j.get("ok") is True
+    and any(
+        "fadd" in l and "1.000000e+00" in l and "contract" not in l
+        for l in f["ll"].splitlines()
+    )
+    and any(
+        "fadd" in l and "2.000000e+00" in l and "contract" in l
+        for l in f["ll"].splitlines()
+    ),
+    [l for l in f["ll"].splitlines() if "fadd" in l or "fmul" in l] or j,
+)
+isa_ops = [l.split()[0] for l in f["s"].splitlines() if l.strip().startswith("v_")]
+check(
+    "nocontract: one fused multiply-add outside the scope, a multiply and an add inside it",
+    any(o.startswith(("v_fma", "v_fmac", "v_fmaak", "v_fmamk")) for o in isa_ops)
+    and any(o.startswith("v_add_f32") for o in isa_ops)
+    and any(o.startswith("v_mul_f32") for o in isa_ops),
+    isa_ops,
+)
+j, _ = case("nocontract", extra=())
+check("nocontract: compiles for gfx1151", j.get("ok") is True, j)
 # The activations are built from the hardware exp2 / log2 / reciprocal with correction terms: no IEEE
 # division sequence and no denormal scaling of exp2 (llvm.exp, fdiv), on CDNA and RDNA.
 for act in (

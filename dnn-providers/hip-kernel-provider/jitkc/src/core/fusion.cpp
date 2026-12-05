@@ -534,6 +534,15 @@ private:
         _b.setFastMath(saved);
         return r;
     }
+    /// Builds with contraction off: every multiply and add rounds on its own.
+    template <typename F>
+    void strict(F&& build)
+    {
+        const uint8_t saved = _b.fastMath();
+        _b.setFastMath(static_cast<uint8_t>(saved & ~FMF_CONTRACT));
+        build();
+        _b.setFastMath(saved);
+    }
     /// The hardware instruction per lane in float (llvm.amdgcn.<name>.f32: no denormal scaling, as
     /// the HIP epilogue's __builtin_amdgcn_*); otherwise the generic op with "afn".
     template <typename F>
@@ -619,17 +628,23 @@ private:
                            0.37409196,
                            1.00002368,
                            -1.26551223});
-        Value* h = mul(zh, zh);
-        Value* l = _b.fma(zh, zh, neg(h));
-        if(zl != nullptr)
-        {
-            l = _b.fma(mul(c(2.0), zh), zl, l);
-        }
-        // -z^2 + P(t) as s + its rounding (Fast2Sum, exact where z^2 >= |P|; where it is not, both
-        // are small and so is the rounding), then one corrected exponential.
-        Value* s = sub(p, h);
-        Value* sl = sub(p, add(s, h));
-        return mul(t, expParts(s, sub(sl, l)));
+        // Error-free transforms: h must be the rounded square that l and the sums correct, so no
+        // multiply here may fuse into an add (nocontract).
+        Value* s = nullptr;
+        Value* lo = nullptr;
+        strict([&] {
+            Value* h = mul(zh, zh);
+            Value* l = _b.fma(zh, zh, neg(h));
+            if(zl != nullptr)
+            {
+                l = _b.fma(mul(c(2.0), zh), zl, l);
+            }
+            // -z^2 + P(t) as s + its rounding (Fast2Sum, exact where z^2 >= |P|; where it is not,
+            // both are small and so is the rounding), then one corrected exponential.
+            s = sub(p, h);
+            lo = sub(sub(p, add(s, h)), l);
+        });
+        return mul(t, expParts(s, lo));
     }
 
     /// log(1 + e) for e in [0, 1], relative for small e: log(u) e / (u - 1) with u = 1 + e corrects
@@ -950,9 +965,6 @@ Value* chain(Builder& b,
 
 } // namespace
 
-/// LLVMFastMathFlags' contract bit (ir.h Op::fmf).
-constexpr uint8_t CONTRACT = 32;
-
 Value* apply(Builder& b,
              const HookDecl& hook,
              const Request& req,
@@ -996,12 +1008,13 @@ Value* apply(Builder& b,
     }
     const Type ct = v->type.isVector() ? Type::vectorTy(hook.compute, v->type.lanes)
                                        : Type::scalarTy(hook.compute);
-    // The chain's float operations may contract (LLVM "contract": a multiply feeding an add becomes one
+    // The chain's float operations contract (LLVM "contract": a multiply feeding an add becomes one
     // fused multiply-add, one rounding), as the HIP kernels these hooks replace are compiled
-    // (-ffp-contract=fast-honor-pragmas): scale * x + bias, gelu's polynomial, and the like. Only the chain's
-    // own operations carry it; the kernel's value v and everything outside keep the kernel's flags.
+    // (-ffp-contract=fast-honor-pragmas): scale * x + bias, gelu's polynomial, and the like. That is
+    // jitkc's default too (DEFAULT_FMF); the chain contracts even where the kernel calls the hook inside
+    // a nocontract scope. The kernel's value v and everything outside keep the kernel's flags.
     const uint8_t kernelFlags = b.fastMath();
-    b.setFastMath(static_cast<uint8_t>(kernelFlags | CONTRACT));
+    b.setFastMath(static_cast<uint8_t>(kernelFlags | FMF_CONTRACT));
     Value* y
         = chain(b, hook, it->second, params, v->type == ct ? v : b.cast(v, ct), coords, valid, err);
     b.setFastMath(kernelFlags);

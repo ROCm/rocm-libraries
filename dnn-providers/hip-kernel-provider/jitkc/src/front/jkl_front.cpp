@@ -2740,14 +2740,18 @@ int bFnAttr(jkl_State* l)
 }
 
 // jitkc.fast_math(flags, fn): runs fn with LLVM fast-math flags on every float op it builds.
-// flags: "fast" (all), or a comma list of reassoc, nnan, ninf, nsz, arcp, contract, afn.
+// flags: "fast" (all), or a comma list of reassoc, nnan, ninf, nsz, arcp, contract, afn, nocontract.
+// contract is on by default (DEFAULT_FMF) and in every scope; "nocontract" removes it, so the
+// scope's multiplies and adds each round separately (error-free transforms, compensated sums).
 // For ports whose original sets them (FlyDSL's fastmath=fast reductions): the backend then
 // reassociates exactly as it does for the original.
 int bFastMath(jkl_State* l)
 {
     const std::string spec = jklL_checkstring(l, 1);
     jklL_checktype(l, 2, JKL_TFUNCTION);
-    uint8_t f = 0;
+    uint8_t f = DEFAULT_FMF;
+    bool fast = false;
+    bool noContract = false;
     size_t pos = 0;
     while(pos <= spec.size())
     {
@@ -2757,6 +2761,7 @@ int bFastMath(jkl_State* l)
         if(t == "fast")
         {
             f |= 127;
+            fast = true;
         }
         else if(t == "reassoc")
         {
@@ -2786,6 +2791,10 @@ int bFastMath(jkl_State* l)
         {
             f |= 64;
         }
+        else if(t == "nocontract")
+        {
+            noContract = true;
+        }
         else if(!t.empty())
         {
             return jklL_error(l, "fast_math: unknown flag '%s'", t.c_str());
@@ -2795,6 +2804,14 @@ int bFastMath(jkl_State* l)
             break;
         }
         pos = c + 1;
+    }
+    if(noContract)
+    {
+        if(fast)
+        {
+            return jklL_error(l, "fast_math: 'fast' and 'nocontract' contradict");
+        }
+        f = static_cast<uint8_t>(f & ~FMF_CONTRACT);
     }
     const uint8_t saved = currentBuilder(l).fastMath();
     currentBuilder(l).setFastMath(f);

@@ -91,6 +91,11 @@ code:
     -- n is used first and out / idx only behind a branch: every kernarg load still issues in the entry
     -- block, ahead of one wait
     jitkc.if_(tid:lt(n), function() out[idx[tid]] = 1.0 end)
+  elseif c == "nocontract" then
+    -- a * a + 1 inside a nocontract scope rounds twice; a * 3 + 2 outside it may fuse (the default)
+    local a = idx[tid]:cast("f32")
+    local strict = jitkc.fast_math("nocontract", function() return a * a + 1.0 end)
+    out[tid] = strict * (a * 3.0 + 2.0)
   elseif c == "unroll_default" or c == "unroll_never" or c == "unroll_4" or c == "unroll_full" then
     -- jitkc.for_'s unroll option on a 16-trip store loop (one store an iteration; the opaque value keeps the
     -- loop vectorizer out, so the ISA shows the unroll alone), and on a 96-trip one LLVM unrolls only in part

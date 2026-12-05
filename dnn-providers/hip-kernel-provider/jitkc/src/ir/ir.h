@@ -384,7 +384,8 @@ struct Op
     // Integer DIV/REM/SHR/CMP: unsigned semantics (udiv/urem/lshr/icmp u*). Default is signed.
     bool isUnsigned = false;
     // LLVM fast-math flags (LLVMFastMathFlags bits: 1 reassoc, 2 nnan, 4 ninf, 8 nsz, 16 arcp,
-    // 32 contract, 64 afn) on the float instruction this op emits; set by jitkc.fast_math.
+    // 32 contract, 64 afn) on the float instruction this op emits: the builder's (DEFAULT_FMF unless
+    // jitkc.fast_math sets them).
     uint8_t fmf = 0;
     // LLVM instruction flags, set by jitkc.ir_flags: 1 nsw, 2 nuw (integer add/sub/mul/shl), 4 inbounds
     // (the GEP of p:at / p[i] / loads and stores through it): optimizer facts, poison when violated;
@@ -504,6 +505,13 @@ struct Kernel
     std::vector<std::unique_ptr<Value>> values;
     std::vector<std::unique_ptr<Op>> ops;
 };
+
+// LLVMFastMathFlags' contract bit.
+inline constexpr uint8_t FMF_CONTRACT = 32;
+// The fast-math flags every float op gets unless a jitkc.fast_math scope says otherwise: contract, as
+// clang's HIP default (-ffp-contract=fast-honor-pragmas), so a multiply feeding an add may become one
+// fused multiply-add. jitkc.fast_math("nocontract", fn) keeps every rounding separate.
+inline constexpr uint8_t DEFAULT_FMF = FMF_CONTRACT;
 
 // Records the first error and turns every later call into a no-op returning a poison value,
 // so a front end can check status once at the end.
@@ -715,7 +723,7 @@ private:
     // Interned constants by (type, value bits): jitkc.const(T, v) twice gives one value.
     Value* internConst(OpKind k, Type t, int64_t bits, double fv);
     std::unordered_map<std::string, Value*> _consts;
-    uint8_t _fmf = 0;
+    uint8_t _fmf = DEFAULT_FMF;
     uint8_t _irFlags = 0;
     std::vector<uint32_t> _aliasScopes, _noalias;
     bool check(Value* v, const char* what);
