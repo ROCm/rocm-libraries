@@ -41,6 +41,7 @@ journal any finding the port produced (for example where it beat or lost to the 
 | `if (cond)` on device values | `jitkc.if_(cond, fn)`; values used after it go through `jitkc.var` |
 | runtime loops | `jitkc.for_(lo, hi, step, fn)`; loop-carried values as `jitkc.var` |
 | `while (cond)`, `break`, `continue` on device values | `jitkc.while_(cond_fn, body_fn)`, `jitkc.break_()`, `jitkc.continue_()` (carried values: `reference.md`); exits that differ between waves must not cross a barrier or an MFMA / WMMA (`pitfalls.md` rows 36-38) |
+| C signed `int` index arithmetic (clang emits `add nsw`) | jkl integer math has no `nsw`: write each constant term as its own `:at` step (`p:at(base):at(lane_off)` then `q[j * 256]`), or build the index math inside `jitkc.ir_flags("nsw", fn)`; otherwise every access rebuilds its address and LDS pairs (`ds_read2` / `ds_write2`) do not form (`pitfalls.md` row 39) |
 | `#pragma unroll` / constexpr loops / static_for | jkl `for` (compile-time unrolled) |
 | `__shared__ T s[N]` | `local s = jitkc.lds("T", N)` at the top level |
 | `__syncthreads()` | `jitkc.barrier()`; use `jitkc.barrier("lds")` when only LDS is ordered |
