@@ -113,7 +113,11 @@ def test_combined_metadata_preserves_explicit_rocm_identity(tmp_path, identity, 
     script = _copy_metadata(tmp_path / "src")
     revision = _SHA + ".dirty." + "a" * 12
     result = _run(
-        script, "metadata", "--rocm-identity", identity, TENSILELITE_SOURCE_REVISION=revision
+        script,
+        "metadata",
+        "--rocm-identity",
+        identity,
+        TENSILELITE_SOURCE_REVISION=revision,
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
@@ -150,7 +154,9 @@ def test_rocm_identity_replaces_the_commit_label(tmp_path, identity, label):
     metadata = runpy.run_path(str(script))
 
     assert metadata["distribution_version"](_SHA, identity) == f"5.0.0+{label}"
-    result = _run(script, "version", "--rocm-identity", identity, TENSILELITE_SOURCE_REVISION=_SHA)
+    result = _run(
+        script, "version", "--rocm-identity", identity, TENSILELITE_SOURCE_REVISION=_SHA
+    )
     assert result.stdout == f"5.0.0+{label}\n", result.stderr
 
 
