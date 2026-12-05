@@ -116,13 +116,12 @@ bool sequenceSpanFits(const data_objects::TensorAttributes& tensor,
 }
 
 bool matchesAlignedCausalTensor(const data_objects::TensorAttributes& tensor,
-                               int64_t heads,
-                               int64_t sequence)
+                                int64_t heads,
+                                int64_t sequence)
 {
     const auto headStride = sequence * ALIGNED_CAUSAL_WIDTH;
     return tensor.alignment() == 16 && tensor.dims()->Get(BATCH_AXIS) == 1
-           && tensor.dims()->Get(HEAD_AXIS) == heads
-           && tensor.dims()->Get(SEQ_AXIS) == sequence
+           && tensor.dims()->Get(HEAD_AXIS) == heads && tensor.dims()->Get(SEQ_AXIS) == sequence
            && tensor.dims()->Get(HEAD_DIM_AXIS) == ALIGNED_CAUSAL_WIDTH
            && tensor.strides()->Get(BATCH_AXIS) == heads * headStride
            && tensor.strides()->Get(HEAD_AXIS) == headStride
@@ -144,10 +143,8 @@ bool matchesAlignedCausalGraph(const FlydslSdpaRdnaBinding& binding,
            && binding.sink == NO_SINK && binding.leftBound == UNBOUNDED && binding.rightBound == 0
            && binding.alignBottomRight == 0 && binding.scaleSource == ScaleSource::BAKED
            && launchScale(binding, std::nullopt, nullptr, 0, false) == 0.0625F
-           && matchesAlignedCausalTensor(q, 16, seqLen)
-           && matchesAlignedCausalTensor(k, 4, seqLen)
-           && matchesAlignedCausalTensor(v, 4, seqLen)
-           && matchesAlignedCausalTensor(o, 16, seqLen);
+           && matchesAlignedCausalTensor(q, 16, seqLen) && matchesAlignedCausalTensor(k, 4, seqLen)
+           && matchesAlignedCausalTensor(v, 4, seqLen) && matchesAlignedCausalTensor(o, 16, seqLen);
 }
 
 bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
@@ -161,10 +158,9 @@ bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& bin
 // deliberately remain on the incumbent until independently qualified.
 bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
 {
-    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS
-       || binding.sink != NO_SINK || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP
-       || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0
-       || binding.scaleSource != ScaleSource::BAKED
+    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
+       || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP || binding.leftBound != UNBOUNDED
+       || binding.alignBottomRight != 0 || binding.scaleSource != ScaleSource::BAKED
        || launchScale(binding, std::nullopt, nullptr, 0, false) != 0x1.6a09e6p-4F)
     {
         return false;
@@ -531,7 +527,7 @@ using Matchers = flydsl_sdpa::HeadPadMatchers<&graphMatches, &kernelMatches, &sc
 } // namespace
 
 bool shouldPreferCarryZeroGfx1250Prefill(const MatchContext& context,
-                                        const std::vector<DescriptorSet>& sets)
+                                         const std::vector<DescriptorSet>& sets)
 {
     const auto bound = graphMatches(context);
     if(!bound || !matchesCarryZeroGraph(context, flydslSdpaRdnaBinding(*bound)))
@@ -608,8 +604,10 @@ bool shouldPreferDenseGfx1250Prefill(const MatchContext& context)
         return false;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(binding.packed() || binding.stats != NO_STATS || binding.sink != NO_SINK
-       || binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED
+    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
+       || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0 || binding.dropsOut()
+       || binding.rngDump != NO_RNG_DUMP
+       || (binding.rightBound != UNBOUNDED && binding.rightBound != 0)
        || binding.scaleSource != ScaleSource::BAKED)
     {
         return false;
@@ -619,22 +617,26 @@ bool shouldPreferDenseGfx1250Prefill(const MatchContext& context)
     const auto& v = requireTensor(context, binding.v);
     const auto& o = requireTensor(context, binding.o);
     const auto p = problemFor(q, k);
-    // Both engines already accept the graph. Promote only the measured
-    // unequal-width, unmasked prefill family, not short/decode or masked rows.
-    if(p.dataType != data_objects::DataType::BFLOAT16 || p.headDim != 192
-       || p.seqLenQ != p.seqLenKv
-       || p.seqLenQ < 2048 || p.seqLenQ > 32768 || p.seqLenQ % 128 != 0
-       || p.numHeads != p.numKvHeads || v.dims()->Get(HEAD_DIM_AXIS) != 128
-       || o.dims()->Get(HEAD_DIM_AXIS) != 128)
+    const auto group = p.numHeads / p.numKvHeads;
+    const bool mixed = p.headDim == 192 && (group == 1 || group == 4 || group == 8)
+                       && v.dims()->Get(HEAD_DIM_AXIS) == 128
+                       && o.dims()->Get(HEAD_DIM_AXIS) == 128;
+    const bool narrow = p.headDim == 64 && group == 1 && binding.rightBound == UNBOUNDED
+                        && v.dims()->Get(HEAD_DIM_AXIS) == 64 && o.dims()->Get(HEAD_DIM_AXIS) == 64
+                        && p.seqLenQ >= 4096;
+    if(p.dataType != data_objects::DataType::BFLOAT16 || (!mixed && !narrow)
+       || p.seqLenQ != p.seqLenKv || p.seqLenQ < 2048 || p.seqLenQ > 32768 || p.seqLenQ % 128 != 0
+       || !statsSpanFits(context, binding))
     {
         return false;
     }
     for(const auto* t : {&q, &k, &v, &o})
     {
         const auto width = t->dims()->Get(HEAD_DIM_AXIS);
-        const auto row = checkedProduct({p.numHeads, width});
-        const auto batch = checkedProduct({p.seqLenQ, p.numHeads, width});
-        if(!row || !batch || t->dims()->Get(HEAD_AXIS) != p.numHeads
+        const auto heads = t == &k || t == &v ? p.numKvHeads : p.numHeads;
+        const auto row = checkedProduct({heads, width});
+        const auto batch = checkedProduct({p.seqLenQ, heads, width});
+        if(!row || !batch || t->dims()->Get(HEAD_AXIS) != heads
            || t->strides()->Get(HEAD_DIM_AXIS) != 1 || t->strides()->Get(HEAD_AXIS) != width
            || t->strides()->Get(SEQ_AXIS) != *row
            || (p.batch > 1 && t->strides()->Get(BATCH_AXIS) != *batch))

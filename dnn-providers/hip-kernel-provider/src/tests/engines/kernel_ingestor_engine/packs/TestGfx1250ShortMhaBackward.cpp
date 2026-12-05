@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include <array>
-#include <optional>
 #include <gtest/gtest.h>
+#include <optional>
 
 #include "engines/gfx1250_sdpa_engine/AlgorithmPlans.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
@@ -34,9 +34,8 @@ SdpaBwdSpec shortSpec(int64_t heads = 8)
     });
 }
 
-std::optional<native::BackwardPreview> preview(const SdpaBwdSpec& spec,
-                                              const char* arch = "gfx1250", int warp = 32,
-                                              size_t cap = 0)
+std::optional<native::BackwardPreview>
+    preview(const SdpaBwdSpec& spec, const char* arch = "gfx1250", int warp = 32, size_t cap = 0)
 {
     const auto builder = buildSdpaBwdGraph(spec);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
@@ -69,8 +68,15 @@ TEST(TestGfx1250ShortMhaBackward, QualifiedHeadsSelectDirectTierAtZeroWorkspaceC
 
 TEST(TestGfx1250ShortMhaBackward, KvOwnedRequiresExactWorkspaceFit)
 {
-    for(const auto [seq, heads, bytes] : std::array<std::array<int64_t, 3>, 4>{{
-            {32, 16, 264192}, {64, 16, 1052672}, {128, 16, 4202496}, {256, 8, 8396800}}})
+    for(const auto [seq, heads, bytes] :
+        std::array<std::array<int64_t, 3>, 8>{{{32, 16, 264192},
+                                               {64, 16, 1052672},
+                                               {128, 16, 4202496},
+                                               {256, 8, 8396800},
+                                               {64, 8, 526336},
+                                               {128, 8, 2101248},
+                                               {64, 32, 2105344},
+                                               {128, 32, 8404992}}})
     {
         SCOPED_TRACE(seq);
         auto spec = shortSpec(heads);
@@ -93,6 +99,9 @@ TEST(TestGfx1250ShortMhaBackward, DeclinesUnmeasuredGeometryAndNonPlainGraphs)
     auto longer = shortSpec();
     longer.seqQ = longer.seqKv = 32;
     EXPECT_FALSE(selectsShort(longer));
+    auto unmeasured = shortSpec(16);
+    unmeasured.seqQ = unmeasured.seqKv = 256;
+    EXPECT_FALSE(selectsShort(unmeasured));
     auto rectangular = shortSpec();
     rectangular.seqKv = 32;
     EXPECT_FALSE(selectsShort(rectangular));
@@ -107,15 +116,13 @@ TEST(TestGfx1250ShortMhaBackward, DeclinesUnmeasuredGeometryAndNonPlainGraphs)
     EXPECT_FALSE(selectsShort(half));
     EXPECT_FALSE(selectsShort(withCausal(shortSpec())));
     EXPECT_FALSE(selectsShort(withBias(shortSpec(), false)));
-    EXPECT_FALSE(selectsShort(shortSpec().withEdit([](SdpaBwdGraph& graph) {
-        graph.attributes.rightBound = 0;
-    })));
+    EXPECT_FALSE(selectsShort(
+        shortSpec().withEdit([](SdpaBwdGraph& graph) { graph.attributes.rightBound = 0; })));
     EXPECT_FALSE(selectsShort(shortSpec().withEdit([](SdpaBwdGraph& graph) {
         graph.attributes.diagonalAlignment = fb::DiagonalAlignment::BOTTOM_RIGHT;
     })));
-    EXPECT_FALSE(selectsShort(shortSpec().withEdit([](SdpaBwdGraph& graph) {
-        graph.overrideShape = true;
-    })));
+    EXPECT_FALSE(selectsShort(
+        shortSpec().withEdit([](SdpaBwdGraph& graph) { graph.overrideShape = true; })));
 }
 
 TEST(TestGfx1250ShortMhaBackward, EveryDataRoleRequiresPackedBshdAndLseRequiresHeadMajor)
@@ -128,12 +135,10 @@ TEST(TestGfx1250ShortMhaBackward, EveryDataRoleRequiresPackedBshdAndLseRequiresH
             tensor.strides = denseStrides(tensor.dims);
         })));
     }
-    EXPECT_FALSE(selectsShort(shortSpec().withEdit([](SdpaBwdGraph& graph) {
-        graph.tensor("stats").strides = {128, 1, 8, 1};
-    })));
-    EXPECT_FALSE(selectsShort(shortSpec().withEdit([](SdpaBwdGraph& graph) {
-        graph.tensor("stats").strides = {256, 32, 1, 1};
-    })));
+    EXPECT_FALSE(selectsShort(shortSpec().withEdit(
+        [](SdpaBwdGraph& graph) { graph.tensor("stats").strides = {128, 1, 8, 1}; })));
+    EXPECT_FALSE(selectsShort(shortSpec().withEdit(
+        [](SdpaBwdGraph& graph) { graph.tensor("stats").strides = {256, 32, 1, 1}; })));
 }
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

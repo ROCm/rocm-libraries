@@ -37,9 +37,11 @@ struct ShortMhaProblem
     int seq;
     size_t partialBytes() const
     {
-        return seq == short_mha::SEQUENCE ? 0
-            : static_cast<size_t>(heads * seq * (seq / short_mha::SEQUENCE)
-                                  * short_mha::HEAD_DIM) * sizeof(float);
+        return seq == short_mha::SEQUENCE
+                   ? 0
+                   : static_cast<size_t>(heads * seq * (seq / short_mha::SEQUENCE)
+                                         * short_mha::HEAD_DIM)
+                         * sizeof(float);
     }
     size_t workspaceBytes() const
     {
@@ -58,18 +60,21 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
     const auto matched = bwd::matchSdpaBackward(context);
     const auto* p = std::get_if<bwd::SdpaBwdProblem>(&matched);
     constexpr std::array<int64_t, 4> heads{4, 8, 16, 32};
-    const bool measured = p != nullptr
-        && ((p->numHeads == 16 && (p->seqLenQ == 32 || p->seqLenQ == 64 || p->seqLenQ == 128))
-            || (p->numHeads == 8 && p->seqLenQ == 256));
+    const bool measured
+        = p != nullptr
+          && ((p->numHeads == 16 && (p->seqLenQ == 32 || p->seqLenQ == 64 || p->seqLenQ == 128))
+              || ((p->numHeads == 8 || p->numHeads == 32)
+                  && (p->seqLenQ == 64 || p->seqLenQ == 128))
+              || (p->numHeads == 8 && p->seqLenQ == 256));
     if(p == nullptr || p->dtype != fb::DataType::BFLOAT16 || p->batch != 1
        || std::find(heads.begin(), heads.end(), p->numHeads) == heads.end()
        || p->numKvHeads != p->numHeads || p->numVHeads != p->numHeads
        || (p->seqLenQ != short_mha::SEQUENCE && !measured) || p->seqLenKv != p->seqLenQ
-       || p->headDimQk != short_mha::HEAD_DIM || p->headDimV != short_mha::HEAD_DIM
-       || p->masked || p->alignBottomRight || p->windowLeft != bwd::NO_WINDOW
-       || p->windowRight != bwd::NO_WINDOW || p->biasUid != bwd::NO_UID
-       || p->dbiasUid != bwd::NO_UID || p->paddingMask || p->ragged.any() || p->dropoutP != 0
-       || p->scaleSource != bwd::ScaleSource::VALUE || !std::isfinite(p->scaleValue))
+       || p->headDimQk != short_mha::HEAD_DIM || p->headDimV != short_mha::HEAD_DIM || p->masked
+       || p->alignBottomRight || p->windowLeft != bwd::NO_WINDOW || p->windowRight != bwd::NO_WINDOW
+       || p->biasUid != bwd::NO_UID || p->dbiasUid != bwd::NO_UID || p->paddingMask
+       || p->ragged.any() || p->dropoutP != 0 || p->scaleSource != bwd::ScaleSource::VALUE
+       || !std::isfinite(p->scaleValue))
     {
         return std::nullopt;
     }
@@ -82,11 +87,19 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
     {
         return std::nullopt;
     }
-    ShortMhaProblem problem{
-        static_cast<int>(p->numHeads), p->scaleValue,
-        {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
-         a.do_tensor_uid(), a.stats_tensor_uid(), a.dq_tensor_uid(), a.dk_tensor_uid(),
-         a.dv_tensor_uid()}, {}, static_cast<int>(p->seqLenQ)};
+    ShortMhaProblem problem{static_cast<int>(p->numHeads),
+                            p->scaleValue,
+                            {a.q_tensor_uid(),
+                             a.k_tensor_uid(),
+                             a.v_tensor_uid(),
+                             a.o_tensor_uid(),
+                             a.do_tensor_uid(),
+                             a.stats_tensor_uid(),
+                             a.dq_tensor_uid(),
+                             a.dk_tensor_uid(),
+                             a.dv_tensor_uid()},
+                            {},
+                            static_cast<int>(p->seqLenQ)};
     auto sorted = problem.uids;
     std::sort(sorted.begin(), sorted.end());
     if(sorted.front() == bwd::NO_UID
@@ -119,8 +132,8 @@ std::optional<ShortMhaProblem> matchShortMha(const MatchContext& context)
             {
                 return std::nullopt;
             }
-            problem.bytes[i] = static_cast<size_t>(p->numHeads * problem.seq
-                                                    * short_mha::HEAD_DIM) * sizeof(uint16_t);
+            problem.bytes[i] = static_cast<size_t>(p->numHeads * problem.seq * short_mha::HEAD_DIM)
+                               * sizeof(uint16_t);
         }
     }
     return problem;
@@ -135,8 +148,9 @@ void checkHip(hipError_t status, const char* operation)
 {
     if(status != hipSuccess)
     {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, std::string(operation) + ": " + hipGetErrorString(status));
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                                       std::string(operation) + ": "
+                                                           + hipGetErrorString(status));
     }
 }
 
@@ -144,11 +158,15 @@ class ShortMhaPlan final : public Plan
 {
 public:
     ShortMhaPlan(ShortMhaProblem problem, int device)
-        : _problem(std::move(problem)), _device(device)
+        : _problem(std::move(problem))
+        , _device(device)
     {
     }
 
-    size_t getWorkspaceSize(const Handle&) const override { return _problem.workspaceBytes(); }
+    size_t getWorkspaceSize(const Handle&) const override
+    {
+        return _problem.workspaceBytes();
+    }
 
     void execute(const Handle& handle,
                  const hipdnnPluginDeviceBuffer_t* deviceBuffers,
@@ -205,9 +223,13 @@ public:
                 if(start < ends[i] && starts[i] < end)
                     badParam("KV-owned MHA backward workspace aliases an operand");
             auto* partials = static_cast<float*>(workspace);
-            checkHip(short_mha::launchKvOwned(stream, _problem.seq, _problem.heads,
-                                             _problem.scale, buffers, partials,
-                                             partials + _problem.partialBytes() / sizeof(float)),
+            checkHip(short_mha::launchKvOwned(stream,
+                                              _problem.seq,
+                                              _problem.heads,
+                                              _problem.scale,
+                                              buffers,
+                                              partials,
+                                              partials + _problem.partialBytes() / sizeof(float)),
                      "launch KV-owned MHA backward");
             return;
         }

@@ -38,8 +38,9 @@ constexpr int64_t MAX_WORKSPACE = 16 * 1024 * 1024;
 
 size_t workspaceLimit(const EngineConfig& config)
 {
-    return static_cast<size_t>(std::min(
-        MAX_WORKSPACE, hipdnn_plugin_sdk::heuristics::workspaceLimit(config).value_or(MAX_WORKSPACE)));
+    return static_cast<size_t>(
+        std::min(MAX_WORKSPACE,
+                 hipdnn_plugin_sdk::heuristics::workspaceLimit(config).value_or(MAX_WORKSPACE)));
 }
 
 class AlgorithmEngine final : public Engine
@@ -61,21 +62,27 @@ public:
         return maxWorkspace(handle, graph, MAX_WORKSPACE).has_value();
     }
 
-    void getDetails(Handle& handle,
-                    const Graph&,
-                    hipdnnPluginConstData_t& detailsOut) const override
+    void
+        getDetails(Handle& handle, const Graph&, hipdnnPluginConstData_t& detailsOut) const override
     {
         using namespace hipdnn_flatbuffers_sdk::data_objects;
         flatbuffers::FlatBufferBuilder builder;
         const std::vector knobs{hipdnn_plugin_sdk::KnobFactory::createIntKnob(
-            builder, hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME,
-            "Maximum workspace size in bytes", MAX_WORKSPACE, 0, MAX_WORKSPACE, 1, {})};
+            builder,
+            hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME,
+            "Maximum workspace size in bytes",
+            MAX_WORKSPACE,
+            0,
+            MAX_WORKSPACE,
+            1,
+            {})};
         std::vector<int32_t> behaviorNotes{HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE};
         if(_direction == Direction::Backward)
         {
             behaviorNotes.push_back(HIPDNN_BEHAVIOR_NOTE_EXTERNAL_LIBRARY_DEPENDENCY);
         }
-        const auto detail = CreateEngineDetailsDirect(builder, id(), &knobs, &behaviorNotes, name());
+        const auto detail
+            = CreateEngineDetailsDirect(builder, id(), &knobs, &behaviorNotes, name());
         builder.Finish(detail);
         auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
         detailsOut.ptr = buffer->data();
@@ -116,12 +123,14 @@ public:
 private:
     const char* name() const
     {
-        return _direction == Direction::Forward ? SPLIT_KV_ENGINE_NAME : GROUPED_BACKWARD_ENGINE_NAME;
+        return _direction == Direction::Forward ? SPLIT_KV_ENGINE_NAME
+                                                : GROUPED_BACKWARD_ENGINE_NAME;
     }
 
     template <typename F>
-    auto match(const Handle& handle, const Graph& graph, F evaluate) const
-        -> decltype(evaluate(std::declval<MatchContext>()))
+    auto match(const Handle& handle,
+               const Graph& graph,
+               F evaluate) const -> decltype(evaluate(std::declval<MatchContext>()))
     {
         int ordinal = -1;
         if(hipdnn_plugin_sdk::getDeviceFromStream(handle.getStream(), &ordinal) != hipSuccess
@@ -154,7 +163,8 @@ private:
     [[noreturn]] void decline() const
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, std::string(name()) + ": graph or workspace limit not admitted");
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            std::string(name()) + ": graph or workspace limit not admitted");
     }
 
     Direction _direction;
@@ -184,9 +194,9 @@ ForwardPreference
         return ForwardPreference::Unchanged;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(binding.packed() || binding.padded() || binding.stats != NO_STATS
-       || binding.bias != NO_BIAS || binding.sink != NO_SINK || binding.dropsOut()
-       || binding.leftBound != UNBOUNDED || binding.scaleSource != ScaleSource::BAKED)
+    if(binding.packed() || binding.padded() || binding.stats != NO_STATS || binding.bias != NO_BIAS
+       || binding.sink != NO_SINK || binding.dropsOut() || binding.leftBound != UNBOUNDED
+       || binding.scaleSource != ScaleSource::BAKED)
     {
         return ForwardPreference::Unchanged;
     }
@@ -223,13 +233,12 @@ ForwardPreference
     const auto group = p.numHeads / p.numKvHeads;
     const auto masked = binding.rightBound == 0;
     const auto unmasked = binding.rightBound == UNBOUNDED;
-    if((p.headDim == 59 || p.headDim == 64) && p.dataType == fb::DataType::HALF
-       && masked && binding.alignBottomRight == 0 && group == 1 && p.seqLenQ <= 128)
+    if((p.headDim == 59 || p.headDim == 64) && p.dataType == fb::DataType::HALF && masked
+       && binding.alignBottomRight == 0 && group == 1 && p.seqLenQ <= 128)
     {
         return ForwardPreference::Prefill;
     }
-    if(p.headDim == 256 && p.dataType == fb::DataType::BFLOAT16 && masked
-       && p.seqLenQ >= 1024)
+    if(p.headDim == 256 && p.dataType == fb::DataType::BFLOAT16 && masked && p.seqLenQ >= 1024)
     {
         return ForwardPreference::General;
     }
@@ -239,8 +248,8 @@ ForwardPreference
         {
             return ForwardPreference::General;
         }
-        if(unmasked && p.dataType == fb::DataType::BFLOAT16 && p.seqLenQ == 1
-           && group == 1 && p.batch * p.numKvHeads >= 256 && p.seqLenKv == 2048)
+        if(unmasked && p.dataType == fb::DataType::BFLOAT16 && p.seqLenQ == 1 && group == 1
+           && p.batch * p.numKvHeads >= 256 && p.seqLenKv == 2048)
         {
             return ForwardPreference::Prefill;
         }
@@ -315,10 +324,8 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
        || (available(split) == ids.end() && available(prefill) == ids.end()
            && available(flyDecode) == ids.end() && available(directTail) == ids.end()
            && (available(fwd) == ids.end() || available(aot) == ids.end())
-           && available(grouped) == ids.end()
-           && available(aotBwdDecode) == ids.end()
-           && available(aotBwdD59) == ids.end()
-           && available(selectiveBwd) == ids.end()
+           && available(grouped) == ids.end() && available(aotBwdDecode) == ids.end()
+           && available(aotBwdD59) == ids.end() && available(selectiveBwd) == ids.end()
            && (available(aotBwd) == ids.end() || available(flyBwd) == ids.end())))
     {
         return;
@@ -363,9 +370,9 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
         }
 #ifdef HIPDNN_ENGINE_FLYDSL
         if(available(prefill) != ids.end()
-           && (ingestor::shouldPreferCarryZeroGfx1250Prefill(context,
-                                                            ingestor::discoverDescriptorSets())
-               || ingestor::shouldPreferDenseGfx1250Prefill(context)))
+           && (ingestor::shouldPreferDenseGfx1250Prefill(context)
+               || ingestor::shouldPreferCarryZeroGfx1250Prefill(
+                   context, ingestor::discoverDescriptorSets())))
         {
             prefer(prefill, fwd);
             prefer(prefill, aot);
@@ -449,12 +456,15 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
            && ingestor::sdpa_graph::isWellFormedOperand(*k))
         {
             const auto p = ingestor::sdpa_graph::problemFor(*q, *k);
-            constexpr std::array<std::array<int64_t, 4>, 5> legacy{{
-                {32, 512, 32, 2}, {128, 512, 16, 4}, {256, 256, 8, 2},
-                {32, 1024, 32, 8}, {17, 512, 32, 2}}};
+            constexpr std::array<std::array<int64_t, 4>, 5> legacy{{{32, 512, 32, 2},
+                                                                    {128, 512, 16, 4},
+                                                                    {256, 256, 8, 2},
+                                                                    {32, 1024, 32, 8},
+                                                                    {17, 512, 32, 2}}};
             const std::array shape{p.seqLenQ, p.seqLenKv, p.numQueryHeads, p.numKvHeads};
-            const bool legacyWin = p.headSize == 64
-                                   && std::find(legacy.begin(), legacy.end(), shape) != legacy.end();
+            const bool legacyWin
+                = p.headSize == 64
+                  && std::find(legacy.begin(), legacy.end(), shape) != legacy.end();
             const bool widerWin = p.headSize == 128
                                   && shape == std::array<int64_t, 4>{257, 513, 8, 8}
                                   && q->strides()->Get(2) == 128 && k->strides()->Get(2) == 128;
@@ -526,7 +536,8 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     }
 }
 
-std::unique_ptr<Engine> makeEngine(Direction direction, const device::IDevicePropertyProvider& properties)
+std::unique_ptr<Engine> makeEngine(Direction direction,
+                                   const device::IDevicePropertyProvider& properties)
 {
     return std::make_unique<AlgorithmEngine>(direction, properties);
 }

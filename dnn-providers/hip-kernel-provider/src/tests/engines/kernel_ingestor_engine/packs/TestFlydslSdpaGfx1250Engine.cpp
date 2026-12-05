@@ -101,6 +101,41 @@ TEST(TestFlydslSdpaGfx1250Graph, TargetsOnlyConcreteGfx1250)
     }
 }
 
+TEST(TestFlydslSdpaGfx1250Graph, LongPrefillPreferenceIsGeometryScoped)
+{
+    const auto prefers = [](const SdpaGraphSpec& spec) {
+        const GraphFixture graph(buildFlydslSdpaRdnaGraph(spec), devicePropertiesFor("gfx1250"));
+        return shouldPreferDenseGfx1250Prefill(graph.context());
+    };
+    SdpaGraphSpec spec;
+    spec.seqLenQ = spec.seqLenKv = 4224;
+    spec.headDim = 192;
+    spec.valueHeadDim = 128;
+    spec.stats = SdpaStats::LSE;
+    for(const auto group : {1, 4, 8})
+    {
+        spec.heads = spec.kvHeads * group;
+        spec.mask = SdpaMask::NONE;
+        EXPECT_TRUE(prefers(spec));
+        spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+        EXPECT_TRUE(prefers(spec));
+    }
+    spec.seqLenQ = spec.seqLenKv = 4225;
+    EXPECT_FALSE(prefers(spec));
+    spec.seqLenQ = spec.seqLenKv = 2048;
+    spec.dataType = DataType::HALF;
+    EXPECT_FALSE(prefers(spec));
+
+    spec = SdpaGraphSpec{};
+    spec.seqLenQ = spec.seqLenKv = 4096;
+    EXPECT_TRUE(prefers(spec));
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    EXPECT_FALSE(prefers(spec));
+    spec.mask = SdpaMask::NONE;
+    spec.seqLenQ = spec.seqLenKv = 3968;
+    EXPECT_FALSE(prefers(spec));
+}
+
 TEST(TestFlydslSdpaGfx1250Graph, Fp32WmmaDeclinesRowDependentMaskAndHeadPadding)
 {
     SdpaGraphSpec spec;
