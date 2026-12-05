@@ -102,8 +102,10 @@ binding decides everything below:
      [--exclude-corpus <each active set>/<op>/manifest.json ...] [--keep q.<p>=<v> ...] \
      [--kdp-root <pack or dir>]
    ```
-   Pass `--per-combination 150` for `sdpa_fwd` only: its default first pass is too small to
-   hold every form evenly at `--count 2000` ([corpus-facets.md](corpus-facets.md), §2). Pass
+   Pass `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd`: their default first pass is too
+   small to hold every form evenly at `--count 2000` (the backward's `alibi`, declared with one
+   mask, held 132 against an even share of about 182 at seed 1; [corpus-facets.md](corpus-facets.md),
+   §2). Pass
    `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768
    tokens (long-context decode, video DiT attention) and the 32-head head_dim 256 ones are past
    the default 256 MiB, so a default set holds none of them (video) or few.
