@@ -3703,9 +3703,11 @@ class IRBuilder:
         value: Value,
         *,
         ordering: str = "monotonic",
+        scope: Optional[str] = None,
     ) -> Value:
         """Atomic add into a global tensor; returns the value at the slot
-        *before* the add (LLVM ``atomicrmw add`` semantics).
+        *before* the add (LLVM ``atomicrmw add`` semantics). ``scope`` (None =
+        the lowering default, system) picks the sync scope of the operation.
 
         Supports ``i32`` and ``f32`` operands. Used by the MoE sort
         kernel and FMHA backward (fp32 dQ accumulate across the K loop).
@@ -3716,11 +3718,16 @@ class IRBuilder:
             )
         if ordering not in ("monotonic", "acquire", "release", "acq_rel", "seq_cst"):
             raise ValueError(f"unknown ordering {ordering!r}")
+        attrs = {"elem_type": value.type.name, "ordering": ordering}
+        if scope is not None:
+            if scope not in _FENCE_SCOPES:
+                raise ValueError(f"unknown atomic scope {scope!r}")
+            attrs["scope"] = scope
         return self._op(
             "memref.global_atomic_add",
             [ptr, idx, value],
             [value.type],
-            attrs={"elem_type": value.type.name, "ordering": ordering},
+            attrs=attrs,
             result_name_hint="atom_add",
         ).result
 
@@ -3904,6 +3911,41 @@ class IRBuilder:
             attrs={"scope": scope},
         )
 
+    def global_flag_wait_ge_bounded(
+        self,
+        ptr: Value,
+        idx: Value,
+        expect: Value,
+        max_polls: Value,
+        *,
+        scope: str = "agent",
+        ordering: str = "acquire",
+    ) -> Value:
+        """Bounded spin until the i32 flag ``ptr[idx] >= expect``.
+
+        Like :meth:`global_flag_wait_eq` (acquire load at ``scope`` in a
+        self-contained loop) but gives up after ``max_polls`` polls. Returns
+        the last observed flag value, so the caller detects a timeout with
+        ``result < expect`` and can raise an error flag instead of hanging.
+        """
+        _check_flag_ptr("global_flag_wait_ge_bounded", ptr)
+        for what, v in (("expect", expect), ("max_polls", max_polls), ("idx", idx)):
+            if v.type.name != "i32":
+                raise ValueError(
+                    f"global_flag_wait_ge_bounded expects an i32 {what}, got {v.type.name}"
+                )
+        if scope not in _FENCE_SCOPES:
+            raise ValueError(f"unknown flag scope {scope!r}")
+        if ordering not in ("acquire", "monotonic"):
+            raise ValueError(f"unknown flag wait ordering {ordering!r}")
+        return self._op(
+            "memref.global_flag_wait_ge_bounded",
+            [ptr, idx, expect, max_polls],
+            [I32],
+            attrs={"scope": scope, "ordering": ordering},
+            result_name_hint="flag_seen",
+        ).result
+
     def fp16_zero(self) -> Value:
         return self._op(
             "arith.constant",
@@ -4077,20 +4119,31 @@ class IRBuilder:
     def global_load(
         self, ptr: Value, idx: Value, dtype: Type, *, align: int = 1
     ) -> Value:
+        """Load one ``dtype`` value from ``ptr[idx]``.
+
+        ``align`` is the alignment, in bytes, the caller guarantees for the
+        accessed element; one that is not an integer (``True``, ``8.0``) or
+        not a positive power of two is refused (:func:`_checked_align`). The typed wrappers (``global_load_f32`` ...) and
+        :meth:`masked_global_load` pass their ``align`` through here.
+        """
         return self._op(
             "memref.global_load_typed",
             [ptr, idx],
             [dtype],
-            attrs={"elem_type": dtype.name, "align": int(align)},
+            attrs={
+                "elem_type": dtype.name,
+                "align": _checked_align("memref.global_load_typed", align),
+            },
             result_name_hint="gl",
         ).result
 
     def global_load_f16(self, ptr: Value, idx: Value, *, align: int = 2) -> Value:
+        """Load one ``f16`` from ``ptr[idx]``; ``align`` as in :meth:`global_load`."""
         return self._op(
             "memref.global_load",
             [ptr, idx],
             [F16],
-            attrs={"align": int(align)},
+            attrs={"align": _checked_align("memref.global_load", align)},
             result_name_hint="gl",
         ).result
 
@@ -4151,10 +4204,19 @@ class IRBuilder:
     def global_store(
         self, ptr: Value, idx: Value, value: Value, *, align: int = 1
     ) -> None:
+        """Store scalar ``value`` to ``ptr[idx]``.
+
+        ``align`` is the alignment, in bytes, the caller guarantees for the
+        accessed element; one that is not an integer (``True``, ``8.0``) or
+        not a positive power of two is refused (:func:`_checked_align`).
+        """
         self._op(
             "memref.global_store_typed",
             [ptr, idx, value],
-            attrs={"elem_type": value.type.name, "align": int(align)},
+            attrs={
+                "elem_type": value.type.name,
+                "align": _checked_align("memref.global_store_typed", align),
+            },
         )
 
     def global_load_vN_f16(
@@ -7588,12 +7650,14 @@ class IRBuilder:
 
         Unlike :meth:`store_f16` (hardcoded ``half``), this derives the element
         type from ``value`` and lowers through ``memref.global_store_typed``.
+        A given ``align`` is checked as in :meth:`global_store`; without one
+        the op records none.
         """
         if idx is None:
             idx = self.const_i32(0)
         attrs: Dict[str, Any] = {}
         if align is not None:
-            attrs["align"] = int(align)
+            attrs["align"] = _checked_align("memref.global_store_typed", align)
         self._op("memref.global_store_typed", [ptr, idx, value], attrs=attrs)
 
     def ret(self) -> None:

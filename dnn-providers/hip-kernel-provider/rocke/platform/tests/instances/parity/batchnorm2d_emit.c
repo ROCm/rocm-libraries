@@ -35,11 +35,13 @@ typedef struct
     int vec;
     const char* dtype;
     bool training;
-    bool save_mean_invstd;
+    bool legacy_smv; /* former save_mean_invstd; no longer changes the kernel */
     int channels_per_block;
     int n_groups;
     bool fast_reduce;
     bool dynamic;
+    const char* out_dtype; /* NULL = "" (same as dtype) */
+    const char* legacy_stat_form; /* former stat_form; no longer changes the kernel */
 } bn_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_emit.py (index for index). */
@@ -110,6 +112,30 @@ static const bn_cfg_t CONFIGS[] = {
     {4, 4, 7, 7, 256, 2, "f16", true, false, 1, 4, false, true},
     {4, 4, 16, 16, 256, 2, "f16", false, false, 1, 2, false, true},
     {4, 8, 14, 14, 256, 2, "bf16", true, true, 2, 2, true, true},
+    /* 50..55 f32 data (static and dynamic) */
+    {2, 8, 14, 14, 256, 4, "f32", true, false, 1, 1, false, true},
+    {1, 16, 8, 8, 64, 2, "f32", false, false, 1, 1, false, true},
+    {2, 8, 16, 16, 64, 2, "f32", true, true, 1, 1, true, true},
+    {4, 8, 14, 14, 256, 4, "f32", true, true, 2, 2, false, true},
+    {2, 8, 16, 16, 64, 2, "f32", true, true, 1, 1, false},
+    {2, 8, 16, 16, 64, 4, "f32", false, false, 1, 1, false},
+    /* 56 dynamic, 16-bit, shipped vec=8 / block 512 class */
+    {2, 8, 7, 7, 512, 8, "bf16", true, true, 1, 1, true, true},
+    /* 57..70 mixed output dtype (f32 Y for f16 / bf16 X) and legacy_stat_form */
+    {2, 8, 14, 14, 256, 4, "f16", true, false, 1, 1, false, true, "f32"},
+    {4, 4, 14, 14, 256, 2, "bf16", true, false, 1, 2, true, true, "f32"},
+    {2, 8, 7, 7, 512, 8, "f16", true, false, 1, 1, true, true, "f32"},
+    {1, 16, 8, 8, 64, 2, "f16", false, false, 1, 1, false, true, "", "inv_var"},
+    {1, 16, 8, 8, 64, 4, "bf16", false, false, 1, 1, false, true, "f32", "inv_var"},
+    {1, 16, 8, 8, 64, 4, "f32", false, false, 1, 1, false, true, "", "inv_var"},
+    {4, 4, 16, 16, 256, 2, "f16", false, false, 1, 2, false, true, "f32"},
+    {2, 8, 16, 16, 64, 2, "f16", true, false, 1, 1, false, false, "f32"},
+    {8, 4, 32, 32, 64, 2, "bf16", true, false, 1, 1, false, false, "f32"},
+    {4, 4, 7, 7, 256, 2, "f16", true, false, 1, 4, false, false, "f32"},
+    {2, 8, 16, 16, 64, 2, "f16", false, false, 1, 1, false, false, "", "inv_var"},
+    {4, 4, 16, 16, 256, 2, "bf16", false, false, 1, 2, false, false, "f32", "inv_var"},
+    {2, 8, 16, 16, 64, 4, "f32", false, false, 1, 1, false, false, "", "inv_var"},
+    {1, 16, 14, 14, 64, 2, "f16", false, false, 1, 1, false, false, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -127,7 +153,8 @@ static int make_spec(int idx, rocke_batchnorm2d_spec_t* spec)
     spec->vec = CONFIGS[idx].vec;
     spec->dtype = CONFIGS[idx].dtype;
     spec->training = CONFIGS[idx].training;
-    spec->save_mean_invstd = CONFIGS[idx].save_mean_invstd;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec->out_dtype = CONFIGS[idx].out_dtype;
     spec->channels_per_block = CONFIGS[idx].channels_per_block;
     spec->n_groups = CONFIGS[idx].n_groups;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;

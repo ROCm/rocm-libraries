@@ -40,6 +40,7 @@ typedef struct
     const char* dtype;
     int channels_per_block;
     bool fast_reduce;
+    const char* out_dtype; /* NULL = "" (same as dtype) */
 } bn_split_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_split_emit.py (index for index). */
@@ -62,6 +63,9 @@ static const bn_split_cfg_t CONFIGS[] = {
     {"combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true},
     {"reduce", 1, 16, 128, 128, 16, 256, 4, "f16", 1, false},
     {"combine", 1, 16, 128, 128, 16, 256, 4, "f16", 1, false},
+    {"combine", 1, 16, 64, 64, 4, 64, 2, "f16", 1, false, "f32"},
+    {"reduce", 1, 16, 64, 64, 4, 64, 2, "f16", 1, false, "f32"},
+    {"combine", 1, 16, 32, 32, 4, 64, 2, "bf16", 2, true, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -81,6 +85,8 @@ static int make_spec(int idx, rocke_batchnorm2d_split_spec_t* spec, const char**
     spec->dtype = CONFIGS[idx].dtype;
     spec->channels_per_block = CONFIGS[idx].channels_per_block;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec->out_dtype = CONFIGS[idx].out_dtype;
     *out_kind = CONFIGS[idx].kind;
     return 0;
 }
@@ -116,8 +122,8 @@ int main(int argc, char** argv)
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel = (strcmp(kind, "reduce") == 0)
-        ? rocke_build_batchnorm2d_reduce_partial_new(&b, &spec)
-        : rocke_build_batchnorm2d_combine_apply_new(&b, &spec);
+                                     ? rocke_build_batchnorm2d_reduce_partial_new(&b, &spec)
+                                     : rocke_build_batchnorm2d_combine_apply_new(&b, &spec);
     if(kernel == NULL)
     {
         const char* m = rocke_ir_builder_error(&b);

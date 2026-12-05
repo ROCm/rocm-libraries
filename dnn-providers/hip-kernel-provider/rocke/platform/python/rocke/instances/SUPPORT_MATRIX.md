@@ -131,6 +131,8 @@ be smaller than 2 GiB.
 | `conv_direct_fwd_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM forward, dense and grouped (`cpg`, `kpg` multiples of 8, or small groups packed block-diagonally), square filters and rectangular filters with their own column padding (unpacked; dilated only as 1 x R at stride 1), stride 1 or 2 (1x1 / 2x2 stride 2 also as a strided GEMM; 1-D 1 x m*S stride S over a polyphase view), per-axis dilation. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_smallc_wmma` / `conv_direct_fwd_smallk_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM forward of tiny channel counts, ungrouped and undilated: `C <= 4` stems (square filters, `K` a multiple of 8) and `K <= 8` layers (`C` a multiple of 8; rectangular filters with per-axis padding). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_smallc_mfma` / `conv_direct_fwd_smallk_mfma` | ❌ | ✅ | ❌ | gfx950 (wave64) MFMA 16x16x32 forward of tiny channel counts, ungrouped and undilated, input windows staged by buffer loads: `C <= 4` stems (square filters, one padding, `K` a multiple of 4) and `K <= 8` layers (`C` a multiple of 8; rectangular filters with per-axis padding). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
+| `conv_direct_fwd_pp_mfma` | ❌ | ✅ | ❌ | dense (`groups=1`) stride-1 undilated forward of "same"-padded square odd filters on wave64 `mfma_f32_16x16x32` with LDS DMA staging and a two-rank `s_setprio` ping-pong, `C` a multiple of 8, `K` a multiple of 4, `block_k` 64 / 128 / 256 (5x5 up to 128, 7x7 at 64, LDS). Built from `library/kernels`; served by the direct-conv AOT cache (3x3), not the dispatcher |
+| `conv_direct_fwd_flex_mfma` | ❌ | ✅ | ❌ | dense (`groups=1`) forward of any filter, stride, dilation and padding on wave64 `mfma_f32_16x16x32`, flattened-pixel implicit GEMM over a persistent grid, `C` a multiple of 64, `K` a multiple of 8, `bk` 128 / 256, `split_c` 1 / 2 / 4 (split-C fold via `direct_split_reduce`). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_dw_fwd_wmma` | ❌ | ❌ | ❌ | gfx1250 only: Toeplitz wave32 WMMA 16x16x32 depthwise forward (one-hot weights x 8 channels; the wave32 `fwd` form of `direct_depthwise_dgrad_win`'s Toeplitz builder under its own limits), stride 1, undilated, one padding for both axes, `groups` a multiple of 8. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_gstream_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM grouped forward for 8 / 16 / 32 / 56 / 64 channels per group (`cpg == kpg`), square filters, stride 1 or 2, undilated, one padding for both axes. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_tapouter_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM forward of large per-axis dilations (taps as shifted 1x1 GEMMs, taps in the padding skipped), dense and grouped (`cpg`, `kpg` multiples of 8), stride 1, one padding for both axes. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
@@ -274,8 +276,8 @@ parity runs on the matching device and is not implied by the ✅ here.
   flavors, its dispatch tests pass, and its GPU-numeric differential cases
   (`differential/numeric.py::BATCHNORM_CONFIGS`, both training and inference,
   both dtypes) are GREEN on gfx950 (max_rel ≤ 1.1e-2, well inside the
-  `rtol=2e-1` tolerance; training mode's in-place `RunningMean`/`RunningVar`
-  EMA update also verified against a non-trivial prior).
+  `rtol=2e-1` tolerance; training mode's in-place `RunningMeanIn`/`RunningMeanOut`
+  (and `RunningVar`) EMA update also verified against a non-trivial prior).
   - **`channels_per_block`** (default `1`, byte-identical when `1`) is a
     default-off grid lever: `>1` groups multiple channels into one CTA,
     processed sequentially, shrinking the grid (`C // channels_per_block`
@@ -419,8 +421,8 @@ parity runs on the matching device and is not implied by the ✅ here.
     cross-family change than this feature's scope -- callers build and
     launch the two kernels directly, in order, sharing one `Workspace`
     buffer sized by `batchnorm2d_split_workspace_floats`. Training-only (no
-    batch reduction to split in inference); does not support
-    `save_mean_invstd`. **Not GPU-verified this round**: no GPU-numeric
+    batch reduction to split in inference); the running-statistics update
+    and the saved-statistics stores are optional at run time (null pointers). **Not GPU-verified this round**: no GPU-numeric
     test harness was added for this two-kernel-launch-plus-workspace shape
     (the existing single-kernel-launch harness in `differential/numeric.py`
     does not fit it without its own orchestration logic, which needs a live
@@ -431,6 +433,47 @@ parity runs on the matching device and is not implied by the ✅ here.
     batch mean/variance) and ready for a GPU-available follow-up to add
     GPU-numeric coverage, wire up an example two-launch orchestration, and
     measure against the single-kernel path on the shapes it targets.
+  - **Kernel kinds beyond the single-kernel NCHW forward** (all AOT-generic,
+    opt-in, never auto-selected; see `platform/dsl_docs/instances/small_ops.md`,
+    "BatchNorm2D: modes, layouts, dtypes, backward and dispatch"):
+    flat elementwise inference, dynamic cross-CTA split reduction (reduce +
+    apply, runtime plan, dispatch-enumerated), single-launch and split
+    backward, channels-last (NHWC) infer / train / backward, multi-channel-
+    per-wave train / backward, and read-once persistent-grid train / backward
+    (admitted only for tensors of at least 8,000,000 bytes with a per-channel
+    split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32` (flat
+    inference serves `f32` with vectors 1 / 2 / 4). NHWC serves `f32` (vectors
+    1 / 2 / 4), any `C` (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
+    `N * spatial == 1` is refused at the dispatch entry points. All per-channel parameters
+    and statistics are `f32` (ABI `hipkg-batchnorm2d/v5`). For an `f16` / `bf16`
+    `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
+    (`out_dtype`, mixed output dtype, `dX` keeps the `X` dtype; an `f32` `X` with a
+    narrower stream is refused). Training updates
+    the running variance with the unbiased variance (every kind); the
+    running-statistics update (null `RunningMeanOut` skips it) and the saved
+    mean / inverse standard deviation (null `SavedMean` skips them) are
+    optional at run time, and the running In / Out buffers may alias.
+    Inference kernels take one `VarOrInvVar` statistic plus `eps` and a runtime
+    `inv_var` flag (variance with `eps`, or inverse standard deviation): one
+    kernel serves both forms. A tensor of `N*C*H*W >= 2**31` elements is
+    refused (documented limit). Backward runs without
+    saved statistics too (either saved tensor absent: both recomputed from `x`
+    with a caller-supplied `eps`): an extra statistics pass, the training twin of
+    the backward candidate launched with a null `Y`, writes `f32` mean / inverse
+    standard deviation into a caller workspace for every backward kind
+    (`bwd_recompute_plan` gives launches and workspace). Two opt-in kernels do it
+    in ONE launch with no workspace and no `Mean` / `InvStd` arguments (`eps`
+    follows `W`): the loop backward with `recompute_stats` (shifted-sum Welford
+    statistics in the CTA, then the backward) and the register-cached single-pass
+    backward (`reg_chunks`, one CTA per channel, every thread's chunks of `X` / `dY`
+    loaded up front and kept in registers, one reduction round; `H*W % vec == 0`,
+    `N*H*W <= reg_chunks * block_size * vec`; also available with saved statistics).
+    Byte-identity-verified in both engines
+    (`batchnorm2d_{flat,dyn_split,bwd,nhwc,mcw,ro}_emit.py`/`.c` and the
+    extended `batchnorm2d_emit.py`/`.c`, all 4 LLVM flavors) and
+    GPU-numeric-verified against an fp64 numpy reference without torch
+    (`platform/tests/numeric/test_batchnorm_numeric.py`). The shipped AOT
+    kernel set is additive over the base forward set.
 - **`add_rmsnorm2d_rdquant` on gfx1151 (RDNA):** only `out_dtype="i8"` is
   supported. fp8/bf8 output needs the CDNA-only `v_cvt_pk_{fp8,bf8}_f32`
   conversion, so fp8/bf8 specs are rejected by the validator on non-CDNA

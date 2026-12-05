@@ -21,8 +21,20 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (n, c, h, w, block_size, vec, dtype, training, save_mean_invstd, channels_per_block,
-#  n_groups, fast_reduce)
+# (n, c, h, w, block_size, vec, dtype, training, legacy_smv, channels_per_block,
+#  n_groups, fast_reduce[, dynamic[, out_dtype[, legacy_stat_form]]])
+#
+# legacy_smv: the former ``save_mean_invstd`` column. Saved statistics are now
+# runtime-optional outputs of every training kernel (null ``SavedMean`` skips
+# them), so the column no longer selects a different kernel: an index that set
+# it builds the same kernel as its ``legacy_smv=False`` twin. It is kept so
+# every index keeps its row.
+#
+# legacy_stat_form: the former ``stat_form`` column. Every inference kernel now
+# reads the variance or the inverse standard deviation through one runtime
+# ``inv_var`` flag, so the column no longer selects a different kernel: an index
+# that set it to ``inv_var`` builds the same kernel as its ``var_eps`` twin. It
+# is kept so every index keeps its row.
 CONFIGS = [
     # --- small single-pass, training ---
     (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, False),  # 0
@@ -39,26 +51,104 @@ CONFIGS = [
     (2, 8, 16, 16, 64, 2, "fp16", True, False, 1, 1, False),  # 8
     # --- two-pass path: elems_per_thread > 64 ---
     (8, 4, 32, 32, 64, 2, "f16", True, False, 1, 1, False),  # 9  elems=128 -> two-pass
-    (8, 4, 32, 32, 64, 2, "bf16", False, False, 1, 1, False),  # 10 two-pass shape, inference
+    (
+        8,
+        4,
+        32,
+        32,
+        64,
+        2,
+        "bf16",
+        False,
+        False,
+        1,
+        1,
+        False,
+    ),  # 10 two-pass shape, inference
     (8, 4, 32, 32, 64, 4, "f16", True, True, 1, 1, False),  # 11 two-pass + save mv
     # --- channels_per_block > 1 lever ---
     (2, 8, 16, 16, 64, 2, "f16", True, False, 2, 1, False),  # 12 training, cpb=2
-    (2, 8, 16, 16, 64, 2, "bf16", False, False, 4, 1, False),  # 13 inference, cpb=4 (all channels, 1 CTA)
-    (4, 4, 16, 16, 64, 4, "bf16", True, True, 2, 1, False),  # 14 training + save mv, cpb=2
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "bf16",
+        False,
+        False,
+        4,
+        1,
+        False,
+    ),  # 13 inference, cpb=4 (all channels, 1 CTA)
+    (
+        4,
+        4,
+        16,
+        16,
+        64,
+        4,
+        "bf16",
+        True,
+        True,
+        2,
+        1,
+        False,
+    ),  # 14 training + save mv, cpb=2
     (8, 4, 32, 32, 64, 2, "f16", True, False, 4, 1, False),  # 15 two-pass + cpb=4
     # --- n_groups > 1 lever (inference) ---
     (4, 4, 16, 16, 256, 2, "f16", False, False, 1, 2, False),  # 16 ng=2
     (4, 4, 16, 16, 256, 2, "bf16", False, False, 1, 4, False),  # 17 ng=4
     (4, 8, 16, 16, 256, 2, "f16", False, False, 2, 2, False),  # 18 cpb=2 + ng=2
     # --- fast_reduce lever (training-only): wave-shuffle-first Welford ---
-    (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, True),  # 19 single-wave (block_size==wave_size)
-    (4, 4, 16, 16, 128, 2, "bf16", True, True, 1, 1, True),  # 20 cross-warp (num_warps=2) + save mv
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "f16",
+        True,
+        False,
+        1,
+        1,
+        True,
+    ),  # 19 single-wave (block_size==wave_size)
+    (
+        4,
+        4,
+        16,
+        16,
+        128,
+        2,
+        "bf16",
+        True,
+        True,
+        1,
+        1,
+        True,
+    ),  # 20 cross-warp (num_warps=2) + save mv
     (2, 8, 16, 16, 64, 2, "f16", True, False, 2, 1, True),  # 21 fast_reduce + cpb=2
     # --- HW tail (not divisible by block_size*vec): real CNN shapes ---
     (1, 16, 14, 14, 64, 2, "f16", True, False, 1, 1, False),  # 22 HW=196, training
     (1, 16, 14, 14, 64, 2, "f16", False, False, 1, 1, False),  # 23 HW=196, inference
     (1, 144, 56, 56, 256, 4, "f16", True, False, 1, 1, False),  # 24 HW=3136, training
-    (1, 480, 24, 24, 128, 4, "bf16", True, True, 1, 1, False),  # 25 HW=576, save mean/invstd
+    (
+        1,
+        480,
+        24,
+        24,
+        128,
+        4,
+        "bf16",
+        True,
+        True,
+        1,
+        1,
+        False,
+    ),  # 25 HW=576, save mean/invstd
     (1, 16, 14, 14, 64, 2, "f16", True, False, 1, 1, True),  # 26 HW tail + fast_reduce
     (1, 16, 14, 14, 64, 2, "f16", True, False, 2, 1, False),  # 27 HW tail + cpb=2
     (2, 16, 14, 14, 64, 2, "f16", True, False, 1, 1, False),  # 28 HW tail + N=2
@@ -68,31 +158,375 @@ CONFIGS = [
     # path uses -- always reloads X (no register cache) across pass 1/2 ---
     (4, 4, 16, 16, 256, 2, "f16", True, False, 1, 2, False),  # 29 ng=2, training
     (4, 4, 16, 16, 256, 2, "bf16", True, False, 1, 4, False),  # 30 ng=4, training
-    (4, 8, 16, 16, 256, 2, "f16", True, False, 2, 2, False),  # 31 cpb=2 + ng=2, training
-    (4, 4, 16, 16, 256, 2, "f16", True, True, 1, 2, False),  # 32 ng=2, training + save mv
-    (4, 4, 16, 16, 128, 2, "f16", True, False, 1, 2, True),  # 33 ng=2 + fast_reduce, training
+    (
+        4,
+        8,
+        16,
+        16,
+        256,
+        2,
+        "f16",
+        True,
+        False,
+        2,
+        2,
+        False,
+    ),  # 31 cpb=2 + ng=2, training
+    (
+        4,
+        4,
+        16,
+        16,
+        256,
+        2,
+        "f16",
+        True,
+        True,
+        1,
+        2,
+        False,
+    ),  # 32 ng=2, training + save mv
+    (
+        4,
+        4,
+        16,
+        16,
+        128,
+        2,
+        "f16",
+        True,
+        False,
+        1,
+        2,
+        True,
+    ),  # 33 ng=2 + fast_reduce, training
     # --- n_groups > 1, masked tail: HW does not divide hw_threads*vec
     # exactly (7x7=49, 14x14=196 -- shapes no power-of-two hw_threads can
     # tile exactly), exercising the new tail_chunks_ng path ---
-    (4, 4, 7, 7, 256, 2, "f16", True, False, 1, 4, False),  # 34 HW=49 pure tail (ept_row_ng=0), training
-    (4, 4, 14, 14, 256, 2, "f16", True, False, 1, 4, False),  # 35 HW=196 mixed main+tail, training
-    (4, 4, 7, 7, 256, 2, "f16", False, False, 1, 4, False),  # 36 HW=49 pure tail, inference
-    (4, 4, 7, 7, 256, 2, "f16", True, True, 1, 4, False),  # 37 HW=49 tail + save mean/invstd
+    (
+        4,
+        4,
+        7,
+        7,
+        256,
+        2,
+        "f16",
+        True,
+        False,
+        1,
+        4,
+        False,
+    ),  # 34 HW=49 pure tail (ept_row_ng=0), training
+    (
+        4,
+        4,
+        14,
+        14,
+        256,
+        2,
+        "f16",
+        True,
+        False,
+        1,
+        4,
+        False,
+    ),  # 35 HW=196 mixed main+tail, training
+    (
+        4,
+        4,
+        7,
+        7,
+        256,
+        2,
+        "f16",
+        False,
+        False,
+        1,
+        4,
+        False,
+    ),  # 36 HW=49 pure tail, inference
+    (
+        4,
+        4,
+        7,
+        7,
+        256,
+        2,
+        "f16",
+        True,
+        True,
+        1,
+        4,
+        False,
+    ),  # 37 HW=49 tail + save mean/invstd
     (4, 4, 7, 7, 128, 2, "f16", True, False, 1, 2, True),  # 38 HW=49 tail + fast_reduce
     (4, 4, 7, 7, 256, 2, "bf16", True, False, 1, 4, False),  # 39 HW=49 tail, bf16
     # --- dynamic (AOT-generic) variant: requires cpb==1, ng==1 ---
-    (2, 8, 14, 14, 256, 4, "f16", True, False, 1, 1, False, True),  # 40 training, HW tail
+    (
+        2,
+        8,
+        14,
+        14,
+        256,
+        4,
+        "f16",
+        True,
+        False,
+        1,
+        1,
+        False,
+        True,
+    ),  # 40 training, HW tail
     (1, 16, 8, 8, 64, 2, "f16", False, False, 1, 1, False, True),  # 41 inference
-    (2, 8, 16, 16, 64, 2, "f16", True, True, 1, 1, True, True),  # 42 save_mv + fast_reduce
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "f16",
+        True,
+        True,
+        1,
+        1,
+        True,
+        True,
+    ),  # 42 save_mv + fast_reduce
     # --- dynamic + channels_per_block > 1 (needs no kernel-body masking) ---
     (2, 8, 14, 14, 256, 4, "f16", True, False, 2, 1, False, True),  # 43 cpb=2, training
     (1, 16, 8, 8, 64, 2, "f16", False, False, 4, 1, False, True),  # 44 cpb=4, inference
-    (2, 8, 16, 16, 64, 2, "bf16", True, True, 2, 1, True, True),  # 45 cpb=2, save_mv+fast_reduce
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "bf16",
+        True,
+        True,
+        2,
+        1,
+        True,
+        True,
+    ),  # 45 cpb=2, save_mv+fast_reduce
     # --- dynamic + n_groups > 1 (runtime og-loop, masked hw_threads tail) ---
     (4, 4, 14, 14, 256, 2, "f16", True, False, 1, 2, False, True),  # 46 ng=2, training
-    (4, 4, 7, 7, 256, 2, "f16", True, False, 1, 4, False, True),  # 47 ng=4, HW=49 pure tail
-    (4, 4, 16, 16, 256, 2, "f16", False, False, 1, 2, False, True),  # 48 ng=2, inference
-    (4, 8, 14, 14, 256, 2, "bf16", True, True, 2, 2, True, True),  # 49 cpb=2+ng=2, save_mv+fast_reduce
+    (
+        4,
+        4,
+        7,
+        7,
+        256,
+        2,
+        "f16",
+        True,
+        False,
+        1,
+        4,
+        False,
+        True,
+    ),  # 47 ng=4, HW=49 pure tail
+    (
+        4,
+        4,
+        16,
+        16,
+        256,
+        2,
+        "f16",
+        False,
+        False,
+        1,
+        2,
+        False,
+        True,
+    ),  # 48 ng=2, inference
+    (
+        4,
+        8,
+        14,
+        14,
+        256,
+        2,
+        "bf16",
+        True,
+        True,
+        2,
+        2,
+        True,
+        True,
+    ),  # 49 cpb=2+ng=2, save_mv+fast_reduce
+    # --- f32 data (static and dynamic) ---
+    (
+        2,
+        8,
+        14,
+        14,
+        256,
+        4,
+        "f32",
+        True,
+        False,
+        1,
+        1,
+        False,
+        True,
+    ),  # 50 dynamic training, HW tail
+    (
+        1,
+        16,
+        8,
+        8,
+        64,
+        2,
+        "f32",
+        False,
+        False,
+        1,
+        1,
+        False,
+        True,
+    ),  # 51 dynamic inference
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "f32",
+        True,
+        True,
+        1,
+        1,
+        True,
+        True,
+    ),  # 52 dynamic save_mv + fast_reduce
+    (
+        4,
+        8,
+        14,
+        14,
+        256,
+        4,
+        "f32",
+        True,
+        True,
+        2,
+        2,
+        False,
+        True,
+    ),  # 53 dynamic cpb=2+ng=2, save_mv
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "f32",
+        True,
+        True,
+        1,
+        1,
+        False,
+    ),  # 54 static training + save_mv
+    (2, 8, 16, 16, 64, 4, "f32", False, False, 1, 1, False),  # 55 static inference
+    # --- dynamic, 16-bit, shipped vec=8 / block 512 class ---
+    (
+        2,
+        8,
+        7,
+        7,
+        512,
+        8,
+        "bf16",
+        True,
+        True,
+        1,
+        1,
+        True,
+        True,
+    ),  # 56 H*W < block*vec (zero-count threads)
+    # --- mixed output dtype (f32 Y for f16 / bf16 X) and legacy_stat_form ---
+    (2, 8, 14, 14, 256, 4, "f16", True, False, 1, 1, False, True, "f32"),  # 57
+    (4, 4, 14, 14, 256, 2, "bf16", True, False, 1, 2, True, True, "f32"),  # 58 ng=2
+    (2, 8, 7, 7, 512, 8, "f16", True, False, 1, 1, True, True, "f32"),  # 59 v8 b512
+    (1, 16, 8, 8, 64, 2, "f16", False, False, 1, 1, False, True, "", "inv_var"),  # 60
+    (
+        1,
+        16,
+        8,
+        8,
+        64,
+        4,
+        "bf16",
+        False,
+        False,
+        1,
+        1,
+        False,
+        True,
+        "f32",
+        "inv_var",
+    ),  # 61
+    (1, 16, 8, 8, 64, 4, "f32", False, False, 1, 1, False, True, "", "inv_var"),  # 62
+    (4, 4, 16, 16, 256, 2, "f16", False, False, 1, 2, False, True, "f32"),  # 63 ng=2
+    (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, False, False, "f32"),  # 64 static
+    (
+        8,
+        4,
+        32,
+        32,
+        64,
+        2,
+        "bf16",
+        True,
+        False,
+        1,
+        1,
+        False,
+        False,
+        "f32",
+    ),  # 65 two-pass
+    (4, 4, 7, 7, 256, 2, "f16", True, False, 1, 4, False, False, "f32"),  # 66 ng=4 tail
+    (2, 8, 16, 16, 64, 2, "f16", False, False, 1, 1, False, False, "", "inv_var"),  # 67
+    (
+        4,
+        4,
+        16,
+        16,
+        256,
+        2,
+        "bf16",
+        False,
+        False,
+        1,
+        2,
+        False,
+        False,
+        "f32",
+        "inv_var",
+    ),  # 68 static ng=2 inference, mixed + inv_var
+    (2, 8, 16, 16, 64, 4, "f32", False, False, 1, 1, False, False, "", "inv_var"),  # 69
+    (
+        1,
+        16,
+        14,
+        14,
+        64,
+        2,
+        "f16",
+        False,
+        False,
+        1,
+        1,
+        False,
+        False,
+        "f32",
+    ),  # 70 HW tail
 ]
 
 
@@ -100,8 +534,9 @@ def _spec(idx: int) -> BatchNorm2DSpec:
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
     cfg = CONFIGS[idx]
-    n, c, h, w, bs, v, dt, training, smv, cpb, ng, fr = cfg[:12]
+    n, c, h, w, bs, v, dt, training, _legacy_smv, cpb, ng, fr = cfg[:12]
     dynamic = cfg[12] if len(cfg) > 12 else False
+    out_dtype = cfg[13] if len(cfg) > 13 else ""
     return BatchNorm2DSpec(
         n=n,
         c=c,
@@ -111,7 +546,7 @@ def _spec(idx: int) -> BatchNorm2DSpec:
         vec=v,
         dtype=dt,
         training=training,
-        save_mean_invstd=smv,
+        out_dtype=out_dtype,
         channels_per_block=cpb,
         n_groups=ng,
         fast_reduce=fr,
