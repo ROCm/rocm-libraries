@@ -5,6 +5,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] target: the module self-tests ran on hardware for the first time (gfx908, gfx942: 12 of 12 pass); every
+  module they import is VERIFIED(hw) on gfx908; the HW table's comment says which rows still await a run.
 - [patch] target: std.mfma, std.mma and std.block.gemm are VERIFIED(hw) on gfx908 and gfx90a (jitkc_test_mfma);
   the std.mfma header names the evidence per target. No code object changes.
 - [minor] target (2): gfx908 has facts (`arch = "cdna1"`, `has_fdot2`).
