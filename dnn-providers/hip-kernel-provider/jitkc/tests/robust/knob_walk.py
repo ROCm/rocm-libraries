@@ -10,6 +10,8 @@
   valid points in index order and counts outside_catalog as the points outside every entry.
 - kw_big (10^12 points): a target where no point is valid finishes at once; on a valid target the first points come
   at once; a walk that must visit too much stops at its budget with a structured diagnostic (flag and environment).
+- kw_huge (10^20 points, past 2^64; written at run time): hipdnn with a hipdnn.catalog filter ships the filtered
+  points in index order, ordered by their digits, with outside_catalog null; without a filter it is refused.
 
   python3 tests/robust/knob_walk.py <build-dir>
 """
@@ -143,6 +145,83 @@ def main():
         )
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+    # kw_huge: 20 knobs of 10 values. The entries are listed out of index order (the last knob is the most
+    # significant), and one leaves k0 to a list.
+    huge = tempfile.mkdtemp(prefix="jitkc-kw-huge-")
+    try:
+        hn = ["k%d" % i for i in range(20)]
+        zero = {n: 0 for n in hn}
+        entries = [
+            dict(zero, k19=1),
+            dict(zero, k0=[3, 5]),
+            {n: 2 for n in hn},
+        ]
+        want = [
+            dict(zero, k0=3),
+            dict(zero, k0=5),
+            dict(zero, k19=1),
+            {n: 2 for n in hn},
+        ]
+        desc = {
+            "schema": "jitkc.descriptor/v0",
+            "name": "kw_huge",
+            "kernel": "kw_huge.jitkc",
+            "doc": "Knob-space walk test: 10^20 points, past 2^64.",
+            "params": [{"name": "x", "type": "ptr<f32,global>"}],
+            "knobs": [
+                {"name": n, "type": "int", "values": list(range(10)), "default": 0}
+                for n in hn
+            ],
+            "constraints": ["target.has_mfma"],
+            "launch": {"workgroup": [64], "grid": ["1"]},
+            "hipdnn": {
+                "engine": "test:kw_huge",
+                "doc": "Test-only symbols: exercises jitkc hipdnn; no hipDNN engine uses this kernel.",
+                "symbols": {
+                    "graph_match": "test.kw_huge.graph_match",
+                    "kernel_match": "test.kw_huge.kernel_match",
+                    "score": "test.kw_huge.score",
+                    "dispatch": "test.kw_huge.dispatch",
+                },
+                "catalog": entries,
+            },
+        }
+        kernel = open(os.path.join(HERE, "knob_walk", "kw_big.jitkc")).read()
+        with open(os.path.join(huge, "kw_huge.jitkc"), "w") as f:
+            f.write(kernel.replace("kernel: kw_big", "kernel: kw_huge"))
+        hd = os.path.join(huge, "kw_huge.jitkcd.json")
+        with open(hd, "w") as f:
+            json.dump(desc, f)
+        out = os.path.join(huge, "out")
+        t0 = time.time()
+        rc, j, err = run("hipdnn", hd, "-o", out, "--arch", "gfx942,gfx1151")
+        dt = time.time() - t0
+        kdp = json.load(open(os.path.join(out, "kw_huge.kdp.json"))) if rc == 0 else {}
+        got = [
+            {n: u["metadata"][n] for n in hn} for u in kdp.get("kernelDescriptors", [])
+        ]
+        check(
+            "kw_huge hipdnn (10^20 points) with a catalog filter: index order",
+            rc == 0 and got == want and dt < 10,
+            (rc, err, got, dt),
+        )
+        check(
+            "kw_huge hipdnn: outside_catalog is null past 2^64",
+            rc == 0 and "outside_catalog" in j and j["outside_catalog"] is None,
+            j,
+        )
+        del desc["hipdnn"]["catalog"]
+        with open(hd, "w") as f:
+            json.dump(desc, f)
+        rc, j, err = run("hipdnn", hd, "-o", out, "--arch", "gfx942")
+        check(
+            "kw_huge hipdnn without a catalog filter: refused",
+            rc == 1 and "add a hipdnn.catalog filter" in j.get("diagnostic", ""),
+            (rc, j, err),
+        )
+    finally:
+        shutil.rmtree(huge, ignore_errors=True)
 
     t0 = time.time()
     rc, j, err = run("enumerate", BIG, "--target", "gfx1151", "--limit", "400")

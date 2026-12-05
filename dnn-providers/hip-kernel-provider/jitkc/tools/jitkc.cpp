@@ -78,6 +78,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -1508,7 +1509,7 @@ int runHipdnn(const Args& a,
     };
     std::vector<Variant> variants;
     std::vector<std::vector<size_t>> shipped(archs.size());
-    size_t outsideCatalog = 0;
+    std::optional<size_t> outsideCatalog = size_t(0); // null when the knob product passes a size_t
     if(!catalog.is_null())
     {
         const json rows = catalog.value("archs", json::object());
@@ -1539,11 +1540,17 @@ int runHipdnn(const Args& a,
         // knob-space walk (desc/knob_space.h): constraints and filter entries prune as soon as the knobs they read
         // are bound, so the walk costs the shipped set, not the knob product. Shipped in the full walk's order
         // (increasing index, the first knob fastest).
+        //
+        // The product's size, when a size_t counts it. A catalog descriptor's product can pass 2^64 (thirty-odd
+        // knobs, each filter entry pinning all of them): the walk still costs the entries, its points are then
+        // ordered by their digits (jitkc::desc::knobIndexLess) rather than by index, and outside_catalog is null.
         const KnobSpace space = knobSpaceOf(dims);
         uint64_t total = 0;
-        if(!jitkc::desc::knobSpaceSize(space.axes, total) || total > SIZE_MAX)
+        const bool counted = jitkc::desc::knobSpaceSize(space.axes, total) && total <= SIZE_MAX;
+        if(!counted && filter.empty())
         {
-            return fail("the knob space has more vectors than a size_t counts");
+            return fail("the knob space has more vectors than a size_t counts; add a "
+                        "hipdnn.catalog filter");
         }
         jitkc::desc::KnobWalk walk;
         walk.targets = archs;
@@ -1570,13 +1577,22 @@ int runHipdnn(const Args& a,
             }
             walk.filter.push_back(std::move(masks));
         }
-        std::vector<std::pair<uint64_t, std::vector<char>>> found; // (index, valid per arch)
+        // A point found: its index when the product is counted, else its digits (one per axis).
+        struct Found
+        {
+            uint64_t index = 0;
+            std::vector<size_t> digits;
+            std::vector<char> validOn; // per arch
+        };
+        std::vector<Found> found;
         const jitkc::desc::KnobWalkResult r = jitkc::desc::walkKnobSpace(
             jitkc::api::descriptorOf(k),
             space.axes,
             walk,
-            [&](uint64_t idx, const std::vector<size_t>&, const std::vector<char>& validOn) {
-                found.emplace_back(idx, validOn);
+            [&](uint64_t idx, const std::vector<size_t>& digits, const std::vector<char>& validOn) {
+                found.push_back({.index = idx,
+                                 .digits = counted ? std::vector<size_t>() : digits,
+                                 .validOn = validOn});
                 return true;
             });
         if(r.budgetHit)
@@ -1589,24 +1605,34 @@ int runHipdnn(const Args& a,
                            {"visited", r.visited},
                            {"space", total}});
         }
-        std::ranges::sort(found);
+        std::ranges::sort(found, [&](const Found& x, const Found& y) {
+            return counted ? x.index < y.index : jitkc::desc::knobIndexLess(x.digits, y.digits);
+        });
         if(!filter.empty())
         {
-            outsideCatalog = total - jitkc::desc::filterSize(space.axes, walk.filter);
+            outsideCatalog = counted ? std::optional<size_t>(
+                                           total - jitkc::desc::filterSize(space.axes, walk.filter))
+                                     : std::nullopt;
         }
-        for(const auto& [idx, validOn] : found)
+        std::vector<size_t> digit(space.axes.size());
+        for(const auto& [idx, digits, validOn] : found)
         {
-            json kv = json::object();
-            size_t rest = idx;
-            std::string tag;
-            for(auto& [n, v] : dims)
+            if(counted)
             {
-                if(v.empty())
+                uint64_t rest = idx;
+                for(size_t i = 0; i < space.axes.size(); ++i)
                 {
-                    continue;
+                    digit[i] = rest % space.axes[i].values.size();
+                    rest /= space.axes[i].values.size();
                 }
-                kv[n] = v[rest % v.size()];
-                rest /= v.size();
+            }
+            const std::vector<size_t>& at = counted ? digit : digits;
+            json kv = json::object();
+            std::string tag;
+            for(size_t i = 0; i < space.axes.size(); ++i)
+            {
+                const auto& [n, v] = dims[space.dimOf[i]];
+                kv[n] = v[at[i]];
                 tag += (tag.empty() ? "" : "_") + n + "="
                        + (kv[n].is_string() ? kv[n].get<std::string>() : kv[n].dump());
             }
@@ -2387,7 +2413,7 @@ int runHipdnn(const Args& a,
                    {"compiled", nCompiled},
                    {"objects", objectDigests.size()},
                    {"compile_ms_total", compileMs},
-                   {"outside_catalog", outsideCatalog},
+                   {"outside_catalog", outsideCatalog ? json(*outsideCatalog) : json(nullptr)},
                    {"modules", bundled},
                    {"verified", a.verify},
                    {"dir", a.out},

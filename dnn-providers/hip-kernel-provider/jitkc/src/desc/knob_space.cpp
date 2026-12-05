@@ -48,6 +48,11 @@ bool knobSpaceSize(const std::vector<KnobAxis>& axes, uint64_t& out)
     return true;
 }
 
+bool knobIndexLess(const std::vector<size_t>& x, const std::vector<size_t>& y)
+{
+    return std::lexicographical_compare(x.rbegin(), x.rend(), y.rbegin(), y.rend());
+}
+
 namespace
 {
 
