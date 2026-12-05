@@ -5,6 +5,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
+### Changed
+* MIOpen contributors now add individual changelog fragments for user-facing changes. A weekly bot PR consolidates them into the unreleased changelog, reducing conflicts between concurrent PRs.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
