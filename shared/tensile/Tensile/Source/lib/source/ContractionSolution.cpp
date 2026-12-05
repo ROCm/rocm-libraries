@@ -747,14 +747,46 @@ namespace Tensile
             }
         }
 
-        if(sizeMapping.staggerU)
+        // Source kernels always take staggerUIterParm; staggerUIter() is 0 without StaggerU.
+        if(sizeMapping.staggerU || isSourceKernel())
             rv.args.append<int32_t>("staggerUIter", staggerUIter(problem, inputs, hardware));
 
         rv.args.append<uint32_t>("problemNumGroupTiles0", problemNumGroupTiles0);
         rv.args.append<uint32_t>("problemNumGroupTiles1", problemNumGroupTiles1);
 
-        if(!isSourceKernel())
+        if(isSourceKernel())
         {
+            // gfx12 has only 16 bits for the work-group id in Y and Z; the work-groups beyond run
+            // with a wrapped id and redo the first ones. Source kernels recover their Y/Z work-group
+            // ids from the serial index over Y and Z, so fold larger grids into Y/Z grids that fit
+            // on every GPU.
+            constexpr uint64_t maxWorkGroupsYZ = std::numeric_limits<uint16_t>::max();
+
+            rv.args.append<uint32_t>("numWorkGroups1", rv.numWorkGroups.y);
+            rv.args.append<uint32_t>("numWorkGroups2", rv.numWorkGroups.z);
+
+            if(rv.numWorkGroups.y > maxWorkGroupsYZ || rv.numWorkGroups.z > maxWorkGroupsYZ)
+            {
+                uint64_t numWorkGroupsYZ = uint64_t(rv.numWorkGroups.y) * rv.numWorkGroups.z;
+                TENSILE_ASSERT_EXC(numWorkGroupsYZ <= maxWorkGroupsYZ * maxWorkGroupsYZ);
+                rv.numWorkGroups.y = maxWorkGroupsYZ;
+                rv.numWorkGroups.z = CeilDivide(numWorkGroupsYZ, maxWorkGroupsYZ);
+                rv.numWorkItems.y  = rv.workGroupSize.y * rv.numWorkGroups.y;
+                rv.numWorkItems.z  = rv.workGroupSize.z * rv.numWorkGroups.z;
+            }
+        }
+        else
+        {
+            // Assembly kernels read the Y/Z work-group ids from 16-bit fields on gfx12 and do not
+            // support folded grids; fail instead of launching work-groups with wrapped ids.
+            AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
+            if(pAMDGPU != nullptr && static_cast<int>(pAMDGPU->processor) / 100 == 12)
+            {
+                constexpr uint32_t maxWorkGroupsYZ = std::numeric_limits<uint16_t>::max() + 1;
+                TENSILE_ASSERT_EXC(rv.numWorkGroups.y <= maxWorkGroupsYZ
+                                   && rv.numWorkGroups.z <= maxWorkGroupsYZ);
+            }
+
             uint32_t numFullBlocks            = problemNumGroupTiles1;
             uint32_t wgmRemainder1            = 0;
             uint32_t magicNumberWgmRemainder1 = 0;

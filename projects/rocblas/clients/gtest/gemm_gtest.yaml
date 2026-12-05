@@ -3814,6 +3814,22 @@ Tests:
   outofplace: [ false, true ]
   os_flags: LINUX
 
+# gfx12 has only 16 bits for the work-group id in grid Y. With M = K = 8, N = 4400000 the
+# Tensile grid needs N / MT1 > 65535 work-groups in Y, which gfx12 runs with wrapped ids unless folded.
+- name: gemm_grid_y_16bit
+  category: pre_checkin
+  function:
+    gemm: *half_single_double_precisions
+    gemm_ex: *nonint8_real_precisions
+  matrix_size:
+    - { M: 8, N: 4400000, K: 8, lda: 8, ldb: 8, ldc: 8, ldd: 8 }
+  transA: [ N, T ]
+  transB: N
+  alpha: 1
+  beta: [ 0, 2 ]
+  pointer_mode_host: false
+  os_flags: LINUX
+
 # ROCM-30989: skinny ZGEMM with huge K. transA=C makes k the unit-stride index of
 # both A and B, so no 32-bit element offset can overflow and k must not be chunked.
 # Chunking it produced 26372 launches of a k=71 GEMM.

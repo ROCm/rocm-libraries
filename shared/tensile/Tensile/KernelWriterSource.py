@@ -813,6 +813,10 @@ class KernelWriterSource(KernelWriter):
     s += "," + self.endLine + "  unsigned int problemNumGroupTiles0"
     s += "," + self.endLine + "  unsigned int problemNumGroupTiles1"
 
+    # logical number of work-groups in grid Y and Z, see allocateResources
+    s += "," + self.endLine + "  unsigned int numWorkGroups1"
+    s += "," + self.endLine + "  unsigned int numWorkGroups2"
+
     s += " )"
     return s
 
@@ -840,6 +844,16 @@ class KernelWriterSource(KernelWriter):
   ##############################################################################
   def allocateResources(self, kernel, lraCode=None):
     kStr = ""
+
+    # The host folds grids with more than 65535 work-groups in Y or Z into a
+    # smaller Y/Z grid (gfx12 has only 16 bits for these work-group ids; the
+    # work-groups beyond run with a wrapped id and redo the first ones), so the
+    # work-group ids in Y and Z are recovered from their serial index.
+    kStr += "  unsigned int wgSerialYZ = %s(2) * %s(1) + %s(1);%s" \
+        % (self.getGroupIdStr, self.getNumGroupsStr, self.getGroupIdStr, self.endLine)
+    kStr += "  if (wgSerialYZ >= numWorkGroups1 * numWorkGroups2) return;%s" % self.endLine
+    kStr += "  unsigned int wgId1 = wgSerialYZ %% numWorkGroups1;%s" % self.endLine
+    kStr += "  unsigned int wgId2 = wgSerialYZ / numWorkGroups1;%s" % self.endLine
 
     kStr += "  unsigned int serial = %s(0);%s" \
         % (self.getLocalIdStr, self.endLine)
@@ -950,7 +964,7 @@ class KernelWriterSource(KernelWriter):
         kStr += f" * size{loopChar}"
       kStr += ";" + self.endLine
 
-      kStr += "  unsigned int wg = " + self.getGroupIdStr + "(2);" + self.endLine
+      kStr += "  unsigned int wg = wgId2;" + self.endLine
       if not kernel["_GlobalAccumulation"]:
         kStr +=  "  DEST_DATA_TYPE      * D = BatchD[wg];" + self.endLine
         kStr += f"  DEST_DATA_TYPE const* C = (beta == {zeroStr}) ? nullptr : BatchC[wg];" + self.endLine
@@ -1072,14 +1086,12 @@ class KernelWriterSource(KernelWriter):
         kStr += "  %s  = serialWgIter / problemNumGroupTiles0;%s" % ( wg1, self.endLine)
     else:
       # optionally transpose work-group grid
-      kStr += "  unsigned int %s = %s(%u);%s" \
-          % ( wg0, self.getGroupIdStr, n0, self.endLine)
-      kStr += "  unsigned int %s = %s(%u);%s" \
-          % ( wg1, self.getGroupIdStr, n1, self.endLine)
-      kStr += "  unsigned int n%s = %s(%u);%s" \
-          % ( wg0, self.getNumGroupsStr, n0, self.endLine)
-      kStr += "  unsigned int n%s = %s(%u);%s" \
-          % ( wg1, self.getNumGroupsStr, n1, self.endLine)
+      groupId = ("%s(0)" % self.getGroupIdStr, "wgId1")
+      numGroups = ("%s(0)" % self.getNumGroupsStr, "numWorkGroups1")
+      kStr += "  unsigned int %s = %s;%s" % (wg0, groupId[n0], self.endLine)
+      kStr += "  unsigned int %s = %s;%s" % (wg1, groupId[n1], self.endLine)
+      kStr += "  unsigned int n%s = %s;%s" % (wg0, numGroups[n0], self.endLine)
+      kStr += "  unsigned int n%s = %s;%s" % (wg1, numGroups[n1], self.endLine)
       if kernel["GlobalSplitU"] > 1:
         kStr += "  n%s /= GLOBAL_SPLITU;%s" % (wg1, self.endLine)
 
@@ -1211,7 +1223,7 @@ class KernelWriterSource(KernelWriter):
         if isPackedIndex(kernel, index):
           continue
         kStr += "  unsigned int wg" + self.indexChars[index] \
-            + " = ( " + self.getGroupIdStr + "(2)"
+            + " = ( wgId2"
         for j in reversed(list(range( i+1, len(nonTileFreeIndices)))):
           index2 = nonTileFreeIndices[j]
           kStr += " / size" + self.indexChars[index2]
