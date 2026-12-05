@@ -19,6 +19,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -96,6 +97,29 @@ std::unordered_map<miopenHandle_t, std::unique_ptr<HandleState>>& HandleMap()
 {
     static std::unordered_map<miopenHandle_t, std::unique_ptr<HandleState>> handles;
     return handles;
+}
+
+std::mutex& HandleDeviceMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+// The device current when each handle was created through the miopenCreate stubs. MIOpen keeps
+// this itself, but no public entry point reports it, so the wrapper records its own copy.
+std::unordered_map<miopenHandle_t, int>& HandleDevices()
+{
+    static std::unordered_map<miopenHandle_t, int> devices;
+    return devices;
+}
+
+std::optional<int> RecordedHandleDevice(miopenHandle_t handle)
+{
+    const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
+    const auto found = HandleDevices().find(handle);
+    if(found == HandleDevices().end())
+        return std::nullopt;
+    return found->second;
 }
 
 class ScopedDevice
@@ -444,13 +468,25 @@ miopenStatus_t RunCachedGraph(miopenHandle_t handle,
         return RecordFailure(miopenStatusInternalError,
                              "could not read the MIOpen handle's stream");
 
-    // MIOpen makes the handle's device current before each launch. Doing the same
-    // here puts the workspace, event and hipDNN handle on that device. A null
-    // stream reports the current device, so a handle on the null stream runs on
-    // whichever device the caller has current.
-    hipDevice_t device = 0;
+    // MIOpen makes the handle's creation device current before each launch; do the same so
+    // the workspace, event and hipDNN handle land on it. A default stream (null, legacy or
+    // per-thread) names no device: its work runs on the current device, not the handle's, so
+    // only there is the record needed, and without one the current device is used, as hipDNN
+    // does. Any other stream names its own device, which is where its work has to run, also for
+    // a handle made without the miopenCreate stubs, which has no record.
+    const bool defaultStream =
+        stream == nullptr || stream == hipStreamLegacy || stream == hipStreamPerThread;
+    int device          = 0;
+    const auto recorded = defaultStream ? RecordedHandleDevice(handle) : std::nullopt;
+    if(recorded)
+        device = *recorded;
+    else if((defaultStream ? hipGetDevice(&device) : hipStreamGetDevice(stream, &device)) !=
+            hipSuccess)
+        return RecordFailure(miopenStatusInternalError,
+                             "could not find the MIOpen handle's device");
+
     ScopedDevice scopedDevice;
-    if(hipStreamGetDevice(stream, &device) != hipSuccess || !scopedDevice.Set(device))
+    if(!scopedDevice.Set(device))
         return RecordFailure(miopenStatusInternalError,
                              "could not make the MIOpen handle's device current");
 
@@ -486,6 +522,26 @@ bool IsAvailable()
     return available;
 }
 
+void RecordHandleDevice(miopenHandle_t handle) noexcept
+{
+    // Only forwarded calls read the record, so a process that does not forward builds no map
+    // and takes no lock here.
+    if(GetForwardingMode() != ForwardingMode::Enabled)
+        return;
+    int device = 0;
+    if(hipGetDevice(&device) != hipSuccess)
+        return;
+    try
+    {
+        const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
+        HandleDevices().insert_or_assign(handle, device);
+    }
+    catch(...)
+    {
+        // miopenCreate must still succeed. The handle then falls back to its stream's device.
+    }
+}
+
 void ReleaseHandle(miopenHandle_t handle) noexcept
 {
     try
@@ -493,6 +549,12 @@ void ReleaseHandle(miopenHandle_t handle) noexcept
         {
             const std::lock_guard<std::mutex> lock(PlanMutex());
             PlanCache().EraseIf([handle](const PlanKey& key) { return key.handle == handle; });
+        }
+
+        if(GetForwardingMode() == ForwardingMode::Enabled)
+        {
+            const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
+            HandleDevices().erase(handle);
         }
 
         EraseDestroyingOutsideLock(HandleMap(), HandleMapMutex(), handle);
