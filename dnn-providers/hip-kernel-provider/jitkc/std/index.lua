@@ -14,6 +14,7 @@
 --   local qd, qr = D:divrem(t)            -- t / Q and t % Q with one mul-hi (unsigned, t < 2^31)
 --   local D64 = index.divisor64(Q)        -- the same for i64 dividends (a 64-bit flat index < 2^63)
 --   local q64, r64 = D64:divrem(t64)      -- t64 / Q and t64 % Q: four 32x32 products, no 64-bit division
+--   local Dh = index.divisor64_from(jitkc.let("q_m"), jitkc.let("q_l"), Q)   -- magic numbers from the host
 --
 -- Semantics:
 --   split(x, dims [, {order}]): c_i = t % d_i, t = t / d_i for each dim in order, then the remaining t.
@@ -36,7 +37,7 @@
 -- 2^63 or d 2^32 with divisor64.
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 function M.split(x, dims, opts)
   local div_first = opts and opts.order == "div_first"
@@ -131,6 +132,23 @@ local function mulhi64(a, b)
   return ah * bh + hi32(u) + hi32(v)
 end
 
+-- Magic numbers computed by the host, as kernel lets (descriptor "let": {name: {"expr", "kernel"}}), so a
+-- kernel does no division at all: the in-kernel setup of divisor / divisor64 costs one / two 64-bit
+-- divisions per workgroup, which dominates a kernel whose workgroups do little work. For a divisor d
+-- (1 <= d < 2^31), with l = d == 1 ? 0 : log2(d - 1) + 1 (an i32 let):
+--   divisor_from(mb, l, d):   mb = 4294967296 * (pow2(l) - d) / d + 1 - 2147483648        (an i32 let)
+--   divisor64_from(mb, l, d): mb = (qh - 2147483648) * 4294967296 + ql + 1                 (an i64 let)
+--     with qh = 4294967296 * (pow2(l) - d) / d, ql = (4294967296 * (pow2(l) - d) % d) * 4294967296 / d
+-- mb is the magic number m biased by -2^31 (-2^63), so it fits a signed let; the constructor adds the bias
+-- back with a wrapping add. Every term stays below 2^63 for d < 2^31.
+function M.divisor_from(mb, l, d)
+  return setmetatable({d = d, l = l, m = mb + jitkc.const("i32", -2147483648)}, Div)
+end
+
+function M.divisor64_from(mb, l, d)
+  return setmetatable({d = d, l = l, m = mb + jitkc.const("i64", math.mininteger)}, Div64)
+end
+
 function M.divisor64(d)
   if type(d) == "number" then
     return setmetatable({const = d}, Div64)
@@ -148,18 +166,20 @@ function M.divisor64(d)
   return setmetatable({d = d64, l = l, m = m}, Div64)
 end
 
+local function wide(v) return (v:type() == "i64") and v or u64(v) end
+
 function Div64:div(x)
   if self.const then return x / self.const end
-  return jitkc.ushr(mulhi64(self.m, x) + x, self.l)
+  return jitkc.ushr(mulhi64(self.m, x) + x, wide(self.l))
 end
 function Div64:rem(x)
   if self.const then return x % self.const end
-  return x - self:div(x) * self.d
+  return x - self:div(x) * wide(self.d)
 end
 function Div64:divrem(x)
   if self.const then return x / self.const, x % self.const end
   local q = self:div(x)
-  return q, x - q * self.d
+  return q, x - q * wide(self.d)
 end
 
 return M
