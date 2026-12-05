@@ -637,19 +637,25 @@ protected:
 
     /// Runtime scalars and the launch guards. With epsilon and momentum (where the node has them)
     /// supplied at execute, the plan computes exactly what the same plan computes with them baked
-    /// in, and a different epsilon changes the result (the kernels read the supplied value). Then, without a launch,
-    /// execute refuses every bound device pointer and the workspace when one is not 16-byte
-    /// aligned, a negative or NaN epsilon and an infinite momentum; the plan still runs after.
-    /// @p needsWorkspace: the case's plan must use a workspace (its alignment guard is checked).
-    void runtimeScalarsAndLaunchGuards(BnCase testCase, bool needsWorkspace)
+    /// in, and a different epsilon changes the result (the kernels read the supplied value).
+    /// Then, without a launch, execute refuses every bound device pointer and the workspace when
+    /// one is not 16-byte aligned, a negative or NaN epsilon and an infinite momentum; the plan
+    /// still runs after. @p family pins the plan to a kernel family (empty: the default pick);
+    /// a pinned family must plan with a workspace, so its alignment guard is reached.
+    void runtimeScalarsAndLaunchGuards(BnCase testCase, const std::string& family = {})
     {
         testCase.epsilon = 0.25;
         testCase.momentum = 0.3;
         const auto baked = buildBatchnormGraph(testCase);
-        ASSERT_EQ(tryBuild(*baked.graph, {}), "");
+        std::vector<KnobSetting> knobs;
+        if(!family.empty())
+        {
+            knobs.emplace_back(KERNEL_FAMILY_KNOB, familyOrdinal(family));
+        }
+        ASSERT_EQ(tryBuild(*baked.graph, knobs), "");
         testCase.runtimeScalars = true;
         const auto built = buildBatchnormGraph(testCase);
-        ASSERT_EQ(tryBuild(*built.graph, {}), "");
+        ASSERT_EQ(tryBuild(*built.graph, knobs), "");
         hipdnn_test_sdk::utilities::GraphTensorBundle cpuBundle;
         hipdnn_test_sdk::utilities::GraphTensorBundle gpuBundle;
         std::vector<typename ServedEngineHarness<BnCase>::OutputTensor> outputs;
@@ -662,9 +668,10 @@ protected:
         int64_t bakedWorkspaceSize = 0;
         result = baked.graph->get_workspace_size(bakedWorkspaceSize);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        if(needsWorkspace)
+        if(!family.empty())
         {
-            ASSERT_GT(workspaceSize, 0) << testCase.name << ": the plan uses no workspace";
+            ASSERT_GT(workspaceSize, 0)
+                << testCase.name << ": the " << family << " plan uses no workspace";
         }
         // Room for an offset workspace pointer; nothing is launched through it.
         const hipdnn_data_sdk::utilities::Workspace workspace(

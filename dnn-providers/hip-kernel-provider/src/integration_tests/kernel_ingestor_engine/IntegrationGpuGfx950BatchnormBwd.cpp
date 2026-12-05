@@ -247,7 +247,7 @@ TEST_F(IntegrationGpuGfx950BatchnormBwdAot, RuntimeScalarsAndLaunchGuards)
     runtimeScalarsAndLaunchGuards(
         makeCase(
             "Guard", Form::BWD_NOT_SAVED, {4, 64, 14, 14}, false, DataType::HALF, DataType::HALF),
-        true);
+        "split");
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
