@@ -158,6 +158,11 @@ add_hiptensor_unit_test(contraction_padded_strides_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/contraction_padded_strides_test.cpp)
 
+# Contractions over permuted mode orders and mixed layouts, checked against a loop reference
+add_hiptensor_unit_test(contraction_layout_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_layout_test.cpp)
+
 # Contraction mode tests
 set (ContractionModeTestSources ${ContractionCommonSources}
 ${CMAKE_CURRENT_SOURCE_DIR}/contraction_mode_test.cpp)
