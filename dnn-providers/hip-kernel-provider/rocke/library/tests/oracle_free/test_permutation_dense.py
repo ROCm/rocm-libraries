@@ -38,6 +38,7 @@ from ._dense_subject import (
     resolve_dense_subject,
     run_dense_case,
     softmax_scale,
+    subject_case_id,
 )
 from ._permutation import (
     PERMUTATION_MUTATION_MAP,
@@ -135,14 +136,7 @@ def _artifact_key_tiles(
     return key_tiles
 
 
-def _subject_case_id(item: tuple[str, PermutationCase]) -> str:
-    arch, case = item
-    return f"{arch}-{case.case_id}"
-
-
-@pytest.mark.parametrize(
-    "subject_case", PERMUTATION_SUBJECT_CASES, ids=_subject_case_id
-)
+@pytest.mark.parametrize("subject_case", PERMUTATION_SUBJECT_CASES, ids=subject_case_id)
 def test_joint_key_value_permutation(
     subject_case: tuple[str, PermutationCase],
 ) -> None:

@@ -30,26 +30,26 @@ CANONICAL_SPAN = 16
 # Q and K entries are n/8 with |n| <= 24. Every product is then a multiple of
 # 1/64 and every partial sum of a D-term contraction is exact in FP32 while
 # D * 24**2 <= 2**24, so a key's score does not depend on where the key sits.
-_LATTICE_STEPS = 8
-_LATTICE_LIMIT = 24
+LATTICE_STEPS = 8
+LATTICE_LIMIT = 24
 _LATTICE_DRAWS = 4
-_LATTICE_DRAW_VALUES = 2 * _LATTICE_LIMIT // _LATTICE_DRAWS + 1
+_LATTICE_DRAW_VALUES = 2 * LATTICE_LIMIT // _LATTICE_DRAWS + 1
 _SEED_Q = 0x51
 _SEED_K = 0x4B
 _SEED_V = 0x56
 
 # One FP32 unit of faithful rounding: an operation returns one of the two FP32
 # neighbours of its exact result.
-_FP32_UNIT = 2.0**-23
+FP32_UNIT = 2.0**-23
 # Range of the largest |V| the bound is evaluated for. Inside it no FP32
 # underflow term below is material and no output overflows FP16.
 _VALUE_MAX_RANGE = (2.0**-10, 2.0**10)
 # Products one MFMA call adds to its accumulator.
-_ATOM_PRODUCTS = 8
+ATOM_PRODUCTS = 8
 # Largest absolute error of an FP32 exponential or product whose exact value is
 # below the normal range, and of an MFMA result that is subnormal.
-_FP32_UNDERFLOW = 2.0**-126
-_ATOM_UNDERFLOW = 2.0**-150
+FP32_UNDERFLOW = 2.0**-126
+ATOM_UNDERFLOW = 2.0**-150
 
 # log2(e) = 1.44269504088896340735992..., rounded up at the sixteenth decimal:
 # an exact rational that is not below it.
@@ -110,10 +110,10 @@ class PermutationCase(DenseCaseShape):
                 f"case {self.case_id} needs more than {CANONICAL_SPAN} key tokens "
                 "for the lane's map set"
             )
-        if self.head_dim * _LATTICE_LIMIT**2 > 1 << 24:
+        if self.head_dim * LATTICE_LIMIT**2 > 1 << 24:
             raise ValueError(
                 f"case {self.case_id}: the lattice contraction is exact in FP32 "
-                f"only while head_dim * {_LATTICE_LIMIT}**2 <= 2**24"
+                f"only while head_dim * {LATTICE_LIMIT}**2 <= 2**24"
             )
 
 
@@ -148,7 +148,7 @@ def _hash64(count: int, seed: int) -> np.ndarray:
     return state ^ (state >> np.uint64(31))
 
 
-def _lattice(shape: tuple[int, ...], seed: int) -> np.ndarray:
+def lattice_values(shape: tuple[int, ...], seed: int) -> np.ndarray:
     """Bell-shaped pseudo-random multiples of 1/8 in ``[-3, 3]``.
 
     The centred sum of four uniform draws from ``0..12``, each taken from one
@@ -159,11 +159,11 @@ def _lattice(shape: tuple[int, ...], seed: int) -> np.ndarray:
         draw = (bits >> np.uint64(16 * field)) & np.uint64(0xFFFF)
         scaled = (draw * np.uint64(_LATTICE_DRAW_VALUES)) >> np.uint64(16)
         total += scaled.astype(np.int64)
-    values = (total - _LATTICE_LIMIT).astype(np.float32) / np.float32(_LATTICE_STEPS)
+    values = (total - LATTICE_LIMIT).astype(np.float32) / np.float32(LATTICE_STEPS)
     return values.reshape(shape)
 
 
-def _signs(shape: tuple[int, ...], seed: int) -> np.ndarray:
+def sign_values(shape: tuple[int, ...], seed: int) -> np.ndarray:
     """Pseudo-random ``+1`` / ``-1`` values from the top bit of each element's hash."""
     bits = _hash64(int(np.prod(shape)), seed)
     negative = (bits >> np.uint64(63)).astype(np.float32)
@@ -179,9 +179,9 @@ def permutation_inputs(
     concentrated, nonuniform attention; V is ``+1`` or ``-1`` per element, so a
     value token paired with the wrong key changes the output."""
     case.require_scope()
-    q = _lattice(case.output_shape, _SEED_Q)
-    k = _lattice(case.key_shape, _SEED_K)
-    v = _signs(case.key_shape, _SEED_V)
+    q = lattice_values(case.output_shape, _SEED_Q)
+    k = lattice_values(case.key_shape, _SEED_K)
+    v = sign_values(case.key_shape, _SEED_V)
     return q, k, v
 
 
@@ -277,21 +277,21 @@ def _lattice_numerators(values: np.ndarray, name: str) -> np.ndarray:
 
     Fails closed: a value that is not finite, not a multiple of 1/8, or outside
     the lattice range cannot enter an exact norm, so no spread is certified."""
-    scaled = np.asarray(values, dtype=np.float64) * _LATTICE_STEPS
+    scaled = np.asarray(values, dtype=np.float64) * LATTICE_STEPS
     if scaled.size == 0 or not np.all(np.isfinite(scaled)):
         raise ValueError(f"cannot certify the score spread: {name} is not finite")
     if (
         not np.array_equal(scaled, np.rint(scaled))
-        or np.max(np.abs(scaled)) > _LATTICE_LIMIT
+        or np.max(np.abs(scaled)) > LATTICE_LIMIT
     ):
         raise ValueError(
             f"cannot certify the score spread: {name} is not on the lattice "
-            f"n/{_LATTICE_STEPS} with |n| <= {_LATTICE_LIMIT}"
+            f"n/{LATTICE_STEPS} with |n| <= {LATTICE_LIMIT}"
         )
     return scaled.astype(np.int64)
 
 
-def _float_not_below(value: Fraction) -> float:
+def float_not_below(value: Fraction) -> float:
     """The float nearest ``value``, moved up one step if it lies below it."""
     nearest = float(value)
     if Fraction(nearest) >= value:
@@ -321,8 +321,8 @@ def score_spread_bound(q: np.ndarray, k: np.ndarray, scale: float) -> float:
     root = math.isqrt(radicand)
     if root * root < radicand:
         root += 1
-    norms = Fraction(root, _LATTICE_STEPS**2 << _ROOT_BITS)
-    return _float_not_below(
+    norms = Fraction(root, LATTICE_STEPS**2 << _ROOT_BITS)
+    return float_not_below(
         2 * norms * Fraction(float(scale)) * _LOG2E_UPPER * _SPREAD_MARGIN
     )
 
@@ -390,9 +390,9 @@ def permutation_bound(
         raise ValueError(f"dtype must be one of {sorted(_DTYPES)}")
     if keys < 2:
         raise ValueError("the relation needs at least two keys")
-    if keys % _ATOM_PRODUCTS:
+    if keys % ATOM_PRODUCTS:
         raise ValueError(
-            f"keys must be a multiple of {_ATOM_PRODUCTS}, the products of one "
+            f"keys must be a multiple of {ATOM_PRODUCTS}, the products of one "
             "MFMA call"
         )
     if not 1 <= key_tiles <= keys:
@@ -406,7 +406,7 @@ def permutation_bound(
     fraction_bits, _, bias = _FORMAT[dtype]
     # Smallest normal exponent of the dtype.
     min_exponent = 1 - bias
-    unit = _FP32_UNIT
+    unit = FP32_UNIT
     cast = 2.0 ** -(fraction_bits + 1)
     subnormal_half = 2.0 ** (min_exponent - fraction_bits - 1)
     steps = (keys + key_tiles) * unit
@@ -420,13 +420,13 @@ def permutation_bound(
     # What a term can still grow by: later rescales, then rounded accumulation.
     rescaled = 1.0 + weight
     accumulated = rescaled * (1.0 + gamma)
-    weight_underflow = keys * key_tiles * rescaled * _FP32_UNDERFLOW
+    weight_underflow = keys * key_tiles * rescaled * FP32_UNDERFLOW
     accumulator_underflow = (
         accumulated
-        * (keys // _ATOM_PRODUCTS * _ATOM_UNDERFLOW + key_tiles * _FP32_UNDERFLOW)
+        * (keys // ATOM_PRODUCTS * ATOM_UNDERFLOW + key_tiles * FP32_UNDERFLOW)
         / value_max
     )
-    normalizer_underflow = accumulated * key_tiles * _FP32_UNDERFLOW
+    normalizer_underflow = accumulated * key_tiles * FP32_UNDERFLOW
 
     weights = weight + weight_underflow
     cast_error = cast * (1.0 + weights) + keys * subnormal_half * rescaled
