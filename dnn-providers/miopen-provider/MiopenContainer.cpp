@@ -3,6 +3,7 @@
 
 #include "MiopenContainer.hpp"
 #include "engines/MiopenEngine.hpp"
+#include "engines/plans/MiopenActivationBackwardPlanBuilder.hpp"
 #include "engines/plans/MiopenBatchnormFwdTrainingPlanBuilder.hpp"
 #include "engines/plans/MiopenBatchnormPlanBuilder.hpp"
 #include "engines/plans/MiopenBinaryPointwisePlanBuilder.hpp"
@@ -55,6 +56,7 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
              engine->addPlanBuilder(std::make_unique<MiopenConvPlanBuilder>(false));
              engine->addPlanBuilder(std::make_unique<MiopenConvFwdBiasActivPlanBuilder>(false));
              engine->addPlanBuilder(std::make_unique<MiopenUnaryActivationPlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenActivationBackwardPlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenBinaryPointwisePlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenReductionPlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenResampleFwdPlanBuilder>());
@@ -74,6 +76,7 @@ const std::vector<MiopenContainer::EngineDefinition>& MiopenContainer::getEngine
              engine->addPlanBuilder(std::make_unique<MiopenConvPlanBuilder>(true));
              engine->addPlanBuilder(std::make_unique<MiopenConvFwdBiasActivPlanBuilder>(true));
              engine->addPlanBuilder(std::make_unique<MiopenUnaryActivationPlanBuilder>());
+             engine->addPlanBuilder(std::make_unique<MiopenActivationBackwardPlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenBinaryPointwisePlanBuilder>());
              engine->addPlanBuilder(std::make_unique<MiopenResampleFwdPlanBuilder>());
              return engine;

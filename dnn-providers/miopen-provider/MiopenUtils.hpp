@@ -195,6 +195,10 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& findTensorAttribut
         tensorMap,
     int64_t uid);
 
+// The number of elements of a tensor: the product of its dimensions. It trusts the dims, so call
+// it only for tensors that an applicability check accepted.
+int64_t elementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tensor);
+
 MiopenTensor createTensor(
     const std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&

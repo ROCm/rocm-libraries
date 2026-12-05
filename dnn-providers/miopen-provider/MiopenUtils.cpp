@@ -45,6 +45,16 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& findTensorAttribut
                                                        + std::to_string(uid));
 }
 
+int64_t elementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tensor)
+{
+    int64_t count = 1;
+    for(const auto dim : *tensor.dims())
+    {
+        count *= dim;
+    }
+    return count;
+}
+
 MiopenTensor createTensor(
     const std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&

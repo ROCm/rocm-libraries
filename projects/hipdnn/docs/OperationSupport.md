@@ -20,6 +20,7 @@ hipDNN operations are implemented through plugins. Each plugin provides its own 
   - Batchnorm operations (Training, Backward, Inference)
   - Fused operation graphs
   - Standalone pointwise activation
+  - Standalone pointwise activation backward (ReLU, sigmoid, tanh; FP16 and FP32 IO)
   - Standalone pointwise unary elementwise (ABS, IDENTITY)
   - Standalone pointwise binary elementwise (ADD, SUB, MUL, MAX_OP, MIN_OP; the frontend spells the last two MAX and MIN)
   - Standalone reduction (ADD, MUL, MIN, MAX, AMAX, AVG, NORM1, NORM2)

@@ -1,5 +1,17 @@
 {
   "claims": {
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "1_3_2_2_fp32_nchw"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ],
     "hipkernel:StandalonePointwise": [
       {
         "cases": [

@@ -23,6 +23,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
+| Pointwise Activation Backward (standalone) | FP16, FP32 | Rank 1-4, identical dense layouts | Single-node graph<sup>12</sup> |
 | Pointwise Unary Elementwise (standalone) | FP16, FP32 | Rank 1-5, any dense dimension order | Single-node graph |
 | Pointwise Binary Elementwise (standalone) | FP16, FP32 | NCHW, NCDHW | Single-node graph<sup>8</sup> |
 | Reduction (standalone) | FP16, FP32 | Any, rank 1-5 | Single-node graph<sup>9</sup> |
@@ -39,6 +40,7 @@ The following table lists all operations currently supported in hipDNN:
 ⁹ See Standalone Reduction note below
 ¹⁰ See Convolution Applicability note below
 ¹¹ See Standalone Resample Forward note below
+¹² See Standalone Activation Backward note below
 
 ## Detailed Requirements
 
@@ -112,12 +114,27 @@ The following table lists all operations currently supported in hipDNN:
 > **Standalone Unary Elementwise:** A single-node pointwise graph supports ABS and IDENTITY. `x` and `y` are both FP16 or both FP32 with FP32 compute, have rank 1-5 and identical dims, share one dense dimension order with positive strides, and hold at most `INT32_MAX` elements.
 
 > [!NOTE]
+> **Standalone Activation Backward:** `RELU_BWD` (ReLU, Clipped ReLU, CLAMP and Leaky ReLU with
+> finite parameters; see the ReLU parameters note below), `SIGMOID_BWD` and `TANH_BWD` take `dy`
+> (`in_0`) and `x` (`in_1`) and write `dx`, with FP32 compute. The three tensors share one type
+> (FP16 or FP32), shape (rank 1–4, at most `INT32_MAX` elements) and dense layout; shape overrides,
+> broadcasting and ragged tensors are not supported. Sigmoid and tanh need a non-null scratch of
+> one IO tensor. Buffers must not overlap (not checked), except that `dx` may use exactly the
+> buffer of `dy` or `x`.
+>
+> FP16 uses MIOpen's native arithmetic: small sigmoid and tanh derivatives, leaky slopes and clip
+> bounds below FP16 resolution can round to zero. Sigmoid and tanh recompute the forward result on
+> the plugin's MIOpen handle, so [MIOpen issue 16023](https://github.com/ROCm/rocm-libraries/issues/16023)
+> applies: after another activation shape with the same cache key ran on that handle, the recompute
+> can run that shape's cached kernel and write past the scratch, or give wrong gradients.
+
+> [!NOTE]
 > **ReLU parameters:** An unset `relu_lower_clip` is treated as 0, an unset `relu_upper_clip` as no
 > upper bound, and an unset `relu_lower_clip_slope` or a slope of exactly 0 as no leaky slope, so
 > equivalent encodings select the same MIOpen activation. A non-zero `relu_lower_clip` without an
 > upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does,
-> in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion
-> (training, inference and backward) declines it because of [MIOpen issue
+> in a standalone activation (forward and backward) and in a convolution + (bias) + activation
+> fusion. A batchnorm fusion (training, inference and backward) declines it because of [MIOpen issue
 > 16803](https://github.com/ROCm/rocm-libraries/issues/16803): MIOpen reuses a cached fused
 > batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier
 > graph's clips. Leaky ReLU with a non-zero `relu_lower_clip` is not supported.
@@ -171,7 +188,7 @@ The following table lists all operations currently supported in hipDNN:
 
 ## Deterministic Engine Support
 
-The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, binary pointwise and resample forward (pooling) operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
+The MIOpen provider offers a deterministic execution engine (`MIOPEN_ENGINE_DETERMINISTIC`) for convolution, unary activation, standalone activation backward, binary pointwise and resample forward (pooling) operations. This engine guarantees bit-reproducible results across multiple executions with the same inputs.
 
 To use the deterministic engine, set it as the preferred engine on your graph before building:
 

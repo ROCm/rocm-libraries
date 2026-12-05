@@ -90,6 +90,31 @@ TEST(TestMiopenUtils, FindTensorAttributesThrowsIfNotFound)
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+TEST(TestMiopenUtils, ElementCountMultipliesAllDimensions)
+{
+    struct Case
+    {
+        std::vector<int64_t> dims;
+        int64_t expected;
+    };
+    for(const auto& test : {Case{{7}, 7}, Case{{2, 3, 4, 5}, 120}, Case{{1, 1, 1, 1, 1}, 1}})
+    {
+        SCOPED_TRACE(test.expected);
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+            builder,
+            1,
+            "",
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            nullptr,
+            &test.dims));
+        const auto* tensor
+            = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>(
+                builder.GetBufferPointer());
+        EXPECT_EQ(miopen_utils::elementCount(*tensor), test.expected);
+    }
+}
+
 TEST(TestMiopenUtils, GetSpatialDimCountReturnsCorrectValue)
 {
     const std::vector<int64_t> dims = {1, 1, 1, 1, 1};

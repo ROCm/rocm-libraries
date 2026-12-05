@@ -1,0 +1,22 @@
+{
+  "claims": {
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "relu_fp16_nchw",
+          "relu_fp32_nchw",
+          "sigmoid_fp16_nhwc",
+          "sigmoid_fp32_nhwc",
+          "tanh_fp16_nchw",
+          "tanh_fp32_nchw"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
+  "version": 1
+}
