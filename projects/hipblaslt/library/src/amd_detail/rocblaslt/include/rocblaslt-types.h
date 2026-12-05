@@ -30,10 +30,8 @@
 
 #pragma once
 
-#include <hip/hip_bfloat16.h>
-#ifdef __cplusplus
 #include <array>
-#endif
+#include <hip/hip_bfloat16.h>
 #ifndef LEGACY_HIPBLAS_DIRECT
 #include <hipblas-common/hipblas-common.h>
 #else
@@ -49,15 +47,6 @@
 
 #define ROCBLASLT_KERNEL __global__
 #define ROCBLASLT_DEVICE_ILF __device__
-
-/*! \ingroup types_module
- *  \brief Specifies whether int32 or int64 is used.
- */
-#if defined(rocblaslt_ILP64)
-typedef int64_t rocblaslt_int;
-#else
-typedef int32_t rocblaslt_int;
-#endif
 
 /* Forward declaration of hipStream_t */
 typedef struct ihipStream_t* hipStream_t;
@@ -119,9 +108,7 @@ typedef struct _rocblaslt_matmul_preference* rocblaslt_matmul_preference;
  */
 // typedef struct _rocblaslt_matmul_heuristic_result
 // rocblaslt_matmul_heuristic_result;
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /*! \brief Single precision floating point type */
 typedef float rocblaslt_float;
@@ -324,7 +311,47 @@ typedef enum rocblaslt_compute_type_
     = 106, /**< 32-bit input can use fp8 for A and bf8 for B compute */
     rocblaslt_compute_f32_fast_bf8f8
     = 107, /**< 32-bit input can use bf8 for A and fp8 for B compute */
+    rocblaslt_compute_f64_emulated_fixedpoint
+    = 200, /**< FP64 GEMM emulated with INT8 fixed-point arithmetic (Ozaki Scheme II).
+                Must match HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT. */
+    rocblaslt_compute_f32_emulated_fixedpoint
+    = 201, /**< FP32 GEMM emulated with INT8 fixed-point arithmetic (Ozaki Scheme II).
+                Must match HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT. */
 } rocblaslt_compute_type;
+
+/*! \brief Internal emulation strategy.
+ *
+ *  Mirrors ``hipblasEmulationStrategy_t``, which only exists in hipblas-common >= 1.5.0. The
+ *  library uses this enum so that it builds, and emulation still works (through the
+ *  environment variables and the ``int32_t`` strategy attribute), against older
+ *  hipblas-common releases. */
+typedef enum rocblaslt_emulation_strategy_
+{
+    rocblaslt_emulation_strategy_default
+    = 0, /**< Use the process-wide default. Must match HIPBLAS_EMULATION_STRATEGY_DEFAULT. */
+    rocblaslt_emulation_strategy_performant
+    = 1, /**< Emulate only when predicted faster. Must match HIPBLAS_EMULATION_STRATEGY_PERFORMANT. */
+    rocblaslt_emulation_strategy_eager
+    = 2, /**< Always emulate when supported. Must match HIPBLAS_EMULATION_STRATEGY_EAGER. */
+} rocblaslt_emulation_strategy;
+
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+static_assert(static_cast<int>(rocblaslt_compute_f64_emulated_fixedpoint)
+                  == static_cast<int>(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT),
+              "rocblaslt_compute_f64_emulated_fixedpoint out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_compute_f32_emulated_fixedpoint)
+                  == static_cast<int>(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT),
+              "rocblaslt_compute_f32_emulated_fixedpoint out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_default)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_DEFAULT),
+              "rocblaslt_emulation_strategy_default out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_performant)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_PERFORMANT),
+              "rocblaslt_emulation_strategy_performant out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_eager)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_EAGER),
+              "rocblaslt_emulation_strategy_eager out of sync with hipblas-common");
+#endif
 
 /*! \ingroup types_module
  *  \brief Specify the additional attributes of a matrix descriptor
@@ -415,6 +442,7 @@ typedef enum rocblaslt_matmul_desc_attributes_
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,
 #endif
+    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR           = 109,
     ROCBLASLT_MATMUL_DESC_MAX,
 } rocblaslt_matmul_desc_attributes;
 
@@ -458,17 +486,10 @@ typedef struct __attribute__((packed, aligned(8))) _rocblaslt_matmul_algo
  *******************************************************************************/
 typedef struct _rocblaslt_matmul_algo
 {
-#ifdef __cplusplus
     uint8_t data[8]             = {0}; // must match hipblasLtMatmulAlgo_t layout
     bool    fallback            = false; //
     uint8_t data_pad[7]         = {0}; // has uint8_t data[16]
     size_t  max_workspace_bytes = 0;
-#else
-    uint8_t data[8];
-    bool    fallback;
-    uint8_t data_pad[7];
-    size_t  max_workspace_bytes;
-#endif
 } rocblaslt_matmul_algo;
 
 static_assert(sizeof(rocblaslt_matmul_algo) == sizeof(hipblasLtMatmulAlgo_t),
@@ -500,9 +521,7 @@ typedef struct _rocblaslt_matrix_transform_desc
     hipblasOperation_t     opA{HIPBLAS_OP_N};
     hipblasOperation_t     opB{HIPBLAS_OP_N};
 } rocblaslt_matrix_transform_desc;
-#ifdef __cplusplus
 }
-#endif
 
 namespace rocblaslt
 {
@@ -568,6 +587,10 @@ struct RocblasltContractionProblem
     // This owned buffer is used to hold such overridden alpha values.
     // NOTE: sized to 16 bytes to hold any supported scalar type representation.
     std::array<int8_t, 16> alpha_owned = {0};
+    // Same for beta. A stored problem must not keep the caller's scalar pointer:
+    // scaleAlphaVec points alpha at a stack temporary, and a later heuristic
+    // reads both scalars again.
+    std::array<int8_t, 16> beta_owned = {0};
 
     hipDataType        a_type;
     const void*        A;
@@ -689,8 +712,21 @@ struct RocblasltContractionProblem
     void* const*                                   fused_a2a_peer_flag = nullptr;
 #endif
 
+    // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
+    static hipDataType defaultBiasType(hipDataType            a_type,
+                                       hipDataType            b_type,
+                                       hipDataType            d_type,
+                                       rocblaslt_compute_type compute_type);
+    // Bytes of a scaleAlphaVec or outer-vector scaleA/scaleB element: the Tensile compute type,
+    // which widens an f16 compute type to f32.
+    static size_t scaleVectorElementBytes(rocblaslt_compute_type compute_type);
+
     // gemm_ex
     // gemm_strided_batched_ex
+    // Value-initializing this builds a problem the host unit tests can fill
+    // without calling the out-of-line constructor.
+    RocblasltContractionProblem() = default;
+
     RocblasltContractionProblem(hipblasOperation_t     trans_a,
                                 hipblasOperation_t     trans_b,
                                 int64_t                m,

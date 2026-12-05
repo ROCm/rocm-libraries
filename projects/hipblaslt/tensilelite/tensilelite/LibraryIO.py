@@ -37,7 +37,7 @@ from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatc
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
 from .Utilities import BinaryLibraryIO
 
-from typing import IO, NamedTuple, List, Dict, Optional, Any
+from typing import IO, NamedTuple, List, Dict, Optional, Any, Union
 from .Common.GlobalParameters import defaultSolution
 from .SolutionStructs.Solution import BiasTypeArgs, ActivationArgs, GateTypeArgs
 from copy import deepcopy
@@ -253,6 +253,31 @@ def writeYAML(filename, data, **kwargs):
 
     with open(filename, "w") as f:
         yaml.dump(data, f, Dumper=yamlDumper, **kwargs)
+
+
+def writeLogicYAML(filename: str, data: Union[Dict[str, Any], List[Any]]) -> None:
+    """Write a library logic file in the layout of its format.
+
+    Dict-format logic is written in the layout ``createLibraryLogic``
+    produces (:func:`layoutLogicDict`). List-format logic keeps its legacy
+    layout, with every mapping's keys sorted. Neither has YAML document
+    markers.
+
+    Args:
+        filename: Output path.
+        data: Dict- or list-format library logic. Not mutated.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If *filename* cannot be written.
+    """
+    if isinstance(data, dict):
+        writeYAML(filename, layoutLogicDict(data), explicit_start=False, explicit_end=False, sort_keys=False)
+    else:
+        writeYAML(filename, data, explicit_start=False, explicit_end=False)
+
 
 def writeJson(filename, data):
     """Writes data to file in json format."""
@@ -708,11 +733,6 @@ def reorderSolutionDictForDictMerge(state: Dict[str, Any]) -> Dict[str, Any]:
     dict), then applies :func:`reorderSolutionsParams` so the three naming
     fields lead each solution block, matching merge output.
 
-    ``InternalSupportParams.KernArgsVersion`` is dropped: it is bound to the
-    generator version rather than being a tuning result, so logic files follow
-    ``defaultInternalSupportParams`` instead of pinning a layout that goes
-    stale. The ``.s`` metadata and benchmark solution files still carry it.
-
     Args:
         state: One solution entry after library-logic serialization.
 
@@ -726,13 +746,88 @@ def reorderSolutionDictForDictMerge(state: Dict[str, Any]) -> Dict[str, Any]:
     for key in sorted(state.keys()):
         value = state[key]
         if key == "InternalSupportParams" and isinstance(value, dict):
-            out[key] = {k: v for k, v in sorted(value.items())
-                        if k != "KernArgsVersion"}
+            out[key] = dict(sorted(value.items()))
         else:
             out[key] = value
     bundle = {"Solutions": [out]}
     reorderSolutionsParams(bundle)
     return bundle["Solutions"][0]
+
+
+def dropKernArgsVersion(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop ``InternalSupportParams.KernArgsVersion`` from one solution dict.
+
+    ``InternalSupportParams.KernArgsVersion`` is dropped: it is bound to the
+    generator version rather than being a tuning result, so logic files follow
+    ``defaultInternalSupportParams`` instead of pinning a layout that goes
+    stale. The ``.s`` metadata and benchmark solution files still carry it.
+
+    Args:
+        state: One solution entry after library-logic serialization.
+
+    Returns:
+        New mapping without ``KernArgsVersion`` (does not mutate *state*).
+
+    Raises:
+        None.
+    """
+    out: Dict[str, Any] = {}
+    for key, value in state.items():
+        if key == "InternalSupportParams" and isinstance(value, dict):
+            out[key] = {k: v for k, v in sorted(value.items())
+                        if k != "KernArgsVersion"}
+        else:
+            out[key] = value
+    return out
+
+
+#: Root key order ``createLibraryLogic`` writes; other keys follow in their own order.
+LOGIC_ROOT_KEY_ORDER = (
+    "MinimumRequiredVersion",
+    "ScheduleName",
+    "ArchitectureName",
+    "CUCount",
+    "DeviceNames",
+    "ProblemType",
+    "DefaultSolution",
+    "Solutions",
+    "IndexOrder",
+    "ExactLogic",
+    "RangeLogic",
+    "TileSelectionIndices",
+    "PerfMetric",
+    "LibraryType",
+)
+
+
+def layoutLogicDict(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Lay out dict-format library logic the way ``createLibraryLogic`` writes it.
+
+    Root keys follow ``LOGIC_ROOT_KEY_ORDER``; keys not in it follow, in
+    their existing order. ``ProblemType`` and ``DefaultSolution`` keys are
+    sorted and each solution goes through
+    ``reorderSolutionDictForDictMerge``. No key is added or removed, so a
+    file missing an optional root key stays without it.
+
+    Args:
+        data: Dict-format library logic.
+
+    Returns:
+        New mapping with reordered keys (does not mutate *data*).
+
+    Raises:
+        None.
+    """
+    out: Dict[str, Any] = {k: data[k] for k in LOGIC_ROOT_KEY_ORDER if k in data}
+    out.update((k, v) for k, v in data.items() if k not in out)
+    for key in ("ProblemType", "DefaultSolution"):
+        if isinstance(out.get(key), dict):
+            out[key] = dict(sorted(out[key].items()))
+    if isinstance(out.get("Solutions"), list):
+        out["Solutions"] = [
+            reorderSolutionDictForDictMerge(s) if isinstance(s, dict) else s for s in out["Solutions"]
+        ]
+    return out
 
 
 def _warnReplacedPredicates(customKernelName, customConfig, declared, srcFile):
@@ -877,7 +972,9 @@ def parseLibraryLogicData(
                 rawConfig = readCustomKernelConfig(customKernelName)
                 # getCustomKernelConfig drops Features, so keep the declaration.
                 features = rawConfig.get("Features")
-                customConfig = getCustomKernelConfig(customKernelName, isp, kernelConfig=rawConfig)
+                customConfig = getCustomKernelConfig(
+                    customKernelName, isp, kernelConfig=rawConfig, problemType=problemType
+                )
             except (RuntimeError, KeyError, TypeError) as e:
                 printWarning(f"Skipping custom kernel '{customKernelName}': "
                              f"missing or invalid custom.config ({e})")
@@ -1181,7 +1278,7 @@ def createLibraryLogic(
 
     problemTypeForDict = dict(sorted(problemTypeState.items()))
     solutionsForDict = [
-        reorderSolutionDictForDictMerge(dict(s)) for s in solutionList
+        reorderSolutionDictForDictMerge(dropKernArgsVersion(dict(s))) for s in solutionList
     ]
     cuCount = CUCount if architectureName == "gfx942" and CUCount and CUCount != 304 else None
     data: dict[str, Any] = {
