@@ -386,7 +386,7 @@ inline void run_round_trip_inverse(Tparams&                           params,
         }
     }
 
-    if(params.multiGPU > 1)
+    if(!params.ifields.empty() || !params.ofields.empty())
     {
         if(verbose > 0)
         {
