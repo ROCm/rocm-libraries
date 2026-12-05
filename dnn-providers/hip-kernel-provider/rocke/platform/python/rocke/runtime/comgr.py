@@ -1011,6 +1011,7 @@ def build_hsaco_from_llvm_ir(
 def build_hsaco_from_llvm_modules(
     ir_texts: Sequence[str],
     *,
+    device_bitcode: Sequence[bytes] = (),
     isa: str = "amdgcn-amd-amdhsa--gfx950",
     options: Optional[List[str]] = None,
 ) -> Tuple[bytes, ComgrTimings]:
@@ -1020,6 +1021,8 @@ def build_hsaco_from_llvm_modules(
     :func:`build_hsaco_from_llvm_ir` would, then the bitcode modules are linked
     (``LINK_BC_TO_BC``) and the linked module is code-generated once. The
     object therefore carries one AMDGPU metadata note naming every kernel.
+    Optional raw device bitcode (same target, object ABI and compatible LLVM)
+    enters the same link action alongside the assembled text modules.
     ``options`` are module-wide codegen options, shared by every kernel.
 
     Internal-linkage globals (rocKE's LDS pools) are renamed by the linker
@@ -1028,13 +1031,23 @@ def build_hsaco_from_llvm_modules(
     checked as in :func:`build_hsaco_from_llvm_ir`.
     """
     ir_texts = tuple(ir_texts)
-    if len(ir_texts) < 2:
+    device_bitcode = tuple(device_bitcode)
+    if device_bitcode and not ir_texts:
+        raise ValueError("at least one rocKE LLVM text module is required")
+    if not all(
+        isinstance(blob, bytes) and blob.startswith(b"BC\xc0\xde")
+        for blob in device_bitcode
+    ):
+        raise ValueError("device_bitcode expects raw LLVM bitcode modules")
+    if len(ir_texts) + len(device_bitcode) < 2:
         raise ValueError(
             "build_hsaco_from_llvm_modules links two or more modules; use "
             "build_hsaco_from_llvm_ir for one"
         )
     require_options_accepted(options, needed_by="this COMGR compile")
-    return _build_hsaco(ir_texts, isa=isa, options=options)
+    return _build_hsaco(
+        ir_texts, isa=isa, options=options, device_bitcode=device_bitcode
+    )
 
 
 def _require_count(data_set: _DataSet, kind: int, expected: int, where: str) -> None:
@@ -1049,6 +1062,7 @@ def _require_count(data_set: _DataSet, kind: int, expected: int, where: str) -> 
 def _build_hsaco(
     ir_texts: Tuple[str, ...],
     *,
+    device_bitcode: Tuple[bytes, ...] = (),
     isa: str,
     options: Optional[List[str]],
 ) -> Tuple[bytes, ComgrTimings]:
@@ -1058,7 +1072,7 @@ def _build_hsaco(
     ``kernel.ll``, no link stage), so single-kernel objects are unchanged.
     """
     options = list(options or ["-O3"])
-    linking = len(ir_texts) > 1
+    linking = len(ir_texts) + len(device_bitcode) > 1
 
     # Query the loaded compiler before submitting IR: a known p8-generation
     # mismatch can abort inside codegen. The guard reports version provenance
@@ -1124,6 +1138,19 @@ def _build_hsaco(
             _require_count(
                 bc_set, AMD_COMGR_DATA_KIND_BC, len(ir_texts), "COMPILE_SOURCE_TO_BC"
             )
+            for index, blob in enumerate(device_bitcode):
+                module = _Data()
+                _check(
+                    _create_data(AMD_COMGR_DATA_KIND_BC, ctypes.byref(module)),
+                    "create_data(device_bc)",
+                )
+                sources.append(module)
+                _check(_set_data(module, len(blob), blob), "set_data(device_bc)")
+                _check(
+                    _set_data_name(module, f"device_{index}.bc".encode()),
+                    "set_data_name(device_bc)",
+                )
+                _check(_data_set_add(bc_set, module), "data_set_add(device_bc)")
             linked_set = _DataSet()
             _check(_create_data_set(ctypes.byref(linked_set)), "create_data_set(link)")
             t0 = time.perf_counter()

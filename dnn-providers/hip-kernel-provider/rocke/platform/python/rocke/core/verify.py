@@ -54,6 +54,13 @@ from .ir import (
     _buffer_op_bytes,
     _if_else_error,
     _global_ptr_offset_op_error,
+    _FLAG_WAIT_PREDS,
+    _comm_put_op_error,
+    _comm_peer_ptr_op_error,
+    _comm_local_ptr_op_error,
+    _comm_quiet_op_error,
+    _comm_wait_signal_op_error,
+    _global_store_ordering_error,
     _global_ptr_to_i64_op_error,
     _fcmp_error,
     _int_add_wrap_error,
@@ -152,6 +159,7 @@ _REQUIRED_ATTRS: Dict[str, List[str]] = {
     "memref.fence": ["scope", "ordering"],
     "memref.global_flag_store": ["scope", "ordering"],
     "memref.global_flag_wait_eq": ["scope"],
+    "memref.global_flag_wait_u64": ["scope"],
 }
 
 
@@ -494,6 +502,68 @@ class _Verifier:
                 _FLAG_STORE_ORDERINGS if name == "memref.global_flag_store" else None
             )
             self._check_sync_attrs(op, orderings)
+            if name == "memref.global_flag_wait_eq" and "pred" in op.attrs:
+                if op.attrs["pred"] not in _FLAG_WAIT_PREDS:
+                    self.err(f"unknown flag wait predicate {op.attrs['pred']!r}", op)
+        elif name == "memref.global_flag_wait_u64":
+            if len(op.operands) != 3 or op.results:
+                self.err(
+                    f"{name}: expected 3 operands / 0 results, got "
+                    f"{len(op.operands)} / {len(op.results)}",
+                    op,
+                )
+                return
+            ptr, idx, val = op.operands
+            if not (
+                isinstance(ptr.type, PtrType)
+                and ptr.type.space == "global"
+                and ptr.type.pointee.name == "i64"
+            ):
+                self.err(
+                    f"{name}: expected a global i64 pointer, got {ptr.type.name}", op
+                )
+            if idx.type.name != "i32":
+                self.err(f"{name}: index must be i32, got {idx.type.name}", op)
+            if val.type.name != "i64":
+                self.err(f"{name}: value must be i64, got {val.type.name}", op)
+            self._check_sync_attrs(op, None)
+        elif name == "comm.put":
+            error = _comm_put_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.peer_ptr":
+            error = _comm_peer_ptr_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.local_ptr":
+            error = _comm_local_ptr_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.quiet":
+            error = _comm_quiet_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.wait_signal":
+            error = _comm_wait_signal_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "memref.global_store_typed":
+            if len(op.operands) >= 2 and op.operands[1].type.name != "i32":
+                self.err(
+                    f"{name}: index must be i32, got {op.operands[1].type.name}", op
+                )
+            if "ordering" in op.attrs:
+                val_ty = op.operands[2].type if len(op.operands) >= 3 else None
+                align_val = op.attrs.get("align", 1)
+                error = (
+                    _global_store_ordering_error(
+                        val_ty, align_val, op.attrs["ordering"]
+                    )
+                    if val_ty is not None
+                    else "memref.global_store_typed missing value operand"
+                )
+                if error:
+                    self.err(error, op)
         elif name == "tile.smem_store_vN":
             error = _smem_store_vN_op_error(op)
             if error:

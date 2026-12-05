@@ -32,10 +32,12 @@ from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
+    _FLAG_WAIT_PREDS,
     _ORPHAN_YIELD_ERROR,
     F64,
     _fcmp_error,
     _int_add_wrap_error,
+    _global_store_ordering_error,
     _int_cmp_error,
     _operand_rules_error,
     _scf_for_error,
@@ -2382,9 +2384,22 @@ class _Lowerer:
         """Lower ``memref.global_flag_wait_eq`` to an acquire-load spin loop."""
         ptr, idx, expect = op.operands
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        pred = op.attrs.get("pred", "eq")
+        if pred not in _FLAG_WAIT_PREDS:
+            raise ValueError(f"unknown flag wait predicate {pred!r}")
+        cmp_op = "!=" if pred == "eq" else "<"
         self._emit(
             f"while (__hip_atomic_load(&{_name(ptr)}[{_name(idx)}], __ATOMIC_ACQUIRE, "
-            f"{_HIP_MEMORY_SCOPE[scope]}) != {_name(expect)}) {{}}"
+            f"{_HIP_MEMORY_SCOPE[scope]}) {cmp_op} {_name(expect)}) {{}}"
+        )
+
+    def _op_memref_global_flag_wait_u64(self, op: Op) -> None:
+        """Lower ``memref.global_flag_wait_u64`` to a 64-bit unsigned-ge acquire spin loop."""
+        ptr, idx, expect = op.operands
+        scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        self._emit(
+            f"while ((uint64_t)__hip_atomic_load(&{_name(ptr)}[{_name(idx)}], __ATOMIC_ACQUIRE, "
+            f"{_HIP_MEMORY_SCOPE[scope]}) < (uint64_t){_name(expect)}) {{}}"
         )
 
     def _op_memref_global_atomic_add_pk_bf16(self, op: Op) -> None:
@@ -2477,6 +2492,21 @@ class _Lowerer:
 
     def _op_memref_global_store_typed(self, op: Op) -> None:
         ptr, idx, val = op.operands
+        if idx.type.name != "i32":
+            raise ValueError(
+                f"memref.global_store_typed: index must be i32, got {idx.type.name}"
+            )
+        ordering = op.attrs.get("ordering")
+        if ordering is not None:
+            align_val = op.attrs.get("align", 1)
+            ord_err = _global_store_ordering_error(val.type, align_val, ordering)
+            if ord_err is not None:
+                raise ValueError(ord_err)
+            self._emit(
+                f"__hip_atomic_store(&{_name(ptr)}[{_name(idx)}], {_name(val)}, "
+                f"{_HIP_ATOMIC_ORDER[ordering]}, __HIP_MEMORY_SCOPE_SYSTEM);"
+            )
+            return
         self._emit(f"{_name(ptr)}[{_name(idx)}] = {_name(val)};")
 
     def _op_memref_global_store_vN(self, op: Op) -> None:

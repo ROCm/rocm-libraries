@@ -1317,6 +1317,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     # names, so the byte-identical golden gate over the existing
     # mem/compv3/compv4 paths is untouched (no existing emission edited).
     if spec.trait.pipeline == "wsp3":
+        if getattr(spec, "_comm_hook", None) is not None:
+            raise ValueError("comm_hook is not supported with pipeline='wsp3'")
         from .gemm_wsp3 import build_wsp3_gemm
 
         return build_wsp3_gemm(spec, arch=arch)
@@ -1401,6 +1403,27 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             align=4,
         )
         slot_size_p = b.param("slot_size", I32)
+    comm_hook = getattr(spec, "_comm_hook", None)
+    if comm_hook is not None:
+        if spec.trait.chiplet_swizzle:
+            raise ValueError(
+                "comm_hook is not supported with trait.chiplet_swizzle=True"
+            )
+        if spec.batched:
+            raise ValueError("comm_hook is not supported with batched=True")
+        if spec.trait.split_k > 1:
+            raise ValueError("comm_hook is not supported with split_k > 1")
+        if spec.trait.persistent:
+            raise ValueError("comm_hook is not supported with persistent=True")
+        if comm_hook.store_ordering is not None and spec.trait.epilogue not in (
+            "direct",
+            "default",
+        ):
+            raise ValueError(
+                f"comm_hook with store_ordering is not supported with "
+                f"epilogue={spec.trait.epilogue!r}"
+            )
+    comm_params = comm_hook.declare_params(b) if comm_hook is not None else None
 
     t = spec.tile
     a_per_lane, b_per_lane, c_per_lane = _atom_frag_lengths(op)
@@ -1595,7 +1618,10 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         block_n_off = b.to_sgpr_u32(b.mul(swz.col, c_block_n))
     else:
         # P57: pin the non-swizzled batched-GEMM offsets in SGPR too.
-        block_m_off = b.to_sgpr_u32(b.mul(b.block_id_y(), c_block_m))
+        m_tile_id = b.block_id_y()
+        if comm_hook is not None:
+            m_tile_id = comm_hook.emit_m_tile(b, m_tile_id, comm_params)
+        block_m_off = b.to_sgpr_u32(b.mul(m_tile_id, c_block_m))
         block_n_off = b.to_sgpr_u32(b.mul(b.block_id_x(), c_block_n))
 
     # LDS allocation. compv4 (non-DTL, direct epilogue) double-buffers AB
@@ -2870,7 +2896,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 c_per_lane,
                 batch_off_c=batch_off_c,
                 fused_epilogue=fused_ep,
+                store_ordering=(
+                    comm_hook.store_ordering if comm_hook is not None else None
+                ),
             )
+        if comm_hook is not None:
+            comm_hook.emit_completion(b, comm_params)
 
     if do_work_cond is None:
         emit_compute_and_epilogue()
@@ -3056,6 +3087,7 @@ def _emit_epilogue_default(
     *,
     batch_off_c: Optional[Value] = None,
     fused_epilogue=None,  # Optional[FusedEpilogue] from helpers.fuse
+    store_ordering: Optional[str] = None,
 ) -> None:
     """Direct vector-store epilogue.
 
@@ -3107,7 +3139,7 @@ def _emit_epilogue_default(
         column requires.
         """
         if not (pad_m or pad_n):
-            b.global_store(C, c_off, h, align=elem_bytes)
+            b.global_store(C, c_off, h, align=elem_bytes, ordering=store_ordering)
             return
         checks: List[Value] = []
         if pad_m:
@@ -3116,7 +3148,7 @@ def _emit_epilogue_default(
             checks.append(b.cmp_lt(c_n, N))
         in_bounds = checks[0] if len(checks) == 1 else b.land(checks[0], checks[1])
         with b.scf_if(in_bounds):
-            b.global_store(C, c_off, h, align=elem_bytes)
+            b.global_store(C, c_off, h, align=elem_bytes, ordering=store_ordering)
 
     # Compile-time invariants that do not depend on (mi, ni, i).
     # Hoisting them avoids re-emitting the same add chain per

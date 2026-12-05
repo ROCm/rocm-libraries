@@ -647,6 +647,12 @@ const char* rocke_i_add_wrap_error(const rocke_attr_map_t* attrs,
                                    char* buf,
                                    size_t cap);
 
+/* Mirrors ir._global_store_ordering_error for memref.global_store_typed. */
+const char* rocke_i_global_store_ordering_error(const rocke_op_t* op, char* buf, size_t cap);
+
+/* Shared contract check for comm.* ops (used by verify.cpp and lower_llvm). */
+const char* rocke_i_comm_op_error(const rocke_op_t* op, char* buf, size_t cap);
+
 /* Mirrors ir._missing_attr_message: the refusal of an `op_name` op without its
  * required attr `key`, written into `buf`, which the result then points to.
  * The verifier's required-attr check and the compare rules report it. */

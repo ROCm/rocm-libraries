@@ -682,6 +682,14 @@ static rocke_status_t _op_memref_global_store(rocke_h_lowerer_t* lw, const rocke
     return lw->status;
 }
 
+static const char* const k_hip_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_hip_flag_wait_preds[] = {"eq", "sge", NULL};
+static const char* hip_sync_attr(rocke_h_lowerer_t* lw,
+                                 const rocke_op_t* op,
+                                 const char* key,
+                                 const char* const* allowed);
+static const char* hip_atomic_order(const char* ord);
+
 /* Python _op_memref_global_store_typed */
 static rocke_status_t _op_memref_global_store_typed(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
@@ -697,6 +705,32 @@ static rocke_status_t _op_memref_global_store_typed(rocke_h_lowerer_t* lw, const
     ptr = op->operands[0];
     idx = op->operands[1];
     val = op->operands[2];
+    const char* idx_name = (idx->type && idx->type->name) ? idx->type->name : "";
+    if(strcmp(idx_name, "i32") != 0)
+    {
+        return rocke_h_fail(
+            lw, ROCKE_ERR_VALUE, "memref.global_store_typed: index must be i32, got %s", idx_name);
+    }
+    if(rocke_attr_get(&op->attrs, "ordering"))
+    {
+        char ord_err[256];
+        if(const char* error = rocke_i_global_store_ordering_error(op, ord_err, sizeof ord_err))
+        {
+            return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error);
+        }
+        const char* ord = hip_sync_attr(lw, op, "ordering", k_hip_flag_store_orderings);
+        if(!rocke_h_live(lw))
+        {
+            return lw->status;
+        }
+        rocke_h_emitf(lw,
+                      "__hip_atomic_store(&%s[%s], %s, %s, __HIP_MEMORY_SCOPE_SYSTEM);",
+                      rocke_h_name(lw, ptr),
+                      rocke_h_name(lw, idx),
+                      rocke_h_name(lw, val),
+                      hip_atomic_order(ord));
+        return lw->status;
+    }
     rocke_h_emitf(
         lw, "%s[%s] = %s;", rocke_h_name(lw, ptr), rocke_h_name(lw, idx), rocke_h_name(lw, val));
     return lw->status;
@@ -806,7 +840,6 @@ static rocke_status_t _op_memref_global_atomic_add(rocke_h_lowerer_t* lw, const 
 static const char* const k_hip_sync_scopes[] = {"workgroup", "agent", "system", NULL};
 static const char* const k_hip_fence_orderings[]
     = {"acquire", "release", "acq_rel", "seq_cst", NULL};
-static const char* const k_hip_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
 
 /* Python ir._sync_attr: the lowerer may run on unverified IR, so a missing or
  * unknown scope / ordering is rejected rather than defaulted. */
@@ -916,12 +949,48 @@ static rocke_status_t _op_memref_global_flag_wait_eq(rocke_h_lowerer_t* lw, cons
         return rocke_h_fail(lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_eq: too few operands");
     }
     scp = hip_sync_attr(lw, op, "scope", k_hip_sync_scopes);
+    const char* pred = rocke_attr_get(&op->attrs, "pred")
+                           ? hip_sync_attr(lw, op, "pred", k_hip_flag_wait_preds)
+                           : "eq";
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    const char* cmp_op = strcmp(pred, "sge") == 0 ? "<" : "!=";
     rocke_h_emitf(lw,
-                  "while (__hip_atomic_load(&%s[%s], __ATOMIC_ACQUIRE, %s) != %s) {}",
+                  "while (__hip_atomic_load(&%s[%s], __ATOMIC_ACQUIRE, %s) %s %s) {}",
                   rocke_h_name(lw, op->operands[0]),
                   rocke_h_name(lw, op->operands[1]),
                   hip_memory_scope(scp),
+                  cmp_op,
                   rocke_h_name(lw, op->operands[2]));
+    return lw->status;
+}
+
+/* Python _op_memref_global_flag_wait_u64 */
+static rocke_status_t _op_memref_global_flag_wait_u64(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    const char* scp;
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    if(op->num_operands < 3)
+    {
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_u64: too few operands");
+    }
+    scp = hip_sync_attr(lw, op, "scope", k_hip_sync_scopes);
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    rocke_h_emitf(
+        lw,
+        "while ((uint64_t)__hip_atomic_load(&%s[%s], __ATOMIC_ACQUIRE, %s) < (uint64_t)%s) {}",
+        rocke_h_name(lw, op->operands[0]),
+        rocke_h_name(lw, op->operands[1]),
+        hip_memory_scope(scp),
+        rocke_h_name(lw, op->operands[2]));
     return lw->status;
 }
 
@@ -1911,6 +1980,7 @@ const rocke_h_handler_entry_t* rocke_h_handlers_mem(void)
            {ROCKE_OP_MEMREF_FENCE, _op_memref_fence},
            {ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE, _op_memref_global_flag_store},
            {ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_EQ, _op_memref_global_flag_wait_eq},
+           {ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_U64, _op_memref_global_flag_wait_u64},
            {ROCKE_OP_MEMREF_COOPERATIVE_GLOBAL_STORE, _op_memref_cooperative_global_store},
            /* global pointer arithmetic + buffer rsrc */
            {ROCKE_OP_TILE_GLOBAL_PTR_ADD, _op_tile_global_ptr_add},

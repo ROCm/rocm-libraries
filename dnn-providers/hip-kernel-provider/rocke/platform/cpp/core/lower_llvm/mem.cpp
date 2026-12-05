@@ -228,12 +228,31 @@ static void op_memref_global_store(rocke_lower_t* L, const rocke_op_t* op)
                    (long long)align);
 }
 
+/* ir._FENCE_SCOPES / _FENCE_ORDERINGS / _FLAG_STORE_ORDERINGS / _FLAG_WAIT_PREDS. */
+static const char* const k_ll_sync_scopes[] = {"workgroup", "agent", "system", NULL};
+static const char* const k_ll_fence_orderings[]
+    = {"acquire", "release", "acq_rel", "seq_cst", NULL};
+static const char* const k_ll_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_ll_flag_wait_preds[] = {"eq", "sge", NULL};
+
+static const char* ll_sync_attr(rocke_lower_t* L,
+                                const rocke_op_t* op,
+                                const char* key,
+                                const char* const* allowed);
+
 static void op_memref_global_store_typed(rocke_lower_t* L, const rocke_op_t* op)
 {
     const rocke_value_t* ptr = op->operands[0];
     const rocke_value_t* idx = op->operands[1];
     const rocke_value_t* val = op->operands[2];
     rocke_ll_require_global_header_ptr(L, "global_store", ptr, "ptr");
+    const char* idx_name = (idx->type && idx->type->name) ? idx->type->name : "";
+    if(strcmp(idx_name, "i32") != 0)
+    {
+        rocke_ll_fail(
+            L, ROCKE_ERR_VALUE, "memref.global_store_typed: index must be i32, got %s", idx_name);
+        return;
+    }
     const char* elem_ty = rocke_ll_llvm_type(L, val->type);
     const char* gep = rocke_ll_fresh(L, "gep");
     const int64_t align = ll_scalar_global_align(op, 1);
@@ -243,19 +262,33 @@ static void op_memref_global_store_typed(rocke_lower_t* L, const rocke_op_t* op)
                    elem_ty,
                    rocke_ll_operand(L, ptr),
                    rocke_ll_operand(L, idx));
-    rocke_ll_emitf(L,
-                   "  store %s %s, ptr addrspace(1) %s, align %lld",
-                   elem_ty,
-                   rocke_ll_operand(L, val),
-                   gep,
-                   (long long)align);
+    if(rocke_attr_get(&op->attrs, "ordering"))
+    {
+        char ord_err[256];
+        if(const char* error = rocke_i_global_store_ordering_error(op, ord_err, sizeof ord_err))
+        {
+            rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", error);
+            return;
+        }
+        const char* ordering = ll_sync_attr(L, op, "ordering", k_ll_flag_store_orderings);
+        rocke_ll_emitf(L,
+                       "  store atomic %s %s, ptr addrspace(1) %s %s, align %lld",
+                       elem_ty,
+                       rocke_ll_operand(L, val),
+                       gep,
+                       ordering,
+                       (long long)align);
+    }
+    else
+    {
+        rocke_ll_emitf(L,
+                       "  store %s %s, ptr addrspace(1) %s, align %lld",
+                       elem_ty,
+                       rocke_ll_operand(L, val),
+                       gep,
+                       (long long)align);
+    }
 }
-
-/* ir._FENCE_SCOPES / _FENCE_ORDERINGS / _FLAG_STORE_ORDERINGS. */
-static const char* const k_ll_sync_scopes[] = {"workgroup", "agent", "system", NULL};
-static const char* const k_ll_fence_orderings[]
-    = {"acquire", "release", "acq_rel", "seq_cst", NULL};
-static const char* const k_ll_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
 
 /* Python ir._sync_attr: the lowerer may run on unverified IR, so a missing or
  * unknown scope / ordering is rejected rather than defaulted or rendered into
@@ -352,14 +385,199 @@ static void op_memref_global_flag_wait_eq(rocke_lower_t* L, const rocke_op_t* op
                          val,
                          gep,
                          ll_syncscope(L, scope));
+    const char* pred = rocke_attr_get(&op->attrs, "pred")
+                           ? ll_sync_attr(L, op, "pred", k_ll_flag_wait_preds)
+                           : "eq";
     rocke_ll_block_emitf(
-        L, spin, "  %s = icmp eq i32 %s, %s", hit, val, rocke_ll_operand(L, expect));
+        L, spin, "  %s = icmp %s i32 %s, %s", hit, pred, val, rocke_ll_operand(L, expect));
     done = rocke_ll_new_block(L, "flag.done");
     if(!done)
         return;
     rocke_ll_block_emitf(
         L, spin, "  br i1 %s, label %%%s, label %%%s", hit, done->label, spin->label);
     spin->terminated = true;
+}
+
+/* Python _op_memref_global_flag_wait_u64: 64-bit unsigned-ge acquire spin loop. */
+static void op_memref_global_flag_wait_u64(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(op->num_operands != 3)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "memref.global_flag_wait_u64 expects three operands");
+    const rocke_value_t* ptr = op->operands[0];
+    const rocke_value_t* idx = op->operands[1];
+    const rocke_value_t* expect = op->operands[2];
+    rocke_ll_require_global_header_ptr(L, "global_flag_wait_u64", ptr, "ptr");
+    const char* scope = ll_sync_attr(L, op, "scope", k_ll_sync_scopes);
+    const char* gep = rocke_ll_fresh(L, "gep");
+    rocke_ll_block_t* cur = rocke_ll_current(L);
+    rocke_ll_block_t* spin;
+    rocke_ll_block_t* done;
+    const char* val;
+    const char* hit;
+    rocke_ll_block_emitf(L,
+                         cur,
+                         "  %s = getelementptr inbounds i64, ptr addrspace(1) %s, i32 %s",
+                         gep,
+                         rocke_ll_operand(L, ptr),
+                         rocke_ll_operand(L, idx));
+    spin = rocke_ll_new_block(L, "flag.wait");
+    if(!cur || !spin)
+        return;
+    rocke_ll_block_emitf(L, cur, "  br label %%%s", spin->label);
+    cur->terminated = true;
+    val = rocke_ll_fresh(L, "flag");
+    hit = rocke_ll_fresh(L, "flag.hit");
+    rocke_ll_block_emitf(L,
+                         spin,
+                         "  %s = load atomic i64, ptr addrspace(1) %s%s acquire, align 8",
+                         val,
+                         gep,
+                         ll_syncscope(L, scope));
+    rocke_ll_block_emitf(
+        L, spin, "  %s = icmp uge i64 %s, %s", hit, val, rocke_ll_operand(L, expect));
+    done = rocke_ll_new_block(L, "flag.done");
+    if(!done)
+        return;
+    rocke_ll_block_emitf(
+        L, spin, "  br i1 %s, label %%%s, label %%%s", hit, done->label, spin->label);
+    spin->terminated = true;
+}
+
+static void ll_require_comm_provider(rocke_lower_t* L, const rocke_op_t* op)
+{
+    char err[256];
+    if(const char* error = rocke_i_comm_op_error(op, err, sizeof err))
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", error);
+}
+
+/* Python _op_comm_put. */
+static void op_comm_put(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(op->num_operands != 8 || op->num_results != 0)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "comm.put expects 8 operands and 0 results");
+    ll_require_comm_provider(L, op);
+    const rocke_attr_value_t* rs_attr = rocke_attr_get(&op->attrs, "remote_signal");
+    if(rs_attr && rs_attr->kind != ROCKE_ATTR_BOOL)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "comm.put remote_signal attr must be bool");
+    const bool rsig = rocke_attr_get_bool(&op->attrs, "remote_signal", false);
+    const char* dc = rocke_ll_operand(L, op->operands[0]);
+    const char* peer = rocke_ll_operand(L, op->operands[1]);
+    const char* dw = rocke_ll_operand(L, op->operands[2]);
+    const char* doff = rocke_ll_operand(L, op->operands[3]);
+    const char* sw = rocke_ll_operand(L, op->operands[4]);
+    const char* soff = rocke_ll_operand(L, op->operands[5]);
+    const char* size = rocke_ll_operand(L, op->operands[6]);
+    const char* queue = rocke_ll_operand(L, op->operands[7]);
+    rocke_ll_need_dynamic(L, "cco_lsa_ptr", "declare i64 @cco_lsa_ptr(i64, i32, i64)");
+    rocke_ll_need_dynamic(L, "cco_local_ptr", "declare i64 @cco_local_ptr(i64, i64)");
+    if(rsig)
+    {
+        rocke_ll_need_dynamic(
+            L,
+            "cco_sdma_put_ptr_rsig__thread",
+            "declare i32 @cco_sdma_put_ptr_rsig__thread(i64, i32, i64, i64, i64, i32)");
+    }
+    else
+    {
+        rocke_ll_need_dynamic(
+            L,
+            "cco_sdma_put_ptr__thread",
+            "declare i32 @cco_sdma_put_ptr__thread(i64, i32, i64, i64, i64, i32, i32)");
+    }
+    const char* dst = rocke_ll_fresh(L, "sdma_destination");
+    const char* src = rocke_ll_fresh(L, "sdma_source");
+    rocke_ll_emitf(L, "  %s = call i64 @cco_lsa_ptr(i64 %s, i32 %s, i64 %s)", dst, dw, peer, doff);
+    rocke_ll_emitf(L, "  %s = call i64 @cco_local_ptr(i64 %s, i64 %s)", src, sw, soff);
+    if(rsig)
+    {
+        rocke_ll_emitf(
+            L,
+            "  call i32 @cco_sdma_put_ptr_rsig__thread(i64 %s, i32 %s, i64 %s, i64 %s, i64 %s, "
+            "i32 %s)",
+            dc,
+            peer,
+            dst,
+            src,
+            size,
+            queue);
+    }
+    else
+    {
+        rocke_ll_emitf(
+            L,
+            "  call i32 @cco_sdma_put_ptr__thread(i64 %s, i32 %s, i64 %s, i64 %s, i64 %s, i32 %s, "
+            "i32 0)",
+            dc,
+            peer,
+            dst,
+            src,
+            size,
+            queue);
+    }
+}
+
+/* Python _op_comm_peer_ptr. */
+static void op_comm_peer_ptr(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(op->num_operands != 3 || op->num_results != 1)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "comm.peer_ptr expects 3 operands and 1 result");
+    ll_require_comm_provider(L, op);
+    const char* window = rocke_ll_operand(L, op->operands[0]);
+    const char* peer = rocke_ll_operand(L, op->operands[1]);
+    const char* offset = rocke_ll_operand(L, op->operands[2]);
+    rocke_ll_need_dynamic(L, "cco_lsa_ptr", "declare i64 @cco_lsa_ptr(i64, i32, i64)");
+    const char* address = rocke_ll_fresh(L, "peer_address");
+    rocke_ll_emitf(
+        L, "  %s = call i64 @cco_lsa_ptr(i64 %s, i32 %s, i64 %s)", address, window, peer, offset);
+    rocke_ll_emitf(L, "  %s = inttoptr i64 %s to ptr addrspace(1)", op->results[0]->name, address);
+}
+
+/* Python _op_comm_local_ptr. */
+static void op_comm_local_ptr(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(op->num_operands != 2 || op->num_results != 1)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "comm.local_ptr expects 2 operands and 1 result");
+    ll_require_comm_provider(L, op);
+    const char* window = rocke_ll_operand(L, op->operands[0]);
+    const char* offset = rocke_ll_operand(L, op->operands[1]);
+    rocke_ll_need_dynamic(L, "cco_local_ptr", "declare i64 @cco_local_ptr(i64, i64)");
+    const char* address = rocke_ll_fresh(L, "local_address");
+    rocke_ll_emitf(L, "  %s = call i64 @cco_local_ptr(i64 %s, i64 %s)", address, window, offset);
+    rocke_ll_emitf(L, "  %s = inttoptr i64 %s to ptr addrspace(1)", op->results[0]->name, address);
+}
+
+/* Python _op_comm_quiet. */
+static void op_comm_quiet(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(op->num_operands != 3 || op->num_results != 0)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "comm.quiet expects 3 operands and 0 results");
+    ll_require_comm_provider(L, op);
+    const char* dc = rocke_ll_operand(L, op->operands[0]);
+    const char* peer = rocke_ll_operand(L, op->operands[1]);
+    const char* queue = rocke_ll_operand(L, op->operands[2]);
+    rocke_ll_need_dynamic(
+        L, "cco_sdma_quiet_queue", "declare i32 @cco_sdma_quiet_queue(i64, i32, i32)");
+    rocke_ll_emitf(L, "  call i32 @cco_sdma_quiet_queue(i64 %s, i32 %s, i32 %s)", dc, peer, queue);
+}
+
+/* Python _op_comm_wait_signal. */
+static void op_comm_wait_signal(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(op->num_operands != 4 || op->num_results != 0)
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "comm.wait_signal expects 4 operands and 0 results");
+    ll_require_comm_provider(L, op);
+    const char* dc = rocke_ll_operand(L, op->operands[0]);
+    const char* src_peer = rocke_ll_operand(L, op->operands[1]);
+    const char* queue = rocke_ll_operand(L, op->operands[2]);
+    const char* expected = rocke_ll_operand(L, op->operands[3]);
+    rocke_ll_need_dynamic(
+        L, "cco_sdma_wait_signal", "declare i32 @cco_sdma_wait_signal(i64, i32, i32, i64)");
+    rocke_ll_emitf(L,
+                   "  call i32 @cco_sdma_wait_signal(i64 %s, i32 %s, i32 %s, i64 %s)",
+                   dc,
+                   src_peer,
+                   queue,
+                   expected);
 }
 
 static void op_memref_global_atomic_add(rocke_lower_t* L, const rocke_op_t* op)
@@ -2188,6 +2406,12 @@ void rocke_ll_register_mem(void)
     rocke_ll_set_handler(ROCKE_OP_MEMREF_FENCE, op_memref_fence);
     rocke_ll_set_handler(ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE, op_memref_global_flag_store);
     rocke_ll_set_handler(ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_EQ, op_memref_global_flag_wait_eq);
+    rocke_ll_set_handler(ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_U64, op_memref_global_flag_wait_u64);
+    rocke_ll_set_handler(ROCKE_OP_COMM_PUT, op_comm_put);
+    rocke_ll_set_handler(ROCKE_OP_COMM_PEER_PTR, op_comm_peer_ptr);
+    rocke_ll_set_handler(ROCKE_OP_COMM_LOCAL_PTR, op_comm_local_ptr);
+    rocke_ll_set_handler(ROCKE_OP_COMM_QUIET, op_comm_quiet);
+    rocke_ll_set_handler(ROCKE_OP_COMM_WAIT_SIGNAL, op_comm_wait_signal);
     rocke_ll_set_handler(ROCKE_OP_MEMREF_GLOBAL_ATOMIC_ADD_F32, op_memref_global_atomic_add_f32);
     rocke_ll_set_handler(ROCKE_OP_MEMREF_GLOBAL_ATOMIC_ADD_PK_BF16,
                          op_memref_global_atomic_add_pk_bf16);

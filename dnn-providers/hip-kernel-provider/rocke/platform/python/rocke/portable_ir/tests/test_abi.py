@@ -515,5 +515,101 @@ class TestCEngineAgrees(unittest.TestCase):
                 self.assertIn("recipe reader >=", str(cm.exception))
 
 
+class TestRecipeAbi6Attrs(unittest.TestCase):
+    """Explicit ABI-6 attributes (wait pred!='eq', global_store ordering) and strict=False safety."""
+
+    def test_abi6_attrs_and_strict_false_guards(self):
+        def _recipe(program, attrs=None):
+            return {
+                "schema": "rocke.recipe/v1",
+                "kernel_name_fmt": "abi6_attr_check",
+                "spec": [],
+                "attrs": {} if attrs is None else attrs,
+                "program": [
+                    {
+                        "op": "param",
+                        "name": "p",
+                        "type": {
+                            "kind": "ptr",
+                            "pointee": "i32",
+                            "space": "global",
+                        },
+                        "bind": "p",
+                    },
+                    {"op": "param", "name": "i", "type": "i32", "bind": "i"},
+                    {"op": "param", "name": "v", "type": "i32", "bind": "v"},
+                    *program,
+                    {"op": "ret"},
+                ],
+            }
+
+        # Plain global_store_typed & default pred="eq" wait stay at reader 1
+        plain_store = _recipe(
+            [
+                {
+                    "op": "emit",
+                    "opcode": "memref.global_store_typed",
+                    "in": ["p", "i", "v"],
+                    "attrs": {"align": {"t": "i", "v": 4}},
+                }
+            ]
+        )
+        self.assertEqual(abi.recipe_min_reader(plain_store), 1)
+
+        eq_wait = _recipe(
+            [
+                {
+                    "op": "emit",
+                    "opcode": "memref.global_flag_wait_eq",
+                    "in": ["p", "i", "v"],
+                    "attrs": {
+                        "scope": {"t": "s", "v": "system"},
+                        "pred": {"t": "s", "v": "eq"},
+                    },
+                }
+            ]
+        )
+        self.assertEqual(abi.recipe_min_reader(eq_wait), 1)
+
+        # Ordered store & pred="sge" wait stamp reader 6
+        ordered_store = _recipe(
+            [
+                {
+                    "op": "emit",
+                    "opcode": "memref.global_store_typed",
+                    "in": ["p", "i", "v"],
+                    "attrs": {
+                        "align": {"t": "i", "v": 4},
+                        "ordering": {"t": "s", "v": "release"},
+                    },
+                }
+            ]
+        )
+        self.assertEqual(abi.recipe_min_reader(ordered_store), 6)
+
+        sge_wait = _recipe(
+            [
+                {
+                    "op": "emit",
+                    "opcode": "memref.global_flag_wait_eq",
+                    "in": ["p", "i", "v"],
+                    "attrs": {
+                        "scope": {"t": "s", "v": "system"},
+                        "pred": {"t": "s", "v": "sge"},
+                    },
+                }
+            ]
+        )
+        self.assertEqual(abi.recipe_min_reader(sge_wait), 6)
+
+        # strict=False handles malformed foreign attrs/ops without crashing
+        for bad_attrs in ([1], {"foo": {"t": []}}):
+            self.assertEqual(
+                abi.recipe_min_reader(_recipe([], attrs=bad_attrs), strict=False), 1
+            )
+        bad_op = _recipe([{"op": []}])
+        self.assertEqual(abi.recipe_min_reader(bad_op, strict=False), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

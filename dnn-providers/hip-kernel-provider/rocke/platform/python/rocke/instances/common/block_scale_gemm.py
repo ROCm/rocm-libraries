@@ -290,10 +290,22 @@ def build_block_scale_gemm(spec: BlockScaleGemmSpec, arch: str = "gfx950") -> Ke
     M = b.param("M", I32)  # noqa: F841 -- ABI; equals spec.M
     N = b.param("N", I32)  # noqa: F841 -- ABI; equals spec.N
     Kp = b.param("K", I32)  # noqa: F841 -- ABI
+    comm_hook = getattr(spec, "_comm_hook", None)
+    if comm_hook is not None:
+        from ._distributed_sdma_helpers import SdmaProducerHook
+
+        if not isinstance(comm_hook, SdmaProducerHook):
+            raise ValueError(
+                f"block_scale_gemm only supports SdmaProducerHook, got "
+                f"{type(comm_hook).__name__}"
+            )
+    comm_params = comm_hook.declare_params(b) if comm_hook is not None else None
 
     lane = b.thread_id_x()
     bid_n = b.block_id_x()
     bid_m = b.block_id_y()
+    if comm_hook is not None:
+        bid_m = comm_hook.emit_m_tile(b, bid_m, comm_params)
     atom = spec.atom
     m_tile_base = b.mul(bid_m, b.const_i32(spec.block_tile_m))
     n_tile_base = b.mul(bid_n, b.const_i32(spec.block_tile_n))
@@ -481,7 +493,10 @@ def build_block_scale_gemm(spec: BlockScaleGemmSpec, arch: str = "gfx950") -> Ke
         acc=acc_final,
         N=spec.N,
         out_dtype="f32",
+        store_ordering=comm_hook.store_ordering if comm_hook is not None else None,
     )
+    if comm_hook is not None:
+        comm_hook.emit_completion(b, comm_params)
     b.ret()
     return b.kernel
 

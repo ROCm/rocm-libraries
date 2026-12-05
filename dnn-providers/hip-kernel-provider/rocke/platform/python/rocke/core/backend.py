@@ -544,6 +544,11 @@ def universal_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
     this dict (or the batched, grouped or FlatMM dict) writes and the keys the
     binding reads differ.
     """
+    if getattr(spec, "_comm_hook", None) is not None:
+        raise NotImplementedError(
+            "native C++ GEMM builder lowering does not yet mirror _comm_hook; "
+            "use build_dist_gemm() + lower_kernel_to_llvm(..., backend='cpp') instead"
+        )
     d = _gemm_subspec_to_dict(spec)
     d.update(_dataclass_items(spec.data))
     d.update(name=spec.name, batched=spec.batched)
@@ -760,6 +765,11 @@ def streamk_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
 def block_scale_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
     """:class:`BlockScaleGemmSpec` -> flat dict. The Python ``group_size_mnk``
     tuple is split into the three scalar group fields the binding expects."""
+    if getattr(spec, "_comm_hook", None) is not None:
+        raise NotImplementedError(
+            "native C++ block_scale_gemm builder lowering does not yet mirror _comm_hook; "
+            "use build_dist_gemm() + lower_kernel_to_llvm(..., backend='cpp') instead"
+        )
     gm, gn, gk = spec.group_size_mnk
     return dict(
         name=spec.name,
@@ -1098,16 +1108,24 @@ def lower_block_scale_gemm(
             ir = serialize(k)
         return ll, ir
 
-    eng = import_engine()
-    sd = block_scale_gemm_spec_to_dict(spec)
+    def _cpp_ll() -> str:
+        eng = import_engine()
+        sd = block_scale_gemm_spec_to_dict(spec)
+        return eng.block_scale_gemm_lower_llvm(sd, arch=arch)
+
+    def _cpp_ir() -> str:
+        eng = import_engine()
+        sd = block_scale_gemm_spec_to_dict(spec)
+        return eng.block_scale_gemm_serialize_ir(sd, arch=arch)
+
     return lower_family(
         family="block-scale GEMM",
         arch=arch,
         backend=backend,
         want_ir=want_ir,
         py_fn=py_fn,
-        cpp_ll_fn=lambda: eng.block_scale_gemm_lower_llvm(sd, arch=arch),
-        cpp_ir_fn=lambda: eng.block_scale_gemm_serialize_ir(sd, arch=arch),
+        cpp_ll_fn=_cpp_ll,
+        cpp_ir_fn=_cpp_ir,
         spec_name=name_of(spec),
     )
 
