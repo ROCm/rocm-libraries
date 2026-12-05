@@ -27,6 +27,7 @@
 #include <hip/hip_runtime_api.h>
 #include <numeric>
 #include <optional>
+#include <random>
 
 extern fft_params::fft_mp_lib mp_lib;
 extern int                    mp_ranks;
@@ -110,22 +111,45 @@ std::vector<fft_params> param_generator_multi_gpu(const std::optional<SplitType>
             // test library splitting
             if(!type)
             {
-                auto param_multi = p;
-
                 // for single-batch, cuFFT only allows in-place
                 if(p.nbatch == 1 && p.placement == fft_placement_notinplace)
                     continue;
 
-                // default Xt layouts: split batches, or go from INPLACE to INPLACE_SHUFFLED for
-                // forward transforms and the other way for inverse ones
-                std::vector<int> devices(p.nbatch > 1 ? std::min(p.nbatch, gpus_per_rank)
-                                                      : gpus_per_rank);
-                std::iota(devices.begin(), devices.end(), 0);
-                const size_t isplit = p.nbatch > 1 ? 0 : p.is_forward() ? 1 : 2;
-                const size_t osplit = p.nbatch > 1 ? 0 : p.is_forward() ? 2 : 1;
-                param_multi.set_slab_field<fft_io::fft_io_in>(isplit, devices);
-                param_multi.set_slab_field<fft_io::fft_io_out>(osplit, devices);
-                all_params.emplace_back(std::move(param_multi));
+                // Xt layouts as (input, output) split dimensions: batched transforms split
+                // batches; unbatched ones go from INPLACE (split 1) to INPLACE_SHUFFLED (split 2)
+                // or the other way, except that 2D real ones can't split the real domain's
+                // innermost dimension
+                // (dimension 0 is implicitly the batch dimension, followed by the lengths)
+                std::vector<std::pair<size_t, size_t>> io_split_dims;
+                if(p.nbatch > 1)
+                    io_split_dims = {{0, 0}};
+                else
+                {
+                    const bool is_2d_real = p.is_real() && p.length.size() == 2;
+                    if(!is_2d_real || p.is_forward())
+                        io_split_dims.emplace_back(1, 2);
+                    if(!is_2d_real || p.is_inverse())
+                        io_split_dims.emplace_back(2, 1);
+                }
+
+                for(const auto& [isplit, osplit] : io_split_dims)
+                {
+                    // distinct devices in random order, seeded per case so the draw doesn't
+                    // depend on which other cases are generated
+                    std::seed_seq    seed{random_seed, std::hash<std::string>{}(p.token()), isplit};
+                    std::mt19937     prng(seed);
+                    std::vector<int> devices(gpus_per_rank);
+                    std::iota(devices.begin(), devices.end(), 0);
+                    std::shuffle(devices.begin(), devices.end(), prng);
+                    // batched transforms use at most one device per batch
+                    if(p.nbatch > 1 && p.nbatch < gpus_per_rank)
+                        devices.resize(p.nbatch);
+
+                    auto param_multi = p;
+                    param_multi.set_slab_field<fft_io::fft_io_in>(isplit, devices);
+                    param_multi.set_slab_field<fft_io::fft_io_out>(osplit, devices);
+                    all_params.emplace_back(std::move(param_multi));
+                }
             }
             else
             {
