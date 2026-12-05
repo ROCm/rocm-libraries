@@ -134,13 +134,15 @@ end
 
 -- Magic numbers computed by the host, as kernel lets (descriptor "let": {name: {"expr", "kernel"}}), so a
 -- kernel does no division at all: the in-kernel setup of divisor / divisor64 costs one / two 64-bit
--- divisions per workgroup, which dominates a kernel whose workgroups do little work. For a divisor d
--- (1 <= d < 2^31), with l = d == 1 ? 0 : log2(d - 1) + 1 (an i32 let):
---   divisor_from(mb, l, d):   mb = 4294967296 * (pow2(l) - d) / d + 1 - 2147483648        (an i32 let)
---   divisor64_from(mb, l, d): mb = (qh - 2147483648) * 4294967296 + ql + 1                 (an i64 let)
---     with qh = 4294967296 * (pow2(l) - d) / d, ql = (4294967296 * (pow2(l) - d) % d) * 4294967296 / d
+-- divisions per workgroup, which dominates a kernel whose workgroups do little work. The descriptor
+-- expression language computes them:
+--   divisor_from(mb, l, d):   l = udiv_shift(d) (an i32 let), mb = udiv_magic32(d) (an i32 let; d < 2^31)
+--   divisor64_from(mb, l, d): l = udiv_shift(d), mb = udiv_magic64(d) (an i64 let; d < 2^32)
 -- mb is the magic number m biased by -2^31 (-2^63), so it fits a signed let; the constructor adds the bias
--- back with a wrapping add. Every term stays below 2^63 for d < 2^31.
+-- back with a wrapping add. The same values from plain arithmetic, for d < 2^31: l = d == 1 ? 0 :
+-- log2(d - 1) + 1; mb32 = 4294967296 * (pow2(l) - d) / d + 1 - 2147483648; mb64 = (qh - 2147483648) *
+-- 4294967296 + ql + 1 with qh = 4294967296 * (pow2(l) - d) / d, ql = (4294967296 * (pow2(l) - d) % d) *
+-- 4294967296 / d.
 function M.divisor_from(mb, l, d)
   return setmetatable({d = d, l = l, m = mb + jitkc.const("i32", -2147483648)}, Div)
 end

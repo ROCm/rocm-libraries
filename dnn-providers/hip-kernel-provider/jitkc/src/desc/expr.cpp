@@ -4,6 +4,7 @@
 
 #include "core/portable_math.h"
 
+#include <bit>
 #include <cctype>
 #include <cstdint>
 #include <utility>
@@ -545,6 +546,40 @@ struct Evaluator
                     return std::nullopt;
                 }
                 return Val(args[0] > 0 && (args[0] & (args[0] - 1)) == 0);
+            }
+            // Magic-number division (std.index.divisor_from / divisor64_from): l = ceil(log2 d) and
+            // m = floor(2^N (2^l - d) / d) + 1, biased by -2^(N-1) so it fits a signed value.
+            if(n.name == "udiv_shift" || n.name == "udiv_magic32" || n.name == "udiv_magic64")
+            {
+                if(!need(1))
+                {
+                    return std::nullopt;
+                }
+                const int64_t d = args[0];
+                const bool wide = n.name == "udiv_magic64";
+                if(d < 1 || d >= (int64_t{1} << (wide || n.name == "udiv_shift" ? 32 : 31)))
+                {
+                    return fail(n.name + " of " + std::to_string(d) + " (1 <= d < 2^"
+                                + (wide || n.name == "udiv_shift" ? "32" : "31") + ")");
+                }
+                const int l = d == 1 ? 0 : 64 - std::countl_zero(static_cast<uint64_t>(d - 1));
+                if(n.name == "udiv_shift")
+                {
+                    return Val(int64_t{l});
+                }
+                // 64-by-32 long division in two 32-bit steps (2^l - d < d < 2^32): no 128-bit type
+                const auto ud = static_cast<uint64_t>(d);
+                const uint64_t a = (uint64_t{1} << l) - ud;
+                const uint64_t qh = (a << 32) / ud;
+                if(!wide)
+                {
+                    // m = qh + 1 < 2^32; m - 2^31 (mod 2^32) flips m's top bit
+                    return Val(
+                        int64_t{static_cast<int32_t>(static_cast<uint32_t>(qh + 1) ^ 0x80000000U)});
+                }
+                const uint64_t ql = (((a << 32) % ud) << 32) / ud;
+                // m = qh * 2^32 + ql + 1 (mod 2^64); m - 2^63 (mod 2^64) flips m's top bit
+                return Val(static_cast<int64_t>(((qh << 32) + ql + 1) ^ (uint64_t{1} << 63)));
             }
             if(n.name == "pow2")
             {

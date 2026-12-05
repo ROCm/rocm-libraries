@@ -396,6 +396,40 @@ def main():
         "pow2: 2^n for 0 <= n <= 62",
         json.dumps(r2["let"]),
     )
+
+    # udiv_shift / udiv_magic32 / udiv_magic64: the biased magic numbers std.index.divisor_from /
+    # divisor64_from take, against the definition m = floor(2^N (2^l - d) / d) + 1, l = ceil(log2 d)
+    def magic(d, bits):
+        l = (d - 1).bit_length()
+        m = ((1 << bits) * ((1 << l) - d)) // d + 1
+        biased = (m - (1 << (bits - 1))) % (1 << bits)
+        return l, biased - (1 << bits) if biased >= (1 << (bits - 1)) else biased
+
+    for d in (1, 2, 3, 7, 641, 65537, 2**31 - 1, 2**31, 2**32 - 1):
+        dm = copy.deepcopy(BASE)
+        lets = {"l": "udiv_shift(n)", "m64": "udiv_magic64(n)"}
+        if d < 2**31:
+            lets["m32"] = "udiv_magic32(n)"
+        dm["let"] = dict(dm["let"], **lets)
+        km = api.load_text(json.dumps(dm), KERNEL)
+        r = km.resolve(km.knobs({"block": 64}), "gfx1151", {"n": d})["let"]
+        l, m64 = magic(d, 64)
+        ok = r["l"] == l and r["m64"] == m64
+        if d < 2**31:
+            ok = ok and r["m32"] == magic(d, 32)[1]
+        check(
+            ok,
+            "udiv_* of %d: l %s, m64 %s, m32 %s" % (d, r["l"], r["m64"], r.get("m32")),
+            "",
+        )
+    dm = copy.deepcopy(BASE)
+    dm["let"] = dict(dm["let"], m32="udiv_magic32(n)")
+    km = api.load_text(json.dumps(dm), KERNEL)
+    expect_error(
+        "udiv_magic32 past 2^31",
+        lambda: km.resolve(km.knobs({"block": 64}), "gfx1151", {"n": 2**31}),
+        "udiv_magic32 of 2147483648",
+    )
     d3 = copy.deepcopy(d2)
     d3["let"]["p63"] = "n > 0 ? pow2(63) : 0"
     k3 = api.load_text(json.dumps(d3), KERNEL)
