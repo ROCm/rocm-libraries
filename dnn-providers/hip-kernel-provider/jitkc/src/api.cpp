@@ -295,6 +295,85 @@ jitkc::desc::Expr::Env argEnv(const jitkc::Artifact& a, const jitkcArgs_t* args)
         a.lets);
 }
 
+// Args are looked up before lets and knobs, so an integer arg that is not a param but names a let
+// or a knob would replace that value in every expression that reads it: a caller that binds a fixed
+// set of names (a provider's problem values) would silently change a descriptor's launch geometry or
+// applicability. The message refusing @p name.
+std::string shadowMessage(const std::string& name)
+{
+    return "arg '" + name
+           + "' is not a param of the kernel but names one of its lets or knobs, which it would "
+             "replace in every expression: rename the let or knob, or do not pass '"
+           + name + "'";
+}
+
+// True when @p args holds an integer named @p name.
+bool hasIntArg(const jitkcArgs_t* args, const std::string& name)
+{
+    const auto it = args->values.find(name);
+    return it != args->values.end() && it->second.kind == jitkcArgs_t::V::INT;
+}
+
+// Empty, or why @p args are refused for descriptor @p d (no param shares a name with a let or a
+// knob: the descriptor loader refuses that).
+std::string shadowingArg(const jitkcArgs_t* args, const jitkc::desc::Descriptor& d)
+{
+    if(args == nullptr || args->values.empty())
+    {
+        return {};
+    }
+    for(const auto& l : d.lets)
+    {
+        if(hasIntArg(args, l.name))
+        {
+            return shadowMessage(l.name);
+        }
+    }
+    for(const auto& k : d.knobs)
+    {
+        if(hasIntArg(args, k.name))
+        {
+            return shadowMessage(k.name);
+        }
+    }
+    return {};
+}
+
+// Empty, or why @p args are refused for artifact @p a: an arg naming one of the lets or knobs it
+// carries that is not also one of its params.
+std::string shadowingArg(const jitkcArgs_t* args, const jitkc::Artifact& a)
+{
+    if(args == nullptr || args->values.empty())
+    {
+        return {};
+    }
+    const auto isParam = [&a](const std::string& n) {
+        return std::ranges::any_of(a.args, [&n](const jitkc::ArgInfo& p) {
+            return p.name == n || std::ranges::any_of(p.fields, [&n](const jitkc::ArgField& f) {
+                       return f.name == n;
+                   });
+        });
+    };
+    if(a.lets)
+    {
+        for(const auto& [n, text] : *a.lets)
+        {
+            if(hasIntArg(args, n) && !isParam(n))
+            {
+                return shadowMessage(n);
+            }
+        }
+    }
+    for(const auto& [n, v] : a.knobs)
+    {
+        if(hasIntArg(args, n) && !isParam(n))
+        {
+            return shadowMessage(n);
+        }
+    }
+    return {};
+}
+
 // The kernel-side environment for a knob assignment and runtime values: integer args, knobs,
 // target facts, then the descriptor's lets.
 jitkc::desc::Expr::Env kernelEnv(const jitkc::desc::Descriptor& d,
@@ -1419,6 +1498,10 @@ jitkcStatus_t
     }
     try
     {
+        if(const auto e = shadowingArg(args, art->a); !e.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, e);
+        }
         const auto env = argEnv(art->a, args);
         for(const jitkc::ArgInfo& p : art->a.args)
         {
@@ -1493,6 +1576,10 @@ jitkcStatus_t jitkcKernelCheckArgs(const jitkcKernel_t* k,
         {
             return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
         }
+        if(const auto e = shadowingArg(args, k->desc); !e.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, e);
+        }
         jitkc::desc::Expr::Env env = kernelEnv(k->desc, resolved, target, args);
         auto evaluable = [&](const jitkc::desc::Expr& e) {
             for(const std::string& n : e.names())
@@ -1555,6 +1642,10 @@ jitkcStatus_t jitkcKernelResolveJson(const jitkcKernel_t* k,
            !e.empty())
         {
             return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
+        }
+        if(const auto e = shadowingArg(args, k->desc); !e.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, e);
         }
         const auto env = kernelEnv(k->desc, resolved, target, args);
         std::string err;
@@ -2035,6 +2126,10 @@ jitkcStatus_t jitkcArtifactLaunchDims(const jitkcArtifact_t* art,
     }
     try
     {
+        if(const auto e = shadowingArg(args, art->a); !e.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, e);
+        }
         const auto env = argEnv(art->a, args);
         for(int i = 0; i < 3; ++i)
         {

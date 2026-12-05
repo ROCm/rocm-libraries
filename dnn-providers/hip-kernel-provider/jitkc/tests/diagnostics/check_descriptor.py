@@ -390,6 +390,22 @@ def main():
         lambda: k.check_args(kn, "gfx1151", {"n": 64}),
         "applicability does not hold: chain >= 4",
     )
+    # an integer arg that is not a param but names a let or a knob would replace it everywhere
+    expect_error(
+        "check args: an arg naming a let is refused",
+        lambda: k.check_args(kn, "gfx1151", {"n": 1000, "blocks": 1}),
+        "arg 'blocks' is not a param of the kernel",
+    )
+    expect_error(
+        "check args: an arg naming a knob is refused",
+        lambda: k.check_args(kn, "gfx1151", {"n": 1000, "block": 32}),
+        "arg 'block' is not a param of the kernel",
+    )
+    expect_error(
+        "resolve: an arg naming a let is refused",
+        lambda: k.resolve(kn, "gfx1151", {"n": 1000, "chain": 2}),
+        "arg 'chain' is not a param of the kernel",
+    )
 
     # op binding
     v = k.bind_op({"len": 1000, "scale": 0.5, "lanes": 64, "out": 0}, None, "gfx1151")
@@ -500,6 +516,17 @@ def main():
         lambda: loaded.bind(ptrs, dict(scalars, n=64)),
         "applicability does not hold: chain >= 4",
     )
+    for what, a in (("an artifact", art), ("a loaded artifact", loaded)):
+        expect_error(
+            "bind: an arg naming a let of %s is refused" % what,
+            lambda a=a: a.bind(ptrs, dict(scalars, blocks=1)),
+            "arg 'blocks' is not a param of the kernel",
+        )
+        expect_error(
+            "bind: an arg naming a knob of %s is refused" % what,
+            lambda a=a: a.bind(ptrs, dict(scalars, block=32)),
+            "arg 'block' is not a param of the kernel",
+        )
 
     print("%d failures" % len(FAILS))
     return 1 if FAILS else 0
