@@ -27,6 +27,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iostream>
+#include <limits>
 #include <numeric>
 
 #include <data_types.hpp>
@@ -150,6 +152,124 @@ namespace hiptensor
                        : "fastest-reduced";
         }
 
+        size_t flushCopyCount(std::vector<size_t> const& bytes,
+                              uint64_t                   batchCount,
+                              uint64_t                   memorySize,
+                              size_t                     freeBytes)
+        {
+            size_t perCall = 0;
+            for(auto b : bytes)
+            {
+                perCall += flushAlign(b);
+            }
+            if(perCall == 0)
+            {
+                return 1;
+            }
+
+            size_t count = 1;
+            if(batchCount > 1)
+            {
+                count = batchCount;
+            }
+            else if(memorySize > 0)
+            {
+                count = 1 + (memorySize - 1) / perCall;
+            }
+
+            // Copy 0 is the existing operands; keep a tenth of the free memory in reserve.
+            if(count > 1 && freeBytes > 0)
+            {
+                size_t fit = 1 + (freeBytes / 10 * 9) / perCall;
+                if(count > fit)
+                {
+                    std::cerr << "hipTensor test: cache flushing needs " << count << " copies of "
+                              << perCall << " bytes, only " << fit << " fit in device memory"
+                              << std::endl;
+                    count = fit;
+                }
+            }
+            return count;
+        }
+
+        size_t flushCopyCount(std::vector<size_t> const& bytes)
+        {
+            if(flushBatchCount() <= 1 && flushMemorySize() == 0)
+            {
+                return 1;
+            }
+            size_t freeBytes = 0, totalBytes = 0;
+            if(hipMemGetInfo(&freeBytes, &totalBytes) != hipSuccess)
+            {
+                freeBytes = 0;
+            }
+            return flushCopyCount(bytes, flushBatchCount(), flushMemorySize(), freeBytes);
+        }
+
+        RotatingBuffers::RotatingBuffers(std::vector<std::pair<void*, size_t>> const& operands,
+                                         size_t                                       copies)
+            : mOperands(operands)
+            , mCopies(std::max<size_t>(1, copies))
+        {
+            for(auto const& operand : mOperands)
+            {
+                mOffsets.push_back(mStride);
+                mStride += flushAlign(operand.second);
+            }
+            if(mCopies == 1 || mStride == 0)
+            {
+                mCopies = 1;
+                return;
+            }
+
+            // A failed allocation (or a size that overflows) leaves only copy 0: the loop then
+            // runs unflushed, which the OperandCopies column reports, rather than ending the run.
+            if(mCopies - 1 > std::numeric_limits<size_t>::max() / mStride
+               || hipMalloc(reinterpret_cast<void**>(&mData), (mCopies - 1) * mStride)
+                      != hipSuccess)
+            {
+                static_cast<void>(hipGetLastError());
+                std::cerr << "hipTensor test: cannot allocate " << mCopies - 1 << " copies of "
+                          << mStride << " bytes for cache flushing; timing without it" << std::endl;
+                mData   = nullptr;
+                mCopies = 1;
+                return;
+            }
+
+            // Seed copy 1, then double the initialized copies with each transfer.
+            for(size_t i = 0; i < mOperands.size(); ++i)
+            {
+                CHECK_HIP_ERROR(hipMemcpy(mData + mOffsets[i],
+                                          mOperands[i].first,
+                                          mOperands[i].second,
+                                          hipMemcpyDeviceToDevice));
+            }
+            for(size_t done = 1; done < mCopies - 1; done *= 2)
+            {
+                size_t copies = std::min(done, mCopies - 1 - done);
+                CHECK_HIP_ERROR(hipMemcpy(
+                    mData + done * mStride, mData, copies * mStride, hipMemcpyDeviceToDevice));
+            }
+        }
+
+        RotatingBuffers::~RotatingBuffers()
+        {
+            if(mData != nullptr)
+            {
+                static_cast<void>(hipFree(mData));
+            }
+        }
+
+        void* RotatingBuffers::get(size_t operand, size_t call) const
+        {
+            size_t copy = call % mCopies;
+            if(copy == 0)
+            {
+                return mOperands[operand].first;
+            }
+            return mData + (copy - 1) * mStride + mOffsets[operand];
+        }
+
         std::ostream& printBenchHeader(std::ostream& stream)
         {
             return stream << ", Backend"
@@ -161,7 +281,8 @@ namespace hiptensor
                           << ", StdevMs"
                           << ", Iterations"
                           << ", FootprintBytes"
-                          << ", ProblemClass";
+                          << ", ProblemClass"
+                          << ", OperandCopies";
         }
 
         std::ostream& printBenchColumns(std::ostream& stream, BenchReport const& report)
@@ -170,12 +291,13 @@ namespace hiptensor
                           << ", " << report.planMs << ", " << report.timing.medianMs << ", "
                           << report.timing.minMs << ", " << report.timing.maxMs << ", "
                           << report.timing.stdevMs << ", " << report.timing.iterations << ", "
-                          << report.footprintBytes << ", " << report.problemClass;
+                          << report.footprintBytes << ", " << report.problemClass << ", "
+                          << report.operandCopies;
         }
 
         std::ostream& printBenchColumnsSkipped(std::ostream& stream)
         {
-            for(int i = 0; i < 10; ++i)
+            for(int i = 0; i < 11; ++i)
             {
                 stream << ", n/a";
             }
