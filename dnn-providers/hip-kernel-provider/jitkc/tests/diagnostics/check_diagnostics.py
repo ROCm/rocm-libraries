@@ -369,6 +369,9 @@ def main():
     # 9. jitkc hipdnn output is self-contained: imported modules go to <out>/jitkc_modules, and the
     # copied descriptor compiles without the source tree's std with the same artifact key.
     check_hipdnn_bundle(build, tmp, check)
+    # 9b. hipdnn.auxiliaries: each auxiliary ships as its own bundle under <out>/aux/<name>/, named on every
+    # UKD in the KMD field jitkc_auxiliaries, and compiles from there with the source's key.
+    check_hipdnn_auxiliaries(build, tmp, check, expect)
 
     # 10. The kernel file's language: jkl. A jkl-era `language: lua` says to write `language: jkl`.
     check_language(build, tmp, check, expect)
@@ -700,6 +703,117 @@ def check_hipdnn_bundle(build, tmp, check):
             and "does not have the digest" in r2.get("diagnostic", ""),
             json.dumps(r2)[:300],
         )
+
+
+def check_hipdnn_auxiliaries(build, tmp, check, expect):
+    kernels = os.path.join(ROOT, "tests", "kernels")
+    base = os.path.join(tmp, "aux_case")
+    shutil.copytree(os.path.join(kernels, "rownorm"), os.path.join(base, "rownorm"))
+    shutil.copytree(
+        os.path.join(kernels, "gemm_blocks"), os.path.join(base, "gemm_blocks")
+    )
+    main_desc = os.path.join(base, "rownorm", "rownorm.jitkcd.json")
+    pristine = open(main_desc).read()
+
+    def run(auxiliaries, out):
+        desc = json.loads(pristine)
+        if auxiliaries is not None:
+            desc["hipdnn"]["auxiliaries"] = auxiliaries
+        json.dump(desc, open(main_desc, "w"), indent=2)
+        return jitkc(build, "hipdnn", main_desc, "-o", os.path.join(base, out))[0]
+
+    aux_path = "../gemm_blocks/gemm_blocks.jitkcd.json"
+    j = run([aux_path], "out")
+    out = os.path.join(base, "out")
+    bundle = os.path.join(out, "aux", "gemm_blocks")
+    copy = os.path.join(bundle, "gemm_blocks.jitkcd.json")
+    src = os.path.join(base, "gemm_blocks", "gemm_blocks.jitkcd.json")
+    check(
+        "aux: bundle written",
+        j.get("ok") is True
+        and os.path.isfile(copy)
+        and open(copy, "rb").read() == open(src, "rb").read()
+        and os.path.isfile(os.path.join(bundle, "gemm_blocks.jitkc"))
+        and os.path.isfile(os.path.join(bundle, "jitkc_modules", "digests.json")),
+        json.dumps(j)[:300],
+    )
+    kmd = json.load(open(os.path.join(out, "rownorm.kmd.json")))
+    kdp = json.load(open(os.path.join(out, "rownorm.kdp.json")))
+    want = json.dumps(
+        {"gemm_blocks": "aux/gemm_blocks/gemm_blocks.jitkcd.json"},
+        separators=(",", ":"),
+    )
+    check(
+        "aux: KMD field and every UKD names it",
+        any(f.get("name") == "jitkc_auxiliaries" for f in kmd.get("fields", []))
+        and kdp.get("kernelDescriptors")
+        and all(
+            u.get("metadata", {}).get("jitkc_auxiliaries") == want
+            for u in kdp["kernelDescriptors"]
+        ),
+        json.dumps(kdp.get("kernelDescriptors", [{}])[0])[:300],
+    )
+    r0, _ = jitkc(
+        build,
+        "compile",
+        src,
+        "--target",
+        "gfx1151",
+        "-o",
+        os.path.join(tmp, "auxk_src"),
+    )
+    r1, _ = jitkc(
+        build,
+        "compile",
+        copy,
+        "--target",
+        "gfx1151",
+        "--std-dir",
+        "/nonexistent",
+        "-o",
+        os.path.join(tmp, "auxk_bundle"),
+    )
+    check(
+        "aux: bundled copy compiles, same key",
+        r1.get("ok") is True
+        and r0.get("key") is not None
+        and r0.get("key") == r1.get("key"),
+        "%s %s" % (json.dumps(r0)[:150], json.dumps(r1)[:150]),
+    )
+    j = run(None, "out")
+    kdp = json.load(open(os.path.join(out, "rownorm.kdp.json")))
+    check(
+        "aux: dropped auxiliaries removed",
+        j.get("ok") is True
+        and not os.path.exists(os.path.join(out, "aux"))
+        and all(
+            "jitkc_auxiliaries" not in u.get("metadata", {})
+            for u in kdp["kernelDescriptors"]
+        ),
+    )
+    expect("aux: not an array", run(aux_path, "bad1"), False, None, "must be an array")
+    expect(
+        "aux: missing descriptor",
+        run(["../nope.jitkcd.json"], "bad2"),
+        False,
+        None,
+        "no descriptor",
+    )
+    expect(
+        "aux: named twice",
+        run([aux_path, aux_path], "bad3"),
+        False,
+        None,
+        "two auxiliaries",
+    )
+    expect(
+        "aux: own name",
+        run(["rownorm.jitkcd.json"], "bad4"),
+        False,
+        None,
+        "this descriptor's name",
+    )
+    open(main_desc, "w").write(pristine)
 
 
 def check_language(build, tmp, check, expect):

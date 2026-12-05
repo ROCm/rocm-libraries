@@ -193,6 +193,7 @@ The jitkc descriptor needs a `hipdnn` section. Its fields:
 | `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
 | `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
 | `behavior_notes` | Optional: the UED's behavior notes, copied as written (`runtime_compilation`, `supports_graph_capture`). An engine that compiles at plan build says `runtime_compilation`, so a caller who deselects that note does not get it |
+| `auxiliaries` | Optional: paths (relative to this descriptor) of the descriptors of auxiliary kernels the engine launches beside this one (a pre-pass, a transform, a reduction). Each ships as its own bundle (descriptor, kernel file, `jitkc_modules/`) in `<out>/aux/<name>/`, and every UKD names them in the KMD string field `jitkc_auxiliaries`: a JSON object `{name: "aux/<name>/<file>"}`, relative to the UKD's directory. Two auxiliaries with one name, one with this descriptor's name, or a kernel file outside its descriptor's directory is an error |
 | `numerical_notes` | Optional: the UED's numerical notes, copied as written (hipDNN's ten cuDNN names, such as `nondeterministic`, `tensor_core`). Present, even empty, it is the engine's claim; absent, the engine makes none. An unknown or repeated note in either list is an error, since hipDNN's loader would drop the engine |
 
 A descriptor may also name a per-target catalog file (`"catalog"` at the top level) that lists the variants to
@@ -203,7 +204,7 @@ hipDNN's descriptor loader keys each kernel by its **metadata tuple**: the value
 field's default when the UKD omits it. When two kernels that reach one device at the same arch tier carry the same
 tuple, the loader drops the whole engine. The UKDs of one KDP share its arch, so `jitkc hipdnn` fails, before it
 compiles or writes anything, when two UKDs of one KDP (AOT or JIT) carry the same tuple. The tuple here leaves
-out `jitkc_artifact` and `jitkc_descriptor`. This happens when `metadata_knobs` leaves out a knob that tells two
+out `jitkc_artifact` and `jitkc_descriptor` (`jitkc_auxiliaries` is one value for every UKD). This happens when `metadata_knobs` leaves out a knob that tells two
 variants apart: add that knob to the KMD. The report lists every such UKD under `failures`.
 
 ### Compile on demand (JIT)

@@ -297,6 +297,30 @@ def main():
 
     k = load(api, BASE)
     check(True, "base descriptor loads")
+    # Every key kb/language/descriptor.md documents for the hipdnn section loads (auxiliaries included).
+    load(
+        api,
+        mutate(
+            ["hipdnn"],
+            {
+                "engine": "test:x",
+                "sdk_version": "1.2.0",
+                "metadata_knobs": ["block"],
+                "catalog": [],
+                "behavior_notes": [],
+                "numerical_notes": [],
+                "auxiliaries": [],
+                "doc": "every documented key",
+                "symbols": {
+                    "graph_match": "a",
+                    "kernel_match": "b",
+                    "score": "c",
+                    "dispatch": "d",
+                },
+            },
+        ),
+    )
+    check(True, "every documented hipdnn key loads")
     for what, desc, needle in MUTATIONS:
         expect_error("rejects: " + what, lambda: load(api, desc), needle)
 

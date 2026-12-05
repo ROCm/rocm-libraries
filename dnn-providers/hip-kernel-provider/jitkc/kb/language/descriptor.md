@@ -167,7 +167,9 @@ Cartesian product; a catalog variant that fails the constraints is an error.
 All four symbols are required by `jitkc hipdnn`. Optional: `metadata_knobs` (the knob names that become KMD fields / UKD
 metadata; default all knobs), `behavior_notes` and `numerical_notes` (copied to the UED in hipDNN's vocabulary: a JIT-only
 engine says `runtime_compilation`; an exact engine claims `numerical_notes: []`; an unknown or repeated note is an
-error). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
+error), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
+descriptor: each ships as its own bundle in `<out>/aux/<name>/` and every UKD names them in the KMD field
+`jitkc_auxiliaries`, a JSON object `{name: path}`). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
 is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
 `jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
 provider compiles that vector instead of the metadata; the metadata may then hold only the KMD fields, for example
@@ -175,7 +177,7 @@ another producer's variant fields. AOT (`hsaco`) UKDs never carry `knobs`. The s
 functions in the provider until declarative graph matching exists.
 `engine` defaults to `jitkc:<name>`. One descriptor is one kernel and every code object holds one kernel: an
 operation with several launches (FlyDSL's decode + merge, RMSNorm-bwd partial + reduce) has one descriptor per launch,
-and the consumer ships one code object per kernel.
+and the consumer ships one code object per kernel; `auxiliaries` ships the other launches' descriptors with the engine.
 
 ## Artifact metadata (`<out>.json`, schema `jitkc.artifact/v0`)
 

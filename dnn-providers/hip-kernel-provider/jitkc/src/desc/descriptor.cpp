@@ -676,6 +676,7 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
                                "catalog",
                                "behavior_notes",
                                "numerical_notes",
+                               "auxiliaries",
                                "doc"},
                               "hipdnn");
            !e.empty())
