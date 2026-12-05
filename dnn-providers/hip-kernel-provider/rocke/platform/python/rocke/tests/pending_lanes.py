@@ -200,6 +200,14 @@ _BACKWARD_EXHAUSTIVE = (
     "pull-request tier; rocke_library_attention_bwd_comprehensive_pytest runs a "
     "covering sample of it"
 )
+_BACKWARD_DEBUG_CONFIG_DEVICE_CASES = (
+    "its device cases of the debug configuration run in no entry: "
+    "rocke_library_attention_bwd_cpu_pytest collects them (an unset "
+    "ROCKE_BWD_CONFIG selects every configuration) and deselects them "
+    "(-m 'not gpu'), and rocke_library_attention_bwd_gpu_pytest runs only the "
+    "shipped configuration (ROCKE_BWD_CONFIG=default); no tier runs the debug "
+    "configuration on a device yet"
+)
 _BACKWARD_DEVICE_TWINS = (
     "per-lever device twins of the backward kernel, left out of the attention "
     "backward GPU entry; they need a GPU run on gfx942 and gfx950 first"
@@ -836,6 +844,25 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
+    ),
+    *_waiting_tests(
+        _SCHEDULED_TIERS,
+        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
+        _LIBRARY,
+        "library/tests/test_attention_bwd_fwd_chain.py",
+        "test_chain_dropped_dead_row_select_gives_nan",
+        "test_chain_lse_in_log2_units_is_detected",
+        "test_frozen_fixture",
+        "test_lse_store_forward_chain",
+        "test_probe_forward_chain",
+    ),
+    *_waiting_tests(
+        _SCHEDULED_TIERS,
+        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
+        _LIBRARY,
+        "library/tests/test_attention_bwd_noatomic.py",
+        "test_slice_store_forms_agree",
+        "test_slices_pass_and_repeat_bitwise",
     ),
     *_waiting(
         _SCHEDULED_TIERS,
