@@ -267,6 +267,16 @@ TEST_F(IntegrationGpuGfx950BatchnormFwdTrainAot, TheDocumentedRefusalsAreNotOffe
                            DataType::HALF));
 }
 
+TEST_F(IntegrationGpuGfx950BatchnormFwdTrainAot, MisalignedBuffersAreRefusedAtExecute)
+{
+    misalignedBuffersAreRefusedAtExecute(makeCase("Guard",
+                                                  Form::TRAIN_RUNNING_SAVED,
+                                                  {32, 64, 28, 28},
+                                                  false,
+                                                  DataType::HALF,
+                                                  DataType::HALF));
+}
+
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx950BatchnormFwdTrainAot,
                          ::testing::ValuesIn(cases()),

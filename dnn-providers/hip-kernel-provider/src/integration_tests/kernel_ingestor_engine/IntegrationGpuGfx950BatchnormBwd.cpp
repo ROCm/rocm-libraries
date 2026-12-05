@@ -242,6 +242,12 @@ TEST_F(IntegrationGpuGfx950BatchnormBwdAot, TheDocumentedRefusalsAreNotOffered)
         "Huge", Form::BWD_SAVED, {2048, 2048, 8, 64}, true, DataType::HALF, DataType::HALF));
 }
 
+TEST_F(IntegrationGpuGfx950BatchnormBwdAot, MisalignedBuffersAreRefusedAtExecute)
+{
+    misalignedBuffersAreRefusedAtExecute(makeCase(
+        "Guard", Form::BWD_NOT_SAVED, {32, 64, 28, 28}, false, DataType::HALF, DataType::HALF));
+}
+
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx950BatchnormBwdAot,
                          ::testing::ValuesIn(cases()),

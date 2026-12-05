@@ -615,6 +615,42 @@ protected:
         }
     }
 
+    /// The launch guards: a plan the matcher admitted still refuses, at execute and without a
+    /// launch, an X pointer or a workspace that is not 16-byte aligned (the kernels' vector
+    /// accesses). The same plan runs with aligned buffers first.
+    void misalignedBuffersAreRefusedAtExecute(const BnCase& testCase)
+    {
+        auto built = buildBatchnormGraph(testCase);
+        ASSERT_EQ(tryBuild(*built.graph, {}), "");
+        hipdnn_test_sdk::utilities::GraphTensorBundle cpuBundle;
+        hipdnn_test_sdk::utilities::GraphTensorBundle gpuBundle;
+        std::vector<typename ServedEngineHarness<BnCase>::OutputTensor> outputs;
+        this->generateBundles(*built.graph, cpuBundle, gpuBundle, outputs);
+        int64_t workspaceSize = 0;
+        auto result = built.graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        // Room for an offset workspace pointer; nothing is launched through it.
+        hipdnn_data_sdk::utilities::Workspace workspace(static_cast<size_t>(workspaceSize) + 256);
+        auto* aligned = workspace.get();
+        ASSERT_EQ(reinterpret_cast<uintptr_t>(aligned) % 16, 0U);
+        auto pack = gpuBundle.toDeviceVariantPack();
+        result = built.graph->execute(this->_handle, pack, aligned);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
+
+        auto shifted = pack;
+        shifted[UID_X] = static_cast<char*>(pack.at(UID_X)) + 4;
+        result = built.graph->execute(this->_handle, shifted, aligned);
+        EXPECT_NE(result.code, ErrorCode::OK) << testCase.name << ": X 4 bytes past alignment";
+        if(workspaceSize > 0)
+        {
+            result = built.graph->execute(this->_handle, pack, static_cast<char*>(aligned) + 4);
+            EXPECT_NE(result.code, ErrorCode::OK)
+                << testCase.name << ": workspace 4 bytes past alignment";
+        }
+        ASSERT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
+    }
+
     /// Whether the engine offers @p graph at all (the other operations, the documented refusals).
     bool offered(const BuiltGraph& built)
     {
