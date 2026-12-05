@@ -122,7 +122,8 @@ four times the engine queries of the declaration without the SDPA facets (1.03 m
 0.26 million, 1,600 s against 470 s, for one RDNA engine at `--count 300`, measured before the
 `sbhd`, `qkv_packed` and `mla` facets and before `dtype` was weighted), and a lower
 `--per-combination` shortens it in proportion. The pipeline passes `--count 2000` per
-operation, and `--per-combination 150` for `sdpa_fwd` ([generate.md](generate.md), step 3).
+operation, and `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd` ([generate.md](generate.md),
+step 3).
 
 Without `--count` the forms come out in proportion to the combinations that can hold them
 (seed 0): `sdpa_bwd` 621-760 each of `plain`, `dropout`, `padded`, `bias`, `dbias`, `sink`
@@ -133,8 +134,9 @@ forms with fewer are declared with one scale (`inv_sqrt_d`), with fewer layouts 
 two, `paged`: `bshd` only) or with one mask (`alibi`: causal, top-left), so fewer combinations
 can hold a problem. With `--count` the cut takes each form evenly, as far as the first pass
 holds it: `sdpa_fwd` at `--count 2000 --per-combination 150` comes out at about a tenth each
-(176-207 rows, `paged` fewest, seed 1), and `sdpa_bwd` at `--count 2000` at 175-194 each but
-`alibi` (132, seed 1). `--form-floor` tops each form up to its count
+(176-207 rows, `paged` fewest, seed 1), and `sdpa_bwd` at about an eleventh each (174-189 rows,
+seeds 1 and 2). At the default 50 the backward's smaller first pass holds 132 and 176 of `alibi`
+(seeds 1 and 2) against 162-194 of the other forms. `--form-floor` tops each form up to its count
 regardless.
 
 Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 67200 combinations, 37240 of them able
