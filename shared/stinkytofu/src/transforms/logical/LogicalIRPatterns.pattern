@@ -317,3 +317,102 @@ ir pattern MovPropagation_F16_Mul {
     remove $mov_inst
   }
 }
+
+//===----------------------------------------------------------------------===//
+// gfx1250 logical-IR migration (Phase 4, stage 1): "faithful" activation fusion
+//
+// These families reproduce the CURRENT Python Activation.CombineInstructions /
+// FuseInstruction behaviour exactly (NOT the more aggressive families above),
+// so the production pipeline can wire ONLY these via
+// createLogicalPeepholePass({...names...}) and stay byte-identical while the
+// activation flip is moved earlier and the Python pass retired.
+//
+// Python does only two fusions, both IN-PLACE self-ops folding into the prior
+// producer:
+//   * add->fma: v_fma vR, a, b, c ; v_add vR, k, vR  =>  v_fma vR, a, b, c+k
+//   * mul->mul: v_mul vR, c1, a    ; v_mul vR, c2, vR =>  v_mul vR, c1*c2, a
+// The in-place constraint (SameValue on the self register) is what pins these to
+// the activation idiom and keeps them from matching non-activation epilogue math
+// (e.g. alpha/beta) when the pass runs function-wide before ToStinkyAsm.
+//
+// KNOWN stage-2 fidelity gaps (tracked, not yet encoded): Python's exact constant
+// values (the 1.0+1.0 gelu idiom), the sgpr-const multiplier path (mul by an sgpr
+// loaded via s_mov_b32), PK_F16, VMulF64, and the FindAssignAndUse positional
+// interference guard (approximated here by HasOneUse).
+//===----------------------------------------------------------------------===//
+
+ir pattern ActivationFaithfulAddFMA_F32 {
+  match {
+    $fma_inst = v_fma_f32 $fma_result, $a, $b, $fma_const
+    $add_inst = v_add_f32 $add_dst, $add_const, $fma_result
+  }
+  constraints {
+    HasOneUse($fma_result)        // FMA result consumed only by this ADD
+    SameValue($add_dst, $fma_result)  // in-place self-add (Python requires dst==fma)
+    IsConstant1($fma_const)           // Python rule-1 pins fma src2 == 1.0
+    IsConstant1($add_const)           // Python rule-1 pins add const == 1.0
+  }
+  rewrite {
+    $new_const = AddConstants($fma_const, $add_const)
+    $new_fma = v_fma_f32 $add_dst, $a, $b, $new_const
+    replace $fma_inst with $new_fma
+    remove $add_inst
+  }
+}
+
+ir pattern ActivationFaithfulAddFMA_F16 {
+  match {
+    $fma_inst = v_fma_f16 $fma_result, $a, $b, $fma_const
+    $add_inst = v_add_f16 $add_dst, $add_const, $fma_result
+  }
+  constraints {
+    HasOneUse($fma_result)
+    SameValue($add_dst, $fma_result)
+    IsConstant1($fma_const)           // Python rule-1 pins fma src2 == 1.0
+    IsConstant1($add_const)           // Python rule-1 pins add const == 1.0
+  }
+  rewrite {
+    $new_const = AddConstants($fma_const, $add_const)
+    $new_fma = v_fma_f16 $add_dst, $a, $b, $new_const
+    replace $fma_inst with $new_fma
+    remove $add_inst
+  }
+}
+
+ir pattern ActivationFaithfulMulMul_F32 {
+  match {
+    $mul_inst1 = v_mul_f32 $mul_result1, $mul_const1, $a
+    $mul_inst2 = v_mul_f32 $mul_result2, $mul_const2, $mul_result1
+  }
+  constraints {
+    HasOneUse($mul_result1)
+    SameValue($mul_result2, $mul_result1)  // in-place self-mul (Python requires dst==mul1)
+    IsConstant($mul_const1)
+    IsConstant($mul_const2)
+  }
+  rewrite {
+    $new_const = MulConstants($mul_const1, $mul_const2)
+    $new_mul = v_mul_f32 $mul_result2, $new_const, $a
+    replace $mul_inst1 with $new_mul
+    remove $mul_inst2
+  }
+}
+
+ir pattern ActivationFaithfulMulMul_F16 {
+  match {
+    $mul_inst1 = v_mul_f16 $mul_result1, $mul_const1, $a
+    $mul_inst2 = v_mul_f16 $mul_result2, $mul_const2, $mul_result1
+  }
+  constraints {
+    HasOneUse($mul_result1)
+    SameValue($mul_result2, $mul_result1)
+    IsConstant($mul_const1)
+    IsConstant($mul_const2)
+  }
+  rewrite {
+    $new_const = MulConstants($mul_const1, $mul_const2)
+    $new_mul = v_mul_f16 $mul_result2, $new_const, $a
+    replace $mul_inst1 with $new_mul
+    remove $mul_inst2
+  }
+}

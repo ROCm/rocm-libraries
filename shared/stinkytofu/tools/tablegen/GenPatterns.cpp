@@ -83,6 +83,8 @@ std::string PatternCodeGen::generateHeader(PatternType type) {
 #include <unordered_map>
 #include <vector>
 #include <memory>
+#include <string>
+#include <cstdio>
 
 namespace stinkytofu {
 namespace hlir_patterns {
@@ -123,6 +125,14 @@ public:
     struct MatchContext {
         const std::unordered_map<StinkyRegister, LogicalInstruction*>& defMap;
         const std::unordered_map<StinkyRegister, int>& useCount;
+        // gfx1250 logical-IR migration (stage-2): positional view for sequence-aware
+        // matching. defMap/useCount are register-keyed and collapse on the in-place
+        // self-ops that activation fusion targets (a register defined and read many
+        // times). order points at the pass's ordered instruction list and rootIndex
+        // is the position of the instruction passed to tryMatchAndRewrite, so matchers
+        // can reproduce Python Activation.FuseInstruction / FindAssignAndUse.
+        const std::vector<LogicalInstruction*>* order = nullptr;
+        size_t rootIndex = 0;
     };
 
     /// Result of a successful pattern match and rewrite
@@ -141,6 +151,44 @@ public:
     /// Get the name of this pattern (for debugging)
     virtual const char* getName() const = 0;
 };
+
+// gfx1250 logical-IR migration (stage-2): sequence-aware helpers reproducing Python
+// Activation.FindAssignAndUse for in-place self-op fusion. A register-keyed defMap /
+// useCount cannot represent a register that is defined and read repeatedly, so these
+// walk the ordered instruction list instead.
+
+// Nearest instruction strictly before consumerIdx that writes `reg`; -1 if none.
+static inline long findProducerIndexBefore(const PatternMatcher::MatchContext& ctx,
+                                           const StinkyRegister& reg, size_t consumerIdx) {
+    if (!ctx.order || consumerIdx == 0) return -1;
+    for (long i = static_cast<long>(consumerIdx) - 1; i >= 0; --i) {
+        for (const auto& d : (*ctx.order)[static_cast<size_t>(i)]->dests) {
+            if (d == reg) return i;
+        }
+    }
+    return -1;
+}
+
+// True when `reg` is neither reassigned nor read by any instruction strictly between
+// producerIdx and consumerIdx -- i.e. the consumer at consumerIdx is its single use
+// after the producer. This is the positional replacement for the global-useCount
+// HasOneUse, which is wrong on a non-SSA (self-op) stream. Mirrors Python's guard:
+// "cannot fuse if the rvalue is reassigned or the lvalue is used before the current".
+static inline bool isExclusiveSingleUse(const PatternMatcher::MatchContext& ctx,
+                                        const StinkyRegister& reg, long producerIdx,
+                                        size_t consumerIdx) {
+    if (!ctx.order || producerIdx < 0) return false;
+    for (size_t i = static_cast<size_t>(producerIdx) + 1; i < consumerIdx; ++i) {
+        LogicalInstruction* mid = (*ctx.order)[i];
+        for (const auto& d : mid->dests) {
+            if (d == reg) return false;  // reassigned before the consumer
+        }
+        for (const auto& s : mid->srcs) {
+            if (s == reg) return false;  // read by an instruction other than the consumer
+        }
+    }
+    return true;
+}
 
 )";
     } else  // PatternType::Peephole
@@ -345,6 +393,17 @@ std::string PatternCodeGen::generateMatchFunction(const Pattern& pattern, Patter
             } else if (constraint.function == "IsConstant") {
                 oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
                 oss << "            return std::nullopt;\n";
+            } else if (constraint.function == "IsConstant1") {
+                // gfx1250 logical-IR migration (stage-2): pin an operand to the
+                // literal 1.0, reproducing Python Activation.FuseInstruction's
+                // rule-1 guard (add const == 1 AND producer fma src2 == 1.0). A
+                // generic IsConstant would over-fuse non-1.0 add+fma pairs that
+                // Python leaves alone, diverging from the A/B baseline. Purely
+                // additive: no existing pattern uses IsConstant1, so emitted code
+                // for every current pattern is unchanged.
+                oss << "        if (!isConstant(" << constraint.args[0] << ") || getConstantValue("
+                    << constraint.args[0] << ") != 1.0)\n";
+                oss << "            return std::nullopt;\n";
             } else if (constraint.function == "SameValue") {
                 oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
                     << "))\n";
@@ -522,8 +581,11 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
     oss << "        LogicalInstruction* inst,\n";
     oss << "        const MatchContext& context) override\n";
     oss << "    {\n";
-    oss << "        const auto& defMap = context.defMap;\n";
-    oss << "        const auto& useCount = context.useCount;\n\n";
+    // NOTE: the HLIR matcher body is sequence-aware (gfx1250 logical-IR stage-2):
+    // producer lookup and single-use checks go through findProducerIndexBefore /
+    // isExclusiveSingleUse (which read context.order/rootIndex), so the register-keyed
+    // context.defMap / context.useCount are intentionally NOT bound here -- binding
+    // them would trip -Werror=unused-variable on every generated pattern.
 
     // We match the LAST instruction first (bottom-up matching)
     const auto& lastMatch = pattern.match.back();
@@ -563,11 +625,21 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
             // Find which operand from the last instruction references this instruction's result
             std::string resultVar = matchStmt.operands[0];  // First operand is destination
 
-            oss << "        // Find defining instruction for " << resultVar << "\n";
-            oss << "        auto defIt = defMap.find(" << resultVar << ");\n";
-            oss << "        if (defIt == defMap.end())\n";
+            // gfx1250 logical-IR migration (stage-2): sequence-aware producer lookup.
+            // A register-keyed defMap keeps only the LAST writer of a register, which
+            // is wrong for the in-place self-ops that activation fusion targets (vR is
+            // written repeatedly: vR = c0*vR; vR = c1*vR; ...). Walk back from the root
+            // to the NEAREST preceding writer of resultVar instead, matching Python
+            // FuseInstruction's positional producer. order/rootIndex come from the pass.
+            oss << "        // Find defining instruction for " << resultVar
+                << " (nearest preceding writer)\n";
+            oss << "        long " << matchStmt.instVar
+                << "_idx = findProducerIndexBefore(context, " << resultVar
+                << ", context.rootIndex);\n";
+            oss << "        if (" << matchStmt.instVar << "_idx < 0)\n";
             oss << "            return std::nullopt;\n";
-            oss << "        LogicalInstruction* " << matchStmt.instVar << " = defIt->second;\n\n";
+            oss << "        LogicalInstruction* " << matchStmt.instVar
+                << " = (*context.order)[static_cast<size_t>(" << matchStmt.instVar << "_idx)];\n\n";
 
             oss << "        // Check opcode: " << matchStmt.opcode << "\n";
             oss << "        if (" << matchStmt.instVar
@@ -595,13 +667,30 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
         oss << "        // Check constraints\n";
         for (const auto& constraint : pattern.constraints) {
             if (constraint.function == "HasOneUse") {
-                oss << "        {\n";
-                oss << "            auto it = useCount.find(" << constraint.args[0] << ");\n";
-                oss << "            if (it == useCount.end() || it->second != 1)\n";
-                oss << "                return std::nullopt;\n";
-                oss << "        }\n";
+                // gfx1250 logical-IR migration (stage-2): positional single-use check.
+                // Global useCount counts every read of a register across the whole block,
+                // so on the in-place self-op stream (the producer result is read by each
+                // self-op) it is always > 1 and HasOneUse would never hold. Reproduce
+                // Python FindAssignAndUse instead: the producer result must not be
+                // reassigned or read by anything strictly between its producer and the
+                // root consumer. findProducerIndexBefore locates the producer positionally.
+                oss << "        if (!isExclusiveSingleUse(context, " << constraint.args[0]
+                    << ", findProducerIndexBefore(context, " << constraint.args[0]
+                    << ", context.rootIndex), context.rootIndex))\n";
+                oss << "            return std::nullopt;\n";
             } else if (constraint.function == "IsConstant") {
                 oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
+                oss << "            return std::nullopt;\n";
+            } else if (constraint.function == "IsConstant1") {
+                // gfx1250 logical-IR migration (stage-2): pin an operand to the
+                // literal 1.0, reproducing Python Activation.FuseInstruction's
+                // rule-1 guard (add const == 1 AND producer fma src2 == 1.0). A
+                // generic IsConstant would over-fuse non-1.0 add+fma pairs that
+                // Python leaves alone, diverging from the A/B baseline. Purely
+                // additive: no existing pattern uses IsConstant1, so emitted code
+                // for every current pattern is unchanged.
+                oss << "        if (!isConstant(" << constraint.args[0] << ") || getConstantValue("
+                    << constraint.args[0] << ") != 1.0)\n";
                 oss << "            return std::nullopt;\n";
             } else if (constraint.function == "SameValue") {
                 oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
@@ -724,6 +813,51 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
     }
 
     oss << "\n";
+
+    // gfx1250 logical-IR migration (stage-2, design B-1): reproduce Python
+    // Activation.FuseInstruction's fused comment verbatim. The A/B asm gate
+    // (run-yaml.sh) compares comments, not just mnemonics, so a fused instruction
+    // whose comment differs from the Python baseline still diverges. Python builds
+    // a fresh instruction whose comment holds ONLY the fused suffix, so we
+    // OVERWRITE instToModify's comment (not append). Kept entirely in codegen and
+    // keyed by the faithful-family pattern name -- the shared PatternParser grammar
+    // is untouched and every other pattern is unaffected.
+    if (pattern.name == "ActivationFaithfulAddFMA_F32" ||
+        pattern.name == "ActivationFaithfulAddFMA_F16") {
+        oss << "        " << instToModify << "->comment = \" ( + 1 (fused))\";\n";
+    } else if (pattern.name == "ActivationFaithfulMulMul_F32" ||
+               pattern.name == "ActivationFaithfulMulMul_F16") {
+        // Python FuseInstruction rule 2:
+        //   formatting = " (fused %f)" if isinstance(param, float) else " (fused %d)"
+        //   newInst.comment += formatting % newValue
+        // where `param` is the PRODUCER's constant operand and newValue is the folded
+        // product. So the format specifier is chosen by the producer constant's TYPE
+        // (int -> %d, which truncates the product toward zero; float -> %f, 6 decimals),
+        // NOT by the product's own type. We reproduce that at runtime: foldedVar is the
+        // BuiltinCall result (the product) and paramVar is its first operand (the
+        // producer constant == Python's `param`). std::to_string(double) matches %f.
+        std::string foldedVar;
+        std::string paramVar;
+        for (const auto& stmt : pattern.rewrite) {
+            if (stmt.kind == RewriteStmt::Kind::BuiltinCall) {
+                foldedVar = stmt.lhs;
+                if (!stmt.operands.empty()) paramVar = stmt.operands[0];
+                break;
+            }
+        }
+        if (!foldedVar.empty() && !paramVar.empty()) {
+            oss << "        if (" << paramVar
+                << ".dataType == StinkyRegister::Type::LiteralInt) {\n";
+            oss << "            char __fusedBuf[64];\n";
+            oss << "            std::snprintf(__fusedBuf, sizeof(__fusedBuf), \" (fused %lld)\", "
+                << "static_cast<long long>(" << foldedVar << "));\n";
+            oss << "            " << instToModify << "->comment = __fusedBuf;\n";
+            oss << "        } else {\n";
+            oss << "            " << instToModify << "->comment = \" (fused \" + std::to_string("
+                << foldedVar << ") + \")\";\n";
+            oss << "        }\n";
+        }
+    }
 
     // Return result with instruction to remove
     oss << "        // Return result\n";

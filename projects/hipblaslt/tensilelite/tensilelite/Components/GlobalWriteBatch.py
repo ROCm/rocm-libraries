@@ -57,7 +57,11 @@ from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackD
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
+# Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave size,
+# so the front-end no longer hard-selects by WavefrontSize.
+from rocisa.instruction import SMovMask, SOrMask, SAndMask, SOrSaveExecMask, SBfmMask
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
+from ..ir import logical_region, maybe_logical_leaf
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
 # fused-A2A methods (from .Signature) to avoid a circular import at module load time
 # (Component.py does `from .Components import *`, which re-enters this module).
@@ -409,16 +413,16 @@ class GlobalWriteBatchWriter:
     return "globalWriteBatch (Atomic)" if self.atomic else "globalWriteBatch (Non atomic)"
 
   def getEdgeMovInstType(self):
-    return SMovB32 if self.wavelen == 32 else SMovB64
+    return SMovMask
 
   def getEdgeOrInstType(self):
-    return SOrB32 if self.wavelen == 32 else SOrB64
+    return SOrMask
 
   def getEdgeAndInstType(self):
-    return SAndB32 if self.wavelen == 32 else SAndB64
+    return SAndMask
 
   def getSOrSaveExecType(self):
-    return SOrSaveExecB32 if self.wavelen == 32 else SOrSaveExecB64
+    return SOrSaveExecMask
 
   @staticmethod
   def clsMaxNIter(kernel) -> int:
@@ -1197,6 +1201,14 @@ class GlobalWriteBatchWriter:
               if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
                 srcRegName = rh.getParams()[2].getCompleteRegName()
                 module.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
+              # epilogue [G] acc->arch resolve-then-flip (LB-1): the Holder is
+              # resolved above by replaceHolder on the rocisa inst (leaf-blind
+              # dynamic_cast), so lower the *resolved* inst to a LogicalLeaf here.
+              # maybe_logical_leaf is a no-op off region/gfx1250/trial; gated off
+              # subtile (which emits pure rocisa via str()).
+              if not self.kernel["UseSubtileImpl"]:
+                with logical_region("epilogueMulAlpha"):
+                  rh = maybe_logical_leaf(rh)
               module.add(rh)
 
 
@@ -1599,7 +1611,14 @@ class GlobalWriteBatchWriter:
         for vi in range(self.gwvw):
           # loop over registers within one scalar
           for rIdx in range(0, regsPerScalar):
-            module.add(replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx)))
+            # upstream refactored the staging-reg index into _epilogueStagingReg;
+            # keep the epilogue [G] acc->arch resolve-then-flip (LB-1) on top of it.
+            rh = replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx))
+            # see codeMulAlpha above.
+            if not self.kernel["UseSubtileImpl"]:
+              with logical_region("epilogueAccVgprRead"):
+                rh = maybe_logical_leaf(rh)
+            module.add(rh)
 
       if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
         self.parentWriter.states.c.startVgprValu = tmpStartVgprValuC
@@ -1684,6 +1703,10 @@ class GlobalWriteBatchWriter:
               if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
                 srcRegName = rh.getParams()[2].getCompleteRegName()
                 elementAlpha.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
+              # epilogue [G] acc->arch resolve-then-flip (LB-1): see codeMulAlpha above.
+              if not self.kernel["UseSubtileImpl"]:
+                with logical_region("epilogueMulAlpha"):
+                  rh = maybe_logical_leaf(rh)
               elementAlpha.add(rh)
             if interleaveAlpha:
               self._alphaPerElement[elementIdx] = elementAlpha
@@ -3766,7 +3789,7 @@ class GlobalWriteBatchWriter:
     # offset 0.  See Signature.py's FUSED_A2A_MAX_RANKS comment for why the S_BFM
     # width field bounds W to 31 and why that bound must not silently drift.
     maskReg  = sgpr(drainTmp) if self.wavelen == 32 else sgpr(drainTmp, 2)
-    maskInst = SBfmB32       if self.wavelen == 32 else SBfmB64
+    maskInst = SBfmMask
     module.add(maskInst(dst=maskReg, src0=sgpr(c3WSgpr), src1=0,
                         comment="fused-A2A: (1 << W) - 1, one lane per peer flag slot"))
     module.add(self.getEdgeMovInstType()(dst=EXEC(), src=maskReg,
