@@ -13,6 +13,7 @@ attention runbooks (internal prior art).
 | An MFMA that accumulates into the same destination as the previous MFMA (SrcC = previous vDst) forwards: back-to-back accumulation needs 0-2 waits | SOURCED(CDNA4 ISA, dependency table) |
 | An MFMA result read by VALU, memory or LDS instructions, or as SrcA/SrcB of another MFMA, has no forwarding path: 5, 8, 12 or 20 independent instructions (or `s_nop`) between them, for 8-, 16-, 32- and 64-cycle atoms | SOURCED(CDNA4 ISA, dependency table) |
 | VALU write then MFMA read: 2 waits. VALU writes an SGPR then a vector memory instruction reads it: 5 waits, **not checked by hardware**. `v_cmpx` writes EXEC then MFMA: 4 waits | SOURCED(CDNA4 ISA, dependency table) |
+| A loop with an `s_nop` per MFMA above about 0.5 places consumers inside the hazard window of the MFMA they read: the compiler pads the gap with `s_nop`. Interleave the next MFMA group's independent work, or order the jkl code so an accumulator is read one group later. One ported matrix kernel had 266-291 `s_nop` where its C original has 52-54, with no measured time cost | VERIFIED(compiler, gfx942); time cost UNVERIFIED |
 | Consequence: a softmax that reads the score accumulator straight after the QK MFMA stalls 8-12 slots per dependent read unless independent MFMAs (the previous tile's PV, another score block) are scheduled into the gap. The compiler inserts the waits; hand-placed schedules and inline assembly must respect them | derived from the rows above |
 
 ## Matrix operand packing
@@ -58,6 +59,12 @@ attention runbooks (internal prior art).
 |---|---|
 | gfx90a, gfx942 and gfx950 have `v_pk_fma_f32`: two f32 fmas per lane in one VALU issue. `jitkc.fma` on `vec<f32,2>` operands (or `std.math.fma2`) always becomes it. Scalar f32 fmas become it only when LLVM's SLP vectorizer pairs them: it does for small isomorphic chains, and declined for most of a 3x3x3 direct-conv inner loop whose weights come from scalar loads (108 of 756 FMA instructions packed) | VERIFIED(compiler, gfx942 LLVM 24) |
 | Pair the accumulators explicitly: two output channels, or two output columns, that share one operand (`acc2 = math.fma2(x, jitkc.vec(w0, w1), acc2)`). In that direct conv every FMA became packed (432 `v_pk_fma_f32`, no scalar fma): VALU instructions -25%, +11 VGPRs. Targets without the instruction get two scalar fmas from the same code | VERIFIED(compiler, gfx942 LLVM 24); timing UNVERIFIED |
+
+## Wait counters
+
+| Fact | Label |
+|---|---|
+| gfx9 counts vector-memory stores in `vmcnt` (there is no `vscnt`): a wait for loads issued before some stores becomes `vmcnt(<number of younger stores>)` only when the compiler can count them statically, and `vmcnt(0)` otherwise, which also waits for the stores. In a rolled loop that stores a finished tile and then loads the next, the counts merged at the loop header force `vmcnt(0)`. Issue the stores after the next loads have been consumed (written to LDS), or unroll by two so the counts are static. One grouped-conv rows kernel ran at 0.57x its C original's speed with matching loads, MFMAs and barriers; the waits were the difference found | SOURCED(ISA reference); compiler and timing VERIFIED on one kernel family (gfx942) |
 
 ## Registers
 

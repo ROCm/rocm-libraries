@@ -100,6 +100,9 @@ Implicit GEMM costs ~15-20 extra VGPRs for coordinate math and reached ~60-65% o
 - Decode the output coordinate (n, p, q) once per tile, put the filter tap (r, s) in the outer loop and C in the
   inner loop so each tap's input row is a contiguous NHWC run; carry addresses across iterations instead of
   recomputing.
+- Decode coordinates once per tile and advance them incrementally inside the loop. `std.index` divisors are for
+  per-tile decode: a step loop that decodes its step with them pays a `s_mul_hi_u32` sequence per divisor per
+  iteration (8 per iteration in one narrow-channel kernel whose C original had none).
 - Padding: zero the out-of-bounds input in registers (select on the validity predicate) before the prologue hook
   (fusion.md).
 - Everything from `gemm-wmma.md` applies: LDS staging with padding, one barrier per K step, wave count.
