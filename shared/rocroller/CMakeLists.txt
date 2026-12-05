@@ -201,7 +201,7 @@ if(ROCROLLER_ENABLE_YAML_CPP)
             FetchContent_Declare(
                 yaml_cpp
                 GIT_REPOSITORY https://github.com/jbeder/yaml-cpp.git
-                GIT_TAG 0.8.0
+                GIT_TAG yaml-cpp-0.9.0 # 56e3bb550c91fd7005566f19c079cb7a503223cf
             )
             FetchContent_MakeAvailable(yaml_cpp)
         endblock()
