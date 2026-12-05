@@ -223,7 +223,7 @@ def tdmStoreWorkspaceBypassReason(state):
   With TDMStoreInst the TDM block also stores the GSU>1 pass of a MultipleBuffer kernel, at GlobalSplitU=-1 or at a
   static GlobalSplitU > 1 (tdmStoreRejectReason), and the
   parallel-reduction copy of a StreamK kernel, which globalWriteElements generates as a static-grid MultipleBuffer
-  pass: each workgroup stages its tile of its GSU slice in the fp32 compute type and stores it at SrdD, which
+  pass: each workgroup stages its tile of its GSU slice in the compute type and stores it at SrdD, which
   computeStoreSrdStartCommon moves to the slice, with the strides of D, which the host sets to the workspace's. The
   pass stores no beta*C, which the PostGSU kernel adds, so the block loads no C. The PostGSU kernel reads the slices
   after this kernel ends. A GSU MultipleBuffer kernel is not persistent, so its flush emits no wait for the store: the
@@ -251,8 +251,9 @@ def tdmStoreWorkspaceBypassReason(state):
     slice, which is what the block stores for the copy.
   - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
     stage every element at an LDS offset fixed at code generation and store the tile once, after the last batch.
-  - A compute type other than fp32: the staging, the pad and the descriptors of the workspace block are built for the
-    4-byte partials of a MultipleBuffer workspace.
+  - A compute type of other than 4 bytes: the staging, the pad and the descriptors of the workspace block are built for
+    the 4-byte partials of a MultipleBuffer workspace. The block moves their bits without converting them, so an int32
+    workspace goes through it like an fp32 one.
   - Workspace vectors the staging cannot write whole (tdmStoreWorkspaceVectorBypassReason, asked once the widths are
     final).
 
@@ -270,8 +271,8 @@ def tdmStoreWorkspaceBypassReason(state):
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
   pt = state["ProblemType"]
-  if not pt["ComputeDataType"].isSingle():
-    return "the workspace TDM block is built for fp32 partials"
+  if int(pt["ComputeDataType"].numBytes()) != 4:
+    return "the workspace TDM block is built for 4-byte partials"
   if isPersistentDataParallel(state):
     return "a DataParallel kernel writes no workspace"
   if isPersistent(state):

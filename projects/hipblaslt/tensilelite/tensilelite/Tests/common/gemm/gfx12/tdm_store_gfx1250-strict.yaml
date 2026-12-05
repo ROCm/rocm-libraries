@@ -841,3 +841,45 @@ BenchmarkProblems:
           - Exact: [256, 125, 1, 512]
           - Exact: [254, 125, 1, 512]
           - Exact: [511, 509, 2, 128, 520, 520, 128, 128]
+  ########################################
+  # int8 D from int32 accumulators at GlobalSplitU=-1 MultipleBuffer: the GSU>1 pass writes int32
+  # partials, whose bits the workspace TDM block stages and stores as it does fp32 ones, one TDM
+  # block in place of the workspace store cascade. MIWaveTile0 1, 2, 4 and 8 give store vector widths
+  # 1, 2, 4 and 8, workspace vectors of 4, 8, 16 and 32 bytes. K is large enough for the GSU>1 path.
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: i8
+      DestDataType: i8
+      ComputeDataType: i
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 1, 2, 2, 2]
+          - [16, 16, 64, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 64, 1, 1, 4, 2, 2, 2]
+          - [16, 16, 64, 1, 1, 8, 2, 2, 2]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchGlobalRead: [2]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [127, 127, 1, 4096]
+          - Exact: [128, 125, 2, 8192, 136, 136, 8192, 8192]

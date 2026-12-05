@@ -14,15 +14,19 @@ _DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
 _GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml")
            for index, _ in config_harness.benchmark_problem_fingerprints(_DIR / config)]
 # The groups that list one MatrixInstruction per vector width: bf16 D and int8 D, and the fp32 workspace of a GSU
-# MultipleBuffer kernel, at GlobalSplitU=-1 and at a static GlobalSplitU, and of the StreamK partial tiles.
+# MultipleBuffer kernel, at GlobalSplitU=-1 and at a static GlobalSplitU, and of the StreamK partial tiles, and the
+# int32 workspace of an int8 GEMM at GlobalSplitU=-1.
 _WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), ("tdm_store_gfx1250.yaml", 16),
-                 ("tdm_store_gfx1250.yaml", 18), ("tdm_store_gfx1250.yaml", 21), ("tdm_store_beta_gfx1250.yaml", 0),
-                 ("tdm_store_beta_gfx1250.yaml", 3)}
+                 ("tdm_store_gfx1250.yaml", 18), ("tdm_store_gfx1250.yaml", 21), ("tdm_store_gfx1250.yaml", 23),
+                 ("tdm_store_beta_gfx1250.yaml", 0), ("tdm_store_beta_gfx1250.yaml", 3)}
 # A buffer_store of a MultipleBufferSingleKernel workspace slot, which TDMStoreInst keeps.
 _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 # The groups of a static GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store, which TDMStoreInst takes
 # for the final-D store of its GSU == 1 path and of its PostGSU kernel.
 _WORKSPACE_ON_BUFFER_STORE_GROUPS = {("tdm_store_gfx1250.yaml", 22)}
+# The groups whose GSU>1 pass writes a workspace of another compute type than fp32, which the TDM block takes: every
+# kernel stores its workspace, MB, as one TDM block.
+_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23)}
 
 
 @pytest.mark.parametrize("config, index", _GROUPS, ids=["%s:%u" % group for group in _GROUPS])
@@ -79,6 +83,12 @@ def test_every_tdm_store_configuration_generates(config, index):
       assert kernel["GlobalSplitU"] > 1 and not kernel.get("_TDMStoreWorkspace"), (config, index, name)
       assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], (config, index, name, stores[("MB", "0")])
       assert all(stores[("GSU1", beta)]["tdm"] for beta in "01"), (config, index, name)
+    # The occupancy guard may keep the 4-byte workspace of a larger tile of 1-byte D on buffer_store.
+    if (config, index) in _WORKSPACE_TDM_GROUPS and kernel.get("_TDMStoreWorkspace"):
+      workspace = [block for key, block in _stores(source).items() if key[0].split("_")[-1] == "MB" and key[1] == "0"]
+      assert workspace and all(len(block["then"]) == 1 and block["tdm"] == block["then"] for block in workspace), \
+        (config, index, name)
+  assert (config, index) not in _WORKSPACE_TDM_GROUPS or any(k.get("_TDMStoreWorkspace") for k in kernels), (config, index)
   assert not workspaceOnBufferStore or postGSU
   for name, source in postGSU:
     assert name.endswith(TDM_STORE_INST_SUFFIX) and "tensor_store_from_lds" in source, (config, index, name)
