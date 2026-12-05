@@ -408,7 +408,7 @@ protected:
     {
         // A case that forced a capacity must not leave it for the next. A skipped case (no
         // device, or the engine does not ship for it) forced none.
-        if(!this->IsSkipped())
+        if(!::testing::Test::IsSkipped())
         {
             EXPECT_EQ(detail::setProviderBatchnormResidentCtas(0), "");
         }
@@ -551,7 +551,7 @@ protected:
             knobs.emplace_back(GEOM_RANK_KNOB, geomRank);
         }
         recorder.clearLogs();
-        const auto error = tryBuild(*built.graph, knobs);
+        auto error = tryBuild(*built.graph, knobs);
         if(!error.empty())
         {
             return error;
@@ -569,7 +569,7 @@ protected:
     {
         ASSERT_EQ(detail::setProviderBatchnormResidentCtas(testCase.residentCtas), "");
         {
-            auto built = buildBatchnormGraph(testCase);
+            const auto built = buildBatchnormGraph(testCase);
             ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*built.graph));
         }
         const ScopedPluginLogCapture capture(this);
@@ -645,10 +645,10 @@ protected:
     {
         testCase.epsilon = 0.25;
         testCase.momentum = 0.3;
-        auto baked = buildBatchnormGraph(testCase);
+        const auto baked = buildBatchnormGraph(testCase);
         ASSERT_EQ(tryBuild(*baked.graph, {}), "");
         testCase.runtimeScalars = true;
-        auto built = buildBatchnormGraph(testCase);
+        const auto built = buildBatchnormGraph(testCase);
         ASSERT_EQ(tryBuild(*built.graph, {}), "");
         hipdnn_test_sdk::utilities::GraphTensorBundle cpuBundle;
         hipdnn_test_sdk::utilities::GraphTensorBundle gpuBundle;
@@ -667,7 +667,7 @@ protected:
             ASSERT_GT(workspaceSize, 0) << testCase.name << ": the plan uses no workspace";
         }
         // Room for an offset workspace pointer; nothing is launched through it.
-        hipdnn_data_sdk::utilities::Workspace workspace(
+        const hipdnn_data_sdk::utilities::Workspace workspace(
             static_cast<size_t>(std::max(workspaceSize, bakedWorkspaceSize)) + 256);
         auto* aligned = workspace.get();
         ASSERT_EQ(reinterpret_cast<uintptr_t>(aligned) % 16, 0U);
@@ -690,7 +690,7 @@ protected:
         }
         const auto execute
             = [&](Graph& graph, std::unordered_map<int64_t, void*> buffers, void* ws) {
-                  const auto status = graph.execute(this->_handle, buffers, ws);
+                  auto status = graph.execute(this->_handle, buffers, ws);
                   EXPECT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
                   return status;
               };
@@ -699,7 +699,7 @@ protected:
             std::vector<std::vector<unsigned char>> bytes;
             for(const auto& output : outputs)
             {
-                auto& tensor = gpuBundle.tensors.at(output.uid);
+                const auto& tensor = gpuBundle.tensors.at(output.uid);
                 bytes.emplace_back(tensor->elementSpace() * tensor->elementSize());
                 EXPECT_EQ(hipMemcpy(bytes.back().data(),
                                     pack.at(output.uid),
@@ -779,7 +779,7 @@ protected:
         std::set<std::string> served;
         for(const auto& family : Traits::families())
         {
-            auto built = buildBatchnormGraph(testCase);
+            const auto built = buildBatchnormGraph(testCase);
             if(tryBuild(*built.graph, {KnobSetting(KERNEL_FAMILY_KNOB, familyOrdinal(family))})
                    .empty())
             {

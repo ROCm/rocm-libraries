@@ -96,7 +96,11 @@ constexpr PackSymbols BWD{"hipkernel:Gfx950BatchnormBwdAot",
 
 const PackSymbols& packOf(bn::Op op)
 {
-    return op == bn::Op::INFER ? INFER : (op == bn::Op::FWD_TRAIN ? FWD_TRAIN : BWD);
+    if(op == bn::Op::INFER)
+    {
+        return INFER;
+    }
+    return op == bn::Op::FWD_TRAIN ? FWD_TRAIN : BWD;
 }
 
 using namespace kie::batchnorm_aot_test::graphs;
@@ -187,7 +191,7 @@ TEST(TestGfx950BatchnormAotGraphMatcher, FoldsRankThreeAndFiveIntoHeightAndWidth
 {
     for(const auto layout : {bn::Layout::NCHW, bn::Layout::NHWC})
     {
-        auto p = problem(bn::Op::FWD_TRAIN, layout);
+        const auto p = problem(bn::Op::FWD_TRAIN, layout);
         auto ncl = p;
         ncl.h = 1;
         ncl.w = 37;
@@ -195,14 +199,14 @@ TEST(TestGfx950BatchnormAotGraphMatcher, FoldsRankThreeAndFiveIntoHeightAndWidth
         ASSERT_TRUE(bound);
         EXPECT_EQ(*bound, problemValues(ncl));
         auto ncdhw = p;
-        ncdhw.h = 3 * 5;
+        ncdhw.h = int64_t{3} * 5;
         ncdhw.w = 7;
         bound = boundProblem(FWD_TRAIN, graphOf(ncdhw, {8, 64, 3, 5, 7}));
         ASSERT_TRUE(bound);
         EXPECT_EQ(*bound, problemValues(ncdhw));
     }
     // Rank 2 and 6 are outside the contract.
-    auto p = problem(bn::Op::INFER);
+    const auto p = problem(bn::Op::INFER);
     EXPECT_FALSE(accepts(graphOf(p, {8, 64})));
     EXPECT_FALSE(accepts(graphOf(p, {8, 64, 2, 2, 2, 2})));
 }
@@ -263,11 +267,13 @@ TEST(TestGfx950BatchnormAotGraphMatcher, RefusesEverythingOutsideTheGraphContrac
     auto wave32 = gfx950Properties();
     wave32.warpSize = 32;
     EXPECT_FALSE(matchesGraph(FWD_TRAIN, fixtureOf(base(), wave32).context()));
-    std::vector<std::pair<std::string, std::function<void(BnGraph&)>>> refusals{
+    const std::vector<std::pair<std::string, std::function<void(BnGraph&)>>> refusals{
         {"two nodes", [](BnGraph& g) { g.nodeCount = 2; }},
         {"half compute", [](BnGraph& g) { g.compute = data_objects::DataType::HALF; }},
         {"unpacked x",
-         [](BnGraph& g) { g.tensors[X].strides = {64 * 14 * 14 * 2, 14 * 14, 14, 1}; }},
+         [](BnGraph& g) {
+             g.tensors[X].strides = {int64_t{64} * 14 * 14 * 2, int64_t{14} * 14, 14, 1};
+         }},
         {"y in another layout",
          [](BnGraph& g) {
              g.tensors[Y].strides = packedStrides(g.tensors[Y].dims, bn::Layout::NHWC);
@@ -458,8 +464,8 @@ template <typename Vectors>
 std::vector<KernelDefinition>
     catalogPack(const PackSymbols& pack, std::string_view dtype, uint8_t id)
 {
-    std::vector<std::string_view> stringFields(Vectors::STRING_FIELDS.begin(),
-                                               Vectors::STRING_FIELDS.end());
+    const std::vector<std::string_view> stringFields(Vectors::STRING_FIELDS.begin(),
+                                                     Vectors::STRING_FIELDS.end());
     std::vector<KernelDefinition> kernels;
     for(const auto& entry : support::catalog(Vectors::catalogInstances(), dtype))
     {
@@ -643,7 +649,7 @@ TEST(TestGfx950BatchnormAotKernelMatcher, ABackwardInstanceNeedsItsHelpersInItsO
     const ResidentCtas capacity(2048);
     // The fp16 backward catalog without its helpers: no primary that launches one serves.
     // The fused-statistics kernels launch none, so they still serve.
-    auto kernels = catalogPack<BwdVectors>(BWD, "fp16", 0x40);
+    const auto kernels = catalogPack<BwdVectors>(BWD, "fp16", 0x40);
     std::vector<KernelDefinition> primaries;
     std::vector<KernelDefinition> fused;
     for(const auto& kernel : kernels)

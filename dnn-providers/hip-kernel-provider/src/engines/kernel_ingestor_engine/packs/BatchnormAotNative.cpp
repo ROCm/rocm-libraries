@@ -432,7 +432,7 @@ std::optional<bn::OutDtype> outDtypeOf(data_objects::DataType x, data_objects::D
 
 bool noPeerStats(const flatbuffers::Vector<int64_t>* peers)
 {
-    return peers == nullptr || peers->size() == 0;
+    return peers == nullptr || peers->empty();
 }
 
 /// Inference: X, mean, variance or inverse std, scale, bias -> Y (and epsilon for the
@@ -473,10 +473,7 @@ std::optional<MatchedProblem> matchInference(const MatchContext& context,
     b[operandSlot("bias")] = attributes.bias_tensor_uid();
     b[operandSlot("mean")] = attributes.mean_tensor_uid();
     b[operandSlot(statForm == bn::StatForm::INV_VAR ? "inv_variance" : "variance")] = statUid;
-    if(epsUid)
-    {
-        b[EPS_SLOT] = *epsUid;
-    }
+    b[EPS_SLOT] = epsUid;
     return matched;
 }
 
@@ -563,16 +560,16 @@ std::optional<MatchedProblem> matchFwdTrain(const MatchContext& context,
     b[EPS_SLOT] = attributes.epsilon_tensor_uid();
     if(hasRunning)
     {
-        b[operandSlot("running_mean_in")] = *running[0];
-        b[operandSlot("running_var_in")] = *running[1];
-        b[operandSlot("running_mean_out")] = *running[2];
-        b[operandSlot("running_var_out")] = *running[3];
-        b[MOMENTUM_SLOT] = *running[4];
+        b[operandSlot("running_mean_in")] = running[0];
+        b[operandSlot("running_var_in")] = running[1];
+        b[operandSlot("running_mean_out")] = running[2];
+        b[operandSlot("running_var_out")] = running[3];
+        b[MOMENTUM_SLOT] = running[4];
     }
     if(saved)
     {
-        b[operandSlot("saved_mean")] = *mean;
-        b[operandSlot("saved_inv_variance")] = *invVariance;
+        b[operandSlot("saved_mean")] = mean;
+        b[operandSlot("saved_inv_variance")] = invVariance;
     }
     return matched;
 }
@@ -627,8 +624,8 @@ std::optional<MatchedProblem> matchBwd(const MatchContext& context,
     b[operandSlot("dbias")] = attributes.dbias_tensor_uid();
     if(matched.problem.saved)
     {
-        b[operandSlot("saved_mean")] = *mean;
-        b[operandSlot("saved_inv_variance")] = *invVariance;
+        b[operandSlot("saved_mean")] = mean;
+        b[operandSlot("saved_inv_variance")] = invVariance;
     }
     return matched;
 }
@@ -1241,8 +1238,8 @@ public:
         , _steps(std::move(steps))
         , _regions(std::move(regions))
         , _memsets(std::move(memsets))
-        , _eps(std::move(eps))
-        , _momentum(std::move(momentum))
+        , _eps(eps)
+        , _momentum(momentum)
     {
     }
 
@@ -1490,19 +1487,19 @@ public:
                 case bn::ArgKind::BUF:
                 {
                     void* ptr = pointers[operandSlot(arg.ref)];
-                    std::memcpy(slot, &ptr, sizeof(ptr));
+                    std::memcpy(slot, static_cast<const void*>(&ptr), sizeof(ptr));
                     break;
                 }
                 case bn::ArgKind::NUL:
                 {
                     void* ptr = nullptr;
-                    std::memcpy(slot, &ptr, sizeof(ptr));
+                    std::memcpy(slot, static_cast<const void*>(&ptr), sizeof(ptr));
                     break;
                 }
                 case bn::ArgKind::WS:
                 {
                     void* ptr = region(arg.ref).first;
-                    std::memcpy(slot, &ptr, sizeof(ptr));
+                    std::memcpy(slot, static_cast<const void*>(&ptr), sizeof(ptr));
                     break;
                 }
                 case bn::ArgKind::INT:

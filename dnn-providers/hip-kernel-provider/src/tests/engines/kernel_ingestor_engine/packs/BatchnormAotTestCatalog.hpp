@@ -88,7 +88,7 @@ std::vector<Entry> catalog(const CatalogInstances& instances, std::string_view d
         {
             continue;
         }
-        auto fields = parseFields(entry.fields);
+        const auto fields = parseFields(entry.fields);
         out.push_back({entry.label, fields, bn::parseInstance(fields)});
     }
     return out;
@@ -98,7 +98,7 @@ std::vector<Entry> catalog(const CatalogInstances& instances, std::string_view d
 /// the pack does not hold has none, as in the native pack.
 inline bn::LabelOf labelsOf(const std::vector<Entry>& entries)
 {
-    auto labels = std::make_shared<std::map<bn::Instance, std::string>>();
+    const auto labels = std::make_shared<std::map<bn::Instance, std::string>>();
     for(const auto& entry : entries)
     {
         if(entry.instance)
@@ -147,7 +147,8 @@ inline std::string describe(const bn::Problem& p)
            + " dtype=" + std::string(bn::nameOf(bn::DTYPE_NAMES, p.dtype))
            + " out=" + std::string(bn::nameOf(bn::OUT_NAMES, p.outDtype))
            + " stat=" + std::to_string(static_cast<int>(p.statForm))
-           + " running=" + std::to_string(p.running) + " saved=" + std::to_string(p.saved);
+           + " running=" + std::to_string(static_cast<int>(p.running))
+           + " saved=" + std::to_string(static_cast<int>(p.saved));
 }
 
 /// The plans' fold the vectors' ServedRow.digest holds: FNV-1a 64 over each served plan's

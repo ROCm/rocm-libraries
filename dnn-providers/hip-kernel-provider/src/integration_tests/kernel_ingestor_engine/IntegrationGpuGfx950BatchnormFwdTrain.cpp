@@ -231,7 +231,7 @@ TEST_F(IntegrationGpuGfx950BatchnormFwdTrainAot, EveryFamilyOfTheCatalogServesSo
 TEST_F(IntegrationGpuGfx950BatchnormFwdTrainAot, TheDocumentedRefusalsAreNotOffered)
 {
     const auto expectRefused = [this](const BnCase& testCase) {
-        auto built = buildBatchnormGraph(testCase);
+        const auto built = buildBatchnormGraph(testCase);
         EXPECT_FALSE(offered(built)) << testCase.name << " must not be offered";
     };
     const std::vector<int64_t> dims{2, 16, 8, 8};

@@ -95,9 +95,12 @@ inline std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bn::
 
 inline data_objects::DataType graphDtype(bn::Dtype dtype)
 {
-    return dtype == bn::Dtype::FP16 ? data_objects::DataType::HALF
-                                    : (dtype == bn::Dtype::BF16 ? data_objects::DataType::BFLOAT16
-                                                                : data_objects::DataType::FLOAT);
+    if(dtype == bn::Dtype::FP16)
+    {
+        return data_objects::DataType::HALF;
+    }
+    return dtype == bn::Dtype::BF16 ? data_objects::DataType::BFLOAT16
+                                    : data_objects::DataType::FLOAT;
 }
 
 /// One batchnorm node and its tensors, editable before it is built.
@@ -229,20 +232,18 @@ inline flatbuffers::FlatBufferBuilder build(const BnGraph& graph)
             valueType = data_objects::TensorValue::Float32Value;
             value = builder.CreateStruct(host).Union();
         }
-        tensors.push_back(data_objects::CreateTensorAttributesDirect(
-            builder,
-            uid,
-            "t",
-            tensor.dtype,
-            &tensor.strides,
-            &tensor.dims,
-            tensor.isVirtual,
-            valueType,
-            value,
-            tensor.runtimeScalar,
-            tensor.raggedOffsetUid ? flatbuffers::Optional<int64_t>(*tensor.raggedOffsetUid)
-                                   : flatbuffers::nullopt,
-            tensor.alignment));
+        tensors.push_back(data_objects::CreateTensorAttributesDirect(builder,
+                                                                     uid,
+                                                                     "t",
+                                                                     tensor.dtype,
+                                                                     &tensor.strides,
+                                                                     &tensor.dims,
+                                                                     tensor.isVirtual,
+                                                                     valueType,
+                                                                     value,
+                                                                     tensor.runtimeScalar,
+                                                                     tensor.raggedOffsetUid,
+                                                                     tensor.alignment));
     }
     const auto opt = [&graph](bool present, const std::string& field, int64_t uid) {
         return present ? flatbuffers::Optional<int64_t>(graph.uid(field, uid))
@@ -316,6 +317,7 @@ inline flatbuffers::FlatBufferBuilder build(const BnGraph& graph)
         break;
     }
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    nodes.reserve(graph.nodeCount);
     for(unsigned int i = 0; i < graph.nodeCount; ++i)
     {
         nodes.push_back(

@@ -396,8 +396,8 @@ inline std::vector<Kind> helperKinds(Op op)
         {
             kinds.push_back(kind);
         }
-        kinds.push_back({Family::SPLIT, Mode::TRAIN, Role::REDUCE});
-        kinds.push_back({Family::NHWC, Mode::TRAIN, Role::REDUCE});
+        kinds.emplace_back(Family::SPLIT, Mode::TRAIN, Role::REDUCE);
+        kinds.emplace_back(Family::NHWC, Mode::TRAIN, Role::REDUCE);
         return kinds;
     }
     }
@@ -1268,8 +1268,11 @@ enum class NhwcVariant
 
 inline NhwcVariant nhwcVariant(Role role)
 {
-    return role == Role::INFER ? NhwcVariant::INFER
-                               : (role == Role::FUSED ? NhwcVariant::FUSED : NhwcVariant::SPLIT);
+    if(role == Role::INFER)
+    {
+        return NhwcVariant::INFER;
+    }
+    return role == Role::FUSED ? NhwcVariant::FUSED : NhwcVariant::SPLIT;
 }
 
 /// nhwc_admits.
@@ -1840,7 +1843,7 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, std::string(REASON_GEOM_RANK)};
         }
-        return {Geometry{*pick, std::nullopt, std::nullopt}, ""};
+        return {Geometry{pick, std::nullopt, std::nullopt}, ""};
     }
     case Family::NHWC:
     {
@@ -1854,7 +1857,7 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, std::string(REASON_GEOM_RANK)};
         }
-        return {Geometry{std::nullopt, *pick, std::nullopt}, ""};
+        return {Geometry{std::nullopt, pick, std::nullopt}, ""};
     }
     case Family::RO:
     default:
@@ -1874,7 +1877,7 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, std::string(REASON_GEOM_RANK)};
         }
-        return {Geometry{std::nullopt, std::nullopt, *pick}, ""};
+        return {Geometry{std::nullopt, std::nullopt, pick}, ""};
     }
     }
 }
@@ -1984,7 +1987,7 @@ inline std::optional<std::pair<std::vector<Step>, int64_t>>
             {
                 return std::nullopt;
             }
-            return std::make_pair(std::move(steps), 4 * 2 * c * plan.splits);
+            return std::make_pair(std::move(steps), int64_t{4} * 2 * c * plan.splits);
         }
         if(!push(instance, grid, instance.blockSize, stepValues))
         {
@@ -2028,7 +2031,7 @@ inline PlanResult instancePlan(const Instance& instance,
                                const CapacityOf& capacityOf)
 {
     using namespace detail;
-    if(auto why = instanceError(instance, op, target); !why.empty())
+    if(const auto why = instanceError(instance, op, target); !why.empty())
     {
         return {std::nullopt, why};
     }
@@ -2036,7 +2039,7 @@ inline PlanResult instancePlan(const Instance& instance,
     {
         return {std::nullopt, std::string(REASON_HELPER)};
     }
-    if(auto why = problemRefusal(problem); !why.empty())
+    if(const auto why = problemRefusal(problem); !why.empty())
     {
         return {std::nullopt, why};
     }
@@ -2068,13 +2071,18 @@ inline PlanResult instancePlan(const Instance& instance,
         return {std::nullopt, why};
     }
     // The fused-statistics backward kernel takes the pre-pass epsilon, no saved statistics.
-    const Values values
-        = op == Op::INFER
-              ? inferValues(problem)
-              : (op == Op::FWD_TRAIN ? fwdValues(problem)
-                                     : (instance.recomputeStats != 0
-                                            ? merged(bwdValues(problem), {real("eps", DEFAULT_EPS)})
-                                            : bwdValues(problem)));
+    const Values values = [&]() -> Values {
+        if(op == Op::INFER)
+        {
+            return inferValues(problem);
+        }
+        if(op == Op::FWD_TRAIN)
+        {
+            return fwdValues(problem);
+        }
+        return instance.recomputeStats != 0 ? merged(bwdValues(problem), {real("eps", DEFAULT_EPS)})
+                                            : bwdValues(problem);
+    }();
     const int64_t c = problem.c;
     Cursor cursor;
     std::vector<Step> statsSteps;
