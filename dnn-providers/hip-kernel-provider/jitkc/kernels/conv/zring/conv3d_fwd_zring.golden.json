@@ -4,10 +4,10 @@
  "schema": "jitkc.golden/v0",
  "targets": {
   "gfx11-generic": {
-   "unsupported": "{"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bn\":64,\"bpf\":0,\"cc\":32,\"dtype\":\"bf16\",\"fx\":3,\"fy\":3,\"fz\":3,\"lbuf\":2,\"probe\":0,\"tx\":16,\"ty\":16,\"waves_m\":2,\"waves_n\":4,\"wpack\":1}, target gfx11-generic)"
   },
   "gfx1151": {
-   "unsupported": "{"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bn\":64,\"bpf\":0,\"cc\":32,\"dtype\":\"bf16\",\"fx\":3,\"fy\":3,\"fz\":3,\"lbuf\":2,\"probe\":0,\"tx\":16,\"ty\":16,\"waves_m\":2,\"waves_n\":4,\"wpack\":1}, target gfx1151)"
   },
   "gfx942": {
    "loops": [

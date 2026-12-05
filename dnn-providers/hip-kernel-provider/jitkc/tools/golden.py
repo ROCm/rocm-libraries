@@ -132,6 +132,35 @@ def descriptors(roots, kernels=None):
     return out
 
 
+def compile_result(stdout):
+    """The JSON object `jitkc compile` printed on stdout ({} when there is none). Text before it (a warning
+    line) is skipped: the object is the last line that starts with '{' through the end.
+    """
+    lines = stdout.splitlines()
+    for i in reversed([i for i, l in enumerate(lines) if l.startswith("{")]):
+        try:
+            v = json.loads("\n".join(lines[i:]))
+            return v if isinstance(v, dict) else {}
+        except json.JSONDecodeError:
+            continue
+    return {}
+
+
+def compile_failure(info, stderr, rc):
+    """One line naming why a compile failed: the CLI's diagnostic (with its stage and status), else the last
+    non-empty stderr line, else the exit code. Never a line of the JSON itself."""
+    msg = info.get("diagnostic") or info.get("error") or info.get("message")
+    if isinstance(msg, dict):
+        msg = msg.get("message") or json.dumps(msg, sort_keys=True)
+    if msg:
+        where = "/".join(str(info[k]) for k in ("stage", "status") if info.get(k))
+        text = ("%s: %s" % (where, msg)) if where else str(msg)
+    else:
+        err = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
+        text = err[-1] if err else "compile failed rc=%d" % rc
+    return " ".join(text.split())[:300]
+
+
 def measure(build, desc, target, tmp):
     """One kernel x target at default knobs -> {resources, totals, loops} or {unsupported: reason}."""
     name = os.path.basename(desc)[: -len(".jitkcd.json")]
@@ -151,21 +180,9 @@ def measure(build, desc, target, tmp):
         capture_output=True,
         text=True,
     )
-    try:
-        info = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        info = {}
+    info = compile_result(r.stdout)
     if r.returncode != 0 or not info.get("ok"):
-        msg = info.get("error") or info.get("message") or (r.stdout + r.stderr).strip()
-        if isinstance(msg, dict):
-            msg = msg.get("message", json.dumps(msg))
-        return {
-            "unsupported": (
-                str(msg).splitlines()[0][:300]
-                if msg
-                else "compile failed rc=%d" % r.returncode
-            )
-        }
+        return {"unsupported": compile_failure(info, r.stderr, r.returncode)}
     res = info.get("resources", {})
     stats = isa_stats.parse(prefix + ".s")
     k = (

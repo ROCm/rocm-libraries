@@ -483,8 +483,71 @@ def unit():
         check(r.stdout.strip() == "False", "lock: free lock is not 'held'")
 
 
+def golden_failures(build):
+    """golden.py names the compile diagnostic of a kernel that does not compile, never a line of the CLI's JSON
+    or of the stderr text around it."""
+    import golden
+
+    diag = {
+        "diagnostic": "unknown target 'gfx9999'",
+        "ok": False,
+        "stage": "compile",
+        "status": "unsupported",
+    }
+    pretty = json.dumps(diag, indent=2)
+    for what, stdout, stderr, want in (
+        ("the CLI's JSON", pretty, "", "compile/unsupported: unknown target 'gfx9999'"),
+        (
+            "a warning line before the JSON and a stderr line",
+            "jitkc: warning: stale worker\n" + pretty,
+            "jitkc: JIT unavailable\n",
+            "compile/unsupported: unknown target 'gfx9999'",
+        ),
+        (
+            "no JSON: the last stderr line",
+            "",
+            "first\nworker crashed\n\n",
+            "worker crashed",
+        ),
+        ("nothing at all", "", "", "compile failed rc=3"),
+    ):
+        got = golden.compile_failure(golden.compile_result(stdout), stderr, 3)
+        check(got == want, "golden.py reports %s as %r (got %r)" % (what, want, got))
+    with tempfile.TemporaryDirectory(prefix="jitkc-golden-") as tmp:
+        got = golden.measure(build, kdesc("vadd"), "gfx9999", tmp)
+    check(
+        got.get("unsupported", "").startswith(
+            "compile/unsupported: unknown target 'gfx9999'"
+        ),
+        "golden.py measure reports the compile diagnostic (%r)" % got,
+    )
+    env = dict(
+        os.environ,
+        JITKC_WORKER_PATH=os.path.join(tempfile.gettempdir(), "no-such-worker"),
+    )
+    with tempfile.TemporaryDirectory(prefix="jitkc-golden-") as tmp:
+        r = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, json; sys.path.insert(0, %r); import golden; "
+                "print(json.dumps(golden.measure(%r, %r, 'gfx942', %r)))"
+                % (os.path.join(B, "tools"), build, kdesc("vadd"), tmp),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+    got = json.loads(r.stdout or "{}").get("unsupported", "")
+    check(
+        "JIT unavailable" in got and not got.startswith("{"),
+        "golden.py measure without a worker names the reason (%r)" % got,
+    )
+
+
 def cli(build):
     """Every rejection happens before the GPU: run them while another process holds the lock."""
+    golden_failures(build)
     lk = tempfile.mktemp(prefix="jitkc-lock-cli-")
     open(lk, "w").close()
     # flock (Windows: gpu_lock.py, the same lock jitkc-tools run takes there) holds the lock for its child; own process

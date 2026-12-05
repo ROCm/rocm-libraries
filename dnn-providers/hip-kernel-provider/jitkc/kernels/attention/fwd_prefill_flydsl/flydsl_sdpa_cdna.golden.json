@@ -4,10 +4,10 @@
  "schema": "jitkc.golden/v0",
  "targets": {
   "gfx11-generic": {
-   "unsupported": "{"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma && target.wave_size == 64 (knobs: {\"bias_kstrided\":0,\"block_m\":128,\"causal\":0,\"dtype\":\"bf16\",\"dv_split\":1,\"has_bias\":0,\"has_dropout\":0,\"has_sink\":0,\"head_dim\":128,\"head_dim_v\":128,\"k_chunk\":0,\"k_lds\":\"x16\",\"k_pipe\":0,\"kv_align\":0,\"kv_gpfetch\""
   },
   "gfx1151": {
-   "unsupported": "{"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma && target.wave_size == 64 (knobs: {\"bias_kstrided\":0,\"block_m\":128,\"causal\":0,\"dtype\":\"bf16\",\"dv_split\":1,\"has_bias\":0,\"has_dropout\":0,\"has_sink\":0,\"head_dim\":128,\"head_dim_v\":128,\"k_chunk\":0,\"k_lds\":\"x16\",\"k_pipe\":0,\"kv_align\":0,\"kv_gpfetch\""
   },
   "gfx942": {
    "loops": [

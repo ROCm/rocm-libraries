@@ -80,10 +80,10 @@
    }
   },
   "gfx942": {
-   "unsupported": "{"
+   "unsupported": "compile/unsupported: constraint violated: target.has_wmma (knobs: {\"bm\":128,\"bn\":64,\"cg\":8,\"dtype\":\"f16\",\"epi\":1,\"waves_m\":4,\"waves_n\":2}, target gfx942)"
   },
   "gfx950": {
-   "unsupported": "{"
+   "unsupported": "compile/unsupported: constraint violated: target.has_wmma (knobs: {\"bm\":128,\"bn\":64,\"cg\":8,\"dtype\":\"f16\",\"epi\":1,\"waves_m\":4,\"waves_n\":2}, target gfx950)"
   }
  },
  "toolchain": {
