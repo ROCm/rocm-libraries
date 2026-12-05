@@ -8,6 +8,10 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * gfx1251 support.
 
+### Resolved issues
+
+* `rocprim::merge_inplace` asked for about 2 PiB of temporary storage when both input ranges were empty, so the allocation that follows the size query failed. It now asks for the same storage as any other small merge.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
 ### Added
