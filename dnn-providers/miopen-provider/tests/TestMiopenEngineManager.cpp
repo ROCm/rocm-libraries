@@ -279,3 +279,30 @@ TEST(TestGpuMiopenContainer, DefaultAndDeterministicEnginesAcceptResampleFwd)
         EXPECT_THAT(applicable, ::testing::Contains(MIOPEN_ENGINE_DETERMINISTIC_ID));
     }
 }
+
+TEST(TestGpuMiopenContainer, DefaultAndDeterministicEnginesAcceptRMSNormFwd)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID;
+    using hipdnn_data_sdk::utilities::MIOPEN_ENGINE_ID;
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase;
+    using hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper;
+
+    MiopenContainer container;
+    HipdnnMiopenHandle handle;
+    const RMSNormFwdGraphSpec inference;
+    RMSNormFwdGraphSpec training;
+    training.phase = NormFwdPhase::TRAINING;
+    training.invRms = RMSNormTensorSpec{5, DataType::FLOAT, {2, 1, 1, 1}};
+
+    for(const auto& spec : {inference, training})
+    {
+        const auto builder = createRMSNormFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        const auto ids = container.getEngineManager().getApplicableEngineIds(handle, graph);
+        EXPECT_THAT(ids, ::testing::Contains(MIOPEN_ENGINE_ID));
+        EXPECT_THAT(ids, ::testing::Contains(MIOPEN_ENGINE_DETERMINISTIC_ID));
+    }
+}

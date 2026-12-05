@@ -407,3 +407,27 @@ inline bool tileEstimateOverflows(size_t elementSize,
 #define WORKAROUND_ALMIOPEN_3449_DECLINES_OUTPUT(outputExtent) \
     (static_cast<int64_t>(outputExtent)                        \
      > static_cast<int64_t>(::std::numeric_limits<int>::max()) - 127)
+
+// ----------------------------------------------------------------------------
+// ALMIOPEN-3569 — MIOpen's T5LayerNorm forward (src/solver/layernorm/
+// forward_t5layernorm.cpp) launches one workgroup of 256 work items per row, so its
+// global work size is rows * 256. MIOpen rejects a launch whose global work size is
+// 2^32 or more (src/hipoc/hipoc_kernel.cpp: miopenStatusInternalError; the message
+// says such a launch would otherwise truncate to a wrong grid). An RMSNorm forward
+// graph with 2^24 or more rows therefore passes the checks and then fails at execute.
+// Rows are the product of the dims of x outside the normalized dims.
+//
+// WORKAROUND_ALMIOPEN_3569_DECLINES_ROWS(rows) is true for the row counts the
+// RMSNorm forward checks decline until the launch handles them: 2^24 and above.
+//
+// To remove after the fix: delete this section and its macro, its call site in
+// engines/plans/MiopenRMSNormFwdApplicabilityChecks.cpp (and that file's
+// `#include "Workarounds.hpp"`), the tests tagged ALMIOPEN-3569 in
+// tests/engines/plans/TestMiopenRMSNormFwdApplicabilityChecks.cpp, and the row limit
+// from the Standalone RMSNorm Forward notes in docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst. `git grep
+// ALMIOPEN.3569` finds the code sites.
+// ----------------------------------------------------------------------------
+
+#define WORKAROUND_ALMIOPEN_3569_DECLINES_ROWS(rows) \
+    (static_cast<int64_t>(rows) >= (int64_t{1} << 24))

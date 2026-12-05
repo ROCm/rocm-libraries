@@ -99,10 +99,14 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``BFP16``, ``FP32``
      - NCHW, NHWC, NCDHW, NDHWC
      - Single-node graph¹⁰
+   * - RMSNorm Forward (standalone)
+     - ``FP16``, ``BFP16``, ``FP32``
+     - Packed row-major, rank 2 or more
+     - Single-node graph¹¹
 
 .. note::
 
-  - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
+  - For annotations ¹ through ⁴ and ⁶ through ¹¹, see :ref:`operations`.
   - For annotation ⁵, see :ref:`detailed` for more information.
 
 .. _detailed:
@@ -181,6 +185,15 @@ Operation notes
   - **Fused Convolution Forward + (Bias) + Activation**: none of the rules above is applied to its ``x``, ``w`` and ``y``. The graph is declined when the bias operand does not meet the requirements under :ref:`detailed` (dims, channel stride and data type), or when the final activation output does not have the data type of ``x`` and the dims of the convolution output, packed in the same layout as ``x``. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
 
 - ¹⁰ **Standalone Resample Forward**: A single-node graph supports ``MAXPOOL``, ``AVGPOOL_EXCLUDE_PADDING`` and ``AVGPOOL_INCLUDE_PADDING`` across ranks 4-5, with packed X and Y sharing one datatype and layout, and an ``FP32`` compute type. Padding must be symmetric and smaller than the window, and each spatial input size plus its padding may not exceed INT_MAX (a known MIOpen limitation); unless the padding is all zero, ``MAXPOOL`` needs ``NEG_INF_PAD`` and the average modes need ``ZERO_PAD``. An ``AVGPOOL_INCLUDE_PADDING`` window may hold at most UINT32_MAX positions (a known MIOpen limitation). Y must have the floor-mode output size, and its spatial sizes may not exceed INT_MAX - 127 (a known MIOpen limitation). The index output (``generate_index``) is supported for ``MAXPOOL`` in NCHW/NCDHW only, as ``INT8`` or ``INT32``; with ``INT8`` the input spatial size may not exceed 128, and on ``BFLOAT16`` tensors the padding must be zero (a known MIOpen limitation). The index tensor needs ``generate_index``, Y's dimensions and packed NCHW/NCDHW strides, and must not alias X or Y. On channels-last tensors, graphs whose window, stride, datatype and rank need a per-thread tile above the scratch limit of MIOpen's tiled kernels (about 128 KiB) aren't supported; on channels-first tensors, graphs whose window and stride overflow the tile-size estimate of those kernels aren't supported (a known MIOpen limitation). Pass-by-value and ragged tensors, in-place execution and override-shape graphs aren't supported.
+- ¹¹ **Standalone RMSNorm Forward**: A single-node graph is served by MIOpen's ``miopenT5LayerNormForward`` with ``FP32`` compute. The input has rank 2 or more; the normalized dimensions are the longest trailing run where ``scale`` matches ``x``, never including the first dimension. ``scale`` has the same rank as ``x`` and is 1 on the batch and other leading dimensions; ``y`` has ``x``'s dimensions. All dimensions must be positive and element and byte counts must fit in int64.
+
+  Override shapes are not supported. The ``x``, ``scale``, ``y``, ``epsilon`` and optional ``inv_rms`` operands must have distinct tensor UIDs.
+
+  ``x``, ``scale`` and ``y`` must share ``FP16``, ``BFP16`` or ``FP32`` datatype. ``inv_rms`` is optional and may be virtual; a non-virtual ``inv_rms`` has ``y``'s datatype and ``x``'s dimensions with the normalized dimensions set to 1, and requires a non-null device buffer at execute. Mixed-precision scale and ``inv_rms`` are not supported. Device tensors must be non-ragged and packed row-major (strides on size-1 dimensions are ignored); channels-last, padded and overlapping layouts are not supported. Data tensors must not be passed by value, and ``x``, ``scale``, ``y`` and ``epsilon`` must be non-virtual.
+  Execution requires non-null device buffers for ``x``, ``scale`` and ``y``.
+
+  Epsilon is a single-element pass-by-value ``FLOAT``, ``DOUBLE``, ``HALF`` or ``BFLOAT16`` scalar, fixed in the graph or supplied at run time. A finite value outside float range is rejected, including at execute time for a runtime value. Bias and in-place execution are not supported. The ``y`` and ``inv_rms`` buffers must not overlap any other device buffer; this is not checked at execute. The graph is declined at 2^24 rows or more, where rows are the product of the non-normalized dimensions, due to a known MIOpen limitation.
+
 - **Sparse Support**: All operations only work with dense tensors.
 
 Knobs

@@ -13,15 +13,19 @@
 
 using hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+using hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase;
 using hipdnn_flatbuffers_sdk::data_objects::PaddingMode;
 using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
 using hipdnn_flatbuffers_sdk::data_objects::ResampleMode;
+using hipdnn_flatbuffers_sdk::data_objects::TensorValue;
 using hipdnn_test_sdk::utilities::createReductionGraph;
 using hipdnn_test_sdk::utilities::createResampleFwdGraph;
+using hipdnn_test_sdk::utilities::createRMSNormFwdGraph;
 using hipdnn_test_sdk::utilities::createValidMxMatmulGraph;
 using hipdnn_test_sdk::utilities::ReductionGraphSpec;
 using hipdnn_test_sdk::utilities::ResampleFwdGraphSpec;
-
+using hipdnn_test_sdk::utilities::RMSNormFwdGraphSpec;
+using hipdnn_test_sdk::utilities::RMSNormTensorSpec;
 namespace
 {
 
@@ -339,4 +343,152 @@ TEST(TestCreateResampleFwdGraph, WritesNodeCountAndOverrideShapeFlag)
 
     EXPECT_EQ(graph->nodes()->size(), 2u);
     EXPECT_TRUE(graph->is_override_shape_enabled());
+}
+
+// ============================================================================
+// RMSNormFwdGraphSpec and createRMSNormFwdGraph
+// ============================================================================
+
+TEST(TestCreateRMSNormFwdGraph, WritesDefaultTensorsAndInheritsYDimsAndStrides)
+{
+    const auto builder = createRMSNormFwdGraph();
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 4u);
+    const auto* x = graph->tensors()->Get(0);
+    const auto* scale = graph->tensors()->Get(1);
+    const auto* epsilon = graph->tensors()->Get(2);
+    const auto* y = graph->tensors()->Get(3);
+
+    EXPECT_EQ(x->uid(), 1);
+    EXPECT_EQ(toVector(*x->dims()), (std::vector<int64_t>{2, 3, 4, 4}));
+    EXPECT_EQ(toVector(*x->strides()), (std::vector<int64_t>{48, 16, 4, 1}));
+    EXPECT_EQ(scale->uid(), 2);
+    EXPECT_EQ(toVector(*scale->dims()), (std::vector<int64_t>{1, 3, 4, 4}));
+    EXPECT_EQ(epsilon->uid(), 3);
+    EXPECT_EQ(epsilon->value_type(), TensorValue::Float32Value);
+    ASSERT_NE(epsilon->value_as_Float32Value(), nullptr);
+    EXPECT_FLOAT_EQ(epsilon->value_as_Float32Value()->value(), 1e-5f);
+    EXPECT_EQ(y->uid(), 4);
+    EXPECT_EQ(toVector(*y->dims()), toVector(*x->dims()));
+    EXPECT_EQ(toVector(*y->strides()), toVector(*x->strides()));
+
+    ASSERT_EQ(graph->nodes()->size(), 1u);
+    EXPECT_EQ(graph->nodes()->Get(0)->compute_data_type(), DataType::FLOAT);
+    EXPECT_FALSE(graph->is_override_shape_enabled());
+    const auto* attributes = graph->nodes()->Get(0)->attributes_as_RMSNormAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(attributes->x_tensor_uid(), 1);
+    EXPECT_EQ(attributes->scale_tensor_uid(), 2);
+    EXPECT_EQ(attributes->epsilon_tensor_uid(), 3);
+    EXPECT_EQ(attributes->y_tensor_uid(), 4);
+    EXPECT_FALSE(attributes->bias_tensor_uid().has_value());
+    EXPECT_FALSE(attributes->inv_rms_tensor_uid().has_value());
+    EXPECT_EQ(attributes->forward_phase(), NormFwdPhase::INFERENCE);
+}
+
+TEST(TestCreateRMSNormFwdGraph, WritesOptionalBiasInvRmsAndGraphFlags)
+{
+    RMSNormFwdGraphSpec spec;
+    spec.bias = RMSNormTensorSpec{5, DataType::FLOAT, {1, 3, 4, 4}};
+    spec.invRms = RMSNormTensorSpec{6, DataType::FLOAT, {2, 1, 1, 1}};
+    spec.invRms->isVirtual = true;
+    spec.x.raggedOffsetTensorUid = 99;
+    spec.phase = NormFwdPhase::TRAINING;
+    spec.computeType = DataType::HALF;
+    spec.overrideShape = true;
+    spec.addSecondNode = true;
+
+    const auto builder = createRMSNormFwdGraph(spec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 6u);
+    ASSERT_TRUE(graph->tensors()->Get(0)->ragged_offset_tensor_uid().has_value());
+    EXPECT_EQ(graph->tensors()->Get(0)->ragged_offset_tensor_uid().value(), 99);
+    EXPECT_EQ(graph->tensors()->Get(4)->uid(), 5);
+    EXPECT_EQ(graph->tensors()->Get(5)->uid(), 6);
+    EXPECT_TRUE(graph->tensors()->Get(5)->virtual_());
+
+    ASSERT_EQ(graph->nodes()->size(), 2u);
+    EXPECT_TRUE(graph->is_override_shape_enabled());
+    EXPECT_EQ(graph->nodes()->Get(0)->compute_data_type(), DataType::HALF);
+    const auto* attributes = graph->nodes()->Get(0)->attributes_as_RMSNormAttributes();
+    ASSERT_NE(attributes, nullptr);
+    ASSERT_TRUE(attributes->bias_tensor_uid().has_value());
+    EXPECT_EQ(attributes->bias_tensor_uid().value(), 5);
+    ASSERT_TRUE(attributes->inv_rms_tensor_uid().has_value());
+    EXPECT_EQ(attributes->inv_rms_tensor_uid().value(), 6);
+    EXPECT_EQ(attributes->forward_phase(), NormFwdPhase::TRAINING);
+}
+
+TEST(TestCreateRMSNormFwdGraph, EncodesBakedValueTypesAndRuntimePassByValue)
+{
+    struct Case
+    {
+        DataType dataType;
+        bool asDouble;
+        TensorValue expectedType;
+    };
+    const std::vector<Case> cases = {
+        {DataType::DOUBLE, false, TensorValue::Float64Value},
+        {DataType::HALF, false, TensorValue::Float16Value},
+        {DataType::BFLOAT16, false, TensorValue::BFloat16Value},
+        {DataType::INT32, false, TensorValue::Int32Value},
+        {DataType::FLOAT, true, TensorValue::Float64Value},
+    };
+    for(const auto& tc : cases)
+    {
+        RMSNormFwdGraphSpec spec;
+        spec.epsilon.dataType = tc.dataType;
+        spec.epsilon.bakedValue = 1.0;
+        spec.epsilon.bakedValueAsDouble = tc.asDouble;
+        const auto builder = createRMSNormFwdGraph(spec);
+        const auto* graph = GetGraph(builder.GetBufferPointer());
+        EXPECT_EQ(graph->tensors()->Get(2)->value_type(), tc.expectedType);
+    }
+
+    RMSNormFwdGraphSpec runtimeSpec;
+    runtimeSpec.epsilon.bakedValue.reset();
+    runtimeSpec.epsilon.isRuntimePassByValue = true;
+    const auto builder = createRMSNormFwdGraph(runtimeSpec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+    const auto* epsilon = graph->tensors()->Get(2);
+    EXPECT_EQ(epsilon->value_type(), TensorValue::NONE);
+    EXPECT_TRUE(epsilon->is_runtime_pass_by_value());
+}
+
+TEST(TestCreateRMSNormFwdGraph, LeavesOutTensorNotInGraphAndEmitsAliasedUidOnce)
+{
+    RMSNormFwdGraphSpec spec;
+    spec.scale.inGraph = false;
+    spec.y.uid = spec.x.uid;
+
+    const auto builder = createRMSNormFwdGraph(spec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 2u);
+    EXPECT_EQ(graph->tensors()->Get(0)->uid(), spec.x.uid);
+    EXPECT_EQ(graph->tensors()->Get(1)->uid(), spec.epsilon.uid);
+    const auto* attributes = graph->nodes()->Get(0)->attributes_as_RMSNormAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(attributes->scale_tensor_uid(), spec.scale.uid);
+    EXPECT_EQ(attributes->y_tensor_uid(), attributes->x_tensor_uid());
+}
+
+TEST(TestCreateRMSNormFwdGraph, OmitsDimsOrStridesWhenRequested)
+{
+    RMSNormFwdGraphSpec spec;
+    spec.x.strides = std::nullopt;
+    spec.y.strides = std::nullopt;
+    spec.epsilon.omitDims = true;
+
+    const auto builder = createRMSNormFwdGraph(spec);
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+
+    ASSERT_EQ(graph->tensors()->size(), 4u);
+    EXPECT_EQ(graph->tensors()->Get(0)->strides(), nullptr);
+    EXPECT_EQ(graph->tensors()->Get(2)->dims(), nullptr);
+    ASSERT_NE(graph->tensors()->Get(3)->dims(), nullptr);
+    EXPECT_EQ(toVector(*graph->tensors()->Get(3)->dims()), (std::vector<int64_t>{2, 3, 4, 4}));
+    EXPECT_EQ(graph->tensors()->Get(3)->strides(), nullptr);
 }

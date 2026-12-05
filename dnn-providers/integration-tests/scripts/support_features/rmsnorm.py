@@ -13,8 +13,8 @@ writes ``forward_phase`` by name, leaving it out when it is unset. By group:
   The API's rank floor is 2, not 1.
 - ``precision:mixed_affine``, ``precision:mixed_stats``: ``scale`` and
   ``bias``, or the saved ``inv_rms``, are not the dtype of ``x``. The
-  hip-kernel provider (the only one with RMS norm) requires the affine
-  tensors to agree among themselves, so a split raises.
+  hip-kernel provider requires the affine tensors to agree among themselves,
+  so a split raises.
 - ``norm`` (exclusive): the normalized dims. There is no dim count: the API
   reads them from ``scale``, which is the rank of ``x``, 1 on the batch dim
   and the dims before the normalized ones, and ``x``'s on the normalized

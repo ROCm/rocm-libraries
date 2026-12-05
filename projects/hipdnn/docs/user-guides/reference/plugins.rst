@@ -21,6 +21,7 @@ Plugins
   - Standalone pointwise activation, unary elementwise and binary elementwise operations
   - Standalone reduction
   - Standalone resample forward
+  - Standalone RMSNorm forward
 
 - :ref:`hipblaslt`: Provides integration with AMD's `hipBLASLt library <https://rocm.docs.amd.com/projects/hipBLASLt/en/latest/index.html>`_ that provides optimized GEMM operations.
 
