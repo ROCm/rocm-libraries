@@ -9,6 +9,8 @@
 #include <array>
 #include <bit>
 #include <cctype>
+#include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -140,6 +142,42 @@ Expr::Env Descriptor::withLets(Expr::Env base, bool memo) const
         memo);
 }
 
+std::shared_ptr<const ParsedLets> parseLetTexts(
+    const std::shared_ptr<const std::vector<std::pair<std::string, std::string>>>& lets)
+{
+    auto parsed = std::make_shared<ParsedLets>();
+    if(lets)
+    {
+        for(const auto& [n, text] : *lets)
+        {
+            std::string err;
+            if(auto e = parseCached(text, err))
+            {
+                parsed->emplace_back(n, std::move(e));
+            }
+        }
+    }
+    return parsed;
+}
+
+Expr::Env withParsedLets(Expr::Env base, const std::shared_ptr<const ParsedLets>& lets)
+{
+    if(!lets || lets->empty())
+    {
+        return base;
+    }
+    return letEnv(std::move(base), [lets](const std::string& n) -> const Expr* {
+        for(const auto& [name, e] : *lets)
+        {
+            if(name == n)
+            {
+                return e.get();
+            }
+        }
+        return nullptr;
+    });
+}
+
 Expr::Env withLetTexts(
     Expr::Env base,
     const std::shared_ptr<const std::vector<std::pair<std::string, std::string>>>& lets)
@@ -148,25 +186,34 @@ Expr::Env withLetTexts(
     {
         return base;
     }
-    const auto parsed = std::make_shared<std::vector<std::pair<std::string, Expr>>>();
-    for(const auto& [n, text] : *lets)
+    return withParsedLets(std::move(base), parseLetTexts(lets));
+}
+
+std::shared_ptr<const Expr> parseCached(const std::string& text, std::string& err)
+{
+    static std::mutex s_mutex;
+    static auto* s_cache
+        = new std::unordered_map<std::string, std::shared_ptr<const Expr>>; // never freed
     {
-        std::string err;
-        if(auto e = Expr::parse(text, err))
+        const std::lock_guard<std::mutex> l(s_mutex);
+        if(const auto it = s_cache->find(text); it != s_cache->end())
         {
-            parsed->emplace_back(n, *e);
+            return it->second;
         }
     }
-    return letEnv(std::move(base), [parsed](const std::string& n) -> const Expr* {
-        for(const auto& [name, e] : *parsed)
-        {
-            if(name == n)
-            {
-                return &e;
-            }
-        }
+    auto e = Expr::parse(text, err);
+    if(!e)
+    {
         return nullptr;
-    });
+    }
+    auto p = std::make_shared<const Expr>(std::move(*e));
+    const std::lock_guard<std::mutex> l(s_mutex);
+    if(s_cache->size() > 65536)
+    {
+        s_cache->clear(); // a bound for long-lived processes that load many descriptors
+    }
+    s_cache->emplace(text, p);
+    return p;
 }
 
 bool Descriptor::isRuntimeName(const std::string& n) const

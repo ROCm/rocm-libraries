@@ -241,6 +241,7 @@ static std::string artifactFromMetadataJson(const std::string& text, Artifact& a
         lets->emplace_back(l.value("name", ""), l.value("expr", ""));
     }
     a.lets = lets;
+    a.letExprs = desc::parseLetTexts(lets);
     a.knobs.clear();
     json knobs = j.value("knobs", json::object());
     for(auto& [k, v] : knobs.items())

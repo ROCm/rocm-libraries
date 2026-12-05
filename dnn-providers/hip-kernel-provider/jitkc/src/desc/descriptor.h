@@ -157,8 +157,19 @@ struct Descriptor
     Expr::Env withLets(Expr::Env base, bool memo = true) const;
 };
 
+// Expr::parse with a process-wide cache by text: artifacts carry their expressions (grid, lets, facts)
+// as text, and launches evaluate them on every call, so each text is parsed once. Thread-safe; null
+// with err on a parse error.
+std::shared_ptr<const Expr> parseCached(const std::string& text, std::string& err);
+
 // base, extended with lets given as (name, expression text) pairs, as artifact metadata carries
 // them. A let that fails to evaluate (a name it reads is missing) is reported as unknown.
+// Lets parsed once (an artifact's, at load), and the environment over them.
+using ParsedLets = std::vector<std::pair<std::string, std::shared_ptr<const Expr>>>;
+std::shared_ptr<const ParsedLets> parseLetTexts(
+    const std::shared_ptr<const std::vector<std::pair<std::string, std::string>>>& lets);
+Expr::Env withParsedLets(Expr::Env base, const std::shared_ptr<const ParsedLets>& lets);
+
 Expr::Env withLetTexts(
     Expr::Env base,
     const std::shared_ptr<const std::vector<std::pair<std::string, std::string>>>& lets);

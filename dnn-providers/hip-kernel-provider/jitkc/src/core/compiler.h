@@ -90,6 +90,7 @@ struct Artifact
     std::vector<std::string> applicability;
     // The descriptor's lets (name, expression), read by grid, dynamic LDS, facts and applicability.
     std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> lets;
+    std::shared_ptr<const desc::ParsedLets> letExprs; // lets, parsed once when the metadata is read
     desc::KnobValues knobs;
     std::string codeObjectDigest; // metadata code_object.fnv1a64 (empty for older metadata)
 };

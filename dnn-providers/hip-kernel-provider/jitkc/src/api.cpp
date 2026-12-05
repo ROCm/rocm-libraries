@@ -288,27 +288,28 @@ std::string schemaJson(const jitkc::desc::Descriptor& d)
 // Environment for runtime expressions: params (ints only), knobs, target facts.
 jitkc::desc::Expr::Env argEnv(const jitkc::Artifact& a, const jitkcArgs_t* args)
 {
-    return jitkc::desc::withLetTexts(
-        [&a, args](const std::string& n) -> std::optional<jitkc::desc::Val> {
-            if(args)
+    const jitkc::desc::Expr::Env base
+        = [&a, args](const std::string& n) -> std::optional<jitkc::desc::Val> {
+        if(args)
+        {
+            if(const auto it = args->values.find(n);
+               it != args->values.end() && it->second.kind == jitkcArgs_t::V::INT)
             {
-                if(const auto it = args->values.find(n);
-                   it != args->values.end() && it->second.kind == jitkcArgs_t::V::INT)
-                {
-                    return jitkc::desc::Val(it->second.i);
-                }
+                return jitkc::desc::Val(it->second.i);
             }
-            if(const auto it = a.knobs.find(n); it != a.knobs.end())
-            {
-                return it->second;
-            }
-            if(n.starts_with("target."))
-            {
-                return jitkc::desc::targetFact(a.target, n.substr(7));
-            }
-            return std::nullopt;
-        },
-        a.lets);
+        }
+        if(const auto it = a.knobs.find(n); it != a.knobs.end())
+        {
+            return it->second;
+        }
+        if(n.starts_with("target."))
+        {
+            return jitkc::desc::targetFact(a.target, n.substr(7));
+        }
+        return std::nullopt;
+    };
+    return a.letExprs ? jitkc::desc::withParsedLets(base, a.letExprs)
+                      : jitkc::desc::withLetTexts(base, a.lets);
 }
 
 // Args are looked up before lets and knobs, so an integer arg that is not a param but names a let
@@ -459,7 +460,7 @@ std::optional<json> evalOrNull(const jitkc::desc::Expr& e,
 std::optional<int64_t>
     evalInt(const std::string& text, const jitkc::desc::Expr::Env& env, std::string& err)
 {
-    auto e = jitkc::desc::Expr::parse(text, err);
+    const auto e = jitkc::desc::parseCached(text, err);
     if(!e)
     {
         return std::nullopt;
@@ -484,38 +485,42 @@ std::string letArgValue(const jitkc::Artifact& a,
                         const jitkc::desc::Expr::Env& env,
                         int64_t& out)
 {
-    const std::string* text = nullptr;
-    if(a.lets)
+    // env resolves the let by name (argEnv: the artifact's lets, parsed once, each evaluated once)
+    const auto v = env(p.name);
+    if(!v || !std::holds_alternative<int64_t>(*v))
     {
-        for(const auto& [n, t] : *a.lets)
+        std::string text;
+        if(a.lets)
         {
-            if(n == p.name)
+            for(const auto& [n, t] : *a.lets)
             {
-                text = &t;
+                if(n == p.name)
+                {
+                    text = t;
+                }
             }
         }
+        std::string err;
+        if(text.empty())
+        {
+            return "kernel let '" + p.name + "' has no expression in the artifact metadata";
+        }
+        (void)evalInt(text, env, err); // the diagnostic of the failing expression
+        return "kernel let '" + p.name + "' = '" + text
+               + "': " + (err.empty() ? "not an integer" : err);
     }
-    if(text == nullptr)
-    {
-        return "kernel let '" + p.name + "' has no expression in the artifact metadata";
-    }
-    std::string err;
-    const auto v = evalInt(*text, env, err);
-    if(!v)
-    {
-        return "kernel let '" + p.name + "' = '" + *text + "': " + err;
-    }
+    const int64_t x = std::get<int64_t>(*v);
     const unsigned bits = jitkc::ir::scalarBits(p.type.scalar);
     if(bits < 64)
     {
         const int64_t hi = (int64_t{1} << (bits - 1)) - 1;
-        if(*v > hi || *v < -hi - 1)
+        if(x > hi || x < -hi - 1)
         {
-            return "kernel let '" + p.name + "' = " + std::to_string(*v) + " does not fit its "
+            return "kernel let '" + p.name + "' = " + std::to_string(x) + " does not fit its "
                    + p.type.str() + " argument";
         }
     }
-    out = *v;
+    out = x;
     return {};
 }
 
@@ -543,7 +548,7 @@ std::string
 std::string checkBool(const std::string& text, const jitkc::desc::Expr::Env& env, const char* what)
 {
     std::string err;
-    auto e = jitkc::desc::Expr::parse(text, err);
+    const auto e = jitkc::desc::parseCached(text, err);
     if(!e)
     {
         return std::string(what) + " '" + text + "': " + err;
