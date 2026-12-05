@@ -1498,11 +1498,12 @@ struct SelectedKernel {{
 """
 
         elif self.kernel_name_prefix in ["gemm_universal", "gemm_preshuffle"]:
+            # The launch below sizes the grid by persistent mode: a pipeline that did
+            # not take the trait would run the non-persistent kernel on the
+            # occupancy-sized grid and leave tiles of C unwritten.
             persistent_check = (
                 "static_assert(GemmKernel::UniversalGemmKernel::PersistentKernel == UsePersistentKernel, "
                 '"Pipeline and launch disagree on persistent mode");'
-                if self.kernel_name_prefix == "gemm_preshuffle"
-                else ""
             )
             instance_code += f"""
 
