@@ -88,6 +88,9 @@ if(Python3_FOUND)
   # cmake/build_id.cmake in a source archive (no git): a hash of the sources, or a configure error.
   add_test(NAME jitkc_build_id COMMAND ${_py} ${_B}/tests/unit/check_build_id.py ${CMAKE_COMMAND})
   set_tests_properties(jitkc_build_id PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # std.index.divisor64's arithmetic against exact division (the device check is std_test_index64).
+  add_test(NAME jitkc_divisor64_model COMMAND ${_py} ${_B}/tests/unit/check_divisor64.py)
+  set_tests_properties(jitkc_divisor64_model PROPERTIES LABELS "nogpu" TIMEOUT 300)
 endif()
 
 if(Python3_FOUND)
