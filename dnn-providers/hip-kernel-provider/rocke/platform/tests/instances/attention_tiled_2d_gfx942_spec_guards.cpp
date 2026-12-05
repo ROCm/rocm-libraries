@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "rocke/error.hpp"
+#include "rocke/instance_gfx942_attention_4warp_gqa.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/lower_llvm.h"
@@ -366,6 +367,102 @@ static void test_supports_guards(void)
     expect_supports("supports/block_m_per_warp", &a, false, "block_m_per_warp in {16,32}");
 }
 
+/* Python's supports_tiled_2d_spec / supports_gfx942_4warp_gqa_spec refuse a biased spec
+ * off the narrow 16x16 path; the C++ pre-flight must say the same before a build. */
+static void expect_spec_verdict(
+    const char* what,
+    bool (*supports_spec)(const rocke_attention_tiled_2d_spec_t*, const char*, char*, size_t),
+    const rocke_attention_tiled_2d_spec_t* spec,
+    bool want,
+    const char* needle)
+{
+    char reason[ROCKE_ERR_MSG_CAP];
+    bool ok;
+
+    reason[0] = '\0';
+    ok = supports_spec(spec, "gfx942", reason, sizeof(reason));
+    if(ok != want)
+    {
+        char detail[ROCKE_ERR_MSG_CAP + 64];
+        snprintf(
+            detail, sizeof(detail), "supports=%d, expected %d (%s)", (int)ok, (int)want, reason);
+        fail(what, detail);
+        return;
+    }
+    expect_contains(what, reason, needle);
+}
+
+static void test_bias_preflight(void)
+{
+    static const char* const k_bias_refusal
+        = "use_additive_bias on gfx942 supports only the narrow 16x16 path, "
+          "not the 4-warp GQA kernel or use_mfma_32x32x8";
+    rocke_attention_tiled_2d_spec_t spec;
+
+    spec = spec_2d(128, 16, 16, 4, "bf16");
+    spec.use_additive_bias = true;
+    expect_spec_verdict("bias_preflight/narrow_2d_supported",
+                        rocke_gfx942_attention_tiled_2d_supports_spec,
+                        &spec,
+                        true,
+                        "supported");
+    expect_spec_verdict("bias_preflight/4warp_refused",
+                        rocke_gfx942_attention_4warp_gqa_supports_spec,
+                        &spec,
+                        false,
+                        k_bias_refusal);
+
+    spec = spec_2d_x8_transposed();
+    spec.use_additive_bias = true;
+    expect_spec_verdict("bias_preflight/x8_2d_refused",
+                        rocke_gfx942_attention_tiled_2d_supports_spec,
+                        &spec,
+                        false,
+                        k_bias_refusal);
+    expect_spec_verdict("bias_preflight/x8_4warp_refused",
+                        rocke_gfx942_attention_4warp_gqa_supports_spec,
+                        &spec,
+                        false,
+                        k_bias_refusal);
+}
+
+/* The scalar build entry does not validate the spec (the public wrapper does), so it must
+ * refuse a biased spec on a score site that adds no bias by itself. */
+static void expect_scalar_entry_rejects(const char* what,
+                                        const rocke_attention_tiled_2d_spec_t* spec)
+{
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* kernel;
+
+    if(rocke_ir_builder_init(&b, "bias_scalar_entry") != ROCKE_OK)
+    {
+        fail(what, "builder init failed");
+        return;
+    }
+    kernel = rocke_build_unified_attention_2d_tiled_scalar(&b, spec, "gfx942");
+    if(kernel != NULL)
+        fail(what, "expected rejection, spec was accepted");
+    else if(rocke_ir_builder_status(&b) != ROCKE_ERR_VALUE)
+        fail(what, rocke_ir_builder_error(&b));
+    else
+        expect_contains(what, rocke_ir_builder_error(&b), "supports only the narrow 16x16 path");
+    rocke_ir_builder_free(&b);
+}
+
+static void test_bias_scalar_entry(void)
+{
+    rocke_attention_tiled_2d_spec_t spec;
+
+    spec = spec_2d_x8_transposed();
+    spec.use_additive_bias = true;
+    expect_scalar_entry_rejects("bias_scalar_entry/x8", &spec);
+
+    spec = spec_2d(64, 32, 32, 32, "bf16");
+    spec.use_register_pv = true;
+    spec.use_additive_bias = true;
+    expect_scalar_entry_rejects("bias_scalar_entry/register_pv", &spec);
+}
+
 /* ----------------------------------------------------------------------- 3D */
 
 static rocke_unified_attention_3d_tiled_spec_t spec_3d(void)
@@ -455,6 +552,8 @@ int main(void)
     test_2d_spec_guards();
     test_2d_reject_messages();
     test_supports_guards();
+    test_bias_preflight();
+    test_bias_scalar_entry();
     test_3d_spec_guards();
 
     if(g_failures != 0)

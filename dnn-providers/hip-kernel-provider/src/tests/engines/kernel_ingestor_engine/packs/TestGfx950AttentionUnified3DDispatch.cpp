@@ -4,6 +4,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <cstdint>
+#include <limits>
 #include <set>
 #include <string>
 #include <string_view>
@@ -173,6 +174,98 @@ TEST(TestGfx950AttentionUnified3DDispatch, PrepareRefusesABlockThatDoesNotDivide
     KernelSpec block32;
     block32.blockSize = 32;
     EXPECT_NE(prepareFailureFor(block32, graph).find(LAYOUT_MARKER), std::string::npos);
+}
+
+// =============================================================================
+// attn_mask
+// =============================================================================
+
+namespace
+{
+
+/// The cell's bias kernel, its segment recorded with the bias ABI.
+KernelDefinition biasKpackKernel()
+{
+    KernelSpec spec;
+    spec.useAdditiveBias = 1;
+    return makeKpackKernel(spec, withAdditiveBias(pythonSegmentAbi()));
+}
+
+} // namespace
+
+/// The positive control for the bias cases below: a bias kernel over a graph with an
+/// attn_mask passes every check before the loader.
+TEST(TestGfx950AttentionUnified3DDispatch, ReachesTheLoaderForABiasKernelAndAnAttnMaskGraph)
+{
+    const Graph graph(withBias(GraphSpec{}));
+    const std::string failure = prepareFailure(graph, bindingsFor(graph), biasKpackKernel());
+    ASSERT_FALSE(failure.empty());
+    EXPECT_NE(failure.find("does not exist"), std::string::npos) << failure;
+}
+
+/// prepare() is reachable without kernel_match: a bias kernel launched for a graph without an
+/// attn_mask would read a null bias, and a plain kernel for a graph with one would drop it.
+TEST(TestGfx950AttentionUnified3DDispatch, RefusesToPrepareAKernelOnTheOtherSideOfTheBiasPairing)
+{
+    const Graph plain;
+    EXPECT_NE(prepareFailure(plain, bindingsFor(plain), biasKpackKernel())
+                  .find("adds an attn_mask, but the graph has none"),
+              std::string::npos);
+
+    const Graph bias(withBias(GraphSpec{}));
+    EXPECT_NE(
+        prepareFailure(bias, bindingsFor(bias), makeKpackKernel(KernelSpec{}, pythonSegmentAbi()))
+            .find("adds no attn_mask, but the graph has one"),
+        std::string::npos);
+}
+
+/// The bound strides are re-checked: each must be an i32 kernarg, and with the graph's
+/// extents the last element read must stay below 2^31.
+TEST(TestGfx950AttentionUnified3DDispatch, RefusesToPrepareAnAttnMaskPastThirtyTwoBitOffsets)
+{
+    const Graph graph(withBias(GraphSpec{}));
+    auto tampered = bindingsFor(graph);
+    for(const std::string_view token :
+        {BIAS_STRIDE_BATCH_TOKEN, BIAS_STRIDE_HEAD_TOKEN, BIAS_STRIDE_QUERY_TOKEN})
+    {
+        for(const int64_t value : {int64_t{-1}, int64_t{1} << 31})
+        {
+            SCOPED_TRACE(std::string(token) + " = " + std::to_string(value));
+            auto outOfRange = tampered;
+            outOfRange[std::string(token)] = value;
+            const std::string failure = prepareFailure(graph, outOfRange, biasKpackKernel());
+            EXPECT_NE(failure.find("outside [0, 2^31)"), std::string::npos) << failure;
+            EXPECT_NE(failure.find(token), std::string::npos) << failure;
+        }
+    }
+
+    tampered[std::string(BIAS_STRIDE_BATCH_TOKEN)] = std::numeric_limits<int32_t>::max();
+    EXPECT_NE(prepareFailure(graph, tampered, biasKpackKernel()).find("reaches element 2^31"),
+              std::string::npos);
+}
+
+/// A graph with an attn_mask and the stats output reaches the loader with the bias kernel whose
+/// reduce writes the LSE, and is refused with the bias twin that writes none.
+TEST(TestGfx950AttentionUnified3DDispatch, PreparesTheBiasLseKernelOnlyForAnAttnMaskStatsGraph)
+{
+    GraphSpec spec = withBias(GraphSpec{});
+    spec.stats = true;
+    const Graph graph(spec);
+    const auto bindings = bindingsFor(graph);
+
+    KernelSpec biasLse;
+    biasLse.useAdditiveBias = 1;
+    biasLse.emitLse = 1;
+    auto lseReduce = pythonReduceAbi();
+    lseReduce.push_back(KernelArgument{"global_buffer", 8, 0, "lse_ptr"});
+    const std::string reached = prepareFailure(
+        graph, bindings, makeKpackKernel(biasLse, withAdditiveBias(pythonSegmentAbi()), lseReduce));
+    ASSERT_FALSE(reached.empty());
+    EXPECT_NE(reached.find("does not exist"), std::string::npos) << reached;
+
+    EXPECT_NE(prepareFailure(graph, bindings, biasKpackKernel())
+                  .find("writes no stats, but the graph asks for them"),
+              std::string::npos);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

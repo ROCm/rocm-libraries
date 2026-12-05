@@ -564,11 +564,7 @@ class UnifiedAttention2DTiledSpec:
             )
         if self.lse_layout != "token_major" and not self.emit_lse:
             raise ValueError(f"lse_layout={self.lse_layout!r} requires emit_lse")
-        if type(self.use_additive_bias) is not bool:
-            raise ValueError(
-                "use_additive_bias must be a bool, got "
-                f"{type(self.use_additive_bias).__name__}"
-            )
+        require_bool("use_additive_bias", self.use_additive_bias)
         if self.kq_lds_pad_halves < 0:
             raise ValueError(
                 "KQ LDS pad width failed - "
@@ -1469,7 +1465,9 @@ def build_unified_attention_2d_tiled(
     num_kv_p = rt["num_kv_heads"]
     # Additive-bias params are appended only when the feature is on, so the
     # non-bias kernel ABI (and its IR) is unchanged.
-    additive_bias = declare_additive_bias_params(b) if USE_ADDITIVE_BIAS else None
+    additive_bias = (
+        declare_additive_bias_params(b, floored=True) if USE_ADDITIVE_BIAS else None
+    )
     lse = (
         b.param(
             "lse_ptr",

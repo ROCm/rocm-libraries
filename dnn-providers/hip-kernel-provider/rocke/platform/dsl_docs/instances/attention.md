@@ -128,13 +128,18 @@ Current coverage (verified via `library/builders/gfx950/attention/prefill/parity
 Additive attention bias (`UnifiedAttentionProblem.use_additive_bias`): an fp32
 `[B, H, Sq, Sk]` bias added to the scores after softcap, like ALiBi/QQ bias
 (`softcap(QK * scale) + bias`), broadcastable over B and/or H via a
-zero stride, indexed by the query head under GQA. Forward only, **gfx950 only**
-(tiled 2D and 3D split-KV, in both engines); other arches report it unsupported
-through `supports_native_unified_attention_tiled` / `_3d_tiled`. A gfx950
+zero stride, indexed by the query head under GQA. Forward only, **gfx942 and
+gfx950** (tiled 2D and 3D split-KV, in both engines; on gfx942 the 2D kernel's
+narrow 16x16 path); other arches report it unsupported through
+`supports_native_unified_attention_tiled` / `_3d_tiled`. A gfx942/gfx950
 `AttentionRequest(use_attn_bias=True)` with an f32 bias reaches it through the
-unified routes and the gfx950 tuning candidates. Verified by the
+unified routes and the tuning candidates whose geometry emits it. One loud gap: on
+gfx942 a bf16 D256 prefill with page size 32 or 64 and a bias has no candidate (the
+narrow 2D path's LDS estimate is over the 64 KiB budget and the 3D gate declines it),
+so `dispatch_attention` raises "no candidate supports request"; gfx950 routes the same
+request to `attention_unified_2d`. Verified by the
 on-GPU numeric lane
-[test_attention_additive_bias_gfx950_numeric.py](../../../library/tests/test_attention_additive_bias_gfx950_numeric.py)
+[test_attention_additive_bias_numeric.py](../../../library/tests/test_attention_additive_bias_numeric.py)
 rather than the parity scenario set above; knob semantics are in the
 [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference).
 
@@ -446,7 +451,7 @@ Detailed flow:
  - apply softcap when configured;
  - apply causal and sliding-window masks (invalid positions become -inf);
  - add ALiBi/QQ bias if configured;
- - add the additive bias if configured (gfx950).
+ - add the additive bias if configured (gfx942, gfx950).
 
  The biases are added after the softcap, so the score is
  `softcap(QK * scale) + bias`.

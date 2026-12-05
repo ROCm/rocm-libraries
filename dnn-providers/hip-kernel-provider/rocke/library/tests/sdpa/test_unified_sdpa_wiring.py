@@ -165,9 +165,9 @@ def test_a_bias_with_lse_and_a_causal_band_is_admitted():
     _admitted(_biased(stats=packed((2, 4, 8, 1), "fp32"), right_bound=0))
 
 
-def test_a_bias_is_declined_on_gfx942():
+def test_a_bias_is_admitted_on_gfx942():
     _admitted(_unified_request(arch="gfx942", right_bound=0))
-    assert "bias" in _declined(_biased(arch="gfx942", right_bound=0))
+    _admitted(_biased(arch="gfx942", right_bound=0))
 
 
 @pytest.mark.parametrize("dtype", ["bool", "int32", "fp8_e4m3"])

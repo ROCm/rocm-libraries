@@ -187,19 +187,16 @@ def test_all_three_are_empty_when_both_gates_decline(arch, feature):
     assert dispatch_sdpa_all(req) == ()
 
 
-def test_a_bias_reaches_the_unified_combos_where_the_arch_has_bias():
-    """gfx950 serves a bias through the unified tuning variants (the dense gate
-    still declines it); gfx942 has no bias kernel, so nothing serves it."""
-    req = replace(_ADMITTED["gfx950"], bias=SdpaBias(packed((2, 4, 8, 8))))
+@pytest.mark.parametrize("arch", ["gfx950", "gfx942"])
+def test_a_bias_reaches_the_unified_combos(arch):
+    """gfx942 and gfx950 serve a bias through the unified tuning variants (the
+    dense gate still declines it)."""
+    req = replace(_ADMITTED[arch], bias=SdpaBias(packed((2, 4, 8, 8))))
     assert sdpa_unified_candidates(req)
     assert not sdpa_dense_candidates(req)
     combos = registered_sdpa_combos(req)
     assert combos
     assert {c.algorithm for c, _ in combos} == {TUNING_ALGORITHM}
-
-    req = replace(_ADMITTED["gfx942"], bias=SdpaBias(packed((2, 4, 8, 8))))
-    assert not _gate_names(req)
-    assert registered_sdpa_combos(req) == ()
 
 
 def test_all_three_are_empty_for_something_that_is_not_an_sdpa_request():

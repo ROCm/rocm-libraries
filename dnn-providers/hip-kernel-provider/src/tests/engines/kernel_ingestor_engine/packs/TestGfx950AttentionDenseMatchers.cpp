@@ -2153,6 +2153,20 @@ TEST(TestGfx950AttentionDenseGraphMatch, DeclinesABiasTheKernelCannotRead)
     cases.push_back({"a stride of 2^31",
                      withBias({BATCH, HEADS, SEQ, SEQ}, {{int64_t{1} << 31, SEQ * SEQ, SEQ, 1}}),
                      "attn_mask"});
+    cases.push_back({"a negative stride on the head axis",
+                     withBias({BATCH, HEADS, SEQ, SEQ}, {{HEADS * SEQ * SEQ, -SEQ * SEQ, SEQ, 1}}),
+                     "attn_mask"});
+    cases.push_back(
+        {"a head stride of 2^31",
+         withBias({BATCH, HEADS, SEQ, SEQ}, {{HEADS * SEQ * SEQ, int64_t{1} << 31, SEQ, 1}}),
+         "attn_mask"});
+    cases.push_back({"a negative stride on the query-row axis",
+                     withBias({BATCH, HEADS, SEQ, SEQ}, {{HEADS * SEQ * SEQ, SEQ * SEQ, -SEQ, 1}}),
+                     "attn_mask"});
+    cases.push_back(
+        {"a query-row stride of 2^31",
+         withBias({BATCH, HEADS, SEQ, SEQ}, {{HEADS * SEQ * SEQ, SEQ * SEQ, int64_t{1} << 31, 1}}),
+         "attn_mask"});
     // One less passes the stride check, so only the reach check stops it: the batch axis
     // alone then reaches past element 2^31 - 1.
     cases.push_back(
