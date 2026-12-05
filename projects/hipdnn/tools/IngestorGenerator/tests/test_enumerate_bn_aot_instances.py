@@ -182,6 +182,53 @@ def test_check_mode_reports_a_stale_list(tmp_path, capsys):
     assert rc == 1 and "out of date" in capsys.readouterr().err
 
 
+def test_check_mode_compares_every_operation(tmp_path, capsys):
+    out = tmp_path / "configs"
+    out.mkdir()
+    ops = ["--op", "infer", "--op", "fwd_train"]
+    assert tool.main(["--rocke-root", str(_ROCKE), *ops, "--output-dir", str(out)]) == 0
+    stale = []
+    for op in ("infer", "fwd_train"):
+        path = out / tool.INSTANCE_LIST.format(arch="gfx950", op=op, dtype="fp16")
+        path.write_text(path.read_text().replace("block_size", "blocksize", 1))
+        stale.append(path.name)
+    rc = tool.main(
+        ["--rocke-root", str(_ROCKE), *ops, "--output-dir", str(out), "--check"]
+    )
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert all(name in err for name in stale), err
+    assert "unsupported" not in err
+
+
+def test_a_failing_operation_leaves_every_list_unwritten(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "configs"
+    out.mkdir()
+    real = tool.split_records
+
+    def split(arch, op, records):
+        specs, problems = real(arch, op, records)
+        if op == "fwd_train":
+            problems = [*problems, ("injected", "a record the adapter refuses")]
+        return specs, problems
+
+    monkeypatch.setattr(tool, "split_records", split)
+    rc = tool.main(
+        [
+            "--rocke-root",
+            str(_ROCKE),
+            "--op",
+            "infer",
+            "--op",
+            "fwd_train",
+            "--output-dir",
+            str(out),
+        ]
+    )
+    assert rc == 1 and "nothing written" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
 def test_excludes_drop_an_instance_and_stale_ones_fail(tmp_path, catalog, capsys):
     op = "infer"
     primary = next(

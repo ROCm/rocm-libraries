@@ -210,6 +210,7 @@ def main(argv=None) -> int:
     _bind_rocke(args.rocke_root)
     _cfg.check_arch(parser, arch)
     failed = False
+    stale = False
     # Every list is written only after every requested operation converted, so a failure
     # leaves all committed lists as they were.
     pending = []
@@ -257,11 +258,13 @@ def main(argv=None) -> int:
                     write_instances(tmp_path, doc)
                     if not path.exists() or path.read_text() != tmp_path.read_text():
                         print(f"{path} is out of date", file=sys.stderr)
-                        failed = True
+                        stale = True
             else:
                 pending.append((path, doc))
     if failed:
         print("unsupported catalog entries; nothing written", file=sys.stderr)
+        return 1
+    if stale:
         return 1
     for path, doc in pending:
         args.output_dir.mkdir(parents=True, exist_ok=True)
