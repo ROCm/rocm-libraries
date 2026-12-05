@@ -4730,7 +4730,8 @@ class LogicalScheduler:
                                                unrollId=uid))
                         last_lr_uid[tensor] = uid
                     ops.append(lr)
-            ops.append(WaitLROp())
+            if seen_lr:
+                ops.append(WaitLROp())
             ops.append(MaskKOp(subIterK=k,
                                vgpr_tile_map=copy.deepcopy(merged_tile_map)))
             # All partitions' MFMAs for this k, back-to-back.
@@ -8479,7 +8480,6 @@ class LogicalScheduler:
                                   schedule=False))
         for inst in self._emitter.emit_mask_k_done():
             module.add(inst)
-        self._dropExitDominatedLgkmWaits(module)
         return module
 
     # ── VGPR tile allocation ──────────────────────────────
