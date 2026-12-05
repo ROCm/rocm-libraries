@@ -1454,6 +1454,114 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringDataFails)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
+// The data call may report more characters than the buffer the frontend sized from the count
+// query holds; the reported count must never index past that buffer.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringRejectsActualCountAboveCapacity)
+{
+    constexpr int64_t K_COUNT = 4;
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(K_COUNT), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, K_COUNT, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(K_COUNT + 1), Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_bad());
+    EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_THAT(err.get_message(), HasSubstr("Invalid character count for tensor name"));
+    EXPECT_EQ(value, "initial");
+}
+
+// A reported count of zero or less has no terminator to strip.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringRejectsNonPositiveActualCount)
+{
+    constexpr int64_t K_COUNT = 4;
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(K_COUNT), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, K_COUNT, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_bad());
+    EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_THAT(err.get_message(), HasSubstr("Invalid character count for tensor name"));
+    EXPECT_EQ(value, "initial");
+}
+
+// The last reported character must be the terminator; a payload filling the whole count
+// without one is rejected instead of being returned as a string.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringRejectsMissingTerminator)
+{
+    const std::string kUnterminated = "abcd";
+    const auto count = static_cast<int64_t>(kUnterminated.size());
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(count), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, count, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(count),
+                        Invoke([kUnterminated](hipdnnBackendDescriptor_t,
+                                               hipdnnBackendAttributeName_t,
+                                               hipdnnBackendAttributeType_t,
+                                               int64_t,
+                                               int64_t*,
+                                               void* arrayOfElements) {
+                            std::memcpy(
+                                arrayOfElements, kUnterminated.data(), kUnterminated.size());
+                        }),
+                        Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_bad());
+    EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_THAT(err.get_message(), HasSubstr("Missing string terminator for tensor name"));
+    EXPECT_EQ(value, "initial");
+}
+
+// Names keep their bytes across the backend boundary: a name with an embedded NUL comes back
+// at its full counted length, not cut at the first NUL.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringKeepsEmbeddedNul)
+{
+    const std::string kExpected("ab\0cd", 5);
+    // The reported count includes the trailing terminator.
+    const auto count = static_cast<int64_t>(kExpected.size() + 1);
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(count), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, count, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(count),
+                        Invoke([kExpected](hipdnnBackendDescriptor_t,
+                                           hipdnnBackendAttributeName_t,
+                                           hipdnnBackendAttributeType_t,
+                                           int64_t,
+                                           int64_t*,
+                                           void* arrayOfElements) {
+                            std::memcpy(arrayOfElements, kExpected.c_str(), kExpected.size() + 1);
+                        }),
+                        Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_good()) << err.get_message();
+    EXPECT_EQ(value.size(), size_t{5});
+    EXPECT_EQ(value, kExpected);
+}
+
 // ---------------------------------------------------------------------------
 // getDescriptorAttrDescArray tests
 // ---------------------------------------------------------------------------

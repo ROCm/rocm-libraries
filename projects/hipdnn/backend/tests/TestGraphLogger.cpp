@@ -4,6 +4,7 @@
 #include "ScopedBackendWarningCapture.hpp"
 #include "descriptors/GraphDescriptor.hpp"
 #include "descriptors/GraphTestUtils.hpp"
+#include "descriptors/PointwiseOperationDescriptor.hpp"
 #include "logging/GraphLogger.hpp"
 #include "logging/Logging.hpp"
 
@@ -16,6 +17,7 @@
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <system_error>
 #include <thread>
@@ -95,12 +97,10 @@ protected:
         }
     }
 
-    static GraphDescriptor createAndFinalizeGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
+    static GraphDescriptor createAndFinalizeGraph(HipdnnBackendDescriptor* operation)
     {
-        const auto bundle = test_utilities::createDefaultConvOp(computeType);
-
         GraphDescriptor descriptor;
-        const std::array<HipdnnBackendDescriptor*, 1> ops = {bundle.convOp.get()};
+        const std::array<HipdnnBackendDescriptor*, 1> ops = {operation};
         descriptor.setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
                                 HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                 1,
@@ -113,6 +113,12 @@ protected:
                                 static_cast<const void*>(&handle));
         descriptor.finalize();
         return descriptor;
+    }
+
+    static GraphDescriptor createAndFinalizeGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
+    {
+        const auto bundle = test_utilities::createDefaultConvOp(computeType);
+        return createAndFinalizeGraph(bundle.convOp.get());
     }
 
     static std::vector<std::filesystem::path> getJsonFilesInDir(const std::filesystem::path& dir)
@@ -261,6 +267,47 @@ TEST_F(TestGraphLogger, NonUtf8GraphNameStillBuilds)
     ASSERT_TRUE(j.contains("name"));
     EXPECT_NE(j["name"].get<std::string>().find("\xEF\xBF\xBD"), std::string::npos)
         << "Expected U+FFFD in the dumped name";
+}
+
+TEST_F(TestGraphLogger, FinalizeSucceedsWithoutLoggingNonFinitePointwiseValue)
+{
+    hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
+    hipdnn_backend::logging::loggerShutdown();
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const test_utilities::ScopedBackendWarningCapture capture;
+
+    const auto input = test_utilities::createFinalizedTensor(1);
+    const auto output = test_utilities::createFinalizedTensor(2);
+    auto* const inputPtr = input.get();
+    auto* const outputPtr = output.get();
+    const auto pointwise = test_utilities::createDescriptor<PointwiseOperationDescriptor>();
+    const auto op = pointwise->asDescriptor<PointwiseOperationDescriptor>();
+    const auto mode = HIPDNN_POINTWISE_RELU_FWD;
+    const auto computeType = HIPDNN_DATA_FLOAT;
+    const auto upperClip = std::numeric_limits<float>::infinity();
+    op->setAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT,
+                     HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                     1,
+                     static_cast<const void*>(&inputPtr));
+    op->setAttribute(HIPDNN_ATTR_OPERATION_POINTWISE_OUT_0_EXT,
+                     HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                     1,
+                     static_cast<const void*>(&outputPtr));
+    op->setAttribute(HIPDNN_ATTR_POINTWISE_MODE, HIPDNN_TYPE_POINTWISE_MODE, 1, &mode);
+    op->setAttribute(HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
+    op->setAttribute(HIPDNN_ATTR_POINTWISE_RELU_UPPER_CLIP, HIPDNN_TYPE_FLOAT, 1, &upperClip);
+    op->finalize();
+
+    const auto descriptor = createAndFinalizeGraph(pointwise.get());
+
+    EXPECT_TRUE(descriptor.isFinalized());
+    EXPECT_TRUE(getJsonFilesInDir(_tempDir).empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "non-finite JSON number at $.nodes[0]"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "relu_upper_clip"))
+        << recorder.getRecordedLogsAsString();
 }
 
 // A graph dump that throws is reported as a warning and does not fail finalize. A relative

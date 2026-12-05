@@ -12,6 +12,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
+#include <string>
 #include <vector>
 
 namespace hipdnn_backend
@@ -861,33 +862,75 @@ TEST(TestDescriptorAttributeUtils, SetStringSuccess)
 
 TEST(TestDescriptorAttributeUtils, GetStringReturnsSizeWhenBufferNull)
 {
-    const std::string source = "hello";
+    const std::string source{"a\0bc\0", 5};
     int64_t count = 0;
 
-    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 0, &count, nullptr, "test"));
-    ASSERT_EQ(count, 6); // "hello" + null terminator
+    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 1, &count, nullptr, "test"));
+    EXPECT_EQ(count, 6); // Five payload bytes plus the API terminator.
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringCopiesData)
 {
-    const std::string source = "hello";
-    std::array<char, 16> buffer = {};
+    const std::string source{"a\0bc\0", 5};
+    std::array<char, 7> buffer;
+    buffer.fill('!');
     int64_t count = 0;
 
-    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 16, &count, buffer.data(), "test"));
-    ASSERT_EQ(count, 6);
-    ASSERT_STREQ(buffer.data(), "hello");
+    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 7, &count, buffer.data(), "test"));
+    EXPECT_EQ(count, 6);
+    EXPECT_EQ(buffer, (std::array<char, 7>{'a', '\0', 'b', 'c', '\0', '\0', '!'}));
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringTruncatesWhenBufferSmall)
 {
-    const std::string source = "hello";
-    std::array<char, 4> buffer = {};
+    const std::string source{"a\0bc\0", 5};
+    std::array<char, 5> buffer;
+    buffer.fill('!');
     int64_t count = 0;
 
     ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 4, &count, buffer.data(), "test"));
-    ASSERT_EQ(count, 4);
-    ASSERT_STREQ(buffer.data(), "hel"); // 3 chars + null
+    EXPECT_EQ(count, 4);
+    EXPECT_EQ(buffer, (std::array<char, 5>{'a', '\0', 'b', '\0', '!'}));
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringWritesOnlyTerminatorWhenCapacityIsOne)
+{
+    std::array<char, 2> buffer{'!', '!'};
+    int64_t count = 0;
+
+    ASSERT_NO_THROW(getString("hello", HIPDNN_TYPE_CHAR, 1, &count, buffer.data(), "test"));
+    EXPECT_EQ(count, 1);
+    EXPECT_EQ(buffer, (std::array<char, 2>{'\0', '!'}));
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringReportsTerminatorForEmptyPayload)
+{
+    std::array<char, 2> buffer{'!', '!'};
+    int64_t count = 0;
+
+    ASSERT_NO_THROW(getString("", HIPDNN_TYPE_CHAR, 0, &count, nullptr, "test"));
+    EXPECT_EQ(count, 1);
+    count = 0;
+
+    ASSERT_NO_THROW(getString("", HIPDNN_TYPE_CHAR, 2, &count, buffer.data(), "test"));
+    EXPECT_EQ(count, 1);
+    EXPECT_EQ(buffer, (std::array<char, 2>{'\0', '!'}));
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringQueriesSizeWithoutWritingWhenCapacityIsZero)
+{
+    char buffer = '!';
+    int64_t count = 0;
+
+    ASSERT_NO_THROW(getString("hello", HIPDNN_TYPE_CHAR, 0, &count, &buffer, "test"));
+    EXPECT_EQ(count, 6);
+    EXPECT_EQ(buffer, '!');
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringSizeQueryRequiresCount)
+{
+    ASSERT_THROW_HIPDNN_STATUS(getString("hello", HIPDNN_TYPE_CHAR, 0, nullptr, nullptr, "test"),
+                               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringThrowsOnWrongAttributeType)
