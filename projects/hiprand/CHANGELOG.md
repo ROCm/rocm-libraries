@@ -9,6 +9,10 @@ Documentation for hipRAND is available at
 
 * gfx1251 support.
 
+### Changed
+
+* Documented that `hiprandSetStream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+
 ## hipRAND 3.4.0 for ROCm 7.14
 
 ### Added
