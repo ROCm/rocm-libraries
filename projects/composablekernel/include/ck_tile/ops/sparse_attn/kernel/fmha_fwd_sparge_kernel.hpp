@@ -55,8 +55,9 @@ struct SpargePreprocessOneSideKargs
     const int32_t* seqstart_block_ptr = nullptr;
     index_t total_blocks              = 0;
 
-    // Quant outputs (sparge_sage): int8 buffer matches the raw input token layout (hdim stride 1,
-    // same batch/head/seq strides); scale_out is [batch, nhead, num_block_scale],
+    // Quant outputs (sparge_sage): int8 buffer is dense [batch, nhead, seqlen, hdim] in batch mode
+    // and mirrors the raw input token layout in group mode; scale_out is
+    // [batch, nhead, num_block_scale],
     // num_block_scale = ceil(seqlen / tokens_per_scale).
     int8_t* quant_out        = nullptr;
     float* scale_out         = nullptr;
@@ -223,8 +224,23 @@ struct FmhaFwdSpargePreprocessOneSideKernel
             if(kargs.quant_out != nullptr && tps > 0)
             {
                 // quant origin = (batch, head) seq start; pipeline re-applies the block window.
-                pp.quant_out = reinterpret_cast<QuantType*>(kargs.quant_out) + batch_offset +
-                               static_cast<long_index_t>(head_id) * kargs.head_stride;
+                if constexpr(kIsGroupMode)
+                {
+                    pp.quant_out = reinterpret_cast<QuantType*>(kargs.quant_out) + batch_offset +
+                                   static_cast<long_index_t>(head_id) * kargs.head_stride;
+                }
+                else
+                {
+                    // Batch mode: the attention kernel reads the quant buffer as dense
+                    // [batch, nhead, seqlen, hdim] whatever the raw input layout is, so write it
+                    // that way instead of mirroring the input strides. Mirroring only agrees for
+                    // BHSD inputs; with BSHD and nhead > 1 the heads land interleaved.
+                    const long_index_t bh =
+                        static_cast<long_index_t>(batch_id) * kargs.nhead + head_id;
+                    pp.quant_stride_seq = kargs.hdim;
+                    pp.quant_out        = reinterpret_cast<QuantType*>(kargs.quant_out) +
+                                   bh * static_cast<long_index_t>(kargs.seqlen) * kargs.hdim;
+                }
                 const index_t scales_per_block = kargs.block_size / tps;
                 if constexpr(kIsGroupMode)
                 {
