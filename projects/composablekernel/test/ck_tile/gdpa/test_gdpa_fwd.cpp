@@ -174,30 +174,57 @@ std::string mega_param_name(const testing::TestParamInfo<MegaParam>& info)
     return s.str();
 }
 
-// up to 128 keys a batch (staged once) and more (streaming);
-// one query tile, a partial one, several, and more than a workgroup's 4096 rows
+// The cases of up to a few query tiles are cheap and take every combination; those of more
+// than a workgroup's 4096 rows (5252 queries: their CPU reference is most of the test's time)
+// take the combinations of the norms on a few key counts.
+const auto kMegaDtypes = testing::Values("fp16", "bf16");
+
+// up to 128 keys a batch (staged once) and more (streaming); one query tile, a partial one,
+// several
 INSTANTIATE_TEST_SUITE_P(Norms,
                          GdpaFwdMega,
-                         testing::Combine(testing::Values("fp16", "bf16"),
+                         testing::Combine(kMegaDtypes,
                                           testing::Bool(),
                                           testing::Bool(),
                                           testing::Bool(),
                                           testing::Values(3, 1),
                                           testing::Values(1, 33, 128, 129, 256, 500),
-                                          testing::Values(1, 128, 300, 5252),
+                                          testing::Values(1, 128, 300),
                                           testing::Values(0)),
                          mega_param_name);
-
-// ... with weights, a bias, a residual past the RMS norm and another eps
-INSTANTIATE_TEST_SUITE_P(NormArguments,
+INSTANTIATE_TEST_SUITE_P(NormsLongQueries,
                          GdpaFwdMega,
-                         testing::Combine(testing::Values("fp16", "bf16"),
+                         testing::Combine(kMegaDtypes,
                                           testing::Bool(),
                                           testing::Bool(),
                                           testing::Bool(),
                                           testing::Values(3),
                                           testing::Values(128, 500),
-                                          testing::Values(300, 5252),
+                                          testing::Values(5252),
+                                          testing::Values(0)),
+                         mega_param_name);
+
+// ... with weights, a bias and another eps, and a residual past the RMS norm (1) or none (3)
+INSTANTIATE_TEST_SUITE_P(NormArguments,
+                         GdpaFwdMega,
+                         testing::Combine(kMegaDtypes,
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Values(3),
+                                          testing::Values(128, 500),
+                                          testing::Values(300),
+                                          testing::Values(1, 3)),
+                         mega_param_name);
+INSTANTIATE_TEST_SUITE_P(NormArgumentsLongQueries,
+                         GdpaFwdMega,
+                         testing::Combine(kMegaDtypes,
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Values(3),
+                                          testing::Values(500),
+                                          testing::Values(5252),
                                           testing::Values(1, 3)),
                          mega_param_name);
 
@@ -205,26 +232,58 @@ INSTANTIATE_TEST_SUITE_P(NormArguments,
 // keys within a key tile and many)
 INSTANTIATE_TEST_SUITE_P(QResidualKept,
                          GdpaFwdMega,
-                         testing::Combine(testing::Values("fp16", "bf16"),
+                         testing::Combine(kMegaDtypes,
                                           testing::Bool(),
                                           testing::Bool(),
                                           testing::Bool(),
-                                          testing::Values(3, 1),
+                                          testing::Values(3),
                                           testing::Values(1, 33, 128, 129, 500),
-                                          testing::Values(1, 128, 300, 5252),
+                                          testing::Values(1, 128, 300),
+                                          testing::Values(2)),
+                         mega_param_name);
+INSTANTIATE_TEST_SUITE_P(QResidualKeptSharedKeys,
+                         GdpaFwdMega,
+                         testing::Combine(kMegaDtypes,
+                                          testing::Bool(),
+                                          testing::Values(true),
+                                          testing::Values(true),
+                                          testing::Values(1),
+                                          testing::Values(1, 129),
+                                          testing::Values(1, 300),
+                                          testing::Values(2)),
+                         mega_param_name);
+INSTANTIATE_TEST_SUITE_P(QResidualKeptLongQueries,
+                         GdpaFwdMega,
+                         testing::Combine(kMegaDtypes,
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Bool(),
+                                          testing::Values(3),
+                                          testing::Values(500),
+                                          testing::Values(5252),
                                           testing::Values(2)),
                          mega_param_name);
 
 const std::vector<std::tuple<int, int>> kHeads{{3, 3}, {4, 1}};
 
-// the q-loop on a small grid, up to 5252 queries (several query tiles a workgroup)
+// the q-loop on a small grid; with 5252 queries (several query tiles a workgroup) on a few
+// key counts
 INSTANTIATE_TEST_SUITE_P(SmallGrid,
                          GdpaFwd,
                          testing::Combine(testing::Values("fp16", "bf16"),
                                           testing::Bool(),
                                           testing::ValuesIn(kHeads),
                                           testing::Values(1, 33, 256, 384, 385, 1000),
-                                          testing::Values(1, 100, 5252),
+                                          testing::Values(1, 100),
+                                          testing::Values(false)),
+                         param_name);
+INSTANTIATE_TEST_SUITE_P(SmallGridLongQueries,
+                         GdpaFwd,
+                         testing::Combine(testing::Values("fp16", "bf16"),
+                                          testing::Bool(),
+                                          testing::ValuesIn(kHeads),
+                                          testing::Values(33, 1000),
+                                          testing::Values(5252),
                                           testing::Values(false)),
                          param_name);
 

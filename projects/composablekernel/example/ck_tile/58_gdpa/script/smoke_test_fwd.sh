@@ -5,6 +5,8 @@
 # Runs tile_example_gdpa_fwd against its CPU reference over the kernels of the example: the
 # q-loop, the K/V-resident one and the fused norms. Run it from the CK root or its build
 # directory, on a gfx1250 GPU; it fails on the first case that is not valid.
+# GDPA_SMOKE_PRECS: the data types to run (default: "fp16 bf16"), for a build whose
+# GDPA_FWD_INSTANCE_FILTER left some out.
 set -euo pipefail
 
 EXE_NAME=tile_example_gdpa_fwd
@@ -21,7 +23,9 @@ run() {
     $EXE $COMMON_ARGS "$@"
 }
 
-for prec in "fp16" "bf16"; do
+PRECS=${GDPA_SMOKE_PRECS:-"fp16 bf16"}
+
+for prec in $PRECS; do
     for mode in 0 1; do
         # the q-loop: small grids, MHA and MQA, keys around a key tile
         for heads in "-h=3" "-h=4 -h_k=1"; do
@@ -44,11 +48,13 @@ for prec in "fp16" "bf16"; do
     done
 done
 # jagged batches (group mode), a batch without keys and one without queries
-run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=100,128,0,64
-run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=100,128,0,64 -rms_norm=1 -q_residual=1
-run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=300,128,0,64 -rms_norm=1 -q_residual=1 \
-    -layernorm=1 -norm_weights=1 -norm_residual=1
-run -prec=bf16 -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=300,128,0,64 -rms_norm=1 -q_residual=1 \
-    -layernorm=1 -norm_weights=1 -norm_residual=2
+for prec in $PRECS; do
+    run -prec=$prec -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=100,128,0,64
+    run -prec=$prec -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=100,128,0,64 -rms_norm=1 -q_residual=1
+    run -prec=$prec -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=300,128,0,64 -rms_norm=1 -q_residual=1 \
+        -layernorm=1 -norm_weights=1 -norm_residual=1
+    run -prec=$prec -mode=1 -b=4 -h=3 -s=700,0,129,1000 -s_k=300,128,0,64 -rms_norm=1 -q_residual=1 \
+        -layernorm=1 -norm_weights=1 -norm_residual=2
+done
 
 echo "GDPA forward smoke test passed"
