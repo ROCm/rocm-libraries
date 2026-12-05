@@ -120,6 +120,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     DIRECT_DGRAD_TRANSPOSE_RTC as _TRANSPOSE_RTC,
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
+    DIRECT_NCHW_FWD,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
@@ -479,9 +480,10 @@ def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_direct_grouped import direct_launch_geometry
+    from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
     from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
 
-    if isinstance(spec, DirectNongroupedConvSpec):
+    if isinstance(spec, (DirectNongroupedConvSpec, DirectNchwFwdSpec)):
         grid, block = spec.grid(), (spec.threads_per_block, 1, 1)
     elif hasattr(spec, "launch_geometry"):
         grid, block = spec.launch_geometry()
@@ -579,6 +581,7 @@ def plan_for(
         # Split-C: the conv pass writes fp32 partial sums into a workspace,
         # and the reduction folds them into y. Both take the forward ABI.
         from kernels.common.conv_args import ConvArgs
+        from kernels.common.conv_direct_grouped import DirectConvProblem
 
         reduce_id = _split_reduce_identity(
             identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
@@ -586,7 +589,23 @@ def plan_for(
         entry = cache.entry_meta(reduce_id)
         if entry is None:
             return None, f"missing cached {_SPLIT_REDUCE} helper (rebuild the cache)"
-        reduce_spec = make_spec(_SPLIT_REDUCE, problem, {"split_c": spec.split_c})
+        fold_problem = problem
+        if variant == DIRECT_NCHW_FWD:
+            # The slab is a flat fp32 array, so the fold runs over one
+            # "pixel" per output element rather than the conv's own extents.
+            fold_problem = DirectConvProblem(
+                N=1,
+                H=1,
+                W=1,
+                groups=1,
+                cpg=8,
+                kpg=problem.N * problem.total_k * problem.Ho * problem.Wo,
+                KH=1,
+                KW=1,
+                PAD=0,
+                dtype=problem.dtype,
+            )
+        reduce_spec = make_spec(_SPLIT_REDUCE, fold_problem, {"split_c": spec.split_c})
         conv = _conv_step(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "ws_split")
         )
@@ -594,10 +613,10 @@ def plan_for(
             kernel_name=entry["kernel_name"],
             hsaco_path=cache.hsaco_path(reduce_id),
             signature=conv.signature,
-            grid=reduce_spec.grid(problem),
+            grid=reduce_spec.grid(fold_problem),
             block=(reduce_spec.threads, 1, 1),
             buffers=("ws_split", "w", "y"),
-            conv_args=ConvArgs.from_problem(problem, direction="fwd"),
+            conv_args=ConvArgs.from_problem(fold_problem, direction="fwd"),
         )
         return (
             DirectPlan(identity, (conv, fold), {"ws_split": spec.workspace_bytes}),

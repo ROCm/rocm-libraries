@@ -72,6 +72,7 @@
 #include "rocke/instance_conv_direct_grouped.h"
 #include "rocke/instance_conv_direct_grouped_dw_dgrad.h"
 #include "rocke/instance_conv_direct_grouped_wgrad_mfma.h"
+#include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_wgrad_gather.h"
 #include "rocke/instance_conv_direct_wgrad_tiled.h"
 #include "rocke/instance_conv_fwd_small_wmma.h"
@@ -89,6 +90,19 @@ static_assert(sizeof(rocke_direct_fwd_wmma_spec_t) == 152 && ROCKE_ABI_VERSION >
 
 #define ERR_CAP 1024
 #define NAME_CAP 512
+
+/* Layout canary for the public native-NCHW fwd spec: a caller allocates
+ * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
+ * ROCKE_ABI_VERSION too (21 added the smallk/swizzle/skew/persist knobs). Editing
+ * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
+ * platform/cpp/include/rocke/abi.h and BINARY_ABI in
+ * platform/python/rocke/portable_ir/src/abi.py, then update this pin.
+ * 64-bit only. */
+#if INTPTR_MAX == INT64_MAX
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 21,
+              "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
+              "rocke/abi.h, then update this pin");
+#endif
 
 static int g_failures = 0;
 
@@ -1165,6 +1179,46 @@ static void test_problem_dims_refused(void)
     check_problem_dims("fwd_smallk_wmma", sk, rocke_fwd_smallk_wmma_is_valid_spec);
 }
 
+/* The small-K builder runs one tile per workgroup, so persist / persist_ep are
+ * refused (mirrors test_smallk_refuses_persist in
+ * library/tests/test_conv_direct_nchw_fwd.py). */
+static void test_nchw_fwd_smallk_refuses_persist(void)
+{
+    rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+    rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
+    p.N = 1;
+    p.H = 32;
+    p.W = 32;
+    p.groups = 1;
+    p.cpg = 64;
+    p.kpg = 3;
+    s.problem = p;
+    s.atom = "16x16x32";
+    s.tile_i = 4;
+    s.tile_j = 64;
+    s.tile_k = 16;
+    s.ck = 32;
+    s.waves_m = 1;
+    s.waves_n = 4;
+    s.lds_pad = 0;
+    s.smallk = true;
+    char why[ERR_CAP];
+    why[0] = '\0';
+    CHECK(rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+          "smallk base spec refused: %s",
+          why);
+    for(int ep = 0; ep < 2; ++ep)
+    {
+        s.persist = 1;
+        s.persist_ep = ep;
+        why[0] = '\0';
+        CHECK(!rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+              "smallk persist accepted (persist_ep %d)",
+              ep);
+        CHECK(strstr(why, "smallk: no persist/persist_ep") != NULL, "reason: %s", why);
+    }
+}
+
 int main(void)
 {
     test_problem_dims_refused();
@@ -1190,6 +1244,7 @@ int main(void)
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
+    test_nchw_fwd_smallk_refuses_persist();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);
