@@ -20,8 +20,10 @@ kernels are swept, hashed and compiled under, which the process must lower
 
 The output is one JSON object per engine and dtype (:data:`INSTANCE_LIST`): the header
 (``engine``, ``arch``, ``op``, ``dtype``, ``llvm_flavor``, ``abi_version``, ``source``) and
-``instances``, one registered record per line (primaries first, then helpers, each by
-label)::
+``instances``, one record per line (primaries first, then helpers, each by label and geometry
+rank). A split, NHWC (not fused) or read-once kernel is listed once per geometry rank
+(``geom_rank`` 0 to ``GEOM_RANKS - 1``, rank 0 unwritten): the same compiled code run with the
+kernel's best, second and third best launch geometry::
 
     ROCKE_LLVM_FLAVOR=llvm22 python tools/enumerate_bn_aot_instances.py \\
         --rocke-root "$ROCKE" --output-dir configs
@@ -121,8 +123,10 @@ def instance_document(
     arch: str, op: str, dtype: str, specs: list, header: dict
 ) -> dict:
     adapter = _cfg._adapter()
+    # The catalog offers a split, NHWC or read-once kernel once per geometry rank.
     ordered = sorted(
-        (s for s in specs if s.dtype == dtype), key=lambda s: (s.helper, s.label)
+        (s for s in adapter.batchnorm_aot_catalog(specs) if s.dtype == dtype),
+        key=lambda s: (s.helper, s.label, s.geom_rank),
     )
     return {
         "engine": _cfg.product_engine(arch, op),

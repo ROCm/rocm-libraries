@@ -43,6 +43,10 @@ struct Target
 
 inline constexpr Target GFX950{"gfx950", 64, 2048};
 
+/// Geometries one split, NHWC or read-once kernel is offered with: its GEOM_RANKS best
+/// admissible plans (the adapter's GEOM_RANKS); rank 0 is the plan the kernel always ran.
+inline constexpr int64_t GEOM_RANKS = 3;
+
 enum class Op
 {
     INFER,
@@ -156,9 +160,13 @@ struct Instance
     int64_t cpw = 0;
     int64_t npw = 0;
     int64_t slots = 0;
+    /// Which of the kernel's best geometries the instance runs (the adapter's geom_rank): 0 is
+    /// the plan a kernel always ran. Only a split, NHWC (not fused) or read-once primary has
+    /// more than one; helpers are rank 0. The compiled code is the same at every rank.
+    int64_t geomRank = 0;
 
-    /// Every field: what tells two kernels of one pack apart (the adapter's spec less
-    /// instance_id, which is a digest of the same fields).
+    /// Every field: what tells two catalog instances of one pack apart (the adapter's spec
+    /// less instance_id, which is a digest of the same fields, and the geometry rank).
     auto key() const
     {
         return std::make_tuple(dtype,
@@ -180,7 +188,8 @@ struct Instance
                                waves,
                                cpw,
                                npw,
-                               slots);
+                               slots,
+                               geomRank);
     }
 
     bool operator==(const Instance& other) const
@@ -194,7 +203,7 @@ struct Instance
 };
 
 /// The geometry fields, in KMD order (the adapter's GEOMETRY_FIELDS).
-inline constexpr std::array<std::string_view, 13> GEOMETRY_FIELDS{"block_size",
+inline constexpr std::array<std::string_view, 14> GEOMETRY_FIELDS{"block_size",
                                                                   "vec",
                                                                   "channels_per_block",
                                                                   "n_groups",
@@ -206,11 +215,12 @@ inline constexpr std::array<std::string_view, 13> GEOMETRY_FIELDS{"block_size",
                                                                   "waves",
                                                                   "cpw",
                                                                   "npw",
-                                                                  "slots"};
+                                                                  "slots",
+                                                                  "geom_rank"};
 
 inline int64_t* geometryField(Instance& instance, size_t index)
 {
-    std::array<int64_t*, 13> fields{&instance.blockSize,
+    std::array<int64_t*, 14> fields{&instance.blockSize,
                                     &instance.vec,
                                     &instance.channelsPerBlock,
                                     &instance.nGroups,
@@ -222,7 +232,8 @@ inline int64_t* geometryField(Instance& instance, size_t index)
                                     &instance.waves,
                                     &instance.cpw,
                                     &instance.npw,
-                                    &instance.slots};
+                                    &instance.slots,
+                                    &instance.geomRank};
     return fields[index];
 }
 
@@ -302,6 +313,7 @@ inline uint32_t familyGeometryMask(Family family)
     constexpr uint32_t CPW = 1U << 10U;
     constexpr uint32_t NPW = 1U << 11U;
     constexpr uint32_t SLOTS = 1U << 12U;
+    constexpr uint32_t RANK = 1U << 13U;
     switch(family)
     {
     case Family::DYN:
@@ -310,14 +322,14 @@ inline uint32_t familyGeometryMask(Family family)
     case Family::FLAT:
         return BLOCK | VEC | UNROLL | ALIGNED;
     case Family::SPLIT:
-        return BLOCK | VEC | FR;
+        return BLOCK | VEC | FR | RANK;
     case Family::NHWC:
-        return BLOCK | TX | VEC | UNROLL;
+        return BLOCK | TX | VEC | UNROLL | RANK;
     case Family::MCW:
         return WAVES | CPW | NPW | SLOTS | VEC;
     case Family::RO:
     default:
-        return BLOCK | VEC | REGS | FR;
+        return BLOCK | VEC | REGS | FR | RANK;
     }
 }
 
@@ -405,6 +417,18 @@ inline std::string instanceError(const Instance& instance, Op op, const Target& 
        || (instance.aligned != 0 && instance.aligned != 1))
     {
         return "fast_reduce and aligned are 0 or 1";
+    }
+    if(instance.geomRank < 0 || instance.geomRank >= GEOM_RANKS)
+    {
+        return "geom_rank is outside the geometry ranks";
+    }
+    if(instance.geomRank != 0
+       && (instance.helper != 0
+           || (instance.family != Family::SPLIT && instance.family != Family::NHWC
+               && instance.family != Family::RO)
+           || instance.role == Role::FUSED))
+    {
+        return "only a primary split, NHWC (not fused) or read-once kernel has a geometry rank";
     }
     if(instance.outDtype == OutDtype::FP32
        && (instance.family == Family::SPLIT || instance.family == Family::NHWC)
@@ -777,6 +801,8 @@ inline constexpr std::string_view REASON_RO_CAPACITY
 inline constexpr std::string_view REASON_NO_STATISTICS_KERNEL
     = "no statistics kernel for this backward instance: its training twin is not a valid kernel";
 /// The native pack's own: a helper the plan launches is not in the instance's pack.
+inline constexpr std::string_view REASON_GEOM_RANK
+    = "the kernel has fewer admissible geometries than the rank";
 inline constexpr std::string_view REASON_MISSING_HELPER
     = "a kernel the plan launches is not in the instance's pack";
 
@@ -1022,6 +1048,7 @@ inline std::optional<Instance> reduceHelper(const Instance& instance)
         return std::nullopt;
     }
     auto helper = instance;
+    helper.geomRank = 0;
     helper.role = Role::REDUCE;
     helper.outDtype = instance.mode == Mode::BWD ? instance.outDtype : OutDtype::SAME;
     helper.helper = 1;
@@ -1039,6 +1066,7 @@ inline std::vector<Instance> statsHelpers(const Instance& instance, Op op)
         return {};
     }
     auto twin = instance;
+    twin.geomRank = 0;
     twin.mode = Mode::TRAIN;
     twin.outDtype = OutDtype::SAME;
     twin.helper = 1;
@@ -1412,57 +1440,61 @@ inline constexpr int64_t SPLIT_MIN_CTAS = 1024;
 inline constexpr int64_t SPLIT_TARGET_ITERS = 6;
 inline constexpr int64_t NHWC_CTAS_PER_WAVE = 512;
 
-/// Index of the first minimum of @p plans under @p key.
+/// The plan of rank @p rank among @p plans sorted by @p key (the first of equal keys first,
+/// as the adapter's stable sort), nullopt when there are not that many plans.
 template <typename T, typename Key>
-size_t firstMinimum(const std::vector<T>& plans, Key key)
+std::optional<T> rankedPlan(const std::vector<T>& plans, int64_t rank, Key key)
 {
-    size_t best = 0;
-    auto bestKey = key(plans[0]);
-    for(size_t i = 1; i < plans.size(); ++i)
+    if(rank < 0 || rank >= static_cast<int64_t>(plans.size()))
     {
-        auto candidate = key(plans[i]);
-        if(candidate < bestKey)
-        {
-            best = i;
-            bestKey = candidate;
-        }
+        return std::nullopt;
     }
-    return best;
+    std::vector<size_t> order(plans.size());
+    for(size_t i = 0; i < order.size(); ++i)
+    {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return key(plans[a]) < key(plans[b]);
+    });
+    return plans[order[static_cast<size_t>(rank)]];
 }
 
 /// split: fewer CTAs than SPLIT_MIN_CTAS last, then the sweeps per CTA nearest
 /// SPLIT_TARGET_ITERS, then the fewest splits, then the most batch splits.
-inline SplitPlan pickSplitPlan(const Instance& instance,
-                               const std::vector<SplitPlan>& plans,
-                               const Problem& problem)
+inline std::optional<SplitPlan> pickSplitPlan(const Instance& instance,
+                                              const std::vector<SplitPlan>& plans,
+                                              const Problem& problem)
 {
     const int64_t hw = problem.h * problem.w;
-    return plans[firstMinimum(plans, [&](const SplitPlan& p) {
+    return rankedPlan(plans, instance.geomRank, [&](const SplitPlan& p) {
         const int64_t elems = p.nChunk * std::min(p.hwChunk, hw);
         const int64_t iters = ceilDiv(elems, instance.blockSize * instance.vec);
         const int64_t distance
             = iters > SPLIT_TARGET_ITERS ? iters - SPLIT_TARGET_ITERS : SPLIT_TARGET_ITERS - iters;
         return std::make_tuple(
             problem.c * p.splits() < SPLIT_MIN_CTAS ? 1 : 0, distance, p.splits(), -p.sn);
-    })];
+    });
 }
 
 /// NHWC: waves of NHWC_CTAS_PER_WAVE CTAs times the sweeps per CTA, then the fewest splits.
-inline NhwcPlan pickNhwcPlan(const Instance& instance, const std::vector<NhwcPlan>& plans)
+inline std::optional<NhwcPlan> pickNhwcPlan(const Instance& instance,
+                                            const std::vector<NhwcPlan>& plans)
 {
     const int64_t base = (instance.blockSize / instance.tx) * instance.unroll;
-    return plans[firstMinimum(plans, [&](const NhwcPlan& p) {
+    return rankedPlan(plans, instance.geomRank, [&](const NhwcPlan& p) {
         const int64_t iters = p.rowsPerCta >= base ? p.rowsPerCta / base : 1;
         return std::make_tuple(ceilDiv(p.ctas(), NHWC_CTAS_PER_WAVE) * iters, p.splits);
-    })];
+    });
 }
 
 /// read-once: the fewest work items per channel, then the largest grid, then the fewest batch
 /// splits.
-inline RoPlan pickRoPlan(const std::vector<RoPlan>& plans)
+inline std::optional<RoPlan> pickRoPlan(const Instance& instance, const std::vector<RoPlan>& plans)
 {
-    return plans[firstMinimum(
-        plans, [](const RoPlan& p) { return std::make_tuple(p.sn * p.sh, -p.grid, -p.sn); })];
+    return rankedPlan(plans, instance.geomRank, [](const RoPlan& p) {
+        return std::make_tuple(p.sn * p.sh, -p.grid, -p.sn);
+    });
 }
 
 // -- the plan ----------------------------------------------------------------
@@ -1770,7 +1802,12 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, "no valid split plan"};
         }
-        return {Geometry{pickSplitPlan(instance, plans, problem), std::nullopt, std::nullopt}, ""};
+        const auto pick = pickSplitPlan(instance, plans, problem);
+        if(!pick)
+        {
+            return {{}, std::string(REASON_GEOM_RANK)};
+        }
+        return {Geometry{*pick, std::nullopt, std::nullopt}, ""};
     }
     case Family::NHWC:
     {
@@ -1779,7 +1816,12 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, "no valid NHWC plan"};
         }
-        return {Geometry{std::nullopt, pickNhwcPlan(instance, plans), std::nullopt}, ""};
+        const auto pick = pickNhwcPlan(instance, plans);
+        if(!pick)
+        {
+            return {{}, std::string(REASON_GEOM_RANK)};
+        }
+        return {Geometry{std::nullopt, *pick, std::nullopt}, ""};
     }
     case Family::RO:
     default:
@@ -1794,7 +1836,12 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, "no admissible read-once plan"};
         }
-        return {Geometry{std::nullopt, std::nullopt, pickRoPlan(plans)}, ""};
+        const auto pick = pickRoPlan(instance, plans);
+        if(!pick)
+        {
+            return {{}, std::string(REASON_GEOM_RANK)};
+        }
+        return {Geometry{std::nullopt, std::nullopt, *pick}, ""};
     }
     }
 }

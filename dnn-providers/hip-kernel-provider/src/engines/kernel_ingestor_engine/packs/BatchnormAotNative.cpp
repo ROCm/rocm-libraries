@@ -50,6 +50,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/BatchnormAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/BatchnormAotOrder.hpp"
 
 /// @file BatchnormAotNative.cpp
 /// hipkernel:Gfx950BatchnormInferAot (both inference node types),
@@ -1010,9 +1011,8 @@ std::atomic<int64_t>& residentCtasOverride()
 /// that computes it, every kernel it launches present in its pack. @p capacityOf gives a
 /// read-once kernel's capacity.
 template <const Engine& E>
-std::optional<bn::Plan> aotKernelPlan(const MatchedProblem& matched,
-                                      const KernelDefinition& kernel,
-                                      const bn::CapacityOf& capacityOf)
+std::optional<std::pair<bn::Instance, bn::Plan>> aotKernelInstancePlan(
+    const MatchedProblem& matched, const KernelDefinition& kernel, const bn::CapacityOf& capacityOf)
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
@@ -1026,7 +1026,24 @@ std::optional<bn::Plan> aotKernelPlan(const MatchedProblem& matched,
         return found ? std::optional<std::string>(labelOf(*found)) : std::nullopt;
     };
     auto result = bn::instancePlan(self, E.op, matched.problem, E.target, labels, capacityOf);
-    return std::move(result.plan);
+    if(!result.plan)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(self, std::move(*result.plan));
+}
+
+template <const Engine& E>
+std::optional<bn::Plan> aotKernelPlan(const MatchedProblem& matched,
+                                      const KernelDefinition& kernel,
+                                      const bn::CapacityOf& capacityOf)
+{
+    auto planned = aotKernelInstancePlan<E>(matched, kernel, capacityOf);
+    if(!planned)
+    {
+        return std::nullopt;
+    }
+    return std::move(planned->second);
 }
 
 /// The capacity a read-once kernel is matched with: the test override, or the nominal one
@@ -1049,17 +1066,23 @@ bool aotKernelMatches(const MatchContext& context,
     return matched && aotKernelPlan<E>(*matched, kernel, matchCapacity(E.target)).has_value();
 }
 
-/// Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. A serving kernel
-/// scores its priority plus its place in the catalog order (the label order of its pack's
-/// primaries: the first scores highest), so with no ranker the first serving instance of the
-/// catalog runs (the adapter's batchnorm_aot_runtime_candidates order). Only kernels the
-/// matcher admitted are scored, so a refusal (and every helper) ranks last.
+/// Static default order; a trained ranker or BenchmarkPlan replaces it. A serving kernel
+/// scores its priority plus the static order model (BatchnormAotOrder.hpp: a boosted-tree
+/// prediction of its time over the best instance's, from the problem, the instance and its
+/// plan) plus a tie-break by its place in the catalog order (the label order of its pack's
+/// primaries: the first scores highest). Only kernels the matcher admitted are scored, so a
+/// refusal (and every helper) ranks last.
 template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
     const auto matched = matchedFromBound(E, context, bound);
-    if(!matched || !aotKernelPlan<E>(*matched, kernel, matchCapacity(E.target)))
+    if(!matched)
+    {
+        return -1.0;
+    }
+    const auto planned = aotKernelInstancePlan<E>(*matched, kernel, matchCapacity(E.target));
+    if(!planned)
     {
         return -1.0;
     }
@@ -1067,7 +1090,9 @@ double
     const double order
         = rank ? 1.0 - static_cast<double>(rank->first) / static_cast<double>(rank->second + 1)
                : 0.0;
-    return static_cast<double>(kernel.priority) + order;
+    const double model = bn::orderScore(
+        E.op, bn::orderFeatures(planned->first, matched->problem, planned->second));
+    return static_cast<double>(kernel.priority) + model + bn::ORDER_TIE_WEIGHT * order;
 }
 
 std::string engineMessage(const Engine& engine, std::string_view message)

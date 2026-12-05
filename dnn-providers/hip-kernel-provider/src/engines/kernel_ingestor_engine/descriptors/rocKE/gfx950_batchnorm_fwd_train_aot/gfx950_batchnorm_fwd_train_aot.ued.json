@@ -28,6 +28,7 @@
     "waves",
     "cpw",
     "npw",
-    "slots"
+    "slots",
+    "geom_rank"
   ]
 }

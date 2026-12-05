@@ -90,6 +90,10 @@
     {
       "name": "slots",
       "type": "int"
+    },
+    {
+      "name": "geom_rank",
+      "type": "int"
     }
   ]
 }
