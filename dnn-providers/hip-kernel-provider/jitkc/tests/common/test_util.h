@@ -7,12 +7,14 @@
 
 #include "jitkc/jitkc.h"
 
+#include "core/env.h" // jitkc::getEnv (no std::getenv: MSVC deprecates it); src/core, part of jitkc::test_support
 #include "core/portable_math.h" // f16 <-> f32 without _Float16 (MSVC has none); src/core, part of jitkc::test_support
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,8 +49,7 @@ inline void requireJit(jitkcContext_t* ctx, const char* test)
         jitkcDiagDestroy(d);
         return;
     }
-    const char* allow = std::getenv("JITKC_TEST_ALLOW_NO_JIT");
-    const bool skip = (allow != nullptr) && std::strcmp(allow, "1") == 0;
+    const bool skip = jitkc::getEnv("JITKC_TEST_ALLOW_NO_JIT") == std::optional<std::string>("1");
     std::fprintf(stderr,
                  "%s: %s: %s\n",
                  test,

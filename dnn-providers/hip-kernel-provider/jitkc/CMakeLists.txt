@@ -389,7 +389,7 @@ if(JITKC_INSTALL_PACKAGE)
           DESTINATION ${_jitkc_pkg})
   install(FILES tests/common/test_util.h tests/common/error_budget.h tests/common/rowwise_test_util.h tests/common/tolerances.inc
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/jitkc/testing/common)
-  install(FILES src/core/portable_math.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/jitkc/testing/core)
+  install(FILES src/core/portable_math.h src/core/env.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/jitkc/testing/core)
   # cmake-lint: disable=E1122
   install(DIRECTORY tools/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/tools
           FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
@@ -405,9 +405,10 @@ endif()
 add_library(jitkc::jitkc ALIAS jitkc)
 add_executable(jitkc::jitkc-worker ALIAS jitkc-worker)
 add_executable(jitkc::jitkc_cli ALIAS jitkc_cli)
-# The test helpers include src/core/portable_math.h as "core/portable_math.h": a copy in the build tree, so the
-# include path exposes nothing else of src/.
+# The test helpers include src/core/portable_math.h and src/core/env.h as "core/...": copies in the build tree, so
+# the include path exposes nothing else of src/.
 configure_file(src/core/portable_math.h ${CMAKE_CURRENT_BINARY_DIR}/jitkc_test_support/core/portable_math.h COPYONLY)
+configure_file(src/core/env.h ${CMAKE_CURRENT_BINARY_DIR}/jitkc_test_support/core/env.h COPYONLY)
 add_library(jitkc_test_support INTERFACE)
 target_include_directories(jitkc_test_support INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests>
                                                       $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/jitkc_test_support>)
