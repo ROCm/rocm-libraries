@@ -54,6 +54,7 @@ namespace
     X(neg_inf)                       \
     X(nan)                           \
     X(norm_dist_one_special)         \
+    X(inf_neg_inf)                   \
     X(uniform_low_precision)         \
     X(maf1_0)                        \
     X(maf2_0)                        \
