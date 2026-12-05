@@ -24,64 +24,24 @@
  *
  *******************************************************************************/
 
-// The plan cache keys (CPU only):
-//  - Composable Kernel plans keep the key of earlier versions, so plan cache files written by
-//    them still apply;
-//  - the other backends' keys separate what that key leaves out (the unary, elementwise and
-//    reduction operators, the alignments, the trinary contraction's output E) and the backend's
-//    cache name.
+// The plan cache keys (CPU only): the key of every backend, Composable Kernel included, separates
+// the operators, the alignments, the scalar type, the trinary contraction's output E, the ranks
+// of the operands and the backend's cache name.
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "plan_cache_key.hpp"
 
 namespace
 {
-    using hiptensor::fullPlanCacheKey;
-    using hiptensor::legacyPlanCacheKey;
+    using hiptensor::planCacheKey;
 
-    // The key of earlier versions as they computed it (PlanCache::getHashID before the backends).
-    std::size_t earlierVersionKey(hiptensorOperationDescriptor_t desc)
-    {
-        auto lengths = [](hiptensorTensorDescriptor_t d) {
-            return d ? d->mLengths : std::vector<std::size_t>{};
-        };
-        auto strides = [](hiptensorTensorDescriptor_t d) {
-            return d ? d->mStrides : std::vector<std::size_t>{};
-        };
-        auto type
-            = [](hiptensorTensorDescriptor_t d) { return d ? d->mType : hiptensor::NONE_TYPE; };
-
-        std::vector<std::size_t> arrLSM;
-        for(auto d : {desc->mDescA, desc->mDescB, desc->mDescC, desc->mDescD})
-        {
-            auto v = lengths(d);
-            arrLSM.insert(arrLSM.end(), v.begin(), v.end());
-        }
-        for(auto d : {desc->mDescA, desc->mDescB, desc->mDescC, desc->mDescD})
-        {
-            auto v = strides(d);
-            arrLSM.insert(arrLSM.end(), v.begin(), v.end());
-        }
-        arrLSM.insert(arrLSM.end(), desc->mModeA.begin(), desc->mModeA.end());
-        arrLSM.insert(arrLSM.end(), desc->mModeB.begin(), desc->mModeB.end());
-        arrLSM.insert(arrLSM.end(), desc->mModeC.begin(), desc->mModeC.end());
-        arrLSM.insert(arrLSM.end(), desc->mModeD.begin(), desc->mModeD.end());
-
-        return hiptensor::Hash{}(desc->mTag,
-                                 type(desc->mDescA),
-                                 type(desc->mDescB),
-                                 type(desc->mDescC),
-                                 type(desc->mDescD),
-                                 desc->mDescCompute,
-                                 desc->mOperationType,
-                                 desc->mContractionOpId,
-                                 arrLSM);
-    }
+    std::string const kCk = hiptensor::backend::kCkBackendName;
 
     hiptensorTensorDescriptor tensor(std::vector<std::size_t> lengths,
                                      std::vector<std::size_t> strides,
@@ -135,45 +95,40 @@ namespace
     };
 } // namespace
 
-TEST(PlanCacheKey, LegacyKeyIsTheKeyOfEarlierVersions)
-{
-    Reduction          reduction;
-    TrinaryContraction trinary;
-    EXPECT_EQ(legacyPlanCacheKey(reduction()), earlierVersionKey(reduction()));
-    EXPECT_EQ(legacyPlanCacheKey(trinary()), earlierVersionKey(trinary()));
-
-    // A contraction without C
-    trinary();
-    trinary.desc.mOperationType = HIPTENSOR_CONTRACTION;
-    trinary.desc.mDescC         = nullptr;
-    trinary.desc.mModeC.clear();
-    trinary.desc.mDescE = nullptr;
-    trinary.desc.mModeE.clear();
-    EXPECT_EQ(legacyPlanCacheKey(&trinary.desc), earlierVersionKey(&trinary.desc));
-}
-
-TEST(PlanCacheKey, FullKeySeparatesOperators)
+TEST(PlanCacheKey, SeparatesOperators)
 {
     Reduction sum, max;
     sum();
     max();
     max.desc.mOpAC = HIPTENSOR_OP_MAX;
-    // the legacy key does not see the reduction operator
-    EXPECT_EQ(legacyPlanCacheKey(&sum.desc), legacyPlanCacheKey(&max.desc));
-    EXPECT_NE(fullPlanCacheKey(&sum.desc, "rocke"), fullPlanCacheKey(&max.desc, "rocke"));
+    EXPECT_NE(planCacheKey(&sum.desc, kCk), planCacheKey(&max.desc, kCk));
 
     Reduction sqrtA;
     sqrtA();
     sqrtA.desc.mOpA = HIPTENSOR_OP_SQRT;
-    EXPECT_NE(fullPlanCacheKey(&sum.desc, "rocke"), fullPlanCacheKey(&sqrtA.desc, "rocke"));
+    EXPECT_NE(planCacheKey(&sum.desc, kCk), planCacheKey(&sqrtA.desc, kCk));
 
-    Reduction aligned;
-    aligned();
-    aligned.a.mAlignmentRequirement = 256;
-    EXPECT_NE(fullPlanCacheKey(&sum.desc, "rocke"), fullPlanCacheKey(&aligned.desc, "rocke"));
+    // The operator of an operand that is not given is part of the key too: kernel selection
+    // reads it (for instance opC of a contraction without C).
+    Reduction sqrtB;
+    sqrtB();
+    sqrtB.desc.mOpB = HIPTENSOR_OP_SQRT;
+    EXPECT_NE(planCacheKey(&sum.desc, kCk), planCacheKey(&sqrtB.desc, kCk));
 }
 
-TEST(PlanCacheKey, FullKeySeparatesTheTrinaryOutput)
+TEST(PlanCacheKey, SeparatesAlignmentsAndScalarTypes)
+{
+    Reduction sum, aligned, scalar;
+    sum();
+    aligned();
+    aligned.a.mAlignmentRequirement = 256;
+    scalar();
+    scalar.desc.mScalarType = HIPTENSOR_R_64F;
+    EXPECT_NE(planCacheKey(&sum.desc, kCk), planCacheKey(&aligned.desc, kCk));
+    EXPECT_NE(planCacheKey(&sum.desc, kCk), planCacheKey(&scalar.desc, kCk));
+}
+
+TEST(PlanCacheKey, SeparatesTheTrinaryOutput)
 {
     TrinaryContraction packed, strided, renamed, wider;
     packed();
@@ -183,18 +138,54 @@ TEST(PlanCacheKey, FullKeySeparatesTheTrinaryOutput)
     renamed.desc.mModeE = {'n', 'm'};
     wider();
     wider.e.mType = HIPTENSOR_R_64F;
-    EXPECT_EQ(legacyPlanCacheKey(&packed.desc), legacyPlanCacheKey(&strided.desc));
     for(auto* other : {&strided, &renamed, &wider})
     {
-        EXPECT_NE(fullPlanCacheKey(&packed.desc, "rocke"), fullPlanCacheKey(&other->desc, "rocke"));
+        EXPECT_NE(planCacheKey(&packed.desc, kCk), planCacheKey(&other->desc, kCk));
     }
 }
 
-TEST(PlanCacheKey, FullKeySeparatesBackends)
+// One problem reduces A(m, n) to D(m), the other has A(m) and D(n, m). Their lengths, strides and
+// modes concatenated over A and D are the same (8 6 8, 1 8 1, m n m); only the ranks differ.
+TEST(PlanCacheKey, SeparatesRanks)
+{
+    Reduction twoToOne, oneToTwo;
+    twoToOne();
+    oneToTwo();
+    oneToTwo.a           = tensor({8}, {1});
+    oneToTwo.desc.mModeA = {'m'};
+    oneToTwo.d           = tensor({6, 8}, {8, 1});
+    oneToTwo.desc.mModeD = {'n', 'm'};
+    EXPECT_NE(planCacheKey(&twoToOne.desc, kCk), planCacheKey(&oneToTwo.desc, kCk));
+}
+
+// Problems that differ only in a few small strides get different keys: every pair of strides of
+// a 64x64 operand up to 256 (65536 problems) gives its own key.
+TEST(PlanCacheKey, SeparatesStrides)
+{
+    TrinaryContraction problem;
+    problem();
+    problem.a         = tensor({64, 64}, {1, 196});
+    auto const key196 = planCacheKey(&problem.desc, kCk);
+    problem.a         = tensor({64, 64}, {2, 131});
+    EXPECT_NE(planCacheKey(&problem.desc, kCk), key196);
+
+    std::unordered_set<std::size_t> keys;
+    for(std::size_t s0 = 1; s0 <= 256; s0++)
+    {
+        for(std::size_t s1 = 1; s1 <= 256; s1++)
+        {
+            problem.a = tensor({64, 64}, {s0, s1});
+            keys.insert(planCacheKey(&problem.desc, kCk));
+        }
+    }
+    EXPECT_EQ(keys.size(), 256u * 256u);
+}
+
+TEST(PlanCacheKey, SeparatesBackends)
 {
     Reduction reduction;
     auto*     desc = reduction();
-    EXPECT_NE(fullPlanCacheKey(desc, "rocke"), fullPlanCacheKey(desc, "rocke-jit"));
-    EXPECT_NE(fullPlanCacheKey(desc, "rocke"), legacyPlanCacheKey(desc));
-    EXPECT_EQ(fullPlanCacheKey(desc, "rocke"), fullPlanCacheKey(desc, "rocke"));
+    EXPECT_NE(planCacheKey(desc, kCk), planCacheKey(desc, "rocke"));
+    EXPECT_NE(planCacheKey(desc, "rocke"), planCacheKey(desc, "rocke-jit"));
+    EXPECT_EQ(planCacheKey(desc, kCk), planCacheKey(desc, kCk));
 }
