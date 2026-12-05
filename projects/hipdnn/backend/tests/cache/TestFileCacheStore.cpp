@@ -80,6 +80,7 @@ std::vector<fs::path> filesEndingWith(const fs::path& directory, std::string_vie
     return found;
 }
 
+#if defined(__linux__)
 /// Every path below @p directory, sorted.
 std::vector<fs::path> treeOf(const fs::path& directory)
 {
@@ -91,6 +92,7 @@ std::vector<fs::path> treeOf(const fs::path& directory)
     std::sort(paths.begin(), paths.end());
     return paths;
 }
+#endif
 
 void setAge(const fs::path& file, std::chrono::minutes age)
 {
