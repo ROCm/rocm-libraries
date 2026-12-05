@@ -119,6 +119,11 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
     `"budgets": [{"target": "<target or glob>", "limits": {...}, "why": "..."}]`. An entry overrides the default for
     the targets it matches, and must say `why`.
   - Any key under `resources` can carry a limit: `{"vgpr": {"max": 128}}`, `{"occupancy": {"min": 8}}`.
+  - `golden.py check` gates the descriptor-default knobs. `golden.py budgets BUILD ROOT --vectors all|sample:N`
+    applies the same budgets to the knob vectors `jitkc enumerate` lists per target. The `sample:N` form takes N
+    per kernel and target: every value of every knob at least once, then a seeded random fill (`--seed`). Use it
+    on a catalog before shipping it, since a spilling vector away from the defaults passes `check`. ctest
+    `jitkc_catalog_budgets` runs a sample over the test kernels.
   - `kb/tools/kernel_policy.py` validates the default (part of `jitkc_check_kb`) and every kernel test file of a kernel
     tree (`B/tools/check_kernel_tree.py`).
   - A budget failure names the kernel, the target, the value, the limit and the toolchain.

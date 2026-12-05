@@ -6,6 +6,10 @@
   golden.py check  BUILD ROOT... [--targets gfx1151,gfx942,gfx950] [--kernels a,b] [-j N]   budgets + change report; exit 1 on a budget failure only
   golden.py update BUILD ROOT... [...]                                                       refresh the recorded statistics the report compares against
   golden.py budgets BUILD ROOT...                                                            budgets only (no report)
+  golden.py budgets BUILD ROOT... --vectors all|sample:N [--seed S]                         budgets over the knob vectors
+                                                                                             jitkc enumerate lists per target
+                                                                                             (sample: every value of every knob
+                                                                                             at least once, then a seeded fill)
 
 BUILD is a jitkc build directory or an install prefix. The kernels are every descriptor under the ROOTs
 (recursively).
@@ -29,6 +33,7 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -163,8 +168,8 @@ def compile_failure(info, stderr, rc):
     return " ".join(text.split())[:300]
 
 
-def measure(build, desc, target, tmp):
-    """One kernel x target at default knobs -> {resources, totals, loops} or {unsupported: reason}."""
+def measure(build, desc, target, tmp, knobs=None):
+    """One kernel x target at default knobs (or `knobs`) -> {resources, totals, loops} or {unsupported: reason}."""
     name = os.path.basename(desc)[: -len(".jitkcd.json")]
     prefix = os.path.join(tmp, "%s.%s" % (name, target))
     r = subprocess.run(
@@ -178,7 +183,8 @@ def measure(build, desc, target, tmp):
             prefix,
             "--emit",
             "isa",
-        ],
+        ]
+        + (["--knobs", json.dumps(knobs)] if knobs else []),
         capture_output=True,
         text=True,
     )
@@ -373,6 +379,91 @@ def cmd_check(a, tc, drift=True):
     return 1 if fails else 0
 
 
+# ------------------------------------------------------------------------------------------- catalog budgets
+def enumerate_vectors(build, desc, target):
+    """Every knob vector valid on target (jitkc enumerate), in its order."""
+    r = subprocess.run(
+        [jitkc_ctypes.jitkc_path(build), "enumerate", desc, "--target", target],
+        capture_output=True,
+        text=True,
+    )
+    info = compile_result(r.stdout)
+    if r.returncode != 0 or not info.get("ok"):
+        raise RuntimeError(compile_failure(info, r.stderr, r.returncode))
+    return info.get("variants", [])
+
+
+def stratified(vectors, n, seed):
+    """At most n vectors that together take every value of every knob at least once (when n allows), then a
+    seeded random fill; all of them when there are at most n. Order: the enumeration's.
+    """
+    if n is None or len(vectors) <= n:
+        return list(range(len(vectors)))
+    rnd = random.Random(seed)
+    chosen, seen = set(), set()
+    # greedy cover of (knob, value) pairs, most uncovered pairs first
+    pairs = [set((k, json.dumps(v)) for k, v in vec.items()) for vec in vectors]
+    while len(chosen) < n:
+        best, gain = None, 0
+        for i, ps in enumerate(pairs):
+            if i in chosen:
+                continue
+            g = len(ps - seen)
+            if g > gain:
+                best, gain = i, g
+        if best is None:
+            break
+        chosen.add(best)
+        seen |= pairs[best]
+    rest = [i for i in range(len(vectors)) if i not in chosen]
+    rnd.shuffle(rest)
+    chosen.update(rest[: max(0, n - len(chosen))])
+    return sorted(chosen)
+
+
+def cmd_catalog_budgets(a, tc):
+    """The budgets over each kernel's knob vectors on each target (every vector, or a stratified sample)."""
+    sample = None if a.vectors == "all" else int(a.vectors.split(":", 1)[1])
+    fails, n, skipped, lines = [], 0, 0, []
+    with tempfile.TemporaryDirectory(prefix="jitkc-golden-") as tmp:
+        for kernel, desc in descriptors(a.roots, a.kernels):
+            for target in a.targets:
+                try:
+                    vectors = enumerate_vectors(a.build, desc, target)
+                except RuntimeError as e:
+                    lines.append("SKIP %s on %s: %s" % (kernel, target, e))
+                    continue
+                pick = stratified(vectors, sample, a.seed)
+                bad = 0
+                for i in pick:
+                    res = measure(a.build, desc, target, tmp, vectors[i])
+                    n += 1
+                    if "resources" not in res:
+                        skipped += 1  # declined by the generator (jitkc.require): not a shipped vector
+                        continue
+                    f = check_budget(
+                        "%s %s" % (kernel, json.dumps(vectors[i], sort_keys=True)),
+                        target,
+                        res["resources"],
+                        kernel_policy.budget_for(desc, target),
+                        toolchain_str(tc),
+                    )
+                    bad += bool(f)
+                    fails += f
+                lines.append(
+                    "%s on %s: %d of %d vectors checked, %d over budget"
+                    % (kernel, target, len(pick), len(vectors), bad)
+                )
+    for line in lines + fails:
+        print(line)
+    print(
+        "golden budgets (%s vectors): %d kernel x target x vector checked, %d declined by the generator; %d budget "
+        "failures [toolchain %s]"
+        % (a.vectors, n, skipped, len(fails), toolchain_str(tc))
+    )
+    return 1 if fails else 0
+
+
 def main():
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -391,13 +482,28 @@ def main():
     p.add_argument("--targets", default=",".join(DEFAULT_TARGETS))
     p.add_argument("--kernels", default="")
     p.add_argument("-j", "--jobs", type=int, default=1)
+    p.add_argument(
+        "--vectors",
+        default="defaults",
+        help="budgets only: defaults (descriptor-default knobs), all (every valid vector), or sample:N (N per "
+        "kernel x target: every value of every knob at least once, then a seeded random fill)",
+    )
+    p.add_argument("--seed", type=int, default=1, help="the sample's random fill")
     a = p.parse_args()
+    if a.vectors != "defaults" and not (
+        a.vectors == "all" or re.fullmatch(r"sample:\d+", a.vectors)
+    ):
+        p.error("--vectors must be defaults, all or sample:N")
+    if a.vectors != "defaults" and a.cmd != "budgets":
+        p.error("--vectors applies to golden.py budgets")
     a.roots = [os.path.abspath(r) for r in a.roots]
     a.targets = [t for t in a.targets.split(",") if t]
     a.kernels = set(k for k in a.kernels.split(",") if k) or None
     tc = toolchain(a.build, a.rocm)
     if a.cmd == "update":
         return cmd_update(a, tc)
+    if a.vectors != "defaults":
+        return cmd_catalog_budgets(a, tc)
     return cmd_check(a, tc, drift=(a.cmd == "check"))
 
 

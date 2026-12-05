@@ -94,6 +94,10 @@ if(Python3_FOUND)
   # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
   add_test(NAME jitkc_target_regfile COMMAND ${_py} ${_B}/tests/unit/check_target_regfile.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_target_regfile PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # golden.py budgets over a stratified sample of knob vectors (not only the defaults)
+  add_test(NAME jitkc_catalog_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_K}
+                                              --kernels rownorm,letarg,vadd --targets gfx942,gfx1151 --vectors sample:8)
+  set_tests_properties(jitkc_catalog_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
 endif()
 
 if(Python3_FOUND)

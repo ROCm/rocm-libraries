@@ -363,6 +363,27 @@ def unit():
         runner._live({"dims": [1, 3], "strides": [99, 1]}) == ([1, 3], [0, 1]),
         "an extent-1 stride is ignored",
     )
+    # golden.py budgets --vectors sample:N: every value of every knob at least once, then a seeded fill
+    import golden
+
+    vecs = [
+        {"a": a_, "b": b_, "c": c_}
+        for a_ in range(5)
+        for b_ in ("x", "y", "z")
+        for c_ in (1, 2, 4, 8, 16, 32, 64)
+    ]
+    pick = golden.stratified(vecs, 9, 1)
+    seen = {(k, v) for i in pick for k, v in vecs[i].items()}
+    want = {(k, v) for vec in vecs for k, v in vec.items()}
+    check(
+        len(pick) == 9 and seen == want and pick == sorted(pick),
+        "golden.stratified: 9 of 105 vectors cover all %d knob values" % len(want),
+    )
+    check(
+        golden.stratified(vecs, 9, 1) == pick
+        and golden.stratified(vecs[:5], 9, 1) == list(range(5)),
+        "golden.stratified: seeded (repeatable); all vectors when there are few",
+    )
     # the conv references agree through the logical axes (the 2-D one is the 3-D one with D = T = 1)
     rng = np.random.default_rng(0)
     p2 = dict(
