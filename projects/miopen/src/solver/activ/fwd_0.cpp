@@ -48,24 +48,31 @@ bool ActivFwdSolver0::IsApplicable(const ExecutionContext&,
     if(x_elem_sz != y_elem_sz)
         return false;
 
-    if(problem.GetXDesc().IsPacked() && problem.GetYDesc().IsPacked())
-        return true;
-
-    // short cut for packed tensors and 2D tensors with stride != width
     const auto& x_lens = problem.GetXDesc().GetLengths();
     const auto& y_lens = problem.GetYDesc().GetLengths();
 
     const auto& x_strides = problem.GetXDesc().GetStrides();
     const auto& y_strides = problem.GetYDesc().GetStrides();
 
+    // The packed kernel walks x and y flat and in step, so both must be packed with one
+    // layout. Packed in different layouts (e.g. NCHW and NHWC) needs the strided solver.
+    if(problem.GetXDesc().IsPacked() && problem.GetYDesc().IsPacked())
+        return problem.IsPackedInOneOrder();
+
+    if(x_lens.size() < 2 || x_lens.size() != y_lens.size())
+        return false;
+
+    // short cut for 2D tensors with stride != width; rows are read contiguously
     const auto x_stride2D = x_strides[x_lens.size() - 2];
     const auto y_stride2D = y_strides[y_lens.size() - 2];
     const auto x_width2D  = x_lens[x_lens.size() - 1];
     const auto y_width2D  = y_lens[y_lens.size() - 1];
 
+    if(x_strides.back() != 1 || y_strides.back() != 1)
+        return false;
+
     // clang-format off
-    return x_lens.size() == y_lens.size()
-        && ((x_width2D != x_stride2D) || (y_width2D != y_stride2D))
+    return ((x_width2D != x_stride2D) || (y_width2D != y_stride2D))
         && (x_lens.size() == 2
             || (x_lens.size() == 3 && x_lens[0] == 1 && y_lens[0] == 1)
             || (x_lens.size() == 4 && x_lens[0] == 1 && x_lens[1] == 1 && y_lens[0] == 1 && y_lens[1] == 1)
@@ -78,18 +85,15 @@ ConvSolution ActivFwdSolver0::GetSolution(const ExecutionContext&,
 {
     auto result = ConvSolution{miopenStatusSuccess};
 
-    // short cut for packed tensors and 2D tensors with stride != width
-    const auto x_lens = problem.GetXDesc().GetLengths();
+    const auto& x_lens = problem.GetXDesc().GetLengths();
 
     const auto x_elem_sz = problem.GetXDesc().GetElementSize();
 
-    const auto x_width2D = ((x_lens.size() == 2)   ? x_lens[1]
-                            : (x_lens.size() == 3) ? x_lens[2]
-                            : (x_lens.size() == 4) ? x_lens[3]
-                                                   : x_lens[4]);
-
+    // The packed kernel walks every element. The 2D kernel walks rows of the innermost
+    // dimension, and IsApplicable admits it only at rank >= 2, so only it reads the width
+    // and height.
     const auto packed       = problem.GetXDesc().IsPacked() && problem.GetYDesc().IsPacked();
-    const auto read_len     = (packed) ? x_elem_sz : x_width2D;
+    const auto read_len     = (packed) ? x_elem_sz : x_lens.back();
     const auto element_size = (problem.GetXDesc().GetType() == miopenHalf) ? 2 : 4;
     const auto read_unit    = (read_len % 8 == 0 && element_size == 2) ? 8
                               : (read_len % 4 == 0)                    ? 4
@@ -98,10 +102,7 @@ ConvSolution ActivFwdSolver0::GetSolution(const ExecutionContext&,
 
     const auto READ_TYPE = ((read_unit == 1) ? "FP_TYPE" : "FP_TYPE" + std::to_string(read_unit));
 
-    const auto height = (x_lens.size() == 2)   ? x_lens[0]
-                        : (x_lens.size() == 3) ? x_lens[1]
-                        : (x_lens.size() == 4) ? x_lens[2]
-                                               : x_lens[3];
+    const auto height = (packed) ? std::size_t{1} : x_lens[x_lens.size() - 2];
 
     const auto map_size_aligned = (read_len + read_unit - 1) / read_unit;
 
