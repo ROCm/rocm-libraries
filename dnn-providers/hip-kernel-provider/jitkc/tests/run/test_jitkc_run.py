@@ -360,6 +360,54 @@ def unit():
     y2 = refs.conv2d_fwd({"x": x, "w": w}, p2)["y"]
     y3 = refs.conv3d_fwd({"x": x[:, :, None], "w": w[:, :, None]}, p3)["y"][:, :, 0]
     check(np.allclose(y2, y3), "conv2d_fwd and conv3d_fwd references agree")
+    # transpose, copy_nd, split_reduce and bf16x3_split references
+    xt = rng.normal(size=(2, 3, 5))
+    yt = refs.transpose({"x": xt}, {})["y"]
+    check(
+        yt.shape == (2, 5, 3) and yt[1, 4, 2] == xt[1, 2, 4],
+        "transpose: y[b, c, r] = x[b, r, c]",
+    )
+    pr, yr = rng.normal(size=(5, 3, 4)), rng.normal(size=(3, 4))
+    sr = refs.split_reduce(
+        {"p": pr, "y": yr}, {"S": 5, "M": 3, "N": 4, "alpha": 0.5, "beta": 2.0}
+    )["y"]
+    check(
+        np.allclose(sr, 0.5 * pr.sum(0) + 2.0 * yr),
+        "split_reduce: alpha * sum + beta * y",
+    )
+    sr0 = refs.split_reduce(
+        {"p": pr, "y": np.full((3, 4), np.nan)},
+        {"S": 5, "M": 3, "N": 4, "alpha": 1.0, "beta": 0.0},
+    )["y"]
+    check(np.allclose(sr0, pr.sum(0)), "split_reduce: beta 0 does not read y")
+    bits = np.array(
+        [
+            0x3F808000,
+            0x3F818000,
+            0x7F7FFFFF,
+            0x7F800001,
+            0x7FE00000,
+            0xFF800000,
+            0x04800800,
+        ],
+        dtype=np.uint32,
+    )
+    with np.errstate(invalid="ignore"):
+        xs = bits.view(np.float32).astype(np.float64).reshape(1, 1, 7, 1)
+    parts = refs.bf16x3_split({"a": xs, "b": xs}, {"pattern_a": 24, "pattern_b": 36})
+    a3 = parts["a_split"].reshape(3, 7).astype(np.float32).view(np.uint32) >> 16
+    want_hi = [0x3F80, 0x3F82, 0x7F80, 0x7FC0, 0x7FE0, 0xFF80, 0x0480]
+    want_lo = [0x3B80, 0xBB80, 0xFF80, 0x0000, 0x0000, 0x0000, 0x0008]
+    want_fin = [0x3F80, 0x3F82, 0x0000, 0x7FC0, 0x7FE0, 0x0000, 0x0480]
+    check(
+        list(a3[0]) == want_hi and list(a3[1]) == want_fin and list(a3[2]) == want_lo,
+        "bf16x3_split: hi (ties to even, NaN kept, overflow to inf), hi' (inf zeroed), lo (f32 denormal kept)",
+    )
+    b3 = parts["b_split"].reshape(3, 7).astype(np.float32).view(np.uint32) >> 16
+    check(
+        list(b3[0]) == want_hi and list(b3[1]) == want_lo and list(b3[2]) == want_fin,
+        "bf16x3_split: pattern [hi | lo | hi']",
+    )
     # the tree check's drift guard: one mutation per rule
     rms = os.path.join(KERNELS, "rownorm")
     base = json.load(open(kdesc("rownorm")))

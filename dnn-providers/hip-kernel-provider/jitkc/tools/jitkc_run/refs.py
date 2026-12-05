@@ -98,6 +98,93 @@ def copy_torch(t, p, torch):
     return {"y": t["x"].clone()}
 
 
+def transpose(t, p):
+    return {"y": np.swapaxes(t["x"], 1, 2).copy()}
+
+
+def transpose_torch(t, p, torch):
+    return {"y": t["x"].transpose(1, 2).contiguous()}
+
+
+def split_reduce(t, p):
+    y = p["alpha"] * t["p"].sum(axis=0)
+    if p["beta"] != 0:
+        y = y + p["beta"] * t["y"]
+    return {"y": y}
+
+
+def split_reduce_torch(t, p, torch):
+    y = p["alpha"] * t["p"].sum(dim=0)
+    if p["beta"] != 0:
+        y = y + p["beta"] * t["y"]
+    return {"y": y}
+
+
+def _bf16_bits(f):
+    """f32 array -> bf16 bits (uint32): round to nearest even; an infinity stays infinite, a NaN stays a NaN (the
+    quiet bit 0x40 set when its payload lies only in the low half)."""
+    u = np.ascontiguousarray(f, dtype=np.float32).view(np.uint32)
+    special = (u >> 16) | np.where((u & 0xFFFF) != 0, np.uint32(0x40), np.uint32(0))
+    rounded = (u + np.uint32(0x7FFF) + ((u >> 16) & np.uint32(1))) >> 16
+    return np.where((u & 0x7F800000) == 0x7F800000, special, rounded).astype(np.uint32)
+
+
+def _bf16_value(bits):
+    return (bits.astype(np.uint32) << 16).view(np.float32)
+
+
+def _bf16x3_parts(x, pattern):
+    """x [O, G, C, I] -> [O, G, 3, C, I]: block p is the high part (kind 0), the low part (1: bf16 of x - hi, 0
+    where that is NaN) or the high part with infinities zeroed (2), kind = (pattern >> 2p) & 3.
+    """
+    with np.errstate(invalid="ignore", over="ignore"):
+        f = x.astype(np.float32)
+        hi = _bf16_bits(f)
+        r = f - _bf16_value(hi)
+    lo = _bf16_bits(np.where(np.isnan(r), np.float32(0), r))
+    fin = np.where((hi & 0x7FFF) == 0x7F80, np.uint32(0), hi)
+    parts = {0: hi, 1: lo, 2: fin}
+    blocks = [_bf16_value(parts[(int(pattern) >> (2 * k)) & 3]) for k in range(3)]
+    return np.stack(blocks, axis=2).astype(np.float64)
+
+
+def bf16x3_split(t, p):
+    return {
+        "a_split": _bf16x3_parts(t["a"], p["pattern_a"]),
+        "b_split": _bf16x3_parts(t["b"], p["pattern_b"]),
+    }
+
+
+def _bf16_bits_torch(f, torch):
+    """_bf16_bits with torch's bit views (int64 arithmetic on the f32 bits)."""
+    u = f.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+    special = (u >> 16) | torch.where((u & 0xFFFF) != 0, 0x40, 0)
+    rounded = (u + 0x7FFF + ((u >> 16) & 1)) >> 16
+    return torch.where((u & 0x7F800000) == 0x7F800000, special, rounded) & 0xFFFF
+
+
+def _bf16x3_parts_torch(x, pattern, torch):
+    def value(b):
+        w = b << 16
+        return torch.where(w >= 2**31, w - 2**32, w).to(torch.int32).view(torch.float32)
+
+    f = x.to(torch.float32)
+    hi = _bf16_bits_torch(f, torch)
+    r = f - value(hi)
+    lo = _bf16_bits_torch(torch.where(torch.isnan(r), torch.zeros_like(r), r), torch)
+    fin = torch.where((hi & 0x7FFF) == 0x7F80, torch.zeros_like(hi), hi)
+    parts = {0: hi, 1: lo, 2: fin}
+    blocks = [value(parts[(int(pattern) >> (2 * k)) & 3]) for k in range(3)]
+    return torch.stack(blocks, dim=2).to(torch.float64)
+
+
+def bf16x3_split_torch(t, p, torch):
+    return {
+        "a_split": _bf16x3_parts_torch(t["a"], p["pattern_a"], torch),
+        "b_split": _bf16x3_parts_torch(t["b"], p["pattern_b"], torch),
+    }
+
+
 def _softmax_mask(p):
     if not p.get("causal"):
         return None
