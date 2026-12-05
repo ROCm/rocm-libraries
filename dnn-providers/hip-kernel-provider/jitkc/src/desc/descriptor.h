@@ -194,6 +194,13 @@ struct TargetInfo
     // table target on 20, gfx1250 from 22). A code generator older than this refuses the target up front
     // instead of failing in instruction selection.
     int minLlvm;
+    // Register file (occupancy as a descriptor constraint): waves per SIMD at v registers per lane are
+    // min(maxWaves, vgprFile / align_up(v, vgprGranule)), v counting AGPRs where agpr is "unified".
+    int64_t vgprFile;
+    int64_t vgprGranule;
+    int64_t maxWaves;
+    const char* agpr; // "none", "separate" (gfx908: its own file of vgprFile), "unified"
+    int64_t sgprFullOccupancy; // the largest .sgpr_count that keeps maxWaves
 };
 
 // The table entry for a target, or nullptr when jitkc does not know it. A ":feature"

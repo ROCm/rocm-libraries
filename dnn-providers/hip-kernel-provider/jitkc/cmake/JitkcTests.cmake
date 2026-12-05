@@ -91,6 +91,9 @@ if(Python3_FOUND)
   # std.index.divisor64's arithmetic against exact division (the device check is std_test_index64).
   add_test(NAME jitkc_divisor64_model COMMAND ${_py} ${_B}/tests/unit/check_divisor64.py)
   set_tests_properties(jitkc_divisor64_model PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
+  add_test(NAME jitkc_target_regfile COMMAND ${_py} ${_B}/tests/unit/check_target_regfile.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_target_regfile PROPERTIES LABELS "nogpu" TIMEOUT 600)
 endif()
 
 if(Python3_FOUND)

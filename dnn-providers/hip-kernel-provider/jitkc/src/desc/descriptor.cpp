@@ -1153,33 +1153,38 @@ namespace
 constexpr auto TARGETS = std::to_array<TargetInfo>({
     // Buffer resource DWORD3: 0x00027000 on gfx9 (CDNA), 0x31014000 on gfx10.3+ (CK Tile; the
     // gfx9 value makes every gfx11 buffer access out of range).
+    // Register-file facts (from LLVM's occupancy model, clang 23 / TheRock 10.3.0a20261121): vgprFile
+    // registers per lane that the waves of a SIMD share (VGPRs, plus AGPRs where unified), vgprGranule the
+    // allocation unit, maxWaves per SIMD, agpr "none" / "separate" (its own file of vgprFile) / "unified",
+    // sgprFullOccupancy the largest code-object SGPR count (.sgpr_count) that keeps maxWaves. gfx1250 is
+    // LLVM's model (no hardware).
     // name            wave  lds      wmma   mfma   rdna   cdna   gfx  rsrc word3  wmma layout  min LLVM
-    {.name="gfx906",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=false, .isCdna=false, .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20}, // GCN5 (Vega 20): no matrix cores
-    {.name="gfx908",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20}, // CDNA1 (MI100)
-    {.name="gfx90a",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx942",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx950",          .waveSize=64,  .ldsBytes=163840,  .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx9-4-generic",  .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20}, // gfx942 + gfx950 (LDS of gfx942)
-    {.name="gfx1030",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20}, // RDNA2: no WMMA
-    {.name="gfx1031",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx1032",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx1033",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx1034",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx1035",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx1036",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20},
-    {.name="gfx1100",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1101",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1102",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1103",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1150",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1151",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1152",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1153",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx1200",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20},
-    {.name="gfx1201",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20},
-    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=true,  .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx1250",   .minLlvm=22}, // LLVM 20 lacks it
-    {.name="gfx11-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20},
-    {.name="gfx12-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20},
+    {.name="gfx906",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=false, .isCdna=false, .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=256, .vgprGranule=4, .maxWaves=10, .agpr="none", .sgprFullOccupancy=64}, // GCN5 (Vega 20): no matrix cores
+    {.name="gfx908",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=256, .vgprGranule=4, .maxWaves=10, .agpr="separate", .sgprFullOccupancy=64}, // CDNA1 (MI100)
+    {.name="gfx90a",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80},
+    {.name="gfx942",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80},
+    {.name="gfx950",          .waveSize=64,  .ldsBytes=163840,  .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80},
+    {.name="gfx9-4-generic",  .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80}, // gfx942 + gfx950 (LDS of gfx942)
+    {.name="gfx1030",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // RDNA2: no WMMA
+    {.name="gfx1031",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1032",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1033",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1034",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1035",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1036",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1100",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1101",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1102",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1103",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1150",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1151",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1152",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1153",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1200",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1201",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=true,  .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // LLVM 20 lacks it
+    {.name="gfx11-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
+    {.name="gfx12-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
 });
 // clang-format on
 
@@ -1328,6 +1333,26 @@ std::optional<Val> targetFact(const std::string& target, const std::string& name
     if(name == "wmma_layout")
     {
         return Val(std::string(t->wmmaLayout));
+    }
+    if(name == "vgpr_file")
+    {
+        return Val(t->vgprFile);
+    }
+    if(name == "vgpr_granule")
+    {
+        return Val(t->vgprGranule);
+    }
+    if(name == "max_waves")
+    {
+        return Val(t->maxWaves);
+    }
+    if(name == "agpr")
+    {
+        return Val(std::string(t->agpr));
+    }
+    if(name == "sgpr_full_occupancy")
+    {
+        return Val(t->sgprFullOccupancy);
     }
     return std::nullopt;
 }

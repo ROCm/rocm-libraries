@@ -651,7 +651,12 @@ const char* jitkcTargetFactsJson(const char* target)
                  {"gfx_major", t->gfxMajor},
                  {"buffer_rsrc_word3", t->bufferRsrcWord3},
                  {"wmma_layout", t->wmmaLayout},
-                 {"min_llvm", t->minLlvm}}
+                 {"min_llvm", t->minLlvm},
+                 {"vgpr_file", t->vgprFile},
+                 {"vgpr_granule", t->vgprGranule},
+                 {"max_waves", t->maxWaves},
+                 {"agpr", t->agpr},
+                 {"sgpr_full_occupancy", t->sgprFullOccupancy}}
                 .dump();
     }
     return s.c_str();

@@ -3867,7 +3867,12 @@ Generator jklGenerator(const desc::KernelFile& kf, const std::string& chunkName)
                              "has_mfma",
                              "gfx_major",
                              "buffer_rsrc_word3",
-                             "wmma_layout"})
+                             "wmma_layout",
+                             "vgpr_file",
+                             "vgpr_granule",
+                             "max_waves",
+                             "agpr",
+                             "sgpr_full_occupancy"})
         {
             if(auto v = desc::targetFact(gc.target, f))
             {

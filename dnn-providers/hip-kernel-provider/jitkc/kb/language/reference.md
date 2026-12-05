@@ -60,6 +60,23 @@ A `:feature` suffix (`gfx90a:xnack-`) is ignored for the lookup.
 | gfx1200, gfx1201, gfx12-generic | 32 | 65536 | yes | no | yes | no | 12 | `"gfx12"` |
 | gfx1250 | 32 | 327680 | yes | no | **no** | **yes** (datacenter) | 12 | `"gfx1250"` |
 
+Register-file facts, for occupancy as a constraint (LLVM's occupancy model, measured with clang 23; gfx1250 is
+the model only). Waves per SIMD at `v` registers per lane are `min(max_waves, vgpr_file / align_up(v,
+vgpr_granule))`, where `v` counts AGPRs too when `agpr` is `"unified"`. `sgpr_full_occupancy` is the largest
+code-object SGPR count (`resources.sgpr`) that keeps `max_waves`; RDNA SGPRs never cost a wave (106 = all).
+
+| Target | `vgpr_file` | `vgpr_granule` | `max_waves` | `agpr` | `sgpr_full_occupancy` |
+|---|---|---|---|---|---|
+| gfx906 | 256 | 4 | 10 | `"none"` | 64 |
+| gfx908 | 256 | 4 | 10 | `"separate"` (a second file of 256) | 64 |
+| gfx90a, gfx942, gfx950, gfx9-4-generic | 512 | 8 | 8 | `"unified"` | 80 |
+| gfx1030-gfx1036, gfx1102, gfx1103, gfx1150, gfx1152, gfx1153, gfx11-generic, gfx1250 | 1024 | 16 | 16 | `"none"` | 106 |
+| gfx1100, gfx1101, gfx1151, gfx1200, gfx1201, gfx12-generic | 1536 | 24 | 16 | `"none"` | 106 |
+
+For example `"constraints": ["target.vgpr_file / align_up(acc + 40, target.vgpr_granule) >= 4"]` keeps four waves
+per SIMD for a tile whose accumulators take `acc` registers beside about 40 others. gfx11-generic compiles against
+the 1,024 file, so a generic RDNA3 object gets fewer waves than a gfx1100/1101/1151 one at the same count.
+
 gfx9-4-generic (one object for gfx942 and gfx950) has gfx942's LDS and only the instructions both have.
 Each target also has a minimum LLVM (`min_llvm` in `jitkcTargetFactsJson`: 20, gfx1250 22); an older
 code generator refuses the target as unsupported instead of failing in instruction selection.
