@@ -114,9 +114,12 @@ ROCSOLVER_BEGIN_NAMESPACE
         bool const isvalid_block = (1 <= block_.x) && (block_.x <= 1024) && (1 <= block_.y)         \
             && (block_.y <= 1024) && (1 <= block_.z) && (block_.z <= 1024)                          \
             && ((block_.x * block_.y * block_.z) <= 1024);                                          \
-        bool const isvalid_threads = (((long)grid_.x) * ((long)grid_.y) * ((long)grid_.z)           \
-                                          * ((long)block_.x) * ((long)block_.y) * ((long)block_.z)  \
-                                      <= INT32_MAX);                                                \
+        int64_t const nthreads_x = ((int64_t)grid_.x) * (block_.x);                                 \
+        int64_t const nthreads_y = ((int64_t)grid_.y) * (block_.y);                                 \
+        int64_t const nthreads_z = ((int64_t)grid_.z) * (block_.z);                                 \
+        bool const isvalid_threads = (1 <= nthreads_x) && (nthreads_x <= INT32_MAX)                 \
+            && (1 <= nthreads_y) && (nthreads_y <= INT32_MAX) && (1 <= nthreads_z)                  \
+            && (nthreads_z <= INT32_MAX);                                                           \
         bool const isvalid_config = (isvalid_grid && isvalid_block && isvalid_threads);             \
         if(!isvalid_config)                                                                         \
         {                                                                                           \
@@ -142,9 +145,12 @@ ROCSOLVER_BEGIN_NAMESPACE
         bool const isvalid_block = (1 <= block_.x) && (block_.x <= 1024) && (1 <= block_.y)         \
             && (block_.y <= 1024) && (1 <= block_.z) && (block_.z <= 1024)                          \
             && ((block_.x * block_.y * block_.z) <= 1024);                                          \
-        bool const isvalid_threads = (((long)grid_.x) * ((long)grid_.y) * ((long)grid_.z)           \
-                                          * ((long)block_.x) * ((long)block_.y) * ((long)block_.z)  \
-                                      <= INT32_MAX);                                                \
+        int64_t const nthreads_x = ((int64_t)grid_.x) * (block_.x);                                 \
+        int64_t const nthreads_y = ((int64_t)grid_.y) * (block_.y);                                 \
+        int64_t const nthreads_z = ((int64_t)grid_.z) * (block_.z);                                 \
+        bool const isvalid_threads = (1 <= nthreads_x) && (nthreads_x <= INT32_MAX)                 \
+            && (1 <= nthreads_y) && (nthreads_y <= INT32_MAX) && (1 <= nthreads_z)                  \
+            && (nthreads_z <= INT32_MAX);                                                           \
         bool const isvalid_config = (isvalid_grid && isvalid_block && isvalid_threads);             \
         if(!isvalid_config)                                                                         \
         {                                                                                           \

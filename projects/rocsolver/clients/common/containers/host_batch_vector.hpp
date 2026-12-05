@@ -226,13 +226,26 @@ private:
 
     bool try_initialize_memory()
     {
-        bool success = (nullptr != (this->m_data = (T**)calloc(this->m_batch_count, sizeof(T*))));
+        auto const ptr = calloc(this->m_batch_count, sizeof(T*));
+        if(ptr == nullptr)
+        {
+            throw(std::bad_alloc{});
+        }
+
+        bool success = (nullptr != (this->m_data = (T**)ptr));
         if(success)
         {
             size_t nmemb = size_t(this->m_n) * std::abs(this->m_inc);
             for(int64_t batch_index = 0; batch_index < this->m_batch_count; ++batch_index)
             {
-                success = (nullptr != (this->m_data[batch_index] = (T*)calloc(nmemb, sizeof(T))));
+                auto const ptr = calloc(nmemb, sizeof(T));
+                if(ptr == nullptr)
+                {
+                    this->free_memory();
+                    throw(std::bad_alloc{});
+                }
+
+                success = (nullptr != (this->m_data[batch_index] = (T*)ptr));
                 if(false == success)
                 {
                     break;

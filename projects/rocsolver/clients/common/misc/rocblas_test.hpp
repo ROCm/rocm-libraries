@@ -117,7 +117,28 @@
         },                                                    \
         exception_class)
 
+#define CHECK_HOST_ALLOCATION(...)                \
+    try                                           \
+    {                                             \
+        __VA_ARGS__                               \
+    }                                             \
+    catch(const std::bad_alloc&)                  \
+    {                                             \
+        GTEST_SKIP() << "Host allocation failed"; \
+    }
+
 #else // not def ROCSOLVER_CLIENTS_TEST
+
+#define CHECK_HOST_ALLOCATION(...)                                      \
+    try                                                                 \
+    {                                                                   \
+        __VA_ARGS__                                                     \
+    }                                                                   \
+    catch(const std::bad_alloc&)                                        \
+    {                                                                   \
+        fmt::print(stderr, "Host allocation failed in {}\n", __func__); \
+        exit(EXIT_FAILURE);                                             \
+    }
 
 inline void rocblas_expect_status(rocblas_status status, rocblas_status expect)
 {
@@ -156,7 +177,8 @@ inline void rocblas_expect_status(rocblas_status status, rocblas_status expect)
         }                                                                                             \
     } while(0)
 
-#define CHECK_DEVICE_ALLOCATION CHECK_HIP_ERROR
+#define CHECK_DEVICE_ALLOCATION(ERROR) CHECK_HIP_ERROR(ERROR)
+#define CHECK_ROCBLAS_ALLOCATION(ERROR) CHECK_ROCBLAS_ERROR(ERROR)
 
 #define EXPECT_ROCBLAS_STATUS rocblas_expect_status
 
