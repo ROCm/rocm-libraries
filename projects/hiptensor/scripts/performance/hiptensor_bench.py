@@ -86,6 +86,20 @@ def parse_ctest_file(path):
     return [tuple(entry) for entry in entries]
 
 
+def ctest_labels(path):
+    """{entry name: [labels]} of the set_tests_properties LABELS of a CTestTestfile.cmake."""
+    labels = {}
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line.startswith('set_tests_properties('):
+            continue
+        words = shlex.split(line[len('set_tests_properties('):].rstrip(')'))
+        if 'LABELS' in words:
+            value = words[words.index('LABELS') + 1]
+            labels.setdefault(words[0], []).extend(label for label in value.split(';') if label)
+    return labels
+
+
 def strip_options(arguments, options):
     """arguments without the given options and their values."""
     result = []
@@ -313,6 +327,9 @@ def command_run(args):
                     ['HIPTENSOR_STATUS_ARCH_MISMATCH', 'unsupported host device'])]
     else:
         entries = parse_ctest_file(ctest_file)
+        if args.label:
+            labels = ctest_labels(ctest_file)
+            entries = [e for e in entries if args.label in labels.get(e[0], [])]
     entries = filter_entries(entries, args.filter)
     failures = run_entries(args, entries, bench_environment(args, 'HIPTENSOR'))
     if args.dry_run:
@@ -650,6 +667,7 @@ def main(argv=None):
                      help='directory of the bench CTestTestfile.cmake '
                           '(default: the parent of this script, <prefix>/bin/hiptensor/bench)')
     run.add_argument('--filter', help='regular expression on the entry names and configs')
+    run.add_argument('--label', help='run the entries with this CTest label (e.g. bench-quick)')
     run.add_argument('--binary', help='run this test client (in <prefix>/bin) with --config '
                                       'instead of the bench entries')
     run.add_argument('--config', help='YAML config for --binary')
