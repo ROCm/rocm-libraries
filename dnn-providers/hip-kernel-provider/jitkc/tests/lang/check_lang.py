@@ -374,26 +374,75 @@ check(
 
 
 # --- std.view:window: in-window offsets are i32 nsw, so each of the 8 column stores adds one 64-bit offset to a
-# base formed once; through the whole view each store rebuilds a 64-bit sum (two 64-bit adds a store on gfx942)
+# base formed once; through the whole view each store rebuilds a 64-bit sum (two 64-bit adds a store on gfx942).
+# (i32 arithmetic is nsw by default, so the IR of both forms carries nsw; the address count tells them apart.)
 addr = {}
 for c in ("view_full", "view_window"):
-    j, f = case(c, "gfx942", emit="llvm,isa")
+    j, f = case(c, "gfx942", emit="isa")
     ops = [
         l.split()[0] for l in f.get("s", "").splitlines() if l.strip().startswith("v_")
     ]
-    addr[c] = (
-        j.get("ok") is True,
-        ops.count("v_lshl_add_u64"),
-        len(re.findall(r"= (?:add|mul) nsw i32", f["ll"])),
-    )
+    addr[c] = (j.get("ok") is True, ops.count("v_lshl_add_u64"))
 check(
-    "std.view:window: one 64-bit address add per store, nsw offsets",
+    "std.view:window: one 64-bit address add per store",
     addr["view_full"][0]
     and addr["view_window"][0]
     and addr["view_window"][1] <= 8 + 2
-    and addr["view_window"][1] < addr["view_full"][1]
-    and addr["view_window"][2] > addr["view_full"][2],
+    and addr["view_window"][1] < addr["view_full"][1],
     addr,
+)
+
+
+# --- the default nsw (C's signed int): i32 add / mul / neg and the for_ step carry it, shl does not, a wrap
+# scope removes it and a nuw scope replaces it; "wrap" with "nsw" is an error
+j, f = case("nsw_flags", "gfx942", emit="llvm")
+ll = f["ll"]
+check(
+    "nsw: i32 add, mul and neg carry nsw by default",
+    j.get("ok") is True
+    and re.search(r"= add nsw i32 %\w+, 7\b", ll)
+    and re.search(r"= mul nsw i32 %\w+, 5\b", ll)
+    and re.search(r"= sub nsw i32 0, %", ll),
+    [l for l in ll.splitlines() if re.search(r"= (add|sub|mul|shl) ", l)] or j,
+)
+check(
+    "nsw: the for_ induction step carries nsw",
+    re.search(r"%iv\.next = add (?:nuw )?nsw i32", ll) is not None,
+    [l for l in ll.splitlines() if "iv.next" in l],
+)
+check(
+    "nsw: shl, a wrap scope and a nuw scope carry no nsw",
+    re.search(r"= shl i32 %\w+, 3\b", ll)
+    and re.search(r"= mul i32 %\w+, 1103515245\b", ll)
+    and re.search(r"= add nuw i32 %\w+, 9\b", ll),
+    [l for l in ll.splitlines() if re.search(r"= (add|sub|mul|shl) ", l)],
+)
+fails_with(
+    "nsw: 'wrap' with 'nsw' is an error", "wrap_nsw", "'wrap' and 'nsw' contradict"
+)
+# p[base + lane + const] with a runtime i32 base (pitfalls row 39): under the default nsw the four stores share
+# one address and the constants become immediate offsets; in a wrap scope each store rebuilds a 64-bit address
+probe = {}
+for c in ("nsw_offset", "nsw_offset_wrap"):
+    j, f = case(c, "gfx942", emit="isa")
+    ops = [
+        l.split()[0]
+        for l in f["s"].splitlines()
+        if l.strip().startswith(("v_", "global_"))
+    ]
+    offs = len(re.findall(r"global_store_dword [^\n]*offset:(?:256|512|768)", f["s"]))
+    probe[c] = (
+        j.get("ok") is True,
+        ops.count("v_ashrrev_i32_e32"),
+        ops.count("v_lshl_add_u64"),
+        offs,
+    )
+check(
+    "nsw: constant index terms fold into the store offsets",
+    probe["nsw_offset"] == (True, 1, 1, 3)
+    and probe["nsw_offset_wrap"][0]
+    and probe["nsw_offset_wrap"][1:] == (4, 4, 0),
+    probe,
 )
 
 

@@ -33,7 +33,10 @@ language: jkl
 code:
   -- FlyDSL compiles ops without a fastmath attribute uncontracted: the whole kernel is built with
   -- contraction off (jitkc contracts by default), and only F(...) scopes (FlyDSL's fastmath=fast) and the
-  -- NR row sums contract, as in the original.
+  -- NR row sums contract, as in the original. Its integer ops carry no no-wrap flags either (MLIR's arith
+  -- ops have none unless asked), so the kernel is also built in a wrap scope (jitkc makes i32 / i64 add, sub
+  -- and mul nsw by default): the ISA stays the port's (FlyDSL parity is this engine's point).
+  jitkc.ir_flags("wrap", function()
   jitkc.fast_math("nocontract", function()
   -- ================================================================ traits
   -- FlyDSL's _make_flash_attn_generic_traits for this knob vector and target.
@@ -1340,4 +1343,5 @@ code:
   local v_o = {}
   for dc = 0, tr.D_CHUNKS - 1 do v_o[dc] = F(function() return o_fin[dc] * inv_vec end) end
   if tr.PERMLANE_OSTORE then ST.store_o_permlane(v_o) else ST.store_o_fallback(v_o) end
+  end)
   end)

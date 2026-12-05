@@ -25,19 +25,23 @@ local function i32(x) return x:cast("i32") end
 -- High 32 bits of the unsigned product of the constant c and the i32 x.
 local function mulhi(c, x) return i32(jitkc.ushr((x:cast("i64") & 0xFFFFFFFF) * c, 32)) end
 
--- Ten rounds on counter (c0, c1, 0, 0) with key (k0, k1).
+-- Ten rounds on counter (c0, c1, 0, 0) with key (k0, k1). Philox is arithmetic modulo 2^32 (the low
+-- products and the Weyl key steps wrap; the u32 x u32 high product passes 2^63 as an i64), so the
+-- rounds run under jitkc.ir_flags("wrap"): the default nsw would make every such overflow poison.
 function M.philox4x32(c0, c1, k0, k1)
-  local c2, c3 = jitkc.const("i32", 0), jitkc.const("i32", 0)
-  for _ = 1, 10 do
-    local p0, p2 = c0, c2
-    c0 = mulhi(B, p2) ~ c1 ~ k0
-    c2 = mulhi(A, p0) ~ c3 ~ k1
-    c1 = p2 * u32(B)
-    c3 = p0 * u32(A)
-    k0 = k0 + KA
-    k1 = k1 + KB
-  end
-  return {c0, c1, c2, c3}
+  return jitkc.ir_flags("wrap", function()
+    local c2, c3 = jitkc.const("i32", 0), jitkc.const("i32", 0)
+    for _ = 1, 10 do
+      local p0, p2 = c0, c2
+      c0 = mulhi(B, p2) ~ c1 ~ k0
+      c2 = mulhi(A, p0) ~ c3 ~ k1
+      c1 = p2 * u32(B)
+      c3 = p0 * u32(A)
+      k0 = k0 + KA
+      k1 = k1 + KB
+    end
+    return {c0, c1, c2, c3}
+  end)
 end
 
 -- 64-bit seed and counter offset (i64 device values), split into words.

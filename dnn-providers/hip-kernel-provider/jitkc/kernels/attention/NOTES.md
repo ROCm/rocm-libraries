@@ -611,3 +611,23 @@ shape classes only.
                 lazy rescale with a vote: transfers unchanged (1.031x); v_lds tr32 and k_lds x16: do not transfer (no
                 transpose read, no b128 K read; ISA unchanged on gfx942), the method does (vt_lds xor, 1.32x on d256);
                 iglp, d64 at 4 waves: not re-tested (dropped on gfx950 for mechanisms absent on gfx942 too)
+
+### 2026-12-04  flydsl_sdpa_cdna built in a wrap scope when jitkc made nsw the default         [keep]
+- Hypothesis:   jitkc's new default (i32 / i64 add, sub, mul and neg carry LLVM `nsw`, as clang gives C's `int`)
+                changes this port's ISA, which FlyDSL's MLIR lowering (arith ops without overflow flags) does not
+                produce; building the kernel in `jitkc.ir_flags("wrap", ...)` keeps the port's code objects
+- Source:       `kb/language/reference.md` (`jitkc.ir_flags`), `docs/design.md` (IR defaults follow clang's HIP
+                compile)
+- Bound:        not measured (codegen identity only)
+- Scope:        every target and knob vector of the descriptor; checked at the descriptor defaults on gfx90a,
+                gfx942 and gfx950
+- Before:       under the default nsw the gfx942 object changed: 1847 -> 1831 instructions (-7 VALU, -9 SALU),
+                280 -> 282 VGPRs, 24 -> 26 AGPRs (one wave per SIMD either way)
+- Change:       the whole kernel is built in a wrap scope (outside the existing nocontract scope)
+- After:        the gfx90a, gfx942 and gfx950 code objects are byte-identical to the ones built before nsw became
+                the default
+- Decision:     keep: FlyDSL parity is this engine's purpose, and the nsw form saved 16 instructions at the cost of
+                4 registers with no measurement behind it. Revisit with a matched timing if FlyDSL itself adopts
+                overflow flags
+- Follow-ups:   none
+- KB used:      `kb/language/pitfalls.md` row 39

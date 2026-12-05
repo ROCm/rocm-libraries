@@ -188,12 +188,14 @@ function Atom:mma(a, b, c)
 end
 
 -- xf32 atoms: f32 value(s) rounded to nearest-even TF32 (10 mantissa bits), NaN quiet, inf kept; a
--- vector element by element.
+-- vector element by element. The rounding add is u32 bit arithmetic, so it wraps (jitkc.ir_flags("wrap")):
+-- it overflows only in NaN lanes, which the select discards, but float bit patterns are not signed ints.
 local function tf32(x)
   local u = x:bitcast("i32")
   local nonfinite = (u & 0x7F800000):eq(0x7F800000)
   local nan = jitkc.select((u & 0x7FFFFF):ne(0), u | 0x400000, u)
-  local r = jitkc.select(nonfinite, nan, u + (jitkc.ushr(u, 13) & 1) + 0xFFF)
+  local rounded = jitkc.ir_flags("wrap", function() return u + (jitkc.ushr(u, 13) & 1) + 0xFFF end)
+  local r = jitkc.select(nonfinite, nan, rounded)
   return (r & -8192):bitcast("f32")
 end
 function Atom:round(v)

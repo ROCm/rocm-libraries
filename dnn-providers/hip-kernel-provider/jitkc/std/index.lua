@@ -95,9 +95,11 @@ end
 
 local function mulhi(a, b) return (jitkc.ushr(a:ucast("i64") * b:ucast("i64"), jitkc.const("i64", 32))):cast("i32") end
 
+-- mulhi(m, x) + x is an unsigned sum below 2^32 that can pass 2^31: nuw, not the default nsw (an i32 nsw
+-- add there would be poison).
 function Div:div(x)
   if self.const then return x / self.const end
-  return jitkc.ushr(mulhi(self.m, x) + x, self.l)
+  return jitkc.ushr(jitkc.ir_flags("nuw", function() return mulhi(self.m, x) + x end), self.l)
 end
 function Div:rem(x)
   if self.const then return x % self.const end
@@ -124,12 +126,15 @@ local function lo32(v) return v & jitkc.const("i64", 0xFFFFFFFF) end
 local function hi32(v) return jitkc.ushr(v, jitkc.const("i64", 32)) end
 
 -- The high 64 bits of the 128-bit product of two u64 values (four 32x32 -> 64 products; no carry is lost).
+-- u64 arithmetic: the products and sums pass 2^63, so it wraps (jitkc.ir_flags("wrap"), not the default nsw).
 local function mulhi64(a, b)
-  local al, ah, bl, bh = lo32(a), hi32(a), lo32(b), hi32(b)
-  local t = al * bl
-  local u = ah * bl + hi32(t)
-  local v = al * bh + lo32(u)
-  return ah * bh + hi32(u) + hi32(v)
+  return jitkc.ir_flags("wrap", function()
+    local al, ah, bl, bh = lo32(a), hi32(a), lo32(b), hi32(b)
+    local t = al * bl
+    local u = ah * bl + hi32(t)
+    local v = al * bh + lo32(u)
+    return ah * bh + hi32(u) + hi32(v)
+  end)
 end
 
 -- Magic numbers computed by the host, as kernel lets (descriptor "let": {name: {"expr", "kernel"}}), so a
@@ -143,36 +148,43 @@ end
 -- log2(d - 1) + 1; mb32 = 4294967296 * (pow2(l) - d) / d + 1 - 2147483648; mb64 = (qh - 2147483648) *
 -- 4294967296 + ql + 1 with qh = 4294967296 * (pow2(l) - d) / d, ql = (4294967296 * (pow2(l) - d) % d) *
 -- 4294967296 / d.
+-- The bias is removed with a wrapping add (jitkc.ir_flags("wrap")): mb + -2^31 overflows for every mb < 0.
 function M.divisor_from(mb, l, d)
-  return setmetatable({d = d, l = l, m = mb + jitkc.const("i32", -2147483648)}, Div)
+  local m = jitkc.ir_flags("wrap", function() return mb + jitkc.const("i32", -2147483648) end)
+  return setmetatable({d = d, l = l, m = m}, Div)
 end
 
 function M.divisor64_from(mb, l, d)
-  return setmetatable({d = d, l = l, m = mb + jitkc.const("i64", math.mininteger)}, Div64)
+  local m = jitkc.ir_flags("wrap", function() return mb + jitkc.const("i64", math.mininteger) end)
+  return setmetatable({d = d, l = l, m = m}, Div64)
 end
 
 function M.divisor64(d)
   if type(d) == "number" then
     return setmetatable({const = d}, Div64)
   end
-  local d64 = (d:type() == "i64") and d or u64(d)
-  local one = jitkc.const("i64", 1)
-  -- l = ceil(log2 d) = 64 - clz(d - 1) (d = 1: l = 0)
-  local l = jitkc.const("i64", 64) - jitkc.intrinsic("llvm.ctlz.i64", "i64", d64 - 1, false)
-  local a = (one << l) - d64                      -- 2^l - d, < d
-  local r0 = a << 32
-  local qh = jitkc.udiv(r0, d64)
-  local r1 = (r0 - qh * d64) << 32
-  local ql = jitkc.udiv(r1, d64)
-  local m = (qh << 32) + ql + 1
-  return setmetatable({d = d64, l = l, m = m}, Div64)
+  -- u64 arithmetic (r0, qh * d64 and m pass 2^63): wrapping, not the default nsw.
+  return jitkc.ir_flags("wrap", function()
+    local d64 = (d:type() == "i64") and d or u64(d)
+    local one = jitkc.const("i64", 1)
+    -- l = ceil(log2 d) = 64 - clz(d - 1) (d = 1: l = 0)
+    local l = jitkc.const("i64", 64) - jitkc.intrinsic("llvm.ctlz.i64", "i64", d64 - 1, false)
+    local a = (one << l) - d64                      -- 2^l - d, < d
+    local r0 = a << 32
+    local qh = jitkc.udiv(r0, d64)
+    local r1 = (r0 - qh * d64) << 32
+    local ql = jitkc.udiv(r1, d64)
+    local m = (qh << 32) + ql + 1
+    return setmetatable({d = d64, l = l, m = m}, Div64)
+  end)
 end
 
 local function wide(v) return (v:type() == "i64") and v or u64(v) end
 
+-- mulhi64(m, x) + x: an unsigned sum below 2^64 that can pass 2^63 (nuw, not the default nsw).
 function Div64:div(x)
   if self.const then return x / self.const end
-  return jitkc.ushr(mulhi64(self.m, x) + x, wide(self.l))
+  return jitkc.ushr(jitkc.ir_flags("nuw", function() return mulhi64(self.m, x) + x end), wide(self.l))
 end
 function Div64:rem(x)
   if self.const then return x % self.const end

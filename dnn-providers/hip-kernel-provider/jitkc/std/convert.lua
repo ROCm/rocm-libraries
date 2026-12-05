@@ -38,17 +38,23 @@ function M.bf16_rne_pack(v)
   assert(n and n % 2 == 0 and t == "vec<f32," .. n .. ">", "std.convert.bf16_rne_pack: needs vec<f32,2k>, got " .. t)
   local u = v:bitcast("vec<i32," .. n .. ">")
   local lsb = jitkc.ushr(u, jitkc.splat(16, n)) & jitkc.splat(1, n)
-  local h = jitkc.ushr(u + (lsb + jitkc.splat(0x7FFF, n)), jitkc.splat(16, n))
+  -- u32 bit arithmetic: the sum passes 2^31 for a positive NaN with a high payload, so it wraps
+  -- (jitkc.ir_flags("wrap"); under the default nsw that lane would be poison).
+  local h = jitkc.ushr(jitkc.ir_flags("wrap", function() return u + (lsb + jitkc.splat(0x7FFF, n)) end),
+                       jitkc.splat(16, n))
   local e = {}
   for k = 0, n // 2 - 1 do e[k + 1] = h:extract(2 * k) | (h:extract(2 * k + 1) << 16) end
   return jitkc.vec(table.unpack(e))
 end
 
--- f32 bits b (i32) rounded to bf16, the result in the high half (see the modes above).
+-- f32 bits b (i32) rounded to bf16, the result in the high half (see the modes above). u32 bit arithmetic:
+-- the sums pass 2^31 for a positive NaN with a high payload, so they wrap (jitkc.ir_flags("wrap"), not the
+-- default nsw).
+local function wrap_add(a, b) return jitkc.ir_flags("wrap", function() return a + b end) end
 function M.bf16_round_bits(b, mode)
   if mode == "trunc" then return b end
-  if mode == "away" then return b + 0x8000 end
-  local r = b + 0x7FFF + (jitkc.ushr(b, 16) & 1)
+  if mode == "away" then return wrap_add(b, 0x8000) end
+  local r = wrap_add(wrap_add(b, 0x7FFF), jitkc.ushr(b, 16) & 1)
   if mode == "rne" then return r end
   if mode == "rne_nan" then return jitkc.select((b & 0x7FFFFFFF):gt(0x7F800000), b | 0x00400000, r) end
   error("std.convert.bf16_round_bits: mode must be \"rne\", \"rne_nan\", \"away\" or \"trunc\", got " .. tostring(mode))

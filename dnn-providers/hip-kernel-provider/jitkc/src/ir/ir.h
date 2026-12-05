@@ -389,7 +389,8 @@ struct Op
     uint8_t fmf = 0;
     // LLVM instruction flags, set by jitkc.ir_flags: 1 nsw, 2 nuw (integer add/sub/mul/shl), 4 inbounds
     // (the GEP of p:at / p[i] / loads and stores through it): optimizer facts, poison when violated;
-    // 8 volatile, 16 !nontemporal (loads and stores).
+    // 8 volatile, 16 !nontemporal (loads and stores); 32 the default nsw (IRF_NSW_DEFAULT: C's signed int
+    // semantics on i32 / i64 add, sub, mul, neg and a jitkc.for_ step; jitkc.ir_flags("wrap") clears it).
     uint8_t irFlags = 0;
     // FOR: the loop's unroll request (jitkc.for_'s {unroll = ...}), lowered to llvm.loop metadata on the
     // back edge: UNROLL_DEFAULT (LLVM decides), 1 llvm.loop.unroll.disable, n >= 2 llvm.loop.unroll.count n,
@@ -512,6 +513,17 @@ inline constexpr uint8_t FMF_CONTRACT = 32;
 // clang's HIP default (-ffp-contract=fast-honor-pragmas), so a multiply feeding an add may become one
 // fused multiply-add. jitkc.fast_math("nocontract", fn) keeps every rounding separate.
 inline constexpr uint8_t DEFAULT_FMF = FMF_CONTRACT;
+
+// Op::irFlags bit for the default no-signed-wrap promise. i32 and i64 (scalar or vector) add, sub, mul and
+// neg, and a jitkc.for_ induction step, get LLVM nsw, as clang gives C's signed int and long: an overflow is
+// poison, and LLVM may move constants and uniform terms out of a sign-extended index (immediate offsets,
+// ds_read2 / ds_write2 pairing). Not on shl (clang never puts nsw there: 1 << 31 is a mask) and not on i8 / i16
+// (C computes those in int and truncates, which wraps). jitkc.ir_flags("wrap", fn) clears it for fn's ops
+// (hashes, RNG, bit patterns of floats, magic-number division, biased constants); jitkc.ir_flags("nuw", fn)
+// also clears it (unsigned arithmetic: the sum may pass the signed maximum, never the unsigned one).
+inline constexpr uint8_t IRF_NSW_DEFAULT = 32;
+// The flags every op gets unless a jitkc.ir_flags scope says otherwise.
+inline constexpr uint8_t DEFAULT_IR_FLAGS = IRF_NSW_DEFAULT;
 
 // Records the first error and turns every later call into a no-op returning a poison value,
 // so a front end can check status once at the end.
@@ -702,7 +714,7 @@ public:
     {
         return _fmf;
     }
-    // jitkc.ir_flags: flags given to every op built from now on (0 = none).
+    // jitkc.ir_flags: flags given to every op built from now on (DEFAULT_IR_FLAGS outside any scope).
     void setIrFlags(uint8_t f)
     {
         _irFlags = f;
@@ -724,7 +736,7 @@ private:
     Value* internConst(OpKind k, Type t, int64_t bits, double fv);
     std::unordered_map<std::string, Value*> _consts;
     uint8_t _fmf = DEFAULT_FMF;
-    uint8_t _irFlags = 0;
+    uint8_t _irFlags = DEFAULT_IR_FLAGS;
     std::vector<uint32_t> _aliasScopes, _noalias;
     bool check(Value* v, const char* what);
     bool alignOk(uint32_t align, const char* what);

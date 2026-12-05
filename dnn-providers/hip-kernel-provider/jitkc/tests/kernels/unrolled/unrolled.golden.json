@@ -14,18 +14,19 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 8,
+    "vgpr": 61,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 1,
-    "global.load.b32": 1025,
+    "global.load.b128": 256,
+    "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 10258,
-    "s_waitcnt": 1025,
-    "salu": 3,
+    "instructions": 1952,
+    "s_waitcnt": 257,
+    "salu": 5,
     "scalar_load": 3,
-    "valu": 6149
+    "valu": 1034
    }
   },
   "gfx1151": {
@@ -39,19 +40,19 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 83,
+    "vgpr": 77,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 1,
-    "global.load.b32": 1025,
+    "global.load.b128": 256,
+    "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 9971,
-    "s_waitcnt": 1025,
-    "salu": 185,
+    "instructions": 1953,
+    "s_waitcnt": 257,
+    "salu": 4,
     "scalar_load": 3,
-    "valu": 6149,
-    "vopd_pairs": 170
+    "valu": 1034
    }
   },
   "gfx942": {
@@ -65,18 +66,19 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 8,
+    "vgpr": 62,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 1,
-    "global.load.b32": 1025,
+    "global.load.b128": 256,
+    "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 6157,
-    "s_waitcnt": 1025,
+    "instructions": 1549,
+    "s_waitcnt": 254,
     "salu": 2,
     "scalar_load": 3,
-    "valu": 4100
+    "valu": 1031
    }
   },
   "gfx950": {
@@ -90,18 +92,19 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 8,
+    "vgpr": 62,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 1,
-    "global.load.b32": 1025,
+    "global.load.b128": 256,
+    "global.load.b32": 1,
     "global.store.b32": 1,
-    "instructions": 6157,
-    "s_waitcnt": 1025,
+    "instructions": 1549,
+    "s_waitcnt": 254,
     "salu": 2,
     "scalar_load": 3,
-    "valu": 4100
+    "valu": 1031
    }
   }
  },

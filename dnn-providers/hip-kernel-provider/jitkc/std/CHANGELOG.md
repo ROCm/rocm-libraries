@@ -5,6 +5,16 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
+  relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
+  setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the
+  TF32 rounding add (mfma). The magic-division sums `mulhi(m, x) + x` are `nuw` (unsigned, below 2^32 / 2^64).
+  No API change; the code objects that use them keep the wrapping form.
+- [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
+  relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
+  setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the
+  TF32 rounding add (mfma). The magic-division sums `mulhi(m, x) + x` are `nuw` (unsigned, below 2^32 / 2^64).
+  No API change; the code objects that use them keep the wrapping form.
 - [minor] view (2): `View:window(origin, sizes)`: a tile whose base is formed once and whose in-window offsets are
   i32 under `nsw`; slices and tiles of a window keep the i32 offsets. The header says not to index the whole
   tensor per element in i64.

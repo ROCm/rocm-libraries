@@ -2823,14 +2823,19 @@ int bFastMath(jkl_State* l)
 
 // jitkc.ir_flags(flags, fn): runs fn with LLVM poison-generating flags on the ops it builds, like
 // jitkc.fast_math for floats. flags: a comma list of nsw, nuw (integer add/sub/mul/shl) and inbounds
-// (address arithmetic of p:at / p[i] / p:load / p:store), or "" for none. Use them where the index
-// arithmetic cannot wrap and the addresses stay in bounds: wrap flags let LLVM widen and
-// strength-reduce loop indices, so they reach the ISA. Returns fn's results.
+// (address arithmetic of p:at / p[i] / p:load / p:store), volatile, nontemporal, wrap, or "" for the
+// default. Use them where the index arithmetic cannot wrap and the addresses stay in bounds: wrap flags
+// let LLVM widen and strength-reduce loop indices, so they reach the ISA. Returns fn's results.
+// The default nsw (DEFAULT_IR_FLAGS: i32 / i64 add, sub, mul, neg and a jitkc.for_ step, C's signed int) is
+// on outside any scope and inside every one, as contract is for jitkc.fast_math. "wrap" removes it, so
+// the scope's integer arithmetic wraps modulo 2^N (hashes, RNG, float bit patterns, magic-number division,
+// biased constants); "nuw" without "nsw" removes it too (unsigned arithmetic).
 int bIrFlags(jkl_State* l)
 {
     const std::string spec = jklL_checkstring(l, 1);
     jklL_checktype(l, 2, JKL_TFUNCTION);
-    uint8_t f = 0;
+    uint8_t f = DEFAULT_IR_FLAGS;
+    bool wrap = false;
     size_t pos = 0;
     while(pos <= spec.size())
     {
@@ -2857,11 +2862,15 @@ int bIrFlags(jkl_State* l)
         {
             f |= 16;
         }
+        else if(t == "wrap")
+        {
+            wrap = true;
+        }
         else if(!t.empty())
         {
             return jklL_error(
                 l,
-                "ir_flags: unknown flag '%s' (nsw, nuw, inbounds, volatile, nontemporal)",
+                "ir_flags: unknown flag '%s' (nsw, nuw, inbounds, volatile, nontemporal, wrap)",
                 t.c_str());
         }
         if(c == std::string::npos)
@@ -2869,6 +2878,14 @@ int bIrFlags(jkl_State* l)
             break;
         }
         pos = c + 1;
+    }
+    if(wrap && (f & 3) != 0)
+    {
+        return jklL_error(l, "ir_flags: 'wrap' and '%s' contradict", (f & 1) != 0 ? "nsw" : "nuw");
+    }
+    if(wrap || (f & 3) == 2)
+    {
+        f = static_cast<uint8_t>(f & ~IRF_NSW_DEFAULT);
     }
     const uint8_t saved = currentBuilder(l).irFlags();
     currentBuilder(l).setIrFlags(f);

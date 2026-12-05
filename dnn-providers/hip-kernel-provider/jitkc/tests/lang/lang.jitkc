@@ -107,6 +107,28 @@ code:
       local v = (tid + j):cast("f32")
       if T then T:store({j, 0, 0}, v) else V:store({a + j, r, q}, v) end
     end
+  elseif c == "nsw_flags" then
+    -- the default nsw: i32 add / sub / mul / neg and a for_ step carry it; shl does not; a wrap scope removes
+    -- it; a nuw scope gives nuw without nsw
+    local x = idx[tid]
+    local a = x + 7
+    local m = x * 5
+    local g = -x
+    local s = x << 3
+    local w = jitkc.ir_flags("wrap", function() return x * 1103515245 end)
+    local u = jitkc.ir_flags("nuw", function() return x + 9 end)
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end)
+    out[tid] = (a ~ m ~ g ~ s ~ w ~ u):cast("f32")
+  elseif c == "nsw_offset" or c == "nsw_offset_wrap" then
+    -- p[base + lane + const] with a runtime i32 base: under the default nsw the constant reaches the store's
+    -- immediate offset (one address, four stores); in a wrap scope every store sign-extends its own i32 sum
+    local body = function()
+      local b = idx[0]
+      for j = 0, 3 do out[b + tid + j * 64] = 1.0 end
+    end
+    if c == "nsw_offset_wrap" then jitkc.ir_flags("wrap", body) else body() end
+  elseif c == "wrap_nsw" then
+    jitkc.ir_flags("wrap,nsw", function() out[tid] = 0.0 end)
   elseif c == "unroll_default" or c == "unroll_never" or c == "unroll_4" or c == "unroll_full" then
     -- jitkc.for_'s unroll option on a 16-trip store loop (one store an iteration; the opaque value keeps the
     -- loop vectorizer out, so the ISA shows the unroll alone), and on a 96-trip one LLVM unrolls only in part

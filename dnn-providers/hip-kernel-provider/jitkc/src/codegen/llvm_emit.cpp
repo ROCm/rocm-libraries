@@ -50,6 +50,28 @@ double msSince(std::chrono::steady_clock::time_point t0)
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// The no-wrap flags of an integer add / sub / mul / shl / neg x of type t (a jitkc.for_ step passes ADD),
+// from the op's jitkc.ir_flags bits: an explicit nsw (1) or nuw (2) applies to every integer width; the
+// default nsw (IRF_NSW_DEFAULT) to i32 and i64 add, sub, mul and neg only, as clang gives C's int and long
+// (never shl; i8 / i16 arithmetic wraps). neg is sub 0, x: never nuw. Constant-folded results are not
+// instructions and carry no flags.
+void setWrapFlags(LLVMValueRef x, uint8_t f, const Type& t, OpKind k)
+{
+    if((x == nullptr) || (LLVMIsAInstruction(x) == nullptr) || t.isFloatElem())
+    {
+        return;
+    }
+    const bool wide = (t.scalar == Scalar::I32) || (t.scalar == Scalar::I64);
+    if(((f & 1) != 0) || (((f & IRF_NSW_DEFAULT) != 0) && wide && (k != OpKind::SHL)))
+    {
+        LLVMSetNSW(x, 1);
+    }
+    if(((f & 2) != 0) && (k != OpKind::NEG))
+    {
+        LLVMSetNUW(x, 1);
+    }
+}
+
 // LLVM fatal errors (report_fatal_error, e.g. "Cannot select") are not caught here. jitkc's BIR
 // checks reject every such input found so far; the ones they miss end the process that runs LLVM.
 // That is the compile worker (tools/jitkc_worker.cpp), whose fatal-error handler (LLVMInstallFatalErrorHandler)
@@ -1029,14 +1051,7 @@ private:
         {
             next = LLVMBuildAdd(_b, iv, a(2), "iv.next");
             // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
-            if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 1) != 0))
-            {
-                LLVMSetNSW(next, 1);
-            }
-            if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 2) != 0))
-            {
-                LLVMSetNUW(next, 1);
-            }
+            setWrapFlags(next, op.irFlags, op.operands[0]->type, OpKind::ADD);
             loopUnrollMd(LLVMBuildBr(_b, head), op.unroll);
         }
         std::array<LLVMValueRef, 2> inV = {a(0), next};
@@ -1143,16 +1158,10 @@ private:
             // jitkc.ir_flags (constant-folded results are not instructions and carry no flags).
             if(op.irFlags && LLVMIsAInstruction(x))
             {
-                const bool intArith = (op.kind == OpKind::ADD || op.kind == OpKind::SUB
-                                       || op.kind == OpKind::MUL || op.kind == OpKind::SHL)
-                                      && !rt.isFloatElem();
-                if(intArith && (op.irFlags & 1))
+                if(op.kind == OpKind::ADD || op.kind == OpKind::SUB || op.kind == OpKind::MUL
+                   || op.kind == OpKind::SHL || op.kind == OpKind::NEG)
                 {
-                    LLVMSetNSW(x, 1);
-                }
-                if(intArith && (op.irFlags & 2))
-                {
-                    LLVMSetNUW(x, 1);
+                    setWrapFlags(x, op.irFlags, rt, op.kind);
                 }
                 if(op.kind == OpKind::PTR_ADD && (op.irFlags & 4))
                 {
@@ -1789,14 +1798,7 @@ private:
             {
                 next = LLVMBuildAdd(_b, iv, a(2), "iv.next");
                 // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
-                if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 1) != 0))
-                {
-                    LLVMSetNSW(next, 1);
-                }
-                if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 2) != 0))
-                {
-                    LLVMSetNUW(next, 1);
-                }
+                setWrapFlags(next, op.irFlags, op.operands[0]->type, OpKind::ADD);
                 loopUnrollMd(LLVMBuildBr(_b, head), op.unroll);
             }
             std::array<LLVMValueRef, 2> inV = {a(0), next};

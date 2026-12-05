@@ -35,14 +35,14 @@
     "branch": 3,
     "global.load.b128": 8,
     "global.store.b16": 32,
-    "instructions": 561,
+    "instructions": 475,
     "lds.load.b128": 32,
     "lds.store.b128": 8,
     "matrix": 16,
     "s_waitcnt": 20,
-    "salu": 94,
+    "salu": 92,
     "scalar_load": 2,
-    "valu": 342,
+    "valu": 262,
     "vopd_pairs": 32
    }
   },
@@ -78,14 +78,14 @@
     "branch": 3,
     "global.load.b128": 8,
     "global.store.b16": 32,
-    "instructions": 560,
+    "instructions": 474,
     "lds.load.b128": 32,
     "lds.store.b128": 8,
     "matrix": 16,
     "s_waitcnt": 18,
-    "salu": 100,
+    "salu": 98,
     "scalar_load": 2,
-    "valu": 336,
+    "valu": 256,
     "vopd_pairs": 32
    }
   },
@@ -109,7 +109,7 @@
     "lds_bytes": 20480,
     "occupancy": 3,
     "scratch_bytes": 0,
-    "sgpr": 26,
+    "sgpr": 27,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -121,14 +121,14 @@
     "branch": 3,
     "global.load.b128": 4,
     "global.store.b16": 16,
-    "instructions": 295,
+    "instructions": 273,
     "lds.load.b64": 8,
     "lds.store.b128": 4,
     "matrix": 8,
-    "s_waitcnt": 11,
-    "salu": 84,
+    "s_waitcnt": 12,
+    "salu": 85,
     "scalar_load": 2,
-    "valu": 153
+    "valu": 129
    }
   },
   "gfx950": {
@@ -151,7 +151,7 @@
     "lds_bytes": 20480,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 26,
+    "sgpr": 27,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -163,14 +163,14 @@
     "branch": 3,
     "global.load.b128": 4,
     "global.store.b16": 16,
-    "instructions": 295,
+    "instructions": 273,
     "lds.load.b64": 8,
     "lds.store.b128": 4,
     "matrix": 8,
-    "s_waitcnt": 11,
-    "salu": 84,
+    "s_waitcnt": 12,
+    "salu": 85,
     "scalar_load": 2,
-    "valu": 153
+    "valu": 129
    }
   }
  },

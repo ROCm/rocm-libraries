@@ -7,7 +7,8 @@
  "knobs": [{"name": "case", "type": "enum", "default": "ok",
             "values": ["ok", "lds_dup", "func_kernel_value", "func_ret", "func_hook", "func_inline", "sched_loop",
                        "note_dup", "note_bad", "lds_moved_a", "lds_moved_b", "uniform", "range", "hooks", "std_import",
-                       "alias_inline", "alias_noinline", "opcap", "kernarg_late", "floats", "nocontract", "fma2", "lds_shift4", "lds_shift8", "view_full", "view_window",
+                       "alias_inline", "alias_noinline", "opcap", "kernarg_late", "floats", "nocontract", "fma2", "lds_shift4", "lds_shift8", "view_full", "view_window", "nsw_flags", "nsw_offset",
+                       "nsw_offset_wrap", "wrap_nsw",
                        "unroll_default", "unroll_never", "unroll_4", "unroll_full", "unroll_carried", "unroll_zero", "unroll_bad_key", "unroll_bad_value"]}],
  "fusion": {"epilogues": [{"name": "o", "param": "out", "coords": ["i"]}]},
  "launch": {"workgroup": ["64"], "grid": ["1"]}
