@@ -73,7 +73,7 @@ def test_takes_the_streamk_parallel_reduction_copy(assignment, rap):
   assert tdmStoreWorkspaceBypassReason(state) is None
 
 
-_COMPUTE = "the workspace TDM block is built for fp32 partials"
+_COMPUTE = "the workspace TDM block is built for 4-byte partials"
 _STREAMK_COPY = "the parallel-reduction copy of a StreamK kernel is a MultipleBuffer slice only with " \
   "GlobalSplitUAlgorithm MultipleBuffer and without AdaptiveGemmGSUA"
 _ATOMIC = "GlobalSplitUAlgorithm %s adds the GSU slices atomically, and the TDM has no atomic store"
@@ -82,7 +82,6 @@ _MBSK = "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back
 
 @pytest.mark.parametrize("overrides, reason", [
   ({"DestDataType": DataType("d"), "ComputeDataType": DataType("d")}, _COMPUTE),
-  ({"DestDataType": DataType("i"), "ComputeDataType": DataType("i")}, _COMPUTE),
   ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0}, "a DataParallel kernel writes no workspace"),
   (dict(_STREAMK, GlobalSplitUAlgorithm="MultipleBufferSingleKernel"), _STREAMK_COPY),
   (dict(_STREAMK, AdaptiveGemmGSUA=1), _STREAMK_COPY),
@@ -108,6 +107,11 @@ def test_outputs_beyond_c_and_d_leave_the_workspace_to_the_block(effect):
   """The GSU>1 pass writes none of the per-element outputs beyond C and D, so they do not keep its workspace on
   buffer_store."""
   assert tdmStoreWorkspaceBypassReason(_inst(**{effect: True})) is None
+
+
+def test_a_4_byte_compute_type_leaves_the_workspace_to_the_block():
+  """The block moves the bits of the partials, so an int32 workspace goes through it like an fp32 one."""
+  assert tdmStoreWorkspaceBypassReason(_inst(DestDataType=DataType("i"), ComputeDataType=DataType("i"))) is None
 
 
 @pytest.mark.parametrize("svw", [1, 2, 4, 8, 16])
@@ -261,8 +265,6 @@ _KEPT_ON_BUFFER_STORE = {
   "single_buffer": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "SingleBuffer"},
   "mbsk": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "MbskPrefetchMethod": 0},
   "adaptive_gemm_gsua": {"GlobalSplitU": -1, "AdaptiveGemmGSUA": 1},
-  "int32_compute": {"GlobalSplitU": -1, "mi": [16, 16, 64, 1, 1, 2, 2, 2, 2], "StoreVectorWidth": 1,
-                    "ProblemType": _INT32},
   "streamk_compact_loop_store": {"StreamK": 3, "CompactLoopStore": True, "mi": _MT128},
 }
 
@@ -296,6 +298,17 @@ def test_the_gate_residual_stores_the_workspace_through_one_tdm_block(gp_gfx1250
     assert not block["nonEdge"] and not block["buffer"], block
   final = [stores[k] for k in sorted(stores) if k[0].split("_")[-1] == "GSU1"]
   assert final and all(block["tdm"] and block["nonEdge"] for block in final), sorted(stores)
+
+
+def test_an_int32_workspace_goes_through_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """An int8 GEMM with GlobalSplitU=-1 MultipleBuffer writes int32 partials in its GSU>1 pass. The block moves their
+  bits as it moves fp32 partials, so the workspace store, MB, is one TDM block in place of its cascade."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=True, GlobalSplitU=-1,
+                       GlobalSplitUAlgorithm="MultipleBuffer", StoreVectorWidth=1, ProblemType=_INT32)
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  workspace = _stores(asm)[("MB", "0")]
+  assert len(workspace["then"]) == 1 and workspace["tdm"] == workspace["then"], workspace
+  assert not workspace["nonEdge"] and not workspace["buffer"], workspace
 
 
 def test_a_workspace_tile_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
