@@ -1190,6 +1190,24 @@ TEST(TestProblemSpace, AnArchetypeWhoseOnlyPointAnotherArchetypeDrewCountsItsRep
     EXPECT_GT(repeated.repeated, 0) << repeated.name;
 }
 
+TEST(TestProblemSpace, PooledShapesCountsOneGeometryOnce)
+{
+    // A pack or a model-shapes file records one geometry under several dtypes; the walk starts
+    // from the geometry, so the account counts it once.
+    const ProblemPoint fp32{
+        {"M", int64_t{777}}, {"N", int64_t{64}}, {"dtype", std::string("fp32")}};
+    const ProblemPoint fp16{
+        {"M", int64_t{777}}, {"N", int64_t{64}}, {"dtype", std::string("fp16")}};
+    const ProblemPoint other{
+        {"M", int64_t{96}}, {"N", int64_t{64}}, {"dtype", std::string("fp16")}};
+    ExplorationRequest request;
+    request.pointsPerCombination = 4;
+    request.seed = 4;
+    request.seedPoints = {fp32, fp16, other};
+    const auto corpus = exploreProblemSpace(twoDimsAndADtype(), request, ACCEPT_EVERYTHING);
+    EXPECT_EQ(corpus.search.pooledShapes, 2);
+}
+
 TEST(TestProblemSpace, ACombinationWhoseArchetypeDrawsAreAllRefusedSaysSoNotThatNoneDescribesIt)
 {
     const auto metadata = sixteenCombinations(R"([

@@ -1453,7 +1453,15 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     }
     // The numeric shapes of the points other sources already hold, for each walk's first seeds.
     const auto pooledShapes = detail::seedShapes(request.seedPoints, corpus.numericParameters);
-    corpus.search.pooledShapes = static_cast<int64_t>(pooledShapes.size());
+    {
+        // One geometry pooled under several dtypes or layouts is one start.
+        std::set<Shape> distinct;
+        for(const auto& seed : pooledShapes)
+        {
+            distinct.insert(seed.shape);
+        }
+        corpus.search.pooledShapes = static_cast<int64_t>(distinct.size());
+    }
 
     for(size_t index = 0; index < combinations.size(); ++index)
     {

@@ -175,7 +175,7 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # the oracle queries. Anchor scaling is off so the sweep's search
                 # runs: scaled quotas fill this one combination from the
                 # archetypes and their neighbourhoods, and nothing is searched.
-                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100,--no-anchor-scaling|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.pooled_shapes>=1,reports.search.matmul.seeds_accepted>=1,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
+                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100,--no-anchor-scaling|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.pooled_shapes=6,reports.search.matmul.seeds_accepted>=1,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
                 # A quota and a small --count: the archetypes kept through
                 # the cut fit in the room the quota leaves, so the corpus is
                 # --count and the quota is delivered. Five graphs need no full
