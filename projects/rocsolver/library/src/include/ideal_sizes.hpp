@@ -41,7 +41,7 @@
 
 #ifndef MAX_BATCH_COUNT
 #ifndef NDEBUG
-#define MAX_BATCH_COUNT 100
+#define MAX_BATCH_COUNT (64 * 1024 - 1)
 #else
 #define MAX_BATCH_COUNT (64 * 1024 - 1)
 #endif
