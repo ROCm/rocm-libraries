@@ -14,6 +14,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   `math = "xf32"`, `round(v)` (nearest-even TF32, NaN quiet, inf kept).
 - [minor] mfma (2): the `4x4x4` shape (f16 everywhere, bf16 `.1k` from gfx90a): 16 independent blocks
   (`blocks = 16`, `block(ln)`, `k_lane_invariant`); block.gemm and frag.convert decline block atoms.
+- [minor] mfma (2): 2:4-sparse atoms `sparse_atom{ab = "f16" | "bf16"}` (`v_smfmac_f32_16x16x32`, gfx942,
+  gfx950): `index{p0, p1, p2, p3}`, `a_coord(ln, e, pos)`, `has_sparse()`.
 - [patch] sched: the `fence` header comment says what it does not do: instruction selection can still move pure
   instructions such as MFMAs across it. Comment only; no code object changes.
 - [patch] sched: `prio(n)` emits `s_setprio` with an i16 immediate (through `jitkc.setprio`); LLVM 24 rejected the

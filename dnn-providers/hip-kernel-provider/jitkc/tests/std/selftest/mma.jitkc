@@ -3,7 +3,7 @@
 
 # std.mma / std.mfma / std.wmma self-test: one wave. For every atom the target has (std.mma's family
 # atom for f16 and bf16; every std.mfma shape and element type the target has, std.mfma.has: CDNA1 bf16,
-# xf32, the 4x4x4 blocks; and the VALU "dot" atom),
+# xf32, the 4x4x4 blocks; the 2:4-sparse atoms with three position patterns; and the VALU "dot" atom),
 # each lane builds its A and B fragments from the contract's lane maps (A:a_coord / A:b_coord) with small exact integers
 #   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,
 # runs one atom (C = A B^T over the atom's K), and each accumulator slot i is checked against the
@@ -52,6 +52,29 @@ code:
       put_near(A.acc_slots == 1 and acc or acc:extract(i), s:cast("f32"))
     end
   end
+  -- 2:4-sparse atom: every lane keeps positions pos of each group of 4 K elements (A is zero elsewhere).
+  local function run_sparse(S, pos)
+    local ln = S:lanes(tid % 64)
+    local ea, eb = {}, {}
+    for e = 0, S.a_per_lane - 1 do
+      local r, k = S:a_coord(ln, e, pos)
+      ea[e + 1] = (aval(r, k) + 0):cast(S.ab)
+    end
+    for e = 0, S.k_per_lane - 1 do
+      local k2, c = S:b_coord(ln, e)
+      eb[e + 1] = (bval(c, k2) + 0):cast(S.ab)
+    end
+    local acc = S:mma(jitkc.vec(table.unpack(ea)), jitkc.vec(table.unpack(eb)), S:zero_acc(), S:index(pos))
+    for i = 0, S.acc_slots - 1 do
+      local row, col = S:c_coord(ln, i)
+      local s = jitkc.const("i32", 0)
+      for k = 0, S.k - 1 do
+        local g, t = (k % 8) // 4, k % 4
+        if pos[2 * g + 1] == t or pos[2 * g + 2] == t then s = s + aval(row, k) * bval(col, k) end
+      end
+      put_near(acc:extract(i), s:cast("f32"))
+    end
+  end
   if F.mma ~= "wmma_gfx1250" and F.mma ~= "dot" then
     run(mma.atom{ab = "f16"})
     run(mma.atom{ab = "bf16"})
@@ -63,6 +86,13 @@ code:
       for _, ab in ipairs({"f16", "bf16", "f32", "xf32"}) do
         local mods = (ab == "bf16" and sh == "16x16x32") and "const" or nil
         if mfma.has(ab, sh) then run(mfma.atom{ab = ab, shape = sh, mods = mods}) end
+      end
+    end
+    if mfma.has_sparse() then
+      for _, ab in ipairs({"f16", "bf16"}) do
+        for _, pos in ipairs({{0, 1, 2, 3}, {0, 2, 1, 3}, {1, 3, 0, 1}}) do
+          run_sparse(mfma.sparse_atom{ab = ab}, pos)
+        end
       end
     end
   end

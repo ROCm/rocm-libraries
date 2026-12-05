@@ -11,6 +11,8 @@
 --   acc = A:mma(a, b, acc)                              -- vec<f32,16> for 32x32, vec<f32,4> for 16x16
 --   local ops = A:split(lds:load(off, "vec<f16,8>", 16))  -- one 16-byte K run -> 1 or 2 operands
 --   local row, col = A:c_row(ln, i, base), A:c_col(ln, base)   -- accumulator slot i's element
+--   local S = mfma.sparse_atom{ab = "f16"}              -- gfx942 / gfx950: 2:4-sparse 16x16x32 (smfmac)
+--   acc = S:mma(a4, b8, acc, S:index{0, 1, 2, 3})       -- A compressed to 4 values a lane
 --
 -- Lane maps (wave64; m = n = 32 or 16; G = 64 / m lane groups; grp = lane / m, idx = lane % m;
 -- kpl = k / G elements per lane):
@@ -28,7 +30,7 @@
 --   "32x32x2", "16x16x4"    f32 (kpl = 1) all
 --   "4x4x4"                 f16 all; bf16 (".1k") gfx90a, gfx942, gfx950; 16 blocks
 -- Default shape (M.default_shape): "32x32x8"; bf16 on gfx908 (no .1k forms) "32x32x4"; xf32 "32x32x4"; f32
--- "32x32x2". M.has(ab [, shape]): whether this target has the atom (never declines).
+-- "32x32x2". M.has(ab [, shape]) / M.has_sparse(): whether this target has the atom (never declines).
 -- xf32: A.ab = "f32" (the element type in memory and registers), A.math = "xf32". The instruction itself
 -- drops the low 13 mantissa bits; A:round(v) rounds f32 values to nearest-even TF32 first (NaN stays a
 -- quiet NaN, inf stays inf), once where a fragment is loaded, not at every MFMA that reuses it.
@@ -39,6 +41,14 @@
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
 -- acc_type, acc_slots, intrinsic, k_lane_invariant, ab_replicated = false, c_layout = "mfma"; also
 -- math (ab, or "xf32") and blocks (1, or 16 for 4x4x4: std.block.gemm and std.frag decline it).
+-- Sparse atoms (mfma.sparse_atom{ab = "f16" | "bf16"}; shape "16x16x32"): v_smfmac_f32_16x16x32, gfx942
+-- and gfx950. B is dense as for a 16x16 atom (kpl = 8: K grp * 8 ..). A holds 4 values a lane: its 8 K
+-- elements are two groups of 4, each with at most 2 nonzeros, kept in ascending K order; values 0, 1
+-- belong to the first group, 2, 3 to the second. S:index{p0, p1, p2, p3} (jkl integers, positions 0..3
+-- in the group, p0 < p1, p2 < p3) packs the positions into the instruction's index operand (2 bits each,
+-- p0 lowest); a device i32 is passed as is. S:a_coord(ln, e, pos) -> row, k for value e with positions
+-- pos (a table of 4). Fields: kind = "smfmac", a_per_lane = 4, a_type (vec<ab,4>), a_operand_type, and
+-- the 16x16 atom's m, n, k, k_per_lane, frag_type (B), operand_type (B), acc_type, acc_slots, intrinsic.
 -- Targets: gfx942, gfx950 VERIFIED(hw) (32x32x8 / 32x32x16 in an LDS-tiled GEMM; std self-test mma.jitkc);
 -- gfx908, gfx90a COMPILED (every form: std self-test mma.jitkc, tests/test_mfma.cpp). Others:
 -- jitkc.require (clean decline), as is a shape or element type the target lacks.
@@ -54,6 +64,7 @@ local NO_908 = {gfx90a = true, gfx942 = true, gfx950 = true}
 local CDNA1_BF16 = {gfx908 = true, gfx90a = true}
 local G942 = {gfx942 = true}
 local G950 = {gfx950 = true}
+local SPARSE = {gfx942 = true, gfx950 = true}
 
 -- {intrinsic suffix, operand type (nil = frag type), targets, element type (nil = ab)}
 local SHAPES = {
@@ -255,5 +266,93 @@ end
 function Atom:a_coord(ln, e) return ln.idx, self:k0(ln) + e end
 function Atom:b_coord(ln, e) return self:k0(ln) + e, ln.idx end
 function Atom:c_coord(ln, i) return self:c_row(ln, i), ln.idx end
+
+-- ---- 2:4-sparse atoms (smfmac) ---------------------------------------------------------------
+
+local Sparse = {}
+Sparse.__index = Sparse
+
+-- mfma.sparse_atom{ab = "f16" | "bf16", shape = "16x16x32", mods}
+function M.sparse_atom(p)
+  local ab, sh = p.ab, p.shape or "16x16x32"
+  local base = jitkc.import("std.target").facts()
+  jitkc.require(base.mma == "mfma", "std.mfma: no MFMA on " .. target.name)
+  if sh ~= "16x16x32" then
+    error("std.mfma.sparse_atom: only the 16x16x32 shape is described, got '" .. tostring(sh) .. "'")
+  end
+  if ab ~= "f16" and ab ~= "bf16" then
+    error("std.mfma.sparse_atom: ab must be \"f16\" or \"bf16\", got " .. tostring(ab))
+  end
+  jitkc.require(SPARSE[base.name] == true,
+                "std.mfma: the 2:4-sparse " .. sh .. " atom exists on gfx942, gfx950 only, not " .. target.name)
+  local s = setmetatable({
+    family = "mfma", kind = "smfmac", wave = 64,
+    ab = ab, math = ab, acc = "f32", shape = sh,
+    m = 16, n = 16, k = 32, groups = 4, blocks = 1,
+    k_per_lane = 8, a_per_lane = 4,
+    frag_type = types.vec(ab, 8),                                   -- B, dense
+    operand_type = ab == "bf16" and "vec<i16,8>" or "vec<f16,8>",
+    a_type = types.vec(ab, 4),                                      -- A, compressed
+    a_operand_type = ab == "bf16" and "vec<i16,4>" or "vec<f16,4>",
+    acc_type = "vec<f32,4>", acc_slots = 4,
+    intrinsic = "llvm.amdgcn.smfmac.f32.16x16x32." .. ab,
+    k_lane_invariant = false, ab_replicated = false, c_layout = "mfma",
+  }, Sparse)
+  if p.mods == "const" then s.mod0 = jitkc.const("i32", 0) end
+  return s
+end
+
+-- Whether this target has the 2:4-sparse atom (gfx942, gfx950); never declines.
+function M.has_sparse()
+  local base = jitkc.import("std.target").facts()
+  return base.mma == "mfma" and SPARSE[base.name] == true
+end
+
+-- The index operand for positions {p0, p1, p2, p3} (jkl integers): 2 bits each, p0 lowest.
+function Sparse:index(pos)
+  assert(#pos == 4, "std.mfma.index: pass 4 positions {p0, p1, p2, p3}")
+  local p = {pos[1], pos[2], pos[3], pos[4]}
+  for i = 1, 4 do
+    assert(type(p[i]) == "number" and p[i] >= 0 and p[i] <= 3, "std.mfma.index: positions are 0..3")
+  end
+  assert(p[1] < p[2] and p[3] < p[4], "std.mfma.index: positions ascend within a group (p0 < p1, p2 < p3)")
+  return p[1] | (p[2] << 2) | (p[3] << 4) | (p[4] << 6)
+end
+
+function Sparse:lanes(lane) return {lane = lane, idx = lane % 16, grp = lane / 16} end
+function Sparse:lanes_static(lane) return {lane = lane, idx = lane % 16, grp = lane // 16} end
+function Sparse:zero_acc() return jitkc.splat(jitkc.const("f32", 0.0), 4) end
+function Sparse:operand(v)
+  if v:type() == self.operand_type then return v end
+  return v:bitcast(self.operand_type)
+end
+function Sparse:a_operand(v)
+  if v:type() == self.a_operand_type then return v end
+  return v:bitcast(self.a_operand_type)
+end
+
+-- D = A B + C; a: the lane's 4 compressed values, b: its 8 dense K elements, idx: Sparse:index or an i32.
+function Sparse:mma(a, b, c, idx)
+  local z = self.mod0 or 0
+  return jitkc.intrinsic(self.intrinsic, self.acc_type, self:a_operand(a), self:operand(b), c, idx, z, z)
+end
+
+function Sparse:k0(ln) return ln.grp * 8 end
+-- Compressed A value e (0..3) of this lane with positions pos (4 jkl integers) -> row, k.
+function Sparse:a_coord(ln, e, pos)
+  local p = {pos[1], pos[2], pos[3], pos[4]}
+  return ln.idx, ln.grp * 8 + (e // 2) * 4 + p[e + 1]
+end
+function Sparse:b_coord(ln, e) return ln.grp * 8 + e, ln.idx end
+function Sparse:c_row(ln, i, base)
+  local r = (i // 4) * 16 + i % 4 + 4 * ln.grp
+  if base then return base + r end
+  return r
+end
+function Sparse:c_col(ln, base)
+  if base then return base + ln.idx end
+  return ln.idx
+end
+function Sparse:c_coord(ln, i) return self:c_row(ln, i), ln.idx end
 
 return M
