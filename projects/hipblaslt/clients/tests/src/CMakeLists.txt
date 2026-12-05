@@ -35,6 +35,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/matrix_transform_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_gtest_ext_op.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/error_paths_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/matmul_desc_recycle_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/utility_helpers_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_off_gtest.cpp
