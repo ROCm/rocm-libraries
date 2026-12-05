@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <optional>
 
 #include "contraction_solution.hpp"
 #include "hash.hpp"
@@ -47,7 +48,9 @@ namespace std
 
 namespace hiptensor
 {
-    std::array<std::vector<std::size_t>, 8>
+    // Reorders the modes of A, B and E into the M, N and K groups of the CK kernels, or returns
+    // nothing if the kernels cannot address them.
+    std::optional<std::array<std::vector<std::size_t>, 8>>
         normalizeTensorModes(std::vector<std::size_t> const& a_ms_ks_lengths,
                              std::vector<std::size_t> const& a_ms_ks_strides,
                              std::vector<int32_t> const&     a_ms_ks_modes,
@@ -130,23 +133,28 @@ namespace hiptensor
                     beta, convertToComputeType(HipTensorDataType_v<typename Traits::ComputeDataT>));
             }
 
-            auto [normal_a_ms_ks_lengths,
-                  normal_a_ms_ks_strides,
-                  normal_b_ns_ks_lengths,
-                  normal_b_ns_ks_strides,
-                  normal_ds_ms_ns_lengths,
-                  normal_ds_ms_ns_strides,
-                  normal_e_ms_ns_lengths,
-                  normal_e_ms_ns_strides]
-                = normalizeTensorModes(a_ms_ks_lengths,
-                                       a_ms_ks_strides,
-                                       a_ms_ks_modes,
-                                       b_ns_ks_lengths,
-                                       b_ns_ks_strides,
-                                       b_ns_ks_modes,
-                                       e_ms_ns_lengths,
-                                       e_ms_ns_strides,
-                                       e_ms_ns_modes);
+            auto normal = normalizeTensorModes(a_ms_ks_lengths,
+                                               a_ms_ks_strides,
+                                               a_ms_ks_modes,
+                                               b_ns_ks_lengths,
+                                               b_ns_ks_strides,
+                                               b_ns_ks_modes,
+                                               e_ms_ns_lengths,
+                                               e_ms_ns_strides,
+                                               e_ms_ns_modes);
+            if(!normal)
+            {
+                return {};
+            }
+            auto& [normal_a_ms_ks_lengths,
+                   normal_a_ms_ks_strides,
+                   normal_b_ns_ks_lengths,
+                   normal_b_ns_ks_strides,
+                   normal_ds_ms_ns_lengths,
+                   normal_ds_ms_ns_strides,
+                   normal_e_ms_ns_lengths,
+                   normal_e_ms_ns_strides]
+                = *normal;
 
             // CK has its own format for indices...
             auto toCKVec = [](std::vector<size_t> const& v) {
@@ -310,23 +318,28 @@ namespace hiptensor
                     convertToComputeType(HipTensorDataType_v<typename Traits::ComputeDataT>));
             }
 
-            auto [normal_a_ms_ks_lengths,
-                  normal_a_ms_ks_strides,
-                  normal_b_ns_ks_lengths,
-                  normal_b_ns_ks_strides,
-                  _1,
-                  _2,
-                  normal_e_ms_ns_lengths,
-                  normal_e_ms_ns_strides]
-                = normalizeTensorModes(a_ms_ks_lengths,
-                                       a_ms_ks_strides,
-                                       a_ms_ks_modes,
-                                       b_ns_ks_lengths,
-                                       b_ns_ks_strides,
-                                       b_ns_ks_modes,
-                                       e_ms_ns_lengths,
-                                       e_ms_ns_strides,
-                                       e_ms_ns_modes);
+            auto normal = normalizeTensorModes(a_ms_ks_lengths,
+                                               a_ms_ks_strides,
+                                               a_ms_ks_modes,
+                                               b_ns_ks_lengths,
+                                               b_ns_ks_strides,
+                                               b_ns_ks_modes,
+                                               e_ms_ns_lengths,
+                                               e_ms_ns_strides,
+                                               e_ms_ns_modes);
+            if(!normal)
+            {
+                return {};
+            }
+            auto& [normal_a_ms_ks_lengths,
+                   normal_a_ms_ks_strides,
+                   normal_b_ns_ks_lengths,
+                   normal_b_ns_ks_strides,
+                   _1,
+                   _2,
+                   normal_e_ms_ns_lengths,
+                   normal_e_ms_ns_strides]
+                = *normal;
 
             // CK has its own format for indices...
             auto toCKVec = [](std::vector<size_t> const& v) {
