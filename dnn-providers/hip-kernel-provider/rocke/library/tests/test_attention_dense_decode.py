@@ -82,9 +82,17 @@ def _baked(spec):
 
 def _runtime(built, launched, fastdiv=None, extra=None):
     """``built``'s decode fed ``launched``'s shape, as one runtime-shape binary
-    serves another launch."""
-    values = {f: getattr(launched, f) for f in _SHAPE_FIELDS}
-    values["gqa"] = launched.num_queries_per_kv
+    serves another launch. A spec that bakes the head counts (gfx942
+    ``xcd_local``) takes them from ``built``, not from the launch."""
+    bakes_heads = getattr(built, "bakes_heads", False)
+    heads = ("num_query_heads", "num_kv_heads")
+    values = {
+        f: getattr(launched, f)
+        for f in _SHAPE_FIELDS
+        if not (bakes_heads and f in heads)
+    }
+    if not bakes_heads:
+        values["gqa"] = launched.num_queries_per_kv
     values.update(extra or {})
     return DecodeShape(B_, built, values, fastdiv=fastdiv)
 
@@ -322,6 +330,7 @@ def _gfx942_persist(*args, **kw):
 _PERSIST_LAUNCHES = (
     (32, 8, 1, 512),
     (32, 8, 2, 2048),
+    (32, 16, 3, 1280),
     (40, 8, 1, 768),
     (64, 64, 1, 1024),
     (16, 4, 3, 1280),
@@ -352,6 +361,52 @@ def test_runtime_persist_decode_matches_the_launched_baked_decode(
     )
 
 
+# (X, NP, Hq, Hkv, B, S) xcd_local layouts. X = chiplet_num_xcds, C = NP/X CTAs
+# per XCD, H = Hq/X Q heads per XCD, G = Hq/Hkv Q heads per kv head. Rows cover
+# C below and above the per-XCD work, non-power-of-two C/H/G, and each kv-head
+# arm: G == H, G < H dividing it, G == 1 (MHA), and G not dividing H.
+_XCD_LOCAL_LAYOUTS = (
+    (8, 304, 32, 8, 2, 2048),  # G == H
+    (8, 304, 32, 16, 3, 1280),  # G = 2 divides H = 4
+    (8, 256, 32, 16, 1, 512),
+    (8, 304, 64, 64, 1, 1024),  # MHA
+    (8, 304, 32, 4, 2, 768),  # G = 8 does not divide H = 4
+    (8, 200, 48, 16, 3, 768),  # C 25, H 6, G 3
+    (4, 96, 24, 24, 2, 768),  # X 4, C 24, H 6
+    (2, 6, 6, 2, 1, 512),  # X 2, C 3, G == H = 3
+)
+
+
+@pytest.mark.parametrize("X,NP,Hq,Hkv,B,S", _XCD_LOCAL_LAYOUTS)
+def test_xcd_local_covers_every_item_on_any_layout(X, NP, Hq, Hkv, B, S):
+    """xcd_local derives its layout from the spec, so every layout its check
+    accepts decodes each (qb, hq, bt) exactly once, maps hq to kv head hq // G,
+    and keeps each work item on XCD ``wi % X``. The runtime-shape binary (fed its
+    launch's fast-division kernargs) decodes exactly as the baked decode."""
+    decode = Gfx942AttentionDenseSpec.persist_decode_registry()["xcd_local"]
+    spec = _gfx942_persist(Hq, Hkv, B, S, "xcd_local", np_=NP, chiplet_num_xcds=X)
+    assert spec.runtime_shape and spec.bakes_heads
+    nqb = S // spec.block_m
+    work = nqb * Hq * B
+    dividends = []
+    shape = _runtime(
+        spec,
+        spec,
+        _fastdiv(spec, dividends, attention_dense_runtime_args),
+        {"nqb": nqb, "w": work},
+    )
+    got = [decode.emit_decode(shape, wi) for wi in range(work)]
+    assert got == [decode.emit_decode(_baked(spec), wi) for wi in range(work)]
+    assert {(d.qb, d.hq, d.bt) for d in got} == set(
+        itertools.product(range(nqb), range(Hq), range(B))
+    )
+    gqa = Hq // Hkv
+    for wi, d in enumerate(got):
+        assert d.hkv is None or d.hkv == d.hq // gqa, (wi, d)
+        assert d.hq // (Hq // X) == wi % X, (wi, d)  # the XCD owns its heads
+    assert max(dividends, default=0) <= decode.fastdiv_dividend_bound(spec)
+
+
 # The gfx950 persistent orders on the runtime-shape path: every order that lists
 # fast-division divisors (gqa_pair and gqa_pair_2phase need a baked shape).
 _GFX950_RUNTIME_PERSIST_DECODES = sorted(
@@ -377,17 +432,24 @@ def test_gfx950_runtime_persist_decode_matches_the_launched_baked_decode(
 def _check_runtime_persist_decode(spec_cls, runtime_args, name, causal, window, il):
     if il and name != "qb_major":
         pytest.skip("interleave applies to qb_major only")
-    decode = PERSIST_DECODES[name]
+    decode = spec_cls.persist_decode_registry()[name]
+    # xcd_local is laid out for 8 XCDs x 38 CTAs.
+    np_ = 304 if name == "xcd_local" else 256
     built = None
     for Hq, Hkv, B, S in _PERSIST_LAUNCHES:
         try:
             launched = _persist(
-                spec_cls, Hq, Hkv, B, S, name, causal, window, interleave=il
+                spec_cls, Hq, Hkv, B, S, name, causal, window, np_, interleave=il
             )
         except ValueError:
             continue  # not legal for this launch (e.g. hq_minor_swz, odd NQB)
         assert launched.runtime_shape, (name, (Hq, Hkv, B, S))
-        built = built or launched
+        # A binary that bakes the head counts serves only its own head config.
+        if built is None or (
+            getattr(launched, "bakes_heads", False)
+            and (built.num_query_heads, built.num_kv_heads) != (Hq, Hkv)
+        ):
+            built = launched
         nqb = S // launched.block_m
         work = nqb * Hq * B
         dividends = []
