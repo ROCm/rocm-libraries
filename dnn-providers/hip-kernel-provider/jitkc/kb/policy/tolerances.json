@@ -6,7 +6,7 @@
   "scaling_doc": "a row with n_ref is justified up to a reduction length n_ref; for n > n_ref the tolerance is multiplied by sqrt(n / n_ref) (random-walk growth of f32 accumulation error). Rows without n_ref do not scale.",
   "rows": [
     {"class": "elementwise", "dtype": "f32", "acc": "none", "tol": 1e-6,
-     "why": "output rounding (2^-24) plus a few ulp of transcendental fusion ops (gelu_erf: erf to 1.5e-7)"},
+     "why": "output rounding (2^-24) plus a few ulp of transcendental fusion ops (erf 5, gelu_erf 7)"},
     {"class": "elementwise", "dtype": "f16", "acc": "none", "tol": 1e-3,
      "why": "one f16 ulp at |ref| in [1, 2) (2^-10)"},
     {"class": "elementwise", "dtype": "bf16", "acc": "none", "tol": 8e-3,

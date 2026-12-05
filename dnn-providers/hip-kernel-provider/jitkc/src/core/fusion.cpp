@@ -4,7 +4,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <functional>
+#include <initializer_list>
+#include <numbers>
 #include <set>
 
 namespace jitkc::fusion
@@ -354,22 +357,295 @@ static std::string
 namespace
 {
 
-// erf(x), Abramowitz & Stegun 7.1.26: |error| <= 1.5e-7 over all x (below f32 rounding of values
-// near 1). Uses one exp and one division; the sign is restored with a select.
-Value* erfApprox(Builder& b, Value* x, const std::function<Value*(double)>& c)
+// The activations' numerics (the HIP conv epilogue's forms, matched to PyTorch's results).
+//
+// Built from the hardware exp2, log2 and reciprocal (LLVM "afn": v_exp_f32, v_log_f32, v_rcp_f32, 1 ulp
+// each) with correction terms, rather than llvm.exp and IEEE division, which cost several times the
+// instructions. "afn" alone: NaN stays NaN and the infinities keep their limits. Every form avoids the
+// cancellations of the textbook formulas (1 + tanh and 1 + erf in the negative tails, e^v - 1 and
+// 2 sigmoid(2v) - 1 near 0, log(1 + e) for small e), so each stays within a few f32 ulp of the exact
+// function (gelu_tanh: of the formula; its gate's rounding of u carries |4u| 2^-24 into the tail).
+// Gated forms multiply (x * gate), so at -inf they give NaN like PyTorch's silu and gelu.
+class Activations
 {
-    Value* ax = b.unary(OpKind::ABS, x);
-    Value* t = b.binary(OpKind::DIV, c(1.0), b.fma(c(0.3275911), ax, c(1.0)));
-    Value* poly = c(1.061405429);
-    poly = b.fma(poly, t, c(-1.453152027));
-    poly = b.fma(poly, t, c(1.421413741));
-    poly = b.fma(poly, t, c(-0.284496736));
-    poly = b.fma(poly, t, c(0.254829592));
-    poly = b.binary(OpKind::MUL, poly, t);
-    Value* e = b.unary(OpKind::EXP, b.unary(OpKind::NEG, b.binary(OpKind::MUL, ax, ax)));
-    Value* r = b.binary(OpKind::SUB, c(1.0), b.binary(OpKind::MUL, poly, e));
-    return b.select(b.cmp(CmpPred::LT, x, c(0.0)), b.unary(OpKind::NEG, r), r);
-}
+public:
+    Activations(Builder& b, const std::function<Value*(double)>& c, Scalar compute)
+        : _b(b)
+        , _c(c)
+        // exp2 overflows past 2^15 in half: the correction stays below its range there.
+        , _expLimit(compute == Scalar::F16 ? 15.0 : 128.0)
+        , _compute(compute)
+    {
+    }
+
+    /// e^v, within 2 ulp; 0 at -inf, inf at +inf, NaN for NaN.
+    Value* exp(Value* v)
+    {
+        return expParts(v, nullptr);
+    }
+
+    /// 1 / (1 + e^-v): 0 at -inf, 1 at +inf.
+    Value* sigmoid(Value* v)
+    {
+        return rcp(add(c(1.0), exp(neg(v))));
+    }
+
+    /// tanh: below |v| 0.625 the odd minimax polynomial v + v^3 P(v^2), above it
+    /// 1 - 2 / (e^(2|v|) + 1) signed like v; +-1 at +-inf.
+    Value* tanh(Value* v)
+    {
+        Value* a = abs(v);
+        Value* s = mul(a, a);
+        Value* p = horner(s,
+                          {-0.005704977549612522,
+                           0.020639078691601753,
+                           -0.05373971164226532,
+                           0.13331441581249237,
+                           -0.3333328068256378});
+        Value* small = mul(v, _b.fma(s, p, c(1.0))); // v (1 + s P): tanh(-0) = -0
+        // 2 / (e^(2|v|) + 1) is under 0.45 here and falls faster than exp2's argument rounding grows.
+        Value* large = sub(c(1.0), mul(c(2.0), rcp(add(c(1.0), fastExp(mul(c(2.0), a))))));
+        return select(lt(a, c(0.625)), small, select(lt(v, c(0.0)), neg(large), large));
+    }
+
+    /// erf: below |v| 0.5 the odd polynomial v P(v^2) (relative); above it Abramowitz & Stegun 7.1.26,
+    /// 1 - t P(t) e^(-v^2) with t = 1 / (1 + 0.3275911 |v|), absolute error 1.5e-7 against results of
+    /// 0.52 and up, signed like v.
+    Value* erf(Value* v)
+    {
+        Value* a = abs(v);
+        Value* p = horner(mul(v, v),
+                          {0.004742801189422607,
+                           -0.026768401265144348,
+                           0.11282978951931,
+                           -0.37612614035606384,
+                           1.1283791065216064});
+        Value* small = mul(v, p);
+        Value* t = rcp(_b.fma(c(0.3275911), a, c(1.0)));
+        Value* q = mul(
+            horner(t, {1.061405429, -1.453152027, 1.421413741, -0.284496736, 0.254829592}), t);
+        Value* large = sub(c(1.0), mul(q, fastExp(neg(mul(a, a)))));
+        return select(lt(a, c(0.5)), small, select(lt(v, c(0.0)), neg(large), large));
+    }
+
+    /// GELU with the normal CDF, x 0.5 erfc(-x / sqrt 2): the gate is 0.5 erfc(|x| / sqrt 2) at or
+    /// below 0 and 1 minus it above, with |x| / sqrt 2 and its square kept to twice the precision.
+    Value* geluErf(Value* v)
+    {
+        constexpr double RSQRT2 = 0.707106769084930419921875; // 1 / sqrt 2 rounded to float
+        constexpr double RSQRT2_LO = 1.2101617485882343e-8; // 1 / sqrt 2 minus that
+        Value* a = abs(v);
+        Value* zh = mul(a, c(RSQRT2));
+        Value* zl = add(_b.fma(a, c(RSQRT2), neg(zh)), mul(a, c(RSQRT2_LO)));
+        Value* half = mul(c(0.5), erfc(zh, zl));
+        return mul(v, select(le(v, c(0.0)), half, sub(c(1.0), half)));
+    }
+
+    /// GELU with the tanh approximation, as x sigmoid(2u), u = sqrt(2 / pi) (x + 0.044715 x^3).
+    Value* geluTanh(Value* v)
+    {
+        Value* inner = mul(c(0.79788456080286536), _b.fma(mul(c(0.044715), v), mul(v, v), v));
+        return mul(v, sigmoid(mul(c(2.0), inner)));
+    }
+
+    /// ELU: v above 0; at or below, alpha (e^v - 1), as the polynomial v + v^2 P(v) above -0.5. Below
+    /// it e^v is under 0.61, so exp2's argument rounding stays far below an ulp of e^v - 1.
+    Value* elu(Value* v, Value* alpha)
+    {
+        Value* p = horner(v,
+                          {0.0011259219609200954,
+                           0.008193294517695904,
+                           0.04163204878568649,
+                           0.16666288673877716,
+                           0.49999985098838806});
+        Value* small = mul(v, _b.fma(v, p, c(1.0))); // v (1 + v P): elu(-0) = -0
+        Value* below = mul(alpha, select(gt(v, c(-0.5)), small, sub(fastExp(v), c(1.0))));
+        return select(gt(v, c(0.0)), v, below);
+    }
+
+    /// Softplus as PyTorch computes it: v where beta v > 20, else log(1 + e^(beta v)) / beta, as
+    /// (max(beta v, 0) + log(1 + e^-|beta v|)) / beta so the exponential never overflows.
+    Value* softplus(Value* v, Value* beta, bool unitBeta)
+    {
+        Value* bv = unitBeta ? v : mul(beta, v);
+        Value* smooth = add(_b.binary(OpKind::MAX, bv, c(0.0)), log1pUnit(exp(neg(abs(bv)))));
+        if(!unitBeta)
+        {
+            smooth = _b.binary(OpKind::DIV, smooth, beta);
+        }
+        return select(gt(bv, c(20.0)), v, smooth);
+    }
+
+private:
+    static constexpr uint8_t AFN = 64;
+    static constexpr uint8_t ARCP = 16;
+    static constexpr double LOG2E = std::numbers::log2e; // rounded to float by the constant
+    static constexpr double LOG2E_LO = 1.925963033500011e-8; // log2(e) minus its float
+    static constexpr double LN2 = std::numbers::ln2;
+
+    Value* c(double d) const
+    {
+        return _c(d);
+    }
+    Value* add(Value* x, Value* y)
+    {
+        return _b.binary(OpKind::ADD, x, y);
+    }
+    Value* sub(Value* x, Value* y)
+    {
+        return _b.binary(OpKind::SUB, x, y);
+    }
+    Value* mul(Value* x, Value* y)
+    {
+        return _b.binary(OpKind::MUL, x, y);
+    }
+    Value* neg(Value* x)
+    {
+        return _b.unary(OpKind::NEG, x);
+    }
+    Value* abs(Value* x)
+    {
+        return _b.unary(OpKind::ABS, x);
+    }
+    Value* lt(Value* x, Value* y)
+    {
+        return _b.cmp(CmpPred::LT, x, y);
+    }
+    Value* le(Value* x, Value* y)
+    {
+        return _b.cmp(CmpPred::LE, x, y);
+    }
+    Value* gt(Value* x, Value* y)
+    {
+        return _b.cmp(CmpPred::GT, x, y);
+    }
+    Value* select(Value* k, Value* x, Value* y)
+    {
+        return _b.select(k, x, y);
+    }
+
+    /// One op with extra fast-math flags.
+    template <typename F>
+    Value* with(uint8_t flags, F&& build)
+    {
+        const uint8_t saved = _b.fastMath();
+        _b.setFastMath(static_cast<uint8_t>(saved | flags));
+        Value* r = build();
+        _b.setFastMath(saved);
+        return r;
+    }
+    /// The hardware instruction per lane in float (llvm.amdgcn.<name>.f32: no denormal scaling, as
+    /// the HIP epilogue's __builtin_amdgcn_*); otherwise the generic op with "afn".
+    template <typename F>
+    Value* hardware(const char* name, Value* v, F&& generic)
+    {
+        if(_compute != Scalar::F32)
+        {
+            return with(AFN | ARCP, generic);
+        }
+        const std::string intrinsic = std::string("llvm.amdgcn.") + name + ".f32";
+        const Type f32 = Type::scalarTy(Scalar::F32);
+        if(!v->type.isVector())
+        {
+            return _b.intrinsic(intrinsic, f32, {v});
+        }
+        std::vector<Value*> lanes;
+        lanes.reserve(v->type.lanes);
+        for(uint32_t l = 0; l < v->type.lanes; ++l)
+        {
+            lanes.push_back(_b.intrinsic(intrinsic, f32, {_b.vecExtract(v, l)}));
+        }
+        return _b.vecBuild(lanes);
+    }
+    Value* exp2(Value* v)
+    {
+        return hardware("exp2", v, [&] { return _b.unary(OpKind::EXP2, v); });
+    }
+    /// e^v as exp2(v log2 e) rounds: relative error about |v| 2^-24, for terms whose error is
+    /// dwarfed by what they are added to.
+    Value* fastExp(Value* v)
+    {
+        return exp2(mul(v, c(LOG2E)));
+    }
+    Value* log2(Value* v)
+    {
+        return hardware("log", v, [&] { return _b.unary(OpKind::LOG2, v); });
+    }
+    Value* rcp(Value* v)
+    {
+        return hardware("rcp", v, [&] { return _b.binary(OpKind::DIV, c(1.0), v); });
+    }
+
+    /// Horner's rule, coefficients from the highest power down.
+    Value* horner(Value* x, std::initializer_list<double> coefficients)
+    {
+        Value* p = nullptr;
+        for(const double k : coefficients)
+        {
+            p = p != nullptr ? _b.fma(p, x, c(k)) : c(k);
+        }
+        return p;
+    }
+
+    /// e^(hi + lo) for |lo| far below 1 (lo null: 0): exp2(hi log2 e), corrected to first order by the
+    /// rounding of that product and by lo. Past the exponent range the result is inf, 0 or a flushed
+    /// subnormal, and the correction (possibly NaN: inf - inf) is dropped.
+    Value* expParts(Value* hi, Value* lo)
+    {
+        Value* y = mul(hi, c(LOG2E));
+        Value* r = _b.fma(hi, c(LOG2E_LO), _b.fma(hi, c(LOG2E), neg(y)));
+        if(lo != nullptr)
+        {
+            r = _b.fma(lo, c(LOG2E), r);
+        }
+        Value* e = exp2(y);
+        return select(lt(abs(y), c(_expLimit)), _b.fma(e, mul(r, c(LN2)), e), e);
+    }
+
+    /// erfc(z) for z >= 0 given as zh + zl (zl null: 0), from the Chebyshev fit of Numerical Recipes'
+    /// erfcc: t e^(-z^2 + P(t)), t = 1 / (1 + z / 2), fractional error 1.2e-7; z^2 kept to twice the
+    /// precision so the tail's exponent loses nothing to its rounding. 0 at +inf, NaN for NaN.
+    Value* erfc(Value* zh, Value* zl)
+    {
+        Value* t = rcp(_b.fma(c(0.5), zh, c(1.0)));
+        Value* p = horner(t,
+                          {0.17087277,
+                           -0.82215223,
+                           1.48851587,
+                           -1.13520398,
+                           0.27886807,
+                           -0.18628806,
+                           0.09678418,
+                           0.37409196,
+                           1.00002368,
+                           -1.26551223});
+        Value* h = mul(zh, zh);
+        Value* l = _b.fma(zh, zh, neg(h));
+        if(zl != nullptr)
+        {
+            l = _b.fma(mul(c(2.0), zh), zl, l);
+        }
+        // -z^2 + P(t) as s + its rounding (Fast2Sum, exact where z^2 >= |P|; where it is not, both
+        // are small and so is the rounding), then one corrected exponential.
+        Value* s = sub(p, h);
+        Value* sl = sub(p, add(s, h));
+        return mul(t, expParts(s, sub(sl, l)));
+    }
+
+    /// log(1 + e) for e in [0, 1], relative for small e: log(u) e / (u - 1) with u = 1 + e corrects
+    /// the rounding of u (Goldberg), and e itself where u rounds to 1.
+    Value* log1pUnit(Value* e)
+    {
+        Value* u = add(c(1.0), e);
+        Value* l = mul(log2(u), c(LN2));
+        return select(_b.cmp(CmpPred::EQ, u, c(1.0)), e, mul(l, mul(e, rcp(sub(u, c(1.0))))));
+    }
+
+    Builder& _b;
+    const std::function<Value*(double)>& _c;
+    double _expLimit;
+    Scalar _compute;
+};
 
 // Lane-axis use of a tensor operand: how its element offset moves when the hook's vector_axis
 // coordinate advances by one (one vector lane).
@@ -419,17 +695,7 @@ Value* chain(Builder& b,
     Type cs = Type::scalarTy(hook.compute);
     Type ct = lanes > 1 ? Type::vectorTy(hook.compute, lanes) : cs;
     std::function<Value*(double)> c = [&](double d) { return b.constFloat(ct, d); };
-    auto sigmoid = [&](Value* v) {
-        return b.binary(
-            OpKind::DIV,
-            c(1.0),
-            b.binary(OpKind::ADD, c(1.0), b.unary(OpKind::EXP, b.unary(OpKind::NEG, v))));
-    };
-    const auto tanhOf = [&](Value* v) {
-        return b.binary(OpKind::SUB,
-                        b.binary(OpKind::MUL, c(2.0), sigmoid(b.binary(OpKind::MUL, c(2.0), v))),
-                        c(1.0));
-    };
+    Activations act(b, c, hook.compute);
     auto param = [&](const std::string& name) -> Value* {
         const auto pit = params.find(name);
         if(pit == params.end())
@@ -621,61 +887,42 @@ Value* chain(Builder& b,
         }
         else if(f.op == "erf")
         {
-            x = erfApprox(b, x, c);
+            x = act.erf(x);
         }
         else if(f.op == "sigmoid")
         {
-            x = sigmoid(x);
+            x = act.sigmoid(x);
         }
         else if(f.op == "silu")
         {
-            x = b.binary(OpKind::MUL, x, sigmoid(x));
+            x = b.binary(OpKind::MUL, x, act.sigmoid(x));
         }
         else if(f.op == "swish")
         {
-            x = b.binary(OpKind::MUL, x, sigmoid(b.binary(OpKind::MUL, attr(f, "beta", 1.0), x)));
+            Value* beta = attr(f, "beta", 1.0);
+            x = b.binary(OpKind::MUL,
+                         x,
+                         act.sigmoid(isConst(f, "beta", 1.0) ? x : b.binary(OpKind::MUL, beta, x)));
         }
         else if(f.op == "tanh")
         {
-            x = tanhOf(x);
+            x = act.tanh(x);
         }
         else if(f.op == "gelu" || f.op == "gelu_tanh")
         {
-            // tanh approximation: 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))
-            Value* x3 = b.binary(OpKind::MUL, b.binary(OpKind::MUL, x, x), x);
-            Value* in = b.binary(OpKind::MUL,
-                                 c(0.7978845608028654),
-                                 b.binary(OpKind::ADD, x, b.binary(OpKind::MUL, c(0.044715), x3)));
-            x = b.binary(OpKind::MUL,
-                         b.binary(OpKind::MUL, c(0.5), x),
-                         b.binary(OpKind::ADD, c(1.0), tanhOf(in)));
+            x = act.geluTanh(x);
         }
         else if(f.op == "gelu_erf")
         {
-            // exact form 0.5 x (1 + erf(x / sqrt 2)), erf to 1.5e-7
-            Value* e = erfApprox(b, b.binary(OpKind::MUL, x, c(0.7071067811865476)), c);
-            x = b.binary(
-                OpKind::MUL, b.binary(OpKind::MUL, c(0.5), x), b.binary(OpKind::ADD, c(1.0), e));
+            x = act.geluErf(x);
         }
         else if(f.op == "elu")
         {
-            Value* neg = b.binary(OpKind::MUL,
-                                  attr(f, "alpha", 1.0),
-                                  b.binary(OpKind::SUB, b.unary(OpKind::EXP, x), c(1.0)));
-            x = b.select(b.cmp(CmpPred::GT, x, c(0.0)), x, neg);
+            x = act.elu(x, attr(f, "alpha", 1.0));
         }
         else if(f.op == "softplus")
         {
-            // log(1 + e^(beta v)) / beta, as (max(bv, 0) + log(1 + e^-|bv|)) / beta: no overflow.
-            Value* beta = attr(f, "beta", 1.0);
-            Value* bv = b.binary(OpKind::MUL, beta, x);
-            Value* tail = b.unary(
-                OpKind::LOG,
-                b.binary(OpKind::ADD,
-                         c(1.0),
-                         b.unary(OpKind::EXP, b.unary(OpKind::NEG, b.unary(OpKind::ABS, bv)))));
-            x = b.binary(
-                OpKind::DIV, b.binary(OpKind::ADD, b.binary(OpKind::MAX, bv, c(0.0)), tail), beta);
+            x = act.softplus(x, attr(f, "beta", 1.0), isConst(f, "beta", 1.0));
         }
         else if(f.op == "clamp")
         {

@@ -175,6 +175,40 @@ check(
     re.search(r"fadd float [^\n]*1\.000000e\+00", f["ll"]) is not None,
     [l for l in f["ll"].splitlines() if "fadd" in l],
 )
+# The activations are built from the hardware exp2 / log2 / reciprocal with correction terms: no IEEE
+# division sequence and no denormal scaling of exp2 (llvm.exp, fdiv), on CDNA and RDNA.
+for act in (
+    "erf",
+    "sigmoid",
+    "tanh",
+    "silu",
+    "swish",
+    "gelu_tanh",
+    "gelu_erf",
+    "elu",
+    "softplus",
+):
+    req = os.path.join(tmp, act + ".fusion.json")
+    with open(req, "w", newline="\n") as out:
+        json.dump(
+            {"schema": "jitkc.fusion/v0", "params": [], "hooks": {"o": [{"op": act}]}},
+            out,
+        )
+    for target in ("gfx942", "gfx1151"):
+        j, f = case("hooks", target, emit="isa", extra=("--fusion", req))
+        isa_ops = [
+            l.split()[0] for l in f["s"].splitlines() if l.strip().startswith("v_")
+        ]
+        check(
+            "hooks: %s on %s uses the hardware exp2 and reciprocal" % (act, target),
+            j.get("ok") is True
+            # elu's exponential is for v <= -0.5: this kernel's value (a thread id) never is
+            and (act == "elu" or any(o.startswith("v_exp_f32") for o in isa_ops))
+            and not any(
+                o.startswith(("v_div_scale", "v_div_fixup", "v_ldexp")) for o in isa_ops
+            ),
+            j if j.get("ok") is not True else sorted(set(isa_ops)),
+        )
 j, f = case("std_import")
 md = json.loads(f["json"]) if f["json"] else {}
 check(
