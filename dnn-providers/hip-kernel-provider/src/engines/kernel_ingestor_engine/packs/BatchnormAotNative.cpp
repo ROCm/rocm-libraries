@@ -174,14 +174,16 @@ const data_objects::TensorAttributes* findTensor(const MatchContext& context, in
 }
 
 /// Real storage the kernel reads or writes through a pointer, with dims and strides of one
-/// rank.
+/// rank, declared 16-byte aligned (the kernels' vector accesses; the dispatch checks the
+/// pointers too).
 const data_objects::TensorAttributes* deviceTensor(const MatchContext& context, int64_t uid)
 {
     const auto* tensor = findTensor(context, uid);
     if(tensor == nullptr || tensor->dims() == nullptr || tensor->strides() == nullptr
        || tensor->dims()->size() != tensor->strides()->size() || tensor->virtual_()
        || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor)
-       || tensor->ragged_offset_tensor_uid().has_value())
+       || tensor->ragged_offset_tensor_uid().has_value() || tensor->alignment() < 16
+       || tensor->alignment() % 16 != 0)
     {
         return nullptr;
     }
