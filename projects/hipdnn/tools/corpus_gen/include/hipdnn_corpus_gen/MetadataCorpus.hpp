@@ -59,13 +59,16 @@ struct OracleTiming
     double askSeconds = 0.0; ///< engine descriptor finalize (the engine's applicability check)
 };
 
-/// @brief An oracle that asks @p engineId about the graph @p metadata builds for a point.
+/// @brief An oracle that asks each of @p engineIds, in order, about the graph @p metadata
+/// builds for a point, and admits the point only if every one serves it.
 ///
-/// @p handle must be live; for the no-engine case use @ref makeCorpusOracle with `nullptr`.
-/// The declared checks (builds, fits @p maxBytes) reuse @ref buildAdmissible so this oracle
-/// and @ref makeDeclaredOracle cannot disagree.
+/// The graph is built, deserialized and finalized once per point and every engine is asked on
+/// it, stopping at the first refusal. @p handle must be live; for the no-engine case use
+/// @ref makeCorpusOracle with `nullptr`. The declared checks (builds, fits @p maxBytes) reuse
+/// @ref buildAdmissible so this oracle and @ref makeDeclaredOracle cannot disagree.
+/// OracleTiming::queries counts engines asked, so a point two engines both serve counts two.
 inline ProblemOracle makeMetadataOracle(hipdnnHandle_t handle,
-                                        int64_t engineId,
+                                        std::vector<int64_t> engineIds,
                                         const OperationMetadata& metadata,
                                         int64_t* buildFailures = nullptr,
                                         std::string* firstBuildError = nullptr,
@@ -73,71 +76,82 @@ inline ProblemOracle makeMetadataOracle(hipdnnHandle_t handle,
                                         OracleTiming* timing = nullptr)
 {
     const BuildTally tally{buildFailures, firstBuildError};
-    return
-        [handle, engineId, &metadata, tally, maxBytes, timing](const ProblemPoint& point) -> bool {
-            using Clock = std::chrono::steady_clock;
-            auto mark = Clock::now();
-            const auto lap = [&mark](double OracleTiming::*stage, OracleTiming* into) {
-                const auto now = Clock::now();
-                if(into != nullptr)
-                {
-                    into->*stage += std::chrono::duration<double>(now - mark).count();
-                }
-                mark = now;
-            };
-            if(timing != nullptr)
+    return [handle, engineIds = std::move(engineIds), &metadata, tally, maxBytes, timing](
+               const ProblemPoint& point) -> bool {
+        using Clock = std::chrono::steady_clock;
+        auto mark = Clock::now();
+        const auto lap = [&mark](double OracleTiming::*stage, OracleTiming* into) {
+            const auto now = Clock::now();
+            if(into != nullptr)
             {
-                ++timing->queries;
+                into->*stage += std::chrono::duration<double>(now - mark).count();
             }
-            const auto built = buildAdmissible(metadata, point, maxBytes, tally);
-            lap(&OracleTiming::buildSeconds, timing);
-            if(!built.has_value())
+            mark = now;
+        };
+        if(timing != nullptr)
+        {
+            ++timing->queries;
+        }
+        const auto built = buildAdmissible(metadata, point, maxBytes, tally);
+        lap(&OracleTiming::buildSeconds, timing);
+        if(!built.has_value())
+        {
+            return false;
+        }
+
+        try
+        {
+            detail::OracleGraph graph;
+            const auto restored = graph.deserialize(handle, *built);
+            if(!restored.is_good())
             {
+                // Counted as a build failure, not an engine refusal: an unreadable graph is
+                // broken for every point.
+                tally.note("deserialize: " + restored.get_message());
                 return false;
             }
 
-            try
+            const auto finalized = graph.build_operation_graph(handle);
+            lap(&OracleTiming::loadSeconds, timing);
+            if(!finalized.is_good())
             {
-                detail::OracleGraph graph;
-                const auto restored = graph.deserialize(handle, *built);
-                if(!restored.is_good())
-                {
-                    // Counted as a build failure, not an engine refusal: an unreadable graph is
-                    // broken for every point.
-                    tally.note("deserialize: " + restored.get_message());
-                    return false;
-                }
+                tally.note("build_operation_graph: " + finalized.get_message());
+                return false;
+            }
 
-                const auto finalized = graph.build_operation_graph(handle);
-                lap(&OracleTiming::loadSeconds, timing);
-                if(!finalized.is_good())
+            // Whether an engine serves the graph is the engine descriptor's own question: it
+            // finalizes only for an engine the plugins report applicable. Ranking the graph
+            // would add what a corpus does not need -- running every heuristic policy per
+            // query, and a device query that fails where no device is visible.
+            for(size_t index = 0; index < engineIds.size(); ++index)
+            {
+                if(index > 0 && timing != nullptr)
                 {
-                    tally.note("build_operation_graph: " + finalized.get_message());
-                    return false;
+                    ++timing->queries;
                 }
-
-                // Whether this engine serves the graph is the engine descriptor's own question: it
-                // finalizes only for an engine the plugins report applicable. Ranking the graph
-                // would add what a corpus does not need -- running every heuristic policy per
-                // query, and a device query that fails where no device is visible.
                 hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor engine;
                 const auto asked = hipdnn_frontend::detail::createEngineDescriptorForGraph(
-                    engine, graph.get_raw_graph_descriptor(), engineId);
+                    engine, graph.get_raw_graph_descriptor(), engineIds[index]);
                 lap(&OracleTiming::askSeconds, timing);
-                return asked.is_good();
+                if(!asked.is_good())
+                {
+                    return false;
+                }
             }
-            catch(const std::exception& error)
-            {
-                // A builder or frontend exception is a failure to build, not the engine declining.
-                tally.note(std::string("exception: ") + error.what());
-                return false;
-            }
-            catch(...)
-            {
-                tally.note("exception: unknown");
-                return false;
-            }
-        };
+            return true;
+        }
+        catch(const std::exception& error)
+        {
+            // A builder or frontend exception is a failure to build, not the engine declining.
+            tally.note(std::string("exception: ") + error.what());
+            return false;
+        }
+        catch(...)
+        {
+            tally.note("exception: unknown");
+            return false;
+        }
+    };
 }
 
 /// @brief The oracle for a run, which may or may not have named an engine.
@@ -145,7 +159,7 @@ inline ProblemOracle makeMetadataOracle(hipdnnHandle_t handle,
 /// A null @p handle means no engine: the corpus is then every point the declaration can
 /// express, produced without a device.
 inline ProblemOracle makeCorpusOracle(hipdnnHandle_t handle,
-                                      int64_t engineId,
+                                      std::vector<int64_t> engineIds,
                                       const OperationMetadata& metadata,
                                       int64_t* buildFailures = nullptr,
                                       std::string* firstBuildError = nullptr,
@@ -157,7 +171,7 @@ inline ProblemOracle makeCorpusOracle(hipdnnHandle_t handle,
         return makeDeclaredOracle(metadata, buildFailures, firstBuildError, maxBytes);
     }
     return makeMetadataOracle(
-        handle, engineId, metadata, buildFailures, firstBuildError, maxBytes, timing);
+        handle, std::move(engineIds), metadata, buildFailures, firstBuildError, maxBytes, timing);
 }
 
 /// Pre-oracle filter, given the operation name and the point. A refused point costs no oracle
