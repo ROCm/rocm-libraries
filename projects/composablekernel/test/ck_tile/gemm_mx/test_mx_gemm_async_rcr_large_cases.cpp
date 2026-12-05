@@ -27,3 +27,25 @@ TYPED_TEST(TEST_SUITE_NAME, Large)
 }
 
 #undef TEST_SUITE_NAME
+
+template <typename T>
+class TestCkTileMxGemmPipelineCompAsyncRCRLargeB
+    : public TestCkTileMxGemmPipeline<T, TestCkTileMxGemmPipelineCompAsyncRCRLargeB<T>>
+{
+    public:
+    static constexpr bool check_data_type() { return true; }
+};
+
+TYPED_TEST_SUITE(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, KernelTypesMxGemmCompAsyncRCRLargeB);
+
+TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, BElementsOver2Pow31)
+{
+    // N * K = 2,181,038,080 fp4 elements of B (1.02 GiB): past 2^31, so the last N tiles start
+    // past INT_MAX elements, but under the 2 GiB byte limit, so no large-tensor build is needed.
+    // K = 4096 keeps the fp16 output from overflowing with RunAllGpu's fill.
+    int M = 128;
+    int N = 532480;
+    int K = 4096;
+
+    this->RunAllGpu(M, N, K);
+}

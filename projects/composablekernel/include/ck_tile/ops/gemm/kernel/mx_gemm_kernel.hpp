@@ -463,6 +463,27 @@ struct MxGemmKernel
         return kOffsetPtrsByTileCoords;
     }
 
+    // Large B support: the B descriptors index elements in index_t, so a view over all of a
+    // column-major B wraps once N * K reaches 2^31 elements, which for packed fp4 is only 1 GiB
+    // and passes the 2 GiB byte check. RunGemm shifts the B / B-scale base pointers by the N
+    // tile and builds those views over that one tile, so the large-tensor guard checks one N tile
+    // of B. C still spans all of N, so kargs.N is clamped only for the B views.
+    static constexpr bool kOffsetBPtrsByTileCoords =
+        !kKMajorScales && !MxGemmPipeline::Preshuffle && !BaseKernel::kIsTdmPipeline &&
+        std::is_same_v<tensor_layout::gemm::ColumnMajor,
+                       remove_cvref_t<std::tuple_element_t<0, BsLayout>>> &&
+        !BaseKernel::ClusterLaunch;
+
+    // The shift shifts every B pointer by stride_Bs[i], which is an N offset only for a
+    // ColumnMajor B, but the predicate above inspects BsLayout[0] alone.
+    static_assert(!kOffsetBPtrsByTileCoords || NumBTensor == 1,
+                  "MX GEMM: the per-N-tile base-pointer shift assumes a single ColumnMajor B.");
+
+    CK_TILE_HOST_DEVICE static constexpr bool IsLargeTensorNOffsettingSupported()
+    {
+        return kOffsetBPtrsByTileCoords;
+    }
+
     // Number of int32 scale packs in each row of the packed scale views. Each pack covers
     // BlockScaleSize * KXdlPackEff elements of K; the count rounds up, so it includes a partial
     // last pack when K is not a multiple of BlockScaleSize * KXdlPackEff.
@@ -971,6 +992,26 @@ struct MxGemmKernel
         static_for<0, NumBTensor, 1>{}([&](auto i) {
             bs_scale_ptr[i] = reinterpret_cast<ScalePtrType>(kargs.bs_scale_ptr[i]);
         });
+        [[maybe_unused]] std::array<const BDataType*, NumBTensor> bs_ptr_;
+        [[maybe_unused]] KernelArgs kargs_b = kargs;
+        [[maybe_unused]] index_t block_idx_n_b;
+
+        if constexpr(kOffsetBPtrsByTileCoords)
+        {
+            static_for<0, NumBTensor, 1>{}([&](auto i) {
+                bs_ptr_[i] = bs_ptr[i] + static_cast<std::ptrdiff_t>(block_idx_n) *
+                                             kargs.stride_Bs[i] / BPackedSize;
+                bs_scale_ptr[i] += static_cast<std::ptrdiff_t>(block_idx_n / NXdlPackEff) *
+                                   GetScalePacksK(kargs.K);
+            });
+            kargs_b.N     = BaseKernel::ClampNToOffsettedTile(kargs.N, block_idx_n);
+            block_idx_n_b = 0;
+        }
+        else
+        {
+            static_for<0, NumBTensor, 1>{}([&](auto i) { bs_ptr_[i] = bs_ptr[i]; });
+            block_idx_n_b = block_idx_n;
+        }
 
         // cluster launch pads grid to cluster boundaries; skip out-of-bound blocks. The 2D
         // partitioner's grid is exact (its pipeline rejects a grid the cluster does not divide).
@@ -1008,7 +1049,7 @@ struct MxGemmKernel
             else
             {
                 return BaseKernel::MakeBBlockWindows(
-                    bs_ptr, kargs, splitk_batch_offset.splitted_k, block_idx_n);
+                    bs_ptr_, kargs_b, splitk_batch_offset.splitted_k, block_idx_n_b);
             }
         }();
         const auto& ds_block_window =
@@ -1028,7 +1069,7 @@ struct MxGemmKernel
                 return MakeKMajorScaleBlockWindow<TilePartitioner::NPerBlock>(
                     bs_scale_ptr, kargs.N, kargs.K, block_idx_n);
             else
-                return MakeScaleBBlockWindow(bs_scale_ptr, kargs, block_idx_n, k_elem_offset);
+                return MakeScaleBBlockWindow(bs_scale_ptr, kargs_b, block_idx_n_b, k_elem_offset);
         }();
 
         const index_t num_loop =

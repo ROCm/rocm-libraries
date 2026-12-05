@@ -234,6 +234,122 @@ class TestMxGemmGpu(unittest.TestCase):
     def test_fp4(self):
         self._run_dtype("fp4")
 
+    def test_fp8_b_over_2gib(self):
+        # B (N x K, K-contiguous) is 2.5 GiB, so its byte offsets pass 2^31. The
+        # kernel shifts B to its N tile, so the default builds run it.
+        if self.ARCH != "gfx950":
+            self.skipTest("large-B MX GEMM test targets gfx950")
+        from mx_gemm_utils import dequantize_fp8, quantize_fp8
+
+        M, N, K = 128, 40960, 65536
+        self.assertGreater(N * K, 1 << 31)
+        build_dir = tempfile.TemporaryDirectory(prefix="mx_gemm_gpu_test_")
+        self.addCleanup(build_dir.cleanup)
+        configs = [
+            default_fp8_config(self.ARCH, pipeline)
+            for pipeline in ("comp_async", "comp_async_eight_waves")
+        ]
+        so_paths = setup_multiple_mx_gemm_dispatchers(
+            configs,
+            output_dir=Path(build_dir.name),
+            gfx_arch=self.ARCH,
+            parallel=True,
+            max_workers=2,
+        )
+        self.assertTrue(all(so_paths), "mx_gemm fp8 kernel failed to build")
+
+        # Grid values are multiples of 0.5 with |x| <= 2, so every fp32 partial sum is
+        # exact and the reference only differs from the kernel by the fp16 rounding.
+        rng = np.random.default_rng(7)
+        codes = quantize_fp8(
+            np.array(
+                [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float32
+            )
+        )
+        A_bytes = codes[rng.integers(0, codes.size, size=(M, K), dtype=np.uint8)]
+        B_bytes = rng.integers(0, codes.size, size=(N, K), dtype=np.uint8)
+        np.take(codes, B_bytes, out=B_bytes)
+        problem = MxGemmProblem(M, N, K)
+        sa = np.full((M, problem.scale_k), 127, dtype=np.uint8)
+        sb = np.full((N, problem.scale_k), 127, dtype=np.uint8)
+        # Columns at both ends of B; the last ones sit past the 2^31-byte offset.
+        cols = np.r_[0:32, N - 32 : N]
+        ref = (dequantize_fp8(A_bytes) @ dequantize_fp8(B_bytes[cols]).T).astype(
+            np.float16
+        )
+
+        for config, so in zip(configs, so_paths):
+            with self.subTest(pipeline=config.pipeline):
+                runner = GpuMxGemmRunner(so, dtype="fp8", arch=self.ARCH)
+                try:
+                    result = runner.run(problem, A_bytes, B_bytes, sa, sb)
+                except RuntimeError as exc:
+                    self.fail(
+                        f"{config.pipeline} rejected {M}x{N}x{K} with a "
+                        f"{N * K / (1 << 30):.1f} GiB B operand: {exc}"
+                    )
+                got = np.asarray(result.C)[:, cols]
+                np.testing.assert_allclose(
+                    got.astype(np.float32), ref.astype(np.float32), rtol=2**-10, atol=1
+                )
+
+    def test_fp4_large_b_elements_under_2gib(self):
+        # B holds 2.5 * 2^30 fp4 elements in 1.25 GiB: under the 2 GiB byte limit, so
+        # the default build runs it, but element offsets into B pass 2^31.
+        if self.ARCH != "gfx950":
+            self.skipTest("large-B MX GEMM test targets gfx950")
+        from mx_gemm_utils import dequantize_fp4_packed, quantize_fp4_packed
+
+        M, N, K = 256, 40960, 65536
+        self.assertGreater(N * K, 1 << 31)
+        self.assertLess(N * K // 2, 1 << 31)
+        configs = [
+            default_fp4_config(self.ARCH, pipeline)
+            for pipeline in ("comp_async", "comp_async_eight_waves")
+        ]
+        build_dir = tempfile.TemporaryDirectory(prefix="mx_gemm_gpu_test_")
+        self.addCleanup(build_dir.cleanup)
+        so_paths = setup_multiple_mx_gemm_dispatchers(
+            configs,
+            output_dir=Path(build_dir.name),
+            gfx_arch=self.ARCH,
+            parallel=True,
+            max_workers=2,
+        )
+        self.assertTrue(all(so_paths), "mx_gemm fp4 kernel failed to build")
+
+        # Grid values are multiples of 0.5 with |x| <= 2, so every fp32 partial sum is
+        # exact and the reference only differs from the kernel by the fp16 rounding.
+        rng = np.random.default_rng(7)
+        grid = np.array(
+            [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float32
+        )
+        # Every byte holding two grid values; drawing bytes keeps B at N x K/2.
+        pairs = quantize_fp4_packed(
+            np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1).reshape(1, -1)
+        ).ravel()
+        A_bytes = pairs[rng.integers(0, pairs.size, size=(M, K // 2), dtype=np.uint8)]
+        B_bytes = rng.integers(0, pairs.size, size=(N, K // 2), dtype=np.uint8)
+        np.take(pairs, B_bytes, out=B_bytes)
+        problem = MxGemmProblem(M, N, K)
+        sa = np.full((M, problem.scale_k), 127, dtype=np.uint8)
+        sb = np.full((N, problem.scale_k), 127, dtype=np.uint8)
+        # Columns at both ends of B; the last ones sit past the 2^31-element offset.
+        cols = np.r_[0:32, N - 32 : N]
+        ref = (
+            dequantize_fp4_packed(A_bytes, K)
+            @ dequantize_fp4_packed(B_bytes[cols], K).T
+        ).astype(np.float16)
+
+        for config, so in zip(configs, so_paths):
+            with self.subTest(pipeline=config.pipeline):
+                runner = GpuMxGemmRunner(so, dtype="fp4", arch=self.ARCH)
+                result = runner.run(problem, A_bytes, B_bytes, sa, sb)
+                got = np.asarray(result.C)[:, cols]
+                np.testing.assert_allclose(
+                    got.astype(np.float32), ref.astype(np.float32), rtol=2**-10, atol=1
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

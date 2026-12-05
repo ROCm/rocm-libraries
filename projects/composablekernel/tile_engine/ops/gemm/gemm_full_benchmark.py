@@ -311,6 +311,22 @@ class _Workers:
             raise
 
 
+_LARGE_TENSOR_BYTES = 1 << 31
+_LARGE_TENSOR_KERNEL_TIMEOUT = 120
+
+
+def _per_kernel_timeout(args, M, N, K, extra=None):
+    """args.kernel_timeout, floored at 120 s for an MX (fp4/fp8) problem with an
+    operand of 2 GiB or more: generating and copying its inputs alone takes tens
+    of seconds."""
+    dtype = (extra or {}).get("dtype")
+    if dtype in ("fp4", "fp8"):
+        per_byte = 2 if dtype == "fp4" else 1
+        if max(M * K // per_byte, N * K // per_byte, M * N * 2) >= _LARGE_TENSOR_BYTES:
+            return max(args.kernel_timeout, _LARGE_TENSOR_KERNEL_TIMEOUT)
+    return args.kernel_timeout
+
+
 def _run_batch_on_device(
     device_id, unit, args, worker_path, base_env, extra=None, failures=None,
     workers=None,
@@ -328,6 +344,7 @@ def _run_batch_on_device(
     """
     prob_idx, prob_dict, batch = unit
     M, N, K = prob_dict["M"], prob_dict["N"], prob_dict["K"]
+    batch_timeout = _per_kernel_timeout(args, M, N, K, extra) * len(batch)
 
     def _fail(name, kind, error):
         if failures is not None:
@@ -389,7 +406,7 @@ def _run_batch_on_device(
             return rows, lines, n_fail, n_skip
         stdout_bytes, _ = proc.communicate(
             input=payload.encode("utf-8"),
-            timeout=args.kernel_timeout * len(batch),
+            timeout=batch_timeout,
         )
 
         reported = set()
@@ -478,7 +495,7 @@ def _run_batch_on_device(
             _fail(
                 cfg.name,
                 "timeout",
-                f"batch of {len(batch)} exceeded {args.kernel_timeout * len(batch)} s",
+                f"batch of {len(batch)} exceeded {batch_timeout} s",
             )
     except Exception as e:
         lines.append(f"  [gpu{device_id}] batch error: {e}")
@@ -779,15 +796,24 @@ def benchmark_on_devices(problems, pairs, built_kernels, devices, args, worker_p
     runs every unit of ``problems[i]`` (the devices still run in parallel).
     ``title``, if given, is printed as one line instead of the Phase 3 banner.
     """
+    timeout_note = f"{args.kernel_timeout}s per kernel"
+    if any(
+        _per_kernel_timeout(args, int(p["M"]), int(p["N"]), int(p["K"]), extra)
+        != args.kernel_timeout
+        for p in problems
+    ):
+        timeout_note += (
+            f", {_LARGE_TENSOR_KERNEL_TIMEOUT}s for problems with a 2 GiB operand"
+        )
     if title is None:
         print(f"\n{'=' * 80}")
         print("Phase 3: Benchmark (multi-GPU, subprocess isolation, batched)")
         print(f"{'=' * 80}")
         print(f"  Devices: {len(devices)} -> {', '.join(devices)}")
         print(f"  Batch size: {args.batch_size} kernels per subprocess")
-        print(f"  Timeout: {args.kernel_timeout}s per kernel\n")
+        print(f"  Timeout: {timeout_note}\n")
     else:
-        print(f"  {title} (timeout {args.kernel_timeout}s per kernel)", flush=True)
+        print(f"  {title} (timeout {timeout_note})", flush=True)
 
     csv_file = open(csv_path, "w", newline="")
     writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS)
