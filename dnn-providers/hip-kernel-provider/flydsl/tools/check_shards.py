@@ -159,6 +159,15 @@ def _launch_problems(
         return [f"{where}: {name} was not packed from an hsaco"]
     companions = manifest.get("companions", [])
     wanted = {main_launch: (record["file"], record["sha256"], record["symbol"])}
+    split_count = {2: 2, 6: 3, 7: 4, 9: 2}.get(
+        record["knobs"].get("gfx1250_long_causal_bshd")
+    )
+    if main_launch == "dkdv" and split_count is not None:
+        merge = _companion_of(companions, f"c{split_count}_merge", record["dtype"])
+        if merge is None:
+            return [f"{where}: {name} has no C{split_count} merge companion"]
+        wanted["producer"] = wanted.pop(main_launch)
+        wanted["merge"] = (merge["file"], merge["sha256"], merge["symbol"])
     reduce_symbol = record["knobs"].get("reduce_symbol", "")
     if _launches_reduce(companions, record):
         reduce = _companion_of(companions, REDUCE_ROLE, _bias_dtype(record))
@@ -223,13 +232,14 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
             problems.append(str(exc))
         # A standalone backward content root has no forward descriptors. If
         # the forward cohort is enrolled, all its helpers remain mandatory.
-        forward = (
-            not (present & GFX1250_BWD_OPS)
-            or any((content_dir / op).is_dir() for op in GFX1250_OPS)
+        forward = not (present & GFX1250_BWD_OPS) or any(
+            (content_dir / op).is_dir() for op in GFX1250_OPS
         )
         if forward:
             for op in sorted(GFX1250_OPS - present):
-                problems.append(f"gfx1250: missing required {op}/gfx1250/{MANIFEST_NAME}")
+                problems.append(
+                    f"gfx1250: missing required {op}/gfx1250/{MANIFEST_NAME}"
+                )
     for op, target, manifest in manifests:
         if op in GFX1250_OPS or is_gfx1250_bwd(op, target):
             try:
@@ -248,6 +258,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
             served += 1
             folder = out_root / arch / content_dir.name / op / target
             shipped = {}
+            shipped_ids = set()
             # Each object ships as an inline UKD of its target's KDP; a packed UKD's
             # provenance lives in the KDP's sidecar beside it.
             for path in sorted(folder.glob("*.kdp.json")):
@@ -255,11 +266,15 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                 provenance_sidecar.attach(path, kdp)
                 for document in kdp.get("kernelDescriptors", []):
                     if isinstance(document, dict):
-                        if document["name"] in shipped:
+                        kernel_id = document["id"]
+                        if kernel_id in shipped_ids:
                             problems.append(
-                                f"{arch}: {op}/{target} ships duplicate kernel {document['name']}"
+                                f"{arch}: {op}/{target} ships duplicate kernel ID {kernel_id}"
                             )
-                        shipped[document["name"]] = document
+                        shipped_ids.add(kernel_id)
+                        # Selective engines can reference the same authored object
+                        # via distinct kernel IDs. Validate every reference.
+                        shipped.setdefault(document["name"], []).append(document)
             where = f"{arch}: {content_dir.name}/{op}/{target}"
             # A dV-only row is the second launch of its dK-only row, no UKD of its own.
             expected = {
@@ -271,8 +286,12 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                 problems.append(f"{where}: {name} is not in the shard")
             for name in sorted(set(shipped) - set(expected)):
                 problems.append(f"{where}: {name} ships but no manifest names it")
-            for name in sorted(set(expected) & set(shipped)):
-                document, record = shipped[name], expected[name]
+            for name, document in (
+                (name, document)
+                for name in sorted(set(expected) & set(shipped))
+                for document in shipped[name]
+            ):
+                record = expected[name]
                 provenance = document.get("provenance", {})
                 source = document.get("kernel_source", {})
                 want_dir = f"{content_dir.name}/{op}/{target}"
@@ -297,9 +316,15 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                         LAUNCH_NAME[op],
                     )
                     continue
-                if _launches_companions(
-                    manifest.get("companions", []), record
-                ) or _dvonly_of(manifest, record):
+                if (
+                    (
+                        op == "sdpa_bwd_dkdv"
+                        and record["knobs"].get("gfx1250_long_causal_bshd")
+                        in (2, 6, 7, 9)
+                    )
+                    or _launches_companions(manifest.get("companions", []), record)
+                    or _dvonly_of(manifest, record)
+                ):
                     problems.append(
                         f"{where}: {name} launches companion objects "
                         "but ships as one launch"

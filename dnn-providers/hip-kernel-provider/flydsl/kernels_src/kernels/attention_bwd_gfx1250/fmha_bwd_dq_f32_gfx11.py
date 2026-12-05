@@ -73,6 +73,7 @@ from flydsl._mlir import ir
 from flydsl._mlir.dialects import scf as _scf
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
+from flydsl.expr.typing import Vector as Vec
 
 KERNEL_NAME = "fmha_bwd_dq_f32_gfx1250_kernel"
 _LOG2E = 1.4426950408889634
@@ -89,7 +90,9 @@ _COMPILE_HINTS = {
 }
 
 
-def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
+def build_fmha_bwd_dq_f32_gfx11_module_primary(
+    meta, knobs, runtime_axes=(), *, fp32_wmma=False
+):
     """Build the concrete gfx1250 fp32 dQ kernel for `meta` (`variant_gfx11.Meta`) and its resolved knob record (`bwd_dq_knobs`); returns the host launch function
     closing over the one `JitFunction`."""
     if knobs.arch != "gfx1250":
@@ -124,6 +127,14 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
     BN = knobs.block_n
     NUM_WAVES = knobs.num_waves
     T = NUM_WAVES * WARP_SIZE
+    if fp32_wmma and (
+        meta.padded
+        or meta.dropout
+        or meta.cls != "plain"
+        or knobs.dump
+        or (HD, BM, BN, knobs.num_waves) not in ((32, 32, 32, 2), (64, 32, 32, 2))
+    ):
+        raise ValueError("FP32 WMMA requires a plain exact D32/D64 two-wave tile")
     DC = knobs.d_chunk
     DCP = DC + 1
     NCH = HD // DC
@@ -198,8 +209,143 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
             ptr,
         )
 
+    LDS_PAD = 2 if HD == 64 else 0
+
+    @fx.struct
+    class WmmaStorage:
+        buf: fx.Array[fx.Float32, 2 * (BM + BN) * (HD + LDS_PAD), 16]
+
     @flyc.jit
-    def emit_dq_body(a):
+    def emit_dq_wmma(a):
+        # Exact dense S512 MHA. Keep every operand and accumulator in FP32.
+        tide = fx.Int32(gpu.thread_idx.x)
+        lane = tide % fx.Int32(16)
+        half = (tide // fx.Int32(16)) % fx.Int32(2)
+        wave = tide // fx.Int32(32)
+        q_local = wave * fx.Int32(16) + lane
+        q0 = fx.Int32(gpu.block_idx.y) * fx.Int32(BM)
+        h = fx.Int64(gpu.block_idx.x)
+        b = fx.Int64(gpu.block_idx.z)
+        base_q = b * a.stride_q_batch + h * a.stride_q_head
+        base_do = b * a.stride_do_batch + h * a.stride_do_head
+        base_k = b * a.stride_k_batch + h * a.stride_k_head
+        base_v = b * a.stride_v_batch + h * a.stride_v_head
+        base_dq = b * a.stride_dq_batch + h * a.stride_dq_head
+        q_ptr, do_ptr = _gptr(a.Q), _gptr(a.DO)
+        k_ptr, v_ptr = _gptr(a.K), _gptr(a.V)
+        dq_ptr = _gptr(a.DQ)
+        lds = fx.SharedAllocator().allocate(WmmaStorage).peek().buf.ptr
+        QL, DOL, KL, VL = 0, BM * HD, 2 * BM * HD, (2 * BM + BN) * HD
+
+        def physical(index):
+            return index + (index // fx.Int32(HD)) * fx.Int32(LDS_PAD)
+
+        def stage(ptr, base, stride, first, offset, rows):
+            for it in range_constexpr(rows * HD // T):
+                item = tide + fx.Int32(it * T)
+                rr = item // fx.Int32(HD)
+                cc = item % fx.Int32(HD)
+                value = fx.ptr_load(
+                    ptr
+                    + base
+                    + (fx.Int64(first) + fx.Int64(rr)) * stride
+                    + fx.Int64(cc),
+                    fx.Float32,
+                )
+                fx.ptr_store(value, lds + physical(fx.Int32(offset) + item))
+
+        def ld(offset):
+            return fx.ptr_load(lds + physical(fx.Int32(offset)), fx.Float32)
+
+        def pair(offset):
+            return Vec.from_elements([ld(offset), ld(offset + fx.Int32(1))], fx.Float32)
+
+        atom = fx.make_mma_atom(fx.rocdl.WMMA(16, 16, 4, fx.Float32, fx.Float32))
+
+        def dot(v, w, s):
+            af = fx.make_rmem_tensor(2, fx.Float32)
+            bf = fx.make_rmem_tensor(2, fx.Float32)
+            cf = fx.make_rmem_tensor(8, fx.Float32)
+            af.store(v)
+            bf.store(w)
+            cf.store(Vec(s))
+            fx.gemm(atom, cf, af, bf, cf)
+            return Vec(cf.load())
+
+        def peer(x):
+            return fx.Float32(x).shuffle_xor(fx.Int32(16), fx.Int32(32))
+
+        stage(q_ptr, base_q, a.stride_q_seq, q0, QL, BM)
+        stage(do_ptr, base_do, a.stride_do_seq, q0, DOL, BM)
+        gpu.barrier()
+        offset = (b * fx.Int64(a.num_head_q) + h) * fx.Int64(512) + fx.Int64(
+            q0 + q_local
+        )
+        lse = fx.ptr_load(_gptr(a.LSE) + offset, fx.Float32) * fx.Float32(_LOG2E)
+        delta = fx.ptr_load(_gptr(a.Delta) + offset, fx.Float32)
+        scale_log2 = a.sm_scale * fx.Float32(_LOG2E)
+        zero = Vec.filled(8, 0.0, fx.Float32)
+        result = [zero.ir_value() for _ in range_constexpr(HD // 16)]
+        for k0, prior in range(fx.Int32(0), fx.Int32(512), BN, init=result):
+            stage(k_ptr, base_k, a.stride_k_seq, k0, KL, BN)
+            stage(v_ptr, base_v, a.stride_v_seq, k0, VL, BN)
+            gpu.barrier()
+            scores = [zero for _ in range_constexpr(BN // 16)]
+            dscores = [zero for _ in range_constexpr(BN // 16)]
+            for step in range_constexpr(HD // 4):
+                cc = fx.Int32(step * 4) + half * fx.Int32(2)
+                q = pair(fx.Int32(QL) + q_local * fx.Int32(HD) + cc)
+                do = pair(fx.Int32(DOL) + q_local * fx.Int32(HD) + cc)
+                for group in range_constexpr(BN // 16):
+                    row = lane + fx.Int32(group * 16)
+                    scores[group] = dot(
+                        pair(fx.Int32(KL) + row * fx.Int32(HD) + cc), q, scores[group]
+                    )
+                    dscores[group] = dot(
+                        pair(fx.Int32(VL) + row * fx.Int32(HD) + cc), do, dscores[group]
+                    )
+            ds = []
+            for group in range_constexpr(BN // 16):
+                for j in range_constexpr(8):
+                    exponent = fx.Float32(scores[group][j]) * scale_log2 - lse
+                    probability = fx.Float32(
+                        rocdl.exp2(ir.F32Type.get(), fx.as_ir_value(exponent))
+                    )
+                    ds.append(probability * (fx.Float32(dscores[group][j]) - delta))
+            accum = [Vec(prior[d]) for d in range_constexpr(HD // 16)]
+            for kstep in range_constexpr(BN // 4):
+                key = 4 * kstep
+                index = (key // 16) * 8 + key % 8
+                owner = (key // 8) % 2
+                weights = Vec.from_elements(
+                    [
+                        (half == fx.Int32(owner)).select(
+                            ds[index + j + 2 * owner],
+                            peer(ds[index + j + 2 * (1 - owner)]),
+                        )
+                        for j in range(2)
+                    ],
+                    fx.Float32,
+                )
+                kr = (fx.Int32(key) + half * fx.Int32(2)) * fx.Int32(HD) + fx.Int32(KL)
+                for d in range_constexpr(HD // 16):
+                    ix = kr + lane + fx.Int32(16 * d)
+                    kval = Vec.from_elements(
+                        [ld(ix), ld(ix + fx.Int32(HD))], fx.Float32
+                    )
+                    accum[d] = dot(kval, weights, accum[d])
+            # No workgroup may overwrite the resident K/V tile while a peer reads it.
+            gpu.barrier()
+            result = yield [v.ir_value() for v in accum]
+        dq_row = base_dq + fx.Int64(q0 + q_local) * a.stride_dq_seq
+        for d in range_constexpr(HD // 16):
+            tile = Vec(result[d])
+            for j in range_constexpr(8):
+                col = fx.Int64(16 * d + j) + fx.Int64(half) * fx.Int64(8)
+                fx.ptr_store(fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col)
+
+    @flyc.jit
+    def emit_dq_valu(a):
         """The kernel body over one namespace `a` of the wire arguments (plus `a.dump` in a dump object)."""
         varlen_bits, num_seqlens, max_seqlen_q, max_seqlen_k = (
             a.varlen_bits,
@@ -684,6 +830,8 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
                         dq_p
                         + fx.Int64(dq_base + fx.Index(own_q) * dq_sseq + fx.Index(col)),
                     )
+
+    emit_dq_body = emit_dq_wmma if fp32_wmma else emit_dq_valu
 
     # ---- kernel + launcher -------------------------------------------------------------------------------------------------------
     _value_attrs = (

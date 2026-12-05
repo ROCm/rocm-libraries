@@ -174,7 +174,13 @@ def _ceil16(n):
 
 
 def build_fmha_bwd_dq_gfx11_module_primary(
-    meta, knobs, runtime_axes=(), *, native_k32=False, transport="sync", single_shard=False
+    meta,
+    knobs,
+    runtime_axes=(),
+    *,
+    native_k32=False,
+    transport="sync",
+    single_shard=False,
 ):
     """Build the concrete gfx1250 dQ kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -187,15 +193,24 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     if not knobs.legal:
         raise ValueError(f"the knob record is not legal: {knobs.why}")
     if single_shard and (
-        not native_k32 or transport != "sync"
-        or (meta.dtype, meta.tile, meta.hdim_qk, meta.hdim_vo) != ("bf16", 128, 128, 128)
+        not native_k32
+        or transport != "sync"
+        or (meta.dtype, meta.tile, meta.hdim_qk, meta.hdim_vo)
+        != ("bf16", 128, 128, 128)
         or meta.cls not in ("plain", "causal")
-        or meta.padded or meta.dropout or knobs.u2 or knobs.dump or not knobs.rne
-        or not getattr(knobs, "transpose_load", False) or knobs.kt_lds_layout != "scalar"
+        or meta.padded
+        or meta.dropout
+        or knobs.u2
+        or knobs.dump
+        or not knobs.rne
+        or not getattr(knobs, "transpose_load", False)
+        or knobs.kt_lds_layout != "scalar"
         or (knobs.BLOCK_M, knobs.block_n, knobs.num_waves, knobs.contraction_shards)
         != (64, 32, 4, 1)
     ):
-        raise ValueError("single-shard dQ requires exact BF16 D128 M64/N32 with native K32")
+        raise ValueError(
+            "single-shard dQ requires exact BF16 D128 M64/N32 with native K32"
+        )
     if (meta.dtype, meta.tile) != (knobs.dtype, knobs.tile):
         raise ValueError(
             f"meta ({meta.dtype}, {meta.tile}) and knobs ({knobs.dtype}, {knobs.tile}) disagree"
@@ -263,20 +278,34 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     D_CHUNKS = QK_SLICE // WMMA
     assert BLOCK_M == WMMA * Q_TILES_PER_BLOCK
     if native_k32 and (
-        dtype_str != "bf16" or BLOCK_DMODEL != 128 or PADDED_HEAD or BIAS or DROPOUT
-        or V_HEADS or DUMP or K_STEPS % 2 or OW != 8
+        dtype_str != "bf16"
+        or BLOCK_DMODEL not in (128, 256)
+        or PADDED_HEAD
+        or BIAS
+        or DROPOUT
+        or V_HEADS
+        or DUMP
+        or K_STEPS % 2
+        or OW != 8
     ):
-        raise ValueError("native K32 dQ requires exact BF16 D128 with even K16 steps")
+        raise ValueError(
+            "native K32 dQ requires exact BF16 D128 or D256 with even K16 steps"
+        )
     if transport not in ("sync", "async", "tdm"):
         raise ValueError(f"unknown dQ transport {transport!r}")
     PIPELINED = transport != "sync"
     if PIPELINED:
         if not (native_k32 and TRANSPOSE_LOAD and not KT_STAGED and BLOCK_N == 32):
-            raise ValueError("pipelined dQ requires native K32 and the M64/N32 transpose layout")
+            raise ValueError(
+                "pipelined dQ requires native K32 and the M64/N32 transpose layout"
+            )
         from flydsl.expr.rocdl import tdm_ops
         from kernels.attention_gfx1250_prefill.fmha_buffer_managers import (
-            ProducerCtx, _async_band_descriptor, _tdm_band_descriptor,
+            ProducerCtx,
+            _async_band_descriptor,
+            _tdm_band_descriptor,
         )
+
         producer_waves = BLOCK_N // 8
 
     # ---- LDS layout (elements) ----
@@ -297,7 +326,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     # The two-slot pipeline reuses one exchange buffer for S then dP.
     RED_F32_PER_WAVE = (1 if PIPELINED else 2) * NUM_S_VALS * WARP_SIZE
     RED_F32_TOTAL = NUM_WAVES * RED_F32_PER_WAVE
-    RED_ALIASES_V = not PIPELINED and reduction_aliases_v(BLOCK_DMODEL, NUM_WAVES, QK_SHARDS, BLOCK_N)
+    RED_ALIASES_V = not PIPELINED and reduction_aliases_v(
+        BLOCK_DMODEL, NUM_WAVES, QK_SHARDS, BLOCK_N
+    )
     LDS_RED_SIZE = 0 if RED_ALIASES_V or QK_SHARDS == 1 else RED_F32_TOTAL * 2
     LDS_STAGE_SIZE = LDS_KT_BASE + LDS_KT_TILE_SIZE
     LDS_STAGES_SIZE = (2 if PIPELINED else 1) * LDS_STAGE_SIZE
@@ -307,7 +338,10 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         if LDS_TOTAL_SIZE * 2 > 65536:
             raise ValueError("two dQ staging slots and exchange exceed 64 KiB LDS")
     else:
-        assert LDS_TOTAL_SIZE * 2 == knobs.lds_bytes, (LDS_TOTAL_SIZE * 2, knobs.lds_bytes)
+        assert LDS_TOTAL_SIZE * 2 == knobs.lds_bytes, (
+            LDS_TOTAL_SIZE * 2,
+            knobs.lds_bytes,
+        )
 
     # ---- dump geometry (words of f32) ----
     DUMP_NG = BLOCK_M // WMMA
@@ -863,37 +897,57 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             kt = fx.Int64(a.stride_k_seq)
             vt = fx.Int64(a.stride_v_seq)
             transport_ok = (
-                (hdim_qk == fx.Int32(BLOCK_DMODEL)) & (hdim_vo == fx.Int32(BLOCK_DMODEL))
+                (hdim_qk == fx.Int32(BLOCK_DMODEL))
+                & (hdim_vo == fx.Int32(BLOCK_DMODEL))
                 & (k_slab % fx.Int64(16) == fx.Int64(0))
                 & (v_slab % fx.Int64(16) == fx.Int64(0))
-                & (kt % fx.Int64(8) == fx.Int64(0)) & (vt % fx.Int64(8) == fx.Int64(0))
-                & (kt >= fx.Int64(BLOCK_DMODEL)) & (vt >= fx.Int64(BLOCK_DMODEL))
-                & (kt <= fx.Int64((1 << 30) - 1)) & (vt <= fx.Int64((1 << 30) - 1))
+                & (kt % fx.Int64(8) == fx.Int64(0))
+                & (vt % fx.Int64(8) == fx.Int64(0))
+                & (kt >= fx.Int64(BLOCK_DMODEL))
+                & (vt >= fx.Int64(BLOCK_DMODEL))
+                & (kt <= fx.Int64((1 << 30) - 1))
+                & (vt <= fx.Int64((1 << 30) - 1))
             )
             transport_ptr = fx.PointerType.get(
-                elem_ty=elem_dtype.ir_type, address_space=fx.AddressSpace.Global, alignment=16
+                elem_ty=elem_dtype.ir_type,
+                address_space=fx.AddressSpace.Global,
+                alignment=16,
             )
             k_transport = fx.inttoptr(transport_ptr, k_slab)
             v_transport = fx.inttoptr(transport_ptr, v_slab)
             copy_context = ProducerCtx(
-                producer_warp=fx.Int32(wave_id), num_producer_warps=producer_waves,
+                producer_warp=fx.Int32(wave_id),
+                num_producer_warps=producer_waves,
                 lane_idx=fx.Int32(lane),
             )
 
         def issue_tile(row, slot):
             if fx.Int32(wave_id) < fx.Int32(producer_waves):
-                base = fx.Int32(fx.ptrtoint(lds_kv)) + slot * fx.Int32(LDS_STAGE_SIZE * 2)
+                base = fx.Int32(fx.ptrtoint(lds_kv)) + slot * fx.Int32(
+                    LDS_STAGE_SIZE * 2
+                )
                 for ptr, stride, offset, pitch in (
-                    (k_transport, kt, 0, K_STRIDE), (v_transport, vt, LDS_V_BASE, V_STRIDE)
+                    (k_transport, kt, 0, K_STRIDE),
+                    (v_transport, vt, LDS_V_BASE, V_STRIDE),
                 ):
                     kwargs = dict(
-                        bases=[base + fx.Int32(offset * 2)], n_block=BLOCK_N, hdim=BLOCK_DMODEL,
-                        padded_row_bytes=pitch * 2, ptr_x=ptr, stride_seq=stride,
-                        stride_head=fx.Int64(0), head=fx.Int32(0), row0=fx.Int64(row),
-                        valid=fx.Int32(BLOCK_N), ctx=copy_context, elem_dtype=elem_dtype,
+                        bases=[base + fx.Int32(offset * 2)],
+                        n_block=BLOCK_N,
+                        hdim=BLOCK_DMODEL,
+                        padded_row_bytes=pitch * 2,
+                        ptr_x=ptr,
+                        stride_seq=stride,
+                        stride_head=fx.Int64(0),
+                        head=fx.Int32(0),
+                        row0=fx.Int64(row),
+                        valid=fx.Int32(BLOCK_N),
+                        ctx=copy_context,
+                        elem_dtype=elem_dtype,
                     )
                     if const_expr(transport == "tdm"):
-                        desc = _tdm_band_descriptor(**kwargs, pad_elems=pitch - BLOCK_DMODEL)
+                        desc = _tdm_band_descriptor(
+                            **kwargs, pad_elems=pitch - BLOCK_DMODEL
+                        )
                     else:
                         desc = _async_band_descriptor(**kwargs)
                         desc.cluster = False
@@ -940,19 +994,34 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 tile = lds_kv + _slot * fx.Int32(LDS_STAGE_SIZE)
             else:
                 if const_expr(
-                    TRANSPOSE_LOAD and not (_MASK_STEPS or KT_STAGED or K_NEEDS_GUARD or V_NEEDS_GUARD)
+                    TRANSPOSE_LOAD
+                    and not (_MASK_STEPS or KT_STAGED or K_NEEDS_GUARD or V_NEEDS_GUARD)
                 ):
                     read_k = fetch_k(kv_block_start)
                     read_v = fetch_v(kv_block_start)
-                    k_rows = [k_ap.batch_row(load_row_in_batch, i) for i in range_constexpr(NUM_BATCHES_K)]
-                    v_rows = [v_ap.batch_row(v_row_in_batch, i) for i in range_constexpr(NUM_BATCHES_V)]
-                    k_values = [k_ap.read_vec(read_k, row, load_col_base) for row in k_rows]
-                    v_values = [v_ap.read_vec(read_v, row, v_col_base) for row in v_rows]
+                    k_rows = [
+                        k_ap.batch_row(load_row_in_batch, i)
+                        for i in range_constexpr(NUM_BATCHES_K)
+                    ]
+                    v_rows = [
+                        v_ap.batch_row(v_row_in_batch, i)
+                        for i in range_constexpr(NUM_BATCHES_V)
+                    ]
+                    k_values = [
+                        k_ap.read_vec(read_k, row, load_col_base) for row in k_rows
+                    ]
+                    v_values = [
+                        v_ap.read_vec(read_v, row, v_col_base) for row in v_rows
+                    ]
                     gpu.barrier()
                     for i in range_constexpr(NUM_BATCHES_K):
-                        k_ap.to_lds(lds_kv, k_values[i], k_rows[i], load_col_base, VEC_WIDTH)
+                        k_ap.to_lds(
+                            lds_kv, k_values[i], k_rows[i], load_col_base, VEC_WIDTH
+                        )
                     for i in range_constexpr(NUM_BATCHES_V):
-                        v_ap.to_lds(lds_kv, v_values[i], v_rows[i], v_col_base, VEC_WIDTH)
+                        v_ap.to_lds(
+                            lds_kv, v_values[i], v_rows[i], v_col_base, VEC_WIDTH
+                        )
                 else:
                     gpu.barrier()
                     if const_expr(CAUSAL and _MASK_STEPS):
@@ -962,52 +1031,77 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                         read_k = fetch_k(kv_block_start)
                         read_v = fetch_v(kv_block_start)
                     _stage_k(read_k)
-                    _stage(v_ap, lds_kv, read_v, v_row_in_batch, v_col_base, fx.Index(BLOCK_N))
+                    _stage(
+                        v_ap,
+                        lds_kv,
+                        read_v,
+                        v_row_in_batch,
+                        v_col_base,
+                        fx.Index(BLOCK_N),
+                    )
                 gpu.barrier()
 
             # ==== GEMM1: S^T = K @ Q^T (A = K row-major, lane16 = kv row; B = Q preload) ====
             s_accs = [fx.as_ir_value(c_zero_v8f32) for _ in range_constexpr(NUM_S_ACCS)]
+
             # Use both halves of K32 for contiguous Q/K or dO/V slices.
             # The gradient contraction below retains its own narrowing policy.
             def score_fragment(base, stride, a_idx, ks):
                 idx = L.lds_rowmajor_operand(
-                    base, stride, lane16 + fx.Index(a_idx * WMMA),
-                    shard_qk_off + fx.Index(ks * WMMA), klane, ABI,
+                    base,
+                    stride,
+                    lane16 + fx.Index(a_idx * WMMA),
+                    shard_qk_off + fx.Index(ks * WMMA),
+                    klane,
+                    ABI,
                 )
                 return _lds_load_vec(tile, idx, OW, v4_type)
 
-            dp_accs = [fx.as_ir_value(c_zero_v8f32) for _ in range_constexpr(NUM_S_ACCS)]
+            dp_accs = [
+                fx.as_ir_value(c_zero_v8f32) for _ in range_constexpr(NUM_S_ACCS)
+            ]
             if const_expr(native_k32):
                 for pair in range_constexpr(K_STEPS // 2):
                     ks = 2 * pair
                     for i in range_constexpr(NUM_S_ACCS):
                         s_accs[i] = wmma_k16(
-                            elem_dtype, score_fragment(0, K_STRIDE, i, ks), q_packs[ks],
-                            s_accs[i], a_hi=score_fragment(0, K_STRIDE, i, ks + 1),
+                            elem_dtype,
+                            score_fragment(0, K_STRIDE, i, ks),
+                            q_packs[ks],
+                            s_accs[i],
+                            a_hi=score_fragment(0, K_STRIDE, i, ks + 1),
                             b_hi=q_packs[ks + 1],
                         )
                 for pair in range_constexpr(K_STEPS // 2):
                     ks = 2 * pair
                     for i in range_constexpr(NUM_S_ACCS):
                         dp_accs[i] = wmma_k16(
-                            elem_dtype, score_fragment(LDS_V_BASE, V_STRIDE, i, ks), do_packs[ks],
-                            dp_accs[i], a_hi=score_fragment(LDS_V_BASE, V_STRIDE, i, ks + 1),
+                            elem_dtype,
+                            score_fragment(LDS_V_BASE, V_STRIDE, i, ks),
+                            do_packs[ks],
+                            dp_accs[i],
+                            a_hi=score_fragment(LDS_V_BASE, V_STRIDE, i, ks + 1),
                             b_hi=do_packs[ks + 1],
                         )
             else:
                 for ks in range_constexpr(K_STEPS):
                     for i in range_constexpr(NUM_S_ACCS):
-                        s_accs[i] = wmma_acc(score_fragment(0, K_STRIDE, i, ks), q_packs[ks], s_accs[i])
+                        s_accs[i] = wmma_acc(
+                            score_fragment(0, K_STRIDE, i, ks), q_packs[ks], s_accs[i]
+                        )
                 for ks in range_constexpr(K_STEPS):
                     for i in range_constexpr(NUM_S_ACCS):
                         dp_accs[i] = wmma_acc(
-                            score_fragment(LDS_V_BASE, V_STRIDE, i, ks), do_packs[ks], dp_accs[i]
+                            score_fragment(LDS_V_BASE, V_STRIDE, i, ks),
+                            do_packs[ks],
+                            dp_accs[i],
                         )
 
             # ==== cross-shard reduction of the partial S and dP ====
             if const_expr(QK_SHARDS > 1):
                 if const_expr(RED_ALIASES_V):
                     gpu.barrier()  # the partials land on the V tile: every wave must be past its GEMM2 reads
+
                 def reduce(packs):
                     return cmn.reduce_s_across_shards(
                         packs,
@@ -1023,6 +1117,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                         warp_size=WARP_SIZE,
                         fastmath=fastmath,
                     )
+
                 if const_expr(PIPELINED):
                     s_accs = reduce(s_accs)
                     dp_accs = reduce(dp_accs)
@@ -1304,10 +1399,25 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     )
                 if const_expr(TRANSPOSE_LOAD):
                     lane_in_half = fx.Int32(lane) % fx.Int32(8)
-                    row = fx.Int32(acc_idx * WMMA) + fx.Int32(klane) * fx.Int32(8) + lane_in_half
-                    col = fx.Int32(shard_qk_off) + fx.Int32(dc_val * WMMA) + (fx.Int32(lane16) // fx.Int32(8)) * fx.Int32(8)
-                    tile_base = fx.as_ir_value(fx.ptrtoint(tile)) if const_expr(_slot is not None) else _lds_byte_base
-                    addr = _arith.AddIOp(tile_base, fx.as_ir_value((row * fx.Int32(K_STRIDE) + col) * fx.Int32(2))).result
+                    row = (
+                        fx.Int32(acc_idx * WMMA)
+                        + fx.Int32(klane) * fx.Int32(8)
+                        + lane_in_half
+                    )
+                    col = (
+                        fx.Int32(shard_qk_off)
+                        + fx.Int32(dc_val * WMMA)
+                        + (fx.Int32(lane16) // fx.Int32(8)) * fx.Int32(8)
+                    )
+                    tile_base = (
+                        fx.as_ir_value(fx.ptrtoint(tile))
+                        if const_expr(_slot is not None)
+                        else _lds_byte_base
+                    )
+                    addr = _arith.AddIOp(
+                        tile_base,
+                        fx.as_ir_value((row * fx.Int32(K_STRIDE) + col) * fx.Int32(2)),
+                    ).result
                     ptr = _llvm.IntToPtrOp(_llvm.PointerType.get(3), addr).result
                     return rocdl.ds_load_tr16_b128(Vec.make_type(8, elem_dtype), ptr)
                 _offs = L.lds_transposed_operand(
@@ -1323,8 +1433,12 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     for pair in range_constexpr(NUM_S_ACCS // 2):
                         lo = 2 * pair
                         dq_accs[dc] = wmma_k16(
-                            elem_dtype, _load_kt(dc, lo), ds_packs[lo], dq_accs[dc],
-                            a_hi=_load_kt(dc, lo + 1), b_hi=ds_packs[lo + 1],
+                            elem_dtype,
+                            _load_kt(dc, lo),
+                            ds_packs[lo],
+                            dq_accs[dc],
+                            a_hi=_load_kt(dc, lo + 1),
+                            b_hi=ds_packs[lo + 1],
                         )
                 else:
                     for a_idx in range_constexpr(NUM_S_ACCS):
@@ -1358,21 +1472,31 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     for kv_block_start, inner_iter_args in range(
                         _run_lo, _run_hi, BLOCK_N, init=loop_results
                     ):
-                        slot = fx.Int32((kv_block_start - _run_lo) // fx.Index(BLOCK_N)) % fx.Int32(2)
+                        slot = fx.Int32(
+                            (kv_block_start - _run_lo) // fx.Index(BLOCK_N)
+                        ) % fx.Int32(2)
                         wait_tile()
                         if kv_block_start + fx.Index(BLOCK_N) < _run_hi:
-                            issue_tile(kv_block_start + fx.Index(BLOCK_N), fx.Int32(1) - slot)
-                        loop_results = yield kv_loop_body(kv_block_start, inner_iter_args, False, slot)
+                            issue_tile(
+                                kv_block_start + fx.Index(BLOCK_N), fx.Int32(1) - slot
+                            )
+                        loop_results = yield kv_loop_body(
+                            kv_block_start, inner_iter_args, False, slot
+                        )
                 else:
                     for kv_block_start, inner_iter_args in range(
                         _run_lo, _run_hi, BLOCK_N, init=loop_results
                     ):
-                        loop_results = yield kv_loop_body(kv_block_start, inner_iter_args, False)
+                        loop_results = yield kv_loop_body(
+                            kv_block_start, inner_iter_args, False
+                        )
             else:
                 for kv_block_start, inner_iter_args in range(
                     _run_lo, _run_hi, BLOCK_N, init=loop_results
                 ):
-                    loop_results = yield kv_loop_body(kv_block_start, inner_iter_args, _rmask)
+                    loop_results = yield kv_loop_body(
+                        kv_block_start, inner_iter_args, _rmask
+                    )
             # An scf.for with one carried value hands it back unwrapped.
             if const_expr(D_CHUNKS == 1):
                 loop_results = [loop_results]

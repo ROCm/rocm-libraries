@@ -560,9 +560,13 @@ def validate_toolchain(op: str, arch: str, toolchain: dict, where: str) -> None:
         raise ValueError(
             f"{where}: the gfx1250 compiler cohort requires concrete gfx1250"
         )
-    forward_source_pins = () if backward else (
-        ("aiter_kernels_commit", _gfx1250_env.AITER_KERNELS_COMMIT),
-        ("rdna_source_commit", _gfx1250_env.RDNA_SOURCE_COMMIT),
+    forward_source_pins = (
+        ()
+        if backward
+        else (
+            ("aiter_kernels_commit", _gfx1250_env.AITER_KERNELS_COMMIT),
+            ("rdna_source_commit", _gfx1250_env.RDNA_SOURCE_COMMIT),
+        )
     )
     for key, value in forward_source_pins:
         if toolchain.get(key) != value:
@@ -626,10 +630,14 @@ def validate_gfx1250_catalog(manifest: dict, where: str) -> None:
 
         specs = [r.get("donor_spec") for r in manifest["instances"]]
         if specs != [spec.key() for _, spec in bwd._rows(op)]:
-            raise ValueError(f"{where}: gfx1250 backward donor compile pins disagree with the catalog")
+            raise ValueError(
+                f"{where}: gfx1250 backward donor compile pins disagree with the catalog"
+            )
         companions = tuple(r.get("spec") for r in manifest.get("companions", []))
         if companions != bwd.companion_specs(op):
-            raise ValueError(f"{where}: expected exactly the catalog's gfx1250 backward companions")
+            raise ValueError(
+                f"{where}: expected exactly the catalog's gfx1250 backward companions"
+            )
 
 
 def validate_gfx1250_record(op: str, record: dict, described: dict, where: str) -> None:
@@ -694,7 +702,9 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
         )
 
     if arch == "gfx1250":
-        validate_gfx1250_bwd_slots({path.parent.parent.name for path in manifests}, str(content_dir))
+        validate_gfx1250_bwd_slots(
+            {path.parent.parent.name for path in manifests}, str(content_dir)
+        )
     entries: list[KernelEntry] = []
     for manifest_path in manifests:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -768,7 +778,9 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             described = describe(data, where, companion["symbol"])
             verify_arch(described, arch, where)
             if backward:
-                bwd.verify_record(companion_identity(companion)[0], companion, data, described, where)
+                bwd.verify_record(
+                    companion_identity(companion)[0], companion, data, described, where
+                )
             verify_generic(data, arch, where)
             key = companion_identity(companion)
             if key in by_key:
@@ -808,9 +820,13 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             if is_gfx1250_decode(op, arch):
                 fields = decode.abi_fields(data, record["knobs"]["merge_symbol"], where)
                 if any(record.get(key) != value for key, value in fields.items()):
-                    raise ValueError(f"{where}: gfx1250 decode manifest disagrees with ELF")
+                    raise ValueError(
+                        f"{where}: gfx1250 decode manifest disagrees with ELF"
+                    )
             if backward:
-                bwd.verify_record(op.removeprefix("sdpa_bwd_"), record, data, described, where)
+                bwd.verify_record(
+                    op.removeprefix("sdpa_bwd_"), record, data, described, where
+                )
             verify_generic(data, arch, where)
             knobs = record["knobs"]
             # A value-head split object defines the kernel of its own (the dV-only object that of the dK-only one).
@@ -840,7 +856,9 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 count = {2: 2, 6: 3, 7: 4, 9: 2}[split_policy]
                 merge = by_key.get((f"c{count}_merge", record["dtype"]))
                 if merge is None or not backward:
-                    raise HkpPackError(f"{path}: missing concrete C{count} merge object")
+                    raise HkpPackError(
+                        f"{path}: missing concrete C{count} merge object"
+                    )
                 row_companions["merge"] = merge
             # A dQ or merged row that stores dB through a reduce names its symbol; the reduce is a standalone companion object (gfx11) or a
             # second kernel of the row's own object (gfx950; a gfx942/gfx90a ``ship: combined`` fp32 row, beside 16-bit rows whose reduce is
@@ -997,7 +1015,11 @@ def rne_pin_problem(spec: Spec) -> str | None:
 def _spec_keys(entry: KernelEntry) -> list[str]:
     """The Spec keys of the objects of @p entry: its own and, for a dK-only row, its dV-only partner's."""
     dvonly = (entry.companions or {}).get(DVONLY_ROLE)
-    key = entry.record["donor_spec"] if is_gfx1250_bwd(entry.op, entry.path.parent.name) else entry.record["spec"]
+    key = (
+        entry.record["donor_spec"]
+        if is_gfx1250_bwd(entry.op, entry.path.parent.name)
+        else entry.record["spec"]
+    )
     return [key, *([dvonly["spec"]] if dvonly else [])]
 
 
@@ -1107,7 +1129,9 @@ class OpDescriptors:
         }
         # These engines bind only implemented roles. Explicit L1 collection and
         # promotion do not need an unregistered native estimate in the shipped UED.
-        has_default_estimate = self.op not in GFX1250_OPS and self.op != "sdpa_rdna_decode"
+        has_default_estimate = (
+            self.op not in GFX1250_OPS and self.op != "sdpa_rdna_decode"
+        )
         roles: dict[str, dict[str, list[tuple[str | None, str]]]] = {
             "sort_kernel_catalog": {"default": [(None, self.uhd_id)]},
         }
@@ -1436,7 +1460,9 @@ def _arch_documents(
                     f"is not the symbol {reduce['symbol']!r} of its dbias_reduce source"
                 )
             document["sources"] = {
-                ("producer" if "merge" in entry.companions else LAUNCH_NAME[entry.op]): {
+                (
+                    "producer" if "merge" in entry.companions else LAUNCH_NAME[entry.op]
+                ): {
                     "kind": "hsaco",
                     "file": record["file"],
                     "symbol": record["symbol"],
@@ -1565,7 +1591,9 @@ def _selective_backward_documents(folders, slot_packs, arch):
     engine_id = _uuid("ued/sdpa_bwd_selective")
     folders[Path("sdpa_bwd_selective")] = {
         "flydsl_sdpa_bwd_selective.ued.json": {
-            **split_ued, "id": engine_id, "name": "hipkernel:flydsl_sdpa_bwd_selective",
+            **split_ued,
+            "id": engine_id,
+            "name": "hipkernel:flydsl_sdpa_bwd_selective",
         },
     }
     for slot, packs in slot_packs.items():
@@ -1578,15 +1606,19 @@ def _selective_backward_documents(folders, slot_packs, arch):
                 if slot == "dkdv" and policy in (2, 6, 7, 9):
                     selected.append((pack, row, {2: 10, 6: 11, 7: 12, 9: 9}[policy]))
                     if policy == 9:
-                        # The established H32 engine must retain its normal high-cap
-                        # C2/C3/C4 objects; this is only an extra low-cap row.
+                        # Preserve the bounded-prefix object for explicit selection. The
+                        # ordinary crossover falls back to its unsplit row below C2.
                         prefix = {
-                            **row, "id": _uuid(f"kernel/sdpa_bwd_h32_prefix/{row['id']}"),
-                            "priority": row["priority"] + 1,
+                            **row,
+                            "id": _uuid(f"kernel/sdpa_bwd_h32_prefix/{row['id']}"),
+                            "priority": 0,
                             "metadata": {**meta, "gfx1250_long_causal_bshd": 14},
                         }
-                        folders[Path("sdpa_bwd_dkdv") / arch]["bounded-prefix-dkdv.kdp.json"] = {
-                            **pack, "id": _uuid("kdp/sdpa_bwd_h32_prefix"),
+                        folders[Path("sdpa_bwd_dkdv") / arch][
+                            "bounded-prefix-dkdv.kdp.json"
+                        ] = {
+                            **pack,
+                            "id": _uuid("kdp/sdpa_bwd_h32_prefix"),
                             "name": "flydsl H32 bounded prefix backward dK/dV",
                             "kernelDescriptors": [prefix],
                         }
@@ -1594,39 +1626,61 @@ def _selective_backward_documents(folders, slot_packs, arch):
                         # The H32 prefix takes the priority just above the ordinary
                         # unsplit fallback; preserve the order of every full split.
                         row["priority"] += 1
-                elif policy == 13 and slot in ("dkdv", "dq"):
+                elif (policy == 13 and slot in ("dkdv", "dq")) or (
+                    policy == 17 and slot == "dkdv"
+                ):
                     selected.append((pack, row, policy))
                 else:
                     if slot == "dq" and policy == 3:
                         selected.append((pack, row, policy))
-                    elif slot == "prep" and (meta["dtype"], meta["head_dim"], meta["floor"]) == ("bf16", 128, "96"):
+                    elif slot == "prep" and (
+                        meta["dtype"],
+                        meta["head_dim"],
+                        meta["floor"],
+                    ) == ("bf16", 128, "96"):
                         selected.append((pack, row, None))
-                if policy in (9, 13):
+                if policy in (9, 13, 17):
                     rows.remove(row)
-        if len(selected) != {"dkdv": 5, "dq": 2, "prep": 1}[slot]:
-            raise HkpPackError(f"{arch}: missing or ambiguous selective backward {slot} rows")
+        if len(selected) != {"dkdv": 6, "dq": 2, "prep": 1}[slot]:
+            raise HkpPackError(
+                f"{arch}: missing or ambiguous selective backward {slot} rows"
+            )
         groups = {}
         for template, row, policy in selected:
             # dK/dV's ordinary dispatcher is distinct from the producer/merge ABI.
-            suffix = "unmasked-dkdv" if slot == "dkdv" and policy == 13 else slot
+            suffix = "unmasked-dkdv" if slot == "dkdv" and policy in (13, 17) else slot
             first, clones = groups.setdefault(suffix, (template, []))
             if first is not template:
-                raise HkpPackError(f"{arch}: selective backward {suffix} has different dispatchers")
+                raise HkpPackError(
+                    f"{arch}: selective backward {suffix} has different dispatchers"
+                )
             metadata = dict(row["metadata"])
             if policy is not None:
                 metadata["gfx1250_long_causal_bshd"] = policy
-            clones.append({**row, "id": _uuid(f"kernel/sdpa_bwd_selective/{row['id']}"), "metadata": metadata})
+            clones.append(
+                {
+                    **row,
+                    "id": _uuid(f"kernel/sdpa_bwd_selective/{row['id']}"),
+                    "metadata": metadata,
+                }
+            )
         for suffix, (template, clones) in groups.items():
             contract = template["provenance"]["specialization_contract"]
             folders[Path(f"sdpa_bwd_{slot}") / arch][f"selective-{suffix}.kdp.json"] = {
-                **template, "id": _uuid(f"kdp/sdpa_bwd_selective/{suffix}"),
-                "name": f"flydsl selective backward {suffix}", "engine": engine_id,
+                **template,
+                "id": _uuid(f"kdp/sdpa_bwd_selective/{suffix}"),
+                "name": f"flydsl selective backward {suffix}",
+                "engine": engine_id,
                 "kernelDescriptors": clones,
-                "provenance": {"specialization_contract": {
-                    **contract, "consumers": [
-                        {**consumer, "engine_id": engine_id} for consumer in contract["consumers"]
-                    ],
-                }},
+                "provenance": {
+                    "specialization_contract": {
+                        **contract,
+                        "consumers": [
+                            {**consumer, "engine_id": engine_id}
+                            for consumer in contract["consumers"]
+                        ],
+                    }
+                },
             }
 
 
@@ -1756,10 +1810,14 @@ def _refresh_default_contracts(
                     or set(old_fields) - set(new_fields)
                     or len(old_fields) != len(set(old_fields))
                 ):
-                    raise HkpPackError(f"{rel / name}: not an additive default contract migration")
+                    raise HkpPackError(
+                        f"{rel / name}: not an additive default contract migration"
+                    )
                 old["matcher_only_fields"] = new_fields
             except (KeyError, TypeError, ValueError) as exc:
-                raise HkpPackError(f"{rel / name}: invalid specialization contract") from exc
+                raise HkpPackError(
+                    f"{rel / name}: invalid specialization contract"
+                ) from exc
             if actual != expected:
                 raise HkpPackError(f"{rel / name}: non-contract drift; regenerate")
             # Require exact generator bytes apart from this single field list.

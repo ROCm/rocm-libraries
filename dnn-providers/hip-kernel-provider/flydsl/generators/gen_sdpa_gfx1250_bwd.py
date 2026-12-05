@@ -88,17 +88,58 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        guarded = policy in (1, 2, 3, 4, 6, 7, 8, 9, 13, 15)
-        lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
+        fp32_wmma = policy in (1000, 1002)
+        guarded = fp32_wmma or policy in (
+            1,
+            2,
+            3,
+            4,
+            6,
+            7,
+            8,
+            9,
+            13,
+            15,
+            16,
+            17,
+            18,
+            19,
+        )
+        lookup = (
+            replace(instance, knobs=instance.knobs | {"padded": 1})
+            if guarded
+            else instance
+        )
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
             spec = replace(spec, padded=0, floor="tail")
-            if kind == "dkdv":
+            if fp32_wmma:
+                tiling = (
+                    dict(block_q=32, block_kv=32)
+                    if kind == "dkdv"
+                    else dict(block_m=32, block_n=32)
+                )
+                spec = replace(spec, **tiling)
+            elif kind == "dkdv":
                 spec = replace(spec, block_q=32)
+            elif policy == 16:
+                spec = replace(
+                    spec,
+                    block_m=32,
+                    block_n=16,
+                    num_waves=4,
+                    contraction_shards=2,
+                    kt_lds_layout=None,
+                    waves_per_eu=2,
+                )
             else:
-                spec = replace(spec, block_m=64, block_n=32,
-                               num_waves=4 if policy in (4, 13, 15) else 8,
-                               contraction_shards=1 if policy in (4, 13, 15) else 2)
+                spec = replace(
+                    spec,
+                    block_m=64,
+                    block_n=32,
+                    num_waves=4 if policy in (4, 13, 15) else 8,
+                    contraction_shards=1 if policy in (4, 13, 15) else 2,
+                )
         elif policy == 5:
             spec = replace(spec, num_waves=4, block_q=32)
         rows.append((instance, spec))
@@ -117,7 +158,9 @@ def cohort_digest(op: str) -> str:
         raise GeneratorError(f"missing concrete backward kernels: {root}")
     paths = set(generator_modules(FLYDSL_DIR, "sdpa_gfx1250_bwd"))
     paths.update(
-        p for p in root.rglob("*") if p.suffix in (".py", ".json", ".hip") and p.is_file()
+        p
+        for p in root.rglob("*")
+        if p.suffix in (".py", ".json", ".hip") and p.is_file()
     )
     for path in sorted(paths):
         if path.parent.name == "generators" and path.name in (
@@ -150,10 +193,23 @@ def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
         extra = (("global_buffer", 8, 440), ("global_buffer", 8, 448))
         return signature + extra, 456, args + arg_records(("part_k", "part_v"), extra)
     if kind in ("c2_merge", "c3_merge", "c4_merge"):
-        names = ("partK", "partV", "dk", "dv", "batchK", "headK", "rowK",
-                 "batchV", "headV", "rowV", "scale", "length")
-        signature = tuple(("global_buffer" if i < 4 else "by_value", 8, i * 8)
-                          for i in range(10)) + (("by_value", 4, 80), ("by_value", 4, 84))
+        names = (
+            "partK",
+            "partV",
+            "dk",
+            "dv",
+            "batchK",
+            "headK",
+            "rowK",
+            "batchV",
+            "headV",
+            "rowV",
+            "scale",
+            "length",
+        )
+        signature = tuple(
+            ("global_buffer" if i < 4 else "by_value", 8, i * 8) for i in range(10)
+        ) + (("by_value", 4, 80), ("by_value", 4, 84))
         return signature, 88, arg_records(names, signature)
     params = TAILZERO_PARAMS if kind == "tailzero" else abi._PARAMS[kind]
     signature, names = abi._signature(params)
@@ -168,7 +224,12 @@ def _threads(kind: str, knobs: dict) -> int:
         return 256
     if kind in ("dkdv", "dq"):
         threads = knobs.get("block_threads")
-        if type(threads) is not int or threads not in (128, 256, 512):
+        allowed = (
+            (64,)
+            if knobs.get("gfx1250_long_causal_bshd") in (1000, 1002)
+            else (128, 256, 512)
+        )
+        if type(threads) is not int or threads not in allowed:
             raise GeneratorError(
                 f"{kind}: invalid concrete split block size {threads!r}"
             )
@@ -180,7 +241,12 @@ def verify_record(
     kind: str, record: dict, blob: bytes, described: dict, where: str
 ) -> None:
     """Check every slot or companion against the native dispatch wire contract."""
-    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") in (2, 6, 7, 9):
+    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") in (
+        2,
+        6,
+        7,
+        9,
+    ):
         kind = "c2_producer"
     verify_target(blob, described, where)
     signature, size, args = _expected_arguments(kind)
@@ -221,8 +287,16 @@ def verify_record(
         raise GeneratorError(f"{where}: LDS usage exceeds the gfx1250 limit")
 
 
-def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
-              tile=None, transpose_load=False, split_kv=False, policy=0):
+def _launcher(
+    kind: str,
+    dtype: str,
+    spec: donor.Spec | None = None,
+    *,
+    tile=None,
+    transpose_load=False,
+    split_kv=False,
+    policy=0,
+):
     if kind == "tailzero":
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
 
@@ -267,7 +341,10 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
             knobs = replace(knobs, block_dmodel=tile, block_dmodel_v=tile)
         else:
             knobs = replace(knobs, tile=tile)
-        return builder(meta, knobs), built.hints, knobs
+        fp32_wmma = policy in (1000, 1002)
+        if fp32_wmma:
+            knobs = replace(knobs, num_waves=2)
+        return builder(meta, knobs, fp32_wmma=fp32_wmma), built.hints, knobs
 
     from kernels.attention_bwd_gfx1250 import (
         fmha_bwd_dkdv_gfx11,
@@ -276,7 +353,12 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     )
 
     meta = donor.Meta(
-        dtype, spec.tile, spec.cls, spec.dropout, spec.padded, spec.tile,
+        dtype,
+        spec.tile,
+        spec.cls,
+        spec.dropout,
+        spec.padded,
+        spec.tile,
         128 if policy == 5 else spec.tile,
     )
     if kind == "dkdv":
@@ -286,9 +368,9 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
         mod, resolve = fmha_bwd_dq_gfx11, tuning.bwd_dq_knobs
         builder = mod.build_fmha_bwd_dq_gfx11_module_primary
     overrides = {"split_head_dim": False} if policy == 5 else {}
-    if policy == 8:
+    if policy in (8, 19):
         overrides = {"num_waves": 4, "transposed_source": "derived"}
-    if policy in (13, 15):
+    if policy in (13, 15, 17, 18):
         overrides = {"score_relay": True} if kind == "dkdv" else {"single_shard": True}
     knobs = resolve(
         env.TARGET,
@@ -302,15 +384,26 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
         transpose_load=transpose_load,
         **(spec.knobs | overrides),
     )
-    if policy == 8:
+    if policy in (8, 19):
         # Match the measured four-wave Q32/KV16 ownership without changing dQ.
         layout = tuning.dkdv_lds_layout(
-            knobs.block_q, 256, 256, knobs.num_waves, knobs.split_head_dim,
-            knobs.transposed_source, True,
+            knobs.block_q,
+            256,
+            256,
+            knobs.num_waves,
+            knobs.split_head_dim,
+            knobs.transposed_source,
+            True,
         )
-        knobs = tuning.BwdDkDvKnobs(**(asdict(knobs) | dict(
-            transpose_load=True, lds_bytes=layout.total * 2,
-        )))
+        knobs = tuning.BwdDkDvKnobs(
+            **(
+                asdict(knobs)
+                | dict(
+                    transpose_load=True,
+                    lds_bytes=layout.total * 2,
+                )
+            )
+        )
         if knobs.lds_bytes > LDS_LIMIT:
             raise GeneratorError("D256 Q32 dK/dV exceeds the concrete LDS limit")
     if not knobs.legal or knobs.arch != env.TARGET:
@@ -353,14 +446,21 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
             raise GeneratorError(f"{kind}: widened tile exceeds the concrete LDS limit")
     if policy == 4:
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True, transport="tdm")
-    elif policy == 5:
+    elif policy in (5, 16):
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
-    elif policy in (13, 15):
+    elif policy in (13, 15, 17, 18):
         if kind == "dkdv":
-            launch = builder(meta, knobs, runtime_axes=(), score_relay=True)
+            launch = builder(
+                meta,
+                knobs,
+                runtime_axes=(),
+                score_relay=True,
+                paired_score_relay=policy in (17, 18),
+            )
         else:
-            launch = builder(meta, knobs, runtime_axes=(), native_k32=True,
-                             single_shard=True)
+            launch = builder(
+                meta, knobs, runtime_axes=(), native_k32=True, single_shard=True
+            )
     elif split_kv:
         # Keep the legacy C2 call intact; C3/C4 use the identical producer ABI.
         split_options = {"split_count": policy - 3} if policy in (6, 7) else {}
@@ -372,7 +472,10 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     hints = abi._hints_of(mod, spec)
     if policy == 5:
         # The bundled scheduler regresses the mixed-width K32 loop with trackers enabled.
-        hints = hints | {"llvm_options": hints["llvm_options"] | {"amdgpu-use-amdgpu-trackers": False}}
+        hints = hints | {
+            "llvm_options": hints["llvm_options"]
+            | {"amdgpu-use-amdgpu-trackers": False}
+        }
     return launch, hints, knobs
 
 
@@ -382,20 +485,50 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
     with tempfile.TemporaryDirectory(prefix="flydsl-c2-merge-") as scratch:
         bundle = Path(scratch) / "merge.bundle"
         obj = Path(scratch) / "merge.hsaco"
-        subprocess.run([str(sdk / "llvm/bin/clang++"), "-x", "hip", "--cuda-device-only",
-                        "--offload-arch=gfx1250", "-O3", "-fno-fast-math", "-ffp-contract=off",
-                        f"--rocm-path={sdk}", f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}",
-                        str(src), "-o", str(bundle)], check=True)
-        subprocess.run([str(sdk / "llvm/bin/clang-offload-bundler"), "--type=o",
-                        f"--input={bundle}", "--targets=hipv4-amdgcn-amd-amdhsa--gfx1250",
-                        f"--output={obj}", "--unbundle"], check=True)
+        subprocess.run(
+            [
+                str(sdk / "llvm/bin/clang++"),
+                "-x",
+                "hip",
+                "--cuda-device-only",
+                "--offload-arch=gfx1250",
+                "-O3",
+                "-fno-fast-math",
+                "-ffp-contract=off",
+                f"--rocm-path={sdk}",
+                f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}",
+                str(src),
+                "-o",
+                str(bundle),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                str(sdk / "llvm/bin/clang-offload-bundler"),
+                "--type=o",
+                f"--input={bundle}",
+                "--targets=hipv4-amdgcn-amd-amdhsa--gfx1250",
+                f"--output={obj}",
+                "--unbundle",
+            ],
+            check=True,
+        )
         blob = obj.read_bytes()
     _, size, args = _expected_arguments("c2_merge")
     symbol = _SYMBOLS["c2_merge"]
-    record = dict(spec=f"{kind},bf16;arch=gfx1250", dtype="bf16",
-                  file=f"sdpa_bwd_dkdv_{kind}.hsaco", symbol=symbol, args=args,
-                  kernarg_segment_size=size, block=[128, 1, 1], sha256=sha256(blob),
-                  bytes=len(blob), **verify_launch(blob, symbol, 128, str(src)))
+    record = dict(
+        spec=f"{kind},bf16;arch=gfx1250",
+        dtype="bf16",
+        file=f"sdpa_bwd_dkdv_{kind}.hsaco",
+        symbol=symbol,
+        args=args,
+        kernarg_segment_size=size,
+        block=[128, 1, 1],
+        sha256=sha256(blob),
+        bytes=len(blob),
+        **verify_launch(blob, symbol, 128, str(src)),
+    )
     verify_record(kind, record, blob, describe(blob, str(src)), str(src))
     return blob, record
 
@@ -414,9 +547,13 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
         launch, hints, tuning = _launcher(
-            kind, dtype, spec, tile=tile,
-            transpose_load=policy in (1, 2, 3, 4, 6, 7, 9, 13, 15),
-            split_kv=split_kv, policy=policy,
+            kind,
+            dtype,
+            spec,
+            tile=tile,
+            transpose_load=policy in (1, 2, 3, 4, 6, 7, 9, 13, 15, 17, 18),
+            split_kv=split_kv,
+            policy=policy,
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
         if tuning is not None:
@@ -524,9 +661,13 @@ def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None
         # Verify the shared KMD/UED/UDD/UMD are unchanged before handing these
         # slot packs to a caller who may overlay them on a legacy product.
         for shared in stage.glob("*/*.json"):
-            incumbent = (shared_descriptor_root or env.CONTENT_DIR) / shared.relative_to(stage)
+            incumbent = (
+                shared_descriptor_root or env.CONTENT_DIR
+            ) / shared.relative_to(stage)
             if shared_descriptor_root is not None and not incumbent.is_file():
-                raise GeneratorError(f"missing shared descriptor reference: {incumbent}")
+                raise GeneratorError(
+                    f"missing shared descriptor reference: {incumbent}"
+                )
             if incumbent.is_file() and shared.read_bytes() != incumbent.read_bytes():
                 raise GeneratorError(
                     f"{shared.name}: concrete cohort changes a shared descriptor"
@@ -542,14 +683,19 @@ def main() -> int:
         "--out-root", type=Path, required=True, help="fresh FlyDSL content root"
     )
     parser.add_argument(
-        "--shared-descriptor-root", type=Path,
+        "--shared-descriptor-root",
+        type=Path,
         help="reference FlyDSL root with standard regenerated shared schemas",
     )
     args = parser.parse_args()
     try:
         generate(
             args.out_root.resolve(),
-            args.shared_descriptor_root.resolve() if args.shared_descriptor_root else None,
+            (
+                args.shared_descriptor_root.resolve()
+                if args.shared_descriptor_root
+                else None
+            ),
         )
     except (
         GeneratorError,

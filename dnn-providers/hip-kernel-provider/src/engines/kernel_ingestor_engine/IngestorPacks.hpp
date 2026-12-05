@@ -112,6 +112,10 @@ bool shouldPreferCarryZeroGfx1250Prefill(
 bool shouldPreferAlignedGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 /// Ranking preference for the measured dense, unmasked BF16 BSHD prefill cohort.
 bool shouldPreferDenseGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+/// Prefer split backward only for measured graphs with the specialized installed row.
+bool shouldPreferQualifiedGfx1250SplitBackward(
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

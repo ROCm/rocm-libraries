@@ -346,6 +346,9 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
         {
             prefer(grouped, other);
         }
+        // If the KV-owned plan cannot fit, try the measured split fallback
+        // before hosted backward while retaining hosted coverage.
+        prefer(flyBwd, aotBwd);
         return;
     }
     if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
@@ -437,6 +440,15 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
             prefer(directTail, other);
         }
     }
+#if defined(HIPDNN_ENGINE_FLYDSL) && defined(HIPDNN_ENGINE_AOTRITON_BWD)
+    else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+            && available(aotBwd) != ids.end() && available(flyBwd) != ids.end()
+            && ingestor::shouldPreferQualifiedGfx1250SplitBackward(
+                context, ingestor::discoverDescriptorSets()))
+    {
+        prefer(flyBwd, aotBwd);
+    }
+#endif
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD
     else if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
             && available(aotBwd) != ids.end() && available(flyBwd) != ids.end()
