@@ -276,7 +276,8 @@ def test_gfx1250_generic_cluster_dim_follows_the_topology(
 ) -> None:
     """Every shape a 16-WGP shader engine places whole; none on A0, which has no multicast."""
     size = (4096, 4096, 1, 4096)
-    cfg = _prepared(ARCH=arch, search_space="generic", backend="ductile", TRANSA="T", Sizes=[list(size)])
+    cfg = _prepared(ARCH=arch, search_space="generic", backend="ductile", TRANSA="T",
+                    ClusterDimPolicy="coupled", Sizes=[list(size)])
     fork_dict, _ = get_optimization_params(cfg).generate_for_size(size)
     assert fork_dict["ClusterDim"].values == cluster_dims
 
@@ -290,7 +291,7 @@ def test_gfx1250_generic_couples_cluster_dim_to_each_mi(
     """Each MI group entry carries exactly the shapes select_cluster_dims keeps for its grid."""
     size = (4096, 4096, 1, 4096)
     cfg = _prepared(ARCH="gfx1250_96cu", search_space="generic", backend="ductile", TRANSA="T",
-                    Sizes=[list(size)])
+                    ClusterDimPolicy="coupled", Sizes=[list(size)])
     mi_log = tmp_path / "MI_finder_log"
     mi_log.mkdir()
     fork_params, num_entries, _ = generate_fork_params(
