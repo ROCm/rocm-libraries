@@ -251,13 +251,15 @@ def tdmStoreWorkspaceBypassReason(state):
     slice, which is what the block stores for the copy.
   - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
     stage every element at an LDS offset fixed at code generation and store the tile once, after the last batch.
-  - Per-element outputs beyond C and D (hasEpilogueSideEffects) keep the store-width cascade with its masked edge
-    blocks, while the workspace block is built as the one unmasked block that replaces the cascade
-    (tdmStoreSinglePath), with tensor_dim bounding the slice.
   - A compute type other than fp32: the staging, the pad and the descriptors of the workspace block are built for the
     4-byte partials of a MultipleBuffer workspace.
   - Workspace vectors the staging cannot write whole (tdmStoreWorkspaceVectorBypassReason, asked once the widths are
     final).
+
+  Per-element outputs beyond C and D (hasEpilogueSideEffects) do not keep the workspace on buffer_store: the GSU>1
+  pass runs with GlobalSplitU 2 outside the persistent loop, where E, the gate residual and the AmaxD reduction are
+  off, and turns a BiasSrc=D bias reduction off, so it writes none of them, and its workspace store is the one
+  unmasked block of any other kernel (tdmStoreSinglePath). Only the final-D store keeps its masked edge blocks.
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
   tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
@@ -287,8 +289,6 @@ def tdmStoreWorkspaceBypassReason(state):
     return "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back by the reducing workgroup hits in L2"
   elif state["AdaptiveGemmGSUA"]:
     return "the GSU>1 pass of AdaptiveGemmGSUA picks MultipleBufferSingleKernel at run time as well"
-  if hasEpilogueSideEffects(pt):
-    return "outputs beyond C and D (UseE, Gradient, UseGateResidual or OutputAmaxD) keep the masked edge blocks"
   return None
 
 
@@ -549,11 +549,13 @@ def tdmStoreSinglePath(kernel, edge, atomic, workspaceFits=True):
   the widest vector width and without masks: the same block. tensor_dim bounds the edge tiles, so
   globalWriteElements passes such a store without edge and with the widest vector width only, and each beta
   gets that block alone: no edge check, no EdgeN or EdgeM block and none of their labels. A store without edge
-  blocks, such as the OptNLL store, is one block already. A kernel with such outputs keeps the cascade, whose
-  edge blocks need their masks. The workspace store of a _TDMStoreWorkspace kernel goes the same way where the registers
-  of its TDM block fit (workspaceFits): tensor_dim bounds its GSU slice, which has the shape of D.
+  blocks, such as the OptNLL store, is one block already. A kernel with such outputs keeps the cascade for its
+  final-D store, whose edge blocks need their masks. The workspace store of a _TDMStoreWorkspace kernel goes the same
+  way where the registers of its TDM block fit (workspaceFits): tensor_dim bounds its GSU slice, which has the shape of
+  D, and the GSU>1 pass that writes it writes no output beyond C and D (tdmStoreWorkspaceBypassReason).
   """
-  return edge and _storesThroughTDM(kernel, atomic, workspaceFits) and not hasEpilogueSideEffects(kernel["ProblemType"])
+  return edge and _storesThroughTDM(kernel, atomic, workspaceFits) \
+    and (storesWorkspace(kernel, atomic) or not hasEpilogueSideEffects(kernel["ProblemType"]))
 
 
 def storeRemapVectorWidth(kernel, tdmStoreLdsBase):

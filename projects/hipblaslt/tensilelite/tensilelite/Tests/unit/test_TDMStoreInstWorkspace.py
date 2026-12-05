@@ -78,7 +78,6 @@ _STREAMK_COPY = "the parallel-reduction copy of a StreamK kernel is a MultipleBu
   "GlobalSplitUAlgorithm MultipleBuffer and without AdaptiveGemmGSUA"
 _ATOMIC = "GlobalSplitUAlgorithm %s adds the GSU slices atomically, and the TDM has no atomic store"
 _MBSK = "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back by the reducing workgroup hits in L2"
-_EXTRA_OUTPUTS = "outputs beyond C and D (UseE, Gradient, UseGateResidual or OutputAmaxD) keep the masked edge blocks"
 
 
 @pytest.mark.parametrize("overrides, reason", [
@@ -95,10 +94,6 @@ _EXTRA_OUTPUTS = "outputs beyond C and D (UseE, Gradient, UseGateResidual or Out
   ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
   ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
   ({"AdaptiveGemmGSUA": 1}, "the GSU>1 pass of AdaptiveGemmGSUA picks MultipleBufferSingleKernel at run time as well"),
-  ({"UseE": True}, _EXTRA_OUTPUTS),
-  ({"Gradient": True}, _EXTRA_OUTPUTS),
-  ({"UseGateResidual": True}, _EXTRA_OUTPUTS),
-  ({"OutputAmaxD": True}, _EXTRA_OUTPUTS),
 ])
 def test_bypasses_what_it_does_not_cover(overrides, reason):
   """Every workspace write the block does not take keeps buffer_store with the reason, while TDMStoreInst still takes
@@ -106,6 +101,13 @@ def test_bypasses_what_it_does_not_cover(overrides, reason):
   state = _inst(**overrides)
   assert tdmStoreRejectReason(state) is None
   assert tdmStoreWorkspaceBypassReason(state) == reason
+
+
+@pytest.mark.parametrize("effect", ["UseE", "Gradient", "UseGateResidual", "OutputAmaxD"])
+def test_outputs_beyond_c_and_d_leave_the_workspace_to_the_block(effect):
+  """The GSU>1 pass writes none of the per-element outputs beyond C and D, so they do not keep its workspace on
+  buffer_store."""
+  assert tdmStoreWorkspaceBypassReason(_inst(**{effect: True})) is None
 
 
 @pytest.mark.parametrize("svw", [1, 2, 4, 8, 16])
@@ -165,15 +167,17 @@ def test_stores_workspace_predicate(accumulation, atomic):
 @pytest.mark.parametrize("effect", [None, "UseE", "Gradient", "UseGateResidual", "OutputAmaxD"])
 def test_single_path_covers_the_workspace_store(effect):
   """tensor_dim bounds the GSU slice like D, so the workspace store with edge blocks goes to generateBetaModules as
-  one TDM block, unless the kernel has per-element outputs beyond C and D; without _TDMStoreWorkspace, and for any
-  other accumulation, the store keeps its cascade."""
+  one TDM block, also in a kernel with per-element outputs beyond C and D, whose GSU>1 pass writes none of them; the
+  final-D store of such a kernel keeps its cascade. Without _TDMStoreWorkspace, and for any other accumulation, the
+  workspace store keeps its cascade."""
   pt = {"UseE": False, "Gradient": False, "UseGateResidual": False, "OutputAmaxD": False}
   if effect:
     pt[effect] = True
   kernel = lambda flag, accumulation="MultipleBuffer": {
     "TDMStoreInst": True, "_TDMStoreWorkspace": flag, "_GlobalAccumulation": accumulation,
     "MbskPrefetchMethod": 0, "ProblemType": pt}
-  assert tdmStoreSinglePath(kernel(True), True, False) == (effect is None)
+  assert tdmStoreSinglePath(kernel(True), True, False)
+  assert tdmStoreSinglePath(kernel(False, None), True, False) == (effect is None)
   assert not tdmStoreSinglePath(kernel(True), False, False)
   assert not tdmStoreSinglePath(kernel(True), True, True)
   assert not tdmStoreSinglePath(kernel(False), True, False)
@@ -257,7 +261,6 @@ _KEPT_ON_BUFFER_STORE = {
   "single_buffer": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "SingleBuffer"},
   "mbsk": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "MbskPrefetchMethod": 0},
   "adaptive_gemm_gsua": {"GlobalSplitU": -1, "AdaptiveGemmGSUA": 1},
-  "gate_residual": {"GlobalSplitU": -1, "ProblemType": _SIDE_EFFECTS["gate_residual"]},
   "int32_compute": {"GlobalSplitU": -1, "mi": [16, 16, 64, 1, 1, 2, 2, 2, 2], "StoreVectorWidth": 1,
                     "ProblemType": _INT32},
   "streamk_compact_loop_store": {"StreamK": 3, "CompactLoopStore": True, "mi": _MT128},
@@ -275,6 +278,24 @@ def test_a_bypassed_workspace_keeps_the_solution(gp_gfx1250, gfx1250_iim, assemb
   assert "_TDMStoreWorkspace" not in sol
   assert "tensor_store_from_lds" in asm
   assert re.search(r"^\s*buffer_(store|atomic)\S* ", asm, re.M)
+
+
+def test_the_gate_residual_stores_the_workspace_through_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """A GlobalSplitU=-1 MultipleBuffer kernel with the gate residual writes it only in its GSU == 1 path, so its
+  workspace store, MB, is one TDM block in place of its cascade like that of any other kernel, while the final-D store
+  of the GSU == 1 path keeps the edge blocks the gate residual needs. The paths of such a kernel carry the gate
+  variant before their name (G0_MB, G1_GSU1, ...)."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=-1,
+                       GlobalSplitUAlgorithm="MultipleBuffer", ProblemType=_SIDE_EFFECTS["gate_residual"])
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  stores = _stores(asm)
+  workspace = [stores[k] for k in sorted(stores) if k[0].split("_")[-1] == "MB" and "OptNLL" not in k[0]]
+  assert workspace, sorted(stores)
+  for block in workspace:
+    assert len(block["then"]) == 1 and block["tdm"] == block["then"], block
+    assert not block["nonEdge"] and not block["buffer"], block
+  final = [stores[k] for k in sorted(stores) if k[0].split("_")[-1] == "GSU1"]
+  assert final and all(block["tdm"] and block["nonEdge"] for block in final), sorted(stores)
 
 
 def test_a_workspace_tile_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
