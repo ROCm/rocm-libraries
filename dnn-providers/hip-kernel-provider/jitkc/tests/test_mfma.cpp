@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -223,10 +224,18 @@ struct Dims
 
 Dims dims(const Form& f)
 {
-    int m = 0;
-    int n = 0;
-    int k = 0;
-    std::sscanf(f.shape, "%dx%dx%d", &m, &n, &k);
+    // "MxNxK" (no sscanf: MSVC deprecates it, policy/portability.md).
+    std::array<int, 3> mnk{};
+    const char* p = f.shape;
+    for(int& v : mnk)
+    {
+        char* end = nullptr;
+        v = static_cast<int>(std::strtol(p, &end, 10));
+        p = *end == 'x' ? end + 1 : end;
+    }
+    const int m = mnk[0];
+    const int n = mnk[1];
+    const int k = mnk[2];
     return {.m = m, .n = n, .k = k, .blocks = m == 4 ? 16 : 1};
 }
 
