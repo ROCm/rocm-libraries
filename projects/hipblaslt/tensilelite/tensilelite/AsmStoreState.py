@@ -104,7 +104,7 @@ class StoreState:
                 self.numElementsPerBatchLimitedBySgprs = 9999 # no limit
 
             if self.numElementsPerBatchLimitedBySgprs<=0:
-                kernelWriter.states.overflowedResources = 2
+                kernelWriter.setOverflowedResources(kernel, 2)
                 self.numElementsPerBatchLimitedBySgprs = 1 # dummy value
                   #assert self.numElementsPerBatchLimitedBySgprs > 0, "numElementsPerBatchLimitedBySgprs=0 for %s"%self.kernelName
 
@@ -140,7 +140,8 @@ class StoreState:
             self.lsuStartVgprOffset = 0
 
     # StoreState constructor:
-    def __init__(self, kernelWriter, kernel, gwvw, edge, beta, atomic, elements, vectorDataTypes, dim, isWorkspace=False):
+    def __init__(self, kernelWriter, kernel, gwvw, edge, beta, atomic, elements, vectorDataTypes, dim, isWorkspace=False,
+                 emitGateResidual=False):
         self.kernelWriter = kernelWriter
         self.kernel = kernel
         self.lsu = kernel["LocalSplitU"]
@@ -224,9 +225,12 @@ class StoreState:
         if isPersistent(kernel) and isWorkspace:
             self.useBias = DataDirection.NONE
 
-        self.useGateResidual = kernelWriter.states.useGateResidual
+        # This StoreState generates one concrete G0 or G1 body. The emitted outer
+        # dispatcher selects between the complete Beta/FD/VW/Edge trees at runtime.
+        assert not emitGateResidual or kernelWriter.states.useGateResidual
+        self.emitGateResidual = emitGateResidual
         if isPersistent(kernel) and isWorkspace:
-            self.useGateResidual = False
+            self.emitGateResidual = False
 
         isSingleKernel = ((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel") or (isPersistent(kernel) and not isWorkspace)
         self.referenceVgprDim = [[], []]
@@ -258,7 +262,7 @@ class StoreState:
                 self.sharedColEVgprs = kernelWriter.vgprPool.checkOut(self.numAddrVgpr, "sharedColEVgprs for packed elements")
             else:
                 self.sharedColEVgprs = None
-            if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+            if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                 self.sharedColGateVgprs = kernelWriter.vgprPool.checkOut(self.numAddrVgpr, "sharedColGateVgprs for packed elements")
             else:
                 self.sharedColGateVgprs = None
@@ -312,7 +316,7 @@ class StoreState:
                 self.sharedColEVgprs = kernelWriter.vgprPool.checkOut(1, "sharedColEVgprs for packed elements")
             else:
                 self.sharedColEVgprs = None
-            if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+            if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                 self.sharedColGateVgprs = kernelWriter.vgprPool.checkOut(1, "sharedColGateVgprs")
             else:
                 self.sharedColGateVgprs = None
@@ -377,7 +381,7 @@ class StoreState:
             if (kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["ActivationType"] != 'none'):
                 numVgprs = int(ceil(kernel["ProblemType"]["ComputeDataType"].numRegisters()))
                 self.numVgprsPerElement += numVgprs * gwvw # Loaded data
-        if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+        if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
             numVgprs = int(ceil(kernel["ProblemType"]["ComputeDataType"].numRegisters()))
             self.numVgprsPerElement += numVgprs * gwvw  # Loaded data
         # We will use the same vgpr + ds_offset to load the vec addr
@@ -492,9 +496,9 @@ class StoreState:
 
                 coordOffset0  = eIdx0 * (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
                 coordOffset0 += bIdx0 * matrixInstM
-                # Subtile kernels: each wave owns a contiguous block of rows, so successive
+                # Contiguous wave tiles own a block of rows, so successive
                 # wave tiles step by MIBShape0 (not MIBShape0 * MIWaveGroup[0]).
-                wtStep = matrixInstM * matrixInstBM if kernel.get("UseSubtileImpl") else matrixInstM * matrixInstBM * kernel["MIWaveGroup"][0]
+                wtStep = matrixInstM * matrixInstBM if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousA") else matrixInstM * matrixInstBM * kernel["MIWaveGroup"][0]
                 coordOffset0 += wtIdex * wtStep
                 coordOffset0  = coordOffset0 * vectorWidth + vc0
             else: # mac instruction
@@ -719,7 +723,7 @@ class StoreState:
                     addrEVgpr = self.sharedColEVgprs+elementCol
                 else:
                     addrEVgpr = None
-                if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+                if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                     addrGateVgpr = self.sharedColGateVgprs+elementCol
                 else:
                     addrGateVgpr = None
@@ -771,7 +775,7 @@ class StoreState:
                 else:
                     addrEVgpr = None
 
-                if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+                if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                     # No-opt path: reuse D's addr
                     addrGateVgpr = addrDVgpr
                 else:
@@ -955,7 +959,7 @@ class StoreState:
             self.elementDataE.append(dataE)
 
             # Per-element gate data VGPR
-            if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+            if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                 numVgprs = int(ceil(kernel["ProblemType"]["ComputeDataType"].numRegisters()))
                 dataGate = kw.vgprPool.checkOutAligned(int(numVgprs*self.cfg.gwvw), \
                               int(ceil(numVgprs*self.cfg.gwvw)), "gate data for ei=%u"%elementIdx, preventOverflow=False)
@@ -1036,7 +1040,7 @@ class StoreState:
                     addrEVgpr = self.sharedColEVgprs+elementCol
                 else:
                     addrEVgpr = None
-                if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+                if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                     addrGateVgpr = self.sharedColGateVgprs+elementCol
                 else:
                     addrGateVgpr = None
@@ -1089,7 +1093,7 @@ class StoreState:
                 else:
                     addrEVgpr = None
 
-                if self.useGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+                if self.emitGateResidual and (kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1 or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
                     # No-opt path: Gate reuses D's per-element addr VGPR.
                     addrGateVgpr = addrDVgpr
                 else:

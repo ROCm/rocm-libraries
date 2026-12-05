@@ -36,7 +36,9 @@ class GeneticAlgorithm:
                  log_file: str = None,
                  checkpoint_path: str = None,
                  weights: list[dict[str, list[float]]] = None,
-                 weight_beta: float = 0.25):
+                 weight_beta: float = 0.25,
+                 auto_pop_size: bool = True,
+                 on_generation_end: Callable = None):
 
         self.logger = Logger(self.name, log_file=log_file, verbose=verbose)
 
@@ -90,13 +92,24 @@ class GeneticAlgorithm:
         self._pop_size = pop_size
         self._decay_type = "none"
         max_sp_sz = max(sz for sz in self.space.sizes.values())
-        if max_sp_sz > pop_size:
+        # Grow the first generations only when the caller lets Ductile size the population.
+        # With auto_pop_size=False the caller pinned pop_size, so a variable with many values
+        # (for example a large MatrixInstruction group) must not multiply the kernels built
+        # and evaluated in the first generations.
+        if max_sp_sz > pop_size and auto_pop_size:
             self.logger.warning(f"Some variables have a larger search space than pop_size. "
                                 f"Increasing pop_size for the first generations.")
             self.decay = lambda sz: int(self._pop_size + (sz - self._pop_size) / 2)
             self._decay_type = "large_space"
             self.pop_size = int(max_sp_sz * 1.15)
-        elif max_sp_sz < self.pop_size / 5:
+        elif max_sp_sz < self.pop_size / 5 and auto_pop_size:
+            # Shrink only when the caller has not asked for a specific population.
+            #
+            # This heuristic reads the LARGEST single-variable cardinality and infers
+            # that a big population must be mostly duplicates. That inference does not
+            # hold for a space made of many small variables, where the permutation
+            # count dwarfs the population although no single variable has many values;
+            # there it quarters the kernels built and evaluated per generation.
             self.pop_size //= 2
             if max_sp_sz < self.pop_size / 5:
                 self.pop_size //= 2
@@ -128,6 +141,7 @@ class GeneticAlgorithm:
         self.stats = {}
         self._resume_state = None
         self.checkpoint_path = checkpoint_path
+        self.on_generation_end = on_generation_end
 
         random.seed(seed)
         np.random.seed(seed)
@@ -138,6 +152,7 @@ class GeneticAlgorithm:
         self.logger.log_lines(self.__repr__(), logging.INFO)
     
     def update(self, best, pop, old_pop, scores):
+        scores[~np.isfinite(scores) | np.isnan(scores)] = 0
         scores[scores < 0] = -1.0
         
         pop.G = scores
@@ -289,7 +304,10 @@ class GeneticAlgorithm:
                 diversity = pop.diversity()
                 
                 self.logger.print_stats(n_gen=gen, n_evals=n_evals, diversity=diversity, f_avg=f_avg, f_max=f_max)
-                
+
+                if self.on_generation_end:
+                    self.on_generation_end(gen)
+
                 self.termination(f_avg=f_avg, f_max=f_max, diversity=diversity)
 
                 old_pop = self.survival(old_pop, pop, self.pop_size)

@@ -9,6 +9,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/common.hpp"
 #include "ck_tile/host/concat.hpp"
+#include "ck_tile/host/device_prop.hpp"
 #include "ck_tile/host/kernel_launch.hpp"
 #include "ck_tile/host/stream_utils.hpp"
 #include "ck_tile/core/utility/env.hpp"
@@ -135,6 +136,40 @@ struct GemmKernelMultiD
     static constexpr index_t NumBTensor = 1;
     static constexpr index_t NumDTensor = DsDataType::size();
 
+    /// @brief True for the gfx125 TDM pipelines (see UniversalGemmKernel::kIsTdmPipeline).
+    static constexpr bool kIsTdmPipeline = UniversalGemmKernel::kIsTdmPipeline;
+
+    static_assert(!UniversalGemmKernel::kIsPlainGemmOnlyPipeline ||
+                      UniversalGemmKernel::kPipelineSupportsMultiD,
+                  "MultiD GEMM does not support this pipeline (plain GEMM only)");
+
+    template <typename T>
+    using has_tdm_multi_d_epilogue_marker = decltype(T::kIsTdmMultiDEpilogue);
+
+    static_assert(!kIsTdmPipeline ||
+                      is_detected<has_tdm_multi_d_epilogue_marker, EpiloguePipeline>::value,
+                  "MultiD GEMM with a TDM pipeline requires TdmMultiDEpilogue");
+    static_assert(!kIsTdmPipeline || std::is_same_v<CLayout, tensor_layout::gemm::RowMajor>,
+                  "MultiD GEMM with a TDM pipeline supports only row-major E");
+    template <typename T>
+    using has_ds_row_broadcast_mask = decltype(T::kDsRowBroadcastMask);
+    /// @brief Bit i set: the epilogue reads D_i as an N-vector broadcast over M
+    /// (TdmMultiDEpilogue's DsRowBroadcastMask), so D_i must be passed with row stride 0.
+    static constexpr index_t kDsRowBroadcastMask = []() {
+        if constexpr(is_detected<has_ds_row_broadcast_mask, EpiloguePipeline>{})
+            return static_cast<index_t>(EpiloguePipeline::kDsRowBroadcastMask);
+        else
+            return index_t{0};
+    }();
+
+    static_assert(!kIsTdmPipeline || !UniversalGemmKernel::ClusterLaunch,
+                  "MultiD GEMM with a TDM pipeline does not support cluster launch");
+    // TDM clips A/B/E against the tensor-view extents, so padded views would move the clip
+    // bound past the real M/N/K and let tail tiles touch adjacent data.
+    static_assert(!kIsTdmPipeline ||
+                      (!GemmPipeline::kPadM && !GemmPipeline::kPadN && !GemmPipeline::kPadK),
+                  "MultiD GEMM with a TDM pipeline requires kPadM, kPadN and kPadK == false");
+
     CK_TILE_HOST static auto GetName() -> const std::string
     {
         return UniversalGemmKernel::GetName();
@@ -183,6 +218,47 @@ struct GemmKernelMultiD
         if(kargs.k_batch > 1)
         {
             return false;
+        }
+
+        // The epilogue reads a row-broadcast D as one N-vector: any other stride would silently
+        // drop all rows but the first.
+        bool row_broadcast_ok = true;
+        static_for<0, NumDTensor, 1>{}([&](auto i) {
+            if constexpr(((kDsRowBroadcastMask >> i.value) & 1) != 0)
+            {
+                if(kargs.stride_Ds[i] != 0)
+                {
+                    if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                    {
+                        CK_TILE_ERROR("MultiD GEMM: D",
+                                      i.value,
+                                      " is row-broadcast in the epilogue, so its stride must be 0,"
+                                      " got ",
+                                      kargs.stride_Ds[i]);
+                    }
+                    row_broadcast_ok = false;
+                }
+            }
+        });
+        if(!row_broadcast_ok)
+        {
+            return false;
+        }
+
+        if constexpr(kIsTdmPipeline)
+        {
+            // The universal check returns early for TDM pipelines; the D tensor layouts are
+            // checked at compile time by TdmMultiDEpilogue.
+            if(!UniversalGemmKernel::IsTdmArgumentSupported("MultiD GEMM",
+                                                            kargs.k_batch,
+                                                            kargs.K,
+                                                            kargs.as_ptr[0],
+                                                            kargs.bs_ptr[0],
+                                                            kargs.e_ptr) ||
+               !UniversalGemmKernel::IsTdmDeviceSupported("MultiD GEMM"))
+            {
+                return false;
+            }
         }
 
         return UniversalGemmKernel::IsSupportedArgument(kargs);

@@ -248,7 +248,7 @@ namespace rocwmma
         enum struct Gfx11Predicates : bool
         {
             // Valid for gfx11 only
-            ArchTest = (bool)TestTraits::Arch::IsGfx11,
+            ArchTest = (bool)TestTraits::Arch::IsGfx11 && !(bool)TestTraits::Arch::IsGfx117x,
 
             // Wave size on gfx11 is 32
             WaveSizeTest = (bool)TestTraits::Arch::IsWave32,
@@ -296,8 +296,8 @@ namespace rocwmma
 
         enum struct Gfx12Predicates : bool
         {
-            // Valid for gfx11 only
-            ArchTest = (bool)TestTraits::Arch::IsGfx12,
+            // Packed WMMA layouts on gfx117x and gfx12
+            ArchTest = (bool)TestTraits::Arch::IsGfx12 || (bool)TestTraits::Arch::IsGfx117x,
 
             // Wave size on gfx11 is 32
             WaveSizeTest = (bool)TestTraits::Arch::IsWave32,
@@ -310,7 +310,10 @@ namespace rocwmma
             InputTypesTest
             = (bool)TestTraits::InputType::IsInt8 || (bool)TestTraits::InputType::IsFloat16
               || (bool)TestTraits::InputType::IsBFloat16 || (bool)TestTraits::InputType::IsFloat8
-              || (bool)TestTraits::InputType::IsBFloat8 || (bool)TestTraits::InputType::IsUInt8,
+              || (bool)TestTraits::InputType::IsBFloat8 || (bool)TestTraits::InputType::IsUInt8
+              || ((bool)TestTraits::InputType::IsFloat32
+                  && ((bool)TestTraits::Arch::IsGfx1250 || (bool)TestTraits::Arch::IsGfx1251))
+              || ((bool)TestTraits::InputType::IsFloat64 && (bool)TestTraits::Arch::IsGfx1251),
 
             // General int8_t block size
             // BlockM/N = 16; Block K >= 16
@@ -327,8 +330,16 @@ namespace rocwmma
               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 16u)
                   && (BlockK % 16u == 0u)),
 
+            F32BlockSizeTest = !(bool)TestTraits::InputType::IsFloat32
+                               || ((bool)TestTraits::BlockSizes::isBlockMN16 && BlockK >= 2u
+                                   && BlockK % 2u == 0u),
+
+            F64BlockSizeTest = !(bool)TestTraits::InputType::IsFloat64
+                               || ((bool)TestTraits::BlockSizes::isBlockMN16 && BlockK >= 4u
+                                   && BlockK % 4u == 0u),
+
             Enable = (ArchTest && WaveSizeTest && TBlockTest && InputTypesTest && I8BlockSizeTest
-                      && F16BlockSizeTest)
+                      && F16BlockSizeTest && F32BlockSizeTest && F64BlockSizeTest)
         };
 
 #if !NDEBUG
@@ -341,6 +352,10 @@ namespace rocwmma
             std::cout << "InputTypesTest: " << (bool)Gfx12Predicates::InputTypesTest << std::endl;
             std::cout << "I8BlockSizeTest: " << (bool)Gfx12Predicates::I8BlockSizeTest << std::endl;
             std::cout << "F16BlockSizeTest: " << (bool)Gfx12Predicates::F16BlockSizeTest
+                      << std::endl;
+            std::cout << "F32BlockSizeTest: " << (bool)Gfx12Predicates::F32BlockSizeTest
+                      << std::endl;
+            std::cout << "F64BlockSizeTest: " << (bool)Gfx12Predicates::F64BlockSizeTest
                       << std::endl;
             std::cout << "Enable: " << (bool)Gfx12Predicates::Enable << std::endl;
         }

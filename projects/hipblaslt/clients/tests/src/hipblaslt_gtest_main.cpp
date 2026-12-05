@@ -24,10 +24,12 @@
  *
  *******************************************************************************/
 
+#include "d_vector.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_init.hpp"
 #include "hipblaslt_parse_data.hpp"
 #include "hipblaslt_test.hpp"
+#include "memory_estimate_check.hpp"
 #include "test_cleanup.hpp"
 #include "utility.hpp"
 
@@ -47,7 +49,8 @@ using namespace testing;
 class ConfigurableEventListener : public TestEventListener
 {
     TestEventListener* const eventListener;
-    std::atomic_size_t       skipped_tests{0}; // Number of skipped tests.
+    MemoryShortageLog        memory_shortages;
+    std::string              current_test; // suite.name of the running test
 
 public:
     bool showTestCases      = true; // Show the names of each test case.
@@ -55,7 +58,6 @@ public:
     bool showSuccesses      = true; // Show each success.
     bool showInlineFailures = true; // Show each failure as it occurs.
     bool showEnvironment    = true; // Show the setup of the global environment.
-    bool showInlineSkips    = true; // Show when we skip a test.
 
     explicit ConfigurableEventListener(TestEventListener* theEventListener)
         : eventListener(theEventListener)
@@ -97,32 +99,16 @@ public:
 
     void OnTestStart(const TestInfo& test_info) override
     {
+        // OnTestPartResult runs under the lock that UnitTest::current_test_info() takes, so the
+        // name is kept here.
+        current_test = std::string(test_info.test_suite_name()) + "." + test_info.name();
         if(showTestNames)
             eventListener->OnTestStart(test_info);
     }
 
     void OnTestPartResult(const TestPartResult& result) override
     {
-        if(!strcmp(result.message(), LIMITED_MEMORY_STRING_GTEST))
-        {
-            if(showInlineSkips)
-                hipblaslt_cout << "Skipped test due to limited memory environment." << std::endl;
-            ++skipped_tests;
-        }
-        else if(!strcmp(result.message(), TOO_MANY_DEVICES_STRING_GTEST))
-        {
-            if(showInlineSkips)
-                hipblaslt_cout << "Skipped test due to too few GPUs." << std::endl;
-            ++skipped_tests;
-        }
-        // GTEST_SKIP() messages may include trailing detail (e.g. matched
-        // platforms), so use substring match instead of strcmp.
-        else if(strstr(result.message(), KNOWN_BUG_STRING_GTEST))
-        {
-            if(showInlineSkips)
-                hipblaslt_cout << "Skipped known bug for current platform." << std::endl;
-            ++skipped_tests;
-        }
+        memory_shortages.record(current_test, result.message());
         eventListener->OnTestPartResult(result);
     }
 
@@ -157,8 +143,13 @@ public:
 
     void OnTestProgramEnd(const UnitTest& unit_test) override
     {
-        if(skipped_tests)
-            hipblaslt_cout << "[ SKIPPED  ] " << skipped_tests << " tests." << std::endl;
+        hipblaslt_cout << memory_shortages.summary() << std::flush;
+        if(auto peak = peak_resident_bytes())
+        {
+            char gib[32];
+            snprintf(gib, sizeof(gib), "%.2f", double(*peak) / double(size_t(1) << 30));
+            hipblaslt_cout << "[ PEAK RSS ] " << gib << " GiB of host memory" << std::endl;
+        }
         eventListener->OnTestProgramEnd(unit_test);
     }
 };
@@ -186,10 +177,10 @@ static void hipblaslt_set_listener()
         listener->showTestNames      = false;
         listener->showSuccesses      = false;
         listener->showInlineFailures = false;
-        listener->showInlineSkips    = false;
     }
 
     listeners.Append(listener);
+    listeners.Append(new HostPoolReleaseListener);
 }
 
 static void hipblaslt_print_usage_warning()
@@ -298,6 +289,9 @@ int main(int argc, char** argv)
 
     // Run the tests
     int status = RUN_ALL_TESTS();
+
+    // Join workers before GoogleTest tears down its thread-local state.
+    g_thread_pool.shutdown();
 
     // Failures printed at end for reporting so repeat version info
     hipblaslt_print_version();

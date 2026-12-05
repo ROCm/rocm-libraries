@@ -43,6 +43,9 @@ SOFTWARE.
 #include "manage_ptr.hpp"
 #endif
 
+// Per-sample capacity of the host scratch buffer: one 8K frame at three channels.
+constexpr Rpp32u RPP_HOST_SCRATCH_ELEMENTS_PER_SAMPLE = 7680u * 4320u * 3u;
+
 namespace rpp {
 
 struct HandleImpl;
@@ -99,6 +102,7 @@ struct Handle : rppHandle {
     std::size_t GetMaxComputeUnits();
     std::size_t m_MaxMemoryAllocSizeCached = 0;
     std::size_t GetMaxMemoryAllocSize();
+    RppStatus EnsureAudioScratchBuffer(size_t requiredFloats);
 
     // Other
     std::string GetDeviceName();
