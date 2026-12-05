@@ -88,6 +88,9 @@ extern "C" miopenStatus_t miopenSetTensorDescriptorV2_impl(miopenTensorDescripto
                                                            const size_t* stridesA);
 extern "C" miopenStatus_t miopenSetTensorCastType_impl(miopenTensorDescriptor_t tensorDesc,
                                                        miopenDataType_t cast_type);
+extern "C" miopenStatus_t miopenGetTensorCastType_impl(miopenTensorDescriptor_t tensorDesc,
+                                                       bool* isSet,
+                                                       miopenDataType_t* cast_type);
 extern "C" miopenStatus_t miopenGetTensorDescriptorSize_impl(miopenTensorDescriptor_t tensorDesc,
                                                              int* size);
 extern "C" miopenStatus_t miopenGetTensorDescriptor_impl(miopenTensorDescriptor_t tensorDesc,
