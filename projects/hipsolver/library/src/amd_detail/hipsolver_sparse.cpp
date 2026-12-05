@@ -36,6 +36,7 @@
 #include <functional>
 #include <iostream>
 #include <math.h>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -45,6 +46,30 @@
 
 #include "dlopen/cholmod.hpp"
 #include "dlopen/rocsparse.hpp"
+
+// Frees a CHOLMOD object with the matching cholmod_free_* when its owner goes out of scope,
+// so early returns and exceptions do not leak it. A failed free only reports an invalid
+// cholmod_common, which cleanup cannot act on, so its result is ignored.
+struct cholmod_deleter
+{
+    cholmod_common* common;
+
+    void operator()(cholmod_sparse* p) const
+    {
+        (void)cholmod_free_sparse(&p, common);
+    }
+    void operator()(cholmod_factor* p) const
+    {
+        (void)cholmod_free_factor(&p, common);
+    }
+    void operator()(cholmod_dense* p) const
+    {
+        (void)cholmod_free_dense(&p, common);
+    }
+};
+
+template <typename T>
+using cholmod_ptr = std::unique_ptr<T, cholmod_deleter>;
 
 extern "C" {
 
@@ -356,29 +381,27 @@ try
 
     if((sp_status = rocsparse_create_handle(&sp->sphandle)) != rocsparse_status_success)
     {
-        rocblas_destroy_handle(sp->handle);
+        (void)rocblas_destroy_handle(sp->handle);
         delete sp;
         return HIPSOLVER_STATUS_ALLOC_FAILED;
     }
 
     if((status = rocsolver_create_rfinfo(&sp->rfinfo, sp->handle)) != rocblas_status_success)
     {
-        rocblas_destroy_handle(sp->handle);
-        rocsparse_destroy_handle(sp->sphandle);
+        (void)rocblas_destroy_handle(sp->handle);
+        (void)rocsparse_destroy_handle(sp->sphandle);
         delete sp;
         return hipsolver::rocblas2hip_status(status);
     }
 
     if(cholmod_start(&sp->c_handle) != TRUE)
     {
-        rocblas_destroy_handle(sp->handle);
-        rocsparse_destroy_handle(sp->sphandle);
-        rocsolver_destroy_rfinfo(sp->rfinfo);
+        (void)rocblas_destroy_handle(sp->handle);
+        (void)rocsparse_destroy_handle(sp->sphandle);
+        (void)rocsolver_destroy_rfinfo(sp->rfinfo);
         delete sp;
         return HIPSOLVER_STATUS_INTERNAL_ERROR;
     }
-
-    *handle = sp;
 
     // we check if rocsolver logging needs to be started
     bool enable_rocsolver_logging = false;
@@ -400,11 +423,17 @@ try
             enable_rocsolver_logging = true;
     }
 
-    if(enable_rocsolver_logging)
+    if(enable_rocsolver_logging && (status = rocsolver_log_begin()) != rocblas_status_success)
     {
-        rocsolver_log_begin();
+        (void)cholmod_finish(&sp->c_handle);
+        (void)rocsolver_destroy_rfinfo(sp->rfinfo);
+        (void)rocsparse_destroy_handle(sp->sphandle);
+        (void)rocblas_destroy_handle(sp->handle);
+        delete sp;
+        return hipsolver::rocblas2hip_status(status);
     }
 
+    *handle = sp;
     return HIPSOLVER_STATUS_SUCCESS;
 }
 catch(...)
@@ -418,15 +447,21 @@ try
     if(!handle)
         return HIPSOLVER_STATUS_NOT_INITIALIZED;
 
-    hipsolverSpHandle* sp     = (hipsolverSpHandle*)handle;
-    hipsolverStatus_t  status = sp->free_all();
-    rocblas_destroy_handle(sp->handle);
-    rocsparse_destroy_handle(sp->sphandle);
-    rocsolver_destroy_rfinfo(sp->rfinfo);
-    cholmod_finish(&sp->c_handle);
+    hipsolverSpHandle* sp              = (hipsolverSpHandle*)handle;
+    hipsolverStatus_t  status          = sp->free_all();
+    rocblas_status     handle_status   = rocblas_destroy_handle(sp->handle);
+    rocsparse_status   sphandle_status = rocsparse_destroy_handle(sp->sphandle);
+    rocblas_status     rfinfo_status   = rocsolver_destroy_rfinfo(sp->rfinfo);
+    int                cholmod_status  = cholmod_finish(&sp->c_handle);
     delete sp;
     if(status != HIPSOLVER_STATUS_SUCCESS)
         return status;
+    CHECK_ROCBLAS_ERROR(handle_status);
+    if(sphandle_status != rocsparse_status_success)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
+    CHECK_ROCBLAS_ERROR(rfinfo_status);
+    if(cholmod_status != TRUE)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // we check if rocsolver logging needs to be ended
     bool enable_rocsolver_logging = false;
@@ -449,9 +484,7 @@ try
     }
 
     if(enable_rocsolver_logging)
-    {
-        rocsolver_log_end();
-    }
+        CHECK_ROCBLAS_ERROR(rocsolver_log_end());
 
     return HIPSOLVER_STATUS_SUCCESS;
 }
@@ -482,7 +515,7 @@ try
     // Roll back to previous stream if the stream set fails
     if(rocsparse_set_stream(sp->sphandle, streamId) != rocsparse_status_success)
     {
-        rocblas_set_stream(sp->handle, prev_stream);
+        (void)rocblas_set_stream(sp->handle, prev_stream);
         return HIPSOLVER_STATUS_INTERNAL_ERROR;
     }
 
@@ -552,22 +585,28 @@ try
     sp->c_handle.method[0].ordering = ordering;
 
     // set up A
-    cholmod_sparse* c_A
-        = cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_PATTERN, &sp->c_handle);
+    cholmod_ptr<cholmod_sparse> c_A(
+        cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_PATTERN, &sp->c_handle),
+        cholmod_deleter{&sp->c_handle});
+    if(!c_A)
+        return HIPSOLVER_STATUS_ALLOC_FAILED;
     CHECK_HIP_ERROR(
         hipMemcpy(c_A->p, csrRowPtr, sizeof(rocblas_int) * (n + 1), hipMemcpyDeviceToHost));
     CHECK_HIP_ERROR(
         hipMemcpy(c_A->i, csrColInd, sizeof(rocblas_int) * nnzA, hipMemcpyDeviceToHost));
     sp->prep_input(indbase, n, nnzA, (int*)c_A->p, (int*)c_A->i, nullptr, nullptr);
 
-    if(tolerance > 0)
-        cholmod_drop(tolerance, c_A, &sp->c_handle);
+    if(tolerance > 0 && cholmod_drop(tolerance, c_A.get(), &sp->c_handle) != TRUE)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // factorize A (symbolic)
-    cholmod_factor* c_L = cholmod_analyze(c_A, &sp->c_handle);
+    cholmod_ptr<cholmod_factor> c_L(cholmod_analyze(c_A.get(), &sp->c_handle),
+                                    cholmod_deleter{&sp->c_handle});
+    if(!c_L)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     CHECK_HIPSOLVER_ERROR(sp->malloc_host(n));
-    int status = cholmod_analyze_ordering(c_A,
+    int status = cholmod_analyze_ordering(c_A.get(),
                                           ordering,
                                           (int*)c_L->Perm,
                                           nullptr,
@@ -578,6 +617,10 @@ try
                                           sp->hWork2,
                                           sp->hWork3,
                                           &sp->c_handle);
+    if(status != TRUE)
+    {
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
+    }
 
     std::vector<int> hIndA;
     sp->gen_sparsity_pattern(n,
@@ -669,10 +712,6 @@ try
                                                n,
                                                sp->rfinfo));
 
-    // free resources
-    cholmod_free_sparse(&c_A, &sp->c_handle);
-    cholmod_free_factor(&c_L, &sp->c_handle);
-
     return HIPSOLVER_STATUS_SUCCESS;
 }
 catch(...)
@@ -738,22 +777,28 @@ try
     sp->c_handle.method[0].ordering = ordering;
 
     // set up A
-    cholmod_sparse* c_A
-        = cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_PATTERN, &sp->c_handle);
+    cholmod_ptr<cholmod_sparse> c_A(
+        cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_PATTERN, &sp->c_handle),
+        cholmod_deleter{&sp->c_handle});
+    if(!c_A)
+        return HIPSOLVER_STATUS_ALLOC_FAILED;
     CHECK_HIP_ERROR(
         hipMemcpy(c_A->p, csrRowPtr, sizeof(rocblas_int) * (n + 1), hipMemcpyDeviceToHost));
     CHECK_HIP_ERROR(
         hipMemcpy(c_A->i, csrColInd, sizeof(rocblas_int) * nnzA, hipMemcpyDeviceToHost));
     sp->prep_input(indbase, n, nnzA, (int*)c_A->p, (int*)c_A->i, nullptr, nullptr);
 
-    if(tolerance > 0)
-        cholmod_drop(tolerance, c_A, &sp->c_handle);
+    if(tolerance > 0 && cholmod_drop(tolerance, c_A.get(), &sp->c_handle) != TRUE)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // factorize A (symbolic)
-    cholmod_factor* c_L = cholmod_analyze(c_A, &sp->c_handle);
+    cholmod_ptr<cholmod_factor> c_L(cholmod_analyze(c_A.get(), &sp->c_handle),
+                                    cholmod_deleter{&sp->c_handle});
+    if(!c_L)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     CHECK_HIPSOLVER_ERROR(sp->malloc_host(n));
-    int status = cholmod_analyze_ordering(c_A,
+    int status = cholmod_analyze_ordering(c_A.get(),
                                           ordering,
                                           (int*)c_L->Perm,
                                           nullptr,
@@ -764,6 +809,10 @@ try
                                           sp->hWork2,
                                           sp->hWork3,
                                           &sp->c_handle);
+    if(status != TRUE)
+    {
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
+    }
 
     std::vector<int> hIndA;
     sp->gen_sparsity_pattern(n,
@@ -854,10 +903,6 @@ try
                                                x,
                                                n,
                                                sp->rfinfo));
-
-    // free resources
-    cholmod_free_sparse(&c_A, &sp->c_handle);
-    cholmod_free_factor(&c_L, &sp->c_handle);
 
     return HIPSOLVER_STATUS_SUCCESS;
 }
@@ -964,49 +1009,49 @@ try
     }
 
     // set up A
-    float*          sngVal = (float*)malloc(sizeof(float) * nnzA);
-    cholmod_sparse* c_A
-        = cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_REAL, &sp->c_handle);
+    cholmod_ptr<cholmod_sparse> c_A(
+        cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_REAL, &sp->c_handle),
+        cholmod_deleter{&sp->c_handle});
+    if(!c_A)
+        return HIPSOLVER_STATUS_ALLOC_FAILED;
     memcpy(c_A->p, csrRowPtr, sizeof(rocblas_int) * (n + 1));
     memcpy(c_A->i, csrColInd, sizeof(rocblas_int) * nnzA);
     sp->prep_input(indbase, n, nnzA, (int*)c_A->p, (int*)c_A->i, (double*)c_A->x, (float*)csrVal);
-    free(sngVal);
 
-    if(tolerance > 0)
-        cholmod_drop(tolerance, c_A, &sp->c_handle);
+    if(tolerance > 0 && cholmod_drop(tolerance, c_A.get(), &sp->c_handle) != TRUE)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // factorize A
-    cholmod_factor* c_L    = cholmod_analyze(c_A, &sp->c_handle);
-    int             status = cholmod_factorize(c_A, c_L, &sp->c_handle);
+    cholmod_ptr<cholmod_factor> c_L(cholmod_analyze(c_A.get(), &sp->c_handle),
+                                    cholmod_deleter{&sp->c_handle});
+    if(!c_L)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
+    int status = cholmod_factorize(c_A.get(), c_L.get(), &sp->c_handle);
     if(status != TRUE)
     {
-        cholmod_free_sparse(&c_A, &sp->c_handle);
-        cholmod_free_factor(&c_L, &sp->c_handle);
         return HIPSOLVER_STATUS_INTERNAL_ERROR;
     }
     if(sp->c_handle.status == CHOLMOD_NOT_POSDEF)
     {
         *singularity = c_L->minor;
-        cholmod_free_sparse(&c_A, &sp->c_handle);
-        cholmod_free_factor(&c_L, &sp->c_handle);
         return HIPSOLVER_STATUS_SUCCESS;
     }
 
     // set up B
-    cholmod_dense* c_b = cholmod_allocate_dense(n, 1, n, CHOLMOD_REAL, &sp->c_handle);
+    cholmod_ptr<cholmod_dense> c_b(cholmod_allocate_dense(n, 1, n, CHOLMOD_REAL, &sp->c_handle),
+                                   cholmod_deleter{&sp->c_handle});
+    if(!c_b)
+        return HIPSOLVER_STATUS_ALLOC_FAILED;
     sp->prep_input(n, (double*)c_b->x, (float*)b);
 
     // solve for x
-    cholmod_dense* c_x = cholmod_solve(CHOLMOD_A, c_L, c_b, &sp->c_handle);
+    cholmod_ptr<cholmod_dense> c_x(cholmod_solve(CHOLMOD_A, c_L.get(), c_b.get(), &sp->c_handle),
+                                   cholmod_deleter{&sp->c_handle});
+    if(!c_x)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // copy back results
     sp->prep_output(n, (double*)c_x->x, (float*)x);
-
-    // free resources
-    cholmod_free_sparse(&c_A, &sp->c_handle);
-    cholmod_free_factor(&c_L, &sp->c_handle);
-    cholmod_free_dense(&c_b, &sp->c_handle);
-    cholmod_free_dense(&c_x, &sp->c_handle);
 
     return HIPSOLVER_STATUS_SUCCESS;
 }
@@ -1071,48 +1116,50 @@ try
     }
 
     // set up A
-    cholmod_sparse* c_A
-        = cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_REAL, &sp->c_handle);
+    cholmod_ptr<cholmod_sparse> c_A(
+        cholmod_allocate_sparse(n, n, nnzA, true, true, 1, CHOLMOD_REAL, &sp->c_handle),
+        cholmod_deleter{&sp->c_handle});
+    if(!c_A)
+        return HIPSOLVER_STATUS_ALLOC_FAILED;
     memcpy(c_A->p, csrRowPtr, sizeof(rocblas_int) * (n + 1));
     memcpy(c_A->i, csrColInd, sizeof(rocblas_int) * nnzA);
     memcpy(c_A->x, csrVal, sizeof(double) * nnzA);
     sp->prep_input(indbase, n, nnzA, (int*)c_A->p, (int*)c_A->i, (double*)c_A->x, nullptr);
 
-    if(tolerance > 0)
-        cholmod_drop(tolerance, c_A, &sp->c_handle);
+    if(tolerance > 0 && cholmod_drop(tolerance, c_A.get(), &sp->c_handle) != TRUE)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // factorize A
-    cholmod_factor* c_L    = cholmod_analyze(c_A, &sp->c_handle);
-    int             status = cholmod_factorize(c_A, c_L, &sp->c_handle);
+    cholmod_ptr<cholmod_factor> c_L(cholmod_analyze(c_A.get(), &sp->c_handle),
+                                    cholmod_deleter{&sp->c_handle});
+    if(!c_L)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
+    int status = cholmod_factorize(c_A.get(), c_L.get(), &sp->c_handle);
     if(status != TRUE)
     {
-        cholmod_free_sparse(&c_A, &sp->c_handle);
-        cholmod_free_factor(&c_L, &sp->c_handle);
         return HIPSOLVER_STATUS_INTERNAL_ERROR;
     }
     if(sp->c_handle.status == CHOLMOD_NOT_POSDEF)
     {
         *singularity = c_L->minor;
-        cholmod_free_sparse(&c_A, &sp->c_handle);
-        cholmod_free_factor(&c_L, &sp->c_handle);
         return HIPSOLVER_STATUS_SUCCESS;
     }
 
     // set up B
-    cholmod_dense* c_b = cholmod_allocate_dense(n, 1, n, CHOLMOD_REAL, &sp->c_handle);
+    cholmod_ptr<cholmod_dense> c_b(cholmod_allocate_dense(n, 1, n, CHOLMOD_REAL, &sp->c_handle),
+                                   cholmod_deleter{&sp->c_handle});
+    if(!c_b)
+        return HIPSOLVER_STATUS_ALLOC_FAILED;
     memcpy(c_b->x, b, sizeof(double) * n);
 
     // solve for x
-    cholmod_dense* c_x = cholmod_solve(CHOLMOD_A, c_L, c_b, &sp->c_handle);
+    cholmod_ptr<cholmod_dense> c_x(cholmod_solve(CHOLMOD_A, c_L.get(), c_b.get(), &sp->c_handle),
+                                   cholmod_deleter{&sp->c_handle});
+    if(!c_x)
+        return HIPSOLVER_STATUS_INTERNAL_ERROR;
 
     // copy back results
     memcpy((void*)x, c_x->x, sizeof(double) * n);
-
-    // free resources
-    cholmod_free_sparse(&c_A, &sp->c_handle);
-    cholmod_free_factor(&c_L, &sp->c_handle);
-    cholmod_free_dense(&c_b, &sp->c_handle);
-    cholmod_free_dense(&c_x, &sp->c_handle);
 
     return HIPSOLVER_STATUS_SUCCESS;
 }
