@@ -16,10 +16,15 @@ import os
 import re
 import yaml
 
-
 _REGEX_META = re.compile(r"[.*+?^${}()|[\]\\]")
 
 TIER_ORDER = ["quick", "standard", "comprehensive", "full"]
+
+# Exit status when the YAML or the command-line arguments are rejected: the project's
+# configuration is wrong and has to be fixed. TestCategories.cmake turns this status into a
+# configure error. Every other failure exits with 1 (missing or unreadable file, Python
+# errors) and stays a CMake warning.
+EXIT_INVALID_CONFIG = 2
 
 # Matches the test name in CTest add_test() invocations. Supports both
 # the short form `add_test(<name> <command> [args...])` and the long form
@@ -61,6 +66,32 @@ def scan_add_test_names(path):
     return names
 
 
+# The list-valued keys of a category and of a general_exclude section. Iterating a string
+# would read it one character at a time, and a number is not iterable.
+_CATEGORY_LIST_KEYS = (
+    "test_patterns",
+    "test_labels",
+    "exclude",
+    "labels",
+    "exclude_tests",
+)
+_SECTION_LIST_KEYS = ("test_patterns", "labels")
+
+
+def _list_value_errors(entries, keys, kind):
+    """Return one error per key whose value is not absent, null, an empty string or a list."""
+    errors = []
+    for name, config in entries.items():
+        for key in keys:
+            value = config.get(key)
+            if value is not None and value != "" and not isinstance(value, list):
+                errors.append(
+                    f"{kind} {name!r} {key}: must be a list, got "
+                    f"{type(value).__name__}: {value!r}"
+                )
+    return errors
+
+
 def parse_yaml(path):
     """Parse the test_categories YAML using PyYAML.
 
@@ -71,10 +102,21 @@ def parse_yaml(path):
     with open(path, "r") as f:
         data = yaml.safe_load(f)
 
+    if not isinstance(data, dict):
+        print(
+            f"Error: {path} must contain a mapping of test categories", file=sys.stderr
+        )
+        sys.exit(EXIT_INVALID_CONFIG)
+
     if "test_categories" in data and isinstance(data["test_categories"], dict):
         categories = data["test_categories"]
     else:
-        categories = data
+        # Flat form: every top-level key is a category, except the general_exclude
+        # section. Reading it as a category as well would make its own entries look like
+        # the list-valued keys of a category.
+        categories = {
+            key: value for key, value in data.items() if key != "general_exclude"
+        }
 
     for cat in categories:
         if not isinstance(categories[cat], dict):
@@ -99,6 +141,16 @@ def parse_yaml(path):
             else:
                 general_excludes[section].setdefault("test_patterns", [])
                 general_excludes[section].setdefault("labels", [])
+
+    errors = _list_value_errors(categories, _CATEGORY_LIST_KEYS, "category")
+    errors += _list_value_errors(
+        general_excludes, _SECTION_LIST_KEYS, "general_exclude"
+    )
+    if errors:
+        print(f"Error: {len(errors)} validation error(s) in {path}:", file=sys.stderr)
+        for msg in errors:
+            print(f"  - {msg}", file=sys.stderr)
+        sys.exit(EXIT_INVALID_CONFIG)
 
     return categories, general_excludes
 
@@ -505,27 +557,37 @@ def main():
         print(f"Error: {input_path} not found", file=sys.stderr)
         sys.exit(1)
 
-    categories, general_excludes = parse_yaml(input_path)
+    try:
+        categories, general_excludes = parse_yaml(input_path)
+    except yaml.YAMLError as e:
+        print(f"Error: Invalid YAML syntax in {input_path}: {e}", file=sys.stderr)
+        sys.exit(EXIT_INVALID_CONFIG)
 
     if args.print_categories:
         print(";".join(categories.keys()))
         return
 
-    if install_test_file and explicit_tests:
-        # Install-tree path. Emit `set_tests_properties()` lines with the
-        # final per-test label set precomputed in Python. ctest's script
-        # interpreter does not surface labels set via
-        # `set_property(TEST ...)` to `--print-labels` / `-L`, so the
-        # ordinary build-tree emission would be a silent no-op here.
-        cmake_code = generate_cmake_install(
-            categories, general_excludes, explicit_tests
-        )
-    else:
-        cmake_code = generate_cmake(categories, explicit_tests=explicit_tests)
-        if general_excludes:
-            cmake_code += generate_cmake_general_excludes(
-                general_excludes, explicit_tests=explicit_tests
+    try:
+        if install_test_file and explicit_tests:
+            # Install-tree path. Emit `set_tests_properties()` lines with the
+            # final per-test label set precomputed in Python. ctest's script
+            # interpreter does not surface labels set via
+            # `set_property(TEST ...)` to `--print-labels` / `-L`, so the
+            # ordinary build-tree emission would be a silent no-op here.
+            cmake_code = generate_cmake_install(
+                categories, general_excludes, explicit_tests
             )
+        else:
+            cmake_code = generate_cmake(categories, explicit_tests=explicit_tests)
+            if general_excludes:
+                cmake_code += generate_cmake_general_excludes(
+                    general_excludes, explicit_tests=explicit_tests
+                )
+    except re.error as e:
+        print(
+            f"Error: invalid regular expression in {input_path}: {e}", file=sys.stderr
+        )
+        sys.exit(EXIT_INVALID_CONFIG)
 
     # Print to stdout for CMake OUTPUT_VARIABLE capture
     print(cmake_code, end="")
