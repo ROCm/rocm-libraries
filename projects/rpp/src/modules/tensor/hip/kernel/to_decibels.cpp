@@ -177,17 +177,24 @@ __global__ void to_decibels_1d_hip_tensor(float* srcPtr, uint srcStride, float* 
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if (id_x >= srcDims[id_z].height) return;
+    int remaining = static_cast<int>(srcDims[id_z].height) - id_x;
+    if (remaining <= 0) return;
 
     uint srcIdx = (id_z * srcStride) + id_x;
     float inverseMagnitude = inverseMagnitudeTensor[id_z];
 
     d_float8 src_f8, dst_f8;
-    rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+    if (remaining >= 8)
+        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+    else
+        rpp_hip_load_n_and_unpack_to_float8(srcPtr + srcIdx, &src_f8, remaining);
     to_decibels_hip_compute(&src_f8, &dst_f8, minRatio, multiplier, inverseMagnitude);
 
     uint dstIdx = (id_z * dstStride) + id_x;
-    rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    if (remaining >= 8)
+        rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    else
+        rpp_hip_pack_float8_and_store_n(dstPtr + dstIdx, &dst_f8, remaining);
 }
 
 __global__ void to_decibels_2d_hip_tensor(float* srcPtr, uint2 srcStridesNH, float* dstPtr,
