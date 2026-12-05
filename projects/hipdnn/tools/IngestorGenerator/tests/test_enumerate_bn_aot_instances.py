@@ -23,7 +23,7 @@ import launch_surface  # noqa: E402
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
 _CONFIGS = Path(__file__).resolve().parent.parent / "configs"
-_COUNTS = {"infer": 47, "fwd_train": 189, "bwd": 296}
+_COUNTS = {"infer": 51, "fwd_train": 189, "bwd": 467}
 
 
 @pytest.fixture(scope="module", autouse=True)

@@ -32,7 +32,7 @@ from rocke.instances.common import batchnorm2d_ro as ro
 
 ARCH = "gfx950"
 OPS = bn.OPS
-_COUNTS = {"infer": 47, "fwd_train": 189, "bwd": 296}
+_COUNTS = {"infer": 51, "fwd_train": 189, "bwd": 467}
 _HELPERS = {"infer": 0, "fwd_train": 32, "bwd": 152}
 
 
@@ -230,18 +230,24 @@ def _dispatcher_name(spec) -> str:
     out = "f32" if spec.out_dtype == "fp32" else ""
     cand = spec.candidate()
     if fam in ("dyn", "flat", "bwd"):
-        # a request the candidate admits (the flat kernels split on H * W % vec)
+        # a request the candidate admits (the flat kernels split on H * W % vec; a
+        # register-cached backward kernel holds the channel; a fused-statistics one serves
+        # the backward without saved statistics)
         h, w = (1, spec.vec + 1) if fam == "flat" and not spec.aligned else (16, 16)
+        n = 8 * max(spec.n_groups, 1)
+        if spec.reg_chunks:
+            n, h, w = 1, 1, spec.vec
         req = bn._request(
             bn.BatchnormAotProblem(
                 {"infer": "infer", "train": "fwd_train", "bwd": "bwd"}[spec.mode],
                 "NCHW",
-                8 * max(spec.n_groups, 1),
+                n,
                 8 * max(spec.channels_per_block, 1),
                 h,
                 w,
                 spec.dtype,
                 spec.out_dtype,
+                saved=not spec.recompute_stats,
             ),
             ARCH,
         )
@@ -264,7 +270,15 @@ def test_labels_are_the_dispatchers_kernel_names(op, specs):
 def _kind_representatives(specs):
     seen = {}
     for spec in specs:
-        key = (spec.kernel_family, spec.mode, spec.role, spec.dtype, spec.out_dtype)
+        key = (
+            spec.kernel_family,
+            spec.mode,
+            spec.role,
+            spec.dtype,
+            spec.out_dtype,
+            bool(spec.reg_chunks),
+            spec.recompute_stats,
+        )
         seen.setdefault(key, spec)
     return list(seen.values())
 
@@ -272,9 +286,7 @@ def _kind_representatives(specs):
 def test_built_kernels_take_the_planned_arguments(op, specs):
     for spec in _kind_representatives(specs):
         names = bn.kernel_arg_names(spec)
-        assert (
-            names == bn.ARG_ORDER[(spec.kernel_family, spec.mode, spec.role)]
-        ), spec.label
+        assert names == bn.arg_order(spec), spec.label
         kernel = bn._construct(spec)
         assert kernel.name == spec.label
 
@@ -444,8 +456,7 @@ def test_plan_steps_bind_the_kernel_signatures(op, specs, planned):
         assert plan.launches == len(plan.steps) >= 1
         for step in plan.steps:
             kernel = listed[step.kernel]
-            order = bn.ARG_ORDER[(kernel.kernel_family, kernel.mode, kernel.role)]
-            assert tuple(a[0] for a in step.args) == order
+            assert tuple(a[0] for a in step.args) == bn.arg_order(kernel)
             assert all(a[1] in bn.ARG_KINDS for a in step.args)
             assert all(g > 0 for g in step.grid) and step.block > 0
             assert (
@@ -700,6 +711,8 @@ def test_backward_without_saved_statistics_is_the_recompute_plan(family):
             or spec.kernel_family != family
             or spec.dtype != "fp16"
             or spec.out_dtype != "same"
+            or spec.recompute_stats
+            or spec.reg_chunks
         ):
             continue
         problem = _problem("bwd", layout=layout, n=n, c=c, h=h, w=w, saved=False)
@@ -747,6 +760,60 @@ def test_backward_without_saved_statistics_is_the_recompute_plan(family):
         sargs = dict((n_, (k, v)) for n_, k, v in saved.steps[-1].args)
         assert sargs["Mean"] == ("buf", "saved_mean")
     assert seen, family
+
+
+def test_fused_statistics_backward_is_one_launch_without_saved_statistics():
+    """The fused kernels compute the statistics themselves: one launch, no workspace, the
+    pre-pass epsilon as an f32 literal; they refuse problems that carry saved statistics."""
+    problem = _problem("bwd", n=8, c=64, h=16, w=16, saved=False)
+    seen = 0
+    for spec in _bwd_specs():
+        if not spec.recompute_stats or spec.dtype != "fp16" or spec.out_dtype != "same":
+            continue
+        assert bn.stats_helpers(spec) == () and bn.helper_specs(spec) == ()
+        refused, why = bn.batchnorm_aot_plan(spec, replace(problem, saved=True))
+        assert refused is None and "saved statistics" in why
+        plan, why = bn.batchnorm_aot_plan(spec, problem)
+        if plan is None:
+            assert why == "channel does not fit the register cache", why
+            continue
+        seen += 1
+        assert plan.launches == 1 and plan.stats_launches == 0
+        assert plan.workspaces == () and plan.memsets == ()
+        args = dict((n_, (k, v)) for n_, k, v in plan.steps[0].args)
+        assert "Mean" not in args and "InvStd" not in args
+        assert args["eps"] == ("float", bn.BWD_RECOMPUTE_EPS)
+        assert plan.steps[0].grid == (problem.c // spec.channels_per_block, 1, 1)
+    assert seen
+
+
+def test_register_cached_backward_serves_saved_statistics_only():
+    """A register-cached kernel with saved-statistics arguments has no training twin: it serves
+    the backward with saved statistics when the channel fits its registers, and refuses the
+    backward without them (the fused kernels serve that)."""
+    small = _problem("bwd", n=4, c=64, h=16, w=16)
+    seen = 0
+    for spec in _bwd_specs():
+        if not spec.reg_chunks or spec.recompute_stats or spec.helper:
+            continue
+        if spec.dtype != "fp16" or spec.out_dtype != "same":
+            continue
+        cap = spec.reg_chunks * spec.block_size * spec.vec
+        assert bn.stats_helpers(spec) == ()
+        plan, why = bn.batchnorm_aot_plan(spec, small)
+        fits = small.n * small.h * small.w <= cap
+        assert (plan is not None) == fits, (spec.label, why)
+        if plan is not None:
+            seen += 1
+            assert plan.launches == 1 and plan.workspaces == ()
+            args = dict((n_, (k, v)) for n_, k, v in plan.steps[0].args)
+            assert args["Mean"] == ("buf", "saved_mean")
+        none, why = bn.batchnorm_aot_plan(spec, replace(small, saved=False))
+        assert none is None
+        assert why in (bn.REASON_NO_STATISTICS_KERNEL, "channel does not fit the register cache")
+        big = replace(small, n=cap // (small.h * small.w) + 1)
+        assert bn.batchnorm_aot_plan(spec, big)[0] is None
+    assert seen
 
 
 def test_read_once_plans_need_a_capacity_and_memset_the_exchange():

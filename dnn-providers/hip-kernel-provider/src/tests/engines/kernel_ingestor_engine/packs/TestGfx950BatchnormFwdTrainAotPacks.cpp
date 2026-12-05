@@ -536,7 +536,7 @@ TEST_F(TestGfx950BatchnormFwdTrainAotPacks, DeclaresTheConfiguredSdkVersion)
 
 TEST_F(TestGfx950BatchnormFwdTrainAotPacks, ExposesTheConfiguredKnobs)
 {
-    ASSERT_EQ(_set->engine.knobs.size(), 19U);
+    ASSERT_EQ(_set->engine.knobs.size(), 21U);
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "kernel_family"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "mode"),
@@ -574,6 +574,10 @@ TEST_F(TestGfx950BatchnormFwdTrainAotPacks, ExposesTheConfiguredKnobs)
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "slots"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "geom_rank"),
+              _set->engine.knobs.end());
+    EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "reg_chunks"),
+              _set->engine.knobs.end());
+    EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "recompute_stats"),
               _set->engine.knobs.end());
 }
 

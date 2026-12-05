@@ -859,22 +859,29 @@ TEST(TestGfx950BatchnormAotKernelMatcher, ABackwardInstanceNeedsItsHelpersInItsO
 {
     const ResidentCtas capacity(2048);
     // The fp16 backward catalog without its helpers: no primary that launches one serves.
+    // The fused-statistics kernels launch none, so they still serve.
     auto kernels = catalogPack<BwdVectors>(BWD, "fp16", 0x40);
     std::vector<KernelDefinition> primaries;
+    std::vector<KernelDefinition> fused;
     for(const auto& kernel : kernels)
     {
         if(std::get<int64_t>(kernel.metadata.at("helper")) == 0)
         {
-            primaries.push_back(kernel);
+            (std::get<int64_t>(kernel.metadata.at("recompute_stats")) != 0 ? fused : primaries)
+                .push_back(kernel);
         }
     }
+    ASSERT_FALSE(fused.empty());
     kie::registerNativeIngestorSymbols();
     const auto prepareFn = KernelPrepareRegistry::tryResolve(std::string(BWD.kernelMatcher));
-    for(auto& kernel : primaries)
+    for(auto* group : {&primaries, &fused})
     {
-        kernel.packId[0] = 0x41;
-        kernel.prepared = prepareFn(kernel);
-        kernel.preparedBy = prepareFn;
+        for(auto& kernel : *group)
+        {
+            kernel.packId[0] = 0x41;
+            kernel.prepared = prepareFn(kernel);
+            kernel.preparedBy = prepareFn;
+        }
     }
     auto p = problem(bn::Op::BWD);
     p.saved = false;
@@ -891,6 +898,12 @@ TEST(TestGfx950BatchnormAotKernelMatcher, ABackwardInstanceNeedsItsHelpersInItsO
     {
         EXPECT_FALSE(matchesKernel(BWD, fixture.context(), kernel, *bound)) << kernel.name;
     }
+    size_t fusedServing = 0;
+    for(const auto& kernel : fused)
+    {
+        fusedServing += matchesKernel(BWD, fixture.context(), kernel, *bound) ? 1U : 0U;
+    }
+    EXPECT_GT(fusedServing, 0U);
 }
 
 /// workspaceBytes() follows the plan; a kernel without a plan needs none and prepare()
@@ -1173,18 +1186,27 @@ void expectEveryPrimaryServesSomeProblem(const PackSymbols& pack,
                             p.statForm = op == bn::Op::INFER ? bn::StatForm::INV_VAR
                                                              : bn::StatForm::VAR_EPS;
                             p.running = false;
-                            p.saved = op != bn::Op::BWD || (n % 2 == 0);
+                            p.saved = true;
                             if(!bn::problemRefusal(p).empty())
                             {
                                 continue;
                             }
-                            const auto fixture = fixtureOf(graphOf(p));
-                            for(const auto& kernel :
-                                loaded.manager->unsortedCatalog(fixture.context()).entries)
+                            // The backward both with and without saved statistics.
+                            for(const bool saved : {true, false})
                             {
-                                EXPECT_EQ(loaded.helpers.count(kernel->name), 0U)
-                                    << kernel->name << " is a helper offered as a candidate";
-                                reached.insert(kernel->name);
+                                if(!saved && op != bn::Op::BWD)
+                                {
+                                    continue;
+                                }
+                                p.saved = saved;
+                                const auto fixture = fixtureOf(graphOf(p));
+                                for(const auto& kernel :
+                                    loaded.manager->unsortedCatalog(fixture.context()).entries)
+                                {
+                                    EXPECT_EQ(loaded.helpers.count(kernel->name), 0U)
+                                        << kernel->name << " is a helper offered as a candidate";
+                                    reached.insert(kernel->name);
+                                }
                             }
                         }
                     }

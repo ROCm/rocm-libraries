@@ -76,7 +76,7 @@ constexpr std::array<const char*, 3> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_batchnorm_infer_aot_fp16",
     "hipkernel:gfx950_batchnorm_infer_aot_fp32",
 };
-constexpr std::array<const char*, 97> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 101> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_infer_aot_bf16_039b496bfa304213634da519f89937edebdb6cea",
     "gfx950_batchnorm_infer_aot_bf16_0b2b4ee5904026a93a1e88801af61224e81d5cd5",
     "gfx950_batchnorm_infer_aot_bf16_0fe9f693c504e3c5de10f05a783187c6b2c4e603",
@@ -162,6 +162,7 @@ constexpr std::array<const char*, 97> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_infer_aot_fp32_449212457a8a42840e5cfe648369b626ec2e03f9",
     "gfx950_batchnorm_infer_aot_fp32_57819223aefe702b868ee396e0b847687a235aaf",
     "gfx950_batchnorm_infer_aot_fp32_5796d83145ddbfb5ce35fed0177bedf624637a55",
+    "gfx950_batchnorm_infer_aot_fp32_62352a7c66cd67d2bed7630818bfdfdd009715c1",
     "gfx950_batchnorm_infer_aot_fp32_6590bf22efa9f573a1ff24c92bfda80eb05b715a",
     "gfx950_batchnorm_infer_aot_fp32_68d31bc5e75722abb28cd958b779fc3ef2552c96",
     "gfx950_batchnorm_infer_aot_fp32_7203f64734f13d887bcc4251d825e1a554e93bf0",
@@ -172,7 +173,10 @@ constexpr std::array<const char*, 97> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_infer_aot_fp32_97c20204fad0f061dfa310764ef984c99ec32d4d",
     "gfx950_batchnorm_infer_aot_fp32_98e542f4ba616995d5ce0d32cbc92b492e101940",
     "gfx950_batchnorm_infer_aot_fp32_a88314ddc2105ca062f621bd2d37d410be68abb6",
+    "gfx950_batchnorm_infer_aot_fp32_aadc37f980aa7ca6dc132ed152c9569efc44d5b5",
+    "gfx950_batchnorm_infer_aot_fp32_af02f8f8f9d553b2b3690315af13bd19f7399366",
     "gfx950_batchnorm_infer_aot_fp32_b057486b2243166fbb3854a7eb5c17437d33df66",
+    "gfx950_batchnorm_infer_aot_fp32_b6a18b76b53c9bdc74d6b25af26cf56fd2f00e93",
     "gfx950_batchnorm_infer_aot_fp32_e598ec6fc6b28802acf98baac214cd0d755f148b",
 };
 // clang-format on
@@ -298,7 +302,7 @@ TEST_F(TestGfx950BatchnormInferAotPacks, DeclaresTheConfiguredSdkVersion)
 
 TEST_F(TestGfx950BatchnormInferAotPacks, ExposesTheConfiguredKnobs)
 {
-    ASSERT_EQ(_set->engine.knobs.size(), 19U);
+    ASSERT_EQ(_set->engine.knobs.size(), 21U);
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "kernel_family"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "mode"),
@@ -336,6 +340,10 @@ TEST_F(TestGfx950BatchnormInferAotPacks, ExposesTheConfiguredKnobs)
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "slots"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "geom_rank"),
+              _set->engine.knobs.end());
+    EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "reg_chunks"),
+              _set->engine.knobs.end());
+    EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "recompute_stats"),
               _set->engine.knobs.end());
 }
 
