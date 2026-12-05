@@ -103,6 +103,16 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace `miopenFindSolutions` allocates when no workspace is preallocated, so it can now
   return GEMM solutions for dilated problems. When free memory cannot be read, no dilated GEMM
   workspace is reported.
+* [Conv] Fixed out-of-memory failures from the `GemmFwdRest` workspace on large 2D and 3D NCHW
+  problems. The solver built the Im2Col of the whole output, so its workspace grew with the output
+  (4.5 GiB for a 1024x1024 bf16 3x3 VAE decoder layer, 14.3 GiB for an fp32 3D VAE encoder tile),
+  and callers that allocate the reported size, such as PyTorch, ran out of memory. When the full
+  Im2Col exceeds `MIOPEN_DEBUG_CONV_GEMM_FWD_REST_CHUNK_MAX_BYTES` (default 512 MiB), the solver
+  now runs Im2Col and GEMM in pieces of the output (depth slices, rows, or columns of one row,
+  e.g. Conv1d) and reports one piece as its workspace. This also lets dilated problems whose full
+  Im2Col exceeds the free-memory budget use `GemmFwdRest` instead of the naive solver. Results
+  differ from the unsplit path only in GEMM accumulation order. Set the variable to 0 to disable
+  splitting.
 * [Conv] Fixed the default kernel pick on gfx950 for FP16 and BF16 3D forward convolutions with
   input depth of at least 3 and input width of at least 256 (for example Wan VAE layers). A
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for
