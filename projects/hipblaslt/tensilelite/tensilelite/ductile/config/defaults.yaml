@@ -14,6 +14,11 @@ log_file: optimization.log
 weights: null
 weight_beta: 0.25 # Beta parameter for weight transformation: w = exp(-beta * (w - w.min()))
 n_elements_to_validate: 0
+seeds: null # Known kernels for the first generation: {parameter: value} dicts; the search space is widened to hold them
+seed_tile_params: [] # Parameters whose seed values are offered only on the seed's MatrixInstruction group entry
+rerank:
+  top_k: 0 # Above 1: measure this many of the best distinct candidates again and let that run pick the winner
+  global_parameters: {} # GlobalParameters for that run, e.g. {EnqueuesPerSync: 2000, NumWarmups: 200}
 survival:
   name: fitness
 #  ratio: 1.0 # TODO

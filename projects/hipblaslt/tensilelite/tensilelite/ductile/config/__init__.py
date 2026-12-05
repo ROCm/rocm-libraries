@@ -1,5 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+import copy
 from types import MappingProxyType
 
 import yaml
@@ -17,7 +18,7 @@ def deep_update(base: dict, override: dict) -> dict:
 
 
 def update(cfg):
-    defaults = dict(DEFAULTS)
+    defaults = copy.deepcopy(dict(DEFAULTS))
     return deep_update(defaults, cfg)
 
 
