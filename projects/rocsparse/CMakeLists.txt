@@ -73,6 +73,7 @@ endif()
 
 # Build options
 option(BUILD_SHARED_LIBS "Build rocSPARSE as a shared library" ON)
+option(ROCSPARSE_STRIP_SYMBOLS "Strip host symbols from the Linux Release shared library" ON)
 option(BUILD_CLIENTS_TESTS "Build tests (requires googletest)" OFF)
 option(BUILD_CLIENTS_BENCHMARKS "Build benchmarks" OFF)
 option(BUILD_CLIENTS_SAMPLES "Build examples" OFF)

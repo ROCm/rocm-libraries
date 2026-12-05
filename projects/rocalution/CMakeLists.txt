@@ -69,6 +69,7 @@ set(CMAKE_HIP_EXTENSIONS OFF)
 
 # Build options
 option(BUILD_SHARED_LIBS "Build rocALUTION as a shared library" ON)
+option(ROCALUTION_STRIP_SYMBOLS "Strip host symbols from the Linux Release shared libraries" ON)
 option(BUILD_CLIENTS_TESTS "Build tests (requires googletest)" OFF)
 option(BUILD_CLIENTS_BENCHMARKS "Build benchmarks (requires boost)" OFF)
 option(BUILD_CLIENTS_SAMPLES "Build examples" ON)

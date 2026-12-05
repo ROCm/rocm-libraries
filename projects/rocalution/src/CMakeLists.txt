@@ -249,6 +249,13 @@ if(SUPPORT_HIP)
   target_link_libraries(rocalution PRIVATE rocalution_hip hip::host)
 endif()
 
+if(ROCALUTION_STRIP_SYMBOLS AND BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(rocalution PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
+  if(SUPPORT_HIP)
+    target_link_options(rocalution_hip PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
+  endif()
+endif()
+
 set_target_properties(rocalution PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/staging")
 
 if(WIN32 AND BUILD_CLIENTS AND BUILD_SHARED_LIBS)
