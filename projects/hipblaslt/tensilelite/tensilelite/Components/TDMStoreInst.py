@@ -245,8 +245,6 @@ def tdmStoreWorkspaceBypassReason(state):
     write them. tensor_store_from_lds writes them as streaming traffic that does not stay in L2, whatever cache hint
     the store carries, so that read-back goes to memory; buffer_store with the default temporal hint leaves them in L2,
     where the read-back hits.
-  - AdaptiveGemmGSUA: its GSU>1 pass picks MultipleBuffer or MultipleBufferSingleKernel at run time, so it also holds
-    the MultipleBufferSingleKernel store above, while the block is built for a pass that is a MultipleBuffer slice.
   - The copy of a StreamK kernel with another GlobalSplitUAlgorithm or with AdaptiveGemmGSUA is not a MultipleBuffer
     slice, which is what the block stores for the copy.
   - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
@@ -263,6 +261,12 @@ def tdmStoreWorkspaceBypassReason(state):
   converting them, and its staging, pad and descriptors take their element size as those of D do: every compute type
   TDMStoreInst admits has 4-byte (fp32, int32), 8-byte (fp64, complex float) or 16-byte (complex double) partials, and
   a 16-byte element is two 8-byte data_size units. The PostGSU kernel reads the workspace in the compute type.
+
+  AdaptiveGemmGSUA keeps no workspace on buffer_store either. Its GSU>1 pass holds the store of each algorithm it picks
+  at run time, MB and MBSK, and globalWriteElements sets _GlobalAccumulation to that algorithm for each, so the block
+  takes the MultipleBuffer slice of MB (storesWorkspace) after its own register check, while the slots of MBSK keep
+  buffer_store as above. The LDS degradation and the occupancy guard decide for the MB store alone: MBSK stages no
+  workspace tile.
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
   tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
@@ -287,8 +291,6 @@ def tdmStoreWorkspaceBypassReason(state):
       % state["GlobalSplitUAlgorithm"]
   elif state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
     return "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back by the reducing workgroup hits in L2"
-  elif state["AdaptiveGemmGSUA"]:
-    return "the GSU>1 pass of AdaptiveGemmGSUA picks MultipleBufferSingleKernel at run time as well"
   return None
 
 

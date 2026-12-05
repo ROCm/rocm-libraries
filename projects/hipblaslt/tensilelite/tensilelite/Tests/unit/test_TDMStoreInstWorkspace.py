@@ -90,7 +90,6 @@ _MBSK = "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back
   ({"GlobalSplitUAlgorithm": "AtomicDest"}, _ATOMIC % "AtomicDest"),
   ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
   ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
-  ({"AdaptiveGemmGSUA": 1}, "the GSU>1 pass of AdaptiveGemmGSUA picks MultipleBufferSingleKernel at run time as well"),
 ])
 def test_bypasses_what_it_does_not_cover(overrides, reason):
   """Every workspace write the block does not take keeps buffer_store with the reason, while TDMStoreInst still takes
@@ -112,6 +111,30 @@ def test_every_admitted_compute_type_leaves_the_workspace_to_the_block(ct):
   """The block moves the bits of the partials and takes their element size, so int32, fp64, complex float and complex
   double workspaces go through it like an fp32 one."""
   assert tdmStoreWorkspaceBypassReason(_inst(DestDataType=DataType(ct), ComputeDataType=DataType(ct))) is None
+
+
+def test_adaptive_gemm_gsua_leaves_its_mb_workspace_to_the_block():
+  """AdaptiveGemmGSUA holds the MultipleBuffer and the MultipleBufferSingleKernel store of its GSU>1 pass: the block
+  takes the first, and the accumulation of each store, not a bypass of the kernel, keeps the second on buffer_store."""
+  assert tdmStoreWorkspaceBypassReason(_inst(AdaptiveGemmGSUA=1)) is None
+
+
+# A buffer_store of an MBSK slot of an AdaptiveGemmGSUA kernel, which goes to SrdTD.
+_TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
+
+
+def test_adaptive_gemm_gsua_stores_its_mb_workspace_through_tdm(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """AdaptiveGemmGSUA picks MultipleBuffer or MultipleBufferSingleKernel for its GSU>1 pass at run time and holds the
+  store of each. The block takes the MultipleBuffer slice: MB is one TDM block in place of its cascade, while the
+  MultipleBufferSingleKernel slots of MBSK keep buffer_store, whose read-back hits in L2."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer",
+                       AdaptiveGemmGSUA=1)
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  stores = _stores(asm)
+  mb = stores[("MB", "0")]
+  assert len(mb["then"]) == 1 and mb["tdm"] == mb["then"], mb
+  assert not mb["nonEdge"] and not mb["buffer"], mb
+  assert ("MBSK", "0") in stores and stores[("MBSK", "0")]["stores"] and _TD_STORE.search(asm), sorted(stores)
 
 
 def test_a_complex_double_workspace_goes_through_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -275,7 +298,6 @@ def test_a_static_gsu_multiple_buffer_without_its_workspace_on_tdm_stores_d_thro
 _KEPT_ON_BUFFER_STORE = {
   "single_buffer": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "SingleBuffer"},
   "mbsk": {"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "MultipleBufferSingleKernel", "MbskPrefetchMethod": 0},
-  "adaptive_gemm_gsua": {"GlobalSplitU": -1, "AdaptiveGemmGSUA": 1},
   "streamk_compact_loop_store": {"StreamK": 3, "CompactLoopStore": True, "mi": _MT128},
 }
 
