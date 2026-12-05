@@ -11,7 +11,8 @@ Subcommands for collection, training, evaluation and descriptor installation:
     promote             install that pair into a descriptor tree and point a UED at it
     generate            graph corpus -> public collection -> train/evaluate/promote
     feature-search      training rows -> a searched feature recipe (recipe.json)
-    restamp             re-stamp an L1 model's selector revision, when provably still valid
+    restamp             re-stamp a model's selector and feature semantics revisions, when
+                        provably still valid (or --force --reason, as a last resort)
 
 Collect, train and install:
 
@@ -252,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
 
     restamp = subparsers.add_parser(
         "restamp",
-        help="re-stamp an L1 model's selector_revision, only with proof it still applies",
+        help="re-stamp a model's selector_revision and feature_semantics_revision, only "
+        "with proof they still apply (or --force --reason)",
     )
     add_restamp_arguments(restamp)
 

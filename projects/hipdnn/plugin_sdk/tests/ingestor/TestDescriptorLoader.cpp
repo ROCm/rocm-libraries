@@ -426,9 +426,11 @@ nlohmann::json provenanceOf(Documents& documents)
             matchers.push_back(dependency(document.body));
         }
     }
-    return {{"ued", dependency(documentOfType(documents, ".ued.json"))},
-            {"kmd", dependency(documentOfType(documents, ".kmd.json"))},
-            {"umd", std::move(matchers)}};
+    return {
+        {"ued", dependency(documentOfType(documents, ".ued.json"))},
+        {"kmd", dependency(documentOfType(documents, ".kmd.json"))},
+        {"umd", std::move(matchers)},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
 }
 
 int64_t firstBlockSize(const DescriptorSet& set, const std::string& arch = "gfx942")
@@ -504,7 +506,10 @@ nlohmann::json declaredL1Document(const std::string& id,
             {"features_hash", hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature)},
             {"objective", objectiveFor(metric)},
             {"score", {{"metric", metric}, {"calibrated", true}, {"transform", "log1p"}}},
-            {"trained_against", {{"selector_revision", selectorRevision}}}};
+            {"trained_against",
+             {{"selector_revision", selectorRevision},
+              {"feature_semantics_revision",
+               hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}}}};
 }
 
 /// An opaque engine's compiled-in declaration. A repeated arch lists a second id, one per
@@ -3207,6 +3212,10 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionTrainedOnOtherFeatureSemantic
         {
             document["trained_against"]["feature_semantics_revision"] = *revision;
         }
+        else
+        {
+            document["trained_against"].erase("feature_semantics_revision");
+        }
         return document;
     };
     const auto currentId = testUuid('f', '1');
@@ -3262,6 +3271,10 @@ Documents featureSemanticsDocuments(const std::string& engineName, std::optional
     if(revision.has_value())
     {
         provenance["feature_semantics_revision"] = *revision;
+    }
+    else
+    {
+        provenance.erase("feature_semantics_revision");
     }
     auto& ranker = documentOfType(documents, ".uhd.json");
     ranker["adapter"] = "tree_data";
@@ -6816,8 +6829,10 @@ nlohmann::json trainedAgainstWithoutKmd(Documents& documents)
             matchers.push_back(dependencyOf(document.body));
         }
     }
-    return nlohmann::json{{"ued", dependencyOf(documentOfType(documents, ".ued.json"))},
-                          {"umd", matchers}};
+    return nlohmann::json{
+        {"ued", dependencyOf(documentOfType(documents, ".ued.json"))},
+        {"umd", matchers},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
 }
 
 nlohmann::json kmdsOf(Documents& documents, const std::vector<std::pair<std::string, int>>& slots)
