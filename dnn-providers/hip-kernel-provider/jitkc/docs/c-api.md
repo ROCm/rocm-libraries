@@ -211,8 +211,9 @@ jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
   `gfx12-generic`, `gfx9-4-generic`). `jitkcTargetFactsJson(target)` returns the facts jitkc uses for a
   target, or `NULL` if it does not support it. A HIP device reports its processor in `gcnArchName`, followed by
   feature flags such as `:xnack-`; strip them.
-- **Emit** keeps intermediate text in the artifact: the BIR, the optimized LLVM IR, or the disassembly. Read it
-  with `jitkcArtifactText(art, "bir" | "llvm" | "isa")`. Compiles that emit text bypass the in-process cache.
+- **Emit** keeps intermediate text in the artifact: the BIR, the optimized LLVM IR, or the ISA (the code
+  object's code; `docs/cli.md`, `--emit`). Read it with `jitkcArtifactText(art, "bir" | "llvm" | "isa")`. Compiles
+  that emit text bypass the in-process cache; the text never changes the code object or its key.
 - **Fusion request.** Kernels declare *hooks* in their descriptor: points where pointwise operations may be
   applied to an input after it is loaded (prologues) or to an output before it is stored (epilogues). A fusion
   request attaches a chain of operations to a hook and may add parameters. For example, on `vector_add`'s

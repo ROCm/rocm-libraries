@@ -165,6 +165,7 @@ set(JITKC_COMPILER_SOURCES
   src/codegen/llvm_emit.cpp
   src/codegen/backend.cpp
   src/codegen/amdgpu_metadata.cpp
+  src/codegen/isa_text.cpp
   src/codegen/toolchain.cpp)
 
 # jkl: the kernel language interpreter (src/jkl, kb/language/jkl.md), linked into the compiler library.

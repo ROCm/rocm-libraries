@@ -405,5 +405,86 @@ check(
     consts or r.stdout[:300] + r.stderr[:300],
 )
 
+# --- --emit isa is a side output (src/codegen/isa_text.h): the same code object, key and cache with and without
+# it. The .s is LLVM's listing when that is the code object's code instruction for instruction, else the code
+# object disassembled (JITKC_ISA_DISASSEMBLE=1 asks for the disassembly)
+sys.path.insert(0, os.path.join(B, "kb", "tools"))
+import isa_stats  # noqa: E402
+
+
+def cache_state(d):
+    return sorted((n, open(os.path.join(d, n), "rb").read()) for n in os.listdir(d))
+
+
+for c, t, disasm in (
+    ("ok", "gfx942", False),
+    ("ok", "gfx1151", False),
+    ("std_import", "gfx942", False),
+    ("ok", "gfx942", True),
+    ("ok", "gfx1151", True),
+):
+    tag = "%s-%s-%d" % (c, t, disasm)
+    cache, empty = (
+        os.path.join(tmp, "isa-%s-%s" % (w, tag)) for w in ("cache", "empty")
+    )
+    os.makedirs(cache)
+    os.makedirs(empty)
+    got = []
+    for name, extra in (
+        ("plain", ("--cache", cache)),
+        ("emit", ("--emit", "isa", "--cache", cache)),
+        ("fresh", ("--emit", "isa", "--cache", empty)),
+    ):
+        o = os.path.join(tmp, "isa-%s-%s" % (name, tag))
+        before = cache_state(cache)
+        r = subprocess.run(
+            [JITKC, "compile", DESC, "--target", t, "--knob", "case=" + c, "-o", o]
+            + list(extra),
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, JITKC_ISA_DISASSEMBLE="1" if disasm else "0"),
+        )
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = {"ok": False, "raw": r.stdout[:300] + r.stderr[:300]}
+        co = open(o + ".co", "rb").read() if os.path.exists(o + ".co") else b""
+        got.append((j, co, o + ".s", before, cache_state(cache)))
+    (jp, cop, _, _, after_plain), (je, coe, s_path, before_emit, after_emit) = got[:2]
+    jf, cof = got[2][:2]
+    what = "%s %s%s" % (c, t, " disassembly" if disasm else "")
+    check(
+        "isa side output: %s: same code object, key and cache" % what,
+        jp.get("ok") is True
+        and je.get("ok") is True
+        and jf.get("ok") is True
+        and len(cop) > 0
+        and cop == coe == cof
+        and jp.get("key") == je.get("key") == jf.get("key")
+        and after_plain == before_emit == after_emit
+        and cache_state(empty) == [],
+        (jp.get("key"), je.get("key"), len(cop), len(coe), len(cof)),
+    )
+    text = open(s_path).read() if os.path.exists(s_path) else ""
+    first = text.split("\n", 1)[0]
+    k = (isa_stats.parse(s_path) if text else {}).get("lang", {})
+    vgpr = je.get("resources", {}).get("vgpr")
+    if disasm:
+        ok = (
+            first.startswith("; jitkc: the shipped code object, disassembled")
+            and "\nlang:\n" in text
+            and ("; NumVgprs: %s" % vgpr) in text
+            and k.get("resources", {}).get("vgpr") == vgpr
+            and (c != "ok" or ("\n__jitkc_fn_sq:\n" in text and "s_swappc" in text))
+        )
+    else:
+        ok = first.startswith("; jitkc: LLVM's listing") and "checked against" in first
+    check(
+        "isa side output: %s: the %s"
+        % (what, "disassembly" if disasm else "checked listing"),
+        ok and k.get("totals", {}).get("instructions", 0) > 0,
+        first[:300],
+    )
+
 print("%d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

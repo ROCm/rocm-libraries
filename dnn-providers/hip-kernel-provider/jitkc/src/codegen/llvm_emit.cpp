@@ -3,6 +3,7 @@
 // Lowers BIR to an in-memory LLVM module through the LLVM-C API. Nothing here builds IR text.
 #include "codegen/backend.h"
 #include "codegen/codegen.h"
+#include "codegen/isa_text.h"
 #include "core/env.h"
 #include "core/phase.h"
 #include "desc/descriptor.h"
@@ -33,6 +34,7 @@ void LLVMInitializeAMDGPUTarget(void);
 void LLVMInitializeAMDGPUTargetMC(void);
 void LLVMInitializeAMDGPUAsmPrinter(void);
 void LLVMInitializeAMDGPUAsmParser(void);
+void LLVMInitializeAMDGPUDisassembler(void);
 }
 
 namespace jitkc::codegen
@@ -73,6 +75,8 @@ void initTargets()
         // this streamer because we don't have an asm parser for this target"). clang/comgr
         // initialize it too.
         LLVMInitializeAMDGPUAsmParser();
+        // The ISA side output (isa_text.h) checks the listing against the code object's disassembly.
+        LLVMInitializeAMDGPUDisassembler();
     });
 }
 
@@ -1878,6 +1882,18 @@ std::string compile(const ir::Kernel& k, const Options& opts, Output& out)
     const auto t0 = std::chrono::steady_clock::now();
     std::string e = backend::linkAndReadMetadata(opts.target, out);
     out.linkMs = msSince(t0);
+    if(e.empty() && opts.keepIsa)
+    {
+        // A side output, made from the final code object: nothing here feeds the object, its key or
+        // a cache entry (isa_text.h).
+        std::string cpu;
+        if(e = desc::parseTargetFeatures(opts.target, &cpu, nullptr); e.empty())
+        {
+            setPhase("ISA text");
+            e = isa::sideOutput(
+                out.codeObject, backend::targetTriple(cpu), cpu, out.metadataJson, out.isa);
+        }
+    }
     return e;
 }
 
