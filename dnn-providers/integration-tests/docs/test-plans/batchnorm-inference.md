@@ -3,7 +3,8 @@
 > **Status: draft for review (ALMIOPEN-2903).** This plan has not been reviewed yet. The plan
 > module and the generator exist, the bundles of every level are generated from them, and the
 > case counts in §4.1 are the generator's `--report`. Every level ran on gfx1030 with both engines
-> and its claims are harvested for gfx1030 only (§4.5). No golden data exists yet (§5). Engine
+> (§4.5) and in TheRock CI on seven more architectures (§9.1); the claims of both are harvested.
+> No golden data exists yet (§5). Engine
 > behaviour was audited on `develop` at `023e6534122`, after `HIP_MLOPS_ENGINE` was replaced by
 > `hipkernel:BatchnormInference` (#16796).
 
@@ -427,7 +428,7 @@ probe of a feature from any level.
 | Elements per case | quick ≤ 16K; PR ≤ 262K (M7); nightly ≤ 6.4M (M1, M2); full ≤ 25.7M (X1, X2), plus X3 at 2.1G |
 | Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes, so X shapes must find a GPU reference. |
 | Compile | Paid once per unique shape on a cold cache: `hipkernel:BatchnormInference` takes about 1.7 s per new shape on gfx1030 (§4.5). The other architectures are not timed yet (I9). |
-| Device memory | X3's x and y are about 8.6 GB in fp16. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does; X3 asks for 16,385 MB, so it skips on 16 GB cards. |
+| Device memory | X3's x and y are about 8.6 GB in fp16. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does; X3 asks for 16,385 MB, so it skips on 16 GB cards. On gfx1151, whose GPU shares system memory, the guard does not skip X3, and the test process was killed while running it (§9.1, finding 4). |
 
 ### 4.5 Measured run
 
@@ -456,7 +457,7 @@ Seconds are the gtest total for the level's two directories.
 - The claims of all four levels were harvested from this run for gfx1030 Linux (2,062 cells, claim
   cases only) and enforced on a second run of quick and PR: no claim failure, nothing unclaimed.
   The claims of the captured sweeps spanned gfx90a, gfx942, gfx950, gfx1030, gfx1100, gfx1101,
-  gfx1150, gfx1151, gfx1200 and gfx1201; the other architectures are harvested from CI runs (I9).
+  gfx1150, gfx1151, gfx1200 and gfx1201; the other architectures are harvested from CI (§9.1).
 
 The captured sweeps this plan replaces are green: TheRock's nightly test run on gfx94X of
 2026-11-19 ([rockrel run 44450853090](https://github.com/ROCm/rockrel/actions/runs/44450853090),
@@ -556,7 +557,7 @@ ids are those of RFC 0022 §15.
 |---|---|---|---|
 | F1 rank 3 and rank 6 on the CPU reference | The document lists 4D and 5D layouts only; the plan builder accepts any rank ≥ 2 and indexes the statistics by `(0, c)`. | Confirm on a 1D bundle, then fix the document or the builder. | I6 |
 | F11 64-bit indexing | Not checked whether the GPU reference kernel indexes with 64 bits; in CI the X3 cases were verified by the CPU reference (§9.1). | Read `GpuFpReferenceBatchnorm::fwdInference`; fix if needed. | I6 |
-| F11 on `hipkernel:BatchnormInference` | `HIP_MLOPS_ENGINE` accepted X3, then failed to finalize a plan (`engine -247`) instead of declining (§9.1). Its replacement runs the same kernels and has not run X3 yet: gfx1030 has too little memory. | An engine fix: decline graphs above 2³¹ elements, or index with 64 bits. | — |
+| F11 on `hipkernel:BatchnormInference` | `HIP_MLOPS_ENGINE` accepted X3, then failed to finalize a plan (`engine -247`) instead of declining (§9.1). Its replacement declines X3 on every architecture CI ran (§9.1, finding 2), so X3 is claimed on MIOpen only. | None while the engine declines; 64-bit indexing in the engine would make X3 a claim there. | — |
 | F13 fp16 tolerance on gfx942 and gfx950 | Three fp16 claim cases differ from the GPU reference by one fp16 ULP, beyond the static tolerance (§9.1). | A tolerance decision in review: calibrated overrides in the engine TOMLs, or the dynamic inference tolerance. | — |
 | F12 statistic rank below x rank | Both references index the statistics through their own dims and strides; not checked with `[1, C]` against a rank-4 x. | Confirm both references before the probe can pass. | I6 |
 | F16 fp16 and bf16 compute | Only the CPU reference registers these signatures. | Add them to the GPU registry, or accept the CPU cost. | I6 |
@@ -628,6 +629,7 @@ The findings below come from these runs and baselines.
 | Code baseline | `origin/develop` at `94a668bfbfd`: the 462 captured cases of §4.6. |
 | CI baseline | [Run 45343234841](https://github.com/ROCm/rocm-libraries/actions/runs/45343234841) on commit `80255e5dda1` (Linux gfx94X, gfx950): the captured cases plus the first 5 plan cases. |
 | Full-level run | [Run 46904271717](https://github.com/ROCm/rocm-libraries/actions/runs/46904271717) on commit `82213bd0f8b` (dispatch; Linux gfx94X, gfx950, Windows gfx110X), `pr_labels=test:miopenprovider,test:hipkernelprovider,test_filter:full`, reusing the build of run 46665136062. `ctest -L ^full$` runs all four levels. |
+| Rebased full-level run | [Run 47539328771](https://github.com/ROCm/rocm-libraries/actions/runs/47539328771) on commit `6c4dd9d4666` (dispatch, after #16796), the same labels, on every family of the support matrix: Linux gfx94X, gfx950, gfx90a, gfx110X, gfx1150, gfx1151, gfx120X and Windows gfx110X, gfx1151, gfx103X. Runs `MIOPEN_ENGINE` and `hipkernel:BatchnormInference`. |
 | Local reference | gfx1030 Linux, all four levels, both engines (§4.5). |
 
 ### 9.1 Findings
@@ -702,12 +704,48 @@ Batchnorm results of that run:
 - **Finding 2: 64-bit indexing (F11).** MIOpen runs both X3 cases (2,147,488,281 elements) and
   matches the CPU reference on all three architectures, so X3 is a claim (§4.2).
   `HIP_MLOPS_ENGINE` accepts X3, then fails to finalize a plan (`engine -247`) instead of
-  declining (§6). Its replacement, `hipkernel:BatchnormInference`, has not run X3 yet.
+  declining (§6). Its replacement, `hipkernel:BatchnormInference`, declines X3 (rebased run below).
 - **Finding 3: CI cannot run the full level for these providers today.** It needs a longer job
   limit and a fix for the aborting convolution and SDPA tests, or a filter to one op.
 
-Claimed cases per level, gfx1030 Linux, both engines combined: quick 52, standard 124,
-comprehensive 594, full 352 (2,062 claims in total). No other architecture has claims yet.
+The rebased full-level run tested Linux gfx942, gfx950, gfx90a, gfx1101, gfx1151, gfx1200 and
+gfx1201. It ran no tests on Windows, where the hipBLASLt client build failed on develop
+(`matmul_gtest.cpp`, undeclared `RUN_TEST_ON_THREADS_STREAMS`), nor on Linux gfx1150, whose test
+runner TheRock's runner configuration had disabled. All provider jobs except MIOpen on gfx120X
+failed; apart from findings 1 and 4 below, for reasons outside this op:
+
+- **hip kernel provider:** 22 of 24 jobs hit the 30-minute limit in the flydsl SDPA suites, which
+  run after the batchnorm inference suite. The batchnorm inference suite finished in 23 of 24
+  jobs, in 1 to 3 minutes.
+- **MIOpen provider:** in one job on each of gfx90a, gfx942, gfx950 and gfx1151 the external
+  integration suite aborted on a memory access fault in the convolution X3 case, before the
+  remaining batchnorm cases of that job ran.
+
+- **Finding 1 on the new engine.** The same three fp16 cases fail on `hipkernel:BatchnormInference`
+  and MIOpen with the same differences, now on gfx90a as well as gfx942 and gfx950. They pass on
+  gfx1101, gfx1151, gfx1200 and gfx1201. They stay unclaimed on gfx90a, gfx942 and gfx950 until
+  question 9 is answered.
+- **Finding 2 on the new engine.** `hipkernel:BatchnormInference` declines both X3 cases on every
+  architecture ("does not support this graph"), so the finalize failure is gone. MIOpen passes X3
+  on gfx90a, gfx942, gfx950 and gfx1101.
+- **Finding 4: X3 on gfx1151.** The MIOpen test process was killed twice while running
+  `full` `x3_2d_i46341x46341_n1c1_bf16_cf`. gfx1151 shares system memory with the GPU, so the
+  `minimum_vram_mb` guard (§4.4) does not skip the case; the host most likely ran out of memory.
+  The kill also stopped the rest of that job.
+
+No claimed case failed. The harvest kept the cells whose gtest passed in a job that printed its
+support summary, for claim cases only.
+
+| Architecture (Linux) | MIOPEN_ENGINE | hipkernel:BatchnormInference | Source |
+|---|---|---|---|
+| gfx1030 | 942 | 1,120 | Local run (§4.5) |
+| gfx1101 | 944 | 1,120 | Run 47539328771 |
+| gfx1151 | — | 1,120 | Run 47539328771; both MIOpen jobs stopped early (finding 4 and the convolution abort) |
+| gfx1200 | 469 | 278 | Run 47539328771; the gfx120X runners split the cases between gfx1200 and gfx1201, and one hip kernel job did not reach the suite |
+| gfx1201 | 473 | 560 | Run 47539328771 |
+| gfx90a, gfx942, gfx950 | 468 each | 1,117 each | Run 47539328771; one MIOpen job each aborted (convolution) |
+
+That makes 11,781 claims. gfx1100, gfx1150 and every Windows target have none yet.
 
 ### 9.2 Questions
 
@@ -724,20 +762,20 @@ Open questions for review. Each needs an answer before the plan is final.
    in §4.1 right? Which tests matter most in each tier?
 6. **Matrix cases.** Which tensors, shapes, strides and depths (ranks) must the matrix cover?
    §2 and §3 list what the plan uses today.
-7. **Support claims.** Claims exist for gfx1030 Linux only (2,062). The TheRock runs on this PR
-   (Linux gfx942 and gfx950, Windows gfx1101) passed every quick and standard case, and the
-   harvester found 171 HIP_MLOPS and 143 MIOpen claims per architecture, with no failures. Those
-   runs predate #16796, so their hip kernel cells name the retired `HIP_MLOPS_ENGINE`; the claims
-   need a new run on this branch. Until they are written, these cases report `unclaimed_support`
-   there, and a regression would not fail CI. Which architectures need claims: those TheRock tests
-   on a pull request (gfx942, gfx950, Windows gfx1101), or every target of the support matrix?
+7. **Support claims.** Claims exist for eight Linux architectures (11,781, §9.1). Windows,
+   gfx1100 and gfx1150 have none: the rebased run could not test them. MIOpen claims on gfx90a,
+   gfx942, gfx950 and gfx1151 are partial because other operations' tests aborted the suite.
+   Unclaimed cases report `unclaimed_support`, and a regression there would not fail CI. Which
+   architectures need complete claims: those TheRock tests on a pull request (gfx942, gfx950,
+   Windows gfx1101), or every target of the support matrix? Should X3 skip on GPUs that share
+   system memory (finding 4)?
 8. **Coverage in CI.** PR CI runs quick and standard only: 204 cases per architecture and engine,
    against 222 captured cases on develop (§9.1). Those 204 cases cover 41 distinct shapes against
    13, 181 cases with N, C and spatial all greater than 1 against 23, and 28 probes against none.
-   Comprehensive and full (991 cases) ran once in CI, in a dispatched full-level run that could
-   not finish for other operations (§9.1). They have no claims on any architecture except gfx1030.
+   Comprehensive and full (991 cases) ran twice in CI, in dispatched full-level runs that could
+   not finish for other operations (§9.1).
    Is this coverage enough to gate PRs, and when do comprehensive and full run nightly and weekly?
-9. **fp16 tolerance.** On gfx942 and gfx950, three fp16 claim cases differ from the GPU
+9. **fp16 tolerance.** On gfx90a, gfx942 and gfx950, three fp16 claim cases differ from the GPU
    reference by one fp16 ULP, beyond the static tolerance (§9.1, finding 1). Should we add
    calibrated per-case overrides in the engine TOMLs, or switch batchnorm inference to the
    dynamic tolerance (`calculateBatchnormInferenceTolerance`)?
