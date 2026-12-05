@@ -21,10 +21,10 @@
 ################################################################################
 
 from rocisa.code import Module
-from rocisa.container import DSModifiers, vgpr
+from rocisa.container import DSModifiers, EXEC, MemTokenData, sgpr, vgpr
 from rocisa.instruction import \
     DSStoreB8, DSStoreB16, DSStoreB32, DSStoreB64, DSStoreB128, \
-    DSLoadU16, DSLoadB32, DSLoadB64, DSLoadB128
+    DSLoadU16, DSLoadB32, DSLoadB64, DSLoadB128, DSOrB32, SMovB32, SMovB64, SSchedulingFence, SWaitCnt, VMovB32
 
 _BPS_TO_DS_STORE = {1: DSStoreB8, 2: DSStoreB16, 4: DSStoreB32, 8: DSStoreB64, 16: DSStoreB128}
 _BPL_TO_DS_LOAD  = {2: DSLoadU16, 4: DSLoadB32, 8: DSLoadB64, 16: DSLoadB128}
@@ -108,3 +108,81 @@ def _vgprOffset(base, n):
     if isinstance(base, str):
         return f"{base}+{int(n)}"
     return int(base + int(n))
+
+def stinkyTofuSchedules(kernel):
+    """Whether StinkyTofu reschedules the kernel. Only its pipeline consumes scheduling fences: elsewhere the
+    instructions keep their emitted order, and a fence would reach the assembler. The subtile kernel body is emitted
+    without that pipeline even with a StinkyTofu optimization level set."""
+    return kernel.get("_StinkyTofuOptLevel") is not None and not kernel.get("UseSubtileImpl", False)
+
+def ldsNoopAtomic(addrVgpr, zeroVgpr, saveExec, wavefrontSize, ldsAddr, memTokens, comment, fences):
+    """The LDS no-op atomic: exactly six lanes OR 0 into one LDS dword.
+
+    On ISA 12.5 (isLdsNoopAtomicIsa) s_wait_dscnt 0 alone does not order a DS store with a later tensor access of the
+    same LDS bytes; this sequence followed by s_wait_dscnt 0 does, so the caller puts that wait before the tensor
+    access. OR 0 leaves the dword as it is, so any dword of the kernel's LDS serves. memTokens names the LDS of that
+    access, so the scheduler keeps the access after the OR. saveExec holds exec across the six lanes. For dword 0 one
+    register can serve as both address and data (addrVgpr == zeroVgpr).
+
+    StinkyTofu does not order exec writes against DS instructions, so where it schedules the kernel (fences, see
+    stinkyTofuSchedules) scheduling fences keep every other DS store out of the six-lane window and the OR inside it.
+    """
+    assert zeroVgpr != addrVgpr or ldsAddr == 0, "one register is both address and data only for dword 0"
+    mov = SMovB64 if wavefrontSize == 64 else SMovB32
+    execSgprs = wavefrontSize // 32
+    module = Module("LdsNoopAtomic")
+    def fence(comment):
+        if fences:
+            module.add(SSchedulingFence(comment=comment))
+    fence("no DS store into the six-lane window")
+    module.add(mov(sgpr(saveExec, execSgprs), EXEC(), "save exec: %s" % comment))
+    module.add(VMovB32(dst=vgpr(addrVgpr), src=hex(ldsAddr), comment="LDS dword of the no-op atomic"))
+    if zeroVgpr != addrVgpr:
+        module.add(VMovB32(dst=vgpr(zeroVgpr), src=0, comment="OR 0 leaves the dword as it is"))
+    module.add(mov(EXEC(), hex(0x3f), "exactly six lanes"))
+    fence("the OR after the six-lane exec")
+    dsOr = DSOrB32(dstAddr=vgpr(addrVgpr), src=vgpr(zeroVgpr), comment="LDS no-op atomic after the DS stores")
+    dsOr.setMemToken(MemTokenData(sorted(memTokens)))
+    module.add(dsOr)
+    fence("the OR before exec is restored")
+    module.add(mov(EXEC(), sgpr(saveExec, execSgprs), "restore exec"))
+    fence("nothing ahead of the exec restore")
+    return module
+
+def ldsMemTokens(states):
+    """Every LDS memory token of the kernel, for a no-op atomic whose following tensor loads can write any LDS buffer."""
+    tokens = set(range(states.numLDSBlk)) | {states.memTokenLdsBufferMeta, states.memTokenEpilogue}
+    tokens.update(token for row in states.memTokenLdsSplit for token in row)
+    if getattr(states, "dcpTokenGate", False):
+        tokens.update(token for row in states.memTokenLdsDcp.values() for token in row)
+    return tokens
+
+def isLdsNoopAtomicIsa(kernel):
+    """Whether the kernel's ISA takes the LDS no-op atomic (ldsNoopAtomic): ISA 12.5, the gfx125x targets. Every
+    placement of the no-op atomic checks it: the TDM store and the TDM load of C of a TDMStoreInst kernel, and the
+    placements of isTensorLoadNoopAtomic."""
+    return tuple(kernel["ISA"][:2]) == (12, 5)
+
+def isTensorLoadNoopAtomic(kernel):
+    """Whether each wave runs the LDS no-op atomic ahead of tensor loads into LDS, before the persistent loop and at the
+    persistent tile handoff: in a TDMStoreInst kernel on ISA 12.5 (isLdsNoopAtomicIsa) that loads A, B or the sparse
+    metadata with tensor loads. With buffer loads the first tensor access of a tile is the TDM load of C or a TDM store,
+    which have no-op atomics of their own."""
+    return bool(kernel.get("TDMStoreInst") and isLdsNoopAtomicIsa(kernel) and (
+        kernel.get("enableTDMA") or kernel.get("enableTDMB") or kernel.get("enableTDMMetadata")))
+
+def tensorLoadNoopAtomic(writer, kernel, comment, wait=True):
+    """The LDS no-op atomic ahead of tensor loads into LDS (isTensorLoadNoopAtomic). Before the persistent loop LDS can
+    still hold DS stores of the work-group that ran before; at the tile handoff it can hold those of the tile that ends,
+    on every path, including a tile that ends without a TDM store. The OR goes to LDS dword 0 and names every LDS memory
+    token of the kernel, since the tensor loads that follow can write any LDS buffer. s_wait_dscnt 0 completes it: its
+    own, or with wait=False the caller's next one."""
+    module = Module("TensorLoadNoopAtomic")
+    addr = writer.vgprPool.checkOut(1, "TensorLoadNoopAtomic")
+    with writer.allocTmpSgpr(kernel["WavefrontSize"] // 32, tag="TensorLoadNoopAtomic exec") as saveExec:
+        module.add(ldsNoopAtomic(addr, addr, saveExec.idx, kernel["WavefrontSize"], 0, ldsMemTokens(writer.states),
+                                 comment, stinkyTofuSchedules(kernel)))
+    writer.vgprPool.checkIn(addr)
+    if wait:
+        module.add(SWaitCnt(dscnt=0, comment="no-op atomic done before tensor loads write LDS"))
+    return module
