@@ -488,6 +488,7 @@ TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
         EXPECT_GE(seen.size(), 8U) << operation << " barely moves head_dim";
         EXPECT_EQ(seen.count(576), 1U)
             << operation << " never moves head_dim to absorbed MLA's 576";
+        EXPECT_EQ(seen.count(512), 1U) << operation << " never moves head_dim to the shared-KV 512";
     }
 }
 

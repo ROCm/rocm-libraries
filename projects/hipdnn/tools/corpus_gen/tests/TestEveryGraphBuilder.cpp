@@ -1180,6 +1180,34 @@ TEST(TestSdpaForms, AFormWhoseOperandIsNotDeclaredIsRefusedByFormAndArgument)
     }
 }
 
+TEST(TestSdpaForms, APagedCacheTheBlocksCannotHoldIsRefusedWithTheReason)
+{
+    // Paging rebuilds K and V as containers of blocks, so a block size that is not a whole
+    // positive count, a table with fewer slots than keys or of another batch, and a head-major
+    // cache (a block is a run of tokens) each refuse the graph rather than build a wrong one.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto refused = [](const BuildResult& built, const std::string& reason) {
+        EXPECT_FALSE(built.ok()) << reason;
+        EXPECT_NE(built.error.find("form 'paged'"), std::string::npos) << built.error;
+        EXPECT_NE(built.error.find(reason), std::string::npos) << built.error;
+    };
+    for(const double blockSize : {16.5, 0.0})
+    {
+        refused(buildForm(withConstantArgument(metadata, "kvBlockSize", blockSize), "paged"),
+                "positive whole kvBlockSize");
+    }
+    // One 16-token block per sequence against 32 keys.
+    refused(
+        buildForm(withConstantArgument(metadata, "pageTableDims", Ints{BATCH, 1, 1, 1}), "paged"),
+        "fewer than that many slots");
+    refused(buildForm(withConstantArgument(metadata, "pageTableDims", Ints{BATCH + 1, 1, 2, 1}),
+                      "paged"),
+            "[B, 1, M, 1] page table");
+    auto headMajor = formPoint(metadata, "paged");
+    headMajor["layout"] = std::string("bhsd");
+    refused(buildGraphFor(metadata, headMajor), "token-major");
+}
+
 TEST(TestSdpaForms, AScaleTensorWithNoStatedScaleToDefaultToIsRefused)
 {
     // The tensor's value is the stated scale, so a zero scale has nothing to give it.

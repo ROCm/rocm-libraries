@@ -57,6 +57,11 @@ OperationMetadata twoDimsAndADtype()
 
 const ProblemOracle ACCEPT_EVERYTHING = [](const ProblemPoint&) { return true; };
 
+/// The categorical products of the shipped SDPA declarations; a form or facet the declaration
+/// gains changes them here, in the CLI pin (CMakeLists.txt) and in corpus-facets.md.
+constexpr size_t SDPA_FWD_COMBINATIONS = 67200;
+constexpr size_t SDPA_BWD_COMBINATIONS = 15840;
+
 /// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
 /// @p liveCombinations, the combinations that can hold a problem. A stride through the product
 /// ties some digits of the index together and starves a value its constraints tie to one value
@@ -1342,7 +1347,8 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
         // is_causal 2 x alignment 2 x dtype (the forward's 7, the backward's 3) x value_head_dim
         // 2 x layout 5 x scale 3 x window 4, then the forward's 10 forms and generate_stats 2,
         // the backward's 11 forms.
-        EXPECT_EQ(total, operation == "sdpa_fwd" ? size_t{67200} : size_t{15840}) << operation;
+        EXPECT_EQ(total, operation == "sdpa_fwd" ? SDPA_FWD_COMBINATIONS : SDPA_BWD_COMBINATIONS)
+            << operation;
 
         size_t sampledTotal = 0;
         const auto sampled = detail::categoricalCombinations(
@@ -1439,8 +1445,8 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
 TEST(TestProblemSpace, TheScatteredOrderIsABijectionOfTheProductUnderEverySeed)
 {
     // Cycle-walked, the Feistel network visits each index of the product exactly once whatever
-    // its size (an odd product, one past a power of two, the forward's 67200) and seed.
-    for(const size_t total : {size_t{1}, size_t{2}, size_t{3}, size_t{1025}, size_t{67200}})
+    // its size (an odd product, one past a power of two, the forward's product) and seed.
+    for(const size_t total : {size_t{1}, size_t{2}, size_t{3}, size_t{1025}, SDPA_FWD_COMBINATIONS})
     {
         for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{0xfeedULL}})
         {
@@ -1536,7 +1542,7 @@ TEST(TestProblemSpace, AKeepOnACategoricalAxisNarrowsTheCombinationsBeforeTheBou
     // A clause on a numeric parameter leaves the categorical product alone; the oracle applies it.
     combinations = detail::categoricalCombinations(
         metadata.parameters, 0, 0, total, {}, {{"head_dim", "64"}});
-    EXPECT_EQ(total, 67200U);
+    EXPECT_EQ(total, SDPA_FWD_COMBINATIONS);
 
     // A value the declaration does not hold admits nothing, and says so with a total of 0 rather
     // than sampling combinations that every point would then fail.
@@ -1552,7 +1558,7 @@ TEST(TestProblemSpace, AKeepOnACategoricalAxisNarrowsTheCombinationsBeforeTheBou
 
 TEST(TestProblemSpace, EveryCombinationAShippedSdpaKeepAdmitsProducesProblemsPastTheBound)
 {
-    // The product is 67200, past the bound of 1024, and a sample of it drawn before the keep held
+    // The product is past the bound of 1024, and a sample of it drawn before the keep held
     // 16 problems from one combination of the 6 that can hold one.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     ExplorationRequest request;
@@ -1683,7 +1689,7 @@ TEST(TestProblemSpace, TheCombinationsTheBoundLeavesOutAreCountedAgainstTheKeptP
     const auto corpus
         = exploreProblemSpace(metadata, request, test::admitsOnlyWhatKeepKeeps(request.keep));
 
-    EXPECT_EQ(corpus.categoricalTotal, 8U) << "the keep's product, not the declared 67200";
+    EXPECT_EQ(corpus.categoricalTotal, 8U) << "the keep's product, not the declared one";
     EXPECT_EQ(corpus.categoricalConstraintEmpty, 2U);
     EXPECT_EQ(corpus.categoricalNotExplored, 2U)
         << "the combinations the constraints empty were never candidates";
@@ -2167,7 +2173,7 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
 
     size_t total = 0;
     const auto combinations = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-    ASSERT_EQ(combinations.size(), 67200U);
+    ASSERT_EQ(combinations.size(), SDPA_FWD_COMBINATIONS);
     const auto sizes = detail::combinationSizes(metadata, combinations);
 
     double all = 0.0;

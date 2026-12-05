@@ -10,9 +10,12 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace hipdnn_corpus_gen::test
@@ -38,6 +41,24 @@ inline OperationMetadata shippedOperation(const std::string& operation)
     const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
     EXPECT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
     return parsed.metadata.value_or(OperationMetadata{});
+}
+
+/// The operation names of every shipped declaration, sorted, for a test parameterized over them.
+inline std::vector<std::string> shippedOperationNames()
+{
+    constexpr std::string_view SUFFIX = ".opmeta.json";
+    std::vector<std::string> names;
+    for(const auto& file : std::filesystem::directory_iterator(operationsDir()))
+    {
+        const auto name = file.path().filename().string();
+        if(name.size() > SUFFIX.size()
+           && name.compare(name.size() - SUFFIX.size(), SUFFIX.size(), SUFFIX) == 0)
+        {
+            names.push_back(name.substr(0, name.size() - SUFFIX.size()));
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 /// @p point with every enum and bool parameter of @p metadata that it does not bind bound to the
@@ -72,7 +93,7 @@ inline ProblemPoint withDefaultCategoricals(const OperationMetadata& metadata, P
 
 /// The facets a narrow `--keep` names on the shipped forward: one value of each of form, layout,
 /// scale, window, dtype and value_head_dim, which leaves is_causal x alignment x generate_stats
-/// (8 combinations, 6 of them able to hold a problem) of the 67200.
+/// (8 combinations, 6 of them able to hold a problem) of the forward's product.
 inline std::vector<KeepClause> narrowSdpaFwdKeeps()
 {
     return {{"form", "plain"},
