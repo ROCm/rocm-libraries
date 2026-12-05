@@ -695,18 +695,6 @@ struct Plan
     {
         return batchnorm_aot::memsetSpans(regions, memsets);
     }
-
-    std::optional<Region> region(std::string_view name) const
-    {
-        for(const auto& entry : regions)
-        {
-            if(entry.name == name)
-            {
-                return entry;
-            }
-        }
-        return std::nullopt;
-    }
 };
 
 inline constexpr uint64_t FNV_OFFSET = 0xCBF29CE484222325ULL;
@@ -803,7 +791,8 @@ inline uint64_t planDigest(const Plan& plan)
     return hash;
 }
 
-/// Bytes every workspace region starts at a multiple of.
+/// Bytes the scratch and read-once exchange regions start at a multiple of (the statistics
+/// pair of a backward pre-pass is packed: the mean at 0, the inverse std at 4 * C).
 inline constexpr int64_t WORKSPACE_ALIGN = 256;
 /// MaxSpin argument of a read-once launch.
 inline constexpr int64_t RO_MAX_SPIN = 500000;
@@ -1060,12 +1049,6 @@ inline bool isPointerArgument(std::string_view name)
                                                                "dScale",
                                                                "dBias"};
     return std::find(POINTERS.begin(), POINTERS.end(), name) != POINTERS.end();
-}
-
-/// Whether ABI argument @p name is an f32 value (else, when not a pointer, an i32).
-inline bool isFloatArgument(std::string_view name)
-{
-    return name == "eps" || name == "momentum";
 }
 
 // -- helper instances ------------------------------------------------------
@@ -1522,7 +1505,7 @@ inline std::optional<NhwcPlan> pickNhwcPlan(const Instance& instance,
     });
 }
 
-/// read-once: the fewest work items per channel, then the largest grid, then the fewest batch
+/// read-once: the fewest work items per channel, then the largest grid, then the most batch
 /// splits.
 inline std::optional<RoPlan> pickRoPlan(const Instance& instance, const std::vector<RoPlan>& plans)
 {

@@ -154,67 +154,64 @@ TEST(TestGfx950BatchnormFwdTrainAotModelBinding, TheBoundL2KernelRankerScoresEve
     ASSERT_EQ(byDtype.size(), 3U) << "the catalog ships fp16, bf16 and fp32 kernels";
     const std::map<std::string, bn::Dtype> dtypes{
         {"fp16", bn::Dtype::FP16}, {"bf16", bn::Dtype::BF16}, {"fp32", bn::Dtype::FP32}};
+    const char* metric = "tflops";
+    const auto* model = findModel(set.heuristicsByMetric, metric, ARCH_KEY);
+    ASSERT_NE(model, nullptr) << "no " << metric
+                              << " ranker loaded (see TheBoundL2KernelRankerLoads)";
+    // The checks makeEngine()'s ranker makes when it first resolves the model.
+    const auto ranker = ingestor::UhdKernelHeuristic::tryCreate(
+        *model, "gfx950 batchnorm fwd_train ranker", set.engine.knobs, set.schema.fieldNames());
+    ASSERT_NE(ranker, nullptr) << "the bound " << metric
+                               << " ranker cannot be brought up; kernels rank by priority";
+    for(const auto& [dtype, kernels] : byDtype)
     {
-        const char* metric = "tflops";
-        const auto* model = findModel(set.heuristicsByMetric, metric, ARCH_KEY);
-        ASSERT_NE(model, nullptr) << "no " << metric
-                                  << " ranker loaded (see TheBoundL2KernelRankerLoads)";
-        // The checks makeEngine()'s ranker makes when it first resolves the model.
-        const auto ranker = ingestor::UhdKernelHeuristic::tryCreate(
-            *model, "gfx950 batchnorm fwd_train ranker", set.engine.knobs, set.schema.fieldNames());
-        ASSERT_NE(ranker, nullptr)
-            << "the bound " << metric << " ranker cannot be brought up; kernels rank by priority";
-        for(const auto& [dtype, kernels] : byDtype)
+        ASSERT_TRUE(dtypes.count(dtype) == 1) << "unexpected catalog dtype " << dtype;
+        for(const auto layout : {bn::Layout::NCHW, bn::Layout::NHWC})
         {
-            ASSERT_TRUE(dtypes.count(dtype) == 1) << "unexpected catalog dtype " << dtype;
-            for(const auto layout : {bn::Layout::NCHW, bn::Layout::NHWC})
+            const auto fixture = graphs::fixtureOf(
+                graphs::graphOf(graphs::problem(bn::Op::FWD_TRAIN, layout, dtypes.at(dtype))));
+            auto context = fixture.context();
+            context.rankingMetric = metric;
+            const auto bound = graphMatch(context);
+            ASSERT_TRUE(bound.has_value())
+                << "the engine does not serve the " << dtype << " training graph";
+
+            // One kernel at a time, so a failure names the kernels the model cannot encode.
+            std::vector<std::string> unscored;
+            for(const auto& kernel : kernels)
             {
-                const auto fixture = graphs::fixtureOf(
-                    graphs::graphOf(graphs::problem(bn::Op::FWD_TRAIN, layout, dtypes.at(dtype))));
-                auto context = fixture.context();
-                context.rankingMetric = metric;
-                const auto bound = graphMatch(context);
-                ASSERT_TRUE(bound.has_value())
-                    << "the engine does not serve the " << dtype << " training graph";
-
-                // One kernel at a time, so a failure names the kernels the model cannot encode.
-                std::vector<std::string> unscored;
-                for(const auto& kernel : kernels)
+                try
                 {
-                    try
+                    // score() reports an unusable prediction (NaN, infinite or not
+                    // positive) as 0, which ranks the kernel last.
+                    const auto score = ranker->score(context, *bound, kernel);
+                    if(!std::isfinite(score) || score <= 0.0)
                     {
-                        // score() reports an unusable prediction (NaN, infinite or not
-                        // positive) as 0, which ranks the kernel last.
-                        const auto score = ranker->score(context, *bound, kernel);
-                        if(!std::isfinite(score) || score <= 0.0)
-                        {
-                            unscored.push_back(kernel.name + " (score " + std::to_string(score)
-                                               + ")");
-                        }
-                    }
-                    catch(const std::exception& error)
-                    {
-                        unscored.push_back(kernel.name + " (" + error.what() + ")");
+                        unscored.push_back(kernel.name + " (score " + std::to_string(score) + ")");
                     }
                 }
-                EXPECT_TRUE(unscored.empty())
-                    << "the bound " << metric << " ranker cannot score " << unscored.size()
-                    << " of " << kernels.size() << " shipped " << dtype
-                    << " kernels; first: " << (unscored.empty() ? "" : unscored.front());
-
-                // The whole catalog as one ranking: a failed ranking falls back to declared
-                // order, whose every score is 0.
-                ingestor::Catalog catalog;
-                catalog.bound = *bound;
-                for(const auto& kernel : kernels)
+                catch(const std::exception& error)
                 {
-                    catalog.entries.push_back(&kernel);
+                    unscored.push_back(kernel.name + " (" + error.what() + ")");
                 }
-                const auto ranking = ranker->rankScored(catalog, context);
-                ASSERT_EQ(ranking.size(), kernels.size());
-                EXPECT_TRUE(std::isfinite(ranking.front().score) && ranking.front().score > 0.0)
-                    << "the " << dtype << " catalog's ranking fell back to declared order";
             }
+            EXPECT_TRUE(unscored.empty())
+                << "the bound " << metric << " ranker cannot score " << unscored.size() << " of "
+                << kernels.size() << " shipped " << dtype
+                << " kernels; first: " << (unscored.empty() ? "" : unscored.front());
+
+            // The whole catalog as one ranking: a failed ranking falls back to declared
+            // order, whose every score is 0.
+            ingestor::Catalog catalog;
+            catalog.bound = *bound;
+            for(const auto& kernel : kernels)
+            {
+                catalog.entries.push_back(&kernel);
+            }
+            const auto ranking = ranker->rankScored(catalog, context);
+            ASSERT_EQ(ranking.size(), kernels.size());
+            EXPECT_TRUE(std::isfinite(ranking.front().score) && ranking.front().score > 0.0)
+                << "the " << dtype << " catalog's ranking fell back to declared order";
         }
     }
 }

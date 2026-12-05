@@ -89,7 +89,8 @@ ROLE_REDUCE = "reduce"
 ROLE_APPLY = "apply"
 _MODES = ("infer", "train", "bwd")
 
-#: Bytes every workspace region of this adapter starts at a multiple of.
+#: Bytes the scratch and read-once exchange regions start at a multiple of (the statistics
+#: pair of a backward pre-pass is packed: the mean at 0, the inverse std at 4 * C).
 WORKSPACE_ALIGN = 256
 #: ``MaxSpin`` kernel argument of a read-once launch.
 RO_MAX_SPIN = 500_000
@@ -1407,11 +1408,11 @@ def plan_rank_key(spec: BatchnormAotSpec, problem: BatchnormAotProblem):
     arithmetic), or ``None`` for a kernel family with no plan choice.
 
     * split: fewer CTAs than ``SPLIT_MIN_CTAS`` last, then the sweeps per CTA nearest
-      ``SPLIT_TARGET_ITERS``, then the fewest splits, then the fewest batch splits;
+      ``SPLIT_TARGET_ITERS``, then the fewest splits, then the most batch splits;
     * NHWC: waves of ``NHWC_CTAS_PER_WAVE`` CTAs times the sweeps per CTA, then the
       fewest splits;
-    * read-once: the fewest work items per channel, then the largest grid, then the fewest
-      batch splits (a spatial split is preferred).
+    * read-once: the fewest work items per channel, then the largest grid, then the most
+      batch splits (a batch split is preferred to a spatial one).
     """
     c, hw = int(problem.c), int(problem.h) * int(problem.w)
     if spec.kernel_family == "split":
@@ -1863,9 +1864,10 @@ _FLAT_ID = re.compile(
 )
 
 
-def _geometry_variants(arch: str):
+def _geometry_variants():
     """Every kernel of rocKE's batchnorm family as ``(family, mode, roles, geometry)``:
-    the dispatcher's one-block, flat, split, NHWC, multi-channel and read-once candidates.
+    the dispatcher's one-block, flat, split, NHWC, multi-channel and read-once candidates
+    (the same for every architecture: the dispatcher's candidate lists take none).
     """
     for cand in _dsp.dynamic_batchnorm_candidates():
         m = _DYN_ID.fullmatch(cand.spec_id)
@@ -1955,7 +1957,7 @@ def enumerate_specs(op: str, arch: str = "gfx950") -> list[BatchnormAotSpec]:
     kinds = {k: 0 for k in _PRIMARY_KINDS[op]}
     kinds.update({k: 1 for k in _HELPER_KINDS[op]})
     out: dict[str, BatchnormAotSpec] = {}
-    for family, modes, roles, geom in _geometry_variants(arch):
+    for family, modes, roles, geom in _geometry_variants():
         f32_only = geom.pop("_f32_only", False)
         for mode in modes:
             for role in roles:
