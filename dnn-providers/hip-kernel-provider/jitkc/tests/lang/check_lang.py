@@ -373,6 +373,30 @@ check(
 )
 
 
+# --- std.view:window: in-window offsets are i32 nsw, so each of the 8 column stores adds one 64-bit offset to a
+# base formed once; through the whole view each store rebuilds a 64-bit sum (two 64-bit adds a store on gfx942)
+addr = {}
+for c in ("view_full", "view_window"):
+    j, f = case(c, "gfx942", emit="llvm,isa")
+    ops = [
+        l.split()[0] for l in f.get("s", "").splitlines() if l.strip().startswith("v_")
+    ]
+    addr[c] = (
+        j.get("ok") is True,
+        ops.count("v_lshl_add_u64"),
+        len(re.findall(r"= (?:add|mul) nsw i32", f["ll"])),
+    )
+check(
+    "std.view:window: one 64-bit address add per store, nsw offsets",
+    addr["view_full"][0]
+    and addr["view_window"][0]
+    and addr["view_window"][1] <= 8 + 2
+    and addr["view_window"][1] < addr["view_full"][1]
+    and addr["view_window"][2] > addr["view_full"][2],
+    addr,
+)
+
+
 # --- jitkc.for_'s unroll option (clang's #pragma unroll n / nounroll / unroll): BIR prints it, the back edge carries
 # llvm.loop metadata, and the ISA has one store per kept iteration: a 16-trip loop is unrolled in full by default,
 # kept rolled with unroll = 1, four stores a trip with unroll = 4; "full" also unrolls a 96-trip loop LLVM keeps

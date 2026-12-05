@@ -5,6 +5,9 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] view (2): `View:window(origin, sizes)`: a tile whose base is formed once and whose in-window offsets are
+  i32 under `nsw`; slices and tiles of a window keep the i32 offsets. The header says not to index the whole
+  tensor per element in i64.
 - [minor] lds (5): `read_shifted(ptr, dword_base, nd, shift, align)`: nd dwords starting `shift` bytes into a dword
   of an LDS array, as one aligned load of nd + 1 dwords plus `v_alignbyte` (a 16-bit window at an odd element).
 - [minor] math (2): `fma2(a, b, c)`: an f32 fma on two lanes (`vec<f32,2>`, scalars used in both lanes); one

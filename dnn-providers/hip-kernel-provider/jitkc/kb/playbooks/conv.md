@@ -103,6 +103,9 @@ Implicit GEMM costs ~15-20 extra VGPRs for coordinate math and reached ~60-65% o
 - Decode coordinates once per tile and advance them incrementally inside the loop. `std.index` divisors are for
   per-tile decode: a step loop that decodes its step with them pays a `s_mul_hi_u32` sequence per divisor per
   iteration (8 per iteration in one narrow-channel kernel whose C original had none).
+- Epilogues: form one 64-bit base per (image, channel) tile and store with i32 in-tile offsets and a tile-edge
+  mask computed once per tile (`std.view` `:window`). A strided store helper that sums 64-bit products and tests
+  bounds per element cost one Winograd output transform about 1.4x its C original's instructions.
 - Padding: zero the out-of-bounds input in registers (select on the validity predicate) before the prologue hook
   (fusion.md).
 - Everything from `gemm-wmma.md` applies: LDS staging with padding, one barrier per K step, wave count.
