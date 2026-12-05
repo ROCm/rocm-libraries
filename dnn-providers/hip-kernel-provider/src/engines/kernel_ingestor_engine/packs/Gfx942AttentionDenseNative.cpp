@@ -232,6 +232,8 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.o = "gfx942_attention_dense.o.uid";
     arch.tokens.causal = "gfx942_attention_dense.causal";
     arch.tokens.slidingWindow = "gfx942_attention_dense.sliding_window";
+    arch.tokens.rightBound = "gfx942_attention_dense.right_bound";
+    arch.tokens.causalBottomRight = "gfx942_attention_dense.causal_bottom_right";
     arch.tokens.scaleBits = "gfx942_attention_dense.scale_bits";
     arch.tokens.stats = "gfx942_attention_dense.stats.uid";
     arch.tokens.bias = "gfx942_attention_dense.bias";
@@ -242,7 +244,9 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     // The head fields of the KMD are canonical build inputs, never compared.
     arch.isSupportedTile = &isSupportedGfx942AttentionDenseTile;
     arch.geometry = &gfx942Geometry;
-    arch.servesWindows = true;
+    // The band kernels: causal and left-only windows, the causal lookahead (right_bound) and
+    // bottom-right causal, each baked; the KMD's right_bound and causal_bottom_right say which.
+    arch.servesBands = true;
     // An emit_lse candidate writes the stats output; the catalog pairs each kernel with one.
     arch.candidateWritesLse = &candidateWritesLse;
     // Each candidate's grid: a block order of the one-workgroup-per-block grid, or (D128) the

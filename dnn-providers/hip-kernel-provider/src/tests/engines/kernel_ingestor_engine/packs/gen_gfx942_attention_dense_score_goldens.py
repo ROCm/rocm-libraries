@@ -14,7 +14,11 @@ TestGfx942AttentionDenseMatchers.cpp checks the C++ against:
     one-CTA-per-block grid (the gfx942_dense_qbminor base spec, the cell default) or on
     the persistent grid (the gfx942_dense_persist_aot base spec, D128 cells without an
     additive bias: the persistent pin does not serve a bias, so a bias cell has no
-    persistent arm). A kernel's use_additive_bias is part of its row.
+    persistent arm). A kernel's use_additive_bias, right_bound and causal_bottom_right are
+    part of its row. The band cells (the manifest's enumerate.also sections: lookahead,
+    left-only and two-sided windows, bottom-right causal) are numbered after the primary
+    cells; each ships its tile sweep on the one-CTA-per-block grid only, so none has a
+    persistent arm.
 
     cd projects/hipdnn/tools/IngestorGenerator
     .venv/bin/python ../../../../dnn-providers/hip-kernel-provider/src/tests/engines/\\
@@ -40,10 +44,11 @@ import registry_enumerator as enumerator  # noqa: E402
 OUT = Path(__file__).with_name("TestGfx942AttentionDenseScoreGoldens.inc")
 MANIFEST = GEN / "configs/gfx942_attention_dense.engine.yaml"
 PERSIST_PIN = "gfx942_dense_persist_aot"
-# The shape every catalog record is built at; the C++ test's records carry the same.
+# The shape every catalog record is built at; the C++ test's records carry the same. The
+# bottom-right band section seeds its build at seqlen_q 256 (its kernel reads the diagonal
+# offset at runtime); the score never reads seqlen_q, so it is not compared.
 CANONICAL = {
     "batch": 1,
-    "seqlen_q": 512,
     "seqlen_kv": 512,
     "num_query_heads": 8,
     "num_kv_heads": 8,
@@ -80,7 +85,10 @@ def score_rows():
 
     persist = [p for p, _ in registry.extra_pins if p["spec_id"] == PERSIST_PIN]
     assert len(persist) == 1, registry.extra_pins
+    # The primary section's cells first, so their indices are the persistent pin's, then
+    # each enumerate.also section's.
     cells = registry.cells()
+    all_cells = [cell for section in registry.sections() for cell in section.cells()]
     # The persistent pin declines a bias cell (the persistent grid has no bias form), so
     # only the cells without one have a persistent arm.
     persist_base = {
@@ -90,7 +98,7 @@ def score_rows():
     }
 
     def cell_index(cell):
-        return next(i for i, c in enumerate(cells) if c == cell)
+        return next(i for i, c in enumerate(all_cells) if c == cell)
 
     rows = []
     seen_persist = set()
@@ -143,7 +151,8 @@ def render() -> str:
         "// lds_row_pad, pv_priority, persistent, num_persistent, persist_decode,",
         "// nonpersist_decode, lds_num_buffers, v_reg_prefetch, causal_diag_split,",
         "// o_store_width, pv_loop_order, use_cfvst, use_exp2_fast, lds_k_group_pad,",
-        "// use_additive_bias, grid policy arm, persistent policy arm",
+        "// use_additive_bias, right_bound, causal_bottom_right, grid policy arm,",
+        "// persistent policy arm",
         f"inline constexpr std::array<ScoreGolden, {len(scores)}> SCORE_GOLDENS{{{{",
     ]
     for index, md, grid_policy, persistent_policy in scores:
@@ -155,8 +164,8 @@ def render() -> str:
             f'"{md["nonpersist_decode"]}", {md["lds_num_buffers"]}, '
             f'{md["v_reg_prefetch"]}, {md["causal_diag_split"]}, {md["o_store_width"]}, '
             f'"{md["pv_loop_order"]}", {md["use_cfvst"]}, {md["use_exp2_fast"]}, '
-            f'{md["lds_k_group_pad"]}, {md["use_additive_bias"]}, {b(grid_policy)}, '
-            f"{b(persistent_policy)}}},"
+            f'{md["lds_k_group_pad"]}, {md["use_additive_bias"]}, {md["right_bound"]}, '
+            f'{md["causal_bottom_right"]}, {b(grid_policy)}, {b(persistent_policy)}}},'
         )
     lines += ["}};", "", "// clang-format on", ""]
     return "\n".join(lines)

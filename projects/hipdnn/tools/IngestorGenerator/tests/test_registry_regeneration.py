@@ -964,7 +964,7 @@ def test_g9_each_production_kernel_is_rockes_own_prefill_spec(
     `_tiled_spec_from_problem` builds for a long prefill of their (dtype, head size, GQA
     ratio), field for field, so a rocKE default or builder change that moves the production
     spec fails here instead of leaving the catalog on a stale stack. Every (dtype, head size,
-    ratio) cell has one. Not a comparison of cold selection: the sweep ranks them. Only the
+    ratio, mask kind) cell has one, built for its own band (causal_top_left, right_bound). Not a comparison of cold selection: the sweep ranks them. Only the
     gfx942 unified 2D manifest enumerates production stacks, so it is the one case."""
     assert manifest["engine"]["name"] == _UNIFIED_2D
     enumerator.bind_provider(manifest.get("provider_root"))
@@ -980,14 +980,18 @@ def test_g9_each_production_kernel_is_rockes_own_prefill_spec(
             k["metadata"]["dtype"],
             k["metadata"]["head_size"],
             k["metadata"]["num_queries_per_kv"],
+            k["metadata"]["mask_type"],
         )
         for k in production
     )
+    # The mask kinds the catalog ships: 0 full attention, 1 top-left and 2 bottom-right
+    # causal, and 3 the bottom-right lookahead.
     assert cells == {
-        (dtype, head, ratio): 1
+        (dtype, head, ratio, mask): 1
         for dtype in ("BF16", "FP16")
         for head in (64, 128)
         for ratio in (1, 2, 4, 8, 16)
+        for mask in (0, 1, 2, 3)
     }, cells
     for kernel in production:
         spec = kernel["kernel_source"]["spec"]
@@ -1003,6 +1007,8 @@ def test_g9_each_production_kernel_is_rockes_own_prefill_spec(
             dtype=spec["dtype"],
             num_cus=304,
             num_kv_blocks=256,
+            causal_top_left=spec.get("causal_top_left", False),
+            right_bound=spec.get("right_bound", 0),
         )
         rocke = dataclasses.asdict(_tiled_spec_from_problem(problem, manifest["arch"]))
         # num_seqs is neutral: the kernel reads the batch at run time.

@@ -95,6 +95,11 @@ constexpr std::string_view CAUSAL_TOKEN = ".causal";
 constexpr std::string_view SLIDING_WINDOW_TOKEN = ".sliding_window";
 constexpr std::string_view SCALE_BITS_TOKEN = ".scale_bits";
 constexpr std::string_view STATS_TOKEN = ".stats.uid";
+/// An arch that serves bands: the right bound and the bottom-right flag every graph binds.
+/// kernelMatches() compares them with the candidate's baked fields; prepare() does not read
+/// them (the code object bakes the band, and the launch passes no argument for it).
+constexpr std::string_view RIGHT_BOUND_TOKEN = ".right_bound";
+constexpr std::string_view BOTTOM_RIGHT_TOKEN = ".causal_bottom_right";
 /// An arch that serves a bias: the flag every graph binds (1 with a bias, else 0), and the
 /// four a graph with a bias binds besides.
 constexpr std::string_view BIAS_TOKEN = ".bias";
@@ -128,6 +133,17 @@ std::vector<std::string> allTokens(const AttentionDenseTestArch& arch)
         tokens.push_back(tokenName(arch, BIAS_TOKEN));
     }
     return tokens;
+}
+
+/// The tokens every graph @p arch serves binds for kernelMatches() alone: prepare() never
+/// reads them.
+std::vector<std::string> matchOnlyTokens(const AttentionDenseTestArch& arch)
+{
+    if(!arch.servesBands)
+    {
+        return {};
+    }
+    return {tokenName(arch, RIGHT_BOUND_TOKEN), tokenName(arch, BOTTOM_RIGHT_TOKEN)};
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +436,14 @@ TEST_P(TestAttentionDenseDispatch, BindsTheDerivedMaskAndAZeroSlidingWindow)
     const auto unmaskedBound = bindingsFor(unmasked);
     EXPECT_EQ(tokenValue(unmaskedBound, causalToken), 0);
     EXPECT_EQ(tokenValue(unmaskedBound, windowToken), 0);
+
+    // Neither has a band past causal: an arch that serves bands binds both band tokens 0.
+    for(const auto& token : matchOnlyTokens(arch()))
+    {
+        SCOPED_TRACE(token);
+        EXPECT_EQ(tokenValue(causalBound, token), 0);
+        EXPECT_EQ(tokenValue(unmaskedBound, token), 0);
+    }
 }
 
 // =============================================================================
@@ -467,8 +491,13 @@ TEST_P(TestAttentionDenseDispatch, RefusesToPrepareWhenAnyOneBoundTokenIsMissing
     const Graph graph(arch(), servedGraph());
     const auto bound = bindingsFor(graph);
     const auto tokens = allTokens(arch());
-    ASSERT_EQ(bound.size(), tokens.size())
+    const auto matchOnly = matchOnlyTokens(arch());
+    ASSERT_EQ(bound.size(), tokens.size() + matchOnly.size())
         << "the match binds a token this case does not know about, or has stopped binding one";
+    for(const std::string& token : matchOnly)
+    {
+        ASSERT_EQ(bound.count(token), 1U) << token;
+    }
 
     for(const std::string& token : tokens)
     {
@@ -1214,6 +1243,84 @@ TEST(TestGfx942AttentionDenseDispatch, PreparesTheLseFormExactlyForAGraphThatBin
     EXPECT_NE(extraFailure.find(SIGNATURE_MARKER), std::string::npos) << extraFailure;
 }
 
+/// Bottom-right causal over more queries than keys: the causal_bottom_right kernel reads its
+/// diagonal offset seqlen_kv - seqlen_q at run time, so the plan must launch, save and restore
+/// the graph's own lengths, not the catalog build's. Each (head size, dtype, stats) cell binds the
+/// band, reaches the loader with its kernel (plain or emit_lse), saves seqlen_q and seqlen_kv
+/// unswapped beside the causal flag and stats uid, and restores them.
+TEST(TestGfx942AttentionDenseDispatch, LaunchesAndSavesTheGraphsLengthsForBottomRightPastTheKeys)
+{
+    const auto& arch = GFX942_ATTENTION_DENSE;
+    const auto& engineArch = arch.engineArch();
+    for(const auto& [seqLenQ, seqLenKv] :
+        {std::pair{int64_t{512}, int64_t{256}}, std::pair{int64_t{1024}, int64_t{960}}})
+    {
+        for(const int64_t headSize : {int64_t{64}, int64_t{128}})
+        {
+            for(const auto dataType :
+                {data_objects::DataType::BFLOAT16, data_objects::DataType::HALF})
+            {
+                for(const bool stats : {false, true})
+                {
+                    SCOPED_TRACE(std::to_string(seqLenQ) + "x" + std::to_string(seqLenKv) + " d"
+                                 + std::to_string(headSize) + " "
+                                 + data_objects::EnumNameDataType(dataType)
+                                 + (stats ? " lse" : ""));
+                    auto spec = servedGraph();
+                    spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+                    spec.seqLenQ = seqLenQ;
+                    spec.seqLenKv = seqLenKv;
+                    spec.headSize = headSize;
+                    spec.dataType = dataType;
+                    if(stats)
+                    {
+                        spec = withStats(spec, STATS_UID);
+                    }
+                    const Graph graph(arch, spec);
+                    const auto bound = bindingsFor(graph);
+                    EXPECT_EQ(tokenValue(bound, tokenName(arch, CAUSAL_TOKEN)), 1);
+                    EXPECT_EQ(tokenValue(bound, tokenName(arch, SLIDING_WINDOW_TOKEN)), 0);
+                    EXPECT_EQ(tokenValue(bound, tokenName(arch, RIGHT_BOUND_TOKEN)), 0);
+                    EXPECT_EQ(tokenValue(bound, tokenName(arch, BOTTOM_RIGHT_TOKEN)), 1);
+                    EXPECT_EQ(tokenValue(bound, tokenName(arch, STATS_TOKEN)),
+                              stats ? STATS_UID : NO_STATS);
+
+                    auto kernel = makeKernel(arch, 256, 64, stats);
+                    kernel.metadata[std::string("head_size")] = headSize;
+                    kernel.metadata[std::string("causal_bottom_right")] = int64_t{1};
+                    const std::string failure = prepareFailure(graph, bound, kernel);
+                    EXPECT_NE(failure.find("does not exist"), std::string::npos) << failure;
+
+                    const auto launch
+                        = attention_dense_graphs::resolveLaunchOf(graph, bound, kernel);
+                    EXPECT_EQ(launch.problem.seqLenQ, seqLenQ);
+                    EXPECT_EQ(launch.problem.seqLenKv, seqLenKv);
+                    const auto values = attention_dense::launchValues(launch.binding,
+                                                                      launch.problem,
+                                                                      launch.blockM,
+                                                                      engineArch,
+                                                                      engineArch.currentContract,
+                                                                      launch.grid);
+                    EXPECT_EQ(std::get<int64_t>(values.at("seqlen_q")), seqLenQ);
+                    EXPECT_EQ(std::get<int64_t>(values.at("seqlen_kv")), seqLenKv);
+                    EXPECT_EQ(std::get<int64_t>(values.at("causal")), 1);
+                    EXPECT_EQ(std::get<int64_t>(values.at("sliding_window")), 0);
+                    EXPECT_EQ(std::get<int64_t>(values.at("head_size")), headSize);
+                    EXPECT_EQ(std::get<int64_t>(values.at("stats.uid")),
+                              stats ? STATS_UID : NO_STATS);
+
+                    const auto restored = readGfx942AttentionDenseLaunchInputs(
+                        {std::string(engineArch.currentContract.symbol), values});
+                    EXPECT_EQ(restored.problem.seqLenQ, seqLenQ);
+                    EXPECT_EQ(restored.problem.seqLenKv, seqLenKv);
+                    EXPECT_EQ(restored.binding.causal, 1);
+                    EXPECT_EQ(restored.binding.stats, stats ? STATS_UID : NO_STATS);
+                }
+            }
+        }
+    }
+}
+
 /// graph_match binds only a stats tensor the kernel can write, so prepare() re-checks the
 /// one the token names before it builds anything: a uid with no tensor, a token-major
 /// FLOAT tensor, and a tensor that is not FLOAT (Q) are each refused by name.
@@ -1407,7 +1514,9 @@ TEST_P(TestAttentionDenseBiasDispatch, RefusesToPrepareWhenAnyOneBiasTokenIsMiss
 {
     const Graph graph(arch(), servedBiasGraph());
     const auto bound = bindingsFor(graph);
-    ASSERT_EQ(bound.size(), allTokens(arch()).size() + biasTokens(arch()).size());
+    ASSERT_EQ(bound.size(),
+              allTokens(arch()).size() + matchOnlyTokens(arch()).size()
+                  + biasTokens(arch()).size());
 
     for(const auto& token : biasTokens(arch()))
     {

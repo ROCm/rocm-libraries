@@ -57,7 +57,7 @@ constexpr std::string_view KERNEL_MATCHER_SYMBOL
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx942_attention_unified_2d.score";
 constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_unified_2d.dispatch";
 
-// KMD fields (16-field schema). Fields a shipped variant holds at one value across the whole
+// KMD fields (17-field schema). Fields a shipped variant holds at one value across the whole
 // catalog (kv_storage_dtype, the sink/alibi/qq-bias/softcap switches) are absent: a variant
 // that moved one of them independently would have to add it here first, or the candidates
 // collide on the catalog key and the loader drops one. The five codegen flags that tell a
@@ -72,6 +72,9 @@ constexpr std::string_view NUM_QUERIES_PER_KV_FIELD = "num_queries_per_kv";
 constexpr std::string_view BLOCK_SIZE_FIELD = "block_size";
 constexpr std::string_view MASK_TYPE_FIELD = "mask_type";
 constexpr std::string_view SLIDING_WINDOW_FIELD = "sliding_window";
+/// Keys past the bottom-right diagonal: R > 0 on a lookahead kernel (mask_type 3), 0 on
+/// every other.
+constexpr std::string_view LOOKAHEAD_FIELD = "lookahead";
 constexpr std::string_view TILE_SIZE_FIELD = "tile_size";
 constexpr std::string_view NUM_WARPS_FIELD = "num_warps";
 constexpr std::string_view BLOCK_M_PER_WARP_FIELD = "block_m_per_warp";
@@ -100,9 +103,12 @@ constexpr std::string_view V_TOKEN = "gfx942_attention_unified_2d.v.uid";
 constexpr std::string_view O_TOKEN = "gfx942_attention_unified_2d.o.uid";
 /// The mask kind graphMatches derived (a MaskType value), so kernelMatches does not re-derive it.
 constexpr std::string_view MASK_TOKEN = "gfx942_attention_unified_2d.mask_type";
-/// The sliding window the candidate must have been built with. Always 0: maskTypeFor
+/// The sliding window the candidate must have been built with. Always 0: maskFor
 /// declines every left bound, so no graph that reaches the bind asks for a window.
 constexpr std::string_view SLIDING_WINDOW_TOKEN = "gfx942_attention_unified_2d.sliding_window";
+/// The graph's lookahead past the bottom-right diagonal (its right_bound), 0 for every graph
+/// that is not a bottom-right lookahead: the candidate's lookahead field must equal it.
+constexpr std::string_view LOOKAHEAD_TOKEN = "gfx942_attention_unified_2d.lookahead";
 /// The softmax scale, f32, bound as its bit pattern (BoundTokens carry int64_t).
 constexpr std::string_view SCALE_BITS_TOKEN = "gfx942_attention_unified_2d.scale_bits";
 /// Always NO_STATS: graph_match declines a graph that asks for a stats output.
@@ -121,6 +127,7 @@ constexpr unified_attention::BoundTokenNames tokenNames()
     names.scaleBits = SCALE_BITS_TOKEN;
     names.stats = STATS_TOKEN;
     names.dispatchLabel = "gfx942 attention_unified_2d";
+    names.lookahead = LOOKAHEAD_TOKEN;
     return names;
 }
 
@@ -136,6 +143,8 @@ struct AttentionUnified2DCandidate
     int64_t blockSize = 0;
     int64_t maskType = 0;
     int64_t slidingWindow = 0;
+    /// Keys past the bottom-right diagonal: > 0 exactly when maskType is the lookahead.
+    int64_t lookahead = 0;
     int64_t tileSize = 0;
     int64_t numWarps = 0;
     int64_t blockMPerWarp = 0;
@@ -167,6 +176,7 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
     const auto blockSize = integerMetadata(kernel, BLOCK_SIZE_FIELD);
     const auto maskType = integerMetadata(kernel, MASK_TYPE_FIELD);
     const auto slidingWindow = integerMetadata(kernel, SLIDING_WINDOW_FIELD);
+    const auto lookahead = integerMetadata(kernel, LOOKAHEAD_FIELD);
     const auto tileSize = integerMetadata(kernel, TILE_SIZE_FIELD);
     const auto numWarps = integerMetadata(kernel, NUM_WARPS_FIELD);
     const auto blockMPerWarp = integerMetadata(kernel, BLOCK_M_PER_WARP_FIELD);
@@ -178,9 +188,9 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
     const auto useTransposedMaskLimit = integerMetadata(kernel, USE_TRANSPOSED_MASK_LIMIT_FIELD);
     const auto useTransposedInvariantHoist
         = integerMetadata(kernel, USE_TRANSPOSED_INVARIANT_HOIST_FIELD);
-    if(!headSize || !numQueriesPerKv || !blockSize || !maskType || !slidingWindow || !tileSize
-       || !numWarps || !blockMPerWarp || !useMfma32x32x8 || !useTransposedQk32x32 || !useKSlicedRing
-       || !useQDirectGlobal || !useConflictFreeVStore || !useTransposedMaskLimit
+    if(!headSize || !numQueriesPerKv || !blockSize || !maskType || !slidingWindow || !lookahead
+       || !tileSize || !numWarps || !blockMPerWarp || !useMfma32x32x8 || !useTransposedQk32x32
+       || !useKSlicedRing || !useQDirectGlobal || !useConflictFreeVStore || !useTransposedMaskLimit
        || !useTransposedInvariantHoist)
     {
         return std::nullopt;
@@ -195,7 +205,13 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
         return std::nullopt;
     }
     if(*maskType < static_cast<int64_t>(MaskType::NO_MASK)
-       || *maskType > static_cast<int64_t>(MaskType::BOTTOM_RIGHT_CAUSAL))
+       || *maskType > static_cast<int64_t>(MaskType::BOTTOM_RIGHT_LOOKAHEAD))
+    {
+        return std::nullopt;
+    }
+    // A lookahead kernel bakes R > 0; every other kind bakes none.
+    if((*maskType == static_cast<int64_t>(MaskType::BOTTOM_RIGHT_LOOKAHEAD)) != (*lookahead > 0)
+       || *lookahead < 0)
     {
         return std::nullopt;
     }
@@ -229,6 +245,7 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
                                        *blockSize,
                                        *maskType,
                                        *slidingWindow,
+                                       *lookahead,
                                        *tileSize,
                                        *numWarps,
                                        *blockMPerWarp,
@@ -239,6 +256,12 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
                                        *useConflictFreeVStore != 0,
                                        *useTransposedMaskLimit != 0,
                                        *useTransposedInvariantHoist != 0};
+}
+
+/// The keys past the bottom-right diagonal the candidate bakes, for the shared kernel match.
+int64_t lookaheadOf(const AttentionUnified2DCandidate& candidate)
+{
+    return candidate.lookahead;
 }
 
 /// The ratio is the only head-count fact the binary bakes: it maps query rows to KV heads and
@@ -283,8 +306,9 @@ void checkRatioAndWindow(const AttentionUnified2DCandidate& candidate,
 
 /// This engine's rules and records, for the shared graph match, kernel match and dispatch.
 ///
-/// The gfx942 tiled 2D body computes only the bottom-right causal band, so the catalog carries
-/// only that mask. Decode (one query token per sequence) is hipkernel:Gfx942AttentionUnified3d's
+/// The gfx942 tiled 2D body computes the whole band, and the catalog carries four kinds (no
+/// mask, top-left and bottom-right causal, and the bottom-right lookahead of 128 keys), each
+/// as its own kernel. Decode (one query token per sequence) is hipkernel:Gfx942AttentionUnified3d's
 /// at every GQA ratio its split-KV catalog ships.
 constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
     {"gfx942",
@@ -293,12 +317,12 @@ constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
      tokenNames(),
      &gfx942Unified3dServesGqaGroup,
      "Unified3d",
-     /*bottomRightOnly=*/true,
      GFX942_UNIFIED_2D_SHIPPED_RATIOS.data(),
      GFX942_UNIFIED_2D_SHIPPED_RATIOS.size()},
     &candidateFor,
     &headsMatch,
-    &checkRatioAndWindow};
+    &checkRatioAndWindow,
+    &lookaheadOf};
 
 std::optional<BoundTokens> gfx942AttentionUnified2DGraphMatches(const MatchContext& context)
 {

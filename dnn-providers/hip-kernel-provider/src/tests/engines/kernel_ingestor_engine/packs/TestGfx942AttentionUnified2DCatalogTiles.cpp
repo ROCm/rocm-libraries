@@ -29,10 +29,11 @@
  * The engine launches a loaded kernel only when its candidateFor() accepts the record's
  * geometry through isSupportedGfx942Unified2DGeometry(); a kernel it declines ships but is
  * never selected. The engine's scorer ranks each head size's default geometry first, which
- * means something only while every cell ships that geometry. The gfx942 kernel computes
- * the bottom-right causal band only. And graph_match serves only the GQA groups the catalog
- * ships (GFX942_UNIFIED_2D_SHIPPED_RATIOS). This suite reads the kernels through the descriptor
- * loader and holds the catalog to all four.
+ * means something only while every cell ships that geometry. The catalog ships each mask kind
+ * (no mask, top-left and bottom-right causal, the bottom-right lookahead) over the same
+ * geometries. And graph_match serves
+ * only the GQA groups the catalog ships (GFX942_UNIFIED_2D_SHIPPED_RATIOS). This suite reads
+ * the kernels through the descriptor loader and holds the catalog to all four.
  *
  * TestGfx942AttentionUnified2DDecodeHandoff checks the decode boundary between the two gfx942
  * unified engines: Unified2D declines every decode graph whose GQA group Unified3d ships and
@@ -180,23 +181,42 @@ TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryCellShipsAProductionStackKer
     }
 }
 
-/// The gfx942 tiled 2D kernel computes only the bottom-right causal band, without a window.
-TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryShippedKernelIsBottomRightCausalWithoutAWindow)
+/// The gfx942 tiled 2D kernel computes the whole band, and the catalog ships the four mask
+/// kinds (no mask, top-left and bottom-right causal, and the bottom-right lookahead of 128
+/// keys) without a window, each over the same geometries: a kind that shipped fewer would
+/// leave some graphs of that mask unserved. Only the lookahead kind carries a lookahead.
+TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryMaskKindShipsTheSameGeometriesWithoutAWindow)
 {
-    constexpr int64_t BOTTOM_RIGHT_CAUSAL = 2;
-    std::size_t checked = 0;
+    std::map<int64_t, std::set<std::string>> namesByMask;
     for(const auto& pack : loadedSet(GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME).packs)
     {
         for(const auto& kernel : pack.kernels)
         {
-            ++checked;
-            EXPECT_EQ(integerField(kernel, "mask_type"), BOTTOM_RIGHT_CAUSAL)
-                << "kernel '" << kernel.name << "'";
+            const auto mask = integerField(kernel, "mask_type");
+            ASSERT_TRUE(mask.has_value()) << "kernel '" << kernel.name << "'";
+            EXPECT_TRUE(*mask >= 0 && *mask <= 3)
+                << "kernel '" << kernel.name << "' ships mask_type " << *mask;
             EXPECT_EQ(integerField(kernel, "sliding_window"), 0)
                 << "kernel '" << kernel.name << "'";
+            EXPECT_EQ(integerField(kernel, "lookahead"), *mask == 3 ? 128 : 0)
+                << "kernel '" << kernel.name << "'";
+            // The name spells the mask as _m<kind>_ (_m3_rb128_ for the lookahead); with it
+            // masked out, what remains is the geometry and the cell.
+            std::string geometry = kernel.name;
+            const std::string kind = "_m" + std::to_string(*mask) + (*mask == 3 ? "_rb128_" : "_");
+            const auto at = geometry.find(kind);
+            ASSERT_NE(at, std::string::npos) << "kernel '" << kernel.name << "'";
+            geometry.replace(at, kind.size(), "_m*_");
+            namesByMask[*mask].insert(geometry);
         }
     }
-    EXPECT_GT(checked, 0U) << "the loaded set holds no kernels to check";
+    ASSERT_EQ(namesByMask.size(), 4U) << "the loaded set does not ship all four mask kinds";
+    EXPECT_FALSE(namesByMask[2].empty());
+    EXPECT_EQ(namesByMask[0], namesByMask[2]) << "no mask ships other geometries than bottom-right";
+    EXPECT_EQ(namesByMask[1], namesByMask[2])
+        << "top-left ships other geometries than bottom-right";
+    EXPECT_EQ(namesByMask[3], namesByMask[2])
+        << "the lookahead ships other geometries than bottom-right";
 }
 
 /// graph_match declines every GQA group but those GFX942_UNIFIED_2D_SHIPPED_RATIOS lists, so the

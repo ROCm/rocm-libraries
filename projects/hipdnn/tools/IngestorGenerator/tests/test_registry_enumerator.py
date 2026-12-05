@@ -2425,3 +2425,36 @@ def test_an_also_slice_section_must_not_inherit_hold_fields(tmp_path, monkeypatc
 
     section["hold_fields"] = []
     re_.Registry(manifest)
+
+
+def test_metadata_reads_a_method_bound_field_no_spec_or_request_carries():
+    """A KMD field bound to an accessor (`bindings.<name>.method`) that is neither a spec
+    field nor a request field is read through that accessor, as the agreement check reads
+    it; a spec field of the same name still wins, and an unbound unknown field is refused.
+    """
+
+    @dataclasses.dataclass
+    class Spec:
+        right_bound: int = -1
+
+        def lookahead(self) -> int:
+            return max(self.right_bound, 0)
+
+    specialization = {
+        "metadata_fields": ["lookahead"],
+        "bindings": {"lookahead": {"method": "lookahead"}},
+    }
+    for right_bound, expected in ((-1, 0), (0, 0), (128, 128)):
+        ks = Spec(right_bound=right_bound)
+        metadata = re_._metadata(
+            {"right_bound": right_bound}, ks, {}, {}, specialization
+        )
+        assert metadata == {"lookahead": expected}
+
+    assert re_._metadata({"lookahead": 7}, Spec(), {}, {}, specialization) == {
+        "lookahead": 7
+    }
+
+    unbound = {"metadata_fields": ["lookahead"], "bindings": {}}
+    with pytest.raises(re_.EnumerationError, match="neither a field"):
+        re_._metadata({}, Spec(), {}, {}, unbound)

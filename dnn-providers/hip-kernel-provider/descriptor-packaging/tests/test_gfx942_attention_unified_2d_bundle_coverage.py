@@ -2,7 +2,7 @@
 shipped catalog compiles.
 
 The shared SdpaFwd sweeps are claimed per engine. A claimed case whose (dtype, head size,
-GQA ratio) the catalog lacks, or whose mask the gfx942 kernel does not compute, surfaces
+GQA ratio) the catalog lacks, or whose mask no kernel of that cell carries, surfaces
 only as a broken support claim on a gfx942 runner; this compares the two host-side, from
 the shipped descriptor and the sweep JSON. The kernels read the head counts at run time and
 bake only their ratio, so a cell is keyed by the ratio, not the head pair. The catalog is
@@ -72,15 +72,45 @@ def test_every_claimed_case_is_a_cell_the_catalog_compiles():
     assert not missing, f"claimed cases whose cell the catalog lacks: {missing}"
 
 
-def test_every_claimed_case_is_bottom_right_causal():
-    # The gfx942 kernel computes only the bottom-right causal band; a claimed case with
-    # another mask is one the engine declines, so its lane would fail.
+def claimed_mask(attributes):
+    """The catalog's (mask_type, lookahead) for a claimed case's band, or None for one
+    no kernel computes (a window: the catalog bakes none). mask_type is rocKE's
+    AttentionMaskType; lookahead is the KMD field of that name (the right bound past the
+    bottom-right diagonal, 0 for every other band)."""
+    if attributes.get("attributes__left_bound") not in (None, -1):
+        return None
+    if attributes.get("attributes__causal_mask"):
+        return (1, 0)
+    right = attributes.get("attributes__right_bound")
+    bottom_right = attributes.get("attributes__diagonal_alignment") == "BOTTOM_RIGHT"
+    if attributes.get("attributes__causal_mask_bottom_right"):
+        right, bottom_right = max(right if right is not None else -1, 0), True
+    if right in (None, -1):
+        return (0, 0)
+    if right == 0:
+        return (2, 0) if bottom_right else (1, 0)
+    return (3, right) if bottom_right else None
+
+
+def test_every_claimed_case_has_its_mask_in_the_catalog():
+    # The kernel computes the whole band, but the catalog ships only some masks per cell
+    # (no window; a lookahead only bottom-right). A claimed case whose mask no kernel of
+    # its cell carries is one the engine declines, so its lane would fail.
+    masks = {
+        (
+            kernel["kernel_source"]["spec"]["dtype"],
+            kernel["kernel_source"]["spec"]["head_size"],
+            kernel["kernel_source"]["spec"]["num_query_heads"]
+            // kernel["kernel_source"]["spec"]["num_kv_heads"],
+            kernel["metadata"]["mask_type"],
+            kernel["metadata"]["lookahead"],
+        )
+        for kernel in load_catalog(CATALOG, ARCH)["kernelDescriptors"]
+    }
     wrong = sorted(
         case_id
-        for case_id, *_, attributes in all_claimed_cases()
-        if attributes.get("attributes__diagonal_alignment") != "BOTTOM_RIGHT"
-        or attributes.get("attributes__right_bound") != 0
-        or attributes.get("attributes__causal_mask")
-        or attributes.get("attributes__left_bound") not in (None, -1)
+        for case_id, dtype, head_size, hq, hkv, attributes in all_claimed_cases()
+        if claimed_mask(attributes) is None
+        or (dtype, head_size, hq // hkv, *claimed_mask(attributes)) not in masks
     )
-    assert not wrong, f"claimed cases that are not bottom-right causal: {wrong}"
+    assert not wrong, f"claimed cases whose mask the catalog lacks: {wrong}"
