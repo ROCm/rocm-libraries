@@ -299,3 +299,28 @@ TEST(TestGfx950BatchnormAotGeometry, ArgumentOrderMatchesTheAdapter)
 }
 
 } // namespace
+
+TEST(TestGfx950BatchnormAotGeometry, AdjacentMemsetRegionsAreOneFill)
+{
+    // Layout of a read-once no-saved-statistics plan: the exchange regions are back to back.
+    const std::vector<bn::Region> regions{{"sync_stats", 256, 1024},
+                                          {"err_stats", 1280, 256},
+                                          {"sync", 1536, 1024},
+                                          {"err", 2560, 256},
+                                          {"scratch", 4096, 512}};
+    const auto one = bn::memsetSpans(regions, {"sync_stats", "err_stats", "sync", "err"});
+    ASSERT_TRUE(one);
+    ASSERT_EQ(one->size(), 1U);
+    EXPECT_EQ((*one)[0].first, 256);
+    EXPECT_EQ((*one)[0].second, 2560);
+    // regions with a gap (or out of order) stay separate fills; an unknown region is refused
+    const auto gap = bn::memsetSpans(regions, {"sync", "err", "scratch"});
+    ASSERT_TRUE(gap);
+    ASSERT_EQ(gap->size(), 2U);
+    EXPECT_EQ((*gap)[0].first, 1536);
+    EXPECT_EQ((*gap)[0].second, 1280);
+    EXPECT_EQ((*gap)[1].first, 4096);
+    EXPECT_EQ((*gap)[1].second, 512);
+    EXPECT_FALSE(bn::memsetSpans(regions, {"nope"}));
+    EXPECT_TRUE(bn::memsetSpans(regions, {})->empty());
+}

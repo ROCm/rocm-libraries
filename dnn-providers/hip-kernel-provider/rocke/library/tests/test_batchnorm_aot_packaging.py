@@ -777,6 +777,11 @@ def test_read_once_plans_need_a_capacity_and_memset_the_exchange():
         grid = args["Grid"][1]
         assert step.grid == (grid, 1, 1) and grid <= 2048
         assert plan.memsets == ("sync", "err")
+        # the exchange regions are adjacent: one zero-fill, covering both
+        sync_at, sync_size = plan.region("sync")
+        err_at, err_size = plan.region("err")
+        assert sync_at + sync_size == err_at
+        assert plan.memset_spans() == ((sync_at, sync_size + err_size),)
         offset, size = plan.region("sync")
         assert size >= 4 * ro.batchnorm2d_ro_sync_ints(256)
         # a plan that does not fit the device is refused
@@ -804,6 +809,10 @@ def test_read_once_statistics_kernel_capacity_is_checked():
     assert plan is None and "statistics kernel" in why
     plan, _ = bn.batchnorm_aot_plan(spec, problem, max_resident=2048)
     assert plan.memsets == ("sync_stats", "err_stats", "sync", "err")
+    # statistics and main exchange regions are laid out back to back: one zero-fill
+    first = plan.region("sync_stats")[0]
+    last_at, last_size = plan.region("err")
+    assert plan.memset_spans() == ((first, last_at + last_size - first),)
     assert plan.steps[0].kernel == stats.label
 
 
