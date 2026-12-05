@@ -590,9 +590,11 @@ The benchmarking scripts are located at ``<project root>/scripts/performance/``.
    :header: "Script name","Description"
    :widths: 40, 60
 
-   "``BenchmarkContraction.sh``", "Benchmarking script for contraction"
-   "``BenchmarkPermutation.sh``", "Benchmarking script for permutation"
-   "``BenchmarkReduction.sh``", "Benchmarking script for reduction"
+   "``hiptensor_bench.py``", "Runs the benchmarks and the GEMM baseline of their contractions"
+   "``hiptensor_plot.py``", "Plots the benchmark results against the theoretical ceilings and compares result sets"
+   "``perf_model.py``", "Performance model the two scripts share"
+
+The scripts are also installed to ``<prefix>/bin/hiptensor/bench/scripts``. ``scripts/performance/README.md`` describes their options.
 
 Build performance
 =================
