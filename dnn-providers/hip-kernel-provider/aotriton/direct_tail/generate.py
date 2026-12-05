@@ -72,23 +72,43 @@ class Variant:
 
     @property
     def single_tile(self) -> bool:
-        cap = min(self.seq_q[1], self.seq_kv[1]) if self.causal_type == 1 else self.seq_kv[1]
+        cap = (
+            min(self.seq_q[1], self.seq_kv[1])
+            if self.causal_type == 1
+            else self.seq_kv[1]
+        )
         return cap <= self.tile[1]
 
     @property
     def name(self) -> str:
         m, n, w = self.tile
-        return (f"{SYMBOL}_{self.dtype}_{self.layout}_d{self.head_dim}_g{self.group}"
-                f"_h{self.heads_q}_c{self.causal_type}_m{m}_n{n}_w{w}_s{int(self.single_tile)}")
+        return (
+            f"{SYMBOL}_{self.dtype}_{self.layout}_d{self.head_dim}_g{self.group}"
+            f"_h{self.heads_q}_c{self.causal_type}_m{m}_n{n}_w{w}_s{int(self.single_tile)}"
+        )
 
     def metadata(self, shared: int, kernarg_bytes: int) -> dict:
         m, n, w = self.tile
-        return dict(abi=ABI, dtype=self.dtype, layout=self.layout, head_dim=self.head_dim,
-                    group=self.group, causal_type=self.causal_type, heads_q=self.heads_q,
-                    max_batch=self.max_batch, min_seq_q=self.seq_q[0], max_seq_q=self.seq_q[1],
-                    min_seq_kv=self.seq_kv[0], max_seq_kv=self.seq_kv[1],
-                    single_tile=int(self.single_tile), block_m=m, block_n=n,
-                    block_size=w * WAVE_SIZE, shared_bytes=shared, kernarg_size=kernarg_bytes)
+        return dict(
+            abi=ABI,
+            dtype=self.dtype,
+            layout=self.layout,
+            head_dim=self.head_dim,
+            group=self.group,
+            causal_type=self.causal_type,
+            heads_q=self.heads_q,
+            max_batch=self.max_batch,
+            min_seq_q=self.seq_q[0],
+            max_seq_q=self.seq_q[1],
+            min_seq_kv=self.seq_kv[0],
+            max_seq_kv=self.seq_kv[1],
+            single_tile=int(self.single_tile),
+            block_m=m,
+            block_n=n,
+            block_size=w * WAVE_SIZE,
+            shared_bytes=shared,
+            kernarg_size=kernarg_bytes,
+        )
 
 
 # Variants are admitted only for compact operands matching these geometry bounds.
@@ -121,6 +141,7 @@ VARIANTS = (
     Variant("bf16", 128, 1, BSHD, 32, 4, 1, (1024, 1024), (1024, 1024), (16, 32, 2)),
     Variant("fp16", 128, 1, BSHD, 28, 7, 1, (1024, 1024), (1024, 1024), (16, 32, 2)),
     Variant("bf16", 128, 2, BSHD, 28, 7, 1, (512, 512), (8192, 8192), (64, 64, 4)),
+    Variant("fp16", 203, 0, BHSD, 16, 2, 4, (2048, 2048), (579, 579), (64, 32, 4)),
     Variant("fp16", 256, 0, BSHD, 6, 1, 5, SHORT_Q, SHORT_K, M16N64_W4),
 )
 
@@ -147,29 +168,46 @@ def _inspect(row: Variant, blob: bytes, shared: int) -> dict:
         raise GenerationError(f"{where}: unexpected exported kernel")
     kernel = kernels[0]
     threads = row.tile[2] * WAVE_SIZE
-    if (kernel.get(".wavefront_size") != WAVE_SIZE
-            or kernel.get(".max_flat_workgroup_size") != threads
-            or kernel.get(".reqd_workgroup_size") not in (None, [threads, 1, 1])
-            or kernel.get(".group_segment_fixed_size") != 0
-            or type(shared) is not int or not 0 <= shared <= MAX_LDS):
-        raise GenerationError(f"{where}: wave, workgroup or LDS metadata does not match launch")
+    if (
+        kernel.get(".wavefront_size") != WAVE_SIZE
+        or kernel.get(".max_flat_workgroup_size") != threads
+        or kernel.get(".reqd_workgroup_size") not in (None, [threads, 1, 1])
+        or kernel.get(".group_segment_fixed_size") != 0
+        or type(shared) is not int
+        or not 0 <= shared <= MAX_LDS
+    ):
+        raise GenerationError(
+            f"{where}: wave, workgroup or LDS metadata does not match launch"
+        )
 
     expected = _layout(_params(row) | dict.fromkeys(SCRATCH_PARAMS, "*i8"))
     actual = elf_metadata.kernel_signature(elf, SYMBOL, where)
     fields = ("kind", "offset", "size")
-    if [tuple(a[f] for f in fields) for a in actual] != [tuple(a[f] for f in fields) for a in expected]:
-        raise GenerationError(f"{where}: explicit kernel ABI mismatch\nexpected {expected}\nELF {actual}")
+    if [tuple(a[f] for f in fields) for a in actual] != [
+        tuple(a[f] for f in fields) for a in expected
+    ]:
+        raise GenerationError(
+            f"{where}: explicit kernel ABI mismatch\nexpected {expected}\nELF {actual}"
+        )
     explicit_bytes = expected[-1]["offset"] + expected[-1]["size"]
     segment_bytes = kernel[".kernarg_segment_size"]
     if explicit_bytes > segment_bytes or any(
         a[".offset"] < explicit_bytes or a[".offset"] + a[".size"] > segment_bytes
-        for a in kernel[".args"] if a[".value_kind"].startswith(elf_metadata._HIDDEN_KIND_PREFIX)
+        for a in kernel[".args"]
+        if a[".value_kind"].startswith(elf_metadata._HIDDEN_KIND_PREFIX)
     ):
         raise GenerationError(f"{where}: invalid hidden arguments or kernarg segment")
-    return dict(name=row.name, file=where, symbol=SYMBOL, sha256=sha256(blob).hexdigest(),
-                bytes=len(blob), args=expected, kernarg_segment_size=segment_bytes,
-                private_bytes=kernel.get(".private_segment_fixed_size", 0),
-                metadata=row.metadata(shared, explicit_bytes))
+    return dict(
+        name=row.name,
+        file=where,
+        symbol=SYMBOL,
+        sha256=sha256(blob).hexdigest(),
+        bytes=len(blob),
+        args=expected,
+        kernarg_segment_size=segment_bytes,
+        private_bytes=kernel.get(".private_segment_fixed_size", 0),
+        metadata=row.metadata(shared, explicit_bytes),
+    )
 
 
 def _compile(row: Variant) -> tuple[bytes, dict]:
@@ -180,54 +218,110 @@ def _compile(row: Variant) -> tuple[bytes, dict]:
 
     m, n, w = row.tile
     width = triton.next_power_of_2(row.head_dim)
-    constants = dict(D=row.head_dim, GROUP=row.group, MASK=row.causal_type,
-                     Q_HEADS=row.heads_q,
-                     Q_ROWS=row.seq_q[0] if row.seq_q[0] == row.seq_q[1] else 0,
-                     KV_ROWS=row.seq_kv[0] if row.seq_kv[0] == row.seq_kv[1] else 0,
-                     BSHD=row.layout == BSHD, SINGLE_TILE=row.single_tile, BM=m, BN=n,
-                     BD=max(32, width), BV=max(16, width))
+    constants = dict(
+        D=row.head_dim,
+        GROUP=row.group,
+        MASK=row.causal_type,
+        Q_HEADS=row.heads_q,
+        Q_ROWS=row.seq_q[0] if row.seq_q[0] == row.seq_q[1] else 0,
+        KV_ROWS=row.seq_kv[0] if row.seq_kv[0] == row.seq_kv[1] else 0,
+        BSHD=row.layout == BSHD,
+        SINGLE_TILE=row.single_tile,
+        BM=m,
+        BN=n,
+        BD=max(32, width),
+        BV=max(16, width),
+    )
     params = _params(row)
     fn = attn_fwd_direct_tail
     if tuple(fn.arg_names) != (*params, *constants):
-        raise GenerationError("direct-tail entrypoint no longer matches the native C++ ABI")
+        raise GenerationError(
+            "direct-tail entrypoint no longer matches the native C++ ABI"
+        )
     signatures = params | dict.fromkeys(constants, "constexpr")
     # Match Triton's HIP tensor specialization. The native matcher bounds
     # the entire compact operand in bytes before enabling 32-bit addressing.
-    attrs = {(i,): [("tt.divisibility", 16), ("tt.pointer_range", 32)]
-             for i, name in enumerate(params) if params[name].startswith("*")}
+    attrs = {
+        (i,): [("tt.divisibility", 16), ("tt.pointer_range", 32)]
+        for i, name in enumerate(params)
+        if params[name].startswith("*")
+    }
     try:
-        compiled = triton.compile(ASTSource(fn, signatures, constants, attrs=attrs),
-                                  target=GPUTarget("hip", ARCH, WAVE_SIZE),
-                                  options=OPTIONS | {"num_warps": w})
+        compiled = triton.compile(
+            ASTSource(fn, signatures, constants, attrs=attrs),
+            target=GPUTarget("hip", ARCH, WAVE_SIZE),
+            options=OPTIONS | {"num_warps": w},
+        )
     except Exception as exc:
-        raise GenerationError(f"{row.name}: offline Triton compilation failed: {exc}") from exc
+        raise GenerationError(
+            f"{row.name}: offline Triton compilation failed: {exc}"
+        ) from exc
     info = compiled.metadata
-    if (info.global_scratch_size or info.profile_scratch_size
-            or info.num_ctas != 1 or info.launch_cooperative_grid):
-        raise GenerationError(f"{row.name}: object needs unsupported scratch or grid settings")
+    if (
+        info.global_scratch_size
+        or info.profile_scratch_size
+        or info.num_ctas != 1
+        or info.launch_cooperative_grid
+    ):
+        raise GenerationError(
+            f"{row.name}: object needs unsupported scratch or grid settings"
+        )
     return compiled.kernel, _inspect(row, compiled.kernel, info.shared)
 
 
 def _documents(records: list[dict]) -> dict:
     return {
-        "version": "1.0", "id": PACK_ID, "name": f"SDPA direct tails ({ARCH})", "arch": [ARCH],
-        "engine": ENGINE_ID, "dispatch": DISPATCH_ID, "matchers": [MATCHER_ID],
-        "provenance": {"specialization_contract": {"schema_version": 1, "consumers": [{
-            "engine_id": ENGINE_ID, "kmd_id": KMD_ID, "metadata_fields": [],
-            "matcher_only_fields": list(records[0]["metadata"]), "bindings": {}, "vocabulary": {},
-        }]}},
-        "kernelDescriptors": [{
-            "version": "1.0", "id": str(uuid5(UUID(PACK_ID), record["name"])), "name": record["name"],
-            "arch": [ARCH], "kernel_source": {"kind": "hsaco", "file": record["file"], "symbol": SYMBOL},
-            "metadata": record["metadata"], "priority": 100,
-        } for record in records],
+        "version": "1.0",
+        "id": PACK_ID,
+        "name": f"SDPA direct tails ({ARCH})",
+        "arch": [ARCH],
+        "engine": ENGINE_ID,
+        "dispatch": DISPATCH_ID,
+        "matchers": [MATCHER_ID],
+        "provenance": {
+            "specialization_contract": {
+                "schema_version": 1,
+                "consumers": [
+                    {
+                        "engine_id": ENGINE_ID,
+                        "kmd_id": KMD_ID,
+                        "metadata_fields": [],
+                        "matcher_only_fields": list(records[0]["metadata"]),
+                        "bindings": {},
+                        "vocabulary": {},
+                    }
+                ],
+            }
+        },
+        "kernelDescriptors": [
+            {
+                "version": "1.0",
+                "id": str(uuid5(UUID(PACK_ID), record["name"])),
+                "name": record["name"],
+                "arch": [ARCH],
+                "kernel_source": {
+                    "kind": "hsaco",
+                    "file": record["file"],
+                    "symbol": SYMBOL,
+                },
+                "metadata": record["metadata"],
+                "priority": 100,
+            }
+            for record in records
+        ],
     }
 
 
 def _source_identity() -> dict:
-    return dict(arch=ARCH, abi=ABI, triton_version=TRITON_VERSION, compile_options=OPTIONS,
-                disable_line_info=True, generator_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),
-                source_sha256=sha256((HERE / "kernel.py").read_bytes()).hexdigest())
+    return dict(
+        arch=ARCH,
+        abi=ABI,
+        triton_version=TRITON_VERSION,
+        compile_options=OPTIONS,
+        disable_line_info=True,
+        generator_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),
+        source_sha256=sha256((HERE / "kernel.py").read_bytes()).hexdigest(),
+    )
 
 
 def generate(output: Path, jobs: int) -> None:
@@ -237,19 +331,29 @@ def generate(output: Path, jobs: int) -> None:
         for field in ("triton_distribution_record_sha256", "amd_codegen_revision")
     }
     if output.exists():
-        raise GenerationError(f"{output} already exists; use a clean --out-dir or --check")
+        raise GenerationError(
+            f"{output} already exists; use a clean --out-dir or --check"
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=f".{ARCH}-", dir=output.parent) as staging:
         stage = Path(staging) / ARCH
         stage.mkdir()
-        with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context("spawn")) as workers:
-            builds = map(_compile, VARIANTS) if jobs == 1 else workers.map(_compile, VARIANTS)
+        with ProcessPoolExecutor(
+            max_workers=jobs, mp_context=multiprocessing.get_context("spawn")
+        ) as workers:
+            builds = (
+                map(_compile, VARIANTS)
+                if jobs == 1
+                else workers.map(_compile, VARIANTS)
+            )
             records = []
             for blob, record in builds:
                 (stage / record["file"]).write_bytes(blob)
                 records.append(record)
                 print(f"verified {record['file']}", flush=True)
-        (stage / "manifest.json").write_text(_dump(dict(toolchain=toolchain, instances=records)), encoding="utf-8")
+        (stage / "manifest.json").write_text(
+            _dump(dict(toolchain=toolchain, instances=records)), encoding="utf-8"
+        )
         (stage / KDP).write_text(_dump(_documents(records)), encoding="utf-8")
         stage.rename(output)
     print(f"wrote {len(records)} verified gfx1250 direct-tail code objects to {output}")
@@ -258,18 +362,31 @@ def generate(output: Path, jobs: int) -> None:
 def check(output: Path) -> None:
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     toolchain = manifest["toolchain"]
-    if (any(toolchain.get(k) != v for k, v in _source_identity().items())
-            or not toolchain.get("amd_codegen_revision")
-            or not re.fullmatch(r"[0-9a-f]{64}", toolchain.get("triton_distribution_record_sha256", ""))):
-        raise GenerationError(f"{output}: stale or incomplete offline compiler provenance")
+    if (
+        any(toolchain.get(k) != v for k, v in _source_identity().items())
+        or not toolchain.get("amd_codegen_revision")
+        or not re.fullmatch(
+            r"[0-9a-f]{64}", toolchain.get("triton_distribution_record_sha256", "")
+        )
+    ):
+        raise GenerationError(
+            f"{output}: stale or incomplete offline compiler provenance"
+        )
     records = manifest["instances"]
     if [r["name"] for r in records] != [row.name for row in VARIANTS]:
         raise GenerationError(f"{output}: missing or unexpected code objects")
     for row, record in zip(VARIANTS, records):
         payload = output / f"{row.name}.hsaco"
-        if _inspect(row, payload.read_bytes(), record["metadata"]["shared_bytes"]) != record:
+        if (
+            _inspect(row, payload.read_bytes(), record["metadata"]["shared_bytes"])
+            != record
+        ):
             raise GenerationError(f"{payload}: blob does not match manifest")
-    if {p.name for p in output.iterdir()} != {KDP, "manifest.json", *(r["file"] for r in records)}:
+    if {p.name for p in output.iterdir()} != {
+        KDP,
+        "manifest.json",
+        *(r["file"] for r in records),
+    }:
         raise GenerationError(f"{output}: missing or unexpected files")
     if (output / KDP).read_text(encoding="utf-8") != _dump(_documents(records)):
         raise GenerationError(f"{output}: stale inline KDP")
@@ -277,10 +394,16 @@ def check(output: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out-dir", type=Path, default=CONTENT.parent, help="provider descriptor root")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--out-dir", type=Path, default=CONTENT.parent, help="provider descriptor root"
+    )
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--check", action="store_true", help="audit existing objects without Triton")
+    parser.add_argument(
+        "--check", action="store_true", help="audit existing objects without Triton"
+    )
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -290,7 +413,14 @@ def main() -> None:
             check(output)
         else:
             generate(output, args.jobs)
-    except (GenerationError, HkpPackError, OSError, ValueError, KeyError, ImportError) as exc:
+    except (
+        GenerationError,
+        HkpPackError,
+        OSError,
+        ValueError,
+        KeyError,
+        ImportError,
+    ) as exc:
         parser.exit(1, f"error: {exc}\n")
 
 
