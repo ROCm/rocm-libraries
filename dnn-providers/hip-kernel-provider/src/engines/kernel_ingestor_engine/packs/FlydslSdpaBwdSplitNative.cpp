@@ -1301,30 +1301,50 @@ bool matchesNativeMixedWidth(const MatchContext& context, const GraphFacts& fact
     return matches(a.stats_tensor_uid(), 1, true);
 }
 
+enum class D256Schedule
+{
+    NarrowProducer,
+    WideProducer,
+    Dq,
+};
+
 bool matchesQualifiedD256(const MatchContext& context,
                           const GraphFacts& facts,
-                          bool wideMha = false)
+                          D256Schedule schedule)
 {
     const auto heads = facts.numHeads;
-    const auto seq = facts.seqLenQ;
-    const auto kvHeads = wideMha ? 64 : 2;
-    const bool measured = wideMha ? (heads == 64 && seq == 32768)
-                                  : ((heads == 16 && (seq == 12288 || seq == 16385))
-                                     || (heads == 24 && seq == 16384));
-    if(!measured
+    const auto sq = facts.seqLenQ;
+    const auto sk = facts.seqLenKv;
+    const bool wideMha = heads == 64 && facts.numKvHeads == 64 && sq == 32768;
+    const bool gqa = facts.numKvHeads == 2;
+    const bool isDq = schedule == D256Schedule::Dq;
+    // These rectangles improve the split fallback only; they do not change hosted ranking.
+    const bool bottomRight = isDq && gqa && heads == 32 && sq == 1024 && sk == 131072;
+    const bool topLeftRectangle = isDq && gqa
+                                  && ((heads == 32 && sq == 4097 && sk == 16385)
+                                      || (heads == 24 && sq == 6144 && sk == 24576));
+    const bool narrow
+        = gqa && ((heads == 16 && (sq == 12288 || sq == 16385)) || (heads == 24 && sq == 16384));
+    const bool square
+        = sq == sk
+          && (schedule == D256Schedule::NarrowProducer
+                  ? narrow
+                  : wideMha || (isDq && gqa && heads == 32 && (sq == 8192 || sq == 32768)));
+    if(!(square || bottomRight || topLeftRectangle)
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.batch != 1
-       || facts.numKvHeads != kvHeads || facts.numVHeads != kvHeads || facts.seqLenKv != seq
-       || facts.headDimQk != 256 || facts.headDimV != 256 || facts.dropout || facts.dbias
-       || context.graph.nodeCount() != 1)
+       || facts.numVHeads != facts.numKvHeads || facts.headDimQk != 256 || facts.headDimV != 256
+       || facts.dropout || facts.dbias || context.graph.nodeCount() != 1)
     {
         return false;
     }
     const auto& a
         = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    const auto alignment = bottomRight ? data_objects::DiagonalAlignment::BOTTOM_RIGHT
+                                       : data_objects::DiagonalAlignment::TOP_LEFT;
     if(a.padding_mask() || a.alibi_mask() || a.attn_mask_tensor_uid().has_value()
        || a.scale_tensor_uid().has_value() || !a.causal_mask() || a.causal_mask_bottom_right()
-       || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+       || a.diagonal_alignment() != alignment
        || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
        || a.right_bound().value_or(0) != 0 || a.attn_scale_value().value_or(1.0F) != 0.0625F)
     {
@@ -1332,14 +1352,14 @@ bool matchesQualifiedD256(const MatchContext& context,
     }
     for(const auto uid : {a.q_tensor_uid(), a.o_tensor_uid(), a.do_tensor_uid(), a.dq_tensor_uid()})
     {
-        if(!flydsl_sdpa_local_schedule::matchesOperand(context, uid, heads, seq, 256))
+        if(!flydsl_sdpa_local_schedule::matchesOperand(context, uid, heads, sq, 256))
         {
             return false;
         }
     }
     for(const auto uid : {a.k_tensor_uid(), a.v_tensor_uid(), a.dk_tensor_uid(), a.dv_tensor_uid()})
     {
-        if(!flydsl_sdpa_local_schedule::matchesOperand(context, uid, kvHeads, seq, 256))
+        if(!flydsl_sdpa_local_schedule::matchesOperand(context, uid, facts.numKvHeads, sk, 256))
         {
             return false;
         }
@@ -1349,8 +1369,8 @@ bool matchesQualifiedD256(const MatchContext& context,
            && stats->data_type() == data_objects::DataType::FLOAT && stats->dims() != nullptr
            && stats->strides() != nullptr && stats->dims()->size() == 4
            && stats->strides()->size() == 4 && stats->dims()->Get(0) == 1
-           && stats->dims()->Get(1) == heads && stats->dims()->Get(2) == seq
-           && stats->dims()->Get(3) == 1 && stats->strides()->Get(1) == seq
+           && stats->dims()->Get(1) == heads && stats->dims()->Get(2) == sq
+           && stats->dims()->Get(3) == 1 && stats->strides()->Get(1) == sq
            && stats->strides()->Get(2) == 1;
 }
 
@@ -1550,7 +1570,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case 19:
             if(SLOT != Slot::DKDV || row->tile != 256 || row->padded != 0 || row->blockQ != 32
                || row->blockKv != 16 || blockThreadsOf(SLOT, *row) != 128
-               || !matchesQualifiedD256(context, *facts, *policy == 19))
+               || !matchesQualifiedD256(context,
+                                        *facts,
+                                        *policy == 19 ? D256Schedule::WideProducer
+                                                      : D256Schedule::NarrowProducer))
             {
                 return false;
             }
@@ -1558,7 +1581,8 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case 16:
             if(SLOT != Slot::DQ || row->tile != 256 || row->padded != 0 || row->blockM != 32
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 16
-               || blockThreadsOf(SLOT, *row) != 128 || !matchesQualifiedD256(context, *facts, true))
+               || blockThreadsOf(SLOT, *row) != 128
+               || !matchesQualifiedD256(context, *facts, D256Schedule::Dq))
             {
                 return false;
             }
@@ -2907,7 +2931,7 @@ bool shouldPreferQualifiedGfx1250SplitBackward(const MatchContext& context,
     {
         return false;
     }
-    const bool wide = matchesQualifiedD256(context, *facts, true);
+    const bool wide = matchesQualifiedD256(context, *facts, D256Schedule::WideProducer);
     const auto width = facts->headDimQk;
     const bool fp32 = (width == 32 || width == 64) && matchesFp32Wmma(context, *facts, width);
     if(!wide && !fp32

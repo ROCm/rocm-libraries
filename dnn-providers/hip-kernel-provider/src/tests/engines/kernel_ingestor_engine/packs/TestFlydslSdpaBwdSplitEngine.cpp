@@ -1115,6 +1115,38 @@ TEST(TestFlydslSdpaBwdSplitKernel, WideD256DqRequiresTheMeasuredPackedContract)
     auto shorter = spec;
     shorter.seqQ = shorter.seqKv = 32704;
     EXPECT_FALSE(matches(shorter));
+    auto grouped = spec;
+    grouped.heads = 32;
+    grouped.kvHeads = 2;
+    EXPECT_TRUE(matches(grouped));
+    grouped.seqQ = grouped.seqKv = 8192;
+    EXPECT_TRUE(matches(grouped));
+    grouped.seqQ = grouped.seqKv = 4096;
+    EXPECT_FALSE(matches(grouped));
+    grouped.seqKv = 32768;
+    EXPECT_FALSE(matches(grouped));
+    grouped.seqQ = 4097;
+    grouped.seqKv = 16385;
+    EXPECT_TRUE(matches(grouped));
+    auto secondRectangle = grouped;
+    secondRectangle.heads = 24;
+    secondRectangle.seqQ = 6144;
+    secondRectangle.seqKv = 24576;
+    EXPECT_TRUE(matches(secondRectangle));
+    secondRectangle.heads = 32;
+    EXPECT_FALSE(matches(secondRectangle));
+    grouped.seqQ = grouped.seqKv = 8192;
+    EXPECT_FALSE(matches(grouped.withEdit(
+        [](SdpaBwdGraph& graph) { graph.attributes.causalMaskBottomRight = true; })));
+    grouped.seqQ = 1024;
+    grouped.seqKv = 131072;
+    EXPECT_FALSE(matches(grouped));
+    auto bottomRight = grouped.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    });
+    EXPECT_TRUE(matches(bottomRight));
+    bottomRight.seqQ = 1025;
+    EXPECT_FALSE(matches(bottomRight));
     EXPECT_FALSE(matches(spec.withEdit([](SdpaBwdGraph& graph) {
         auto& dq = graph.tensor("dq");
         dq.strides = denseStrides(dq.dims);

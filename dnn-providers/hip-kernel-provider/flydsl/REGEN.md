@@ -760,6 +760,16 @@ at S8192, S16384 or S32768. It preserves visibility checks, uses the
 ordinary prep and needs no additional scratch beyond its row statistics.
 Other masks, layouts and head groupings retain their incumbent rows.
 
+Policy 16 reuses the four-wave M32/N16, two-shard BF16 D256 dQ
+object. In addition to the packed B1/Hq64/Hkv64 S32768 causal MHA
+witness, it serves packed B1/Hkv2/Hv2 top-left causal GQA for
+`(Hq, Sq, Sk)` of `(32, 8192, 8192)`, `(32, 32768, 32768)`,
+`(32, 4097, 16385)`, and `(24, 6144, 24576)`, and the bottom-right
+`(32, 1024, 131072)` rectangle. The matcher also requires contiguous
+FP32 row statistics and baked scale 0.0625. Prep, dK/dV, scratch,
+and hosted-engine preference are unchanged on the new geometries.
+The top-left `(32, 4096, 32768)` rectangle retains its incumbent dQ.
+
 These policies are matcher-only. The merge is compiled for wave32
 from `c2_merge.hip` using the `ROCM_PATH` SDK, with fast math and
 contraction disabled. The cap and exact/missing-row fallback are part of
