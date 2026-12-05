@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from codegen.arch import ArchTrait, get_factories_for_targets
+from codegen.arch import (
+    ArchTrait,
+    get_factories_for_targets,
+    target_ids_prologue,
+)
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
     LAYOUT_MAP,
@@ -459,7 +463,7 @@ class FmhaFwdKernel:
 
     @property
     def template(self) -> str:
-        return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_KERNEL_BODY.format(
+        return target_ids_prologue(self.F_arch) + FMHA_FWD_KERNEL_HEADER + FMHA_FWD_KERNEL_BODY.format(
             F_idx=self.F_idx,
             F_arch=self.F_arch,
             F_hdim=self.F_hdim,
