@@ -10,7 +10,6 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
 * Fused Swish/SiLU GEMM with auxiliary pre-activation output, with or without bias, enabled by `HIPBLASLT_EPILOGUE_SWISH_AUX_EXT` and `HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT`.
-* Added `GemmInstance::setStreamKTileSchedulingMode()` to select Hybrid scheduling.
 * Device scalar alpha on gfx1250 through
   `HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT`, Extension API
   `GemmInputs::setScaleAlphaScalar()` / `getScaleAlphaScalar()`, and
@@ -32,7 +31,8 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * Experimental API lifecycle enforcement: each feature is registered in `library/experimental/features.cmake` with a deadline of four ROCm releases, and configure fails once a feature is past it; `tools/scripts/check_experimental_api.py` fails a PR that changes a function, type or enumerator in place, or breaks a feature or its contract tests without bumping that feature's revision.
 * CMake target `roc::hipblaslt_experimental`: `roc::hipblaslt` plus `ROCM_ENABLE_EXPERIMENTAL_APIS=1`, exported with the hipBLASLt package but not listed in `hipblaslt_LIBRARIES`.
 * `check_experimental_api.py` checks C++ features: functions and methods are compared by scope, name and parameter types, so a new method or overload is an addition, a removed one needs a revision bump, and a changed return type, default argument or qualifier is never allowed. A class's bases, data members and virtual functions are its layout, which never changes under the same name. Scoped enums follow the enumerator rules, and templates are rejected. Contract headers (`contract_<feature>*.hpp`) count as contract tests.
-* Experimental feature PARTITIONED_GEMM, revision 2, in `hipblaslt/hipblaslt-experimental-partitioned-gemm.h` (C++ only): `hipblaslt_experimental::PartitionedGemm` runs one GEMM as slices on the devices of a partitioned GPU (for example, a device in DPX mode) or on separate GPUs that can reach each other's memory, with one handle, stream, and workspace per partition, `hipblaslt_experimental::SplitDim::M`, `N` or `Batch`, and one pointer per partition for each matrix (the same pointer shares a matrix, different pointers replicate it). It is supported on gfx1250 only; elsewhere `setProblem` returns `HIPBLAS_STATUS_NOT_SUPPORTED`. hipBLASLt allocates and copies nothing and does not enable peer access: every partition's slices must be accessible from its device, otherwise the run faults like any GEMM given an inaccessible pointer. Only plain GEMM is supported; the device user arguments overloads return `HIPBLAS_STATUS_NOT_SUPPORTED`. Contract tests: `pre_checkin_partitioned_gemm_contract` in `hipblaslt-test`.
+* Experimental feature PARTITIONED_GEMM, revision 2, in `hipblaslt/hipblaslt-experimental-partitioned-gemm.h` (C++ only): `hipblaslt_experimental::PartitionedGemm` runs one GEMM as slices on the devices of a partitioned GPU (for example, a device in DPX mode) or on separate GPUs that can reach each other's memory, with one handle, stream, and workspace per partition, `hipblaslt_experimental::SplitDim::M`, `N` or `Batch`, and one pointer per partition for each matrix (the same pointer shares a matrix, different pointers replicate it). It is supported on gfx1250 only; elsewhere `setProblem` returns `HIPBLAS_STATUS_NOT_SUPPORTED`. hipBLASLt allocates and copies nothing and does not enable peer access: every partition's slices must be accessible from its device, otherwise the run faults like any GEMM given an inaccessible pointer. The device user arguments overloads return `HIPBLAS_STATUS_NOT_SUPPORTED`. Contract tests: `pre_checkin_partitioned_gemm_contract` in `hipblaslt-test`.
+* PARTITIONED_GEMM (still revision 2; the change is an addition): a `PartitionedGemm::setProblem` overload that takes a `hipblaslt_ext::GemmEpilogue` supports the epilogue (activation, bias, aux, bias gradients), the scale inputs (scaleA/B/C/D, scaleAlphaVec, scaleAlphaScalar), `amaxD` (one per partition: the amax of its slice, the caller takes the largest) and MX block-scaled and fp4/fp6 types, with each tensor sliced like the matrices. Combinations that cannot be sliced return `HIPBLAS_STATUS_NOT_SUPPORTED` with a logged reason (see the header). `hipblaslt-bench --partitions` runs these cases too.
 
 ### Changed
 
@@ -45,6 +45,10 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * Public functions whose C++ exceptions reach the shared exception handler now log
   the function name and exception message at `HIPBLASLT_LOG_LEVEL=1` (error).
   The returned status is unchanged.
+* In a build without rocRoller (`HIPBLASLT_ENABLE_ROCROLLER=OFF`), a GEMM that hipBLASLt routes to rocRoller now runs the checked-in kernel for the configuration the rocRoller build would pick, or gets no algorithm. Previously it could run the kernel of a lower-ranked configuration or, through the `hipblaslt_ext` API, a TensileLite kernel. This applies to `hipblasLtMatmul`, `hipblasLtMatmulAlgoGetHeuristic` and the `hipblaslt_ext` API.
+  A rocRoller Stream-K launch is rejected with `HIPBLAS_STATUS_INVALID_VALUE` only when uniform summation order is on and its grid does not divide the output tiles. Otherwise that kernel runs, and no other kernel is substituted for a rejected one.
+  A routed GEMM with bias, or with `batch_count` other than 1, returns `HIPBLAS_STATUS_INVALID_VALUE`, including from the `hipblaslt_ext` heuristic. With `HIPBLASLT_USE_ROCROLLER` set so that its first character is `1`, every GEMM is routed, and one that has no checked-in kernel gets no algorithm.
+  Tuning files, cache replay and adaptive re-selection are not consulted for a routed GEMM, so they cannot replace the checked-in kernel with a TensileLite one. An algorithm the caller supplies must be one of those rocRoller kernels; any other index returns `HIPBLAS_STATUS_INVALID_VALUE`.
 
 ### Optimized
 
@@ -56,7 +60,6 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Resolved issues
 
-* Fixed C++ GEMMs losing descriptor scheduling settings and the benchmark ignoring C++ scheduling options.
 * Fixed `hipblaslt-bench` and `hipblaslt-test` rejecting a compute-input type override for A alone and accepting an unsupported override for B alone.
 * `hipblasLtMatmul` with a null algo failed for a problem that `hipblasLtMatmulAlgoGetHeuristic` finds an algorithm for, when no ranked library row covers the problem: for example, FP32 with A and B transposed on gfx1151, whose libraries for that case select by exact size only. The null-algo path now tops up with the same size-independent algorithms as the heuristic.
 * `hipblasLtMatmul` with a null algo returned `HIPBLAS_STATUS_INTERNAL_ERROR` when no algorithm supports the problem. It now returns `HIPBLAS_STATUS_NOT_SUPPORTED`, and logs the problem with `HIPBLASLT_LOG_LEVEL` set to 1 (error) or higher. Block-scaled problems that rocRoller generates kernels for still return `HIPBLAS_STATUS_INTERNAL_ERROR`, because rocRoller reports a failed kernel generation the same way as no algorithm.

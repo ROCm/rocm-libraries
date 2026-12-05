@@ -232,10 +232,11 @@ globalParameters["UniformSummationOrder"] = -1
 # This is intentionally independent of ProblemType.StridedBatched so universal
 # strided kernels can exercise their ArgType==3 general-batched path.
 globalParameters["BatchMode"] = 0
-# Read the shared Synchronizer buffer back after each run iteration's launches
-# and fail the run if a kernel left it nonzero; residue is otherwise silent,
-# corrupting a later launch rather than the one that left it. Only StreamK,
-# GSU MultipleBufferSingleKernel, and output-amax solutions are scanned.
+# Check the shared Synchronizer buffer (OR-reduced on the GPU) after each run
+# iteration's launches and fail the run if a kernel left it nonzero; residue
+# is otherwise silent, corrupting a later launch rather than the one that left
+# it. Only StreamK, GSU MultipleBufferSingleKernel, and output-amax solutions
+# are checked.
 globalParameters["CheckSynchronizer"] = True
 # Validate final output and (when enabled) synchronizer state after each enqueue
 # group. Keeps consecutive launches uninterrupted; adds readback between groups.
@@ -530,6 +531,13 @@ defaultInternalSupportParams = {
     # and ignores bit 29 -- do not claim it; newly generated StreamK 3 / SK5
     # set it True in Solution.py.
     "SupportStreamKPerTileExtraIters": False,
+    # Pure CAPABILITY: the dynamic StreamK path fixes split tiles up by last
+    # arrival, so the host may split few-tile problems. Derived in Solution.py;
+    # False keeps tiles whole.
+    "SupportStreamKArrivalFixup": False,
+    # Pure CAPABILITY: the dynamic StreamK path decodes parts of unequal length
+    # (StreamK.dynamicPartRange). Derived in Solution.py; False keeps equal parts.
+    "SupportStreamKDynamicUnevenParts": False,
     # Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args and, when
     # ProbeAddr is non-null, stores ProbeEpoch into the slot of the CU each WG
     # runs on; WGs launched past ProbeGrid then end.
@@ -630,7 +638,6 @@ defaultBenchmarkCommonParameters = [
     {"1LDSBuffer": [0]},
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
-    {"WaveTileContiguousA": [False]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
     {"NonTemporalGate": [0]},
