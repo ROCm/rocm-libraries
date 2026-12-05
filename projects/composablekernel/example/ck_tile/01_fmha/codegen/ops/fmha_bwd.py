@@ -298,7 +298,7 @@ def FMHA_BWD_API_COND_STATEMENT(F_cond: str, F_body: str, *, if_i=0) -> str:
 
 
 FMHA_BWD_API_INNER_DISPATCH_COMMON = """{F_if}((t.is_group_mode == {F_mode}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_dbias == {F_dbias}) && ({F_dropout_check}) &&
-        ({F_scheck}) && ({F_dcheck}) && ({F_dvcheck}) && (t.is_deterministic == {F_deterministic}){F_max_seq_q_cond}{F_cond_extra}) {{
+        ({F_scheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_deterministic_check}){F_max_seq_q_cond}{F_cond_extra}) {{
     using dot_do_o_trait_ = fmha_bwd_dot_do_o_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_spad1d}, ({F_dvpad} > 0)>;
     using dq_dk_dv_trait_ = fmha_bwd_dq_dk_dv_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_mask}, {F_dropout}, {F_bias}, {F_dbias}, {F_dpad}, {F_dvpad}, {F_deterministic}, {F_trload}, {F_tagq}, {F_bn0}>;
     using convert_dq_trait_ = fmha_bwd_convert_dq_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_spad1d}, ({F_dpad} > 0), {F_deterministic}, {F_pad_dq_acc_row}>;
@@ -1079,10 +1079,27 @@ class FmhaBwdApiPool:
         check_duplicates_and_paddings(ts, trait)
         ts.append(copy.copy(trait))
 
+    @staticmethod
+    def _deterministic_pair_key(trait: FmhaBwdApiTrait) -> str:
+        name = trait.dq_dk_dv_kernel.name
+        return name.replace("_ndeterministic", "_@").replace("_deterministic", "_@")
+
     def _api_inners(self, traits: List[FmhaBwdApiTrait]) -> tuple[str, str]:
         inners = ""
         inners_launcher = ""
+        # Tiles whose deterministic twin was not built: accept either value of
+        # t.is_deterministic so a deterministic call still dispatches instead of
+        # falling off the end of the chain and returning -1. Only reachable when a
+        # receipt filtered the deterministic instance out, so other receipts, which
+        # build both, keep the exact match.
+        built_deterministic = {
+            self._deterministic_pair_key(t) for t in traits if t.deterministic == "t"
+        }
         for i_trait, trait in enumerate(traits):
+            relax_deterministic = (
+                trait.tile.max_seq_q != 0
+                and self._deterministic_pair_key(trait) not in built_deterministic
+            )
             inners_common = FMHA_BWD_API_INNER_DISPATCH_COMMON.format(
                 F_if=if_(i_trait),
                 F_mode=MODE_MAP[trait.mode],
@@ -1105,6 +1122,11 @@ class FmhaBwdApiPool:
                 F_pad_dq_acc_row=BOOL_MAP["t" if trait.pad_dq_acc_row else "f"],
                 F_trload=BOOL_MAP[trait.tr_load],
                 F_tagq=trait.tile.seq_q_limit,
+                F_deterministic_check=(
+                    "true"
+                    if relax_deterministic
+                    else f"t.is_deterministic == {BOOL_MAP[trait.deterministic]}"
+                ),
                 F_max_seq_q_cond=trait.max_seq_q_cond,
                 F_cond_extra=trait.extra_cond,
                 F_bn0=trait.tile.F_bn0,
@@ -1288,7 +1310,16 @@ def get_bwd_blobs(
                 cond &= bias in ["no", "bias"]
                 cond &= dropout in ["no", "dropout_wg32", "dropout_wg16"]
                 cond &= dpad == dvpad
-                cond &= deterministic == "f"
+                if deterministic == "t":
+                    # The QrQtrDor pipeline (max_seq_q != 0) ignores kIsDeterministic:
+                    # kUsePersistent and kUseKSplit are both false, it writes dq
+                    # directly and allocates no workspace. Deterministic calls are
+                    # routed to the non-deterministic instance instead (see
+                    # _api_inners).
+                    cond &= tile.max_seq_q == 0
+                    # The dmaxq32 tile is slower than the dmaxq2048 it shadows for
+                    # deterministic calls; let those fall through to dmaxq2048.
+                    cond &= tile.dispatch_max_seq_q != 32
                 if not cond:
                     continue
             # CK Tile Python API
