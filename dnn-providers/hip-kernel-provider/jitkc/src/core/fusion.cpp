@@ -703,6 +703,9 @@ Value* chain(Builder& b,
 
 } // namespace
 
+/// LLVMFastMathFlags' contract bit (ir.h Op::fmf).
+constexpr uint8_t CONTRACT = 32;
+
 Value* apply(Builder& b,
              const HookDecl& hook,
              const Request& req,
@@ -746,8 +749,15 @@ Value* apply(Builder& b,
     }
     const Type ct = v->type.isVector() ? Type::vectorTy(hook.compute, v->type.lanes)
                                        : Type::scalarTy(hook.compute);
+    // The chain's float operations may contract (LLVM "contract": a multiply feeding an add becomes one
+    // fused multiply-add, one rounding), as the HIP kernels these hooks replace are compiled
+    // (-ffp-contract=fast-honor-pragmas): scale * x + bias, gelu's polynomial, and the like. Only the chain's
+    // own operations carry it; the kernel's value v and everything outside keep the kernel's flags.
+    const uint8_t kernelFlags = b.fastMath();
+    b.setFastMath(static_cast<uint8_t>(kernelFlags | CONTRACT));
     Value* y
         = chain(b, hook, it->second, params, v->type == ct ? v : b.cast(v, ct), coords, valid, err);
+    b.setFastMath(kernelFlags);
     y = y->type == v->type ? y : b.cast(y, v->type);
     // F2: invalid positions keep v (one select for a whole-vector predicate, a lane select otherwise).
     return (valid != nullptr) ? b.select(valid, y, v) : y;

@@ -152,6 +152,29 @@ j, f = case("hooks")
 check("hooks: unfused (requested false)", j.get("ok") is True, j)
 j, f = case("hooks", extra=("--fusion", os.path.join(HERE, "relu.fusion.json")))
 check("hooks: fused request compiles", j.get("ok") is True, j)
+# The epilogue chain contracts (as the HIP kernels it replaces are compiled): scale * x + bias is one
+# fused multiply-add; the kernel's own float operations outside the chain keep the kernel's flags.
+j, f = case(
+    "hooks",
+    "gfx942",
+    emit="llvm,isa",
+    extra=("--fusion", os.path.join(HERE, "scale_bias.fusion.json")),
+)
+isa_ops = [l.split()[0] for l in f["s"].splitlines() if l.strip().startswith("v_")]
+check(
+    "hooks: the chain's scale and bias are one fma",
+    j.get("ok") is True
+    and "fmul contract" in f["ll"]
+    and "fadd contract" in f["ll"]
+    and "v_fma_f32" in isa_ops
+    and "v_mul_f32_e32" not in isa_ops,
+    isa_ops,
+)
+check(
+    "hooks: the kernel's own add outside the chain does not contract",
+    re.search(r"fadd float [^\n]*1\.000000e\+00", f["ll"]) is not None,
+    [l for l in f["ll"].splitlines() if "fadd" in l],
+)
 j, f = case("std_import")
 md = json.loads(f["json"]) if f["json"] else {}
 check(
