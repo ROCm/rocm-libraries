@@ -108,6 +108,9 @@ struct BnCase
     std::vector<int64_t> activationStridesOverride;
     /// Epsilon and momentum supplied at execute (host scalars) instead of baked into the graph.
     bool runtimeScalars = false;
+    /// The baked epsilon and momentum.
+    double epsilon = 1e-5;
+    double momentum = 0.1;
 };
 
 // NOLINTNEXTLINE(readability-identifier-naming) -- gtest customization point
@@ -305,7 +308,7 @@ inline BuiltGraph buildBatchnormGraph(const BnCase& testCase)
         else
         {
             const auto epsilon
-                = scalarTensor(UID_EPSILON, "epsilon", 1e-5, testCase.runtimeScalars);
+                = scalarTensor(UID_EPSILON, "epsilon", testCase.epsilon, testCase.runtimeScalars);
             y = graph.batchnorm_inference_variance_ext(
                 x, mean, stat, scale, bias, epsilon, BatchnormInferenceAttributesVarianceExt());
         }
@@ -315,7 +318,8 @@ inline BuiltGraph buildBatchnormGraph(const BnCase& testCase)
     {
         const auto bias = makeTensor(UID_BIAS, "bias", cDims, cStrides, f32);
         BatchnormAttributes attributes;
-        attributes.set_epsilon(scalarTensor(UID_EPSILON, "epsilon", 1e-5, testCase.runtimeScalars));
+        attributes.set_epsilon(
+            scalarTensor(UID_EPSILON, "epsilon", testCase.epsilon, testCase.runtimeScalars));
         const bool running = form == Form::TRAIN_RUNNING_SAVED || form == Form::TRAIN_RUNNING;
         const bool saved = form == Form::TRAIN_RUNNING_SAVED || form == Form::TRAIN_SAVED;
         if(running)
@@ -328,7 +332,7 @@ inline BuiltGraph buildBatchnormGraph(const BnCase& testCase)
             attributes.set_previous_running_stats(
                 prevMean,
                 prevVariance,
-                scalarTensor(UID_MOMENTUM, "momentum", 0.1, testCase.runtimeScalars));
+                scalarTensor(UID_MOMENTUM, "momentum", testCase.momentum, testCase.runtimeScalars));
         }
         const auto outputs = graph.batchnorm(x, scale, bias, attributes);
         asOutput(outputs[0], UID_OUT0, "Y", dims, strides, testCase.out);
@@ -631,13 +635,18 @@ protected:
         }
     }
 
-    /// The launch guards: a plan the matcher admitted still refuses, at execute and without a
-    /// launch, an X pointer or a workspace that is not 16-byte aligned (the kernels' vector
-    /// accesses) and, for a graph whose epsilon and momentum are runtime scalars, a negative or
-    /// non-finite epsilon and a non-finite momentum. The same plan runs with good buffers and
-    /// scalars first.
-    void launchGuardsRefuseBadBuffersAndScalars(BnCase testCase)
+    /// Runtime scalars and the launch guards. With epsilon and momentum (where the node has them)
+    /// supplied at execute, the plan computes exactly what the same plan computes with them baked
+    /// in, and a different epsilon changes the result (the kernels read the supplied value). Then, without a launch,
+    /// execute refuses every bound device pointer and the workspace when one is not 16-byte
+    /// aligned, a negative or NaN epsilon and an infinite momentum; the plan still runs after.
+    /// @p needsWorkspace: the case's plan must use a workspace (its alignment guard is checked).
+    void runtimeScalarsAndLaunchGuards(BnCase testCase, bool needsWorkspace)
     {
+        testCase.epsilon = 0.25;
+        testCase.momentum = 0.3;
+        auto baked = buildBatchnormGraph(testCase);
+        ASSERT_EQ(tryBuild(*baked.graph, {}), "");
         testCase.runtimeScalars = true;
         auto built = buildBatchnormGraph(testCase);
         ASSERT_EQ(tryBuild(*built.graph, {}), "");
@@ -645,17 +654,30 @@ protected:
         hipdnn_test_sdk::utilities::GraphTensorBundle gpuBundle;
         std::vector<typename ServedEngineHarness<BnCase>::OutputTensor> outputs;
         this->generateBundles(*built.graph, cpuBundle, gpuBundle, outputs);
+        _positive = built.positiveUids;
+        initializeBundle(*built.graph, gpuBundle, 41);
         int64_t workspaceSize = 0;
         auto result = built.graph->get_workspace_size(workspaceSize);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        int64_t bakedWorkspaceSize = 0;
+        result = baked.graph->get_workspace_size(bakedWorkspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        if(needsWorkspace)
+        {
+            ASSERT_GT(workspaceSize, 0) << testCase.name << ": the plan uses no workspace";
+        }
         // Room for an offset workspace pointer; nothing is launched through it.
-        hipdnn_data_sdk::utilities::Workspace workspace(static_cast<size_t>(workspaceSize) + 256);
+        hipdnn_data_sdk::utilities::Workspace workspace(
+            static_cast<size_t>(std::max(workspaceSize, bakedWorkspaceSize)) + 256);
         auto* aligned = workspace.get();
         ASSERT_EQ(reinterpret_cast<uintptr_t>(aligned) % 16, 0U);
         auto pack = gpuBundle.toDeviceVariantPack();
+        auto bakedPack = pack;
+        bakedPack.erase(UID_EPSILON);
+        bakedPack.erase(UID_MOMENTUM);
         // Host scalars, as the frontend requires of a runtime pass-by-value operand.
-        float epsilon = 1e-5F;
-        float momentum = 0.1F;
+        float epsilon = 0.25F;
+        float momentum = 0.3F;
         const bool hasEpsilon = pack.count(UID_EPSILON) != 0;
         const bool hasMomentum = pack.count(UID_MOMENTUM) != 0;
         if(hasEpsilon)
@@ -666,21 +688,59 @@ protected:
         {
             pack[UID_MOMENTUM] = &momentum;
         }
-        const auto execute = [&](std::unordered_map<int64_t, void*> buffers, void* ws) {
-            const auto status = built.graph->execute(this->_handle, buffers, ws);
-            EXPECT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
-            return status;
+        const auto execute
+            = [&](Graph& graph, std::unordered_map<int64_t, void*> buffers, void* ws) {
+                  const auto status = graph.execute(this->_handle, buffers, ws);
+                  EXPECT_EQ(hipStreamSynchronize(this->stream()), hipSuccess);
+                  return status;
+              };
+        // Every output's bytes, read back from the device.
+        const auto outputBytes = [&]() {
+            std::vector<std::vector<unsigned char>> bytes;
+            for(const auto& output : outputs)
+            {
+                auto& tensor = gpuBundle.tensors.at(output.uid);
+                bytes.emplace_back(tensor->elementSpace() * tensor->elementSize());
+                EXPECT_EQ(hipMemcpy(bytes.back().data(),
+                                    pack.at(output.uid),
+                                    bytes.back().size(),
+                                    hipMemcpyDeviceToHost),
+                          hipSuccess);
+            }
+            return bytes;
         };
-        result = execute(pack, aligned);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-        auto shifted = pack;
-        shifted[UID_X] = static_cast<char*>(pack.at(UID_X)) + 4;
-        EXPECT_NE(execute(shifted, aligned).code, ErrorCode::OK)
-            << testCase.name << ": X 4 bytes past alignment";
+        result = execute(*baked.graph, bakedPack, aligned);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const auto bakedResult = outputBytes();
+        result = execute(*built.graph, pack, aligned);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        EXPECT_TRUE(outputBytes() == bakedResult)
+            << testCase.name << ": the runtime scalars computed another result than the baked ones";
+        if(hasEpsilon)
+        {
+            epsilon = 1e-5F;
+            ASSERT_EQ(execute(*built.graph, pack, aligned).code, ErrorCode::OK);
+            EXPECT_FALSE(outputBytes() == bakedResult)
+                << testCase.name << ": a different runtime epsilon changed nothing";
+            epsilon = 0.25F;
+        }
+
+        for(const auto& [uid, pointer] : gpuBundle.toDeviceVariantPack())
+        {
+            if(uid == UID_EPSILON || uid == UID_MOMENTUM)
+            {
+                continue;
+            }
+            auto shifted = pack;
+            shifted[uid] = static_cast<char*>(pointer) + 4;
+            EXPECT_NE(execute(*built.graph, shifted, aligned).code, ErrorCode::OK)
+                << testCase.name << ": tensor " << uid << " 4 bytes past alignment";
+        }
         if(workspaceSize > 0)
         {
-            EXPECT_NE(execute(pack, static_cast<char*>(aligned) + 4).code, ErrorCode::OK)
+            EXPECT_NE(execute(*built.graph, pack, static_cast<char*>(aligned) + 4).code,
+                      ErrorCode::OK)
                 << testCase.name << ": workspace 4 bytes past alignment";
         }
         if(hasEpsilon)
@@ -688,21 +748,23 @@ protected:
             for(const float bad : {-1e-5F, std::numeric_limits<float>::quiet_NaN()})
             {
                 epsilon = bad;
-                EXPECT_NE(execute(pack, aligned).code, ErrorCode::OK)
+                EXPECT_NE(execute(*built.graph, pack, aligned).code, ErrorCode::OK)
                     << testCase.name << ": epsilon " << bad;
             }
-            epsilon = 1e-5F;
+            epsilon = 0.25F;
         }
         if(hasMomentum)
         {
             momentum = std::numeric_limits<float>::infinity();
-            EXPECT_NE(execute(pack, aligned).code, ErrorCode::OK)
+            EXPECT_NE(execute(*built.graph, pack, aligned).code, ErrorCode::OK)
                 << testCase.name << ": momentum " << momentum;
-            momentum = 0.1F;
+            momentum = 0.3F;
         }
-        // The guards changed nothing: the plan still runs.
-        result = execute(pack, aligned);
-        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        // The refusals changed nothing: the plan still runs and computes the same result.
+        result = execute(*built.graph, pack, aligned);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        EXPECT_TRUE(outputBytes() == bakedResult)
+            << testCase.name << ": the result changed after the refused executions";
     }
 
     /// Whether the engine offers @p graph at all (the other operations, the documented refusals).
