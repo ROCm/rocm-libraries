@@ -198,6 +198,11 @@ static std::string artifactFromMetadataJson(const std::string& text, Artifact& a
         {
             ai.facts.push_back(f.get<std::string>());
         }
+        ai.let = p.value("let", false);
+        if(ai.let && (!ai.fields.empty() || ai.type.isPointer()))
+        {
+            return "artifact metadata: let param " + ai.name + " must be an integer scalar";
+        }
         a.args.push_back(ai);
     }
     const json launch = j.value("launch", json::object());

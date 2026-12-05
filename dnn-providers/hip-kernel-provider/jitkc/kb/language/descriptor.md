@@ -114,7 +114,15 @@ declare that in applicability (`N * H * W * C < 2147483647`) or use `i64` offset
 cycles; a let name must not be a param or knob name). Launch, applicability, constraints, facts and tensors read lets
 like params; a let read by `launch.workgroup` or a constraint must itself read only knobs and target facts.
 Artifacts carry the lets (`"let"` in the metadata), so launch dims and applicability evaluate from metadata alone.
-Kernel code does not see lets. `jitkcKernelResolveJson` evaluates them (`language/c-api.md`).
+`jitkcKernelResolveJson` evaluates them (`language/c-api.md`).
+
+A let the kernel needs is marked for it: `"let": {"total": {"expr": "N * K * P * Q", "kernel": "i64"}}`
+(`"kernel"`: `i32` or `i64`; optional `"doc"`). It becomes a wave-uniform kernel argument after the params
+(and fusion params). `jitkcArtifactCheckArgs` and `jitkcArtifactPackKernargs` evaluate it from the other
+arguments, and refuse a value that does not fit the type. The caller sets nothing for it. Kernel code reads it
+with `jitkc.let("total")`. A let that a launch dimension uses (`"grid": ["blocks"]`) is read the same way once it
+is marked, so the kernel sees the exact value the launch was sized with. An unmarked let is host-only, and
+`jitkc.let` of it is a compile error.
 
 ## `op`
 

@@ -260,7 +260,12 @@ std::string schemaJson(const jitkc::desc::Descriptor& d)
     json lets = json::array();
     for(const auto& l : d.lets)
     {
-        lets.push_back({{"name", l.name}, {"expr", l.expr.text()}});
+        json lj = {{"name", l.name}, {"expr", l.expr.text()}};
+        if(!l.kernelType.empty())
+        {
+            lj["kernel"] = l.kernelType;
+        }
+        lets.push_back(std::move(lj));
     }
     j["let"] = lets;
     if(d.op)
@@ -470,6 +475,48 @@ std::optional<int64_t>
     }
     err = "'" + text + "' is not an integer";
     return std::nullopt;
+}
+
+// The value of a let marked for the kernel (ArgInfo::let): its expression over the arguments, knobs,
+// target facts and other lets, which must fit the argument's integer type. "" on success.
+std::string letArgValue(const jitkc::Artifact& a,
+                        const jitkc::ArgInfo& p,
+                        const jitkc::desc::Expr::Env& env,
+                        int64_t& out)
+{
+    const std::string* text = nullptr;
+    if(a.lets)
+    {
+        for(const auto& [n, t] : *a.lets)
+        {
+            if(n == p.name)
+            {
+                text = &t;
+            }
+        }
+    }
+    if(text == nullptr)
+    {
+        return "kernel let '" + p.name + "' has no expression in the artifact metadata";
+    }
+    std::string err;
+    const auto v = evalInt(*text, env, err);
+    if(!v)
+    {
+        return "kernel let '" + p.name + "' = '" + *text + "': " + err;
+    }
+    const unsigned bits = jitkc::ir::scalarBits(p.type.scalar);
+    if(bits < 64)
+    {
+        const int64_t hi = (int64_t{1} << (bits - 1)) - 1;
+        if(*v > hi || *v < -hi - 1)
+        {
+            return "kernel let '" + p.name + "' = " + std::to_string(*v) + " does not fit its "
+                   + p.type.str() + " argument";
+        }
+    }
+    out = *v;
+    return {};
 }
 
 // Empty when the boolean expression e holds in env, else why not.
@@ -1558,6 +1605,15 @@ jitkcStatus_t
         const auto env = argEnv(art->a, args);
         for(const jitkc::ArgInfo& p : art->a.args)
         {
+            if(p.let)
+            {
+                int64_t v = 0;
+                if(const auto e = letArgValue(art->a, p, env, v); !e.empty())
+                {
+                    return fail(diag, JITKC_STATUS_UNSUPPORTED, e);
+                }
+                continue;
+            }
             for(const jitkc::ArgField& f : p.fields)
             {
                 if(!args->values.contains(f.name))
@@ -2141,8 +2197,19 @@ static jitkcStatus_t packKernargs(const jitkc::Artifact& a,
         }
         return {};
     };
+    const auto env = argEnv(a, args);
     for(const jitkc::ArgInfo& p : a.args)
     {
+        if(p.let)
+        {
+            int64_t v = 0;
+            if(const auto e = letArgValue(a, p, env, v); !e.empty())
+            {
+                return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, e);
+            }
+            std::memcpy(base + p.offset, &v, std::min<size_t>(p.size, 8));
+            continue;
+        }
         if(p.fields.empty())
         {
             if(const auto e = put(p.name, p.type, p.size, base + p.offset); !e.empty())

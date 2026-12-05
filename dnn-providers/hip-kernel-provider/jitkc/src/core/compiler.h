@@ -23,6 +23,7 @@ struct GenContext
 {
     ir::Builder& b;
     std::map<std::string, ir::Value*> params; // descriptor params, by name, in declaration order
+    std::map<std::string, ir::Value*> lets; // lets marked for the kernel (jitkc.let), by name
     const desc::KnobValues& knobs;
     std::string target;
     std::string chunkName; // for diagnostics ("vector_add.jitkc")
@@ -66,6 +67,7 @@ struct ArgInfo
     std::vector<std::string> facts;
     std::vector<ArgField>
         fields; // non-empty for a by-value struct param; values are set by field name
+    bool let = false; // a let marked for the kernel: the host evaluates it, the caller sets nothing
 };
 
 struct Artifact

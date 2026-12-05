@@ -230,6 +230,27 @@ Stage compilePrepared(const CompileRequest& req,
         ai.type = t;
         args.push_back(ai);
     }
+    // Lets marked for the kernel follow: wave-uniform arguments whose values the host evaluates when it
+    // packs the arguments (jitkcArtifactPackKernargs), read with jitkc.let("name").
+    for(const desc::LetDecl& l : d.lets)
+    {
+        if(l.kernelType.empty())
+        {
+            continue;
+        }
+        if(gc.params.contains(l.name))
+        {
+            diag = "let '" + l.name + "' collides with a kernel param";
+            return Stage::UNSUPPORTED;
+        }
+        const ir::Type t = *ir::parseType(l.kernelType);
+        gc.lets[l.name] = b.param(l.name, t, ir::ParamAttrs{});
+        ArgInfo ai;
+        ai.name = l.name;
+        ai.type = t;
+        ai.let = true;
+        args.push_back(ai);
+    }
     gc.hook = [&](const std::string& name,
                   ir::Value* v,
                   const std::map<std::string, ir::Value*>& coords,
@@ -545,11 +566,16 @@ Stage compilePrepared(const CompileRequest& req,
     {
         if(a.fields.empty())
         {
-            params.push_back({{"name", a.name},
-                              {"type", a.type.str()},
-                              {"offset", a.offset},
-                              {"size", a.size},
-                              {"facts", a.facts}});
+            json pj = {{"name", a.name},
+                       {"type", a.type.str()},
+                       {"offset", a.offset},
+                       {"size", a.size},
+                       {"facts", a.facts}};
+            if(a.let)
+            {
+                pj["let"] = true; // the host evaluates the let of this name
+            }
+            params.push_back(std::move(pj));
             continue;
         }
         json fields = json::array();

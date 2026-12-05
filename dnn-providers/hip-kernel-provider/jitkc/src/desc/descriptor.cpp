@@ -432,8 +432,10 @@ static std::string
     return {};
 }
 
-// "let": {"name": "expression", ...}. Names are new identifiers; expressions read params, knobs,
-// target facts and other lets, without a cycle. Stored so that each let follows those it reads.
+// "let": {"name": "expression" | {"expr": "...", "kernel": "i32" | "i64", "doc": "..."}, ...}. Names are
+// new identifiers; expressions read params, knobs, target facts and other lets, without a cycle. Stored so
+// that each let follows those it reads. "kernel" makes the let a kernel argument of that type, evaluated
+// by the host when the arguments are packed and read in kernel code with jitkc.let("name").
 static std::string parseLets(const json& j, Descriptor& d)
 {
     if(!j.contains("let"))
@@ -443,7 +445,7 @@ static std::string parseLets(const json& j, Descriptor& d)
     const json& lj = j["let"];
     if(!lj.is_object())
     {
-        return "descriptor: let must be an object of name: expression";
+        return "descriptor: let must be an object of name: expression (or {expr, kernel, doc})";
     }
     std::vector<LetDecl> pending;
     std::set<std::string> names;
@@ -459,7 +461,29 @@ static std::string parseLets(const json& j, Descriptor& d)
             return "descriptor: let '" + n + "' is also a param or knob";
         }
         LetDecl l{.name = n, .expr = {}};
-        if(const auto e = parseExpr(item.value(), "let '" + n + "'", l.expr); !e.empty())
+        json text = item.value();
+        if(text.is_object())
+        {
+            if(auto e = checkKeys(text, {"expr", "kernel", "doc"}, "let '" + n + "'"); !e.empty())
+            {
+                return e;
+            }
+            if(!text.contains("expr"))
+            {
+                return "descriptor: let '" + n + "' needs expr";
+            }
+            if(text.contains("kernel"))
+            {
+                const json& kt = text["kernel"];
+                if(!kt.is_string() || (kt != "i32" && kt != "i64"))
+                {
+                    return "descriptor: let '" + n + R"(' kernel must be "i32" or "i64")";
+                }
+                l.kernelType = kt.get<std::string>();
+            }
+            text = text["expr"];
+        }
+        if(const auto e = parseExpr(text, "let '" + n + "'", l.expr); !e.empty())
         {
             return "descriptor: " + e;
         }

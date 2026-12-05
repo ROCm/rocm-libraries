@@ -1484,6 +1484,31 @@ int bBlockSize(jkl_State* l)
     jkl_pushinteger(l, currentBuilder(l).kernel().workgroupSize[d]);
     return 1;
 }
+// jitkc.let("name"): a descriptor let marked for the kernel ({"expr", "kernel": "i32" | "i64"}), a
+// wave-uniform kernel argument the host evaluates when it packs the arguments.
+int bLet(jkl_State* l)
+{
+    const char* name = jklL_checkstring(l, 1);
+    const GenContext* gc = gen(l)->gc;
+    const auto it = gc->lets.find(name);
+    if(it == gc->lets.end())
+    {
+        std::string marked;
+        for(const auto& [n, v] : gc->lets)
+        {
+            marked += (marked.empty() ? "" : ", ") + n;
+        }
+        jklL_error(
+            l,
+            "jitkc.let: '%s' is not a let marked for the kernel (descriptor \"let\": {\"%s\": "
+            "{\"expr\": ..., \"kernel\": \"i32\"}}); marked: %s",
+            name,
+            name,
+            marked.empty() ? "none" : marked.c_str());
+    }
+    pushValue(l, it->second);
+    return 1;
+}
 int bGlobalId(jkl_State* l)
 {
     const int d = static_cast<int>(intArg(l, 1, 0, 2, "global_id: dim", 0));
@@ -3574,6 +3599,7 @@ void registerAll(jkl_State* l)
          {.name = "thread_id", .func = bThreadId},
          {.name = "block_id", .func = bBlockId},
          {.name = "block_size", .func = bBlockSize},
+         {.name = "let", .func = bLet},
          {.name = "global_id", .func = bGlobalId},
          {.name = "sqrt", .func = bSqrt},
          {.name = "rsqrt", .func = bRsqrt},

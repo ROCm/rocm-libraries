@@ -66,12 +66,15 @@ struct TensorDecl
 };
 
 // A named value: an expression over params, knobs, target facts and other lets, usable by every
-// descriptor expression (launch, applicability, constraints, facts, tensors). Not a kernel
-// argument and not visible to the kernel code.
+// descriptor expression (launch, applicability, constraints, facts, tensors). Visible to the kernel
+// code only when marked for the kernel (kernelType).
 struct LetDecl
 {
     std::string name;
     Expr expr;
+    // "i32" / "i64": also a kernel argument of that type, the host's value of expr at argument packing,
+    // read in kernel code with jitkc.let("name"). Empty: host only.
+    std::string kernelType;
 };
 
 // The operation the kernel computes and how its runtime names follow from the operation's roles:

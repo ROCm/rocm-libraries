@@ -545,9 +545,89 @@ def golden_failures(build):
     )
 
 
+def kernel_lets(build):
+    """Descriptor lets marked for the kernel: an i32 and an i64 kernel argument the host evaluates when it
+    packs the arguments (letarg), and the rejections around them."""
+    from jitkc_run import capi
+    import struct
+
+    api = capi.Api(build)
+    try:
+        k = api.load(kdesc("letarg"))
+        lets = {l["name"]: l.get("kernel") for l in k.schema["let"]}
+        check(
+            lets == {"scale": "i32", "span": "i64", "blocks": None},
+            "schema: lets carry their kernel type (%s)" % lets,
+        )
+        art = k.compile(k.knobs({}), "gfx942")
+        params = {p["name"]: p for p in art.meta["params"]}
+        check(
+            params["scale"].get("let")
+            and params["span"].get("let")
+            and "blocks" not in params,
+            "artifact params: the kernel lets are arguments marked let; a host-only let is not",
+        )
+        n = 1003
+        kargs, grid, _, _ = art.bind({"x": 1 << 24, "y": 2 << 24}, {"n": n})
+        scale = struct.unpack_from("<i", kargs, params["scale"]["offset"])[0]
+        span = struct.unpack_from("<q", kargs, params["span"]["offset"])[0]
+        check(
+            scale == n % 7 + 1
+            and span == n * 3000000007
+            and list(grid)[0] == -(-n // 256),
+            "kernargs: scale %d, span %d (past 2^31), grid %s"
+            % (scale, span, list(grid)),
+        )
+        text = json.load(open(kdesc("letarg")))
+        src = open(os.path.join(KERNELS, "letarg", "letarg.jitkc")).read()
+        for what, mut, ksrc, needle in (
+            (
+                "a kernel let of a non-integer type",
+                lambda d: d["let"].update(scale={"expr": "1", "kernel": "f32"}),
+                src,
+                'kernel must be "i32" or "i64"',
+            ),
+            (
+                "an unknown key in an object let",
+                lambda d: d["let"].update(scale={"expr": "1", "kernal": "i32"}),
+                src,
+                "unknown key 'kernal'",
+            ),
+            (
+                "jitkc.let of a let not marked for the kernel",
+                lambda d: None,
+                src.replace('jitkc.let("scale")', 'jitkc.let("blocks")'),
+                "not a let marked for the kernel",
+            ),
+        ):
+            d = json.loads(json.dumps(text))
+            mut(d)
+            try:
+                kk = api.load_text(json.dumps(d), ksrc)
+                kk.compile(kk.knobs({}), "gfx942")
+                check(False, "rejects " + what)
+            except capi.JitkcError as e:
+                check(needle in e.message, "rejects %s (%s)" % (what, e.message[:160]))
+        d = json.loads(json.dumps(text))
+        d["let"]["scale"] = {"expr": "n * 3000000000", "kernel": "i32"}
+        kk = api.load_text(json.dumps(d), src)
+        a2 = kk.compile(kk.knobs({}), "gfx942")
+        try:
+            a2.bind({"x": 1 << 24, "y": 2 << 24}, {"n": n})
+            check(False, "a kernel let past its i32 is refused")
+        except capi.JitkcError as e:
+            check(
+                "does not fit" in e.message,
+                "a kernel let past its i32 is refused (%s)" % e.message,
+            )
+    finally:
+        api.close()
+
+
 def cli(build):
     """Every rejection happens before the GPU: run them while another process holds the lock."""
     golden_failures(build)
+    kernel_lets(build)
     lk = tempfile.mktemp(prefix="jitkc-lock-cli-")
     open(lk, "w").close()
     # flock (Windows: gpu_lock.py, the same lock jitkc-tools run takes there) holds the lock for its child; own process
@@ -837,6 +917,7 @@ def cli(build):
 def gpu(build, target):
     runs = [
         ("pointwise: vadd f32", [kdesc("vadd"), "--problem", '{"n": 1000003}']),
+        ("descriptor lets read by kernel code: letarg", [kdesc("letarg")]),
         (
             "rowwise: rownorm bf16, fused per-col scale + relu",
             [
