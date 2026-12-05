@@ -1,0 +1,28 @@
+# Integration test configuration for hipkernel:hip_conv_fwd_grouped_rdna
+# Filters use GTest-style globs: * matches any sequence of characters
+
+[meta]
+version = 1
+
+# The engine serves forward cross-correlation on the gfx11 and gfx12 RDNA targets with 2 to 15
+# input channels per group and fewer than 16 output channels per group, a multiple of the input
+# count: 1D, 2D and 3D, packed NC(D)HW or N(D)HWC, fp32 / fp16 / bf16, any stride, dilation and
+# padding, with fp32 compute. It declines everything else, and the harness skips a declined
+# case.
+#
+# No [[test_skips]] entry: the engine's pack ships only for RDNA targets, so another device
+# declines through the ordinary path. An entry cannot express "skip everywhere except
+# RDNA" -- the schema has no negation, and an empty `archs` list means EVERY arch
+# (TestSettings.hpp: `entry.archs.empty() || ...`).
+
+# -- Tolerance Overrides --
+# The 3D fp32 conv-forward class of MIOPEN_ENGINE.toml and hipkernel_hip_conv_fwd_fma_igemm_rdna.toml,
+# for the same reason: this engine and the GPU reference accumulate an fp32 reduction in
+# different orders, so the absolute error grows with the accumulation length and the default
+# 1e-5 atol can fall below it for outputs near zero. rtol stays at the 1e-5 default. Temporary,
+# like those classes: removed when the dynamic conv-fwd tolerance (ROCm/rocm-libraries#15481)
+# grades fp32 conv forward.
+[[tolerance_overrides]]
+filters = ["*_ConvolutionFwd_Default.*_3d_*_fp32_*"]
+atol = 5e-5
+rtol = 1e-5
