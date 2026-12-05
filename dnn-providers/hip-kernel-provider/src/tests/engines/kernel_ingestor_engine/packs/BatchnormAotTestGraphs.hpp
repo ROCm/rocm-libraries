@@ -61,6 +61,10 @@ struct TensorDef
     /// A pass-by-value scalar holding this value.
     std::optional<double> value;
     bool runtimeScalar = false;
+    /// The declared byte alignment (graph schema 1.3.0).
+    int64_t alignment = 16;
+    /// The uid of a ragged offset tensor (graph schema 1.3.0).
+    std::optional<int64_t> raggedOffsetUid;
 };
 
 /// Packed strides of @p dims in channel-first or channel-last order.
@@ -109,6 +113,8 @@ struct BnGraph
     std::vector<int64_t> peerStats;
     data_objects::DataType compute = data_objects::DataType::FLOAT;
     unsigned int nodeCount = 1;
+    /// The graph-level opt-in for execute-time override shapes.
+    bool overrideShape = false;
     /// Uid overrides for a node field (a duplicate binding, say).
     std::map<std::string, int64_t> fieldUids;
 
@@ -133,8 +139,15 @@ inline BnGraph graphOf(const bn::Problem& problem, std::vector<int64_t> dims = {
     const auto x = graphDtype(problem.dtype);
     const auto out = problem.outDtype == bn::OutDtype::FP32 ? data_objects::DataType::FLOAT : x;
     const auto activation = [&](int64_t uid, data_objects::DataType dtype) {
-        graph.tensors[uid] = TensorDef{
-            uid, dims, packedStrides(dims, problem.layout), dtype, false, std::nullopt, false};
+        graph.tensors[uid] = TensorDef{uid,
+                                       dims,
+                                       packedStrides(dims, problem.layout),
+                                       dtype,
+                                       false,
+                                       std::nullopt,
+                                       false,
+                                       16,
+                                       std::nullopt};
     };
     std::vector<int64_t> channelDims(dims.size(), 1);
     channelDims[1] = dims[1];
@@ -145,11 +158,13 @@ inline BnGraph graphOf(const bn::Problem& problem, std::vector<int64_t> dims = {
                                        data_objects::DataType::FLOAT,
                                        false,
                                        std::nullopt,
-                                       false};
+                                       false,
+                                       16,
+                                       std::nullopt};
     };
     const auto scalar = [&](int64_t uid, double value) {
-        graph.tensors[uid]
-            = TensorDef{uid, {1}, {1}, data_objects::DataType::FLOAT, false, value, false};
+        graph.tensors[uid] = TensorDef{
+            uid, {1}, {1}, data_objects::DataType::FLOAT, false, value, false, 16, std::nullopt};
     };
     activation(X, x);
     activation(Y, out);
@@ -214,16 +229,20 @@ inline flatbuffers::FlatBufferBuilder build(const BnGraph& graph)
             valueType = data_objects::TensorValue::Float32Value;
             value = builder.CreateStruct(host).Union();
         }
-        tensors.push_back(data_objects::CreateTensorAttributesDirect(builder,
-                                                                     uid,
-                                                                     "t",
-                                                                     tensor.dtype,
-                                                                     &tensor.strides,
-                                                                     &tensor.dims,
-                                                                     tensor.isVirtual,
-                                                                     valueType,
-                                                                     value,
-                                                                     tensor.runtimeScalar));
+        tensors.push_back(data_objects::CreateTensorAttributesDirect(
+            builder,
+            uid,
+            "t",
+            tensor.dtype,
+            &tensor.strides,
+            &tensor.dims,
+            tensor.isVirtual,
+            valueType,
+            value,
+            tensor.runtimeScalar,
+            tensor.raggedOffsetUid ? flatbuffers::Optional<int64_t>(*tensor.raggedOffsetUid)
+                                   : flatbuffers::nullopt,
+            tensor.alignment));
     }
     const auto opt = [&graph](bool present, const std::string& field, int64_t uid) {
         return present ? flatbuffers::Optional<int64_t>(graph.uid(field, uid))
@@ -309,6 +328,7 @@ inline flatbuffers::FlatBufferBuilder build(const BnGraph& graph)
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
     graphBuilder.add_nodes(nodesVector);
+    graphBuilder.add_is_override_shape_enabled(graph.overrideShape);
     builder.Finish(graphBuilder.Finish());
     return builder;
 }

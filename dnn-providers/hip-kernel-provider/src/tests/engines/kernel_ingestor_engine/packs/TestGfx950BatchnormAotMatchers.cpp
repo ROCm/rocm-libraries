@@ -290,6 +290,13 @@ TEST(TestGfx950BatchnormAotGraphMatcher, RefusesEverythingOutsideTheGraphContrac
         {"scale not per channel", [](BnGraph& g) { g.tensors[SCALE].dims[2] = 14; }},
         {"strided scale", [](BnGraph& g) { g.tensors[SCALE].strides[1] = 2; }},
         {"virtual x", [](BnGraph& g) { g.tensors[X].isVirtual = true; }},
+        {"8-byte aligned x", [](BnGraph& g) { g.tensors[X].alignment = 8; }},
+        {"24-byte aligned y", [](BnGraph& g) { g.tensors[Y].alignment = 24; }},
+        {"4-byte aligned scale", [](BnGraph& g) { g.tensors[SCALE].alignment = 4; }},
+        {"ragged x", [](BnGraph& g) { g.tensors[X].raggedOffsetUid = SCALE; }},
+        {"override shapes", [](BnGraph& g) { g.overrideShape = true; }},
+        {"zero extent", [](BnGraph& g) { g.tensors[X].dims[2] = g.tensors[Y].dims[2] = 0; }},
+        {"negative extent", [](BnGraph& g) { g.tensors[X].dims[3] = g.tensors[Y].dims[3] = -14; }},
         {"virtual running statistic", [](BnGraph& g) { g.tensors[NEXT_VAR].isVirtual = true; }},
         {"device epsilon", [](BnGraph& g) { g.tensors[EPS].value.reset(); }},
         {"negative epsilon", [](BnGraph& g) { g.tensors[EPS].value = -1.0; }},
@@ -308,6 +315,21 @@ TEST(TestGfx950BatchnormAotGraphMatcher, RefusesEverythingOutsideTheGraphContrac
         edit(graph);
         EXPECT_FALSE(accepts(graph)) << what;
     }
+    // The declared alignment (the UED claims graph schema 1.3.0): any multiple of 16 bytes is
+    // served, as the 8-, 24- and 4-byte ones above are refused.
+    for(const int64_t alignment : {32, 64, 256})
+    {
+        auto aligned = base();
+        for(auto& [uid, tensor] : aligned.tensors)
+        {
+            tensor.alignment = alignment;
+        }
+        EXPECT_TRUE(accepts(aligned)) << "alignment " << alignment;
+    }
+    // An unset compute type reads as f32.
+    auto unsetCompute = base();
+    unsetCompute.compute = data_objects::DataType::UNSET;
+    EXPECT_TRUE(accepts(unsetCompute));
     // A runtime epsilon is checked at launch, not here.
     auto runtimeEps = base();
     runtimeEps.tensors[EPS].runtimeScalar = true;
@@ -329,6 +351,72 @@ TEST(TestGfx950BatchnormAotGraphMatcher, RefusesEverythingOutsideTheGraphContrac
     single.op = bn::Op::INFER;
     single.saved = false;
     EXPECT_TRUE(accepts(graphOf(single)));
+}
+
+TEST(TestGfx950BatchnormAotGraphMatcher, RefusesInferenceAndBackwardGraphsOutsideTheirContracts)
+{
+    using Edit = std::pair<std::string, std::function<void(BnGraph&)>>;
+    const auto expectRefused = [](const BnGraph& base, const std::vector<Edit>& refusals) {
+        ASSERT_TRUE(accepts(base));
+        for(const auto& [what, edit] : refusals)
+        {
+            auto graph = base;
+            edit(graph);
+            EXPECT_FALSE(accepts(graph)) << what;
+        }
+    };
+    // Inference, both statistic forms.
+    const std::vector<Edit> inferRefusals{
+        {"f16 mean", [](BnGraph& g) { g.tensors[MEAN].dtype = data_objects::DataType::HALF; }},
+        {"variance not per channel", [](BnGraph& g) { g.tensors[STAT].dims[2] = 14; }},
+        {"strided bias", [](BnGraph& g) { g.tensors[BIAS].strides[1] = 2; }},
+        {"virtual mean", [](BnGraph& g) { g.tensors[MEAN].isVirtual = true; }},
+        {"bf16 y beside f16 x",
+         [](BnGraph& g) { g.tensors[Y].dtype = data_objects::DataType::BFLOAT16; }},
+        {"y bound to the mean", [](BnGraph& g) { g.fieldUids["y"] = MEAN; }},
+    };
+    auto varExt = problem(bn::Op::INFER);
+    varExt.statForm = bn::StatForm::VAR_EPS;
+    auto varExtRefusals = inferRefusals;
+    varExtRefusals.emplace_back("negative epsilon",
+                                [](BnGraph& g) { g.tensors[EPS].value = -1.0; });
+    varExtRefusals.emplace_back("device epsilon", [](BnGraph& g) { g.tensors[EPS].value.reset(); });
+    expectRefused(graphOf(varExt), varExtRefusals);
+    auto invVar = varExt;
+    invVar.statForm = bn::StatForm::INV_VAR;
+    expectRefused(graphOf(invVar), inferRefusals);
+
+    // Backward, with and without saved statistics.
+    const std::vector<Edit> bwdRefusals{
+        {"bf16 dx beside f16 x",
+         [](BnGraph& g) { g.tensors[DX].dtype = data_objects::DataType::BFLOAT16; }},
+        {"f32 dx beside f16 x",
+         [](BnGraph& g) { g.tensors[DX].dtype = data_objects::DataType::FLOAT; }},
+        {"dx of another shape", [](BnGraph& g) { g.tensors[DX].dims[3] = 15; }},
+        {"dx in another layout",
+         [](BnGraph& g) {
+             g.tensors[DX].strides = packedStrides(g.tensors[DX].dims, bn::Layout::NHWC);
+         }},
+        {"f16 dscale", [](BnGraph& g) { g.tensors[DSCALE].dtype = data_objects::DataType::HALF; }},
+        {"dbias not per channel", [](BnGraph& g) { g.tensors[DBIAS].dims[2] = 14; }},
+        {"virtual dscale", [](BnGraph& g) { g.tensors[DSCALE].isVirtual = true; }},
+        {"peer statistics", [](BnGraph& g) { g.peerStats = {SCALE}; }},
+        {"dx bound to dy", [](BnGraph& g) { g.fieldUids["dx"] = Y; }},
+    };
+    auto bwd = problem(bn::Op::BWD);
+    bwd.saved = false;
+    expectRefused(graphOf(bwd), bwdRefusals);
+    bwd.saved = true;
+    auto savedRefusals = bwdRefusals;
+    savedRefusals.emplace_back(
+        "f16 saved mean", [](BnGraph& g) { g.tensors[MEAN].dtype = data_objects::DataType::HALF; });
+    savedRefusals.emplace_back("saved inverse std not per channel",
+                               [](BnGraph& g) { g.tensors[STAT].dims[3] = 14; });
+    expectRefused(graphOf(bwd), savedRefusals);
+    // dY may be f32 beside a 16-bit X; dX stays X's dtype.
+    auto f32Dy = graphOf(bwd);
+    f32Dy.tensors[Y].dtype = data_objects::DataType::FLOAT;
+    EXPECT_TRUE(accepts(f32Dy));
 }
 
 // -- kernel matchers, score, dispatch -----------------------------------------
@@ -604,7 +692,7 @@ TEST(TestGfx950BatchnormAotKernelMatcher, ABackwardInstanceNeedsItsHelpersInItsO
 /// workspaceBytes() follows the plan; a kernel without a plan needs none and prepare()
 /// refuses it; one with a plan reaches code loading (the descriptor names no archive).
 template <typename Vectors>
-void expectDispatchFollowsThePlans(const PackSymbols& pack, bn::Op op, uint8_t packBase)
+void expectDispatchFollowsThePlans(const PackSymbols& pack, uint8_t packBase)
 {
     const ResidentCtas capacity(Vectors::RO_CAPACITY);
     std::map<bn::Dtype, std::vector<KernelDefinition>> packs;
@@ -661,22 +749,21 @@ void expectDispatchFollowsThePlans(const PackSymbols& pack, bn::Op op, uint8_t p
         EXPECT_THROW(handler.prepare(fixture.context(), other, kernels[full.instance]),
                      hipdnn_plugin_sdk::HipdnnPluginException);
     }
-    static_cast<void>(op);
 }
 
 TEST(TestGfx950BatchnormAotDispatch, InferWorkspaceFollowsThePlanAndPrepareReachesCodeLoading)
 {
-    expectDispatchFollowsThePlans<InferVectors>(INFER, bn::Op::INFER, 0x50);
+    expectDispatchFollowsThePlans<InferVectors>(INFER, 0x50);
 }
 
 TEST(TestGfx950BatchnormAotDispatch, FwdTrainWorkspaceFollowsThePlanAndPrepareReachesCodeLoading)
 {
-    expectDispatchFollowsThePlans<FwdTrainVectors>(FWD_TRAIN, bn::Op::FWD_TRAIN, 0x60);
+    expectDispatchFollowsThePlans<FwdTrainVectors>(FWD_TRAIN, 0x60);
 }
 
 TEST(TestGfx950BatchnormAotDispatch, BwdWorkspaceFollowsThePlanAndPrepareReachesCodeLoading)
 {
-    expectDispatchFollowsThePlans<BwdVectors>(BWD, bn::Op::BWD, 0x70);
+    expectDispatchFollowsThePlans<BwdVectors>(BWD, 0x70);
 }
 
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
