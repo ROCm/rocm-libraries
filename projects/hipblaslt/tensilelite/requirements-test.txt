@@ -9,7 +9,7 @@ exceptiongroup==1.3.1 ; python_full_version < '3.11'
     # via pytest
 execnet==2.1.2
     # via pytest-xdist
-filelock==3.25.2
+filelock==4.1.0
     # via tensilelite
 hip-python==7.2.2.562.43 ; sys_platform != 'win32'
     # via tensilelite
