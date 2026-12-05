@@ -455,7 +455,7 @@ load pattern is the actual bottleneck.
 
 ### Step 10 — `lower_kernel_to_hip` + hipcc backend (`10_hipcc_backend.py`)
 
-The DSL has a second compile path: `compile_kernel_via_hipcc` lowers
+The DSL has a second compile path: `compile_kernel_via_hip` lowers
 the same IR to HIP C++ and runs it through `hipcc --genco -O3`. Same
 runtime ABI, different codegen frontend (clang for HIP vs the direct
 LLVM-IR → libamd_comgr path). Tested 5 variants:
@@ -474,6 +474,12 @@ All within ≈0.06 µs (noise); hipcc is ~40× slower to compile. For a memory-b
 backend doesn't matter; for a long-running attention kernel the
 helpers/compile.py docstring's ~5 % hipcc win could plausibly show up,
 just not here.
+
+> **Note:** The measurements above were captured using `hipcc`. New work
+> should call `amdclang++` directly (`compile_kernel_via_hip` now invokes
+> `amdclang++ --offload-device-only -x hip -O3` instead of `hipcc --genco`).
+> `hipcc` is a thin wrapper around `amdclang++`, so the numbers should be
+> representative; re-run on your hardware to confirm.
 
 ### Step 11 — final side-by-side (`11_final_compare.py`)
 

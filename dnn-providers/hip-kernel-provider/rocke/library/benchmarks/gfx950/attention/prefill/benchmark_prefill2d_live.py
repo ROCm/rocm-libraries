@@ -512,9 +512,9 @@ class CkVariantBench:
                 problem, "gfx950"
             )
             if backend == "hipcc":
-                from rocke.helpers.compile import compile_kernel_via_hipcc
+                from rocke.helpers.compile import compile_kernel_via_hip
 
-                artifact = compile_kernel_via_hipcc(kernel)
+                artifact = compile_kernel_via_hip(kernel)
             else:
                 artifact = compile_kernel(kernel, capture_ir_text=False)
             self._launchers[key] = (
