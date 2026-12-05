@@ -73,6 +73,7 @@ namespace
         std::vector<void*>         live;
         std::vector<void*>         host;
         std::vector<void*>         freed;
+        std::vector<void*>         hostFreed;
     };
     State&                state      = *new State;
     const std::thread::id testThread = std::this_thread::get_id();
@@ -219,7 +220,7 @@ extern "C" hipError_t hipHostFree(void* ptr)
     {
         state.live.erase(std::remove(state.live.begin(), state.live.end(), ptr), state.live.end());
         if(scope.counts())
-            state.freed.push_back(ptr);
+            state.hostFreed.push_back(ptr);
     }
     return e;
 }
@@ -278,6 +279,7 @@ namespace
         state.injected = 0;
         state.calls.clear();
         state.freed.clear();
+        state.hostFreed.clear();
     }
 
     // Frees what an unfixed library leaked, so one failing case can't run the
@@ -1057,8 +1059,9 @@ namespace
         arm();
         hipblasLtHandle_t next = nullptr;
         EXPECT_EQ(hipblasLtCreate(&next), HIPBLAS_STATUS_SUCCESS);
-        EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), probe), 1)
-            << "the next create should free the refused probe";
+        // HIP's hipFree also frees pinned host memory, so check the call used.
+        EXPECT_EQ(std::count(state.hostFreed.begin(), state.hostFreed.end(), probe), 1)
+            << "the next create should free the refused probe with hipHostFree";
         if(next != nullptr)
             EXPECT_EQ(hipblasLtDestroy(next), HIPBLAS_STATUS_SUCCESS);
         if(status == HIPBLAS_STATUS_SUCCESS)
