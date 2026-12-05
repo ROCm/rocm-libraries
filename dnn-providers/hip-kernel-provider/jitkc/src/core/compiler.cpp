@@ -4,6 +4,7 @@
 // resolution, fusion request, module snapshot, content key, and the bounded metadata loader. Generation
 // and code generation are in generate.cpp (the compiler library).
 #include "core/compiler.h"
+#include "core/env.h"
 #include "core/fusion.h"
 #include "core/phase.h"
 
@@ -31,6 +32,17 @@ const char* buildId()
 {
     static const std::string s_id = std::string("jitkc-0.0.1+") + BUILD_ID_SUFFIX;
     return s_id.c_str();
+}
+
+bool kernargPreloadFor(const std::string& target)
+{
+    const std::string chip = target.substr(0, target.find(':'));
+    if(chip != "gfx942" && chip != "gfx950")
+    {
+        return false;
+    }
+    static const bool s_on = getEnv("JITKC_KERNARG_PRELOAD").value_or("") == "1";
+    return s_on;
 }
 
 // FNV-1a over a list of fields with length prefixes, run with two offsets for a 128-bit key.
@@ -328,15 +340,21 @@ Stage prepareCompile(const CompileRequest& req,
     // key order do not matter), as does the fusion request; knobs enter resolved (an explicit
     // default equals an omitted knob). The kernel text enters raw: it is a program, and a comment
     // or blank line moves the kernel lines that diagnostics and BIR locations name.
-    p.key = contentKey({buildId(),
-                        toolchain,
-                        json::parse(d.sourceText).dump(),
-                        req.kernelText,
-                        p.modules.keyText(),
-                        desc::knobsJson(p.knobs),
-                        req.target,
-                        req.generator ? "native-generator" : p.language,
-                        p.fusionReq.canonical});
+    std::vector<std::string> keyFields{buildId(),
+                                       toolchain,
+                                       json::parse(d.sourceText).dump(),
+                                       req.kernelText,
+                                       p.modules.keyText(),
+                                       desc::knobsJson(p.knobs),
+                                       req.target,
+                                       req.generator ? "native-generator" : p.language,
+                                       p.fusionReq.canonical};
+    // Codegen options that change the code object; absent when off, so default keys do not move.
+    if(kernargPreloadFor(req.target))
+    {
+        keyFields.emplace_back("kernarg-preload");
+    }
+    p.key = contentKey(keyFields);
     return Stage::OK;
 }
 

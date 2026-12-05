@@ -108,7 +108,7 @@ T byOperandKind(bool isFloat, bool isUnsigned, T f, T u, T s)
 class Emitter
 {
 public:
-    Emitter(const Kernel& k, LLVMContextRef ctx, LLVMModuleRef mod)
+    Emitter(const Kernel& k, LLVMContextRef ctx, LLVMModuleRef mod, bool kernargPreload = false)
         : _k(k)
         , _ctx(ctx)
         , _mod(mod)
@@ -119,6 +119,7 @@ public:
 #endif
     {
         _vals.resize(k.values.size(), nullptr);
+        _kernargPreload = kernargPreload;
     }
     ~Emitter()
     {
@@ -190,6 +191,10 @@ public:
                     enumAttr(idx, "align", p.attrs.align);
                 }
             }
+        }
+        if(_kernargPreload)
+        {
+            preloadLeadingKernargs();
         }
         _entry = LLVMAppendBasicBlockInContext(_ctx, _fn, "entry");
         LLVMPositionBuilderAtEnd(_b, _entry);
@@ -389,6 +394,7 @@ private:
     // round trip (s_load, s_waitcnt lgkmcnt) per block that first needs another. With every argument
     // used here, the loads stay together and the load/store optimizer merges adjacent ones into
     // s_load_dwordx2 .. x16, behind one wait. Arguments keep their attributes (noalias, align, range).
+    // Not used for the arguments kernarg preloading puts in SGPRs (they are there at wave start).
     // Only for a kernel whose arguments take at most MAX_ENTRY_FETCH_DWORDS SGPRs: the statement keeps
     // them all live from the entry, and a kernel with many arguments then runs short of SGPRs. The
     // attention prefill kernel (over 100 argument dwords) failed register allocation on the statement;
@@ -427,6 +433,10 @@ private:
         for(size_t i = 0; i < _k.params.size(); ++i)
         {
             const Param& p = _k.params[i];
+            if(i < _preloadedArgs)
+            {
+                continue;
+            }
             if(p.isStruct())
             {
                 for(const auto& f : p.fields)
@@ -459,6 +469,38 @@ private:
                                              LLVMInlineAsmDialectATT,
                                              0);
         LLVMBuildCall2(_b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+    }
+
+    // Kernarg preloading (gfx942 / gfx950): the backend puts the leading arguments marked inreg in user
+    // SGPRs at wave start. Marks the longest prefix of scalar and pointer params that fits 14 dwords (the
+    // 16 user SGPRs less the kernarg segment pointer); the backend preloads what fits and loads the rest.
+    void preloadLeadingKernargs()
+    {
+        constexpr unsigned MAX_DWORDS = 14;
+        unsigned dwords = 0;
+        for(size_t i = 0; i < _k.params.size(); ++i)
+        {
+            const Param& p = _k.params[i];
+            if(p.isStruct() || !(p.type.isScalar() || p.type.isPointer()))
+            {
+                break;
+            }
+            const unsigned bits = p.type.isPointer() ? 64 : scalarBits(p.type.scalar);
+            if(bits != 32 && bits != 64)
+            {
+                break; // sub-dword arguments share a dword with their neighbours: not preloaded
+            }
+            const unsigned need = bits / 32;
+            // An argument starts at its natural alignment (8 bytes: an even SGPR).
+            const unsigned at = bits > 32 ? (dwords + 1) / 2 * 2 : dwords;
+            if(at + need > MAX_DWORDS)
+            {
+                break;
+            }
+            dwords = at + need;
+            enumAttr(static_cast<unsigned>(i + 1), "inreg", 0);
+            _preloadedArgs = i + 1;
+        }
     }
 
     void enumAttr(unsigned idx, const char* name, uint64_t v)
@@ -1933,6 +1975,9 @@ private:
     LLVMValueRef _fn = nullptr;
     LLVMBasicBlockRef _entry = nullptr;
     std::vector<LLVMValueRef> _vals;
+    bool _kernargPreload = false;
+    /// The leading arguments kernarg preloading puts in SGPRs (0: none).
+    size_t _preloadedArgs = 0;
     std::vector<LLVMMetadataRef> _scopeNodes; // per Kernel::aliasScopes, built on first use
     bool _tagAlias
         = false; // emitting an alwaysinline device function: alias metadata goes in as tags
@@ -2064,7 +2109,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     auto tPhase = std::chrono::steady_clock::now();
     setPhase("LLVM IR emission");
     {
-        Emitter em(k, ctx, mod);
+        Emitter em(k, ctx, mod, opts.kernargPreload);
         diag = em.run();
         if(diag.empty() && em.hasAliasTags())
         {

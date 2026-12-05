@@ -18,6 +18,10 @@ struct Options
     std::string target; // "gfx1151", "gfx950", "gfx11-generic", ...
     bool keepLlvmText = false; // keep optimized .ll text for inspection
     bool keepIsa = false; // keep disassembly
+    // Preload the leading kernel arguments into SGPRs (gfx942 / gfx950 kernarg preloading): they are in
+    // registers at wave start instead of loaded from the kernarg segment. Off by default
+    // (JITKC_KERNARG_PRELOAD=1 turns it on for those targets; it is part of the content key).
+    bool kernargPreload = false;
 };
 
 struct Output

@@ -344,6 +344,52 @@ fails_with(
     "unroll: an unknown value is an error", "unroll_bad_value", "unroll must be a count"
 )
 
+
+# --- kernarg preloading (JITKC_KERNARG_PRELOAD=1): gfx942 / gfx950 only, and part of the content key
+def with_env(var, val, fn):
+    old = os.environ.get(var)
+    os.environ[var] = val
+    try:
+        return fn()
+    finally:
+        if old is None:
+            del os.environ[var]
+        else:
+            os.environ[var] = old
+
+
+def key_of(target):
+    return jitkc("key", DESC, "--target", target, "--knob", "case=kernarg_late")[0].get(
+        "key"
+    )
+
+
+k942, k1151 = key_of("gfx942"), key_of("gfx1151")
+p942, p1151 = with_env(
+    "JITKC_KERNARG_PRELOAD", "1", lambda: (key_of("gfx942"), key_of("gfx1151"))
+)
+check(
+    "kernarg preload: in the key on gfx942 only",
+    k942 and p942 and k942 != p942 and k1151 == p1151,
+    (k942, p942, k1151, p1151),
+)
+_, f = with_env(
+    "JITKC_KERNARG_PRELOAD", "1", lambda: case("kernarg_late", "gfx942", emit="isa")
+)
+m = re.search(r"\.amdhsa_user_sgpr_kernarg_preload_length\s+(\d+)", f["s"])
+check(
+    "kernarg preload: arguments preloaded on gfx942",
+    m is not None and int(m.group(1)) == 5,
+    m and m.group(0),
+)
+_, f = case("kernarg_late", "gfx942", emit="isa")
+m = re.search(r"\.amdhsa_user_sgpr_kernarg_preload_length\s+(\d+)", f["s"])
+check(
+    "kernarg preload: off by default",
+    m is None or int(m.group(1)) == 0,
+    m and m.group(0),
+)
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,
