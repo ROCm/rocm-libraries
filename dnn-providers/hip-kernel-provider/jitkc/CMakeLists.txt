@@ -230,6 +230,13 @@ if(NOT MSVC AND NOT APPLE)
 endif()
 
 include(GNUInstallDirs)
+# The installed worker's directory, the last place the library looks for jitkc-worker (worker/client.cpp,
+# docs/c-api.md "Finding the worker"): <libdir> on Linux, <bindir> on Windows, as installed below.
+if(WIN32)
+  target_compile_definitions(jitkc_client PRIVATE JITKC_INSTALL_WORKER_DIR="${CMAKE_INSTALL_FULL_BINDIR}")
+else()
+  target_compile_definitions(jitkc_client PRIVATE JITKC_INSTALL_WORKER_DIR="${CMAKE_INSTALL_FULL_LIBDIR}")
+endif()
 
 # The compile worker: every compile, from the C API or jitkc, runs in
 # this process, which the library finds beside itself (or through JITKC_WORKER_PATH). It must sit next to

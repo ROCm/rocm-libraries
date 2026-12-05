@@ -29,7 +29,7 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
   want it; otherwise destroy it with `jitkcDiagDestroy`.
 - Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
-- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 6) and `jitkcBuildId()` the compiler
+- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 7) and `jitkcBuildId()` the compiler
   build: `jitkc-<version>+<commit>`, the last commit that touched the jitkc sources, with `-dirty` when they were
   modified (or an id the packager set). The build identity is part of every content key, so two compiler builds never share
   keys.
@@ -54,7 +54,7 @@ jitkcContextCreate(&opts, &ctx);
 | `workerPoolSize` | 2 | `JITKC_WORKER_POOL` | Worker processes that may run at once |
 | `workerDeadlineMs` | 120000 | `JITKC_WORKER_DEADLINE_MS` | Time limit per compile; past it the worker is killed |
 | `workerMemoryCapBytes` | 4 GiB | `JITKC_WORKER_MEMORY_MB` | Address-space limit per worker |
-| `workerPath` | `jitkc-worker` beside the library | `JITKC_WORKER_PATH` | The worker executable |
+| `workerPath` | searched (below) | `JITKC_WORKER_PATH` | The worker executable |
 
 - Workers start on the first compile that needs one and stay alive for later compiles.
 - Contexts in one process with the same worker settings share one pool.
@@ -63,15 +63,25 @@ jitkcContextCreate(&opts, &ctx);
   no code generation, such as knob validation, still work.
 - `jitkcContextWorkerStatsJson(ctx)` returns counters for the pool: workers started, requests, failures,
   cache hits, and round-trip times.
+- `jitkcContextJitAvailable(ctx, &workerPath, &diag)` answers "can this context compile?" before any kernel is
+  compiled: it starts a worker (or reuses an idle one) and returns `JITKC_STATUS_SUCCESS` with the worker
+  executable it ran (`""` for a context that compiles in its own process). Otherwise it returns
+  `JITKC_STATUS_WORKER_ERROR`, failure class `JITKC_FAILURE_SPAWN`, and a diagnostic naming every path it searched.
+  A test or tool that needs JIT calls it first and fails with that diagnostic instead of skipping.
 
 Install `jitkc-worker` next to `libjitkc` (the build and `install` targets already do), or point
 `JITKC_WORKER_PATH` at it.
 
 ### Where the worker and its libraries live
 
-The library looks for the worker in the directory of the module that contains the library code: `libjitkc`
-itself, or the program or plugin that links jitkc's client library statically (the hipDNN kernel provider
-plugin). `JITKC_WORKER_PATH` overrides this.
+The library uses the first of these that exists (**finding the worker**):
+
+1. `JITKC_WORKER_PATH`, else the context's `workerPath`. When either is set, nothing else is searched.
+2. The directory of the module that contains the library code: `libjitkc` itself, or the program or plugin that
+   links jitkc's client library statically (the hipDNN kernel provider plugin).
+3. The directory of the running executable: a test binary built beside `jitkc-worker` finds it here.
+4. The directory jitkc installs the worker to (`<prefix>/<libdir>` on Linux, `<prefix>/<bindir>` on Windows),
+   fixed when the library is built.
 
 | | Linux | Windows |
 |---|---|---|

@@ -8,6 +8,7 @@
 // last_block: per-workgroup partials, an acq_rel arrival counter, the last workgroup sums (std.xwg);
 // spin: workgroup 0 releases a flag, the others spin with an acquire load and copy its data.
 #include "common/rowwise_test_util.h"
+#include "common/test_util.h"
 
 #include <algorithm>
 
@@ -39,6 +40,7 @@ int main(int argc, char** argv)
     const std::string desc = std::string(argv[1]) + "/mm_gpu.jitkcd.json";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_mm");
     jitkcKernel_t* k;
     jitkcDiag_t* d = nullptr;
     if(jitkcKernelLoadFile(ctx, desc.c_str(), &k, &d) != JITKC_STATUS_SUCCESS)

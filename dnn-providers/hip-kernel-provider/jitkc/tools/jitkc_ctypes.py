@@ -66,6 +66,10 @@ def load(build_dir):
         "jitkcContextCreate": (ctypes.c_int, [_p, ctypes.POINTER(_p)]),
         "jitkcContextDestroy": (None, [_p]),
         "jitkcContextWorkerStatsJson": (_s, [_p]),
+        "jitkcContextJitAvailable": (
+            ctypes.c_int,
+            [_p, ctypes.POINTER(_s), ctypes.POINTER(_p)],
+        ),
         "jitkcArtifactCacheClear": (None, []),
         "jitkcNegativeCacheClear": (None, []),
         "jitkcKernelLoad": (

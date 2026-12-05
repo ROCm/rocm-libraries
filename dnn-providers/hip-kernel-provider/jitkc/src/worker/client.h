@@ -15,6 +15,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -35,7 +36,7 @@ struct LocalCompiler
 
 struct Config
 {
-    std::string workerPath; // empty: next to the library (dladdr / GetModuleFileNameW)
+    std::string workerPath; // empty: searched (workerCandidates)
     unsigned poolSize = 2;
     uint32_t deadlineMs = 120000; // per request
     uint32_t startupMs = 20000; // spawn to hello
@@ -80,6 +81,10 @@ public:
     // (the LocalCompiler's, or the workers'; a worker is started once to learn it). No compile runs.
     Outcome key(const CompileRequest& req, std::string& key);
 
+    // Starts a worker (or reuses an idle one) to show that compiles can run: true with the worker's
+    // executable in exe ("" for a pool with a LocalCompiler), else false with the reason in err.
+    bool probe(std::string& exe, std::string& err);
+
     const Config& config() const
     {
         return _config;
@@ -103,9 +108,16 @@ private:
     unsigned _live = 0;
     bool _spawnLogged = false;
     std::string _toolchain; // from the first hello
+    std::string _workerExe; // the executable the last started worker ran
     Stats _stats;
     uint64_t _nextId = 1;
 };
+
+// Where a pool looks for jitkc-worker, in order: the configured path alone when there is one
+// (JITKC_WORKER_PATH, else jitkcContextOptions_t.workerPath); otherwise the directory of the library
+// (or of the program that links the client), the directory of the running executable, and the
+// directory jitkc installs the worker to. The first that exists is used.
+std::vector<std::filesystem::path> workerCandidates(const Config& c);
 
 // The pool for this configuration, shared by every context in the process that asks for the same
 // one, so N contexts do not start N x poolSize workers. It goes away with the last such context. A

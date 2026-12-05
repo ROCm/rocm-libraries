@@ -96,6 +96,7 @@ int runTest(int argc, char** argv)
     const std::string desc = root + "/direct/conv2d_fwd_nhwc.jitkcd.json";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_conv_fusion");
     jitkcKernel_t* kern;
     jitkcDiag_t* d = nullptr;
     if(jitkcKernelLoadFile(ctx, desc.c_str(), &kern, &d) != JITKC_STATUS_SUCCESS)

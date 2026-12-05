@@ -80,6 +80,8 @@ void setEnvironmentEntry(std::vector<std::string>& env, const std::string& name,
 
 // Directory of the module (shared library or executable) holding this code, or empty.
 std::filesystem::path moduleDirectory();
+// Directory of the running executable (/proc/self/exe; GetModuleFileNameW(nullptr)), or empty.
+std::filesystem::path executableDirectory();
 // "jitkc-worker" or "jitkc-worker.exe".
 const char* workerFileName();
 

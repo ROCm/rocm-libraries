@@ -374,6 +374,7 @@ int main(int argc, char** argv)
     std::vector<std::string> only(argv + std::min(argc, 3), argv + argc);
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_std");
     int failures = 0;
     int skipped = 0;
     int passed = 0;

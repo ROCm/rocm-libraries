@@ -733,6 +733,17 @@ std::filesystem::path moduleDirectory()
     return {};
 }
 
+std::filesystem::path executableDirectory()
+{
+#if defined(__linux__)
+    std::error_code ec;
+    const std::filesystem::path p = std::filesystem::canonical("/proc/self/exe", ec);
+    return ec ? std::filesystem::path() : p.parent_path();
+#else
+    return {};
+#endif
+}
+
 const char* workerFileName()
 {
     return "jitkc-worker";
@@ -1495,6 +1506,26 @@ std::filesystem::path moduleDirectory()
     for(;;)
     {
         const DWORD n = GetModuleFileNameW(h, buf.data(), static_cast<DWORD>(buf.size()));
+        if(n == 0)
+        {
+            return {};
+        }
+        if(n < buf.size())
+        {
+            buf.resize(n);
+            break;
+        }
+        buf.resize(buf.size() * 2);
+    }
+    return std::filesystem::path(buf).parent_path();
+}
+
+std::filesystem::path executableDirectory()
+{
+    std::wstring buf(MAX_PATH, L'\0');
+    for(;;)
+    {
+        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
         if(n == 0)
         {
             return {};

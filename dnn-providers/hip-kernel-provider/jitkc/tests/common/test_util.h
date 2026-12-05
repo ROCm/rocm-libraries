@@ -34,6 +34,30 @@ namespace jitkc_test
 // (SKIP_RETURN_CODE, cmake/JitkcTesting.cmake).
 constexpr int SKIP_EXIT = 77;
 
+// For a test that compiles kernels: checks that `ctx` can JIT-compile (jitkcContextJitAvailable) and,
+// when it cannot, fails (exit 1) with the diagnostic, which names every place the worker was searched.
+// A test that cannot compile has not passed; it must not report "0 runs" or skip quietly. The only
+// opt-out is explicit: JITKC_TEST_ALLOW_NO_JIT=1 turns it into a skip (SKIP_EXIT) with the same message.
+inline void requireJit(jitkcContext_t* ctx, const char* test)
+{
+    jitkcDiag_t* d = nullptr;
+    const char* worker = nullptr;
+    if(jitkcContextJitAvailable(ctx, &worker, &d) == JITKC_STATUS_SUCCESS)
+    {
+        jitkcDiagDestroy(d);
+        return;
+    }
+    const char* allow = std::getenv("JITKC_TEST_ALLOW_NO_JIT");
+    const bool skip = (allow != nullptr) && std::strcmp(allow, "1") == 0;
+    std::fprintf(stderr,
+                 "%s: %s: %s\n",
+                 test,
+                 skip ? "skipped (JITKC_TEST_ALLOW_NO_JIT=1)" : "FAIL, no JIT",
+                 (d != nullptr) ? jitkcDiagMessage(d) : "jitkcContextJitAvailable failed");
+    jitkcDiagDestroy(d);
+    std::exit(skip ? SKIP_EXIT : 1);
+}
+
 // For a test whose kernels are written for RDNA WMMA only: exits with SKIP_EXIT unless `target` has WMMA with
 // one of `layouts` (target.wmma_layout: "gfx11", "gfx12"), the same facts the kernels' constraints read.
 inline void requireWmmaLayout(const std::string& target, std::initializer_list<const char*> layouts)

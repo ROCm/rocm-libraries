@@ -358,19 +358,57 @@ std::vector<uint64_t> Pool::workerPids() const
     return pids;
 }
 
-std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
+std::vector<std::filesystem::path> workerCandidates(const Config& c)
 {
-    std::filesystem::path exe = _config.workerPath;
-    if(exe.empty())
+    if(!c.workerPath.empty())
     {
-        const std::filesystem::path dir = proc::moduleDirectory();
+        return {c.workerPath}; // JITKC_WORKER_PATH, else the context's workerPath: nothing else
+    }
+    std::vector<std::filesystem::path> out;
+    const auto add = [&](const std::filesystem::path& dir) {
         if(dir.empty())
         {
-            err = "cannot locate the library directory to find "
-                  + std::string(proc::workerFileName());
-            return nullptr;
+            return;
         }
-        exe = dir / proc::workerFileName();
+        const std::filesystem::path p = dir / proc::workerFileName();
+        if(std::ranges::find(out, p) == out.end())
+        {
+            out.push_back(p);
+        }
+    };
+    add(proc::moduleDirectory()); // beside the library (or the program linking the client)
+    add(proc::executableDirectory()); // beside the executable (a test binary, a tool)
+#ifdef JITKC_INSTALL_WORKER_DIR
+    add(std::filesystem::path(JITKC_INSTALL_WORKER_DIR)); // where jitkc installs it
+#endif
+    return out;
+}
+
+static std::filesystem::path findWorker(const Config& c, std::string& searched)
+{
+    const auto list = workerCandidates(c);
+    searched.clear();
+    for(const auto& p : list)
+    {
+        searched += (searched.empty() ? "" : ", ") + p.string();
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(p, ec))
+        {
+            return p;
+        }
+    }
+    return list.size() == 1 ? list.front() : std::filesystem::path();
+}
+
+std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
+{
+    std::string searched;
+    const std::filesystem::path exe = findWorker(_config, searched);
+    if(exe.empty())
+    {
+        err = std::string(proc::workerFileName()) + " not found (searched: " + searched
+              + "; set JITKC_WORKER_PATH)";
+        return nullptr;
     }
     const auto t0 = Clock::now();
     proc::SpawnOptions so;
@@ -440,6 +478,7 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
         {
             _toolchain = w->hello.toolchain;
         }
+        _workerExe = exe.string();
     }
     log(LOG_INFO,
         "compile worker " + std::to_string(w->hello.pid) + " started (" + exe.string() + ")");
@@ -485,6 +524,26 @@ std::unique_ptr<Pool::Worker> Pool::acquire(std::string& err)
         }
         _cv.wait(l);
     }
+}
+
+bool Pool::probe(std::string& exe, std::string& err)
+{
+    if(_config.local)
+    {
+        exe.clear(); // compiles in this process
+        return true;
+    }
+    auto w = acquire(err);
+    if(!w)
+    {
+        return false;
+    }
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+        exe = _workerExe;
+    }
+    release(std::move(w), true);
+    return true;
 }
 
 void Pool::release(std::unique_ptr<Worker> w, bool healthy)

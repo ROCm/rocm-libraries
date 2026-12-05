@@ -38,6 +38,7 @@ struct JitkcContext
         pool; // compile isolation (worker/client.h), shared by identical configs
     std::mutex statsMutex;
     std::string statsJson; // last jitkcContextWorkerStatsJson result
+    std::string workerExe; // last jitkcContextJitAvailable result
 };
 struct JitkcKernel
 {
@@ -792,6 +793,48 @@ const char* jitkcContextWorkerStatsJson(jitkcContext_t* ctx)
     catch(const std::exception&)
     {
         return "";
+    }
+}
+
+jitkcStatus_t
+    jitkcContextJitAvailable(jitkcContext_t* ctx, const char** workerPath, jitkcDiag_t** diag)
+{
+    if(ctx == nullptr)
+    {
+        return JITKC_STATUS_INVALID_ARGUMENT;
+    }
+    try
+    {
+        std::string exe;
+        std::string err;
+        if(!ctx->pool->probe(exe, err))
+        {
+            std::string searched;
+            for(const auto& p : jitkc::worker::workerCandidates(ctx->pool->config()))
+            {
+                searched += (searched.empty() ? "" : ", ") + p.string();
+            }
+            const jitkcStatus_t st = fail(diag,
+                                          JITKC_STATUS_WORKER_ERROR,
+                                          "JIT unavailable: no compile worker could be started ("
+                                              + err + "); searched, in order: " + searched);
+            if((diag != nullptr) && (*diag != nullptr))
+            {
+                (*diag)->failure = JITKC_FAILURE_SPAWN;
+            }
+            return st;
+        }
+        const std::lock_guard<std::mutex> l(ctx->statsMutex);
+        ctx->workerExe = exe;
+        if(workerPath != nullptr)
+        {
+            *workerPath = ctx->workerExe.c_str();
+        }
+        return JITKC_STATUS_SUCCESS;
+    }
+    catch(const std::exception& e)
+    {
+        return fail(diag, JITKC_STATUS_INTERNAL_ERROR, e.what());
     }
 }
 

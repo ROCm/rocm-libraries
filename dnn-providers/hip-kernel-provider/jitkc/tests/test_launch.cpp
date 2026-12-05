@@ -10,6 +10,7 @@
 //   jitkcArtifactPrepare; after prepare the captured graph replays correctly;
 // - a launch with an argument that violates a descriptor fact is refused before any HIP call.
 #include "common/rowwise_test_util.h"
+#include "common/test_util.h"
 
 #include <atomic>
 #include <thread>
@@ -62,6 +63,7 @@ int main(int argc, char** argv)
     const std::string desc = std::string(argv[1]) + "/vadd/vadd.jitkcd.json";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_launch");
     jitkcKernel_t* k;
     jitkcDiag_t* d = nullptr;
     if(jitkcKernelLoadFile(ctx, desc.c_str(), &k, &d) != JITKC_STATUS_SUCCESS)
@@ -75,7 +77,7 @@ int main(int argc, char** argv)
         fails += !ok;
     };
     std::printf("C API %d\n", jitkcApiVersion());
-    check("JITKC_API_VERSION 6", jitkcApiVersion() == 6, "");
+    check("JITKC_API_VERSION 7", jitkcApiVersion() == 7, "");
 
     const int n = 1 << 16;
     const size_t bytes = static_cast<size_t>(n) * 4;

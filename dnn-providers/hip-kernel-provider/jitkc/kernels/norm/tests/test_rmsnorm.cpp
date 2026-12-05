@@ -35,6 +35,7 @@ int runTest(int argc, char** argv)
     const std::string target = argc > 2 ? argv[2] : "gfx1151";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_rmsnorm");
     jitkcKernel_t* k;
     jitkcDiag_t* d = nullptr;
     if(jitkcKernelLoadFile(ctx, (root + "/rmsnorm/rmsnorm.jitkcd.json").c_str(), &k, &d)

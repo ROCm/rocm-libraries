@@ -22,6 +22,7 @@ int runTest(int argc, char** argv)
     requireWmmaLayout(target, {"gfx11", "gfx12"});
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_conv_group_wmma");
     jitkcKernel_t* kern;
     jitkcDiag_t* d = nullptr;
     if(jitkcKernelLoadFile(

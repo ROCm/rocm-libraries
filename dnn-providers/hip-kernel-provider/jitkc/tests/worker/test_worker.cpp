@@ -975,8 +975,39 @@ int testUnavailable()
           r3.st,
           r3.diag.c_str());
     jitkcContextDestroy(w2);
+    // jitkcContextJitAvailable says so before any compile, naming what it searched.
+    jitkcContext_t* w3 = makeCtx({});
+    jitkcDiag_t* d = nullptr;
+    const char* path = nullptr;
+    const jitkcStatus_t st = jitkcContextJitAvailable(w3, &path, &d);
+    const std::string msg = (d != nullptr) ? jitkcDiagMessage(d) : "";
+    CHECK(st == JITKC_STATUS_WORKER_ERROR && (d != nullptr)
+              && jitkcDiagFailure(d) == JITKC_FAILURE_SPAWN
+              && msg.find("JIT unavailable") != std::string::npos
+              && msg.find("/nonexistent") != std::string::npos,
+          "JitAvailable without a worker: %d %s",
+          st,
+          msg.c_str());
+    std::printf("  JitAvailable without a worker: %s\n", msg.c_str());
+    jitkcDiagDestroy(d);
+    jitkcContextDestroy(w3);
     takeLog();
     tp::unsetEnv("JITKC_WORKER_PATH");
+    // Unset: the search finds the worker beside this test binary (the library code is linked into it).
+    jitkcContext_t* w4 = makeCtx({});
+    d = nullptr;
+    path = nullptr;
+    const jitkcStatus_t st4 = jitkcContextJitAvailable(w4, &path, &d);
+    const std::string found = (path != nullptr) ? path : "";
+    CHECK(st4 == JITKC_STATUS_SUCCESS && fs::path(found).filename() == tp::exeName("jitkc-worker")
+              && fs::exists(found),
+          "JitAvailable with the worker beside the binary: %d '%s' %s",
+          st4,
+          found.c_str(),
+          (d != nullptr) ? jitkcDiagMessage(d) : "");
+    std::printf("  JitAvailable: %s\n", found.c_str());
+    jitkcDiagDestroy(d);
+    jitkcContextDestroy(w4);
     jitkcSetLogCallback(nullptr, nullptr);
     return 0;
 }

@@ -754,6 +754,7 @@ int main(int argc, char** argv)
     const bool verbose = std::getenv("JITKC_SDPA_VERBOSE") != nullptr;
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_flydsl_sdpa_cdna");
     jitkcDiag_t* d = nullptr;
     jitkcKernel_t* kern = nullptr;
     if(jitkcKernelLoadFile(

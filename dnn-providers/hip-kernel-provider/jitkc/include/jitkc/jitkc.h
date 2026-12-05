@@ -33,7 +33,9 @@ extern "C" {
 
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may test it with #if */
 #define JITKC_API_VERSION \
-    6 /* 6: names follow hipDNN's C API style: jitkcCamelCase functions, jitkc*_t types,
+    7 /* 7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
+                              install directory
+                              6: names follow hipDNN's C API style: jitkcCamelCase functions, jitkc*_t types,
                               JITKC_STATUS_* status codes, camelCase option fields
                               5: jitkcKernelResolveJson and jitkcKernelBindJson (descriptor lets, tensors and op
                               binding); the schema JSON carries "let", "op" and per-param "tensor"
@@ -144,7 +146,7 @@ typedef struct JitkcContextOptions
                                   same worker settings share one pool (and its workers) in a process. */
     uint32_t workerDeadlineMs; /* per compile request; default 120000 */
     uint64_t workerMemoryCapBytes; /* address space per worker; default 4 GiB */
-    const char* workerPath; /* jitkc-worker executable; NULL = beside the library */
+    const char* workerPath; /* jitkc-worker executable; NULL = searched (see below) */
 } jitkcContextOptions_t;
 
 JITKC_API jitkcStatus_t jitkcContextCreate(const jitkcContextOptions_t* opts, jitkcContext_t** out);
@@ -155,6 +157,16 @@ JITKC_API void jitkcContextDestroy(jitkcContext_t* ctx);
  * the next compile starts a fresh worker.
  * The string lives until the next call on `ctx` or jitkcContextDestroy. */
 JITKC_API const char* jitkcContextWorkerStatsJson(jitkcContext_t* ctx);
+/* Whether this context can compile: starts a compile worker (or reuses an idle one). SUCCESS, with
+ * *workerPath (optional) the worker executable it ran ("" when the context compiles in its own
+ * process; valid until the next call on `ctx` or jitkcContextDestroy); else
+ * JITKC_STATUS_WORKER_ERROR with failure JITKC_FAILURE_SPAWN and a diagnostic listing every path
+ * searched. The search order: JITKC_WORKER_PATH, else opts->workerPath (alone when set); else beside
+ * the library (or the program linking jitkc's client), beside the executable, then the directory
+ * jitkc installs the worker to (docs/c-api.md, "Finding the worker"). */
+JITKC_API jitkcStatus_t jitkcContextJitAvailable(jitkcContext_t* ctx,
+                                                 const char** workerPath,
+                                                 jitkcDiag_t** diag);
 
 /* ---- kernels and knobs ------------------------------------------------------------------ */
 
