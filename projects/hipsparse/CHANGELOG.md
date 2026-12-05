@@ -4,6 +4,11 @@ Documentation for hipSPARSE is available at
 [https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/](https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/).
 
 
+## (Unreleased) hipSPARSE 4.10.0
+
+### Resolved issues
+* Fixed the routines that take an enumeration (`hipDataType`, `hipsparseOperation_t`, `hipsparseFillMode_t`, `hipsparseOrder_t`, the algorithm enumerations, and the others), which could throw a C++ exception out of the C API when the value was not a valid enumerator. They now validate each enumeration in parameter order. A value outside the enumeration returns `HIPSPARSE_STATUS_INVALID_VALUE`. A valid value that the backend does not support, such as `HIPSPARSE_INDEX_16U` with the rocSPARSE backend, returns `HIPSPARSE_STATUS_NOT_SUPPORTED`.
+
 ## (Unreleased) hipSPARSE 4.9.0
 
 ### Changed
