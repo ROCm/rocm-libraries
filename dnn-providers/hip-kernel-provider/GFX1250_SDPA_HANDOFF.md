@@ -1,5 +1,23 @@
 # gfx1250 SDPA remote handoff
 
+## GPU3 landing receipts
+
+- Wave 1: `ecc632f86d8fc4a51783dbb7b35c86c37f898cb0`. Standard provider targets built with AOTriton ON and OFF; both enabled the ingestor, FlyDSL, SDPA, and native gfx1250 algorithms explicitly. The CMake default was not changed.
+- Wave 2: `a5456ecf82` (backward routes and split crossovers). Wave 3: `26b154f2f3` (forward transport and carry-zero training prefill). These are source commits; use the matching local descriptor shards and code objects from the recovery mirror.
+- `results/sdpa-opportunity-gpu3/landing-{ON,OFF}-wave1-prefill.jsonl`: both standard builds selected zero-workspace FlyDSL prefill unforced on the four long BF16 probes. The short FP16 Stats control selected AOTriton with AOTriton enabled and FlyDSL prefill without it.
+- `results/sdpa-opportunity-gpu3/landing-{ON,OFF}-wave1-gpu3.log`: both standard provider builds passed the native D64 exact-cap integration test. These initial builds did not contain the restored FlyDSL backward shard; the conditional cap-minus-one FlyDSL assertion is not established by these receipts.
+- After restoring the local FlyDSL backward shard, `landing-boundary-OFF.log` passed exact-fit and cap-minus-one on the standard AOTriton-OFF build. The first ON run selected hosted AOTriton below the cap; after giving FlyDSL split precedence over hosted for the short-MHA cohort, `landing-short-order-ON.log` passed both assertions.
+- `landing-descriptor-check.log` validated 776 gfx1250 descriptors. `landing-shard-{ON,OFF}.log` verified the packed shards, including shared kernel names under distinct IDs and the split producer/merge payloads.
+- The combined standard builds (`landing-final-build-{ON,OFF}.log`) verified the packed gfx1250 shards; the AOTriton-ON build also validated 784 gfx1250 descriptors. Six focused host matcher tests passed per build (`landing-final-host-{ON,OFF}.log`). The backward and forward code objects are local to the standard descriptor tree and recovery mirror; unchanged DVC pointers do not carry them to clean checkouts.
+- Standard unforced runs selected the rebuilt BF16 stage bundles on all five hosted-replacement graphs. On GPU3 the standard route reached 1.66× (`4f50ad43`), 1.68–1.69× (`23cf4bf0`), 1.55× (`c1a38433`), 1.63× (`221b161f`), and 1.90–1.91× (`7d11c598`) pinned stock. See `landing-verified-standard-{ON,OFF}.log` and `landing-finish-standard-ON.log`. The earlier slow D256 run selected the generic producer, not the four-wave dK/dV and M32/N16 dQ pair.
+- `landing-finish-saved-{ON,OFF}.log`: both standard builds selected the intended GQA8/GQA16 carry-zero forward objects without forcing the engine. FlyDSL split backward consumed those actual saved tensors and passed eager and poisoned replay on seeds 2 and 4.
+- `landing-rank-cap-{ON,OFF}.log`: the aligned D128 witness selected C4 at 34,078,720 bytes, C3 one byte below, C2 one byte below the C3 boundary, and the unsplit row one byte below C2. The cap harness pins the FlyDSL engine, not individual stage IDs. `landing-cap-final-{ON,OFF}.log` records the S2113/H28 and S2593/H36 crossovers and the S3329/H32 non-crossover.
+- `landing-rank-transport-{ON,OFF}-{2,4}.log`: both standard builds selected `21b3d32f-1233-545f-85fe-57aacc396087` unforced on both qualified D256 graphs; K3071 retained its incumbent in each build. O and Stats passed eager and poisoned replay.
+- `landing-slots-fp32-ON.log` and `landing-finish-standard-OFF.log`: both builds selected the same FP32 WMMA dK/dV and dQ IDs unforced on the packed D32/D64 witnesses, at 4 MiB workspace. D32 reached 1.30–1.31× pinned stock; D64 was at stock parity. The AOTriton-OFF D128 control `b25f0a6b870e5d45` selected generic FlyDSL, not a WMMA row, and reached only 0.18× stock; the narrow WMMA promotion does not close that gap.
+- The same D128 control retained hosted AOTriton with AOTriton ON, at 1.15× stock and within the incumbent repeat spread.
+- `landing-slots-causal-ON.log`: after the slotted-catalog ranking fix, an unforced seed-2 rerun reached 1.55× stock on `c1a38433` and 1.90× on `7d11c598`. The final AOTriton-ON/OFF builds and focused matcher checks are in `landing-slots-{build,host}-{ON,OFF}.log`.
+
+
 ## Start here
 
 Continue on **remote GPU3 only** (`ctheliosr-rck-g02-e15-03.rck.dcgpu`). The local reservation ended; no local GPU work. Confirm the remote reservation and `gpu-guard status 3` before launching. Do not kill someone else's job or overlap benchmarks. Keep outputs under `$HOME`, not `/tmp`. The remote `~/rocm-libraries` checkout has unrelated CK/MIOpen changes; use the separate `~/gfx1250-sdpa-handoff` worktree.
