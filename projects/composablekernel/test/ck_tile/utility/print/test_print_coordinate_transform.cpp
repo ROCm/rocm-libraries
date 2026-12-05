@@ -80,4 +80,32 @@ TEST_F(PrintCoordinateTransformTest, PrintFreeze)
     EXPECT_TRUE(output.back() == '}');
 }
 
+TEST_F(PrintCoordinateTransformTest, Unmerge24BitUpdateLowerIndexNegativeStep)
+{
+    auto u24 = make_unmerge_transform(make_tuple(number<4>{}, number<8>{}), bool_constant<true>{});
+    auto u   = make_unmerge_transform(make_tuple(number<4>{}, number<8>{}), bool_constant<false>{});
+
+    for(auto [d0, d1, expected] : {std::tuple<int, int, int>{0, -1, -1},
+                                   std::tuple<int, int, int>{-1, 0, -8},
+                                   std::tuple<int, int, int>{-1, -1, -9},
+                                   std::tuple<int, int, int>{1, -1, 7}})
+    {
+        auto diff_up = make_multi_index(d0, d1);
+        auto up      = make_multi_index(0, 0);
+
+        auto diff_low24 = make_multi_index(0);
+        auto low24      = make_multi_index(9);
+        u24.update_lower_index(diff_low24, diff_up, low24, up);
+
+        auto diff_low = make_multi_index(0);
+        auto low      = make_multi_index(9);
+        u.update_lower_index(diff_low, diff_up, low, up);
+
+        EXPECT_EQ(diff_low24[number<0>{}], expected);
+        EXPECT_EQ(diff_low[number<0>{}], expected);
+        EXPECT_EQ(low24[number<0>{}], 9 + expected);
+        EXPECT_EQ(low[number<0>{}], 9 + expected);
+    }
+}
+
 } // namespace ck_tile
