@@ -339,3 +339,127 @@ def test_never_beyond_the_validated_range():
         select_split_k_plan(TINY_OUT_LONG_K, SMALL_TILE, (WORKSPACE,), narrow).split_k
         <= 64
     )
+
+
+# ---------------------------------------------------------------------------
+# Native fp32 MFMA inputs: their own constants, scored by tail efficiency
+# ---------------------------------------------------------------------------
+
+_FP32_REDUCTION = SplitKReduction("atomic", "fp32")
+
+
+def _tail_fill(tiles: int, split_k: int, num_cus: int = 256) -> float:
+    rounds = -(-tiles * split_k // num_cus)
+    return tiles * split_k / (rounds * num_cus)
+
+
+@_GFX950_MODEL
+def test_fp32_compute_adds_a_refinement_to_the_base_model():
+    fp32 = split_k_cost_model("gfx950", compute_dtype="fp32")
+    # The base constants are the 16-bit model's; the refinement is a second set.
+    assert dataclasses.replace(fp32, refinement=None, refine_max_split_k=1) == GFX950
+    assert fp32.refinement is not None and fp32.refinement.mfma_slowdown > 1.0
+    assert fp32.refinement.refinement is None
+    assert fp32.refine_max_split_k >= 2
+    assert GFX950.refinement is None and GFX950.mfma_slowdown == 1.0
+    # Another compute dtype (or none) keeps the base model exactly.
+    for other in (None, "bf16", "tf32"):
+        assert split_k_cost_model("gfx950", compute_dtype=other) == GFX950
+    # The per-CU hardware facts are not touched; a CU-count override reaches both.
+    assert (fp32.num_cus, fp32.max_waves_per_cu) == (
+        GFX950.num_cus,
+        GFX950.max_waves_per_cu,
+    )
+    small = split_k_cost_model("gfx950", num_cus=128, compute_dtype="fp32")
+    assert small.num_cus == small.refinement.num_cus == 128
+    # An arch without a model has none, whatever the dtype.
+    assert split_k_cost_model("gfx942", compute_dtype="fp32") is None
+
+
+@_GFX950_MODEL
+def test_mfma_slowdown_scales_only_the_matrix_term():
+    problem = SplitKProblem(m=512, n=4608, k=1444, operand_bytes=4, output_bytes=4)
+    kernel = SplitKKernel(64, 64, 32, waves_per_block=4)
+    slow = dataclasses.replace(GFX950, mfma_slowdown=8.0)
+    base = predict_split_k_cost(problem, kernel, 4, _FP32_REDUCTION, GFX950)
+    scaled = predict_split_k_cost(problem, kernel, 4, _FP32_REDUCTION, slow)
+    assert scaled > base
+    # A load-bound tile at the fitted rate is unchanged by a slowdown that keeps
+    # it load-bound.
+    loaded = dataclasses.replace(GFX950, mfma_slowdown=1.0001)
+    assert predict_split_k_cost(
+        problem, kernel, 4, _FP32_REDUCTION, loaded
+    ) == pytest.approx(base, rel=1e-3)
+
+
+@_GFX950_MODEL
+@pytest.mark.parametrize("tile_k", [16, 32])
+def test_fp32_wgrad_degree_fills_the_last_round(tile_k):
+    """4 x 19 x 19 with C = K = 512 (3 x 3): 576 tiles of 64 x 64. The base
+    model stops at 2 slices (1152 CTAs, 4.5 per CU, the last round 90 % full);
+    the fp32 constants take a degree whose rounds are at least 95 % full."""
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+    from kernels.common.conv_split_k import resolve_conv_split_k
+
+    problem = ConvProblem(N=4, Hi=19, Wi=19, C=512, K=512, Y=3, X=3, pH=1, pW=1)
+    kw = dict(
+        arch="gfx950",
+        dtype="fp32",
+        tile_m=64,
+        tile_n=64,
+        tile_k=tile_k,
+        block_size=256,
+        reduction="atomic",
+        allow_unsplit=False,
+    )
+    fp32 = resolve_conv_split_k("wgrad", problem, compute_dtype="fp32", **kw)
+    assert fp32.split_k > 2
+    assert _tail_fill(576, fp32.split_k) >= 0.95
+    # Unspecified compute dtype with an fp32 output is native fp32.
+    assert resolve_conv_split_k("wgrad", problem, **kw) == fp32
+    # TF32 and 16-bit compute keep the base constants (same pick, no floor here).
+    bf16 = resolve_conv_split_k("wgrad", problem, compute_dtype="bf16", **kw)
+    tf32 = resolve_conv_split_k("wgrad", problem, compute_dtype="tf32", **kw)
+    assert (tf32.split_k, tf32.two_stage) == (bf16.split_k, bf16.two_stage)
+
+
+@_GFX950_MODEL
+def test_refinement_keeps_the_floor_and_never_revises_beyond_its_range():
+    fp32 = split_k_cost_model("gfx950", compute_dtype="fp32")
+    plan = select_split_k_plan(
+        DENSE_SHORT_K,
+        BIG_TILE,
+        [_FP32_REDUCTION],
+        fp32,
+        allow_unsplit=False,
+        min_split_k=5,
+    )
+    assert plan.split_k >= 5
+    assert all(s >= 5 for s, _, _ in plan.candidates)
+    # A base pick beyond the refinement's range is the base model's, untouched.
+    deep = SplitKProblem(m=24, n=27, k=42 * 240 * 320, operand_bytes=4, output_bytes=4)
+    base_plan = select_split_k_plan(
+        deep, SMALL_TILE, [_FP32_REDUCTION], GFX950, allow_unsplit=False
+    )
+    assert base_plan.split_k > fp32.refine_max_split_k
+    assert (
+        select_split_k_plan(
+            deep, SMALL_TILE, [_FP32_REDUCTION], fp32, allow_unsplit=False
+        )
+        == base_plan
+    )
+
+
+@_GFX950_MODEL
+def test_refinement_revises_a_split_but_not_the_decision_to_split():
+    fp32 = split_k_cost_model("gfx950", compute_dtype="fp32")
+    problem = SplitKProblem(m=512, n=4608, k=1444, operand_bytes=4, output_bytes=4)
+    kernel = SplitKKernel(64, 64, 32, waves_per_block=4)
+    # Unsplit stays available to the base model and is never produced by the
+    # refinement: whenever it splits, it keeps a degree of at least 2.
+    plan = select_split_k_plan(problem, kernel, [_FP32_REDUCTION], fp32)
+    assert plan.split_k >= 1
+    forced = select_split_k_plan(
+        problem, kernel, [_FP32_REDUCTION], fp32, allow_unsplit=False
+    )
+    assert forced.split_k >= 2

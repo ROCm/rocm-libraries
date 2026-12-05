@@ -28,6 +28,7 @@
 #include "rocke/helper_rocke.helpers.distribution.h" /* tile distribution */
 #include "rocke/helper_rocke.helpers.epilogues.h" /* DirectEpilogue, CShuffleEpilogue, WarpGrid */
 #include "rocke/helper_rocke.helpers.grid.h" /* chiplet_aware_super_tile */
+#include "rocke/helper_rocke.helpers.io.h" /* rocke_b_concat_tree */
 #include "rocke/helper_rocke.helpers.loads.h" /* CoalescedTileLoader */
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* decode_mfma_lanes */
 #include "rocke/helper_rocke.helpers.schedule.h" /* SchedulePolicy */
@@ -115,6 +116,7 @@ rocke_dgrad_conv_spec_t rocke_dgrad_conv_spec_default(void)
     s.num_load_waves = 4;
     s.max_sub_gemms = 1024;
     s.xcd_tile_order = true;
+    s.split_order = false;
     return s;
 }
 
@@ -150,7 +152,7 @@ int rocke_dgrad_conv_spec_mfmas_per_warp_n(const rocke_dgrad_conv_spec_t* s)
 
 int rocke_dgrad_conv_spec_dg_M(const rocke_dgrad_conv_spec_t* s)
 {
-    return s->problem.N * s->problem.Hi * s->problem.Wi;
+    return s->problem.N * s->problem.Hi * s->problem.Wi * (s->problem.is_3d ? s->problem.Di : 1);
 }
 
 /* Per group, as Python _dg_N / _dg_K: a grouped CTA reduces over its own
@@ -162,7 +164,8 @@ int rocke_dgrad_conv_spec_dg_N(const rocke_dgrad_conv_spec_t* s)
 
 int rocke_dgrad_conv_spec_dg_K(const rocke_dgrad_conv_spec_t* s)
 {
-    return s->problem.Y * s->problem.X * rocke_conv_problem_kpg(&s->problem);
+    return s->problem.Y * s->problem.X * rocke_conv_problem_kpg(&s->problem)
+           * (s->problem.is_3d ? s->problem.Z : 1);
 }
 
 int rocke_dgrad_conv_spec_dg_K_padded(const rocke_dgrad_conv_spec_t* s)
@@ -175,7 +178,9 @@ int rocke_dgrad_conv_spec_dg_K_padded(const rocke_dgrad_conv_spec_t* s)
 
 bool rocke_dgrad_conv_spec_is_strided(const rocke_dgrad_conv_spec_t* s)
 {
-    return s->problem.sH != 1 || s->problem.sW != 1 || s->problem.dH != 1 || s->problem.dW != 1;
+    /* 3-D runs the tilde path at every stride (Python _3d_conflict). */
+    return s->problem.is_3d || s->problem.sH != 1 || s->problem.sW != 1 || s->problem.dH != 1
+           || s->problem.dW != 1;
 }
 
 /* Python _acc_regs_per_lane: fp32 accumulators per lane of one warp's tile. */
@@ -196,6 +201,20 @@ static int _dgrad_default_lds_k_pad(int tile_k)
 static rocke_conv_lds_layout_t _dgrad_effective_lds_layout(const rocke_dgrad_conv_spec_t* spec);
 static const char* _dgrad_mma_family(const char* arch);
 
+/* Python _dgrad_f32_k_pack: atoms per packed K step of the fp32 MFMA phase
+ * (1 = one atom per step), through the shared rocke_conv_f32_k_pack_applies /
+ * rocke_conv_f32_k_pack_degree on the dgrad M-outer A layout. A K-outer B
+ * tile packs the same way (its fragment is read in place down k), so the
+ * B layout is not part of the question: lds_k_outer is passed as false. */
+static int _dgrad_f32_k_pack(const rocke_dgrad_conv_spec_t* s, const char* arch)
+{
+    if(!rocke_conv_f32_k_pack_applies(
+           arch, s->dtype_a, s->dtype_b, s->mma_dtype, false, s->wave_size, s->pipeline))
+        return 1;
+    rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(s);
+    return rocke_conv_f32_k_pack_degree(&layout, rocke_dgrad_conv_spec_k_atoms_per_tile_k(s));
+}
+
 /* Python _dgrad_lds_charge: (A/B bytes, C bytes, total bytes) of LDS the
  * builder allocates. One A and one B tile whatever the pipeline (compv4 is a
  * schedule policy here; async_dma / unroll_k are rejected). The spec has no
@@ -213,11 +232,210 @@ static int _dgrad_dy_halo_lds_rows(const rocke_dgrad_conv_spec_t* s)
     return (rows + quantum - 1) / quantum * quantum + 1;
 }
 
+/* Python _kouter_plain_read: a K-outer B tile of fp32 storage (fp32 or TF32
+ * math) is read in place down k, not through the 16-bit transpose read. */
+/* Does a split-K kernel load dY with the vector width of the unsplit one?
+ * fp32-storage data (fp32 and TF32) only; the 16-bit split kernels keep their
+ * scalar dY load. Mirrors Python _dgrad_split_k_vector_a. */
+static bool rocke_dgrad_split_k_vector_a(const rocke_dgrad_conv_spec_t* s)
+{
+    return s->split_k > 1 && s->dtype_a && strcmp(s->dtype_a, "fp32") == 0;
+}
+
+static bool _dgrad_kouter_plain_read(const rocke_dgrad_conv_spec_t* s)
+{
+    return s->dtype_b && strcmp(s->dtype_b, "fp32") == 0;
+}
+
+/* Python _build_tilde_dgrad's in-place K-outer B read (_b_plain): n fp32
+ * elements down k from k_row at column mn_col, one single-element read each,
+ * joined in k order and handed to the MMA; n == 1 is the ordinary operand
+ * load at (k, mn). */
+static rocke_value_t* _dgrad_kouter_f32_operand(rocke_ir_builder_t* b,
+                                                rocke_value_t* smem,
+                                                rocke_value_t* k_row,
+                                                rocke_value_t* mn_col,
+                                                int n,
+                                                const rocke_type_t* smem_dtype,
+                                                bool is_tf32)
+{
+    if(n == 1)
+        return rocke_conv_load_mma_operand(b, smem, k_row, mn_col, 1, smem_dtype, is_tf32);
+    rocke_value_t* parts[32];
+    if(n > 32)
+        return NULL;
+    for(int i = 0; i < n; ++i)
+    {
+        rocke_value_t* row = k_row;
+        if(i != 0)
+        {
+            rocke_value_t* ci = rocke_b_const_i32(b, i);
+            row = rocke_b_add(b, k_row, ci);
+        }
+        rocke_value_t* idx[2] = {row, mn_col};
+        parts[i] = rocke_b_smem_load_vN(b, smem, idx, 2, rocke_f32(), 1);
+    }
+    return rocke_conv_to_mma_operand(b, rocke_b_concat_tree(b, parts, n), is_tf32);
+}
+
+/* Python _dgrad_tf32_presplit: a TF32 dgrad kernel stages its tiles pre-split
+ * (the shared rocke_conv_tf32_presplit_* helpers) -- A M-outer, B K-outer and
+ * read through the 16-bit transpose read -- on the register-staged K loops,
+ * with an A row stride that keeps every 8-element bf16 fragment aligned. */
+static bool _dgrad_tf32_presplit(const rocke_dgrad_conv_spec_t* s)
+{
+    if(!rocke_conv_data_is_tf32(s->mma_dtype) || !s->lds_k_outer)
+        return false;
+    if(s->wave_size != 64 || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0))
+        return false;
+    if(s->async_dma || s->dy_halo)
+        return false;
+    rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(s);
+    return layout.swizzle == NULL && (layout.row_stride % 8) == 0;
+}
+
+/* Python _presplit_store / _store_a / _store_b: split and store the values a
+ * load_global staged (pre-split tiles), else the loader's own LDS store.
+ * pre_split: the values were read from a TF32 global pre-split image. */
+static void _dgrad_store_staged(rocke_ir_builder_t* b,
+                                const rocke_coalesced_tile_loader_t* loader,
+                                rocke_value_t* smem,
+                                rocke_ctl_staged_t* staged,
+                                bool presplit,
+                                int small_col,
+                                bool pre_split)
+{
+    if(!presplit)
+    {
+        rocke_coalesced_tile_loader_store_lds(b, loader, smem, staged);
+        return;
+    }
+    for(int i = 0; i < staged->count; ++i)
+        rocke_conv_tf32_presplit_store_ex(b,
+                                          smem,
+                                          staged->vecs[i].row,
+                                          staged->vecs[i].col,
+                                          staged->vecs[i].v,
+                                          loader->load_vec,
+                                          small_col,
+                                          pre_split);
+}
+
+/* The target whose split-K dgrad kernels can clear dX in-kernel
+ * (zero_flag). Mirrors Python _DGRAD_ZERO_FLAG_ARCHES. */
+#define ROCKE_DGRAD_ZERO_FLAG_ARCH "gfx950"
+
+/* Python _dgrad_zero_flag_conflict(spec, arch): false + reason when
+ * zero_flag cannot be honoured (reasons verbatim). validate() passes arch
+ * NULL. */
+static bool _dgrad_zero_flag_ok(const rocke_dgrad_conv_spec_t* s,
+                                const char* arch,
+                                char* reason,
+                                size_t reason_cap)
+{
+    if(!s->zero_flag)
+        return true;
+    const char* why = NULL;
+    char dbuf[96];
+    const char* dtype_d = s->dtype_d ? s->dtype_d : "fp16";
+    if(s->split_k <= 1)
+        why = "zero_flag clears dX for the atomic split-K reduction; split_k is not > 1";
+    else if(strcmp(dtype_d, "fp32") != 0)
+    {
+        snprintf(dbuf, sizeof(dbuf), "zero_flag needs an fp32 dX (got dtype_d='%s')", dtype_d);
+        why = dbuf;
+    }
+    else if(s->problem.is_3d)
+        why = "zero_flag is implemented for 2-D dgrad only";
+    else if(s->patch)
+        why = "zero_flag is not supported with patch";
+    else if(s->chiplet_swizzle)
+        why = "zero_flag needs the plain launch order: slice 0 of a tile must precede the "
+              "slices that wait for it";
+    else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        why = "zero_flag is not supported with the wavelet pipeline";
+    else if(s->wave_size != 64 || (arch != NULL && strcmp(arch, ROCKE_DGRAD_ZERO_FLAG_ARCH) != 0))
+        why = "zero_flag is evaluated on ['gfx950'] (wave64 MFMA) only";
+    if(why == NULL)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason, reason_cap, "%s", why);
+    return false;
+}
+
+/* The target whose split-K dgrad kernels can lay their slices out XCD-local
+ * (split_order). Mirrors Python _DGRAD_SPLIT_ORDER_ARCHES. */
+#define ROCKE_DGRAD_SPLIT_ORDER_ARCH "gfx950"
+
+static bool _dgrad_folds_sub_gemm_record(const rocke_dgrad_conv_spec_t* s);
+
+/* Python _dgrad_split_order_conflict(spec, arch): false + reason when
+ * split_order cannot be honoured (reasons verbatim). validate() passes arch
+ * NULL. */
+static bool _dgrad_split_order_ok(const rocke_dgrad_conv_spec_t* s,
+                                  const char* arch,
+                                  char* reason,
+                                  size_t reason_cap)
+{
+    if(!s->split_order)
+        return true;
+    const char* why = NULL;
+    if(s->split_k <= 1)
+        why = "split_order orders the K slices of a split-K kernel; split_k is not > 1";
+    else if(!_dgrad_folds_sub_gemm_record(s))
+        why = "split_order needs the folded record (stride 1, 2-D): the tile count per group is "
+              "read from the kernargs";
+    else if(s->chiplet_swizzle)
+        why = "split_order is not combined with chiplet_swizzle";
+    else if(s->patch)
+        why = "split_order is not supported with patch";
+    else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        why = "split_order is not supported with the wavelet pipeline";
+    else if(s->wave_size != 64 || (arch != NULL && strcmp(arch, ROCKE_DGRAD_SPLIT_ORDER_ARCH) != 0))
+        why = "split_order is evaluated on ['gfx950'] (wave64 MFMA) only";
+    if(why == NULL)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason, reason_cap, "%s", why);
+    return false;
+}
+
+/* Python _dgrad_tf32_global_presplit_reason: false + reason when
+ * tf32_global_presplit_{a,b} cannot be honoured (reasons verbatim). */
+static bool _dgrad_tf32_global_presplit_ok(const rocke_dgrad_conv_spec_t* s,
+                                           char* reason,
+                                           size_t reason_cap)
+{
+    if(!s->tf32_global_presplit_a && !s->tf32_global_presplit_b)
+        return true;
+    if(!rocke_conv_data_is_tf32(s->mma_dtype))
+    {
+        snprintf(reason, reason_cap, "tf32_global_presplit needs TF32 compute");
+        return false;
+    }
+    if(!_dgrad_tf32_presplit(s))
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "tf32_global_presplit needs the pre-split LDS tiles (TF32 with "
+                 "lds_k_outer on wave64, register-staged loads: no async_dma, "
+                 "wavelet or dy_halo; an unswizzled layout whose row stride is a "
+                 "multiple of 8)");
+        return false;
+    }
+    return true;
+}
+
 /* Python DgradConvSpec.kouter_b_pad: the K-outer B row pad. */
 static int _dgrad_kouter_b_pad(const rocke_dgrad_conv_spec_t* s)
 {
     if(s->dy_halo > 0 && s->dy_halo_kouter_pad > 0)
         return s->dy_halo_kouter_pad;
+    /* The pre-split B tile is read by the 16-bit transpose read. */
+    if(_dgrad_tf32_presplit(s))
+        return ROCKE_DGRAD_KOUTER_PAD;
+    if(_dgrad_kouter_plain_read(s))
+        return rocke_conv_data_is_tf32(s->mma_dtype) ? 0 : ROCKE_DGRAD_KOUTER_F32_PAD;
     return ROCKE_DGRAD_KOUTER_PAD;
 }
 
@@ -241,13 +459,73 @@ static void _dgrad_lds_charge(const rocke_dgrad_conv_spec_t* s, long* ab, long* 
     *total = no_alias ? ab_bytes + c_bytes : (ab_bytes > c_bytes ? ab_bytes : c_bytes);
 }
 
+/* Python _DGRAD_WHALO_*: the W-axis halo K loop of the 3-D dgrad kernel. */
+#define ROCKE_DGRAD_WHALO_ARCH "gfx950"
+#define ROCKE_DGRAD_WHALO_XMAX 3
+#define ROCKE_DGRAD_WHALO_MAX_TILE_N 64
+
+/* Python _dgrad_load_vec_a: the A (dY) loader's vector width, as the builder
+ * picks it. */
+static int _dgrad_load_vec_a(const rocke_dgrad_conv_spec_t* spec)
+{
+    if(spec->split_k > 1)
+        return 1;
+    if(spec->has_vector_size_a)
+        return spec->vector_size_a;
+    const bool is_fp32_a = (spec->dtype_a && strcmp(spec->dtype_a, "fp32") == 0);
+    const int kpg = rocke_conv_problem_kpg(&spec->problem);
+    int max_from_K = 1;
+    int kand[] = {is_fp32_a ? 4 : 8, 4, 2, 1};
+    for(int v : kand)
+        if(kpg % v == 0)
+        {
+            max_from_K = v;
+            break;
+        }
+    int safe_vec = max_from_K;
+    rocke_coalesced_tile_loader_choose_vec(
+        spec->tile_m, spec->tile_k, rocke_dgrad_conv_spec_block_size(spec), max_from_K, &safe_vec);
+    return safe_vec;
+}
+
+/* Python dgrad_whalo_rows. */
+static int _dgrad_whalo_rows(const rocke_dgrad_conv_spec_t* spec)
+{
+    int per_pass = rocke_dgrad_conv_spec_block_size(spec) * _dgrad_load_vec_a(spec) / spec->tile_k;
+    if(per_pass < 1)
+        per_pass = 1;
+    const int need = spec->tile_m + ROCKE_DGRAD_WHALO_XMAX - 1;
+    return (need + per_pass - 1) / per_pass * per_pass;
+}
+
+/* Python dgrad_whalo_applies. */
+static bool _dgrad_whalo_applies(const rocke_dgrad_conv_spec_t* spec, const char* arch)
+{
+    /* 2-D: fp32 storage (fp32 and TF32) only. */
+    const bool fp32_a = spec->dtype_a != NULL && strcmp(spec->dtype_a, "fp32") == 0;
+    if(arch == NULL || strcmp(arch, ROCKE_DGRAD_WHALO_ARCH) != 0 || !(spec->problem.is_3d || fp32_a)
+       || spec->wave_size != 64 || (spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
+       || spec->split_k != 1 || spec->async_dma || spec->dy_halo || spec->patch
+       || spec->tile_n > ROCKE_DGRAD_WHALO_MAX_TILE_N)
+        return false;
+    long ab_bytes, c_bytes, total;
+    _dgrad_lds_charge(spec, &ab_bytes, &c_bytes, &total);
+    const int ab_dtype_bytes = (spec->dtype_a && strcmp(spec->dtype_a, "fp32") == 0) ? 4 : 2;
+    const rocke_conv_lds_layout_t layout = _dgrad_effective_lds_layout(spec);
+    const long extra
+        = (long)(_dgrad_whalo_rows(spec) + 1 - spec->tile_m) * layout.row_stride * ab_dtype_bytes;
+    const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
+    /* Charged without aliasing the C tile onto A/B: an upper bound. */
+    return target != NULL && rocke_archtarget_fits_lds(target, ab_bytes + extra + c_bytes);
+}
+
 /* Python DgradConvSpec.folds_sub_gemm_record: at stride 1 the only tilde
  * sub-GEMM's record is a function of the kernargs, so the kernel builds it
  * from them instead of searching and loading the record buffer. Keys on the
  * stride alone (an AOT binary's stride capability). */
 static bool _dgrad_folds_sub_gemm_record(const rocke_dgrad_conv_spec_t* s)
 {
-    return s->problem.sH == 1 && s->problem.sW == 1;
+    return s->problem.sH == 1 && s->problem.sW == 1 && !s->problem.is_3d;
 }
 
 /* Python _XCD_TILE_ORDER_ARCHES: the target whose grouped stride-1 kernels
@@ -344,11 +622,22 @@ rocke_status_t
         ROCKE_DGRAD_NAME_APPEND("_hkp%d", s->dy_halo_kouter_pad);
     if(s->halo_max_wo > 0)
         ROCKE_DGRAD_NAME_APPEND("_hwo%d", s->halo_max_wo);
+    /* TF32 global pre-split operands (Python flags gpsa / gpsb). */
+    if(s->tf32_global_presplit_a)
+        ROCKE_DGRAD_NAME_APPEND("_gpsa");
+    if(s->tf32_global_presplit_b)
+        ROCKE_DGRAD_NAME_APPEND("_gpsb");
     /* The name carries no dtype, and on gfx950 a TF32 atom shares its shape
      * with the bf16 one, so the cache would otherwise collide an fp32-storage
      * TF32 kernel with a 16-bit one (Python flag "tf32"). */
     if(rocke_conv_data_is_tf32(s->mma_dtype))
         ROCKE_DGRAD_NAME_APPEND("_tf32");
+    /* The in-kernel dX clear (Python flag "zf"). */
+    if(s->zero_flag)
+        ROCKE_DGRAD_NAME_APPEND("_zf");
+    /* The split-slice launch order (Python flag "sko"). */
+    if(s->split_order)
+        ROCKE_DGRAD_NAME_APPEND("_sko");
 #undef ROCKE_DGRAD_NAME_APPEND
     return ROCKE_OK;
 }
@@ -376,7 +665,9 @@ static bool _dgrad_mma_dtype_conflict(const rocke_dgrad_conv_spec_t* s,
     v.warp_tile_m = s->warp_tile_m;
     v.warp_tile_n = s->warp_tile_n;
     v.warp_tile_k = s->warp_tile_k;
-    v.lds_k_outer = s->lds_k_outer;
+    /* Python passes k_outer_plain_read=True: a TF32 spec stores fp32, whose
+     * K-outer B tile is read in place, so lds_k_outer is no TF32 refusal. */
+    v.lds_k_outer = false;
     v.async_dma = s->async_dma;
     /* effective_lds_layout() (with its layout.validate()): the row stride, or
      * the ValueError text _tf32_mfma_reason returns. */
@@ -527,10 +818,31 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
         return false;
     }
 
+    /* Python _3d_conflict: a 3-D problem runs the tilde kernel with the plain
+     * or uniform_k_decode K loop and the tilde direct / cshuffle store on the
+     * MFMA path; the 2-D decompositions have no depth axis. */
     if(p->is_3d)
     {
-        snprintf(reason, reason_cap, "dgrad only supports 2-D convolution currently");
-        return false;
+        const char* why = NULL;
+        if(s->patch)
+            why = "patch";
+        else if(s->tap_outer_k)
+            why = "tap_outer_k";
+        else if(s->dy_halo)
+            why = "dy_halo";
+        else if(s->split_k != 1)
+            why = "split_k != 1";
+        else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+            why = "pipeline='wavelet'";
+        else if(s->wave_size != 64)
+            why = "wave32 (WMMA)";
+        else if(s->async_dma)
+            why = "async_dma";
+        if(why)
+        {
+            snprintf(reason, reason_cap, "3-D dgrad does not support %s", why);
+            return false;
+        }
     }
     if(_dgrad_mma_dtype_conflict(s, arch, reason, reason_cap))
     {
@@ -859,6 +1171,12 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     /* Python _dy_halo_conflict (reasons verbatim). */
     if(!_dgrad_dy_halo_ok(s, reason, reason_cap))
         return false;
+    if(!_dgrad_tf32_global_presplit_ok(s, reason, reason_cap))
+        return false;
+    if(!_dgrad_zero_flag_ok(s, arch, reason, reason_cap))
+        return false;
+    if(!_dgrad_split_order_ok(s, arch, reason, reason_cap))
+        return false;
 
     /* wavelet-specific checks (Python: spec.pipeline == "wavelet" block). */
     bool is_wavelet = (s->pipeline && strcmp(s->pipeline, "wavelet") == 0);
@@ -998,12 +1316,14 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      s->wave_size);
             return false;
         }
-        if(!(s->dtype_b && (strcmp(s->dtype_b, "bf16") == 0 || strcmp(s->dtype_b, "fp16") == 0)))
+        if(!(s->dtype_b
+             && (strcmp(s->dtype_b, "bf16") == 0 || strcmp(s->dtype_b, "fp16") == 0
+                 || strcmp(s->dtype_b, "fp32") == 0)))
         {
             snprintf(reason,
                      reason_cap,
                      "lds_k_outer requires a 16-bit B dtype (ds_read_tr16_b64 is a "
-                     "16-bit transpose read); got dtype_b=%s",
+                     "16-bit transpose read) or fp32 (read in place); got dtype_b=%s",
                      s->dtype_b ? s->dtype_b : "(null)");
             return false;
         }
@@ -1055,11 +1375,35 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      "allocation)");
             return false;
         }
+        if(_dgrad_kouter_plain_read(s))
+        {
+            /* Python _kouter_plain_atom_reason: fp32 storage reads the K-outer B fragment in
+             * place; wave64 MFMA on the fp32 / TF32 atoms only. */
+            const bool tf32 = rocke_conv_data_is_tf32(s->mma_dtype);
+            const int m = s->warp_tile_m, n = s->warp_tile_n, k = s->warp_tile_k;
+            const bool atom_ok
+                = tf32 ? ((m == 32 && n == 32 && k == 16) || (m == 16 && n == 16 && k == 32))
+                       : ((m == 16 && n == 16 && k == 4) || (m == 32 && n == 32 && k == 2));
+            if(s->wave_size != 64 || !atom_ok)
+            {
+                snprintf(reason,
+                         reason_cap,
+                         "lds_k_outer with fp32 B requires a wave64 MFMA atom in "
+                         "[(16, 16, 4), (32, 32, 2)] (fp32) or [(16, 16, 32), (32, 32, 16)] "
+                         "(tf32); got %dx%dx%d on wave%d",
+                         m,
+                         n,
+                         k,
+                         s->wave_size);
+                return false;
+            }
+        }
         /* Python _kouter_frag_reason: the transpose read returns 4 elements
          * per lane on wave64 (ds_read_tr16_b64) and 8 on wave32
          * (ds_load_tr16_b128), so the atom's B fragment length must be a
          * multiple of it. The builder refuses it too; the validator says so
          * first so a sweep filters the configuration out. */
+        if(!_dgrad_kouter_plain_read(s))
         {
             const rocke_archtarget_t* kt = rocke_archtarget_from_gfx(arch);
             const rocke_mmaop_t* kop = kt ? rocke_archtarget_op_for_shape(kt,
@@ -1095,10 +1439,11 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
 
     /* The dY tile loader (Python: the coalesced_load_reason check at the end
      * of is_valid_dgrad_spec). An explicit vector_size_a is used verbatim at
-     * split_k <= 1 and has to split the tile evenly over the block's threads;
-     * B's width and the wavelet loaders' are chosen by the loader itself. */
-    if(!(s->pipeline && strcmp(s->pipeline, "wavelet") == 0) && s->split_k <= 1
-       && s->has_vector_size_a)
+     * split_k <= 1 and on the fp32-storage split kernels, and has to split the
+     * tile evenly over the block's threads; B's width and the wavelet loaders'
+     * are chosen by the loader itself. */
+    if(!(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+       && (s->split_k <= 1 || rocke_dgrad_split_k_vector_a(s)) && s->has_vector_size_a)
     {
         if(!rocke_conv_coalesced_load_ok("A",
                                          s->tile_m,
@@ -1136,6 +1481,21 @@ rocke_tilde_decomposition_t rocke_compute_tilde(const rocke_conv_problem_t* p)
     int Wo = rocke_conv_problem_wo(p);
     t.h_tilde = p->Y > 1 ? Ho + _ceil_div(dH * (p->Y - 1), sH) : Ho;
     t.w_tilde = p->X > 1 ? Wo + _ceil_div(dW * (p->X - 1), sW) : Wo;
+    /* The depth axis (Python compute_tilde): the identity in 2-D. */
+    t.gcd_d = 1;
+    t.z_tilde = 1;
+    t.z_dot = 1;
+    t.d_tilde = 1;
+    if(p->is_3d)
+    {
+        int sD = p->sD > 0 ? p->sD : 1;
+        int dD = p->dD > 0 ? p->dD : 1;
+        int Do = rocke_conv_problem_do(p);
+        t.gcd_d = _gcd(sD, dD);
+        t.z_tilde = sD / t.gcd_d;
+        t.z_dot = _ceil_div(p->Z, t.z_tilde);
+        t.d_tilde = p->Z > 1 ? Do + _ceil_div(dD * (p->Z - 1), sD) : Do;
+    }
     return t;
 }
 
@@ -1159,69 +1519,100 @@ int rocke_enumerate_sub_gemms(const rocke_conv_problem_t* p,
     int cpg = rocke_conv_problem_cpg(p);
     int kpg = rocke_conv_problem_kpg(p);
 
-    for(int i_yt = 0; i_yt < tilde->y_tilde; i_yt++)
+    /* The depth tildes (Python _depth_sub_gemms): one identity pass in 2-D. */
+    const int sD = p->sD > 0 ? p->sD : 1;
+    const int dD = p->dD > 0 ? p->dD : 1;
+    const int n_zt = p->is_3d ? tilde->z_tilde : 1;
+    for(int i_zt = 0; i_zt < n_zt; i_zt++)
     {
-        for(int i_xt = 0; i_xt < tilde->x_tilde; i_xt++)
+        int z_dot_slice = 1;
+        int d_tsb = 0;
+        int d_ts = 1;
+        if(p->is_3d)
         {
-            int y_dot_slice = _ceil_div(p->Y - i_yt, tilde->y_tilde);
-            int x_dot_slice = _ceil_div(p->X - i_xt, tilde->x_tilde);
-            if(y_dot_slice <= 0 || x_dot_slice <= 0)
+            z_dot_slice = _ceil_div(p->Z - i_zt, tilde->z_tilde);
+            if(z_dot_slice <= 0)
                 continue;
-
-            int h_tsb = _floor_div(_max(0, p->pH - dH * (tilde->y_tilde - 1)), sH);
-            int h_tse = _min(tilde->h_tilde, _ceil_div(p->pH + p->Hi - 1, sH) + 1);
-            int w_tsb = _floor_div(_max(0, p->pW - dW * (tilde->x_tilde - 1)), sW);
-            int w_tse = _min(tilde->w_tilde, _ceil_div(p->pW + p->Wi - 1, sW) + 1);
-
-            int h_ts = h_tse - h_tsb;
-            int w_ts = w_tse - w_tsb;
-            if(h_ts <= 0 || w_ts <= 0)
+            d_tsb = _floor_div(_max(0, p->pD - dD * (tilde->z_tilde - 1)), sD);
+            int d_tse = _min(tilde->d_tilde, _ceil_div(p->pD + p->Di - 1, sD) + 1);
+            d_ts = d_tse - d_tsb;
+            if(d_ts <= 0)
                 continue;
-
-            int gemm_m = p->N * h_ts * w_ts;
-            int gemm_n = cpg;
-            int gemm_k = y_dot_slice * x_dot_slice * kpg;
-            int num_m_tiles = _ceil_div(gemm_m, tile_m);
-            int num_n_tiles = _ceil_div(gemm_n, tile_n);
-            int num_tiles = num_m_tiles * num_n_tiles;
-            int block_start = cumulative_tiles;
-            int block_end = cumulative_tiles + num_tiles;
-            cumulative_tiles = block_end;
-
-            int sk = split_k > 1 ? split_k : 1;
-            int stride_k = tile_k * sk;
-            int gemm_k_padded = _ceil_div(gemm_k, stride_k) * stride_k;
-
-            if(count < out_cap)
+        }
+        for(int i_yt = 0; i_yt < tilde->y_tilde; i_yt++)
+        {
+            for(int i_xt = 0; i_xt < tilde->x_tilde; i_xt++)
             {
-                rocke_sub_gemm_params_t* sg = &out[count];
-                memset(sg, 0, sizeof(*sg));
-                sg->i_ytilde = i_yt;
-                sg->i_xtilde = i_xt;
-                sg->y_dot_slice = y_dot_slice;
-                sg->x_dot_slice = x_dot_slice;
-                sg->h_tilde_slice_begin = h_tsb;
-                sg->h_tilde_slice = h_ts;
-                sg->w_tilde_slice_begin = w_tsb;
-                sg->w_tilde_slice = w_ts;
-                sg->gemm_m = gemm_m;
-                sg->gemm_n = gemm_n;
-                sg->gemm_k = gemm_k;
-                sg->block_start = block_start;
-                sg->block_end = block_end;
-                sg->a_embed_h_coeff = -(dH / tilde->gcd_h);
-                sg->a_embed_w_coeff = -(dW / tilde->gcd_w);
-                sg->b_y_stride = tilde->y_tilde;
-                sg->b_y_offset = i_yt;
-                sg->b_x_stride = tilde->x_tilde;
-                sg->b_x_offset = i_xt;
-                sg->d_h_stride = sH;
-                sg->d_h_offset = dH * i_yt + sH * h_tsb - p->pH;
-                sg->d_w_stride = sW;
-                sg->d_w_offset = dW * i_xt + sW * w_tsb - p->pW;
-                sg->gemm_k_padded = gemm_k_padded;
+                int y_dot_slice = _ceil_div(p->Y - i_yt, tilde->y_tilde);
+                int x_dot_slice = _ceil_div(p->X - i_xt, tilde->x_tilde);
+                if(y_dot_slice <= 0 || x_dot_slice <= 0)
+                    continue;
+
+                int h_tsb = _floor_div(_max(0, p->pH - dH * (tilde->y_tilde - 1)), sH);
+                int h_tse = _min(tilde->h_tilde, _ceil_div(p->pH + p->Hi - 1, sH) + 1);
+                int w_tsb = _floor_div(_max(0, p->pW - dW * (tilde->x_tilde - 1)), sW);
+                int w_tse = _min(tilde->w_tilde, _ceil_div(p->pW + p->Wi - 1, sW) + 1);
+
+                int h_ts = h_tse - h_tsb;
+                int w_ts = w_tse - w_tsb;
+                if(h_ts <= 0 || w_ts <= 0)
+                    continue;
+
+                int gemm_m = p->N * d_ts * h_ts * w_ts;
+                int gemm_n = cpg;
+                int gemm_k = z_dot_slice * y_dot_slice * x_dot_slice * kpg;
+                int num_m_tiles = _ceil_div(gemm_m, tile_m);
+                int num_n_tiles = _ceil_div(gemm_n, tile_n);
+                int num_tiles = num_m_tiles * num_n_tiles;
+                int block_start = cumulative_tiles;
+                int block_end = cumulative_tiles + num_tiles;
+                cumulative_tiles = block_end;
+
+                int sk = split_k > 1 ? split_k : 1;
+                int stride_k = tile_k * sk;
+                int gemm_k_padded = _ceil_div(gemm_k, stride_k) * stride_k;
+
+                if(count < out_cap)
+                {
+                    rocke_sub_gemm_params_t* sg = &out[count];
+                    memset(sg, 0, sizeof(*sg));
+                    sg->i_ytilde = i_yt;
+                    sg->i_xtilde = i_xt;
+                    sg->y_dot_slice = y_dot_slice;
+                    sg->x_dot_slice = x_dot_slice;
+                    sg->h_tilde_slice_begin = h_tsb;
+                    sg->h_tilde_slice = h_ts;
+                    sg->w_tilde_slice_begin = w_tsb;
+                    sg->w_tilde_slice = w_ts;
+                    sg->gemm_m = gemm_m;
+                    sg->gemm_n = gemm_n;
+                    sg->gemm_k = gemm_k;
+                    sg->block_start = block_start;
+                    sg->block_end = block_end;
+                    sg->a_embed_h_coeff = -(dH / tilde->gcd_h);
+                    sg->a_embed_w_coeff = -(dW / tilde->gcd_w);
+                    sg->b_y_stride = tilde->y_tilde;
+                    sg->b_y_offset = i_yt;
+                    sg->b_x_stride = tilde->x_tilde;
+                    sg->b_x_offset = i_xt;
+                    sg->d_h_stride = sH;
+                    sg->d_h_offset = dH * i_yt + sH * h_tsb - p->pH;
+                    sg->d_w_stride = sW;
+                    sg->d_w_offset = dW * i_xt + sW * w_tsb - p->pW;
+                    sg->gemm_k_padded = gemm_k_padded;
+                    sg->is_3d = p->is_3d;
+                    sg->i_ztilde = i_zt;
+                    sg->z_dot_slice = z_dot_slice;
+                    sg->d_tilde_slice_begin = d_tsb;
+                    sg->d_tilde_slice = d_ts;
+                    sg->a_embed_d_coeff = p->is_3d ? -(dD / tilde->gcd_d) : 0;
+                    sg->b_z_stride = tilde->z_tilde;
+                    sg->b_z_offset = i_zt;
+                    sg->d_d_stride = p->is_3d ? sD : 1;
+                    sg->d_d_offset = p->is_3d ? dD * i_zt + sD * d_tsb - p->pD : 0;
+                }
+                count++;
             }
-            count++;
         }
     }
     return count;
@@ -1234,13 +1625,21 @@ int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
                                int* out_buf,
                                int out_cap)
 {
-    int total = count * (ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS);
+    /* A 3-D decomposition packs the wider record and magic entry (Python
+     * SubGemmParams.pack_i32 / sub_gemm_magic_pairs); one table is all one or
+     * all the other. */
+    const bool is_3d = count > 0 && sgs[0].is_3d;
+    const int rec_fields
+        = is_3d ? ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS_3D : ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS;
+    const int magic_fields
+        = is_3d ? ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS_3D : ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS;
+    int total = count * (rec_fields + magic_fields);
     if(total > out_cap)
         return 0;
     for(int i = 0; i < count; i++)
     {
         const rocke_sub_gemm_params_t* sg = &sgs[i];
-        int* rec = &out_buf[i * ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS];
+        int* rec = &out_buf[i * rec_fields];
         rec[0] = sg->block_start;
         rec[1] = _ceil_div(sg->gemm_m, tile_m);
         rec[2] = _ceil_div(sg->gemm_n, tile_n);
@@ -1263,6 +1662,17 @@ int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
         rec[19] = sg->d_w_stride;
         rec[20] = sg->d_w_offset;
         rec[21] = sg->gemm_k_padded;
+        if(is_3d)
+        {
+            rec[22] = sg->d_tilde_slice;
+            rec[23] = sg->d_tilde_slice_begin;
+            rec[24] = sg->z_dot_slice;
+            rec[25] = sg->a_embed_d_coeff;
+            rec[26] = sg->b_z_stride;
+            rec[27] = sg->b_z_offset;
+            rec[28] = sg->d_d_stride;
+            rec[29] = sg->d_d_offset;
+        }
     }
     /* Magic-division table after the records (Python sub_gemm_magic_pairs):
      * one (mult, shift) pair per divisor -- kpg, x_dot_slice,
@@ -1273,15 +1683,19 @@ int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
     for(int i = 0; i < count; i++)
     {
         const rocke_sub_gemm_params_t* sg = &sgs[i];
-        if(sg->y_dot_slice <= 0 || sg->x_dot_slice <= 0)
+        const int z_dot_slice = is_3d ? sg->z_dot_slice : 1;
+        if(sg->y_dot_slice <= 0 || sg->x_dot_slice <= 0 || z_dot_slice <= 0)
             return 0;
-        int* mag = &out_buf[count * ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS
-                            + i * ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS];
-        int divisors[4] = {sg->gemm_k / (sg->y_dot_slice * sg->x_dot_slice),
+        int* mag = &out_buf[count * rec_fields + i * magic_fields];
+        /* 3-D adds y_dot_slice (k -> (zdot, ydot)) and the depth*height*width
+         * slice (m -> (n, dtl)). */
+        int divisors[6] = {sg->gemm_k / (z_dot_slice * sg->y_dot_slice * sg->x_dot_slice),
                            sg->x_dot_slice,
                            sg->h_tilde_slice * sg->w_tilde_slice,
-                           sg->w_tilde_slice};
-        for(int j = 0; j < 4; j++)
+                           sg->w_tilde_slice,
+                           sg->y_dot_slice,
+                           sg->d_tilde_slice * sg->h_tilde_slice * sg->w_tilde_slice};
+        for(int j = 0; j < magic_fields / 2; j++)
         {
             uint64_t mult = 0;
             int shift = 0;
@@ -1739,11 +2153,12 @@ static rocke_value_t* _emit_binary_search(rocke_ir_builder_t* b,
                                           rocke_value_t* flat_block_id,
                                           rocke_value_t* sub_gemm_buf,
                                           rocke_value_t* num_sub_gemms_val,
-                                          int max_sub_gemms)
+                                          int max_sub_gemms,
+                                          int record_fields)
 {
     rocke_value_t* c0 = rocke_b_const_i32(b, 0);
     rocke_value_t* c1 = rocke_b_const_i32(b, 1);
-    rocke_value_t* c_record_stride = rocke_b_const_i32(b, ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS);
+    rocke_value_t* c_record_stride = rocke_b_const_i32(b, record_fields);
 
     /* ceil(log2(n)) = the number of powers of two 2**t (t >= 0) below n. */
     rocke_value_t* n_iters = c0;
@@ -1782,10 +2197,10 @@ static rocke_value_t* _emit_binary_search(rocke_ir_builder_t* b,
 static rocke_value_t* _emit_load_record_field(rocke_ir_builder_t* b,
                                               rocke_value_t* sub_gemm_buf,
                                               rocke_value_t* sg_idx,
-                                              int field_idx)
+                                              int field_idx,
+                                              int record_fields)
 {
-    rocke_value_t* base
-        = rocke_b_mul(b, sg_idx, rocke_b_const_i32(b, ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS));
+    rocke_value_t* base = rocke_b_mul(b, sg_idx, rocke_b_const_i32(b, record_fields));
     rocke_value_t* offset = rocke_b_add(b, base, rocke_b_const_i32(b, field_idx));
     return rocke_b_global_load_i32(b, sub_gemm_buf, offset, 4);
 }
@@ -1797,6 +2212,17 @@ struct dgrad_magic_div_t
     rocke_value_t* value;
     rocke_value_t* mult;
     rocke_value_t* shift;
+};
+
+/* The depth axis of a 3-D tilde record as the dX epilogues read it (Python
+ * _TildeDepth): dhw_div splits the GEMM row into (n, d*h*w); the depth
+ * position is di = dtl * d_d_stride + d_d_offset, inside [0, c_Di). */
+struct dgrad_tilde_depth_t
+{
+    dgrad_magic_div_t dhw_div;
+    rocke_value_t* d_d_stride;
+    rocke_value_t* d_d_offset;
+    rocke_value_t* c_Di;
 };
 
 /* Python _magic_divmod: (n // d, n % d) through d's magic pair. n must be
@@ -1818,6 +2244,156 @@ static void _magic_divmod(rocke_ir_builder_t* b,
 // ===========================================================================
 // Tilde atomic epilogue (Python _emit_dgrad_tilde_atomic_epilogue)
 // ===========================================================================
+
+/* Python _emit_dgrad_zero_flag_clear: K slice 0 (blockIdx.z 0) stores zeros
+ * over every dX element its tile's atomic epilogue covers (the tilde record
+ * mapping and bounds of _emit_dgrad_tilde_atomic_epilogue), releases them,
+ * and thread 0 writes the token's high then low ready word. Each
+ * subexpression is bound to a temp in Python's left-to-right order. The
+ * values the epilogue wait reuses come back through the out-parameters. */
+typedef struct
+{
+    rocke_value_t* slice;
+    rocke_value_t* w_lo;
+    rocke_value_t* w_hi;
+    rocke_value_t* c0;
+} dgrad_zero_flag_wait_t;
+
+static dgrad_zero_flag_wait_t _emit_dgrad_zero_flag_clear(rocke_ir_builder_t* b,
+                                                          const rocke_dgrad_conv_spec_t* spec,
+                                                          rocke_value_t* zf_flags,
+                                                          rocke_value_t* tok_lo,
+                                                          rocke_value_t* tok_hi,
+                                                          rocke_value_t* p_groups,
+                                                          rocke_value_t* dx_ptr,
+                                                          rocke_value_t* tid,
+                                                          rocke_value_t* block_m_off,
+                                                          rocke_value_t* block_n_off,
+                                                          rocke_value_t* gemm_m,
+                                                          rocke_value_t* gemm_n,
+                                                          const dgrad_magic_div_t* hw_tilde,
+                                                          const dgrad_magic_div_t* w_tilde_slice,
+                                                          rocke_value_t* d_h_stride,
+                                                          rocke_value_t* d_h_offset,
+                                                          rocke_value_t* d_w_stride,
+                                                          rocke_value_t* d_w_offset,
+                                                          rocke_value_t* c_Hi,
+                                                          rocke_value_t* c_Wi,
+                                                          rocke_value_t* c_C,
+                                                          rocke_value_t* c_group_base,
+                                                          rocke_value_t* slice_ov,
+                                                          rocke_value_t* tile_ov,
+                                                          rocke_value_t* group_ov)
+{
+    dgrad_zero_flag_wait_t w;
+    rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    const int tile_m = spec->tile_m;
+    const int tile_n = spec->tile_n;
+    rocke_value_t* slice_id = slice_ov ? slice_ov : rocke_b_block_id_z(b);
+    rocke_value_t* bx = tile_ov ? tile_ov : rocke_b_block_id_x(b);
+    rocke_value_t* bxg = rocke_b_mul(b, bx, p_groups);
+    rocke_value_t* by = group_ov ? group_ov : rocke_b_block_id_y(b);
+    rocke_value_t* tile_idx = rocke_b_add(b, bxg, by);
+    rocke_value_t* c2 = rocke_b_const_i32(b, 2);
+    rocke_value_t* w_lo = rocke_b_to_sgpr_u32(b, rocke_b_mul(b, tile_idx, c2));
+    rocke_value_t* c1 = rocke_b_const_i32(b, 1);
+    rocke_value_t* w_hi = rocke_b_to_sgpr_u32(b, rocke_b_add(b, w_lo, c1));
+    rocke_value_t* is_first = rocke_b_cmp_eq(b, slice_id, c0);
+    rocke_if_t first = rocke_b_scf_if(b, is_first);
+    rocke_b_region_enter(b, first.then_region);
+    {
+        const int elems = tile_m * tile_n;
+        rocke_value_t* c_elems = rocke_b_const_i32(b, elems);
+        rocke_value_t* c_bs = rocke_b_const_i32(b, rocke_dgrad_conv_spec_block_size(spec));
+        rocke_for_t loop = rocke_b_scf_for(b, c0, c_elems, c_bs, "zf_e");
+        rocke_b_region_enter(b, loop.body);
+        {
+            rocke_value_t* e = rocke_b_add(b, loop.iv, tid);
+            rocke_value_t* c_tn = rocke_b_const_i32(b, tile_n);
+            rocke_value_t* m = rocke_b_div(b, e, c_tn);
+            rocke_value_t* c_m = rocke_b_add(b, block_m_off, m);
+            rocke_value_t* c_tn2 = rocke_b_const_i32(b, tile_n);
+            rocke_value_t* n = rocke_b_mod(b, e, c_tn2);
+            rocke_value_t* c_n = rocke_b_add(b, block_n_off, n);
+            rocke_value_t* n_val;
+            rocke_value_t* m_rem;
+            rocke_value_t* htl;
+            rocke_value_t* wtl;
+            _magic_divmod(b, c_m, hw_tilde, &n_val, &m_rem);
+            _magic_divmod(b, m_rem, w_tilde_slice, &htl, &wtl);
+            rocke_value_t* hi = rocke_b_add(b, rocke_b_mul(b, htl, d_h_stride), d_h_offset);
+            rocke_value_t* wi = rocke_b_add(b, rocke_b_mul(b, wtl, d_w_stride), d_w_offset);
+            rocke_value_t* c_el = rocke_b_const_i32(b, elems);
+            rocke_value_t* e_ok = rocke_b_cmp_lt(b, e, c_el);
+            rocke_value_t* m_ok = rocke_b_cmp_lt(b, c_m, gemm_m);
+            rocke_value_t* n_ok = rocke_b_cmp_lt(b, c_n, gemm_n);
+            rocke_value_t* mn_ok = rocke_b_land(b, m_ok, n_ok);
+            rocke_value_t* emn_ok = rocke_b_land(b, e_ok, mn_ok);
+            rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, c0);
+            rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, c_Hi);
+            rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
+            rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, c0);
+            rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, c_Wi);
+            rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+            rocke_value_t* hw_ok = rocke_b_land(b, hi_ok, wi_ok);
+            rocke_value_t* ok = rocke_b_land(b, emn_ok, hw_ok);
+            rocke_if_t st = rocke_b_scf_if(b, ok);
+            rocke_b_region_enter(b, st.then_region);
+            {
+                rocke_value_t* c_n_off = c_group_base ? rocke_b_add(b, c_n, c_group_base) : c_n;
+                rocke_value_t* t0 = rocke_b_mul(b, n_val, c_Hi);
+                rocke_value_t* t1 = rocke_b_add(b, t0, hi);
+                rocke_value_t* t2 = rocke_b_mul(b, t1, c_Wi);
+                rocke_value_t* t3 = rocke_b_add(b, t2, wi);
+                rocke_value_t* t4 = rocke_b_mul(b, t3, c_C);
+                rocke_value_t* off = rocke_b_add(b, t4, c_n_off);
+                rocke_value_t* zero = rocke_b_const_f32(b, 0.0);
+                rocke_b_global_store(b, dx_ptr, off, zero, 4);
+            }
+            rocke_b_region_leave(b);
+        }
+        rocke_b_region_leave(b);
+        rocke_b_fence(b, "agent", "release");
+        rocke_b_sync(b);
+        rocke_value_t* t0 = rocke_b_cmp_eq(b, tid, c0);
+        rocke_if_t one = rocke_b_scf_if(b, t0);
+        rocke_b_region_enter(b, one.then_region);
+        rocke_b_global_flag_store(b, zf_flags, w_hi, tok_hi, "agent", "monotonic");
+        rocke_b_global_flag_store(b, zf_flags, w_lo, tok_lo, "agent", "release");
+        rocke_b_region_leave(b);
+    }
+    rocke_b_region_leave(b);
+    w.slice = slice_id;
+    w.w_lo = w_lo;
+    w.w_hi = w_hi;
+    w.c0 = c0;
+    return w;
+}
+
+/* The epilogue half of Python _emit_dgrad_zero_flag_clear (its _wait). */
+static void _emit_dgrad_zero_flag_wait(rocke_ir_builder_t* b,
+                                       const rocke_dgrad_conv_spec_t* spec,
+                                       const dgrad_zero_flag_wait_t* w,
+                                       rocke_value_t* zf_flags,
+                                       rocke_value_t* tok_lo,
+                                       rocke_value_t* tok_hi,
+                                       rocke_value_t* tid)
+{
+    rocke_value_t* waiter = rocke_b_cmp_ne(b, w->slice, w->c0);
+    rocke_if_t wi = rocke_b_scf_if(b, waiter);
+    rocke_b_region_enter(b, wi.then_region);
+    {
+        rocke_value_t* c_wave = rocke_b_const_i32(b, spec->wave_size);
+        rocke_value_t* wave0 = rocke_b_cmp_lt(b, tid, c_wave);
+        rocke_if_t p = rocke_b_scf_if(b, wave0);
+        rocke_b_region_enter(b, p.then_region);
+        rocke_b_global_flag_wait_eq_ordered(b, zf_flags, w->w_lo, tok_lo, "agent", "monotonic");
+        rocke_b_global_flag_wait_eq_ordered(b, zf_flags, w->w_hi, tok_hi, "agent", "monotonic");
+        rocke_b_region_leave(b);
+        rocke_b_sync(b);
+    }
+    rocke_b_region_leave(b);
+}
 
 static void _emit_dgrad_tilde_atomic_epilogue(rocke_ir_builder_t* b,
                                               const rocke_dgrad_conv_spec_t* spec,
@@ -2011,6 +2587,14 @@ struct tilde_dy_ctx_t
     /* AOT: N*Ho*Wo as an SSA value, materialised once in the builder
      * prologue (Python emits it there too, so the SSA order matches). */
     rocke_value_t* dg_M;
+    /* 3-D (NULL / false in 2-D): k -> (zdot, ydot) by ydot_div, m -> (n, dtl)
+     * by dhw_div, do = dtl + d_begin + zdot * a_embed_d in [0, Do). */
+    bool is_3d;
+    dgrad_magic_div_t ydot_div;
+    dgrad_magic_div_t dhw_div;
+    rocke_value_t* rec_d_tilde_slice_begin;
+    rocke_value_t* rec_a_embed_d_coeff;
+    rocke_value_t* c_Do;
 };
 
 static rocke_value_t* _tilde_dy_descriptor(rocke_ir_builder_t* b_,
@@ -2045,11 +2629,23 @@ static rocke_value_t* _tilde_dy_descriptor(rocke_ir_builder_t* b_,
     rocke_value_t *yx_rem, *k_out, *ydot, *xdot;
     _magic_divmod(b_, k_sub, &ctx->kpg_div, &yx_rem, &k_out);
     _magic_divmod(b_, yx_rem, &ctx->xdot_div, &ydot, &xdot);
+    rocke_value_t* zdot = NULL;
+    if(ctx->is_3d)
+        _magic_divmod(b_, ydot, &ctx->ydot_div, &zdot, &ydot);
     rocke_value_t* k_out_abs
         = ctx->k_out_group_base ? rocke_b_add(b_, k_out, ctx->k_out_group_base) : k_out;
 
     rocke_value_t *n_val, *m_rem, *htl, *wtl;
-    _magic_divmod(b_, m_sub, &ctx->hw_div, &n_val, &m_rem);
+    rocke_value_t* dtl = NULL;
+    if(ctx->is_3d)
+    {
+        _magic_divmod(b_, m_sub, &ctx->dhw_div, &n_val, &m_rem);
+        _magic_divmod(b_, m_rem, &ctx->hw_div, &dtl, &m_rem);
+    }
+    else
+    {
+        _magic_divmod(b_, m_sub, &ctx->hw_div, &n_val, &m_rem);
+    }
     _magic_divmod(b_, m_rem, &ctx->w_div, &htl, &wtl);
 
     rocke_value_t* ho_base = rocke_b_add(b_, htl, ctx->rec_h_tilde_slice_begin);
@@ -2067,6 +2663,19 @@ static rocke_value_t* _tilde_dy_descriptor(rocke_ir_builder_t* b_,
     rocke_value_t* wo_ok = rocke_b_land(b_, wo_ge, wo_lt);
     rocke_value_t* k_ok = rocke_b_cmp_lt(b_, k_out, ctx->c_kdiv);
     rocke_value_t* valid = rocke_b_land(b_, rocke_b_land(b_, ho_ok, wo_ok), k_ok);
+    if(ctx->is_3d)
+    {
+        /* do = dtl + d_tilde_slice_begin + zdot * a_embed_d_coeff; the image
+         * index becomes n * Do + do. */
+        rocke_value_t* do_base = rocke_b_add(b_, dtl, ctx->rec_d_tilde_slice_begin);
+        rocke_value_t* do_mul = rocke_b_mul(b_, zdot, ctx->rec_a_embed_d_coeff);
+        rocke_value_t* do_v = rocke_b_add(b_, do_base, do_mul);
+        rocke_value_t* do_ge = rocke_b_cmp_ge(b_, do_v, ctx->c0);
+        rocke_value_t* do_lt = rocke_b_cmp_lt(b_, do_v, ctx->c_Do);
+        rocke_value_t* do_ok = rocke_b_land(b_, do_ge, do_lt);
+        valid = rocke_b_land(b_, valid, do_ok);
+        n_val = rocke_b_add(b_, rocke_b_mul(b_, n_val, ctx->c_Do), do_v);
+    }
 
     /* The K stride stays total K; only the channel index carries g*kpg. */
     rocke_value_t* n_ho = rocke_b_add(b_, rocke_b_mul(b_, n_val, ctx->c_Ho), ho);
@@ -2105,6 +2714,12 @@ struct tilde_w_ctx_t
     rocke_value_t* c0;
     /* Pointwise fast path -- mirrors the Python w_descriptor. */
     bool is_pointwise;
+    /* 3-D (KZYXC): z = zdot * b_z_stride + b_z_offset < Z; NULL / false in 2-D. */
+    bool is_3d;
+    dgrad_magic_div_t ydot_div;
+    rocke_value_t* rec_b_z_stride;
+    rocke_value_t* rec_b_z_offset;
+    rocke_value_t* c_Z;
 };
 
 static rocke_value_t* _tilde_w_descriptor(rocke_ir_builder_t* b_,
@@ -2136,6 +2751,9 @@ static rocke_value_t* _tilde_w_descriptor(rocke_ir_builder_t* b_,
     rocke_value_t *yx_rem, *k_out, *ydot, *xdot;
     _magic_divmod(b_, k_sub, &ctx->kpg_div, &yx_rem, &k_out);
     _magic_divmod(b_, yx_rem, &ctx->xdot_div, &ydot, &xdot);
+    rocke_value_t* zdot = NULL;
+    if(ctx->is_3d)
+        _magic_divmod(b_, ydot, &ctx->ydot_div, &zdot, &ydot);
     rocke_value_t* k_out_abs
         = ctx->k_out_group_base ? rocke_b_add(b_, k_out, ctx->k_out_group_base) : k_out;
 
@@ -2149,6 +2767,15 @@ static rocke_value_t* _tilde_w_descriptor(rocke_ir_builder_t* b_,
     rocke_value_t* yx_ok = rocke_b_land(b_, y_lt, x_lt);
     rocke_value_t* k_ok = rocke_b_cmp_lt(b_, k_out, ctx->c_kdiv);
     rocke_value_t* valid = rocke_b_land(b_, yx_ok, k_ok);
+    if(ctx->is_3d)
+    {
+        /* KZYXC: the filter row index becomes k * Z + z. */
+        rocke_value_t* z_mul = rocke_b_mul(b_, zdot, ctx->rec_b_z_stride);
+        rocke_value_t* z = rocke_b_add(b_, z_mul, ctx->rec_b_z_offset);
+        rocke_value_t* z_lt = rocke_b_cmp_lt(b_, z, ctx->c_Z);
+        valid = rocke_b_land(b_, valid, z_lt);
+        k_out_abs = rocke_b_add(b_, rocke_b_mul(b_, k_out_abs, ctx->c_Z), z);
+    }
 
     /* W is per-group packed [K, Y, X, cpg]: the group is carried entirely by
      * the absolute output channel k_out_abs, the input channel c_val is
@@ -2199,6 +2826,13 @@ struct uk_dy_ctx_t
     rocke_value_t* wo_lo;
     rocke_value_t* wo_hi;
     rocke_value_t* a_off;
+    /* 3-D: m -> (n, dtl) by dhw_div, do_b = dtl + d_begin in [do_lo, do_hi). */
+    bool is_3d;
+    dgrad_magic_div_t dhw_div;
+    rocke_value_t* rec_d_tilde_slice_begin;
+    rocke_value_t* c_Do;
+    rocke_value_t* do_lo;
+    rocke_value_t* do_hi;
 };
 
 static rocke_value_t* _uk_dy_descriptor(rocke_ir_builder_t* b_,
@@ -2210,7 +2844,16 @@ static rocke_value_t* _uk_dy_descriptor(rocke_ir_builder_t* b_,
     uk_dy_ctx_t* ctx = (uk_dy_ctx_t*)user;
     rocke_value_t* m_sub = rocke_b_add(b_, ctx->block_m_off, row);
     rocke_value_t *n_val, *m_rem, *htl, *wtl;
-    _magic_divmod(b_, m_sub, &ctx->hw_div, &n_val, &m_rem);
+    rocke_value_t* dtl = NULL;
+    if(ctx->is_3d)
+    {
+        _magic_divmod(b_, m_sub, &ctx->dhw_div, &n_val, &m_rem);
+        _magic_divmod(b_, m_rem, &ctx->hw_div, &dtl, &m_rem);
+    }
+    else
+    {
+        _magic_divmod(b_, m_sub, &ctx->hw_div, &n_val, &m_rem);
+    }
     _magic_divmod(b_, m_rem, &ctx->w_div, &htl, &wtl);
     rocke_value_t* ho_b = rocke_b_add(b_, htl, ctx->rec_h_tilde_slice_begin);
     rocke_value_t* wo_b = rocke_b_add(b_, wtl, ctx->rec_w_tilde_slice_begin);
@@ -2222,6 +2865,15 @@ static rocke_value_t* _uk_dy_descriptor(rocke_ir_builder_t* b_,
     rocke_value_t* wo_lt = rocke_b_cmp_lt(b_, wo_b, ctx->wo_hi);
     rocke_value_t* wo_ok = rocke_b_land(b_, wo_ge, wo_lt);
     rocke_value_t* valid = rocke_b_land(b_, ho_ok, wo_ok);
+    if(ctx->is_3d)
+    {
+        rocke_value_t* do_b = rocke_b_add(b_, dtl, ctx->rec_d_tilde_slice_begin);
+        rocke_value_t* do_ge = rocke_b_cmp_ge(b_, do_b, ctx->do_lo);
+        rocke_value_t* do_lt = rocke_b_cmp_lt(b_, do_b, ctx->do_hi);
+        rocke_value_t* do_ok = rocke_b_land(b_, do_ge, do_lt);
+        valid = rocke_b_land(b_, valid, do_ok);
+        n_val = rocke_b_add(b_, rocke_b_mul(b_, n_val, ctx->c_Do), do_b);
+    }
 
     rocke_value_t* n_ho = rocke_b_add(b_, rocke_b_mul(b_, n_val, ctx->c_Ho), ho_b);
     rocke_value_t* hi_part = rocke_b_mul(b_, n_ho, ctx->wo_k);
@@ -2393,6 +3045,73 @@ static rocke_value_t* _halo_dy_descriptor(rocke_ir_builder_t* b_,
     return offset;
 }
 
+/* ---- W-axis halo loop descriptors (Python _emit_whalo_loop halo_dy /
+ * w_halo) ---- */
+struct whalo_dy_ctx_t
+{
+    rocke_value_t* q0; /* first staged dY pixel of the (z, y) tap row */
+    rocke_value_t* npix; /* p_dg_M */
+    rocke_value_t* real_rows;
+    rocke_value_t* c_K;
+    rocke_value_t* k_off; /* channel-chunk base (per chunk) */
+};
+
+static rocke_value_t* _whalo_dy_descriptor(rocke_ir_builder_t* b_,
+                                           rocke_value_t* row,
+                                           rocke_value_t* col,
+                                           rocke_value_t** out_valid,
+                                           void* user)
+{
+    whalo_dy_ctx_t* ctx = (whalo_dy_ctx_t*)user;
+    rocke_value_t* q = rocke_b_add(b_, ctx->q0, row);
+    rocke_value_t* in_tensor = rocke_b_cmp_ult(b_, q, ctx->npix);
+    rocke_value_t* in_run = rocke_b_cmp_lt(b_, row, ctx->real_rows);
+    rocke_value_t* valid = rocke_b_land(b_, in_tensor, in_run);
+    rocke_value_t* q_k = rocke_b_mul(b_, q, ctx->c_K);
+    rocke_value_t* q_kc = rocke_b_add(b_, q_k, ctx->k_off);
+    rocke_value_t* offset = rocke_b_add(b_, q_kc, col);
+    if(out_valid)
+        *out_valid = valid;
+    return offset;
+}
+
+struct whalo_w_ctx_t
+{
+    rocke_value_t* block_n_off;
+    rocke_value_t* k_off; /* channel-chunk base (per chunk) */
+    rocke_value_t* zyx; /* Z*Y*X */
+    rocke_value_t* tap; /* (z*Y + y)*X + x (per tap) */
+    rocke_value_t* c_cs; /* Cs */
+};
+
+/* KZYXC (per-group packed): ((k_abs*Z*Y*X + tap)*Cs + c. */
+static rocke_value_t* _whalo_w_descriptor(rocke_ir_builder_t* b_,
+                                          rocke_value_t* row,
+                                          rocke_value_t* col,
+                                          rocke_value_t** out_valid,
+                                          void* user)
+{
+    whalo_w_ctx_t* ctx = (whalo_w_ctx_t*)user;
+    rocke_value_t* c_val = rocke_b_add(b_, ctx->block_n_off, row);
+    rocke_value_t* k_abs = rocke_b_add(b_, ctx->k_off, col);
+    rocke_value_t* k_taps = rocke_b_mul(b_, k_abs, ctx->zyx);
+    rocke_value_t* k_tap = rocke_b_add(b_, k_taps, ctx->tap);
+    rocke_value_t* k_cs = rocke_b_mul(b_, k_tap, ctx->c_cs);
+    rocke_value_t* offset = rocke_b_add(b_, k_cs, c_val);
+    if(out_valid)
+        *out_valid = NULL;
+    return offset;
+}
+
+static rocke_value_t* _whalo_w_descriptor_kouter(rocke_ir_builder_t* b_,
+                                                 rocke_value_t* row,
+                                                 rocke_value_t* col,
+                                                 rocke_value_t** out_valid,
+                                                 void* user)
+{
+    return _whalo_w_descriptor(b_, col, row, out_valid, user);
+}
+
 // ===========================================================================
 // WMMA tilde direct epilogue (Python _emit_dgrad_tilde_direct_epilogue_wmma)
 // ===========================================================================
@@ -2544,6 +3263,8 @@ struct tilde_dx_ctx_t
     /* patch store (DgradConvSpec.patch): X*C and Wi*C; NULL otherwise. */
     rocke_value_t* patch_xc;
     rocke_value_t* patch_row;
+    /* 3-D (Python _TildeDepth); NULL in 2-D. */
+    const dgrad_tilde_depth_t* depth;
     // c0 is NOT stored here: it is created locally inside _tilde_dx_addr_fn,
     // matching Python's closure which does c0 = b.const_i32(0) inside the fn.
 };
@@ -2572,6 +3293,7 @@ static tilde_dx_ctx_t _make_tilde_dx_ctx(const dgrad_magic_div_t* hw_tilde,
     ctx.c_group_base = c_group_base;
     ctx.patch_xc = NULL;
     ctx.patch_row = NULL;
+    ctx.depth = NULL;
     /* c0 not stored — created locally inside _tilde_dx_addr_fn */
     return ctx;
 }
@@ -2589,9 +3311,18 @@ static rocke_value_t* _tilde_dx_addr_fn(rocke_ir_builder_t* b,
     // c0 created locally to match Python closure order (b.const_i32(0) first in fn).
     rocke_value_t* c0 = rocke_b_const_i32(b, 0);
 
-    // Decompose m_global -> (n_val, htl, wtl)
+    // Decompose m_global -> (n_val, [dtl,] htl, wtl)
     rocke_value_t *n_val, *m_rem, *htl, *wtl;
-    _magic_divmod(b, m_global, &ctx->hw_tilde, &n_val, &m_rem);
+    rocke_value_t* dtl = NULL;
+    if(ctx->depth)
+    {
+        _magic_divmod(b, m_global, &ctx->depth->dhw_div, &n_val, &m_rem);
+        _magic_divmod(b, m_rem, &ctx->hw_tilde, &dtl, &m_rem);
+    }
+    else
+    {
+        _magic_divmod(b, m_global, &ctx->hw_tilde, &n_val, &m_rem);
+    }
     _magic_divmod(b, m_rem, &ctx->w_tilde_slice, &htl, &wtl);
 
     rocke_value_t* hi = rocke_b_add(b, rocke_b_mul(b, htl, ctx->d_h_stride), ctx->d_h_offset);
@@ -2605,6 +3336,18 @@ static rocke_value_t* _tilde_dx_addr_fn(rocke_ir_builder_t* b,
     rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, ctx->c_Wi);
     rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
     rocke_value_t* hw_ok = rocke_b_land(b, hi_ok, wi_ok);
+    if(ctx->depth)
+    {
+        /* NDHWC: di = dtl * d_d_stride + d_d_offset in [0, Di); the image
+         * index becomes n_val * Di + di. */
+        rocke_value_t* di
+            = rocke_b_add(b, rocke_b_mul(b, dtl, ctx->depth->d_d_stride), ctx->depth->d_d_offset);
+        rocke_value_t* di_ge = rocke_b_cmp_ge(b, di, c0);
+        rocke_value_t* di_lt = rocke_b_cmp_lt(b, di, ctx->depth->c_Di);
+        rocke_value_t* di_ok = rocke_b_land(b, di_ge, di_lt);
+        hw_ok = rocke_b_land(b, hw_ok, di_ok);
+        n_val = rocke_b_add(b, rocke_b_mul(b, n_val, ctx->depth->c_Di), di);
+    }
 
     if(out_valid)
         *out_valid = hw_ok;
@@ -2657,7 +3400,8 @@ static void _emit_dgrad_tilde_direct_epilogue(rocke_ir_builder_t* b,
                                               rocke_value_t* c_C,
                                               rocke_value_t* c_group_base,
                                               rocke_value_t* patch_xc,
-                                              rocke_value_t* patch_row)
+                                              rocke_value_t* patch_row,
+                                              const dgrad_tilde_depth_t* depth)
 {
     tilde_dx_ctx_t ctx = _make_tilde_dx_ctx(hw_tilde,
                                             w_tilde_slice,
@@ -2671,6 +3415,7 @@ static void _emit_dgrad_tilde_direct_epilogue(rocke_ir_builder_t* b,
                                             c_group_base);
     ctx.patch_xc = patch_xc;
     ctx.patch_row = patch_row;
+    ctx.depth = depth;
     rocke_direct_epilogue_t epi;
     epi.atom = atom;
     epi.grid = *grid;
@@ -2703,7 +3448,8 @@ static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
                                                 rocke_value_t* c_group_base,
                                                 rocke_value_t* patch_xc,
                                                 rocke_value_t* patch_row,
-                                                rocke_value_t* atomic_dx_ptr)
+                                                rocke_value_t* atomic_dx_ptr,
+                                                const dgrad_tilde_depth_t* depth)
 {
     tilde_dx_ctx_t ctx = _make_tilde_dx_ctx(hw_tilde,
                                             w_tilde_slice,
@@ -2717,6 +3463,7 @@ static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
                                             c_group_base);
     ctx.patch_xc = patch_xc;
     ctx.patch_row = patch_row;
+    ctx.depth = depth;
     /* Same width rule as the stride-1 cshuffle (Python _dgrad_store_vec): the
      * per-group channel run, not a fixed 8 -- a store wider than cpg would
      * straddle two groups' dX slabs. */
@@ -2757,6 +3504,7 @@ struct DgradPtrDecl
     const rocke_param_opts_t* ro_opts;
     const rocke_param_opts_t* d_opts;
     const rocke_param_opts_t* buf_opts;
+    const rocke_param_opts_t* zf_opts; /* zero_flag's ready words */
 };
 
 static rocke_value_t* dgrad_declare_ptr(rocke_ir_builder_t* b,
@@ -2773,7 +3521,12 @@ static rocke_value_t* dgrad_declare_ptr(rocke_ir_builder_t* b,
     case ROCKE_CONV_ARG_D:
         return rocke_b_param(b, name, d->d_type, d->d_opts);
     case ROCKE_CONV_ARG_I32_PTR:
-        return rocke_b_param(b, name, rocke_ptr_type(b, rocke_i32(), "global"), d->buf_opts);
+        /* zero_flag's ready words are stored and polled; the record table
+         * is read-only. */
+        return rocke_b_param(b,
+                             name,
+                             rocke_ptr_type(b, rocke_i32(), "global"),
+                             strcmp(name, "zf_flags") == 0 ? d->zf_opts : d->buf_opts);
     default:
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "dgrad: unexpected pointer kind for %s", name);
@@ -2843,6 +3596,13 @@ static rocke_kernel_def_t*
     buf_opts.readonly_set = true;
     buf_opts.align = 4;
     buf_opts.align_set = true;
+    // zf_flags: zero_flag's ready words (stored and polled)
+    rocke_param_opts_t zf_opts;
+    memset(&zf_opts, 0, sizeof(zf_opts));
+    zf_opts.noalias = true;
+    zf_opts.noalias_set = true;
+    zf_opts.align = 4;
+    zf_opts.align_set = true;
 
     /* ---- the whole kernarg list ----
      * Emitted from the ordered ABI list, as the Python builder emits from
@@ -2858,9 +3618,19 @@ static rocke_kernel_def_t*
     rocke_value_t* dX_bytes = NULL;
     rocke_value_t* sub_gemm_buf = NULL;
     rocke_value_t* num_sub_gemms_param = NULL;
+    rocke_value_t* zf_flags = NULL;
+    rocke_value_t* zf_tok_lo = NULL;
+    rocke_value_t* zf_tok_hi = NULL;
     rocke_conv_build_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.params_is_3d = false;
+    /* 3-D (Python _3d_conflict): the kernarg list gains the depth extents and
+     * strides, and the record and its magic entry are the wider 3-D forms. */
+    const bool is_3d = p->is_3d;
+    const int record_fields
+        = is_3d ? ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS_3D : ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS;
+    const int magic_fields
+        = is_3d ? ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS_3D : ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS;
+    ctx.params_is_3d = is_3d;
     {
         DgradPtrDecl ptrs;
         ptrs.ab_type = ab_global;
@@ -2868,6 +3638,7 @@ static rocke_kernel_def_t*
         ptrs.ro_opts = &ro_opts;
         ptrs.d_opts = &d_opts;
         ptrs.buf_opts = &buf_opts;
+        ptrs.zf_opts = &zf_opts;
         const rocke_conv_param_slot_t slots[] = {
             {"dY", &dY},
             {"W", &W},
@@ -2882,15 +3653,21 @@ static rocke_kernel_def_t*
             {"p_K", &ctx.p_K},
             {"p_Y", &ctx.p_Y},
             {"p_X", &ctx.p_X},
+            {"p_Z", &ctx.p_Z},
+            {"p_Di", &ctx.p_Di},
             {"p_sH", &ctx.p_sH},
             {"p_sW", &ctx.p_sW},
             {"p_pH", &ctx.p_pH},
             {"p_pW", &ctx.p_pW},
             {"p_dH", &ctx.p_dH},
             {"p_dW", &ctx.p_dW},
+            {"p_sD", &ctx.p_sD},
+            {"p_pD", &ctx.p_pD},
+            {"p_dD", &ctx.p_dD},
             {"p_groups", &ctx.p_groups},
             {"p_Ho", &ctx.p_Ho},
             {"p_Wo", &ctx.p_Wo},
+            {"p_Do", &ctx.p_Do},
             {"p_cpg", &ctx.p_cpg},
             {"p_kpg", &ctx.p_kpg},
             {"p_dg_M", &ctx.p_dg_M}, /* N*Hi*Wi */
@@ -2913,9 +3690,14 @@ static rocke_kernel_def_t*
             {"p_num_pid_n", &ctx.p_num_pid_n},
             {"sub_gemm_buf", &sub_gemm_buf},
             {"num_sub_gemms", &num_sub_gemms_param},
+            {"zf_flags", &zf_flags},
+            {"zf_tok_lo", &zf_tok_lo},
+            {"zf_tok_hi", &zf_tok_hi},
         };
         rocke_conv_arg_list_t abi;
-        rocke_conv_arg_names("dgrad", /*is_3d=*/false, /*two_stage=*/false, &abi);
+        rocke_conv_arg_names("dgrad", is_3d, /*two_stage=*/false, &abi);
+        if(spec->zero_flag)
+            rocke_conv_wgrad_append_zero_flag(&abi);
         if(!rocke_conv_emit_param_block(
                b, &abi, dgrad_declare_ptr, &ptrs, slots, (int)(sizeof(slots) / sizeof(slots[0]))))
         {
@@ -2954,6 +3736,8 @@ static rocke_kernel_def_t*
             = (a_per_lane + ROCKE_CONV_TF32_LDS_LOAD_MAX - 1) / ROCKE_CONV_TF32_LDS_LOAD_MAX;
         mfma_issues_per_atom = rocke_conv_mfma_issues_per_mma(op);
     }
+    /* Python k_pack: atoms per packed K step of the MFMA phase. */
+    const int k_pack = is_wmma ? 1 : _dgrad_f32_k_pack(spec, arch);
 
     // ---- 1D grid: block_id_x covers all sub-GEMMs' tiles ----
     rocke_value_t* flat_block_id = rocke_b_block_id_x(b);
@@ -2990,6 +3774,27 @@ static rocke_kernel_def_t*
         xcd_group = rocke_b_div(b, logical_id, flat_tiles);
     }
 
+    // ---- split-slice launch order (Python emit_split_order) ----
+    // The slice comes from the low bits of the flat launch id, so one tile's
+    // slices run adjacent; the (group, tile) pair is the quotient.
+    rocke_value_t* slice_z = NULL;
+    if(spec->split_order)
+    {
+        rocke_value_t* flat_tiles_so = rocke_b_mul(b, ctx.p_num_pid_m, ctx.p_num_pid_n);
+        rocke_value_t* so_bx = rocke_b_block_id_x(b);
+        rocke_value_t* so_by = rocke_b_block_id_y(b);
+        rocke_value_t* so_bz = rocke_b_block_id_z(b);
+        rocke_value_t* so_group_slices = rocke_b_mul(b, ctx.p_groups, so_bz);
+        rocke_value_t* so_by_plus = rocke_b_add(b, so_by, so_group_slices);
+        rocke_value_t* so_tile_rows = rocke_b_mul(b, flat_tiles_so, so_by_plus);
+        rocke_value_t* so_linear = rocke_b_add(b, so_bx, so_tile_rows);
+        rocke_value_t* so_c_s = rocke_b_const_i32(b, spec->split_k);
+        rocke_value_t* so_pair = rocke_b_div(b, so_linear, so_c_s);
+        flat_block_id = rocke_b_mod(b, so_pair, flat_tiles_so);
+        xcd_group = rocke_b_div(b, so_pair, flat_tiles_so);
+        slice_z = rocke_b_mod(b, so_linear, so_c_s);
+    }
+
     // ---- sub-GEMM record ----
     // Stride 1 (Python DgradConvSpec.folds_sub_gemm_record): the only
     // sub-GEMM's record is rebuilt from the kernargs -- no search, no record
@@ -3005,12 +3810,16 @@ static rocke_kernel_def_t*
     }
     else
     {
-        sg_idx = _emit_binary_search(
-            b, flat_block_id, sub_gemm_buf, num_sub_gemms_param, spec->max_sub_gemms);
+        sg_idx = _emit_binary_search(b,
+                                     flat_block_id,
+                                     sub_gemm_buf,
+                                     num_sub_gemms_param,
+                                     spec->max_sub_gemms,
+                                     record_fields);
     }
     auto _ld = [&](int field_idx) -> rocke_value_t* {
         if(!fold_record)
-            return _emit_load_record_field(b, sub_gemm_buf, sg_idx, field_idx);
+            return _emit_load_record_field(b, sub_gemm_buf, sg_idx, field_idx, record_fields);
         switch(field_idx)
         {
         case 0:
@@ -3064,7 +3873,9 @@ static rocke_kernel_def_t*
     rocke_value_t* rec_w_tilde_slice = _ld(6);
     rocke_value_t* rec_h_tilde_slice_begin = _ld(7);
     rocke_value_t* rec_w_tilde_slice_begin = _ld(8);
-    (void)_ld(9); /* rec_y_dot_slice: unused (k_out innermost) */
+    /* rec_y_dot_slice: the 3-D (zdot, ydot) divisor; unused in 2-D (k_out
+     * innermost). */
+    rocke_value_t* rec_y_dot_slice = _ld(9);
     rocke_value_t* rec_x_dot_slice = _ld(10);
     rocke_value_t* rec_a_embed_h_coeff = _ld(11);
     rocke_value_t* rec_a_embed_w_coeff = _ld(12);
@@ -3076,12 +3887,32 @@ static rocke_kernel_def_t*
     rocke_value_t* rec_d_h_offset = _ld(18);
     rocke_value_t* rec_d_w_stride = _ld(19);
     rocke_value_t* rec_d_w_offset = _ld(20);
+    /* 3-D: the depth fields (Python SubGemmParams.pack_i32). A 3-D kernel
+     * never folds its record. z_dot_slice (24) is the host's: the K loop's
+     * bound is gemm_k and its zdot decode divides by y_dot_slice. */
+    rocke_value_t* rec_d_tilde_slice = NULL;
+    rocke_value_t* rec_d_tilde_slice_begin = NULL;
+    rocke_value_t* rec_a_embed_d_coeff = NULL;
+    rocke_value_t* rec_b_z_stride = NULL;
+    rocke_value_t* rec_b_z_offset = NULL;
+    rocke_value_t* rec_d_d_stride = NULL;
+    rocke_value_t* rec_d_d_offset = NULL;
+    if(is_3d)
+    {
+        rec_d_tilde_slice = _ld(22);
+        rec_d_tilde_slice_begin = _ld(23);
+        rec_a_embed_d_coeff = _ld(25);
+        rec_b_z_stride = _ld(26);
+        rec_b_z_offset = _ld(27);
+        rec_d_d_stride = _ld(28);
+        rec_d_d_offset = _ld(29);
+    }
 
     // ---- magic-division pairs of this record's divisors ----
     // (Python sub_gemm_magic_pairs); the table starts after the last record.
     // The folded record's table is one entry right after the one record, at
     // constant offsets.
-    rocke_value_t* rec_magic[ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS];
+    rocke_value_t* rec_magic[ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS_3D];
     if(fold_record)
     {
         for(int j = 0; j < ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS; j++)
@@ -3092,12 +3923,12 @@ static rocke_kernel_def_t*
     }
     else
     {
-        rocke_value_t* _c_rec_fields = rocke_b_const_i32(b, ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS);
+        rocke_value_t* _c_rec_fields = rocke_b_const_i32(b, record_fields);
         rocke_value_t* _magic_rec_end = rocke_b_mul(b, num_sub_gemms_param, _c_rec_fields);
-        rocke_value_t* _c_magic_fields = rocke_b_const_i32(b, ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS);
+        rocke_value_t* _c_magic_fields = rocke_b_const_i32(b, magic_fields);
         rocke_value_t* _magic_rec_off = rocke_b_mul(b, sg_idx, _c_magic_fields);
         rocke_value_t* _magic_base = rocke_b_add(b, _magic_rec_end, _magic_rec_off);
-        for(int j = 0; j < ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS; j++)
+        for(int j = 0; j < magic_fields; j++)
         {
             rocke_value_t* _c_j = rocke_b_const_i32(b, j);
             rocke_value_t* _off = rocke_b_add(b, _magic_base, _c_j);
@@ -3175,7 +4006,7 @@ static rocke_kernel_def_t*
         rocke_value_t* rec_gemm_k_padded = _ld(21);
         rocke_value_t* c_split_k = rocke_b_const_i32(b, spec->split_k);
         rocke_value_t* k_slice = rocke_b_div(b, rec_gemm_k_padded, c_split_k);
-        k_lo = rocke_b_mul(b, rocke_b_block_id_z(b), k_slice);
+        k_lo = rocke_b_mul(b, slice_z ? slice_z : rocke_b_block_id_z(b), k_slice);
         k_hi = rocke_b_add(b, k_lo, k_slice);
     }
     else
@@ -3211,8 +4042,18 @@ static rocke_kernel_def_t*
         patch_row = rocke_b_mul(b, ctx.p_Wi, ctx.p_C);
     }
 
-    /* dY row count N*Ho*Wo, used by the pointwise fast path's bounds check. */
+    /* dY row count N*[Do*]Ho*Wo, used by the pointwise fast path's bounds check. */
     rocke_value_t* c_dY_rows = rocke_b_mul(b, rocke_b_mul(b, ctx.p_N, ctx.p_Ho), ctx.p_Wo);
+    rocke_value_t* c_Di = NULL;
+    rocke_value_t* c_Do = NULL;
+    rocke_value_t* c_Z = NULL;
+    if(is_3d)
+    {
+        c_Di = ctx.p_Di;
+        c_Do = ctx.p_Do;
+        c_Z = ctx.p_Z;
+        c_dY_rows = rocke_b_mul(b, c_dY_rows, c_Do);
+    }
 
     /* Grouped conv (groups > 1): the conv group rides blockIdx.y. blockIdx.z
      * is split_k and blockIdx.x the flat tilde-tile index, so y is free (the
@@ -3249,21 +4090,110 @@ static rocke_kernel_def_t*
     const dgrad_magic_div_t xdot_div = {rec_x_dot_slice, rec_magic[2], rec_magic[3]};
     const dgrad_magic_div_t hw_div = {hw_tilde, rec_magic[4], rec_magic[5]};
     const dgrad_magic_div_t w_div = {rec_w_tilde_slice, rec_magic[6], rec_magic[7]};
+    /* 3-D: k_sub = ((zdot * YDotSlice + ydot) * XDotSlice + xdot) * K + k_out
+     * and m_sub = ((n * DTilde + dtl) * HTilde + htl) * WTilde + wtl. */
+    dgrad_magic_div_t ydot_div = {NULL, NULL, NULL};
+    dgrad_magic_div_t dhw_div = {NULL, NULL, NULL};
+    dgrad_tilde_depth_t depth_v;
+    memset(&depth_v, 0, sizeof(depth_v));
+    const dgrad_tilde_depth_t* depth = NULL;
+    if(is_3d)
+    {
+        ydot_div = {rec_y_dot_slice, rec_magic[8], rec_magic[9]};
+        dhw_div = {rocke_b_mul(b, rec_d_tilde_slice, hw_tilde), rec_magic[10], rec_magic[11]};
+        depth_v.dhw_div = dhw_div;
+        depth_v.d_d_stride = rec_d_d_stride;
+        depth_v.d_d_offset = rec_d_d_offset;
+        depth_v.c_Di = c_Di;
+        depth = &depth_v;
+    }
+
+    /* In-kernel dX clear (zero_flag): slice 0 clears the tile and publishes
+     * the launch token; the other slices wait for it before their atomics. */
+    dgrad_zero_flag_wait_t zf_wait;
+    memset(&zf_wait, 0, sizeof(zf_wait));
+    if(spec->zero_flag)
+        zf_wait = _emit_dgrad_zero_flag_clear(b,
+                                              spec,
+                                              zf_flags,
+                                              zf_tok_lo,
+                                              zf_tok_hi,
+                                              ctx.p_groups,
+                                              dX,
+                                              tid,
+                                              block_m_off_v,
+                                              block_n_off_v,
+                                              rec_gemm_m,
+                                              c_dg_N,
+                                              &hw_div,
+                                              &w_div,
+                                              rec_d_h_stride,
+                                              rec_d_h_offset,
+                                              rec_d_w_stride,
+                                              rec_d_w_offset,
+                                              c_Hi,
+                                              c_Wi,
+                                              c_C,
+                                              c_group_base,
+                                              slice_z,
+                                              spec->split_order ? flat_block_id : NULL,
+                                              spec->split_order ? xcd_group : NULL);
 
     // ---- LDS ----
     rocke_conv_lds_layout_t lds_layout = _dgrad_effective_lds_layout(spec);
     /* The staged dY halo tile (dy_halo) replaces the A tile. */
     int a_shape[2]
         = {spec->dy_halo ? _dgrad_dy_halo_lds_rows(spec) : block_m, lds_layout.row_stride};
+    /* Python presplit (_dgrad_tf32_presplit): bf16 tiles of the fp32 tiles'
+     * bytes, big and small halves side by side in every row. */
+    const bool presplit = _dgrad_tf32_presplit(spec);
+    if(presplit && !rocke_conv_tf32_presplit_applies(op, is_wmma, is_tf32, &lds_layout))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "pre-split TF32 dgrad needs the BF16x3 TF32 atom; %s has %s",
+                        arch,
+                        op->op_id);
+        return NULL;
+    }
+    const int presplit_col_a = lds_layout.row_stride;
+    const int presplit_col_b = block_n + _dgrad_kouter_b_pad(spec);
+    /* Python gps_a / gps_b: the operand buffers hold TF32 global pre-split
+     * images, which only the pre-split LDS store consumes. */
+    const bool gps_a = spec->tf32_global_presplit_a;
+    const bool gps_b = spec->tf32_global_presplit_b;
+    if((gps_a || gps_b) && !presplit)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "tf32_global_presplit needs the pre-split LDS tiles of the "
+                        "register-staged loads");
+        return NULL;
+    }
+    if(presplit)
+        a_shape[1] = 2 * presplit_col_a;
+    /* Python whalo: the W-axis halo K loop stages a taller A tile (its loaded
+     * rows plus one zero row). */
+    const bool whalo = _dgrad_whalo_applies(spec, arch);
+    const int whalo_rows = whalo ? _dgrad_whalo_rows(spec) : block_m;
+    if(whalo)
+        a_shape[0] = whalo_rows + 1;
     /* A stays M-outer; only B flips. Mirrors the Python branch. */
     int b_shape_arr[2] = {block_n, lds_layout.row_stride};
-    if(spec->lds_k_outer)
+    if(presplit)
+    {
+        b_shape_arr[0] = block_k;
+        b_shape_arr[1] = 2 * presplit_col_b;
+    }
+    else if(spec->lds_k_outer)
     {
         b_shape_arr[0] = block_k;
         b_shape_arr[1] = block_n + _dgrad_kouter_b_pad(spec);
     }
-    rocke_value_t* A_smem = rocke_b_smem_alloc(b, ab_ir, a_shape, 2, "A_smem");
-    rocke_value_t* B_smem = rocke_b_smem_alloc(b, b_ir, b_shape_arr, 2, "B_smem");
+    rocke_value_t* A_smem
+        = rocke_b_smem_alloc(b, presplit ? rocke_bf16() : ab_ir, a_shape, 2, "A_smem");
+    rocke_value_t* B_smem
+        = rocke_b_smem_alloc(b, presplit ? rocke_bf16() : b_ir, b_shape_arr, 2, "B_smem");
     /* dy_halo=2: the second B buffer of the per-tap double buffer. */
     rocke_value_t* B_smem2
         = spec->dy_halo == 2 ? rocke_b_smem_alloc(b, b_ir, b_shape_arr, 2, "B_smem2") : NULL;
@@ -3307,9 +4237,12 @@ static rocke_kernel_def_t*
     const int kpg = rocke_conv_problem_kpg(p);
     // load_vec_a: k_out innermost -> consecutive k_sub -> consecutive k_out
     // -> contiguous in dY (NHWK, last dim K).  Condition: kpg % load_vec_a == 0.
-    // For split_k > 1 the slice boundary may not be K-aligned; use 1 there.
+    // split_k > 1: every K slice starts on a tile_k multiple (gemm_k_padded is
+    // rounded to tile_k * split_k), so a vector never straddles a filter tap or
+    // the end of K either; the fp32-storage (fp32 / TF32) split kernels take
+    // the vector load, the 16-bit ones keep the scalar one.
     int load_vec_a = 1;
-    if(spec->split_k <= 1)
+    if(spec->split_k <= 1 || rocke_dgrad_split_k_vector_a(spec))
     {
         bool is_fp32_a = (spec->dtype_a && strcmp(spec->dtype_a, "fp32") == 0);
         int max_from_K = 1;
@@ -3491,6 +4424,12 @@ static rocke_kernel_def_t*
     dy_tctx.c0 = c0;
     dy_tctx.is_pointwise = rocke_conv_problem_is_pointwise(p) && p->groups <= 1;
     dy_tctx.dg_M = c_dY_rows;
+    dy_tctx.is_3d = is_3d;
+    dy_tctx.ydot_div = ydot_div;
+    dy_tctx.dhw_div = dhw_div;
+    dy_tctx.rec_d_tilde_slice_begin = rec_d_tilde_slice_begin;
+    dy_tctx.rec_a_embed_d_coeff = rec_a_embed_d_coeff;
+    dy_tctx.c_Do = c_Do;
 
     tilde_w_ctx_t w_tctx;
     w_tctx.block_n_off = block_n_off_v;
@@ -3510,6 +4449,11 @@ static rocke_kernel_def_t*
     w_tctx.c_cstride = c_cstride;
     w_tctx.c0 = c0;
     w_tctx.is_pointwise = rocke_conv_problem_is_pointwise(p) && p->groups <= 1;
+    w_tctx.is_3d = is_3d;
+    w_tctx.ydot_div = ydot_div;
+    w_tctx.rec_b_z_stride = rec_b_z_stride;
+    w_tctx.rec_b_z_offset = rec_b_z_offset;
+    w_tctx.c_Z = c_Z;
 
     // ---- schedule ----
     rocke_schedule_policy_t schedule = rocke_schedule_policy_for_pipeline(b, spec->pipeline);
@@ -3524,7 +4468,10 @@ static rocke_kernel_def_t*
     /* Element type for the transpose read -- see rocke_conv_tr_elem_dtype.
      * Type selection only, emits no IR, so it is computed unconditionally. */
     const rocke_type_t* tr_dtype = rocke_conv_tr_elem_dtype(spec->dtype_a);
-    if(spec->lds_k_outer && spec->wave_size == 64)
+    /* Python _b_plain: an fp32-storage K-outer B tile is read in place (no
+     * transpose read, so none of its lane constants). */
+    const bool b_plain = spec->lds_k_outer && _dgrad_kouter_plain_read(spec) && !presplit;
+    if(spec->lds_k_outer && !b_plain && spec->wave_size == 64)
     {
         /* Python: b.mul(b.mod(lane, b.const_i32(4)), b.const_i32(4)) -- evaluated
          * strictly left-to-right. C argument order is unspecified, so sequence
@@ -3652,7 +4599,8 @@ static rocke_kernel_def_t*
                                                 c_group_base,
                                                 patch_xc,
                                                 patch_row,
-                                                dX);
+                                                dX,
+                                                depth);
         }
         else if(!is_split_k_atomic_ && !is_strided_)
         {
@@ -3741,7 +4689,8 @@ static rocke_kernel_def_t*
                                                     c_group_base,
                                                     patch_xc,
                                                     patch_row,
-                                                    NULL);
+                                                    NULL,
+                                                    depth);
             else
                 _emit_dgrad_tilde_direct_epilogue(b,
                                                   spec,
@@ -3763,7 +4712,8 @@ static rocke_kernel_def_t*
                                                   c_C,
                                                   c_group_base,
                                                   patch_xc,
-                                                  patch_row);
+                                                  patch_row,
+                                                  depth);
         }
         else
         {
@@ -3921,13 +4871,19 @@ static rocke_kernel_def_t*
             for(int i = 0; i < num_accs; i++)
                 new_accs[i] = in_vars[i];
 
-            for(int kk = 0; kk < k_atoms; kk++)
+            /* k_pack > 1: one packed step reads k_pack atoms' K columns per
+             * lane and issues the k_pack atoms, atom j on element j. */
+            for(int kk = 0; kk < k_atoms / k_pack; kk++)
             {
-                rocke_value_t* _cb_mul = rocke_b_mul(b, k_blk, rocke_b_const_i32(b, a_per_lane));
-                rocke_value_t* col_base
-                    = rocke_b_add(b, _cb_mul, rocke_b_const_i32(b, kk * spec->warp_tile_k));
+                rocke_value_t* _cb_mul
+                    = rocke_b_mul(b, k_blk, rocke_b_const_i32(b, a_per_lane * k_pack));
+                rocke_value_t* col_base = rocke_b_add(
+                    b, _cb_mul, rocke_b_const_i32(b, kk * spec->warp_tile_k * k_pack));
 
                 rocke_value_t* a_rows[ROCKE_CONV_MAX_ACCS];
+                /* Pre-split TF32: the small halves next to a_rows / b_cols. */
+                rocke_value_t* a_small[ROCKE_CONV_MAX_ACCS];
+                rocke_value_t* b_small[ROCKE_CONV_MAX_ACCS];
                 for(int mi = 0; mi < mfmas_m; mi++)
                 {
                     rocke_value_t* a_row = rocke_b_add(
@@ -3937,13 +4893,72 @@ static rocke_kernel_def_t*
                     /* Python a_row_map (the dY halo loop). */
                     if(a_row_map)
                         a_row = (*a_row_map)(a_row);
+                    if(presplit)
+                    {
+                        rocke_conv_tf32_presplit_frag(b,
+                                                      A_smem,
+                                                      a_row,
+                                                      col_base,
+                                                      a_per_lane,
+                                                      presplit_col_a,
+                                                      &a_rows[mi],
+                                                      &a_small[mi]);
+                        continue;
+                    }
                     a_rows[mi] = rocke_conv_load_mma_operand(
-                        b, A_smem, a_row, col_base, a_per_lane, smem_dtype, is_tf32);
+                        b, A_smem, a_row, col_base, a_per_lane * k_pack, smem_dtype, is_tf32);
                 }
 
                 rocke_value_t* b_cols[ROCKE_CONV_MAX_ACCS];
                 for(int ni = 0; ni < mfmas_n; ni++)
                 {
+                    if(presplit)
+                    {
+                        /* Python presplit: both bf16 halves of the K-outer
+                         * pre-split B tile, by the 16-bit transpose read
+                         * (small presplit_col_b columns to the right). */
+                        rocke_value_t* mn_c = rocke_b_const_i32(b, ni * spec->warp_tile_n);
+                        rocke_value_t* mn_base = rocke_b_add(b, warp_n_off, mn_c);
+                        rocke_value_t* k_c = rocke_b_const_i32(b, kk * spec->warp_tile_k);
+                        b_cols[ni] = rocke_conv_tr_frag(b,
+                                                        lane,
+                                                        tr_lane_mod4,
+                                                        tr_grp16,
+                                                        B_src,
+                                                        mn_base,
+                                                        k_c,
+                                                        spec->warp_tile_n,
+                                                        b_per_lane,
+                                                        spec->wave_size,
+                                                        rocke_bf16());
+                        rocke_value_t* sb_c = rocke_b_const_i32(b, presplit_col_b);
+                        rocke_value_t* mn_small = rocke_b_add(b, mn_base, sb_c);
+                        b_small[ni] = rocke_conv_tr_frag(b,
+                                                         lane,
+                                                         tr_lane_mod4,
+                                                         tr_grp16,
+                                                         B_src,
+                                                         mn_small,
+                                                         k_c,
+                                                         spec->warp_tile_n,
+                                                         b_per_lane,
+                                                         spec->wave_size,
+                                                         rocke_bf16());
+                        continue;
+                    }
+                    if(b_plain)
+                    {
+                        /* Python _b_plain: the fragment read in place down k at
+                         * the lane's column, one single-element read per
+                         * element, joined in k order (the K columns of A's
+                         * col_base). */
+                        rocke_value_t* bn_c = rocke_b_const_i32(b, ni * spec->warp_tile_n);
+                        rocke_value_t* bn_in = rocke_b_add(b, bn_c, n_in_atom);
+                        rocke_value_t* b_col = rocke_b_add(b, warp_n_off, bn_in);
+                        b_cols[ni] = _dgrad_kouter_f32_operand(
+                            b, B_src, col_base, b_col, b_per_lane * k_pack, smem_dtype, is_tf32);
+                        continue;
+                    }
                     if(spec->lds_k_outer)
                     {
                         /* Python skips the b_row computation entirely on this
@@ -3971,25 +4986,42 @@ static rocke_kernel_def_t*
                         warp_n_off,
                         rocke_b_add(b, rocke_b_const_i32(b, ni * spec->warp_tile_n), n_in_atom));
                     b_cols[ni] = rocke_conv_load_mma_operand(
-                        b, B_src, b_row, col_base, b_per_lane, smem_dtype, is_tf32);
+                        b, B_src, b_row, col_base, b_per_lane * k_pack, smem_dtype, is_tf32);
                 }
 
-                int flat = 0;
-                for(int mi = 0; mi < mfmas_m; mi++)
+                for(int j = 0; j < k_pack; j++)
                 {
-                    for(int ni = 0; ni < mfmas_n; ni++)
+                    int flat = 0;
+                    for(int mi = 0; mi < mfmas_m; mi++)
                     {
-                        new_accs[flat]
-                            = rocke_conv_emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat]);
-                        flat++;
+                        for(int ni = 0; ni < mfmas_n; ni++)
+                        {
+                            rocke_value_t* a_op = a_rows[mi];
+                            rocke_value_t* b_op = b_cols[ni];
+                            if(presplit)
+                            {
+                                new_accs[flat] = rocke_conv_emit_tf32_presplit_mma(
+                                    b, op, a_op, a_small[mi], b_op, b_small[ni], new_accs[flat]);
+                                flat++;
+                                continue;
+                            }
+                            if(k_pack > 1)
+                            {
+                                a_op = rocke_b_vec_extract(b, a_op, j);
+                                b_op = rocke_b_vec_extract(b, b_op, j);
+                            }
+                            new_accs[flat]
+                                = rocke_conv_emit_mfma(b, atom, a_op, b_op, new_accs[flat]);
+                            flat++;
+                        }
                     }
                 }
 
-                rocke_schedule_policy_emit_after_mfma_step(&schedule,
-                                                           b,
-                                                           (mfmas_m + mfmas_n) * ds_reads_per_frag,
-                                                           mfmas_m * mfmas_n
-                                                               * mfma_issues_per_atom);
+                /* Pre-split B: two transpose reads per bf16 half. */
+                const int ds_reads = presplit ? (mfmas_m + 2 * mfmas_n) * ds_reads_per_frag
+                                              : (mfmas_m + mfmas_n) * ds_reads_per_frag;
+                rocke_schedule_policy_emit_after_mfma_step(
+                    &schedule, b, ds_reads, mfmas_m * mfmas_n * mfma_issues_per_atom * k_pack);
             }
         }
         else if(is_wmma)
@@ -4012,17 +5044,34 @@ static rocke_kernel_def_t*
         dy_tctx.k_off = kv;
         w_tctx.k_off = kv;
 
-        rocke_coalesced_tile_loader_load(
-            b, &a_sync_loader, tid, A_smem, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL);
-        rocke_coalesced_tile_loader_load(b,
-                                         &b_sync_loader,
-                                         tid,
-                                         B_smem,
-                                         spec->lds_k_outer ? _tilde_w_descriptor_kouter
-                                                           : _tilde_w_descriptor,
-                                         &w_tctx,
-                                         w_rsrc,
-                                         NULL);
+        if(presplit)
+        {
+            /* Python presplit: every global read first, then the split stores. */
+            rocke_ctl_staged_t a_st;
+            rocke_ctl_staged_t b_st;
+            a_st.count = 0;
+            b_st.count = 0;
+            rocke_coalesced_tile_loader_load_global(
+                b, &a_sync_loader, tid, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL, &a_st);
+            rocke_coalesced_tile_loader_load_global(
+                b, &b_sync_loader, tid, _tilde_w_descriptor_kouter, &w_tctx, w_rsrc, NULL, &b_st);
+            _dgrad_store_staged(b, &a_sync_loader, A_smem, &a_st, true, presplit_col_a, gps_a);
+            _dgrad_store_staged(b, &b_sync_loader, B_smem, &b_st, true, presplit_col_b, gps_b);
+        }
+        else
+        {
+            rocke_coalesced_tile_loader_load(
+                b, &a_sync_loader, tid, A_smem, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL);
+            rocke_coalesced_tile_loader_load(b,
+                                             &b_sync_loader,
+                                             tid,
+                                             B_smem,
+                                             spec->lds_k_outer ? _tilde_w_descriptor_kouter
+                                                               : _tilde_w_descriptor,
+                                             &w_tctx,
+                                             w_rsrc,
+                                             NULL);
+        }
         rocke_b_sync(b);
 
         rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
@@ -4031,6 +5080,207 @@ static rocke_kernel_def_t*
         rocke_b_sync(b);
         rocke_b_scf_yield(b, new_accs, num_accs);
     };
+
+    /* Python _emit_whalo_loop: the W-axis halo K loop. It covers the whole
+     * reduction when the problem allows it and then hands the K loop below an
+     * empty range (k_lo = k_hi) and its results as the accumulators. */
+    char whalo_names[3][ROCKE_CONV_MAX_ACCS][48];
+    /* Whether the halo loop ran (the tap-outer loop then runs no tap). */
+    rocke_value_t* whalo_ran = NULL;
+    if(whalo)
+    {
+        rocke_value_t* c1 = rocke_b_const_i32(b, 1);
+        rocke_value_t* c_kd = c_kdiv;
+        rocke_value_t* c_cs = c_cstride;
+        rocke_value_t* ok = rocke_b_cmp_eq(b, ctx.p_sW, c1);
+        rocke_value_t* conds[12];
+        int nc = 0;
+        conds[nc++] = rocke_b_cmp_eq(b, ctx.p_dW, c1);
+        conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sH, c1);
+        if(is_3d)
+            conds[nc++] = rocke_b_cmp_eq(b, ctx.p_sD, c1);
+        conds[nc++] = rocke_b_cmp_lt(b, c1, c_X);
+        {
+            rocke_value_t* x_cap = rocke_b_const_i32(b, ROCKE_DGRAD_WHALO_XMAX + 1);
+            conds[nc++] = rocke_b_cmp_lt(b, c_X, x_cap);
+        }
+        {
+            rocke_value_t* n_cap = rocke_b_const_i32(b, block_n + 1);
+            conds[nc++] = rocke_b_cmp_lt(b, ctx.p_cpg, n_cap);
+        }
+        conds[nc++] = rocke_b_cmp_eq(b, c_Wo, c_Wi);
+        conds[nc++] = rocke_b_cmp_eq(b, c_Ho, c_Hi);
+        if(is_3d)
+            conds[nc++] = rocke_b_cmp_eq(b, c_Do, c_Di);
+        {
+            rocke_value_t* rem = rocke_b_mod(b, c_kd, c_block_k);
+            conds[nc++] = rocke_b_cmp_eq(b, rem, c0);
+        }
+        for(int i = 0; i < nc; ++i)
+            ok = rocke_b_land(b, ok, conds[i]);
+        whalo_ran = ok;
+        /* 2-D: the tap-row loop runs over Y alone (no depth axis). */
+        rocke_value_t* zy_total = is_3d ? rocke_b_mul(b, c_Z, c_Y) : c_Y;
+        rocke_value_t* n_zy = rocke_b_select(b, ok, zy_total, c0);
+        rocke_value_t* rest_lo = rocke_b_select(b, ok, k_hi, k_lo);
+        rocke_value_t* zero_row = rocke_b_const_i32(b, whalo_rows);
+        rocke_value_t* rows_c = rocke_b_const_i32(b, block_m - 1);
+        rocke_value_t* real_rows = rocke_b_add(b, rows_c, c_X);
+        rocke_value_t* hw_o = is_3d ? rocke_b_mul(b, c_Ho, c_Wo) : NULL;
+        rocke_value_t* x_m1 = rocke_b_sub(b, c_X, c1);
+        rocke_value_t* zy_c = is_3d ? rocke_b_mul(b, c_Z, c_Y) : c_Y;
+        rocke_value_t* zyx = rocke_b_mul(b, zy_c, c_X);
+        {
+            /* Zero row: every thread writes the same zeros. */
+            const int row_len = presplit ? 2 * presplit_col_a : lds_layout.row_stride;
+            const int zvec = (row_len % 8 == 0) ? 8 : 4;
+            rocke_value_t* chunks = rocke_b_const_i32(b, row_len / zvec);
+            rocke_value_t* chunk = rocke_b_mod(b, tid, chunks);
+            rocke_value_t* zv_c = rocke_b_const_i32(b, zvec);
+            rocke_value_t* zcol = rocke_b_mul(b, chunk, zv_c);
+            rocke_value_t* zeros = rocke_b_zero_vec(b, presplit ? rocke_bf16() : ab_ir, zvec);
+            rocke_value_t* zidx[2] = {zero_row, zcol};
+            rocke_b_smem_store_vN(b, A_smem, zidx, 2, zeros, zvec);
+        }
+        rocke_coalesced_tile_loader_t halo_loader = a_sync_loader;
+        halo_loader.tile_rows = whalo_rows;
+
+        whalo_dy_ctx_t wdy;
+        wdy.q0 = NULL;
+        wdy.npix = ctx.p_dg_M;
+        wdy.real_rows = real_rows;
+        wdy.c_K = c_K;
+        wdy.k_off = NULL;
+        whalo_w_ctx_t ww;
+        ww.block_n_off = block_n_off_v;
+        ww.k_off = NULL;
+        ww.zyx = zyx;
+        ww.tap = NULL;
+        ww.c_cs = c_cs;
+        rocke_loads_descriptor_fn w_desc
+            = spec->lds_k_outer ? _whalo_w_descriptor_kouter : _whalo_w_descriptor;
+
+        rocke_iter_arg_t zy_args[ROCKE_CONV_MAX_ACCS];
+        rocke_iter_arg_t cc_args[ROCKE_CONV_MAX_ACCS];
+        rocke_iter_arg_t x_args[ROCKE_CONV_MAX_ACCS];
+        for(int i = 0; i < num_accs; ++i)
+        {
+            zy_args[i] = iter_args[i];
+            snprintf(whalo_names[0][i], sizeof(whalo_names[0][i]), "%s_c", iter_args[i].name);
+            snprintf(whalo_names[1][i], sizeof(whalo_names[1][i]), "%s_x", iter_args[i].name);
+        }
+        rocke_for_t zy_for
+            = rocke_b_scf_for_iter(b, c0, n_zy, c1, zy_args, num_accs, "zy", false, true);
+        rocke_b_region_enter(b, zy_for.body);
+        {
+            rocke_value_t* zy = zy_for.iv;
+            rocke_value_t *dz = NULL, *dy, *shift_zy;
+            if(is_3d)
+            {
+                rocke_value_t* z = rocke_b_div(b, zy, c_Y);
+                rocke_value_t* z_y = rocke_b_mul(b, z, c_Y);
+                rocke_value_t* y = rocke_b_sub(b, zy, z_y);
+                rocke_value_t* z_d = rocke_b_mul(b, z, ctx.p_dD);
+                dz = rocke_b_sub(b, ctx.p_pD, z_d);
+                rocke_value_t* y_d = rocke_b_mul(b, y, ctx.p_dH);
+                dy = rocke_b_sub(b, ctx.p_pH, y_d);
+                rocke_value_t* sz = rocke_b_mul(b, dz, hw_o);
+                rocke_value_t* sy = rocke_b_mul(b, dy, c_Wo);
+                shift_zy = rocke_b_add(b, sz, sy);
+            }
+            else
+            {
+                /* 2-D: the tap row is the loop index. */
+                rocke_value_t* y_d = rocke_b_mul(b, zy, ctx.p_dH);
+                dy = rocke_b_sub(b, ctx.p_pH, y_d);
+                shift_zy = rocke_b_mul(b, dy, c_Wo);
+            }
+            rocke_value_t* base = rocke_b_add(b, block_m_off_v, shift_zy);
+            rocke_value_t* base_w = rocke_b_add(b, base, ctx.p_pW);
+            wdy.q0 = rocke_b_sub(b, base_w, x_m1);
+            rocke_value_t* tap_zy = rocke_b_mul(b, zy, c_X);
+            for(int i = 0; i < num_accs; ++i)
+            {
+                cc_args[i].name = whalo_names[0][i];
+                cc_args[i].init = zy_for.iter_vars[i];
+            }
+            rocke_for_t cc_for = rocke_b_scf_for_iter(
+                b, c0, c_kd, c_block_k, cc_args, num_accs, "cc", false, true);
+            rocke_b_region_enter(b, cc_for.body);
+            {
+                rocke_value_t* cc = cc_for.iv;
+                rocke_value_t* k_off = grouped ? rocke_b_add(b, cc, k_out_group_base) : cc;
+                wdy.k_off = k_off;
+                ww.k_off = k_off;
+                rocke_ctl_staged_t a_st;
+                rocke_coalesced_tile_loader_load_global(
+                    b, &halo_loader, tid, _whalo_dy_descriptor, &wdy, dy_rsrc, NULL, &a_st);
+                _dgrad_store_staged(
+                    b, &halo_loader, A_smem, &a_st, presplit, presplit_col_a, gps_a);
+                for(int i = 0; i < num_accs; ++i)
+                {
+                    x_args[i].name = whalo_names[1][i];
+                    x_args[i].init = cc_for.iter_vars[i];
+                }
+                rocke_for_t x_for
+                    = rocke_b_scf_for_iter(b, c0, c_X, c1, x_args, num_accs, "xt", false, true);
+                rocke_b_region_enter(b, x_for.body);
+                {
+                    rocke_value_t* xt = x_for.iv;
+                    ww.tap = rocke_b_add(b, tap_zy, xt);
+                    rocke_ctl_staged_t b_st;
+                    rocke_coalesced_tile_loader_load_global(
+                        b, &b_sync_loader, tid, w_desc, &ww, w_rsrc, NULL, &b_st);
+                    _dgrad_store_staged(
+                        b, &b_sync_loader, B_smem, &b_st, presplit, presplit_col_b, gps_b);
+                    rocke_b_sync(b);
+                    rocke_value_t* shift_x = rocke_b_sub(b, x_m1, xt);
+                    rocke_value_t* dw = rocke_b_sub(b, ctx.p_pW, xt);
+                    a_row_map_fn map
+                        = [=, &hw_div, &w_div, &dhw_div](rocke_value_t* a_row) -> rocke_value_t* {
+                        rocke_value_t* m = rocke_b_add(b, block_m_off_v, a_row);
+                        rocke_value_t *n_q, *rem, *d_v, *h_v, *w_v;
+                        rocke_value_t* dh_ok;
+                        if(is_3d)
+                        {
+                            _magic_divmod(b, m, &dhw_div, &n_q, &rem);
+                            _magic_divmod(b, rem, &hw_div, &d_v, &rem);
+                            _magic_divmod(b, rem, &w_div, &h_v, &w_v);
+                            rocke_value_t* d_s = rocke_b_add(b, d_v, dz);
+                            rocke_value_t* d_ok = rocke_b_cmp_ult(b, d_s, c_Do);
+                            rocke_value_t* h_s = rocke_b_add(b, h_v, dy);
+                            rocke_value_t* h_ok = rocke_b_cmp_ult(b, h_s, c_Ho);
+                            dh_ok = rocke_b_land(b, d_ok, h_ok);
+                        }
+                        else
+                        {
+                            _magic_divmod(b, m, &hw_div, &n_q, &rem);
+                            _magic_divmod(b, rem, &w_div, &h_v, &w_v);
+                            rocke_value_t* h_s = rocke_b_add(b, h_v, dy);
+                            dh_ok = rocke_b_cmp_ult(b, h_s, c_Ho);
+                        }
+                        rocke_value_t* w_s = rocke_b_add(b, w_v, dw);
+                        rocke_value_t* w_ok = rocke_b_cmp_ult(b, w_s, c_Wo);
+                        rocke_value_t* tap_ok = rocke_b_land(b, dh_ok, w_ok);
+                        rocke_value_t* row = rocke_b_add(b, a_row, shift_x);
+                        return rocke_b_select(b, tap_ok, row, zero_row);
+                    };
+                    rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
+                    emit_mfma_phase_src(x_for.iter_vars, new_accs, B_smem, &map);
+                    rocke_b_sync(b);
+                    rocke_b_scf_yield(b, new_accs, num_accs);
+                }
+                rocke_b_region_leave(b);
+                rocke_b_scf_yield(b, x_for.op->results, num_accs);
+            }
+            rocke_b_region_leave(b);
+            rocke_b_scf_yield(b, cc_for.op->results, num_accs);
+        }
+        rocke_b_region_leave(b);
+        for(int i = 0; i < num_accs; ++i)
+            iter_args[i].init = zy_for.op->results[i];
+        k_lo = rest_lo;
+    }
 
     rocke_value_t* final_accs[ROCKE_CONV_MAX_ACCS];
     int num_final = 0;
@@ -4267,8 +5517,10 @@ static rocke_kernel_def_t*
         tw.c_yxc = c_yxc;
         tw.w_k = NULL;
 
+        rocke_value_t* n_taps
+            = whalo_ran != NULL ? rocke_b_select(b, whalo_ran, c0, c_taps) : c_taps;
         rocke_for_t tap_for
-            = rocke_b_scf_for_iter(b, c0, c_taps, c1, iter_args, num_accs, "tap", false, true);
+            = rocke_b_scf_for_iter(b, c0, n_taps, c1, iter_args, num_accs, "tap", false, true);
         rocke_b_region_enter(b, tap_for.body);
         {
             rocke_value_t* tap = tap_for.iv;
@@ -4312,8 +5564,10 @@ static rocke_kernel_def_t*
                                                         w_rsrc,
                                                         NULL,
                                                         &b_staged);
-                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-                rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+                _dgrad_store_staged(
+                    b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
+                _dgrad_store_staged(
+                    b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
                 rocke_b_sync(b);
                 rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
                 emit_mfma_phase(chunk_for.iter_vars, new_accs);
@@ -4356,6 +5610,19 @@ static rocke_kernel_def_t*
         rocke_value_t* c_cs = c_cstride;
         rocke_value_t* b_step_y = rocke_b_mul(b, c_X, c_cs);
         rocke_value_t* b_step_k = rocke_b_mul(b, c_Y, b_step_y);
+        /* 3-D: the depth tap. (zdot, ydot) split by y_dot_slice; do moves by
+         * zdot*a_embed_d_coeff planes of Ho*Wo*K, z by Y*X*Cs (KZYXC). */
+        rocke_value_t* uk_z0 = NULL;
+        rocke_value_t* a_step_z = NULL;
+        rocke_value_t* b_step_z = NULL;
+        if(is_3d)
+        {
+            _magic_divmod(b, uk_y0, &ydot_div, &uk_z0, &uk_y0);
+            rocke_value_t* ho_wo_k = rocke_b_mul(b, c_Ho, wo_k);
+            a_step_z = rocke_b_mul(b, rec_a_embed_d_coeff, ho_wo_k);
+            b_step_z = b_step_k;
+            b_step_k = rocke_b_mul(b, c_Z, b_step_z);
+        }
         rocke_value_t* uk_hi = rocke_b_select(b, uk_ok, k_hi, k_lo);
 
         uk_dy_ctx_t uk_dy;
@@ -4369,13 +5636,19 @@ static rocke_kernel_def_t*
         uk_dy.wo_k = wo_k;
         uk_dy.c0 = c0;
         uk_dy.ho_lo = uk_dy.ho_hi = uk_dy.wo_lo = uk_dy.wo_hi = uk_dy.a_off = NULL;
+        uk_dy.is_3d = is_3d;
+        uk_dy.dhw_div = dhw_div;
+        uk_dy.rec_d_tilde_slice_begin = rec_d_tilde_slice_begin;
+        uk_dy.c_Do = c_Do;
+        uk_dy.do_lo = uk_dy.do_hi = NULL;
         uk_w_ctx_t uk_w;
         uk_w.block_n_off = block_n_off_v;
         uk_w.b_step_k = b_step_k;
         uk_w.c0 = c0;
         uk_w.b_off = uk_w.b_ok = NULL;
 
-        rocke_iter_arg_t uk_args[ROCKE_CONV_MAX_ACCS + 3];
+        const int n_uk = is_3d ? 4 : 3;
+        rocke_iter_arg_t uk_args[ROCKE_CONV_MAX_ACCS + 4];
         for(int i = 0; i < num_accs; i++)
             uk_args[i] = iter_args[i];
         uk_args[num_accs + 0].name = "uk_k";
@@ -4384,13 +5657,19 @@ static rocke_kernel_def_t*
         uk_args[num_accs + 1].init = uk_x0;
         uk_args[num_accs + 2].name = "uk_y";
         uk_args[num_accs + 2].init = uk_y0;
+        if(is_3d)
+        {
+            uk_args[num_accs + 3].name = "uk_z";
+            uk_args[num_accs + 3].init = uk_z0;
+        }
         rocke_for_t for_uk = rocke_b_scf_for_iter(
-            b, k_lo, uk_hi, c_block_k, uk_args, num_accs + 3, "k0", false, true);
+            b, k_lo, uk_hi, c_block_k, uk_args, num_accs + n_uk, "k0", false, true);
         rocke_b_region_enter(b, for_uk.body);
         {
             rocke_value_t* ko = for_uk.iter_vars[num_accs + 0];
             rocke_value_t* xd = for_uk.iter_vars[num_accs + 1];
             rocke_value_t* yd = for_uk.iter_vars[num_accs + 2];
+            rocke_value_t* zd = is_3d ? for_uk.iter_vars[num_accs + 3] : NULL;
 
             /* Per-tile uniforms (Python tile_uniforms). */
             rocke_value_t* a_h = rocke_b_mul(b, yd, rec_a_embed_h_coeff);
@@ -4416,6 +5695,20 @@ static rocke_kernel_def_t*
             rocke_value_t* y_lt = rocke_b_cmp_lt(b, y, c_Y);
             rocke_value_t* x_lt = rocke_b_cmp_lt(b, x, c_X);
             uk_w.b_ok = rocke_b_land(b, y_lt, x_lt);
+            if(is_3d)
+            {
+                rocke_value_t* a_d = rocke_b_mul(b, zd, rec_a_embed_d_coeff);
+                uk_dy.do_lo = rocke_b_sub(b, c0, a_d);
+                uk_dy.do_hi = rocke_b_sub(b, c_Do, a_d);
+                rocke_value_t* az = rocke_b_mul(b, zd, a_step_z);
+                uk_dy.a_off = rocke_b_add(b, uk_dy.a_off, az);
+                rocke_value_t* z_mul = rocke_b_mul(b, zd, rec_b_z_stride);
+                rocke_value_t* z = rocke_b_add(b, z_mul, rec_b_z_offset);
+                rocke_value_t* bz = rocke_b_mul(b, z, b_step_z);
+                uk_w.b_off = rocke_b_add(b, uk_w.b_off, bz);
+                rocke_value_t* z_lt = rocke_b_cmp_lt(b, z, c_Z);
+                uk_w.b_ok = rocke_b_land(b, uk_w.b_ok, z_lt);
+            }
 
             /* Every global read of the tile before the first LDS write. */
             rocke_ctl_staged_t a_staged;
@@ -4431,11 +5724,13 @@ static rocke_kernel_def_t*
                                                     w_rsrc,
                                                     NULL,
                                                     &b_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+            _dgrad_store_staged(
+                b, &a_sync_loader, A_smem, &a_staged, presplit, presplit_col_a, gps_a);
+            _dgrad_store_staged(
+                b, &b_sync_loader, B_smem, &b_staged, presplit, presplit_col_b, gps_b);
             rocke_b_sync(b);
 
-            rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 3];
+            rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 4];
             emit_mfma_phase(for_uk.iter_vars, uk_new);
             rocke_b_sync(b);
 
@@ -4451,8 +5746,15 @@ static rocke_kernel_def_t*
             rocke_value_t* ny = rocke_b_add(b, yd, cy);
             uk_new[num_accs + 0] = nk;
             uk_new[num_accs + 1] = nx;
+            if(is_3d)
+            {
+                rocke_value_t* wrap_y = rocke_b_cmp_ge(b, ny, rec_y_dot_slice);
+                ny = rocke_b_select(b, wrap_y, c0, ny);
+                rocke_value_t* cz = rocke_b_select(b, wrap_y, c1, c0);
+                uk_new[num_accs + 3] = rocke_b_add(b, zd, cz);
+            }
             uk_new[num_accs + 2] = ny;
-            rocke_b_scf_yield(b, uk_new, num_accs + 3);
+            rocke_b_scf_yield(b, uk_new, num_accs + n_uk);
         }
         rocke_b_region_leave(b);
 
@@ -4492,6 +5794,8 @@ static rocke_kernel_def_t*
     // ---- accumulator epilogue ----
     rocke_value_t* epi_accs[ROCKE_CONV_MAX_ACCS];
     rocke_conv_apply_accumulator_epilogue(b, &spec->acc_epilogue, final_accs, num_final, epi_accs);
+    if(spec->zero_flag)
+        _emit_dgrad_zero_flag_wait(b, spec, &zf_wait, zf_flags, zf_tok_lo, zf_tok_hi, tid);
 
     // ---- epilogue dispatch ----
     dispatch_dgrad_epilogue(epi_accs, num_final);

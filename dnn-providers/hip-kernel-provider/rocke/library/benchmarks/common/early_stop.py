@@ -260,6 +260,14 @@ class EarlyStop:
 
     def _timed(self, fn, *, warmup: int, iters: int, stream: int) -> float:
         """The reported time of ``fn``, measured with :attr:`timing`."""
+        if self.timing == "kernels":
+            from statistics import median
+
+            from rocke.runtime.kernel_timing import time_launches_kernels
+
+            return median(
+                time_launches_kernels(fn, warmup=warmup, iters=iters, stream=stream)
+            )
         if self.timing == "staged":
             from statistics import median
 

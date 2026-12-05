@@ -236,6 +236,7 @@ def build_implicit_gemm_conv_wgrad_two_stage(
             ws_replicas=spec.ws_replicas,
             reduction="workspace",
             allow_unsplit=False,
+            compute_dtype=spec.data.mma_a,
         )
         spec = dc_replace(spec, split_k=resolved.split_k)
 

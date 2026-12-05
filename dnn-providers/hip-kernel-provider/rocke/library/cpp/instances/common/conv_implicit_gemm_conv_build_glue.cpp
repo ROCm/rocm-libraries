@@ -639,16 +639,55 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         }
     }
 
-    /* smem_alloc A_smem / B_smem with storage_shape(rows) = (rows, row_stride) */
+    /* Python presplit: pre-split TF32 tiles on the register-staged loads only
+     * (async DMA writes LDS without a register stop; the A overrides own their
+     * tile). */
+    ctx->tf32_presplit
+        = rocke_conv_tf32_presplit_applies(ctx->op, ctx->is_wmma, ctx->is_tf32, &ctx->lds_layout)
+          && !spec->async_dma && !(spec->pipeline && strcmp(spec->pipeline, "wavelet") == 0)
+          && !(ctx->ov != NULL && ctx->ov->a_load_override != NULL)
+          && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL);
+    rocke_conv_tf32_presplit_layout(spec->warp_tile_m,
+                                    ctx->block_k,
+                                    ctx->lds_layout.row_stride,
+                                    &ctx->presplit_row,
+                                    &ctx->presplit_col);
+    /* Python gps_a / gps_b: the operand buffers hold pre-split images, which
+     * only the pre-split LDS store consumes. */
+    ctx->gps_a = spec->tf32_global_presplit_a;
+    ctx->gps_b = spec->tf32_global_presplit_b;
+    if((ctx->gps_a || ctx->gps_b) && !ctx->tf32_presplit)
     {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "tf32_global_presplit needs the pre-split LDS tiles of the "
+                        "register-staged loads");
+        return false;
+    }
+
+    /* Python whalo: the W-axis halo K loop stages a taller A tile (its loaded
+     * rows plus one zero row). */
+    ctx->whalo = rocke_conv_fwd_whalo_applies(spec, ctx->arch)
+                 && !(ctx->ov != NULL && ctx->ov->a_load_override != NULL)
+                 && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL)
+                 && !(ctx->ov != NULL && ctx->ov->a_mhw_index_fn != NULL)
+                 && !(ctx->ov != NULL && ctx->ov->m_index_fn != NULL);
+    ctx->whalo_rows = ctx->whalo ? rocke_conv_fwd_whalo_rows(spec) : ctx->block_m;
+
+    /* smem_alloc A_smem / B_smem with storage_shape(rows) = (rows, row_stride);
+     * a pre-split tile is bf16 (rows, 2 * row_stride). */
+    {
+        const rocke_type_t* smem_dtype_a = ctx->tf32_presplit ? rocke_bf16() : ctx->ir_dtype_a;
+        const rocke_type_t* smem_dtype_b = ctx->tf32_presplit ? rocke_bf16() : ctx->ir_dtype_b;
+        const int cols = ctx->tf32_presplit ? ctx->presplit_row : ctx->lds_layout.row_stride;
         int a_shape[2];
         int b_shape[2];
-        a_shape[0] = ctx->block_m;
-        a_shape[1] = ctx->lds_layout.row_stride;
+        a_shape[0] = ctx->whalo ? ctx->whalo_rows + 1 : ctx->block_m;
+        a_shape[1] = cols;
         b_shape[0] = ctx->block_n;
-        b_shape[1] = ctx->lds_layout.row_stride;
-        ctx->A_smem = rocke_b_smem_alloc(b, ctx->ir_dtype_a, a_shape, 2, "A_smem");
-        ctx->B_smem = rocke_b_smem_alloc(b, ctx->ir_dtype_b, b_shape, 2, "B_smem");
+        b_shape[1] = cols;
+        ctx->A_smem = rocke_b_smem_alloc(b, smem_dtype_a, a_shape, 2, "A_smem");
+        ctx->B_smem = rocke_b_smem_alloc(b, smem_dtype_b, b_shape, 2, "B_smem");
 
         /* Only async_dma and unroll_k reach a K-loop that alternates buffers:
          * async_dma takes the SoftwarePipeline branch and unroll_k hand-rolls a
@@ -659,8 +698,8 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         ctx->double_buffer = spec->async_dma || spec->unroll_k;
         if(ctx->double_buffer)
         {
-            ctx->A_smem2 = rocke_b_smem_alloc(b, ctx->ir_dtype_a, a_shape, 2, "A_smem2");
-            ctx->B_smem2 = rocke_b_smem_alloc(b, ctx->ir_dtype_b, b_shape, 2, "B_smem2");
+            ctx->A_smem2 = rocke_b_smem_alloc(b, smem_dtype_a, a_shape, 2, "A_smem2");
+            ctx->B_smem2 = rocke_b_smem_alloc(b, smem_dtype_b, b_shape, 2, "B_smem2");
         }
         else
         {
@@ -673,6 +712,18 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     ctx->mfmas_m = rocke_implicit_gemm_conv_spec_mfmas_per_warp_m(spec);
     ctx->mfmas_n = rocke_implicit_gemm_conv_spec_mfmas_per_warp_n(spec);
     ctx->k_atoms = rocke_implicit_gemm_conv_spec_k_atoms_per_tile_k(spec);
+    /* Python k_pack = _fwd_f32_k_pack(spec, arch) on the MFMA path without an
+     * a_operand_override (which reads A its own way), else 1. */
+    ctx->f32_k_pack = 1;
+    if(!ctx->is_wmma && !(ctx->ov != NULL && ctx->ov->a_operand_override != NULL)
+       && rocke_conv_f32_k_pack_applies(ctx->arch,
+                                        spec->dtype_a,
+                                        spec->dtype_b,
+                                        spec->mma_dtype,
+                                        false,
+                                        spec->wave_size,
+                                        spec->pipeline))
+        ctx->f32_k_pack = rocke_conv_f32_k_pack_degree(&ctx->lds_layout, ctx->k_atoms);
 
     /* ---- accumulators ---- (919-922).
      * acc_init = zero_vec_f32(op.srcs[2].frag_len); accs = [(acc_m{mi}_n{ni}, acc_init)
@@ -896,20 +947,28 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     /* ---- A/B addressing split (Python: the `if split_ab:` block) ----
      * Loop-invariant constants the split descriptors read; every operand is
      * bound to a temporary in Python's left-to-right order. */
-    ctx->split_ab = !ctx->is_pointwise && !spec->problem.is_3d
-                    && !(overrides != NULL && overrides->a_mhw_index_fn != NULL);
+    ctx->split_ab = !ctx->is_pointwise && !(overrides != NULL && overrides->a_mhw_index_fn != NULL);
+    ctx->split_neg_pD = NULL;
+    ctx->split_zstep = NULL;
     if(ctx->split_ab)
     {
         ctx->split_neg_pH = rocke_b_sub(b, ctx->c0, ctx->p_pH);
         ctx->split_neg_pW = rocke_b_sub(b, ctx->c0, ctx->p_pW);
         ctx->split_ystep = rocke_b_mul(b, ctx->p_dH, ctx->p_A_stride_hi);
         ctx->split_xstep = rocke_b_mul(b, ctx->p_dW, ctx->p_A_stride_wi);
+        if(spec->problem.is_3d)
+        {
+            /* 3-D: the same split with a depth term on each side. */
+            ctx->split_neg_pD = rocke_b_sub(b, ctx->c0, ctx->p_pD);
+            ctx->split_zstep = rocke_b_mul(b, ctx->p_dD, ctx->p_A_stride_di);
+        }
         /* Merged: the A channel slab is the merged group's, Gm channels wide. */
         ctx->split_group_base
             = ctx->group_idx != NULL
                   ? rocke_b_mul(b, ctx->group_idx, ctx->merged ? ctx->c_gm : ctx->p_cpg)
                   : NULL;
     }
+    ctx->split_ukd = spec->uniform_k_decode && ctx->split_ab;
 
     /* ---- schedule policy + prologue ---- (1029-1032) */
     ctx->schedule
@@ -1041,13 +1100,23 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv(rocke_ir_builder_t* b,
      *                                  affects schedule hints inside mfma)
      *   else (async)  -> kloop_async  (SoftwarePipeline.run_ping_pong over
      *                                  AsyncTileLoader; no scf.for_iter) */
-    if(spec->unroll_k)
+    if(ctx.whalo)
+        rocke_conv_emit_kloop_whalo(&ctx);
+    if(spec->prefetch_global_regs && spec->unroll_k)
+    {
+        rocke_conv_emit_kloop_prefetch_overlap(&ctx);
+    }
+    else if(spec->unroll_k)
     {
         rocke_conv_emit_kloop_unroll(&ctx);
     }
     else if(spec->pipeline != NULL && strcmp(spec->pipeline, "wavelet") == 0)
     {
         rocke_conv_emit_kloop_wavelet(&ctx);
+    }
+    else if(spec->prefetch_global_regs)
+    {
+        rocke_conv_emit_kloop_prefetch_global_regs(&ctx);
     }
     else if(!ctx.async_dma)
     {

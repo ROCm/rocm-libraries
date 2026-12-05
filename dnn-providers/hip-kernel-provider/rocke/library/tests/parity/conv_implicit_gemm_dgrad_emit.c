@@ -48,7 +48,7 @@ static int make_cfg_tf32(int idx, rocke_dgrad_conv_spec_t* spec, const char** ar
         {"gfx942", 16, 8, 32, 1, "mem", "default", 2}, /* 62: groups=2 */
         {"gfx950", 16, 32, 64, 1, "mem", "default", 1}, /* 63: tap_outer_k + dy_halo */
         {"gfx942", 32, 4, 32, 2, "compv4", "default", 1}, /* 64: uniform_k_decode */
-        {"gfx950", 16, 32, 64, 1, "mem", "default", 1}, /* 65: lds_k_outer, rejected */
+        {"gfx950", 16, 32, 64, 1, "mem", "default", 1}, /* 65: lds_k_outer, read in place */
         {"gfx950", 16, 8, 32, 1, "mem", "default", 1}, /* 66: gfx942's atom, rejected */
     };
     const int i = idx - 57;
@@ -137,6 +137,374 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* 3-D (NDHWC) tilde kernel on gfx950. Keep in lockstep with _3d_spec() in
+ * conv_implicit_gemm_dgrad_emit.py (which lists what each index covers). */
+static int make_cfg_3d(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const struct
+    {
+        int f;
+        int s;
+        int pad;
+        int groups;
+    } cfgs[] = {
+        {3, 1, 1, 1}, /* 71 */
+        {3, 2, 1, 1}, /* 72 */
+        {2, 2, 0, 1}, /* 73 */
+        {3, 1, 1, 2}, /* 74 */
+        {1, 1, 0, 1}, /* 75 */
+        {3, 2, 1, 1}, /* 76 */
+    };
+    const int i = idx - 71;
+    const int f = cfgs[i].f;
+    const int s = cfgs[i].s;
+    const int pad = cfgs[i].pad;
+    const int groups = cfgs[i].groups;
+    spec->problem = rocke_conv_problem_make_3d(
+        1, 8, 8, 8, 32 * groups, 64 * groups, f, f, f, s, s, s, pad, pad, pad, 1, 1, 1);
+    spec->problem.groups = groups;
+    const bool fp32 = idx != 74;
+    if(fp32)
+    {
+        spec->dtype_a = "fp32";
+        spec->dtype_b = "fp32";
+        spec->dtype_d = "fp32";
+    }
+    spec->tile_m = 64;
+    spec->tile_n = 32;
+    spec->tile_k = 32;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = fp32 ? 4 : 16;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 4;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 4;
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 4;
+    spec->uniform_k_decode = (idx == 71 || idx == 73 || idx == 74);
+    switch(idx)
+    {
+    case 72:
+        spec->epilogue = "default";
+        spec->pipeline = "compv3";
+        spec->vector_size_c = 1;
+        break;
+    case 74:
+        spec->lds_k_outer = true;
+        spec->vector_size_a = 8;
+        spec->vector_size_b = 8;
+        spec->vector_size_c = 8;
+        break;
+    case 75:
+        spec->epilogue = "default";
+        spec->vector_size_c = 1;
+        break;
+    case 76:
+        spec->split_k = 2;
+        break;
+    default:
+        break;
+    }
+    *arch = "gfx950";
+    return 0;
+}
+
+/* fp32 on the native fp32 MFMA atoms: the K-packed MFMA phase on gfx950, with
+ * the row pad DgradConvSpec.default_lds_k_pad picks. Keep in lockstep with
+ * _f32_k_pack_spec() in conv_implicit_gemm_dgrad_emit.py (which lists what
+ * each index covers). */
+static int make_cfg_f32_k_pack(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    const int stride = (idx == 78) ? 2 : 1;
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, stride, stride, 1, 1, 1, 1);
+    spec->dtype_a = "fp32";
+    spec->dtype_b = "fp32";
+    spec->dtype_d = "fp32";
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 4;
+    spec->tile_k = 32;
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 4;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 4;
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 77:
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 4;
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+        break;
+    case 78:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->tile_k = 16;
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+        break;
+    case 79:
+        spec->tile_k = 8;
+        spec->pipeline = "compv3";
+        spec->vector_size_a = 2;
+        spec->vector_size_b = 2;
+        break;
+    case 80:
+        *arch = "gfx942";
+        break;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
+/* fp32 storage on gfx950 with the K-outer B tile read in place: TF32 and fp32
+ * math, plus the TF32 M-outer row pad. Mirrors _f32_storage_kouter_spec() in
+ * conv_implicit_gemm_dgrad_emit.py (configs 81-87). */
+static int make_cfg_f32_storage_kouter(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    const bool tf32 = idx == 81 || idx == 82 || idx == 83 || idx >= 87;
+    const int stride = (idx == 82 || idx == 83 || idx == 85 || idx == 89) ? 2 : 1;
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, stride, stride, 1, 1, 1, 1);
+    spec->dtype_a = "fp32";
+    spec->dtype_b = "fp32";
+    spec->dtype_d = "fp32";
+    if(tf32)
+        spec->mma_dtype = "tf32";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 4;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 4;
+    spec->lds_k_outer = idx != 87;
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 81:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        break;
+    case 82:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->tile_k = 64;
+        break;
+    case 83:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->split_k = 2;
+        spec->epilogue = "cshuffle";
+        break;
+    case 84:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 4;
+        spec->tile_k = 32;
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        break;
+    case 85:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->tile_k = 16;
+        break;
+    case 86:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 4;
+        spec->tile_k = 4;
+        spec->warp_m = 1;
+        spec->warp_n = 1;
+        break;
+    case 87:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->tile_k = 64;
+        spec->tap_outer_k = true;
+        break;
+    case 88:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->tap_outer_k = true;
+        spec->pipeline = "compv4";
+        spec->epilogue = "cshuffle";
+        break;
+    case 89:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->tile_k = 64;
+        spec->split_k = 2;
+        spec->epilogue = "cshuffle";
+        break;
+    case 90:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->tile_k = 32;
+        spec->uniform_k_decode = true;
+        spec->pipeline = "compv3";
+        break;
+    default:
+        return -1;
+    }
+    /* 88-90: the default pad, which stages a TF32 K-outer tile pre-split. */
+    if(spec->tile_k >= 16 && idx < 88)
+    {
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+    }
+    if(strcmp(spec->epilogue, "cshuffle") == 0)
+    {
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = spec->split_k > 1 ? 2 : 4;
+    }
+    return 0;
+}
+
+/* The W-axis halo K loop on the K-outer B tiles. Mirrors _whalo_spec() in
+ * conv_implicit_gemm_dgrad_emit.py.
+ *   91: config 71 on TF32 16x16x32 with a K-outer B tile (pre-split tiles)
+ *   92: config 71 with an fp32-storage K-outer B tile and row pad 4 */
+static int make_cfg_3d_whalo(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    if(make_cfg_3d(71, spec, arch) != 0)
+        return -1;
+    spec->lds_k_outer = true;
+    if(idx == 91)
+    {
+        spec->mma_dtype = "tf32";
+        spec->warp_tile_k = 32;
+    }
+    else
+    {
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+    }
+    return 0;
+}
+
+/* TF32 global pre-split operands on every loop that stages pre-split tiles.
+ * Mirrors _gps_spec() in conv_implicit_gemm_dgrad_emit.py.
+ *   93: config 88 (tap-outer loop), both operands
+ *   94: config 88, B only
+ *   95: config 90 (uniform-decode loop), A only
+ *   96: config 89 (plain loop, stride 2, split_k=2), both operands
+ *   97: config 91 (3-D W-axis halo loop), B only
+ *   98: config 91, both operands
+ *   99: config 93 with 2-wide A and 1-wide B loads
+ *  100: config 87 (M-outer B tile, no pre-split tiles) with B: rejected */
+static int make_cfg_gps(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const int base[] = {88, 88, 90, 89, 91, 91, 88, 87};
+    const int from = base[idx - 93];
+    const int rc = from == 91 ? make_cfg_3d_whalo(from, spec, arch)
+                              : make_cfg_f32_storage_kouter(from, spec, arch);
+    if(rc != 0)
+        return rc;
+    spec->tf32_global_presplit_a = idx == 93 || idx == 95 || idx == 96 || idx >= 98;
+    spec->tf32_global_presplit_b = idx != 95;
+    if(idx == 100)
+        spec->tf32_global_presplit_a = false;
+    if(idx == 99)
+    {
+        spec->vector_size_a = 2;
+        spec->vector_size_b = 1;
+    }
+    return 0;
+}
+
+/* zero_flag (the in-kernel dX clear of the atomic split-K kernel). Mirrors
+ * _zf_spec() in conv_implicit_gemm_dgrad_emit.py.
+ *  101: config 83 (TF32, stride 2: tilde records, split_k=2, cshuffle)
+ *  102: config 89 (pre-split TF32, stride 2, split_k=2, cshuffle)
+ *  103: config 84 (fp32, stride 1: the folded record) on the uniform-decode
+ *       loop, groups=2, split_k=4, the atomic default epilogue
+ *  104: config 82 (split_k=1): rejected by both engines */
+static int make_cfg_zf(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const int base[] = {83, 89, 84, 82};
+    const int rc = make_cfg_f32_storage_kouter(base[idx - 101], spec, arch);
+    if(rc != 0)
+        return rc;
+    if(idx == 103)
+    {
+        spec->problem.groups = 2;
+        spec->tap_outer_k = false;
+        spec->uniform_k_decode = true;
+        spec->pipeline = "mem";
+        spec->epilogue = "default";
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 1;
+        spec->split_k = 4;
+    }
+    spec->zero_flag = true;
+    return 0;
+}
+
+/* split_order (the split-slice launch order of the split-K kernel). Mirrors
+ * _sko_spec() in conv_implicit_gemm_dgrad_emit.py.
+ *  105: config 84 (fp32, stride 1: the folded record) on the uniform-decode
+ *       loop, compv4/cshuffle, split_k=8
+ *  106: config 84 grouped (groups=2), split_k=4, mem, the atomic default
+ *       epilogue, with zero_flag
+ *  107: config 84 with tile_k=16 (the 64x64x16 tile), compv3, split_k=16
+ *  108: config 82 (split_k=1): rejected by both engines
+ *  109: config 83 (stride 2: tilde records, no folded record): rejected by
+ *       both engines */
+static int make_cfg_sko(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const int base[] = {84, 84, 84, 82, 83};
+    const int rc = make_cfg_f32_storage_kouter(base[idx - 105], spec, arch);
+    if(rc != 0)
+        return rc;
+    if(idx >= 105 && idx <= 107)
+    {
+        static const int sk[] = {8, 4, 16};
+        spec->tap_outer_k = false;
+        spec->uniform_k_decode = true;
+        spec->split_k = sk[idx - 105];
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 1;
+    }
+    if(idx == 106)
+    {
+        spec->problem.groups = 2;
+        spec->pipeline = "mem";
+        spec->epilogue = "default";
+        spec->zero_flag = true;
+    }
+    if(idx == 107)
+    {
+        spec->tile_k = 16;
+        spec->pipeline = "compv3";
+    }
+    spec->split_order = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -155,6 +523,20 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
+    if(idx >= 71 && idx <= 76)
+        return make_cfg_3d(idx, spec, arch);
+    if(idx >= 77 && idx <= 80)
+        return make_cfg_f32_k_pack(idx, spec, arch);
+    if(idx >= 81 && idx <= 90)
+        return make_cfg_f32_storage_kouter(idx, spec, arch);
+    if(idx >= 91 && idx <= 92)
+        return make_cfg_3d_whalo(idx, spec, arch);
+    if(idx >= 93 && idx <= 100)
+        return make_cfg_gps(idx, spec, arch);
+    if(idx >= 101 && idx <= 104)
+        return make_cfg_zf(idx, spec, arch);
+    if(idx >= 105 && idx <= 109)
+        return make_cfg_sko(idx, spec, arch);
 
     switch(idx)
     {

@@ -96,13 +96,13 @@ bool rocke_fwd_split_k_reduce_is_valid_spec(const rocke_fwd_split_k_reduce_spec_
     if(dtype_d == NULL)
     {
         if(reason && reason_cap > 0)
-            snprintf(reason, reason_cap, "dtype_d must be fp16 or bf16 (got None)");
+            snprintf(reason, reason_cap, "dtype_d must be fp16, bf16 or fp32 (got None)");
         return false;
     }
-    if(strcmp(dtype_d, "fp16") != 0 && strcmp(dtype_d, "bf16") != 0)
+    if(strcmp(dtype_d, "fp16") != 0 && strcmp(dtype_d, "bf16") != 0 && strcmp(dtype_d, "fp32") != 0)
     {
         if(reason && reason_cap > 0)
-            snprintf(reason, reason_cap, "dtype_d must be fp16 or bf16 (got %s)", dtype_d);
+            snprintf(reason, reason_cap, "dtype_d must be fp16, bf16 or fp32 (got %s)", dtype_d);
         return false;
     }
     if(spec->degree < 0)
@@ -165,8 +165,10 @@ rocke_kernel_def_t* rocke_build_conv_fwd_split_k_reduce(rocke_ir_builder_t* b,
 
     rocke_value_t* ws_ptr
         = rocke_b_param(b, "ws_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &ro);
-    rocke_value_t* d_ptr = rocke_b_param(
-        b, "d_ptr", rocke_ptr_type(b, rocke_b_io_ir_type(b, dtype_d), "global"), &wo);
+    /* Python _d_ir_type: fp32 as is, the 16-bit outputs via io_ir_type. */
+    const bool d_f32 = strcmp(dtype_d, "fp32") == 0;
+    const rocke_type_t* d_ty = d_f32 ? rocke_f32() : rocke_b_io_ir_type(b, dtype_d);
+    rocke_value_t* d_ptr = rocke_b_param(b, "d_ptr", rocke_ptr_type(b, d_ty, "global"), &wo);
     rocke_value_t* elems = rocke_b_param(b, "elems", rocke_i32(), NULL);
     rocke_b_param(b, "ws_bytes", rocke_i32(), NULL); /* ABI boundary */
     rocke_b_param(b, "d_bytes", rocke_i32(), NULL); /* ABI boundary */
@@ -250,7 +252,16 @@ rocke_kernel_def_t* rocke_build_conv_fwd_split_k_reduce(rocke_ir_builder_t* b,
         for(int i = 0; i < vec; ++i)
             total[i] = loop.op->results[i];
     }
-    if(vec == 1)
+    if(d_f32)
+    {
+        /* The fold is already in the output dtype: store it as is. */
+        if(vec == 1)
+            rocke_b_global_store(b, d_ptr, idx, total[0], 1);
+        else
+            rocke_b_global_store_vN(
+                b, d_ptr, idx, rocke_b_vec_pack(b, total, vec, rocke_f32()), vec, 0);
+    }
+    else if(vec == 1)
     {
         rocke_b_store_scalar_from_f32(b, d_ptr, idx, total[0], dtype_d);
     }

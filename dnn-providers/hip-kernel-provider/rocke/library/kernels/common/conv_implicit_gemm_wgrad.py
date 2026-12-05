@@ -84,9 +84,10 @@ When ``split_k == 1`` the kernel writes ``dW`` normally (no atomics).
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace as dc_replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
+    BF16,
     F16,
     F32,
     I32,
@@ -99,6 +100,7 @@ from rocke.core.ir import (
 from rocke.helpers.atoms import MfmaAtom, mfma_atom
 from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
 from rocke.helpers.geometry import WarpGrid
+from rocke.helpers.io import concat_tree
 from rocke.helpers.layouts import LdsLayout
 from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
@@ -126,6 +128,9 @@ from kernels.common._conv_implicit_gemm_common import (
     _TF32_LDS_LOAD_MAX,
     _load_mma_operand,
     _mfma_issues_per_mma,
+    _to_mma_operand,
+    _emit_tf32_presplit_mma,
+    _tf32_presplit_store,
     _tf32_conv_spec_reason,
     emit_param_block,
     make_a_descriptor,
@@ -133,6 +138,7 @@ from kernels.common._conv_implicit_gemm_common import (
     make_b_descriptor_dynamic,
     spatial_unmerge_dynamic,
     vector_width_reason,
+    magic_divmod,
 )
 
 
@@ -156,6 +162,35 @@ def _wg_K(p: ConvProblem) -> int:
     """Wgrad GEMM-K (reduction): output spatial positions."""
     base = p.N * p.Ho * p.Wo
     return base * p.Do if p.is_3d else base
+
+
+# Longest reduction one CTA may accumulate into a dW element, by (arch, MMA
+# compute dtype). An implicit-GEMM wgrad CTA sums its whole K slice -- all of
+# wg_K = N*[Do*]Ho*Wo unsplit, wg_K / split_k per slice -- into one fp32
+# accumulator per output element, and the rounding error of that chain grows
+# about linearly with its length. Measured on gfx950 TF32 (bf16x3) K-outer
+# wgrad with U(-1, 1) data (three 3-D problems with wg_K = 8192000, four seeds
+# each, every split-K degree 1..32), the worst peak-normalised error
+# max|dW - ref| / max|ref| per slice length was 3.0e-4 at 8.2M, 1.7e-4 at
+# 4.1M, 8.6e-5 at 2M and 5.4e-5 at 1M: about 1e-5 + 4.3e-11 per element, so
+# a slice of 2.5M or more can fail the 1e-4 TF32 verify bound. The limit
+# keeps the worst measured error near half the bound. fp32 math (16x16x4 fp32
+# MFMA) measured 7.2e-5 unsplit at 8.2M against its 1e-3 bound, and native
+# TF32 (gfx942) verifies against 2**-8, so neither has a limit.
+WGRAD_MAX_SLICE_K: Dict[Tuple[str, str], int] = {("gfx950", "tf32"): 1 << 20}
+
+
+def wgrad_accuracy_min_split_k(wg_K: int, arch: str, compute_dtype: str) -> int:
+    """Smallest split-K degree that keeps an implicit-GEMM wgrad accurate.
+
+    ``ceil(wg_K / limit)`` for an (arch, compute dtype) with a
+    :data:`WGRAD_MAX_SLICE_K` entry, else 1. A slice is ``wg_K / split_k``
+    rounded up to whole K tiles, so it may pass the limit by under one tile.
+    """
+    limit = WGRAD_MAX_SLICE_K.get((arch, compute_dtype))
+    if limit is None or wg_K <= limit:
+        return 1
+    return -(-wg_K // limit)
 
 
 def wgrad_atomic_store_vec(
@@ -586,6 +621,78 @@ class WgradConvSpec:
     # byte-identical IR and keeps its kernel name.
     prefetch_global_regs: bool = False
 
+    # Decode the reduction index per K tile instead of per loaded row: the
+    # tile base k0 is uniform, so its (n, [do,] ho, wo) digits come from
+    # scalar divisions, and every row of the tile lies on k0's output row or
+    # the next one (one compare picks which). Each load offset is then a
+    # uniform part plus a loop-invariant lane part -- no per-row division or
+    # vector multiply in the K loop. Requires Wo >= tile_k (a K tile spans at
+    # most one wo carry): the binary is shape-generic, so the problems it
+    # serves are filtered by that rule (validate() checks the spec's own
+    # problem). Non-pointwise, ungrouped-merge, wave64, synchronous K loops.
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name. Tagged ``ukd``.
+    uniform_k_decode: bool = False
+
+    # XCD-contiguous tile walk. The hardware hands workgroups to the XCDs
+    # round-robin in launch order (blockIdx.x fastest), and each XCD has its
+    # own L2, so the N tiles of one K slice -- which read the same dY rows and
+    # overlapping X rows -- land on different XCDs and every XCD refetches
+    # them. With the flag the flat (x, y, z) launch id is remapped so each XCD
+    # walks one contiguous range of (z, m, n) tiles (helpers.grid.xcd_remap,
+    # mode "contiguous"), and the tile and the K slice / group are decoded
+    # from the remapped id. A pure permutation of the tiles: the result is the
+    # plain kernel's. Targets in _WGRAD_XCD_TILE_ORDER_ARCHES only; rejected
+    # with stream-K (its own 1-D walk) and chiplet_swizzle (another remap).
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name. Tagged ``xcd``.
+    xcd_tile_order: bool = False
+    # In-kernel dW clear for the atomic split-K kernel (no separate memset).
+    # K slice 0 of every output tile stores zeros over the tile, releases them
+    # and sets the tile's ready word pair in ``zf_flags`` to the launch token
+    # (``zf_tok_lo``, ``zf_tok_hi``); the other slices wait for that pair
+    # before their atomics. The words need no clearing: the caller passes a
+    # token that differs from the previous launch's on the same buffer (see
+    # :func:`wgrad_zero_flag_workspace_nbytes`). Slice 0 of a tile precedes its
+    # other slices in launch order and waits on nothing, so the waits always
+    # complete. The launch contract (buffer size, unique tokens, no graph
+    # replay, one launch in flight, dispatch order) is :class:`ZeroFlagBuffer`. fp32 dW (fp32 / TF32) on MFMA targets; rejected with
+    # two-stage, stream-K, group merging and the tile remaps.
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name. Tagged ``zf``.
+    zero_flag: bool = False
+    # TF32 global pre-split, per GEMM operand (A = dY, B = X). When set, the
+    # operand's buffer is not the fp32 tensor but its pre-split image
+    # (``kernels.common.conv_tf32_presplit``: per chunk of the loader's vector
+    # width, the bf16 ``big`` halves then the ``small`` halves, in the fp32
+    # chunk's own bytes), written by the pre-pass ahead of this kernel. The
+    # pre-split K-outer LDS store (:func:`_wgrad_tf32_presplit`) then takes the
+    # two halves straight from the loaded vector instead of splitting it: same
+    # values, same MFMA order, so the result is bit-for-bit the in-kernel
+    # split's. Both wgrad operands are activations: each dY element is split
+    # once per N tile and each X element once per filter tap and M tile in the
+    # kernel, against once per launch in the pre-pass (about 8 bytes of DRAM
+    # traffic per element). The caller owns the workspace and the pre-pass
+    # (``tf32_global_presplit_groups`` gives each image's chunk width).
+    # Default False: strictly additive; tagged ``gpsa`` / ``gpsb``.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
+    # Zero-halo X image (B operand). The X buffer is not the [N, D, H, W, C]
+    # tensor but a copy zero-padded by the problem's own pads on every spatial
+    # axis ([N, D + 2 pD, H + 2 pH, W + 2 pW, C]; the TF32 pre-split image when
+    # ``tf32_global_presplit_b`` is also set), written by the halo pre-pass
+    # ahead of this kernel. The caller launches the kernel on the haloed
+    # problem (its input extents and strides, pads 0; the output extents are
+    # unchanged), so every tap read of a valid output row is inside the image
+    # and the uniform-decode loader needs no per-element bounds mask: the
+    # coordinates past the reduction range or the N tile fall outside the
+    # buffer (read zero) or into columns that are never stored. Requires
+    # ``uniform_k_decode``. Default False: strictly additive; tagged ``hlo``.
+    x_halo_image: bool = False
+
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
     chiplet_num_xcds: int = 8
@@ -811,6 +918,13 @@ class WgradConvSpec:
                 "rpf": self.register_prefetch,
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
+                # A different load-address decode; only tagged when set.
+                "ukd": self.uniform_k_decode,
+                # A different tile walk; only tagged when set.
+                "xcd": self.xcd_tile_order,
+                # A different prologue and epilogue and three more kernargs;
+                # only tagged when set.
+                "zf": self.zero_flag,
                 # Stream-K changes the grid decode, the K ranges and the
                 # epilogue, and the launch mode and the reduction both change
                 # the emitted body. The CTA pool does not: like the split-K
@@ -819,6 +933,9 @@ class WgradConvSpec:
                 "skpers": self.streamk == "persistent",
                 f"skr{self.streamk_reduction}": self.streamk != "off"
                 and self.streamk_reduction != "linear",
+                "gpsa": self.tf32_global_presplit_a,
+                "gpsb": self.tf32_global_presplit_b,
+                "hlo": self.x_halo_image,
                 # The name carries no dtype, and on gfx950 the TF32 and BF16
                 # atoms share a shape tag (a32x32x16), so without this a TF32
                 # kernel could collide with a BF16 one in the compile cache.
@@ -949,7 +1066,29 @@ class WgradConvSpec:
                 "global->LDS load needs a stride-1 reduction axis, which wgrad "
                 "only has once the tile is stored K-outer"
             )
-        if self.lds_k_outer:
+        if self.lds_k_outer and _kouter_plain_read(self):
+            # fp32 storage reads its K-outer fragments in place down k (one
+            # element per lane for the fp32 atoms, eight for the gfx950 TF32
+            # atoms): no transpose read is involved. wave64 MFMA only.
+            if self.wave_size != 64 or (
+                self.warp_tile_m,
+                self.warp_tile_n,
+                self.warp_tile_k,
+            ) not in (_KOUTER_TF32_ATOMS if self.data.is_tf32 else _KOUTER_FP32_ATOMS):
+                raise ValueError(
+                    "lds_k_outer with fp32 A/B requires a wave64 MFMA atom in "
+                    f"{sorted(_KOUTER_FP32_ATOMS)} (fp32) or "
+                    f"{sorted(_KOUTER_TF32_ATOMS)} (tf32); got "
+                    f"{self.warp_tile_m}x{self.warp_tile_n}x{self.warp_tile_k} "
+                    f"on wave{self.wave_size}"
+                )
+            if self.lds_k_pad is not None:
+                raise ValueError(
+                    "lds_k_outer does not honour an explicit lds_k_pad: the "
+                    "K-outer row stride is fixed by the bank analysis, not by "
+                    f"the layout; got lds_k_pad={self.lds_k_pad}"
+                )
+        elif self.lds_k_outer:
             # The transpose read is a 16-bit-lane instruction in both regimes.
             # wave64 (gfx950, ds_read_b64_tr_b16): the fragment formula is
             # derived per 16-lane group over a 16- or 32-wide atom edge and
@@ -1012,6 +1151,21 @@ class WgradConvSpec:
         _pgr_why = _prefetch_global_regs_conflict(self)
         if _pgr_why:
             raise ValueError(_pgr_why)
+        _ukd_why = _uniform_k_decode_conflict(self)
+        if _ukd_why:
+            raise ValueError(_ukd_why)
+        _xcd_why = _xcd_tile_order_conflict(self)
+        if _xcd_why:
+            raise ValueError(_xcd_why)
+        _zf_why = _zero_flag_conflict(self)
+        if _zf_why:
+            raise ValueError(_zf_why)
+        _gps_why = _wgrad_tf32_global_presplit_reason(self)
+        if _gps_why:
+            raise ValueError(_gps_why)
+        _hlo_why = _wgrad_x_halo_reason(self)
+        if _hlo_why:
+            raise ValueError(_hlo_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1082,6 +1236,8 @@ class WgradConvSpec:
         warp_tile_m: int,
         warp_tile_n: int,
         wave_size: int = 64,
+        warp_tile_k: Optional[int] = None,
+        tf32: bool = False,
     ) -> bool:
         """Whether a wgrad spec should default to the K-outer LDS layout.
 
@@ -1105,8 +1261,16 @@ class WgradConvSpec:
         own copies.
 
         ``dtype_a`` / ``dtype_b`` are the *storage* dtypes
-        (``spec.data.dtype_a``), not the MMA dtype. A TF32 spec stores fp32,
-        so it gets ``False`` -- which is also the only layout it can build.
+        (``spec.data.dtype_a``), not the MMA dtype; a TF32 caller passes
+        ``"fp32"`` and ``tf32=True``.
+
+        fp32 storage on gfx950: the K-outer tile needs no transpose read --
+        each fragment is read in place down ``k``, one element per read (one
+        in all for the fp32 atoms, eight for the TF32 BF16x3 atoms) -- while
+        the M-outer tile scatters every global vector into single-dword LDS
+        writes whose row stride bank-conflicts. Turned on for the atoms of
+        the math in use (``tf32`` picks the TF32 ones), which ``warp_tile_k``
+        names; without it the answer for fp32 storage stays ``False``.
         """
         # Mirrors the validate() gate: a 16-bit wave64 transpose read over a
         # 16- or 32-wide atom edge, which today is gfx950 only.
@@ -1114,6 +1278,12 @@ class WgradConvSpec:
             return False
         if wave_size != _LDS_K_OUTER_ARCH_WAVE[arch]:
             return False
+        if dtype_a == "fp32" and dtype_b == "fp32":
+            atoms = _KOUTER_TF32_ATOMS if tf32 else _KOUTER_FP32_ATOMS
+            return (
+                arch == _LDS_K_OUTER_ARCH
+                and (warp_tile_m, warp_tile_n, warp_tile_k) in atoms
+            )
         if dtype_a not in ("bf16", "fp16") or dtype_b not in ("bf16", "fp16"):
             return False
         if wave_size == 32:
@@ -1301,7 +1471,9 @@ _LDS_B64_CONFLICT_PERIOD_32 = frozenset({"gfx942"})
 def _wgrad_tf32_reason(spec: "WgradConvSpec", arch: Optional[str] = None) -> str:
     """The shared TF32 gate (:func:`_tf32_conv_spec_reason`) for wgrad, whose
     direct global->LDS load (``async_dma``) needs the K-outer tile."""
-    return _tf32_conv_spec_reason(spec, arch, async_needs_k_outer=True)
+    return _tf32_conv_spec_reason(
+        spec, arch, async_needs_k_outer=True, k_outer_plain_read=True
+    )
 
 
 def _prefetch_addr_conflict(spec: "WgradConvSpec") -> str:
@@ -1351,11 +1523,12 @@ def _register_prefetch_conflict(spec: "WgradConvSpec") -> str:
 def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
     """Why ``spec.prefetch_global_regs`` cannot be honoured, or ``""`` if it can.
 
-    The flag rewrites the plain single-buffer synchronous K loop. The
-    async_dma ping-pong, the unroll_k double-buffered loop and the
-    prefetch_addr carried-offset loop are separate bodies that never reach
-    it, so accepting the flag there would only rename a kernel whose code it
-    does not change. Shared by ``validate`` and ``is_valid_wgrad_spec`` so the
+    The flag rewrites the plain single-buffer synchronous K loop; together
+    with ``unroll_k`` it builds the overlapped two-buffer loop instead (the
+    next tile's loads, and its LDS stores between the MFMAs of this one). The
+    async_dma ping-pong and the prefetch_addr carried-offset loop are
+    separate bodies that never reach it, so accepting the flag there would
+    only rename a kernel whose code it does not change. Shared by ``validate`` and ``is_valid_wgrad_spec`` so the
     hard and soft gates cannot drift apart.
     """
     if not spec.prefetch_global_regs:
@@ -1364,11 +1537,6 @@ def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
         return (
             "prefetch_global_regs is not supported with async_dma: the direct "
             "global->LDS ping-pong has its own K loop"
-        )
-    if spec.unroll_k:
-        return (
-            "prefetch_global_regs is not supported with unroll_k: the double-buffered "
-            "K loop has its own prefetch"
         )
     if spec.prefetch_addr:
         return (
@@ -1385,6 +1553,287 @@ def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
                     f"needs {n} (use a wider vector or a smaller tile)"
                 )
     return ""
+
+
+def wgrad_uniform_k_decode_problem_reason(tile_k: int, problem) -> Optional[str]:
+    """Why a ``uniform_k_decode`` wgrad kernel of K tile ``tile_k`` cannot serve
+    ``problem``, or ``None``.
+
+    The per-tile decode lets a K tile cross at most one output row: every row
+    of a tile sits on the tile base's output row or the next one, so the
+    problem needs ``Wo >= tile_k``. A narrower output would map rows two or
+    more apart onto the next row (a wrong dW), and under ``x_halo_image`` the
+    loader has no bounds mask left to contain the wrong address. The binary
+    takes N and the extents as kernargs, so the check runs against the problem
+    actually launched, at every place that admits a kernel to a problem:
+    :meth:`WgradConvSpec.validate` and :func:`is_valid_wgrad_spec` (the spec's
+    own problem), :func:`kernels.conv.kernel_identity.identity_supports_problem`
+    (a cached binary against a request) and the launch plan of the benchmark
+    (``_cached_bind``). The C++ mirror is
+    ``rocke_wgrad_uniform_k_decode_serves``.
+
+    A K tile that crosses a batch boundary needs no extra rule: the next row
+    of the last output row of image n is the first row of image n + 1, which
+    the ``n`` carry of the tile decode (and, with ``x_halo_image``, the
+    ``ho`` / ``do`` carry steps) addresses.
+    """
+    wo = int(problem.Wo)
+    if wo < tile_k:
+        return f"uniform_k_decode needs Wo >= tile_k; Wo={wo}, tile_k={tile_k}"
+    return None
+
+
+def _uniform_k_decode_conflict(spec: "WgradConvSpec") -> str:
+    """Why ``spec.uniform_k_decode`` cannot be honoured, or ``""`` if it can.
+
+    The per-tile decode replaces the implicit-GEMM dY / X descriptors of the
+    synchronous wave64 loaders. The pointwise flat addressing, the group-merged
+    channel decode, stream-K's per-item K ranges and the async loaders do not
+    take those descriptors, so the flag would only rename their kernels. A K
+    tile may cross at most one output row, so the problem needs Wo >= tile_k.
+    Shared by ``validate`` and ``is_valid_wgrad_spec``.
+    """
+    if not spec.uniform_k_decode:
+        return ""
+    if spec.problem.is_pointwise:
+        return "uniform_k_decode does not apply to the pointwise flat addressing"
+    if spec.group_merge > 1:
+        return "uniform_k_decode is not supported with group_merge > 1"
+    if spec.streamk != "off":
+        return "uniform_k_decode is not supported with stream-K"
+    if spec.async_dma:
+        return "uniform_k_decode is not supported with async_dma"
+    if spec.wave_size != 64:
+        return "uniform_k_decode is implemented for the wave64 MFMA loaders only"
+    return wgrad_uniform_k_decode_problem_reason(spec.tile_k, spec.problem) or ""
+
+
+# Targets whose wgrad kernels can walk their tiles XCD-contiguous
+# (WgradConvSpec.xcd_tile_order), and the XCD count of each. Evaluated on
+# gfx950 only. Mirrors ROCKE_WGRAD_XCD_TILE_ORDER_ARCH.
+_WGRAD_XCD_TILE_ORDER_ARCHES = {"gfx950": 8}
+
+
+def _xcd_tile_order_conflict(spec: "WgradConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.xcd_tile_order`` cannot be honoured, or ``""`` if it can.
+
+    ``validate`` calls it arch-free, ``is_valid_wgrad_spec`` with the arch.
+    """
+    if not spec.xcd_tile_order:
+        return ""
+    if spec.streamk != "off":
+        return "xcd_tile_order is not supported with stream-K (its own tile walk)"
+    if spec.chiplet_swizzle:
+        return "xcd_tile_order and chiplet_swizzle both remap the tile grid"
+    if arch is not None and arch not in _WGRAD_XCD_TILE_ORDER_ARCHES:
+        return f"xcd_tile_order is evaluated on {sorted(_WGRAD_XCD_TILE_ORDER_ARCHES)} only"
+    return ""
+
+
+def _zero_flag_conflict(spec: "WgradConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.zero_flag`` cannot be honoured, or ``""`` if it can.
+
+    ``validate`` calls it arch-free, ``is_valid_wgrad_spec`` with the arch.
+    """
+    if not spec.zero_flag:
+        return ""
+    if spec.split_k == 1:
+        return "zero_flag clears dW for the atomic split-K reduction; split_k is 1"
+    if spec.two_stage:
+        return "zero_flag is the atomic split-K reduction; two_stage folds a workspace"
+    if spec.streamk != "off":
+        return "zero_flag is not supported with stream-K"
+    if spec.data.dtype_d != "fp32":
+        return f"zero_flag needs an fp32 dW (got dtype_d={spec.data.dtype_d!r})"
+    if spec.group_merge > 1:
+        return "zero_flag is not supported with group_merge"
+    if spec.xcd_tile_order or spec.chiplet_swizzle:
+        return (
+            "zero_flag needs the plain launch order: slice 0 of a tile must "
+            "precede the slices that wait for it"
+        )
+    if spec.wave_size != 64 or (
+        arch is not None and arch not in _WGRAD_ZERO_FLAG_ARCHES
+    ):
+        return f"zero_flag is evaluated on {sorted(_WGRAD_ZERO_FLAG_ARCHES)} (wave64 MFMA) only"
+    return ""
+
+
+# Targets whose split-K wgrad kernels can clear dW in-kernel
+# (WgradConvSpec.zero_flag). Mirrors ROCKE_WGRAD_ZERO_FLAG_ARCH.
+_WGRAD_ZERO_FLAG_ARCHES = ("gfx950",)
+
+
+def wgrad_zero_flag_workspace_nbytes(problem, tile_m: int, tile_n: int) -> int:
+    """Bytes of the ``zf_flags`` buffer of a ``zero_flag`` kernel.
+
+    One pair of i32 ready words per output tile, ``(group, m tile, n tile)``
+    with the N tile fastest. The buffer is never cleared: a launch passes a
+    token pair ``(zf_tok_lo, zf_tok_hi)`` that differs from the pair of the
+    previous launch on the same buffer, and slice 0 of each tile writes it
+    after clearing the tile. A waiting slice proceeds once both words hold
+    the launch's pair, so stale words from any earlier launch never match;
+    an unrelated value matches only if it equals the 64-bit pair (pick the
+    high word at random per process so that no data pattern lands on it).
+    """
+    return (
+        max(1, problem.groups)
+        * -(-_wg_M(problem) // tile_m)
+        * -(-_wg_N(problem) // tile_n)
+        * 8
+    )
+
+
+class ZeroFlagLaunchRefused(RuntimeError):
+    """A ``zero_flag`` launch the handshake cannot make safe (see
+    :class:`ZeroFlagBuffer`): a graph capture, or a second stream."""
+
+
+_ZF_MASK64 = (1 << 64) - 1
+
+
+class ZeroFlagTokenCounter:
+    """Monotonic 64-bit launch-token counter of one ready-word buffer.
+
+    A token is the pair ``(zf_tok_lo, zf_tok_hi)`` = the low and high words of
+    the counter value. Every :meth:`take` advances the counter, so no two
+    tokens drawn from one counter are equal until it wraps after 2**64 draws,
+    and consecutive launches on the buffer always differ -- the property the
+    handshake needs: a waiting slice proceeds once both ready words equal the
+    launch's token, so a word left by the previous launch must never match.
+    The start is random (and never zero), so a buffer that holds some data
+    pattern, or words of another process, does not match the first token
+    either, save by a 2**-64 coincidence. Thread-safe.
+    """
+
+    def __init__(self) -> None:
+        import secrets
+        import threading
+
+        self._lock = threading.Lock()
+        self._value = secrets.randbits(64) | (1 << 32)
+
+    def take(self, n: int = 1) -> List[Dict[str, int]]:
+        def _i32(v: int) -> int:
+            v &= 0xFFFFFFFF
+            return v - (1 << 32) if v >= (1 << 31) else v
+
+        out = []
+        with self._lock:
+            for _ in range(n):
+                self._value = (self._value + 1) & _ZF_MASK64 or 1
+                out.append(
+                    {
+                        "zf_tok_lo": _i32(self._value),
+                        "zf_tok_hi": _i32(self._value >> 32),
+                    }
+                )
+        return out
+
+
+class ZeroFlagBuffer:
+    """The ready words (``zf_flags``) of ``zero_flag`` launches, with the
+    launch contract the in-kernel handshake rests on.
+
+    The kernel treats ``zf_flags[w] == token`` as proof that slice 0 of the
+    tile has stored its zeros. That holds only if:
+
+    1. **Size.** The buffer holds one pair of i32 words per output tile
+       (:func:`wgrad_zero_flag_workspace_nbytes`, 8 bytes; at least two words
+       per tile). A smaller buffer makes tiles share or overrun words:
+       ``__init__`` refuses it.
+    2. **Unique tokens.** Every launch on the buffer carries a token that
+       differs from the previous launch's: :meth:`tokens` draws them from the
+       buffer's own monotonic 64-bit counter (:class:`ZeroFlagTokenCounter`).
+       A launch that replays an earlier token -- a captured graph replayed
+       with frozen kernargs, a packed argument buffer launched twice in a
+       row -- lets the waiting slices see the previous launch's words, skip
+       the wait and run their atomics before or during slice 0's zero stores:
+       partial sums are lost silently. Pre-packed launches are safe only if
+       they alternate between at least two distinct tokens on one stream.
+       :meth:`check_launch` refuses a launch on a stream that is being
+       captured.
+    3. **One launch in flight.** Two launches in flight at once must not
+       share the buffer (the later token overwrites the earlier one before
+       its waiters read it: a hang). The buffer is bound to the first stream
+       it is launched on and :meth:`check_launch` refuses any other.
+    4. **Dispatch order.** Slice 0 of a tile has a lower linear workgroup id
+       than the tile's other slices and waits on nothing; the waiters only
+       spin. Forward progress needs the hardware to dispatch workgroups in
+       increasing id order on each XCD, not co-residency. This is why the
+       tile remaps (``xcd_tile_order``, ``chiplet_swizzle``), stream-K and
+       group merging are refused (:func:`_zero_flag_conflict`).
+    """
+
+    def __init__(self, ptr, nbytes: int, required_nbytes: int) -> None:
+        if required_nbytes < 8 or required_nbytes % 8:
+            raise ValueError(
+                f"zero_flag ready-word buffer needs two i32 words per tile; the "
+                f"launch asks for {required_nbytes} bytes"
+            )
+        if nbytes < required_nbytes or nbytes % 4:
+            raise ValueError(
+                f"zero_flag ready-word buffer holds {nbytes} bytes; the launch's "
+                f"tiles need {required_nbytes} (two i32 words per tile)"
+            )
+        self.ptr = ptr
+        self.nbytes = nbytes
+        self.required_nbytes = required_nbytes
+        self._counter = ZeroFlagTokenCounter()
+        self._stream = None
+
+    def tokens(self, n: int = 1) -> List[Dict[str, int]]:
+        """``n`` fresh launch tokens for this buffer."""
+        return self._counter.take(n)
+
+    def check_launch(self, stream, capturing: bool = False) -> None:
+        """Refuse a launch the handshake cannot make safe: on a stream that is
+        being captured into a graph (``capturing``), or on another stream than
+        the one the buffer was first launched on."""
+        if capturing:
+            raise ZeroFlagLaunchRefused(
+                "zero_flag launch on a stream that is being captured: a replay "
+                "reuses the captured token, so the waiting slices could run "
+                "their atomics before the clear; launch it outside the capture"
+            )
+        if self._stream is None:
+            self._stream = stream
+        elif self._stream != stream:
+            raise ZeroFlagLaunchRefused(
+                "zero_flag ready words are bound to one stream; a launch on "
+                "another stream could be in flight with the first one and "
+                "overwrite its token"
+            )
+
+
+_PROCESS_ZF_COUNTER: Optional[ZeroFlagTokenCounter] = None
+
+
+def zero_flag_tokens(
+    n: int, buffer: Optional[ZeroFlagBuffer] = None
+) -> List[Dict[str, int]]:
+    """``n`` launch tokens for ``zero_flag`` kernels: ``zf_tok_lo`` / ``zf_tok_hi``.
+
+    With a ``buffer`` the tokens come from that buffer's own counter
+    (:meth:`ZeroFlagBuffer.tokens`), the form every launch helper uses; without
+    one they come from a process-wide :class:`ZeroFlagTokenCounter`, which also
+    never repeats a token within the process. Both are signed i32 kernargs.
+
+    Callers must draw a token for every launch: a launch that replays an
+    earlier launch's token on the same ready words (a captured graph replayed
+    with frozen kernargs, one packed argument buffer launched twice in a row)
+    lets the waiting slices skip the wait and race the clear. And two
+    launches in flight at the same time must not share a ready-word buffer:
+    the later token can overwrite the earlier one before its waiters read it.
+    See :class:`ZeroFlagBuffer` for the whole contract.
+    Shared by the wgrad and dgrad (DgradConvSpec.zero_flag) kernels.
+    """
+    global _PROCESS_ZF_COUNTER
+    if buffer is not None:
+        return buffer.tokens(n)
+    if _PROCESS_ZF_COUNTER is None:
+        _PROCESS_ZF_COUNTER = ZeroFlagTokenCounter()
+    return _PROCESS_ZF_COUNTER.take(n)
 
 
 # The register-prefetch loop carries every global load of the next tile as a
@@ -1537,14 +1986,243 @@ def wgrad_wmma_split_k_available(arch: str) -> bool:
 
 
 def _kouter_pad(spec: "WgradConvSpec") -> int:
-    """Row pad (elements) of the K-outer LDS tile.
+    """Row pad (elements) of the 16-bit K-outer LDS tile.
 
     8 spreads the transpose read's row groups across banks (see the builder).
     The gfx9 direct load (``buffer_load_lds``) deposits lane-contiguous packed
     bytes and cannot skip a pad, so its async path uses 0. The gfx1250 async
     copy writes a per-lane LDS address and keeps the bank-friendly pad.
+    The fp32 K-outer tile takes its pads from :func:`_kouter_fp32_pad`.
     """
     return 0 if spec.async_dma and spec.wave_size == 64 else 8
+
+
+# fp32 MFMA atoms (m, n, k) whose A/B fragment is one element per lane, so a
+# K-outer tile feeds them with a plain read at (k, free).
+_KOUTER_FP32_ATOMS = frozenset({(16, 16, 4), (32, 32, 2)})
+# The gfx950 TF32 (BF16x3) atoms: fp32 fragments of 8 along k, read on a
+# K-outer tile as 8 single-element reads.
+_KOUTER_TF32_ATOMS = frozenset({(32, 32, 16), (16, 16, 32)})
+
+
+def _kouter_plain_read(spec: "WgradConvSpec") -> bool:
+    """Whether a K-outer spec reads its fragments without a transpose.
+
+    True for fp32 storage (fp32 or TF32 math): the fragment is read in place
+    down ``k`` at its free-axis column -- one read for the one-element fp32
+    atoms, one per element for the TF32 atoms. The 16-bit K-outer tile needs
+    the transpose read instead.
+    """
+    return spec.data.dtype_a == "fp32" and spec.data.dtype_b == "fp32"
+
+
+def _kouter_storage_pad(spec: "WgradConvSpec", tile_mn: int, warp_tile_mn: int) -> int:
+    """Row pad of an fp32-storage K-outer tile: :func:`_kouter_fp32_pad` for
+    fp32 math, 0 for TF32 read in place (its 8-row fragments meet every
+    stride alike), and for the pre-split TF32 tile (:func:`_wgrad_tf32_presplit`)
+    the transpose read's pad (:data:`_PRESPLIT_KOUTER_PAD`)."""
+    if _wgrad_tf32_presplit(spec):
+        return _PRESPLIT_KOUTER_PAD
+    return 0 if spec.data.is_tf32 else _kouter_fp32_pad(tile_mn, warp_tile_mn)
+
+
+# Row pad (fp32 elements) of the pre-split TF32 K-outer tiles. Mirrors
+# ROCKE_WGRAD_PRESPLIT_KOUTER_PAD. A bf16 row holds both halves, 2 * (tile_mn
+# + pad) elements, so its stride is 4 * (tile_mn + pad) bytes. One 32-lane
+# phase of the 32-wide atom's transpose read covers four consecutive K rows
+# of 64 bytes each, which land in four distinct 64-byte bank groups (of the
+# 256-byte bank period) when the stride is 64 modulo 128 bytes: a pad of 16
+# for every tile width that is a multiple of 32. The 16-wide atom's phase
+# holds two groups of four rows eight rows apart, which no row stride keeps
+# apart; it stays two-way at this pad as at the previous one (8).
+_PRESPLIT_KOUTER_PAD = 16
+
+
+def _wgrad_tf32_presplit(spec: "WgradConvSpec") -> bool:
+    """Whether a TF32 wgrad kernel stages its K-outer tiles pre-split.
+
+    Each fp32 element is split into its BF16x3 ``big`` / ``small`` halves once,
+    on the LDS store (the shared ``_tf32_presplit_*`` helpers), instead of in
+    every wave's fragment read: both K-outer tiles hold, per K row, ``big`` at
+    columns ``[0, S)`` and ``small`` at ``[S, 2 S)`` (``S`` the fp32 row stride)
+    in the fp32 tile's bytes, and the MFMA phase reads both halves with the
+    16-bit transpose read and issues the three physical BF16 MFMAs. The
+    register-staged loops only (the plain and carried-offset ones, and the
+    register-prefetch loop in its overlapped ``unroll_k`` form, which splits
+    the next tile between the MFMAs): not the async direct load nor the
+    single-buffer register-prefetch loop. A K-outer TF32 spec is
+    gfx950 wave64, where TF32 is the BF16x3 emulation. Mirrors
+    ``rocke_wgrad_tf32_presplit``.
+    """
+    return (
+        spec.data.is_tf32
+        and spec.lds_k_outer
+        and spec.wave_size == 64
+        and not spec.async_dma
+        and (not spec.prefetch_global_regs or spec.unroll_k)
+    )
+
+
+def _wgrad_tf32_global_presplit_reason(spec: "WgradConvSpec") -> str:
+    """Why ``spec.tf32_global_presplit_{a,b}`` cannot be honoured, or ``""``.
+
+    A pre-split operand is consumed by the pre-split K-outer LDS store
+    (:func:`_wgrad_tf32_presplit`), so the kernel must stage pre-split tiles:
+    TF32 compute on the K-outer wave64 tile with register-staged loads. Mirrors
+    ``rocke_wgrad_tf32_global_presplit_reason``.
+    """
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return ""
+    if not spec.data.is_tf32:
+        return "tf32_global_presplit needs TF32 compute"
+    if not _wgrad_tf32_presplit(spec):
+        return (
+            "tf32_global_presplit needs the pre-split K-outer TF32 tiles "
+            "(lds_k_outer, wave64, register-staged loads: not async_dma nor the "
+            "single-buffer register-prefetch loop)"
+        )
+    return ""
+
+
+def _wgrad_x_halo_reason(spec: "WgradConvSpec") -> str:
+    """Why ``spec.x_halo_image`` cannot be honoured, or ``""``. The halo image
+    is read by the uniform-decode loader only. Mirrors
+    ``rocke_wgrad_x_halo_reason``."""
+    if not spec.x_halo_image:
+        return ""
+    if not spec.uniform_k_decode:
+        return "x_halo_image needs uniform_k_decode"
+    return ""
+
+
+def tf32_global_presplit_groups(
+    spec: "WgradConvSpec",
+) -> Tuple[Optional[int], Optional[int]]:
+    """``(group_a, group_b)``: the chunk width of the pre-split image each
+    operand of ``spec`` reads (A = dY, B = X; the K-outer loader's vector
+    width along the channel axis), ``None`` for an operand that is not
+    pre-split. The pre-pass must write the image with this group."""
+    p = spec.merged_problem
+    caps = (
+        _wgrad_free_axis_vec(p.kpg, spec.data.dtype_a, spec.vector_size_a),
+        _wgrad_free_axis_vec(p.cpg, spec.data.dtype_b, spec.vector_size_b),
+    )
+    return _wgrad_gps_groups(
+        (spec.tf32_global_presplit_a, spec.tf32_global_presplit_b),
+        (spec.tile_m, spec.tile_n),
+        spec.tile_k,
+        spec.block_size,
+        caps,
+    )
+
+
+# Fewest filter taps per input element (Z*Y*X over the stride volume) at which
+# a wgrad binary on TF32 global pre-split operands is offered. The kernel
+# splits an X element once per tap that reads it (and per M tile), the
+# pre-pass once per launch at the cost of one more pass over the tensor:
+# 3x3x3 stride 1 (27) pays; 3x3 stride 1 (9), any stride-2 filter and the
+# 1x1 layers do not.
+WGRAD_GPS_MIN_TAPS_PER_ELEMENT = 16
+
+
+def wgrad_tf32_global_presplit_problem_reason(problem) -> Optional[str]:
+    """Why a wgrad binary on TF32 global pre-split operands is not offered
+    for ``problem``, or ``None``: too few filter taps read each input element
+    (:data:`WGRAD_GPS_MIN_TAPS_PER_ELEMENT`)."""
+    taps = problem.Y * problem.X
+    stride = problem.sH * problem.sW
+    if problem.is_3d:
+        taps *= problem.Z
+        stride *= problem.sD
+    if taps < WGRAD_GPS_MIN_TAPS_PER_ELEMENT * stride:
+        return (
+            f"tf32_global_presplit wgrad needs >= "
+            f"{WGRAD_GPS_MIN_TAPS_PER_ELEMENT} filter taps per input element; "
+            f"problem has {taps}/{stride}"
+        )
+    return None
+
+
+def tf32_global_presplit_identity_groups(ident) -> Tuple[Optional[int], Optional[int]]:
+    """:func:`tf32_global_presplit_groups` of an AOT wgrad identity: its load
+    widths are the recorded ``vector_size_a`` / ``_b`` caps, narrowed to what
+    the K-outer tile spreads evenly over the block (a 32-wide dY tile over 512
+    threads loads 2-wide), exactly as the builder picks them."""
+    return _wgrad_gps_groups(
+        (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b),
+        (ident.tile_m, ident.tile_n),
+        ident.tile_k,
+        ident.warp_m * ident.warp_n * ident.wave_size,
+        (ident.vector_size_a, ident.vector_size_b),
+    )
+
+
+def _wgrad_gps_groups(flags, frees, tile_k, threads, caps):
+    return tuple(
+        (
+            CoalescedTileLoader.choose_vec(
+                tile_rows=tile_k,
+                tile_cols=free,
+                block_size=threads,
+                max_vec=cap,
+                vector_axis="col",
+            )
+            if flag
+            else None
+        )
+        for flag, free, cap in zip(flags, frees, caps)
+    )
+
+
+class _PresplitStores:
+    """A sync tile loader whose LDS stores split each fp32 element into its
+    BF16x3 halves (``big`` at ``[row, col]``, ``small`` ``small_col`` columns to
+    the right); everything else is the wrapped loader's. With ``pre_split``
+    the operand is a pre-split image and the store takes the halves apart."""
+
+    def __init__(self, loader, small_col: int, pre_split: bool = False) -> None:
+        self._loader = loader
+        self._small_col = small_col
+        self._pre_split = pre_split
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+    def store_lds(self, b, *, smem_dst, staged) -> None:
+        for row, col, v in staged:
+            _tf32_presplit_store(
+                b,
+                smem_dst,
+                row,
+                col,
+                v,
+                self._loader.load_vec,
+                self._small_col,
+                pre_split=self._pre_split,
+            )
+
+    def load(self, b, *, tid, smem_dst, descriptor, rsrc=None, ptr=None) -> None:
+        staged = self._loader.load_global(
+            b, tid=tid, descriptor=descriptor, rsrc=rsrc, ptr=ptr
+        )
+        self.store_lds(b, smem_dst=smem_dst, staged=staged)
+
+
+def _kouter_fp32_pad(tile_mn: int, warp_tile_mn: int) -> int:
+    """Row pad (elements) of one fp32 K-outer operand tile.
+
+    An fp32 MFMA lane reads one dword at ``k * stride + mn``. ``ds_read_b32``
+    serves a wave in two 32-lane phases whose addresses conflict modulo 32
+    dwords. The 32-wide atom puts 32 consecutive ``mn`` of one ``k`` row in a
+    phase, which no stride can make conflict, so it takes no pad. The 16-wide
+    atom puts two ``k`` rows of 16 in a phase: they share no bank when the row
+    stride is 16 modulo 32. The pad is the smallest one that makes it so; it is
+    a multiple of 4 elements, so every row stays 16-byte aligned for the
+    ``ds_write_b128`` store.
+    """
+    if warp_tile_mn != 16:
+        return 0
+    return (16 - tile_mn) % 32
 
 
 def _wgrad_free_axis_vec(chan: int, dtype: str, override: Optional[int] = None) -> int:
@@ -2258,6 +2936,21 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _pgr_why = _prefetch_global_regs_conflict(spec)
     if _pgr_why:
         return False, _pgr_why
+    _ukd_why = _uniform_k_decode_conflict(spec)
+    if _ukd_why:
+        return False, _ukd_why
+    _xcd_why = _xcd_tile_order_conflict(spec, arch)
+    if _xcd_why:
+        return False, _xcd_why
+    _zf_why = _zero_flag_conflict(spec, arch)
+    if _zf_why:
+        return False, _zf_why
+    _gps_why = _wgrad_tf32_global_presplit_reason(spec)
+    if _gps_why:
+        return False, _gps_why
+    _hlo_why = _wgrad_x_halo_reason(spec)
+    if _hlo_why:
+        return False, _hlo_why
     # The wgrad builder has no load/math wave split, so a "wavelet" spec built
     # silently as "mem" under another name. Reject it instead of benchmarking
     # one kernel twice.
@@ -2301,9 +2994,19 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
         # whenever tile_k > tile_mn -- for 32x32x64 that is 1 KB per spec -- so a
         # spec that overflows the cap passes validation and fails later at
         # smem_alloc. Keep this in sync with the _KOUTER_PAD block in the builder.
-        _KOUTER_PAD = _kouter_pad(spec)
-        _a_shape = (spec.tile_k, spec.tile_m + _KOUTER_PAD)
-        _b_shape = (spec.tile_k, spec.tile_n + _KOUTER_PAD)
+        if _kouter_plain_read(spec):
+            _a_shape = (
+                spec.tile_k,
+                spec.tile_m + _kouter_storage_pad(spec, spec.tile_m, spec.warp_tile_m),
+            )
+            _b_shape = (
+                spec.tile_k,
+                spec.tile_n + _kouter_storage_pad(spec, spec.tile_n, spec.warp_tile_n),
+            )
+        else:
+            _KOUTER_PAD = _kouter_pad(spec)
+            _a_shape = (spec.tile_k, spec.tile_m + _KOUTER_PAD)
+            _b_shape = (spec.tile_k, spec.tile_n + _KOUTER_PAD)
     else:
         _a_shape = _lds_layout.storage_shape(spec.tile_m)
         _b_shape = _lds_layout.storage_shape(spec.tile_n)
@@ -2459,6 +3162,7 @@ def build_implicit_gemm_conv_wgrad(
             epilogue=None if spec.two_stage else spec.epilogue,
             # A two-stage spec is a split-K kernel: degree 1 would not validate.
             allow_unsplit=not spec.two_stage,
+            compute_dtype=spec.data.mma_a,
         )
         spec = dc_replace(spec, split_k=resolved.split_k)
 
@@ -2561,6 +3265,7 @@ def build_implicit_gemm_conv_wgrad(
             is_3d=p.is_3d,
             two_stage=_is_two_stage,
             streamk=spec.streamk_reduction if _is_streamk else None,
+            zero_flag=spec.zero_flag,
         ),
         declare_ptr=_declare_wgrad_ptr,
     )
@@ -2608,7 +3313,7 @@ def build_implicit_gemm_conv_wgrad(
     # does not divide it builds the fragment from an empty/truncated `parts`
     # list in _tr_frag. dgrad carries the same guard for its single flipped
     # operand.
-    if spec.lds_k_outer:
+    if spec.lds_k_outer and not _kouter_plain_read(spec):
         _tr_lanes = 8 if spec.wave_size == 32 else 4
         _tr_insn = "ds_load_tr16_b128" if spec.wave_size == 32 else "ds_read_tr16_b64"
         for _side, _n in (("A", a_per_lane), ("B", b_per_lane)):
@@ -2700,8 +3405,39 @@ def build_implicit_gemm_conv_wgrad(
     # Stream-K launches a one-dimensional grid and folds the group into its
     # linear tile index, so it skips this decode and binds both per work item.
     c_ks = _ks_param
+    # XCD-contiguous tile walk: remap the flat launch id (x fastest, then y,
+    # then z) so each XCD walks one contiguous range, and decode the N tile,
+    # the M tile and z (group * ks_count + slice) from the remapped id.
+    xcd_z = None
+    if spec.xcd_tile_order and not _is_streamk:
+        from rocke.helpers.grid import xcd_remap
+
+        n_xy = b.mul(p_num_pid_n, p_num_pid_m)
+        n_z = b.mul(p_groups, _ks_count_param) if grouped else _ks_count_param
+        flat = b.add(
+            b.add(b.mul(b.block_id_z(), n_xy), b.mul(b.block_id_y(), p_num_pid_n)),
+            b.block_id_x(),
+        )
+        tile_id = b.to_sgpr_u32(
+            xcd_remap(
+                b,
+                flat,
+                num_wgs=b.mul(n_xy, n_z),
+                num_xcds=_WGRAD_XCD_TILE_ORDER_ARCHES[arch],
+                mode="contiguous",
+            )
+        )
+        tile_n = b.mod(tile_id, p_num_pid_n)
+        tile_mz = b.div(tile_id, p_num_pid_n)
+        tile_m = b.mod(tile_mz, p_num_pid_m)
+        xcd_z = b.to_sgpr_u32(b.div(tile_mz, p_num_pid_m))
+        grid = dc_replace(
+            grid,
+            block_m_off=b.mul(tile_m, b.const_i32(block_m)),
+            block_n_off=b.mul(tile_n, b.const_i32(block_n)),
+        )
     if not _is_streamk:
-        z_id = b.block_id_z()
+        z_id = b.block_id_z() if xcd_z is None else xcd_z
         if grouped:
             group_v = b.to_sgpr_u32(b.div(z_id, _ks_count_param))
             slice_id = b.mod(z_id, _ks_count_param)
@@ -2735,6 +3471,22 @@ def build_implicit_gemm_conv_wgrad(
         block_m_off_v = grid.block_m_off
         block_n_off_v = grid.block_n_off
 
+    # In-kernel dW clear (zero_flag): slice 0 clears the tile and publishes the
+    # launch token; the other slices wait for it before their atomics.
+    zf_wait = None
+    if spec.zero_flag:
+        zf_wait = _emit_wgrad_zero_flag_clear(
+            b,
+            spec,
+            params,
+            dW,
+            tid,
+            slice_id,
+            group_v,
+            block_m_off_v,
+            block_n_off_v,
+        )
+
     lds_layout = spec.effective_lds_layout()
     if spec.async_dma:
         lds_layout.validate_for_async()
@@ -2754,9 +3506,17 @@ def build_implicit_gemm_conv_wgrad(
         # Direct load deposits lane-contiguous *packed* bytes and cannot skip a
         # row pad, so the async path must use a pad of 0. The transpose read is
         # insensitive to the row stride, so dropping the pad costs nothing here.
-        _KOUTER_PAD = _kouter_pad(spec)
-        a_kouter_stride = block_m + _KOUTER_PAD
-        b_kouter_stride = block_n + _KOUTER_PAD
+        if _kouter_plain_read(spec):
+            a_kouter_stride = block_m + _kouter_storage_pad(
+                spec, block_m, spec.warp_tile_m
+            )
+            b_kouter_stride = block_n + _kouter_storage_pad(
+                spec, block_n, spec.warp_tile_n
+            )
+        else:
+            _KOUTER_PAD = _kouter_pad(spec)
+            a_kouter_stride = block_m + _KOUTER_PAD
+            b_kouter_stride = block_n + _KOUTER_PAD
         _a_shape = (block_k, a_kouter_stride)
         _b_shape = (block_k, b_kouter_stride)
     else:
@@ -2764,15 +3524,35 @@ def build_implicit_gemm_conv_wgrad(
         _a_shape = lds_layout.storage_shape(block_m)
         _b_shape = lds_layout.storage_shape(block_n)
 
-    A_smem = b.smem_alloc(ir_dtype_a, _a_shape, name_hint="A_smem")
-    B_smem = b.smem_alloc(ir_dtype_b, _b_shape, name_hint="B_smem")
+    # Pre-split TF32 (_wgrad_tf32_presplit): bf16 K-outer tiles of the fp32
+    # tiles' bytes, big at columns [0, S) and small at [S, 2 S) of each K row.
+    presplit = _wgrad_tf32_presplit(spec)
+    # TF32 global pre-split: the operand buffers hold pre-split images, which
+    # only the pre-split LDS store consumes.
+    if (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b) and not presplit:
+        raise ValueError(
+            "tf32_global_presplit needs the pre-split K-outer TF32 tiles of the "
+            "register-staged loads"
+        )
+    if presplit:
+        if op.emulation is None or op.emulation.recipe.value != "bf16x3":
+            raise ValueError(
+                f"pre-split TF32 wgrad needs the BF16x3 TF32 atom; {arch} has "
+                f"{op.op_id}"
+            )
+        _a_shape = (block_k, 2 * a_kouter_stride)
+        _b_shape = (block_k, 2 * b_kouter_stride)
+    _lds_dtype_a = BF16 if presplit else ir_dtype_a
+    _lds_dtype_b = BF16 if presplit else ir_dtype_b
+    A_smem = b.smem_alloc(_lds_dtype_a, _a_shape, name_hint="A_smem")
+    B_smem = b.smem_alloc(_lds_dtype_b, _b_shape, name_hint="B_smem")
     # See the LDS budget note in is_valid_*_spec: "compv4" alone does not reach a
     # buffer-alternating K-loop, so allocating a second tile for it produced a
     # dead allocation that the LDS pool then stripped anyway.
     double_buffer = spec.async_dma or spec.unroll_k
     if double_buffer:
-        A_smem2 = b.smem_alloc(ir_dtype_a, _a_shape, name_hint="A_smem2")
-        B_smem2 = b.smem_alloc(ir_dtype_b, _b_shape, name_hint="B_smem2")
+        A_smem2 = b.smem_alloc(_lds_dtype_a, _a_shape, name_hint="A_smem2")
+        B_smem2 = b.smem_alloc(_lds_dtype_b, _b_shape, name_hint="B_smem2")
     else:
         A_smem2 = A_smem
         B_smem2 = B_smem
@@ -2889,6 +3669,220 @@ def build_implicit_gemm_conv_wgrad(
 
     k_off_capture: List[Optional[Value]] = [None]
 
+    # uniform_k_decode: the reduction index k_wg = k0 + r of a loaded row
+    # (r < tile_k <= Wo, the row's offset inside the K tile) is the K tile's
+    # base k0 -- uniform, so its digits (n, [do,] ho, wo) come from scalar
+    # magic divisions once per tile -- plus at most one wo carry, which moves
+    # the row onto the next output row. Both candidate rows' offsets and
+    # coordinates are uniform, so a row picks its pair with one compare
+    # (r >= Wo - wo0) and adds a loop-invariant lane term: no vector multiply
+    # is left in the K loop. The binary serves problems with Wo >= tile_k.
+    ukd = spec.uniform_k_decode
+    halo = spec.x_halo_image
+    if ukd:
+        is3 = p.is_3d
+        p_sH = params["p_sH"]
+        p_sW = params["p_sW"]
+        s_dy = [params["p_dY_stride_n"]]
+        s_x = [params["p_X_stride_n"]]
+        if is3:
+            s_dy.append(params["p_dY_stride_do"])
+            s_x.append(b.mul(params["p_sD"], params["p_X_stride_di"]))
+        s_dy += [params["p_dY_stride_ho"], params["p_dY_stride_wo"]]
+        s_x += [
+            b.mul(p_sH, params["p_X_stride_hi"]),
+            b.mul(p_sW, params["p_X_stride_wi"]),
+        ]
+        c1_ukd = b.const_i32(1)
+        if halo:
+            # Loop-invariant X offset steps from one output row to the next:
+            # [0] plain (ho + 1, wo - Wo), [1] with the ho carry, [2] with the
+            # do carry as well (3-D).
+            if is3:
+                halo_k = [
+                    b.sub(s_x[2], b.mul(p_Wo, s_x[3])),
+                    b.sub(s_x[1], b.mul(p_Ho, s_x[2])),
+                    b.sub(s_x[0], b.mul(params["p_Do"], s_x[1])),
+                ]
+            else:
+                halo_k = [
+                    b.sub(s_x[1], b.mul(p_Wo, s_x[2])),
+                    b.sub(s_x[0], b.mul(p_Ho, s_x[1])),
+                ]
+        # (k0 Value, tile uniforms): computed on the first descriptor call of
+        # each K tile and shared by every slot of both operands.
+        ukd_tile: List[Optional[object]] = [None, None]
+
+        def _ukd_dot(b_: IRBuilder, digits, st) -> Value:
+            acc = b_.mul(digits[0], st[0])
+            for d_, s_ in zip(digits[1:], st[1:]):
+                acc = b_.add(acc, b_.mul(d_, s_))
+            return acc
+
+        def _ukd_uniforms(b_: IRBuilder):
+            k0 = k_off_capture[0]
+            if ukd_tile[0] is k0:
+                return ukd_tile[1]
+            q_wo, wo0 = magic_divmod(
+                b_, k0, params["p_magic_k_Wo_mult"], params["p_magic_k_Wo_shift"], p_Wo
+            )
+            if is3:
+                q_ho, ho0 = magic_divmod(
+                    b_,
+                    q_wo,
+                    params["p_magic_k_Ho_mult"],
+                    params["p_magic_k_Ho_shift"],
+                    p_Ho,
+                )
+                n0, do0 = magic_divmod(
+                    b_,
+                    q_ho,
+                    params["p_magic_k_Do_mult"],
+                    params["p_magic_k_Do_shift"],
+                    params["p_Do"],
+                )
+            else:
+                n0, ho0 = magic_divmod(
+                    b_,
+                    q_wo,
+                    params["p_magic_k_Ho_mult"],
+                    params["p_magic_k_Ho_shift"],
+                    p_Ho,
+                )
+            if halo:
+                # dY is dense NHWK, so its offset is linear in k_wg; the next
+                # output row's X offset is this row's plus a constant per carry.
+                ho1 = b_.add(ho0, c1_ukd)
+                c_ho = b_.cmp_ge(ho1, p_Ho)
+                x0 = _ukd_dot(b_, [n0, do0, ho0, wo0] if is3 else [n0, ho0, wo0], s_x)
+                step = b_.add(b_.select(c_ho, halo_k[1], c0), halo_k[0])
+                if is3:
+                    c_do = b_.land(c_ho, b_.cmp_ge(b_.add(do0, c1_ukd), params["p_Do"]))
+                    step = b_.add(step, b_.select(c_do, halo_k[2], c0))
+                u = dict(
+                    thr=b_.sub(p_Wo, wo0),
+                    dy=b_.mul(k0, s_dy[-1]),
+                    x0=x0,
+                    x1=b_.add(x0, step),
+                )
+                ukd_tile[0], ukd_tile[1] = k0, u
+                return u
+            # The next output row: ho + 1, carried into do (3-D) and n.
+            ho1 = b_.add(ho0, c1_ukd)
+            c_ho = b_.cmp_ge(ho1, p_Ho)
+            ho1 = b_.select(c_ho, c0, ho1)
+            if is3:
+                do1 = b_.add(do0, b_.zext(c_ho, I32))
+                c_do = b_.cmp_ge(do1, params["p_Do"])
+                do1 = b_.select(c_do, c0, do1)
+                n1 = b_.add(n0, b_.zext(c_do, I32))
+            else:
+                n1 = b_.add(n0, b_.zext(c_ho, I32))
+            # A row past the carry has wo = wo0 + r - Wo.
+            wo1 = b_.sub(wo0, p_Wo)
+            if is3:
+                row0 = [n0, do0, ho0, wo0]
+                row1 = [n1, do1, ho1, wo1]
+            else:
+                row0 = [n0, ho0, wo0]
+                row1 = [n1, ho1, wo1]
+            u = dict(
+                thr=b_.sub(p_Wo, wo0),
+                dy0=_ukd_dot(b_, row0, s_dy),
+                dy1=_ukd_dot(b_, row1, s_dy),
+                x0=_ukd_dot(b_, row0, s_x),
+                x1=_ukd_dot(b_, row1, s_x),
+            )
+            if not halo:
+                u.update(
+                    w0=b_.mul(wo0, p_sW),
+                    w1=b_.mul(wo1, p_sW),
+                    h0=b_.mul(ho0, p_sH),
+                    h1=b_.mul(ho1, p_sH),
+                )
+                if is3:
+                    u["d0"] = b_.mul(do0, params["p_sD"])
+                    u["d1"] = b_.mul(do1, params["p_sD"])
+            ukd_tile[0], ukd_tile[1] = k0, u
+            return u
+
+        def dy_offset_ukd(b_: IRBuilder, k_out: Value, r: Value):
+            u = _ukd_uniforms(b_)
+            if halo:
+                off = b_.add(u["dy"], b_.mul(r, s_dy[-1]))
+                return b_.add(off, k_out), None
+            nxt = b_.cmp_ge(r, u["thr"])
+            off = b_.add(b_.select(nxt, u["dy1"], u["dy0"]), b_.mul(r, s_dy[-1]))
+            return b_.add(off, k_out), None
+
+        def x_offset_ukd(b_: IRBuilder, n_wg: Value, r: Value):
+            # The filter tap and channel of this column (loop-invariant).
+            q_c, c = magic_divmod(
+                b_,
+                n_wg,
+                params["p_magic_n_cpg_mult"],
+                params["p_magic_n_cpg_shift"],
+                p_cpg,
+            )
+            q_x, x = magic_divmod(
+                b_, q_c, params["p_magic_n_X_mult"], params["p_magic_n_X_shift"], p_X
+            )
+            if is3:
+                z, y = magic_divmod(
+                    b_,
+                    q_x,
+                    params["p_magic_n_Y_mult"],
+                    params["p_magic_n_Y_shift"],
+                    p_Y,
+                )
+            else:
+                y = q_x
+            if halo:
+                # The image carries the pads: tap coordinates start at 0.
+                yo = b_.mul(y, params["p_dH"])
+                xo = b_.mul(x, params["p_dW"])
+            else:
+                yo = b_.sub(b_.mul(y, params["p_dH"]), params["p_pH"])
+                xo = b_.sub(b_.mul(x, params["p_dW"]), params["p_pW"])
+            if grouped:
+                c = b_.add(b_.mul(group_v, p_cpg), c)
+            tap = b_.add(
+                b_.add(
+                    b_.mul(yo, params["p_X_stride_hi"]),
+                    b_.mul(xo, params["p_X_stride_wi"]),
+                ),
+                c,
+            )
+            if is3:
+                if halo:
+                    zo = b_.mul(z, params["p_dD"])
+                else:
+                    zo = b_.sub(b_.mul(z, params["p_dD"]), params["p_pD"])
+                tap = b_.add(b_.mul(zo, params["p_X_stride_di"]), tap)
+            u = _ukd_uniforms(b_)
+            nxt = b_.cmp_ge(r, u["thr"])
+            off = b_.add(
+                b_.add(b_.select(nxt, u["x1"], u["x0"]), b_.mul(r, s_x[-1])), tap
+            )
+            if halo:
+                # No bounds mask: every tap read of a valid row is inside the
+                # zero-halo image; rows past the reduction range read past its
+                # end, columns past N_wg are never stored.
+                return off, None
+            # Bounds: each coordinate is the picked row's uniform part plus the
+            # tap's offset, in range iff below the extent as unsigned.
+            wi = b_.add(b_.add(b_.select(nxt, u["w1"], u["w0"]), b_.mul(r, p_sW)), xo)
+            hi = b_.add(b_.select(nxt, u["h1"], u["h0"]), yo)
+            ok = b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi))
+            if is3:
+                di = b_.add(b_.select(nxt, u["d1"], u["d0"]), zo)
+                ok = b_.land(b_.cmp_ult(di, params["p_Di"]), ok)
+                # Columns past N_wg decode to z >= Z.
+                ok = b_.land(ok, b_.cmp_lt(z, params["p_Z"]))
+            else:
+                ok = b_.land(ok, b_.cmp_lt(y, p_Y))
+            return off, ok
+
     def dy_descriptor(b_: IRBuilder, row: Value, col: Value):
         k_out = b_.add(block_m_off_v, row)
         if grouped:
@@ -2903,6 +3897,8 @@ def build_implicit_gemm_conv_wgrad(
             kred_ok = b_.cmp_lt(k_wg_red, _c_wgK_ir)
             kout_ok = b_.cmp_lt(k_out, _c_wgM_ir)
             return off, b_.land(kred_ok, kout_ok)
+        if ukd:
+            return dy_offset_ukd(b_, k_out, col)
         return dY_desc.offset(b_, k_wg=k_wg_red, k_out=k_out)
 
     def x_descriptor(b_: IRBuilder, row: Value, col: Value):
@@ -2914,6 +3910,8 @@ def build_implicit_gemm_conv_wgrad(
             kwg_ok = b_.cmp_lt(m_val, _c_wgK_ir)
             nwg_ok = b_.cmp_lt(k_val, _c_wgN_ir)
             return off, b_.land(kwg_ok, nwg_ok)
+        if ukd:
+            return x_offset_ukd(b_, k_val, col)
         if grouped:
             # X (NHWC, full C): the grouped make_a_descriptor selects the group's
             # channel slab via the ``group`` embed (c = group*cpg + c_in_group).
@@ -3007,6 +4005,13 @@ def build_implicit_gemm_conv_wgrad(
             elem_dtype=ir_dtype_b,
             vector_axis=b_axis,
         )
+        if presplit:
+            a_sync_loader = _PresplitStores(
+                a_sync_loader, a_kouter_stride, spec.tf32_global_presplit_a
+            )
+            b_sync_loader = _PresplitStores(
+                b_sync_loader, b_kouter_stride, spec.tf32_global_presplit_b
+            )
 
     # The gfx1250 async loop keeps the plain pipeline's (hint-free) policy; the
     # MFMA async loop keeps its own.
@@ -3176,12 +4181,19 @@ def build_implicit_gemm_conv_wgrad(
     # These are only materialised on the K-outer path: emitting them
     # unconditionally would add IR ops to every existing config and move the
     # golden. Guarded so the default path stays byte-identical.
-    if spec.lds_k_outer:
+    if spec.lds_k_outer and (presplit or not _kouter_plain_read(spec)):
         _tr_reader = ConvKOuterFragmentReader(wave_size=spec.wave_size, arch=arch).bind(
             b, lane
         )
 
-    def _tr_frag(smem: Value, mn_base: Value, k_base: Value, mn_atom: int, n: int):
+    def _tr_frag(
+        smem: Value,
+        mn_base: Value,
+        k_base: Value,
+        mn_atom: int,
+        n: int,
+        dtype: Optional[Type] = None,
+    ):
         """One MMA operand fragment from a K-outer tile via transpose reads.
 
         Thin binding of :class:`ConvKOuterFragmentReader`, which owns the lane
@@ -3198,12 +4210,48 @@ def build_implicit_gemm_conv_wgrad(
             k_base,
             mn_atom=mn_atom,
             n=n,
-            dtype=_smem_dtype if _smem_dtype is not None else F16,
+            dtype=dtype or (_smem_dtype if _smem_dtype is not None else F16),
         )
 
+    def _presplit_frag(
+        smem: Value, mn_base: Value, k_base: Value, mn_atom: int, n: int, small_col: int
+    ):
+        """Both bf16 halves of a pre-split K-outer fragment (transpose reads)."""
+        big = _tr_frag(smem, mn_base, k_base, mn_atom, n, BF16)
+        small = _tr_frag(
+            smem, b.add(mn_base, b.const_i32(small_col)), k_base, mn_atom, n, BF16
+        )
+        return big, small
+
+    def _kouter_operand(smem: Value, k_row: Value, mn_col: Value, n: int) -> Value:
+        """An fp32-storage K-outer fragment: ``n`` elements down ``k`` at
+        column ``mn_col``, one single-element read each (one in all for the
+        fp32 atoms), joined in k order and handed to the MMA."""
+        if n == 1:
+            return _load_mma_operand(
+                b, smem, k_row, mn_col, 1, smem_dtype=_smem_dtype, data=spec.data
+            )
+        parts = [
+            b.smem_load_vN(
+                smem,
+                k_row if i == 0 else b.add(k_row, b.const_i32(i)),
+                mn_col,
+                dtype=F32,
+                n=1,
+            )
+            for i in range(n)
+        ]
+        return _to_mma_operand(b, concat_tree(b, parts), spec.data)
+
     def emit_mfma_phase(
-        A_src: Value, B_src: Value, iter_vars: Sequence[Value]
+        A_src: Value,
+        B_src: Value,
+        iter_vars: Sequence[Value],
+        between_steps: Optional[Callable[[int, int], None]] = None,
     ) -> List[Value]:
+        """One K tile of MFMAs; ``between_steps(kk, k_atoms)`` (when given)
+        runs after each of the ``k_atoms`` steps, for a K loop that places
+        other work among the MFMAs."""
         if op.family == "wmma":
             return emit_wmma_phase(A_src, B_src, iter_vars)
 
@@ -3223,6 +4271,32 @@ def build_implicit_gemm_conv_wgrad(
             )
             a_rows = []
             for mi in range(mfmas_m):
+                if presplit:
+                    a_rows.append(
+                        _presplit_frag(
+                            A_src,
+                            b.add(warp_m_off, b.const_i32(mi * spec.warp_tile_m)),
+                            b.const_i32(kk * spec.warp_tile_k),
+                            spec.warp_tile_m,
+                            a_per_lane,
+                            a_kouter_stride,
+                        )
+                    )
+                    continue
+                if spec.lds_k_outer and _kouter_plain_read(spec):
+                    # One element per lane, read in place at (k, m).
+                    a_rows.append(
+                        _kouter_operand(
+                            A_src,
+                            col_base,
+                            b.add(
+                                warp_m_off,
+                                b.add(b.const_i32(mi * spec.warp_tile_m), m_in_atom),
+                            ),
+                            a_per_lane,
+                        )
+                    )
+                    continue
                 if spec.lds_k_outer:
                     a_rows.append(
                         _tr_frag(
@@ -3255,6 +4329,31 @@ def build_implicit_gemm_conv_wgrad(
 
             b_cols = []
             for ni in range(mfmas_n):
+                if presplit:
+                    b_cols.append(
+                        _presplit_frag(
+                            B_src,
+                            b.add(warp_n_off, b.const_i32(ni * spec.warp_tile_n)),
+                            b.const_i32(kk * spec.warp_tile_k),
+                            spec.warp_tile_n,
+                            b_per_lane,
+                            b_kouter_stride,
+                        )
+                    )
+                    continue
+                if spec.lds_k_outer and _kouter_plain_read(spec):
+                    b_cols.append(
+                        _kouter_operand(
+                            B_src,
+                            col_base,
+                            b.add(
+                                warp_n_off,
+                                b.add(b.const_i32(ni * spec.warp_tile_n), n_in_atom),
+                            ),
+                            b_per_lane,
+                        )
+                    )
+                    continue
                 if spec.lds_k_outer:
                     b_cols.append(
                         _tr_frag(
@@ -3284,15 +4383,27 @@ def build_implicit_gemm_conv_wgrad(
             flat = 0
             for mi in range(mfmas_m):
                 for ni in range(mfmas_n):
-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
+                    if presplit:
+                        acc = _emit_tf32_presplit_mma(
+                            b, op, a_rows[mi], b_cols[ni], new_accs[flat]
+                        )
+                    else:
+                        acc = _emit_mfma(
+                            b, atom, a_rows[mi], b_cols[ni], new_accs[flat]
+                        )
                     new_accs[flat] = acc
                     flat += 1
 
             schedule.emit_after_mfma_step(
                 b,
-                ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
+                # Pre-split: two transpose reads per bf16 half, two halves.
+                ds_read_count=(mfmas_m + mfmas_n)
+                * _ds_reads_per_frag
+                * (2 if presplit else 1),
                 mfma_count=mfmas_m * mfmas_n * _mfma_issues_per_atom,
             )
+            if between_steps is not None:
+                between_steps(kk, k_atoms)
 
         return new_accs
 
@@ -3590,7 +4701,100 @@ def build_implicit_gemm_conv_wgrad(
     # be the next slice's first -- redirect it to wg_K, which zero-fills.
     _k_zero_fill = None if k_hi is None else c_wg_K
 
-    if spec.unroll_k:
+    if spec.prefetch_global_regs and spec.unroll_k:
+        # Overlapped register-prefetch K loop on two LDS buffers (the forward
+        # kernel's, with the split-K redirect of the unroll_k loop). The phase
+        # of tile t first issues tile t+2's global reads into VGPRs, then runs
+        # tile t's MFMAs out of one buffer while it stores (splits, for
+        # pre-split TF32 tiles) the tile t+1 it carries in VGPRs into the
+        # other buffer, the stores spread between the MFMA steps so the split
+        # shares the issue with the MFMAs. One LDS-only barrier per phase
+        # publishes the stored buffer and orders this tile's fragment reads
+        # ahead of the stores that reuse its buffer two tiles later. The body
+        # is unrolled twice to bind each phase to a build-time buffer; a read
+        # past _k_upper (the trailing phase of an odd tile count, the
+        # prefetches of the last phases) is sent to the zero-filled wg_K under
+        # split-K and reads zero past the tensor otherwise, so the extra
+        # phase adds nothing.
+        c_2block_k = b.const_i32(2 * block_k)
+        _a_fn, _b_fn = _split_desc_fns()
+
+        def _clamp(k_next: Value) -> Value:
+            if _k_zero_fill is None:
+                return k_next
+            return b.select(b.cmp_lt(k_next, _k_upper), k_next, _k_zero_fill)
+
+        def _load_regs(k_off: Value):
+            k_off_capture[0] = k_off
+            a_st = a_sync_loader.load_global(b, tid=tid, descriptor=_a_fn, rsrc=dy_rsrc)
+            b_st = b_sync_loader.load_global(b, tid=tid, descriptor=_b_fn, rsrc=x_rsrc)
+            return a_st, b_st
+
+        def _chunks(staged, A_dst, B_dst):
+            return [(a_sync_loader, A_dst, item) for item in staged[0]] + [
+                (b_sync_loader, B_dst, item) for item in staged[1]
+            ]
+
+        def _overlapped_phase(bufs, accs_in, staged):
+            A_src, B_src, A_dst, B_dst = bufs
+            work = _chunks(staged, A_dst, B_dst)
+            done = [0]
+
+            def _store_until(end: int) -> None:
+                while done[0] < end:
+                    loader, dst, item = work[done[0]]
+                    loader.store_lds(b, smem_dst=dst, staged=[item])
+                    done[0] += 1
+
+            def _between(kk: int, steps: int) -> None:
+                _store_until((len(work) * (kk + 1)) // steps)
+
+            out = emit_mfma_phase(A_src, B_src, accs_in, between_steps=_between)
+            _store_until(len(work))
+            return out
+
+        def _with_values(template, values):
+            return [(r, c, v) for (r, c, _), v in zip(template, values)]
+
+        # Prologue: tile k_lo into buffer 0, tile k_lo + 1 in flight in VGPRs.
+        _a0, _b0 = _load_regs(k_lo)
+        for loader, dst, item in _chunks((_a0, _b0), A_smem, B_smem):
+            loader.store_lds(b, smem_dst=dst, staged=[item])
+        _a1, _b1 = _load_regs(_clamp(b.add(k_lo, c_block_k)))
+        b.sync_lds_only()
+        _n_acc = len(accs)
+        _n_a = len(_a1)
+        _iter = (
+            list(accs)
+            + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a1)]
+            + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b1)]
+        )
+        for_op = b.scf_for_iter(k_lo, _k_upper, c_2block_k, _iter, iv_name="k_unroll")
+        with for_op as (k_unroll, iter_vars):
+            carried = (
+                _with_values(_a1, iter_vars[_n_acc : _n_acc + _n_a]),
+                _with_values(_b1, iter_vars[_n_acc + _n_a :]),
+            )
+            k_odd = b.add(k_unroll, c_block_k)
+            # Phase A: tile k out of buffer 0, tile k+1 into buffer 1.
+            loaded = _load_regs(_clamp(b.add(k_unroll, c_2block_k)))
+            k_off_capture[0] = k_unroll
+            accs_a = _overlapped_phase(
+                (A_smem, B_smem, A_smem2, B_smem2), list(iter_vars[:_n_acc]), carried
+            )
+            b.sync_lds_only()
+            # Phase B: the buffers swap roles.
+            carried = _load_regs(_clamp(b.add(k_unroll, b.const_i32(3 * block_k))))
+            k_off_capture[0] = k_odd
+            accs_b = _overlapped_phase(
+                (A_smem2, B_smem2, A_smem, B_smem), accs_a, loaded
+            )
+            b.sync_lds_only()
+            b.scf_yield(
+                *accs_b, *[v for _, _, v in carried[0]], *[v for _, _, v in carried[1]]
+            )
+        final_accs = list(for_op.results)[:_n_acc]
+    elif spec.unroll_k:
         # AOT double-buffered K-loop, same shape as the forward conv's: the
         # trip count is runtime, so an LDS buffer cannot be picked by
         # ``bufs[it % 2]``. The body is unrolled twice and steps by
@@ -3843,6 +5047,8 @@ def build_implicit_gemm_conv_wgrad(
 
     # ---- epilogue ----
     final_accs = _apply_accumulator_epilogue(b, spec.acc_epilogue, final_accs)
+    if zf_wait is not None:
+        zf_wait()
 
     if _is_two_stage:
         # Two-stage: f32 atomic-add into the scratch accumulator.
@@ -3942,6 +5148,90 @@ def build_implicit_gemm_conv_wgrad(
 # ---------------------------------------------------------------------
 # Epilogues
 # ---------------------------------------------------------------------
+
+
+def _emit_wgrad_zero_flag_clear(
+    b: IRBuilder,
+    spec: "WgradConvSpec",
+    params: Dict[str, Value],
+    dw_ptr: Value,
+    tid: Value,
+    slice_id: Value,
+    group: Optional[Value],
+    block_m_off: Value,
+    block_n_off: Value,
+) -> Callable[[], None]:
+    """Clear this workgroup's dW tile in-kernel (``WgradConvSpec.zero_flag``).
+
+    K slice 0 of the tile stores zeros over its in-bounds ``tile_m x tile_n``
+    elements, releases them at agent scope, and after a workgroup barrier
+    thread 0 writes the launch token into the tile's ready words of
+    ``zf_flags`` (low word, then high word). Returns the epilogue half: every
+    other slice spins until both words hold the token before its atomics.
+
+    Slice 0 waits on nothing and precedes the other slices of its tile in
+    launch order, so the waits complete. The words are never cleared; a
+    launch's token differs from the previous launch's on the same buffer, and
+    a waiter needs both words, so stale words never match.
+    """
+    wg_M_v = params["p_wg_M"]
+    wg_N_v = params["p_wg_N"]
+    zf_flags = params["zf_flags"]
+    tok_lo = params["zf_tok_lo"]
+    tok_hi = params["zf_tok_hi"]
+    c0 = b.const_i32(0)
+    tile_m, tile_n = spec.tile_m, spec.tile_n
+    # Ready-word pair of the tile: (group, m tile, n tile), N tile fastest.
+    tile_idx = b.add(b.mul(b.block_id_y(), params["p_num_pid_n"]), b.block_id_x())
+    if group is not None:
+        tile_idx = b.add(
+            b.mul(group, b.mul(params["p_num_pid_m"], params["p_num_pid_n"])),
+            tile_idx,
+        )
+    w_lo = b.to_sgpr_u32(b.mul(tile_idx, b.const_i32(2)))
+    w_hi = b.to_sgpr_u32(b.add(w_lo, b.const_i32(1)))
+    row0 = block_m_off
+    if group is not None:
+        row0 = b.add(row0, b.mul(group, params["p_kpg"]))
+    is_first = b.cmp_eq(slice_id, c0)
+    with b.scf_if(is_first):
+        elems = tile_m * tile_n
+        loop = b.scf_for(
+            c0, b.const_i32(elems), b.const_i32(spec.block_size), iv_name="zf_e"
+        )
+        with loop as e0:
+            e = b.add(e0, tid)
+            m = b.div(e, b.const_i32(tile_n))
+            n = b.mod(e, b.const_i32(tile_n))
+            c_m = b.add(block_m_off, m)
+            c_n = b.add(block_n_off, n)
+            ok = b.land(
+                b.cmp_lt(e, b.const_i32(elems)),
+                b.land(b.cmp_lt(c_m, wg_M_v), b.cmp_lt(c_n, wg_N_v)),
+            )
+            with b.scf_if(ok):
+                off = b.add(b.mul(b.add(row0, m), wg_N_v), c_n)
+                b.global_store(dw_ptr, off, b.const_f32(0.0), align=4)
+        b.fence(scope="agent", ordering="release")
+        b.sync()
+        with b.scf_if(b.cmp_eq(tid, c0)):
+            # High word first, then the releasing low word the waiters poll.
+            b.global_flag_store(zf_flags, w_hi, tok_hi, ordering="monotonic")
+            b.global_flag_store(zf_flags, w_lo, tok_lo)
+
+    def _wait() -> None:
+        # One wave polls, then the barrier holds the others. Relaxed polls:
+        # what follows the wait is agent-scope atomics, performed past the L2
+        # where the released zeros already are, so no acquire (and no L2
+        # invalidate per poll) is needed. A waiter needs both words; the high
+        # word went out before the low one.
+        with b.scf_if(b.cmp_ne(slice_id, c0)):
+            with b.scf_if(b.cmp_lt(tid, b.const_i32(spec.wave_size))):
+                b.global_flag_wait_eq(zf_flags, w_lo, tok_lo, ordering="monotonic")
+                b.global_flag_wait_eq(zf_flags, w_hi, tok_hi, ordering="monotonic")
+            b.sync()
+
+    return _wait
 
 
 def _grid_mn_runtime(b: IRBuilder, spec: "WgradConvSpec", params: Dict[str, Value]):

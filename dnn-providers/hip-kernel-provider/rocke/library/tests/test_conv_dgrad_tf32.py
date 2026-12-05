@@ -220,6 +220,50 @@ class TestTf32Lowering(unittest.TestCase):
                     )
 
 
+class TestTf32KOuter(unittest.TestCase):
+    """The K-outer B tile of a TF32 kernel: fp32 in LDS, each B fragment read
+    in place down k (eight single-element reads), no transpose read."""
+
+    def test_b_fragment_is_eight_reads_down_k(self):
+        # Without the pre-split tile (an A row stride of tile_k + 4).
+        for wt, tk in (((16, 16, 32), 64), ((32, 32, 16), 32)):
+            with self.subTest(atom=wt):
+                spec = _spec(wt, tk, lds_k_outer=True, lds_k_pad=4)
+                ll = _lower(_build(spec, "gfx950"), "gfx950")
+                self.assertNotIn("tr16", ll)
+                self.assertNotIn("ds.read.tr", ll)
+                # A: two 4-wide halves per fragment; B: eight scalar reads.
+                lds = r"addrspace\(3\)"
+                self.assertTrue(re.search(rf"load <4 x float>, ptr {lds}", ll))
+                self.assertTrue(re.search(rf"load (float|<1 x float>), ptr {lds}", ll))
+
+    def test_row_pads(self):
+        from kernels.common.conv_implicit_gemm_dgrad import dgrad_lds_bytes
+
+        # Pre-split (A row stride a multiple of 8): the bf16 B rows take the
+        # transpose read's pad of 8, in the fp32 tile's bytes.
+        spec = _spec((32, 32, 16), 32, lds_k_outer=True)
+        self.assertEqual(spec.kouter_b_pad, 8)
+        self.assertEqual(dgrad_lds_bytes(spec), (64 * (32 + 8) + 32 * (64 + 8)) * 4)
+        # An A row stride that is not (pad 4): the fp32 B tile read in place,
+        # no pad.
+        spec = _spec((32, 32, 16), 32, lds_k_outer=True, lds_k_pad=4)
+        self.assertEqual(spec.kouter_b_pad, 0)
+        self.assertEqual(dgrad_lds_bytes(spec), (64 * (32 + 4) + 32 * 64) * 4)
+
+    def test_presplit_reads_bf16_and_issues_the_physical_mfmas(self):
+        for wt, tk, physical in (
+            ((16, 16, 32), 64, "mfma.f32.16x16x32.bf16"),
+            ((32, 32, 16), 32, "mfma.f32.32x32x16.bf16"),
+        ):
+            with self.subTest(atom=wt):
+                ll = _lower(_build(_spec(wt, tk, lds_k_outer=True), "gfx950"), "gfx950")
+                # B through the 16-bit transpose read, no in-kernel split.
+                self.assertRegex(ll, r"ds\.read\.tr16|ds_read_tr16|read\.tr")
+                self.assertNotIn("%xf32_", ll)
+                self.assertIn(physical, ll)
+
+
 class TestTf32Rejections(unittest.TestCase):
     def _rejected(self, spec, arch, needle):
         from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
@@ -230,10 +274,19 @@ class TestTf32Rejections(unittest.TestCase):
         return why
 
     def test_lds_k_outer(self):
-        spec = _spec(lds_k_outer=True)
-        self._rejected(spec, "gfx950", "lds_k_outer")
-        with self.assertRaisesRegex(ValueError, "tf32.*lds_k_outer"):
-            spec.validate()
+        # gfx950: the fp32 K-outer B tile is read in place down k, so both
+        # BF16x3 atoms are admitted; gfx942 has no K-outer tile at all.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        for arch, wt, tk in _ATOMS:
+            spec = _spec(wt, tk, lds_k_outer=True)
+            with self.subTest(arch=arch, atom=wt):
+                if arch == "gfx950":
+                    ok, why = is_valid_dgrad_spec(spec, arch)
+                    self.assertTrue(ok, why)
+                    spec.validate()
+                else:
+                    self._rejected(spec, arch, "lds_k_outer")
 
     def test_gfx90a_has_no_tf32_atom(self):
         self._rejected(_spec((32, 32, 4), 32), "gfx90a", "gfx90a has no TF32 MFMA atom")
@@ -381,6 +434,118 @@ class TestTf32Isa(unittest.TestCase):
                     self.assertIn("v_cvt_pk_bf16_f32", seen)
                 else:
                     self.assertNotIn("v_cvt_pk_bf16_f32", seen)
+
+
+class TestTf32GlobalPresplit(unittest.TestCase):
+    """``tf32_global_presplit_a`` (dY) / ``_b`` (W): operands read as
+    pre-split images (``conv_tf32_presplit``) on gfx950; GPU bit-exactness is
+    in ``test_conv_dgrad_correctness.TestConvDgradTf32GlobalPresplitBitExact``."""
+
+    @staticmethod
+    def _splits(kernel):
+        # One packed round per lane pair of every split; the unpack has none.
+        n = 0
+
+        def walk(region):
+            nonlocal n
+            for op in region.ops:
+                n += op.name.startswith("vector.trunc_f32_to")
+                for r in op.regions or ():
+                    walk(r)
+
+        walk(kernel.body)
+        return n
+
+    @staticmethod
+    def _pre(**kw):
+        # The pre-split tiles: K-outer B, the default A pad, tap-outer loop.
+        return _spec(lds_k_outer=True, tap_outer_k=True, **kw)
+
+    def test_name_tags_each_operand_before_tf32(self):
+        name = self._pre(tf32_global_presplit_b=True).kernel_name()
+        self.assertTrue(name.endswith("_gpsb_tf32"), name)
+        self.assertNotIn("gpsa", name)
+        name = self._pre(
+            tf32_global_presplit_a=True, tf32_global_presplit_b=True
+        ).kernel_name()
+        self.assertTrue(name.endswith("_gpsa_gpsb_tf32"), name)
+        self.assertNotIn("gps", self._pre().kernel_name())
+
+    def test_operands_drop_their_split(self):
+        base = self._splits(_build(self._pre(), "gfx950"))
+        self.assertGreater(base, 0)
+        both = self._pre(tf32_global_presplit_a=True, tf32_global_presplit_b=True)
+        self.assertEqual(self._splits(_build(both, "gfx950")), 0)
+        for flag in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            one = self._splits(_build(self._pre(**{flag: True}), "gfx950"))
+            self.assertLess(0, one)
+            self.assertLess(one, base)
+
+    def test_groups_are_the_loader_widths(self):
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            tf32_global_presplit_groups,
+        )
+
+        kw = dict(vector_size_a=2, vector_size_b=4)
+        self.assertEqual(tf32_global_presplit_groups(self._pre(**kw)), (None, None))
+        both = self._pre(tf32_global_presplit_a=True, tf32_global_presplit_b=True, **kw)
+        self.assertEqual(tf32_global_presplit_groups(both), (2, 4))
+
+    def test_aot_twins(self):
+        # gfx950 TF32: a filter-only twin of the 4-wide pre-split kernels,
+        # each with its plain kernel; none for fp32.
+        from dataclasses import replace as _replace
+
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+
+        target = ArchTarget.from_gfx("gfx950")
+        jobs = list(aj._dgrad_jobs("gfx950", "tf32", 64, "mma", target, 1024))
+        labels = {j.identity.label() for j in jobs}
+        twins = [
+            j
+            for j in jobs
+            if j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
+        ]
+        self.assertTrue(twins)
+        for j in twins[:: max(1, len(twins) // 64)]:
+            i = j.identity
+            self.assertTrue(i.tf32_global_presplit_b)
+            self.assertFalse(i.tf32_global_presplit_a)
+            self.assertEqual((i.vector_size_a, i.vector_size_b), (4, 4))
+            plain = _replace(
+                i, tf32_global_presplit_a=False, tf32_global_presplit_b=False
+            )
+            self.assertIn(plain.label(), labels)
+            # The raw grid holds jobs the build later rejects (block size,
+            # LDS); none for the pre-split knob.
+            try:
+                aj.spec_for_job(j, "tf32").validate()
+            except ValueError as e:
+                self.assertNotIn("tf32_global_presplit", str(e))
+        fp32 = aj._dgrad_jobs("gfx950", "fp32", 64, "mma", target, 1024)
+        self.assertFalse(any(j.identity.tf32_global_presplit_b for j in fp32))
+
+    def test_rejections(self):
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+
+        for kw, needle in (
+            (
+                {"data": ConvDataSpec("fp32", "fp32", "fp32"), "warp_tile_k": 4},
+                "TF32 compute",
+            ),
+            ({"lds_k_outer": False}, "pre-split LDS tiles"),
+            ({"lds_k_pad": 4}, "pre-split LDS tiles"),
+        ):
+            with self.subTest(knob=sorted(kw)):
+                spec = replace(self._pre(), tf32_global_presplit_b=True, **kw)
+                ok, why = is_valid_dgrad_spec(spec, "gfx950")
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+                with self.assertRaisesRegex(ValueError, needle):
+                    _build(spec, "gfx950")
 
 
 if __name__ == "__main__":

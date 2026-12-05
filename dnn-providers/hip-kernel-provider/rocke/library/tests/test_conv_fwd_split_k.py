@@ -132,25 +132,53 @@ class TestSplitKGate(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("async_dma", why)
 
-    def test_fp32_output_two_stage_is_rejected(self):
-        # Stage 2 casts to fp16 / bf16 only, on every family, so fp32 storage
-        # (TF32 compute on MFMA, plain fp32 on gfx1250 WMMA) stays unsplit;
-        # the unsplit kernel is unaffected.
-        why_fp32 = (
-            "split-K forward reduces through Stage 2: "
-            "dtype_d must be fp16 or bf16 (got fp32)"
-        )
-        for arch, make in (("gfx950", _tf32_spec), ("gfx1250", _fp32_wmma_spec)):
-            with self.subTest(arch=arch):
-                ok, why = is_valid_spec(make(), arch)
+    def test_fp32_output_two_stage_is_valid_on_mfma(self):
+        # Stage 2 folds into fp32 as well, so the MFMA two-stage form takes
+        # fp32 storage: TF32 compute and plain fp32 alike.
+        fp32 = ConvDataSpec("fp32", "fp32", "fp32")
+        for make in (
+            _tf32_spec,
+            lambda **kw: _mfma_spec(
+                data=fp32,
+                warp_tile_k=2,
+                vector_size_a=4,
+                vector_size_b=4,
+                vector_size_c=4,
+                **kw,
+            ),
+        ):
+            for split_k in (1, 2):
+                ok, why = is_valid_spec(make(split_k=split_k), "gfx950")
                 self.assertTrue(ok, why)
-                self.assertEqual(
-                    is_valid_spec(make(split_k=2), arch), (False, why_fp32)
-                )
+
+    def test_fp32_output_two_stage_is_gfx950_only_on_mfma(self):
+        # An fp32 split output is validated on gfx950; the gfx942 native-TF32
+        # split stays on Stage 2's fp16 / bf16 rule.
+        spec = _tf32_spec(split_k=2, warp_tile_k=8, tile_k=16)
+        self.assertEqual(
+            is_valid_spec(spec, "gfx942"),
+            (
+                False,
+                "split-K forward reduces through Stage 2: dtype_d must be fp16 "
+                "or bf16 (got fp32)",
+            ),
+        )
+        ok, why = is_valid_spec(_tf32_spec(warp_tile_k=8, tile_k=16), "gfx942")
+        self.assertTrue(ok, why)
+
+    def test_fp32_output_two_stage_is_rejected_on_wmma(self):
+        # The WMMA fp32 split is not validated: fp32 storage stays unsplit
+        # there; the unsplit kernel is unaffected.
+        ok, why = is_valid_spec(_fp32_wmma_spec(), "gfx1250")
+        self.assertTrue(ok, why)
+        self.assertEqual(
+            is_valid_spec(_fp32_wmma_spec(split_k=2), "gfx1250"),
+            (False, "split-K forward with fp32 output is wired for MFMA only"),
+        )
 
     def test_fp32_output_cluster_is_rejected(self):
-        # The cluster form folds the slabs in Stage 1 with Stage 2's cast, so
-        # it refuses fp32 output too; the bf16 cluster spec stays valid.
+        # The cluster fold is not wired for fp32 output; the bf16 cluster
+        # spec stays valid.
         ok, why = is_valid_spec(
             _spec(split_k=2, split_k_cluster=4, pipeline="mem"), "gfx1250"
         )
@@ -159,8 +187,7 @@ class TestSplitKGate(unittest.TestCase):
             is_valid_spec(_fp32_wmma_spec(split_k=2, split_k_cluster=4), "gfx1250"),
             (
                 False,
-                "split-K forward folds through the cluster: "
-                "dtype_d must be fp16 or bf16 (got fp32)",
+                "split-K forward folds through the cluster: fp32 output is not wired",
             ),
         )
 
@@ -633,11 +660,11 @@ class TestSplitKResolver(unittest.TestCase):
                 spec = _mfma_spec(problem=p, split_k=-1, pipeline=pipeline)
                 self.assertGreater(resolve_fwd_split_k_spec(spec, "gfx950").split_k, 1)
 
-    def test_auto_does_not_split_tf32(self):
+    def test_auto_splits_tf32(self):
         from kernels.common.conv_implicit_gemm import resolve_fwd_split_k_spec
 
         spec = _tf32_spec(problem=TestSplitKDegrees._SMALL, split_k=-1)
-        self.assertEqual(resolve_fwd_split_k_spec(spec, "gfx950").split_k, 1)
+        self.assertGreater(resolve_fwd_split_k_spec(spec, "gfx950").split_k, 1)
 
     def test_auto_does_not_split_fp32_on_wmma(self):
         from kernels.common.conv_implicit_gemm import resolve_fwd_split_k_spec
@@ -657,6 +684,7 @@ class TestSplitKResolver(unittest.TestCase):
                 self.assertEqual((r.split_k, r.two_stage), (1, False))
                 # Even when forced: the kernel cannot be built there.
                 self.assertEqual(self._resolve(p, arch=arch, override=8).split_k, 1)
+        # Pointwise problems split only where that was validated (gfx950).
         pointwise = ConvProblem(N=1, Hi=7, Wi=7, C=4096, K=64, Y=1, X=1)
         self.assertEqual(self._resolve(pointwise).split_k, 1)
         three_d = ConvProblem(
@@ -676,6 +704,18 @@ class TestSplitKResolver(unittest.TestCase):
             dD=1,
         )
         self.assertEqual(self._resolve(three_d).split_k, 1)
+
+    def test_pointwise_splits_on_gfx950(self):
+        # The cached split binaries are general kernels, which run 1x1
+        # problems; a spec built for the pointwise problem itself takes the
+        # fast path, which does not split, so auto builds the plain kernel.
+        from kernels.common.conv_implicit_gemm import resolve_fwd_split_k_spec
+
+        pointwise = ConvProblem(N=1, Hi=7, Wi=7, C=4096, K=64, Y=1, X=1)
+        r = self._resolve(pointwise, arch="gfx950")
+        self.assertGreater(r.split_k, 1)
+        spec = _mfma_spec(problem=pointwise, split_k=-1)
+        self.assertEqual(resolve_fwd_split_k_spec(spec, "gfx950").split_k, 1)
 
     def test_explicit_degrees_are_kept(self):
         p = TestSplitKDegrees._SMALL
@@ -881,6 +921,39 @@ class TestSplitKAotScope(unittest.TestCase):
                 ident.tile_m == 128 and (ident.warp_m, ident.warp_n) == (1, 1),
                 ident.label(),
             )
+
+    def test_gfx950_fp32_split_jobs_load_16_bytes(self):
+        # fp32 storage (plain and TF32 compute) gets the same split geometries
+        # loading at the 16-byte width of its dtype: 4 lanes.
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+
+        target = ArchTarget.from_gfx("gfx950")
+        for dtype in ("fp32", "tf32"):
+            with self.subTest(dtype=dtype):
+                jobs = list(
+                    aj._fwd_jobs(
+                        "gfx950",
+                        dtype,
+                        target.wave_size,
+                        "mma",
+                        target,
+                        llvm_flavor="llvm22",
+                    )
+                )
+                counted = aj.count_jobs(
+                    dtype=dtype, target=target, directions=["fwd"], llvm_flavor="llvm22"
+                )
+                self.assertEqual(len(jobs), counted)
+                split = [j.identity for j in jobs if j.identity.split_k > 1]
+                self.assertTrue(split)
+                for ident in split:
+                    self.assertTrue(ident.two_stage)
+                    self.assertEqual((ident.vector_size_a, ident.vector_size_b), (4, 4))
+                # A 2-wide output next to the 4-wide one: K = 18 heads cannot
+                # take the 4-wide store.
+                self.assertEqual({i.vector_size_c for i in split}, {4, 2})
 
     def test_gfx942_has_no_split_jobs(self):
         from rocke.core.arch import ArchTarget
@@ -1099,22 +1172,44 @@ class TestEngineAgreement(unittest.TestCase):
                 with self.assertRaisesRegex(Exception, "plain K loop only"):
                     lower_conv_implicit_gemm(spec, arch="gfx950", backend=backend)
 
-    def test_fp32_two_stage_split_is_rejected_by_both(self):
+    def test_fp32_two_stage_split_lowers_identically_on_mfma(self):
         _engine_or_skip(self)
         from kernels.conv.engine_bridge import lower_conv_implicit_gemm
 
-        why = r"reduces through Stage 2: dtype_d must be fp16 or bf16 \(got fp32\)"
-        for arch, spec in (
-            ("gfx950", _tf32_spec(split_k=2)),
-            ("gfx942", _tf32_spec(split_k=2, warp_tile_k=8, pipeline="compv3")),
-            ("gfx1250", _fp32_wmma_spec(split_k=2)),
+        fp32 = ConvDataSpec("fp32", "fp32", "fp32")
+        for name, spec in (
+            ("tf32", _tf32_spec(split_k=2)),
+            (
+                "fp32",
+                _mfma_spec(
+                    data=fp32,
+                    split_k=2,
+                    warp_tile_k=2,
+                    vector_size_a=4,
+                    vector_size_b=4,
+                    vector_size_c=4,
+                ),
+            ),
         ):
-            for backend in ("python", "cpp"):
-                with self.subTest(arch=arch, backend=backend):
-                    with self.assertRaisesRegex(Exception, why):
-                        lower_conv_implicit_gemm(spec, arch=arch, backend=backend)
+            with self.subTest(dtype=name):
+                py = lower_conv_implicit_gemm(spec, arch="gfx950", backend="python")
+                cpp = lower_conv_implicit_gemm(spec, arch="gfx950", backend="cpp")
+                self.assertEqual(py.llvm_text, cpp.llvm_text)
+                self.assertIn("ks_count", py.llvm_text)
+
+    def test_fp32_split_wmma_or_cluster_is_rejected_by_both(self):
+        _engine_or_skip(self)
+        from kernels.conv.engine_bridge import lower_conv_implicit_gemm
+
+        why = r"split-K forward with fp32 output is wired for MFMA only"
+        for backend in ("python", "cpp"):
+            with self.subTest(arch="gfx1250", backend=backend):
+                with self.assertRaisesRegex(Exception, why):
+                    lower_conv_implicit_gemm(
+                        _fp32_wmma_spec(split_k=2), arch="gfx1250", backend=backend
+                    )
         cluster = _fp32_wmma_spec(split_k=2, split_k_cluster=4)
-        why = r"folds through the cluster: dtype_d must be fp16 or bf16 \(got fp32\)"
+        why = r"folds through the cluster: fp32 output is not wired"
         for backend in ("python", "cpp"):
             with self.subTest(arch="gfx1250", backend=backend, cluster=4):
                 with self.assertRaisesRegex(Exception, why):
@@ -1178,12 +1273,12 @@ class TestEngineAgreement(unittest.TestCase):
             build_conv_fwd_split_k_reduce,
         )
 
-        with self.assertRaisesRegex(ValueError, r"dtype_d must be fp16 or bf16"):
+        with self.assertRaisesRegex(ValueError, r"dtype_d must be fp16, bf16 or fp32"):
             build_conv_fwd_split_k_reduce(
                 FwdSplitKReduceSpec(dtype_d=None), arch="gfx1250"
             )
         with self.assertRaisesRegex(
-            Exception, r"dtype_d must be fp16 or bf16 \(got None\)"
+            Exception, r"dtype_d must be fp16, bf16 or fp32 \(got None\)"
         ):
             engine.conv_fwd_split_k_reduce_lower_llvm(
                 dict(dtype_d=None, vec=4), arch="gfx1250"
@@ -1268,9 +1363,19 @@ def _torch_reference(A, B, problem, out_dtype):
     return out.permute(0, 2, 3, 1).contiguous().to(out_dtype).float()
 
 
-def _run(problem, spec_kw, degrees, dtype="bf16", unrolled=True, cluster=False):
+def _run(
+    problem,
+    spec_kw,
+    degrees,
+    dtype="bf16",
+    unrolled=True,
+    cluster=False,
+    build_problem=None,
+):
     """Max relative error per degree of one split-K binary on ``problem``, on
-    the device's arch (gfx1250: WMMA spec, gfx950: MFMA spec)."""
+    the device's arch (gfx1250: WMMA spec, gfx950: MFMA spec). The binary is
+    built for ``build_problem`` (default ``problem``) -- a shape-generic
+    kernel launched on ``problem``, as the AOT cache runs it."""
     import torch
 
     arch = _DEVICE_ARCH
@@ -1295,13 +1400,18 @@ def _run(problem, spec_kw, degrees, dtype="bf16", unrolled=True, cluster=False):
         synchronize_and_release,
     )
 
-    data = ConvDataSpec(dtype, dtype, dtype)
+    # "tf32" is TF32 compute over fp32 storage; every buffer is the storage
+    # dtype.
+    store = "fp32" if dtype == "tf32" else dtype
+    data = ConvDataSpec(
+        store, store, store, mma_dtype="tf32" if dtype == "tf32" else None
+    )
 
     def _stage1(degree):
         # The cluster binary bakes its degree (one per degree); the plain one
         # serves every degree.
         spec = make_spec(
-            problem=problem,
+            problem=build_problem or problem,
             data=data,
             split_k=2,
             split_k_cluster=degree if cluster else 0,
@@ -1313,7 +1423,7 @@ def _run(problem, spec_kw, degrees, dtype="bf16", unrolled=True, cluster=False):
         return spec, KernelLauncher(
             hsaco=art.hsaco,
             kernel_name=art.kernel_name,
-            signature=conv_args_signature(dtype, two_stage=True),
+            signature=conv_args_signature(store, two_stage=True),
             cluster_dims=(1, 1, degree) if cluster else None,
         )
 
@@ -1325,7 +1435,7 @@ def _run(problem, spec_kw, degrees, dtype="bf16", unrolled=True, cluster=False):
         # The degree-specialised fold (what the benchmark launches), or the
         # runtime-loop one.
         r_spec = FwdSplitKReduceSpec(
-            dtype_d=dtype,
+            dtype_d=store,
             vec=fwd_split_k_reduce_vec(elems),
             degree=degree if unrolled else 0,
         )
@@ -1336,7 +1446,7 @@ def _run(problem, spec_kw, degrees, dtype="bf16", unrolled=True, cluster=False):
             signature=fwd_split_k_reduce_signature(r_spec),
         )
 
-    tdt = {"fp16": torch.float16, "bf16": torch.bfloat16}[dtype]
+    tdt = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[store]
     torch.manual_seed(0)
     A = (
         torch.empty(problem.N, problem.Hi, problem.Wi, problem.C)
@@ -1564,6 +1674,77 @@ class TestSplitKNumerics(unittest.TestCase):
                                 f"{name} {dtype} degree {degree} "
                                 f"unrolled={unrolled}: {err}",
                             )
+
+
+# The gfx950 fp32-output cases (plain fp32 and TF32 compute): 4-wide (16-byte)
+# vectors, the fp32 / BF16x3 atoms, the tiles the AOT grid builds.
+_VEC4 = dict(vector_size_a=4, vector_size_b=4, vector_size_c=4)
+_FP32_CASES = [
+    ("fp32", "small_m_mem", _CASES[0][1], dict(_VEC4, warp_tile_k=2), (1, 2, 4, 16)),
+    (
+        "fp32",
+        "k_tail_compv3_32",
+        _CASES[3][1],
+        dict(
+            _VEC4,
+            tile_m=32,
+            tile_n=32,
+            tile_k=32,
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=4,
+            pipeline="compv3",
+        ),
+        (2, 3, 8),
+    ),
+    ("tf32", "small_m_mem", _CASES[0][1], dict(_VEC4, tile_k=32), (1, 2, 4, 16)),
+    (
+        "tf32",
+        "k_tail_compv3_32",
+        _CASES[3][1],
+        dict(**_VEC4, **_WT16, tile_m=32, tile_n=32, tile_k=32, pipeline="compv3"),
+        (2, 3, 8),
+    ),
+    # A 1x1 problem on the general binary (built for a 3x3 one), as the AOT
+    # cache serves pointwise problems.
+    (
+        "fp32",
+        "pointwise_on_general",
+        ConvProblem(N=2, Hi=10, Wi=10, C=1024, K=64, Y=1, X=1),
+        dict(_VEC4, warp_tile_k=2),
+        (2, 4, 16),
+        ConvProblem(N=2, Hi=10, Wi=10, C=1024, K=64, Y=3, X=3, pH=1, pW=1),
+    ),
+]
+
+
+@unittest.skipIf(_gpu_skip(("gfx950",)), _gpu_skip(("gfx950",)))
+class TestSplitKFp32Numerics(unittest.TestCase):
+    """The fp32-output split (Stage 2 folds into fp32), against the fp32
+    reference: the split only reorders the fp32 sum, so the error stays at
+    the unsplit kernel's."""
+
+    def test_cases(self):
+        for dtype, name, problem, kw, degrees, *build in _FP32_CASES:
+            # BF16x3 keeps TF32 near fp32 accuracy.
+            tol = 1e-5 if dtype == "fp32" else 1e-4
+            with self.subTest(case=name, dtype=dtype):
+                for unrolled in (True, False):
+                    errs = _run(
+                        problem,
+                        kw,
+                        degrees,
+                        dtype,
+                        unrolled,
+                        build_problem=build[0] if build else None,
+                    )
+                    for degree, err in errs.items():
+                        self.assertLess(
+                            err,
+                            tol,
+                            f"{name} {dtype} degree {degree} "
+                            f"unrolled={unrolled}: {err}",
+                        )
 
 
 @unittest.skipIf(_GPU_SKIP, _GPU_SKIP)

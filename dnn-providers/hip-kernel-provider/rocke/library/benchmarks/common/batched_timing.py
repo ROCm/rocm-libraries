@@ -49,7 +49,7 @@ the top ``finalists``, not to rank it there.
 Timing the finalists like hipDNN
 --------------------------------
 
-Round 2 has two protocols, chosen by ``timing``. ``block`` is
+Round 2 has three protocols, chosen by ``timing``. ``block`` is
 :func:`rocke.runtime.time_launches`: ``iters`` launches back to back between
 one event pair, averaged. ``staged`` (the default) is what hipDNN's
 ``dnn-benchmark`` does by default, and what a number compared against hipDNN
@@ -62,6 +62,14 @@ back-to-back loop amortises it away, while hipDNN's timing (and MIOpen's,
 where it records events around a launch) pays it on every call. On small
 kernels that fixed cost is a large share of the time, so the two protocols
 must not be compared with each other.
+
+``kernels`` (opt-in) is what MIOpenDriver reports: the sum of the GPU
+durations of every kernel and fill one call launches, without the event pair
+or the launch gaps between them, median over calls
+(:func:`rocke.runtime.kernel_timing.time_launches_kernels`). Each timed call
+is also marked for a kernel trace, so
+:mod:`benchmarks.common.kernel_trace_times` can replace the in-process sums
+with ``rocprofv3`` kernel-trace sums -- the same instrument used on MIOpen.
 
 Only round 2 changes. The probe stays a batched block measurement either way:
 it only orders the candidates, and the event cost is the same constant on all
@@ -97,11 +105,13 @@ DEFAULT_PROBE_ITERS = 2
 #: How a reported time is measured; see "Timing the finalists like hipDNN"
 #: above. The sweeps' ``--timing`` flag picks one for every reported number,
 #: ranked or not (:meth:`benchmarks.common.early_stop.EarlyStop.measure`).
-TIMINGS = ("block", "staged")
+TIMINGS = ("block", "staged", "kernels")
 DEFAULT_TIMING = "staged"
 #: The protocol of :func:`rocke.runtime.time_launches`, and of every result
 #: recorded before the choice existed.
 BLOCK_TIMING = "block"
+#: The protocol of :func:`rocke.runtime.kernel_timing.time_launches_kernels`.
+KERNELS_TIMING = "kernels"
 
 
 def add_timing_arg(parser) -> None:
@@ -114,7 +124,10 @@ def add_timing_arg(parser) -> None:
         "own stalled event pair, median of --iters -- what hipDNN's "
         "dnn-benchmark measures, so the numbers compare with hipDNN and "
         "MIOpen. block: --iters launches back to back between one event "
-        "pair, averaged. Early stopping and the --fast-rank probe still rank "
+        "pair, averaged. kernels: the sum of the GPU durations of every "
+        "kernel and fill a call launches, median of --iters -- what "
+        "MIOpenDriver reports, so small problems compare without the "
+        "per-call event and launch-gap cost. Early stopping and the --fast-rank probe still rank "
         f"with block launches (default: {DEFAULT_TIMING})",
     )
 
@@ -341,6 +354,66 @@ def time_batch_staged(
     return out
 
 
+#: The case the sweep is measuring, set by :func:`set_trace_case`.
+_TRACE_CASE: Optional[str] = None
+
+
+def set_trace_case(key: Optional[str]) -> None:
+    """Name the case the next :func:`rank` calls measure (its ``case_key``).
+
+    Only ``kernels`` timing reads it: every timed call is marked with
+    ``<case>|<candidate name>`` so a kernel trace of the run can be attributed
+    back to the result row (see :mod:`benchmarks.common.kernel_trace_times`).
+    """
+    global _TRACE_CASE
+    _TRACE_CASE = key
+
+
+def trace_tag(name: Optional[str]) -> Optional[str]:
+    """The marker text of a candidate's timed calls, or ``None`` unnamed."""
+    if name is None:
+        return None
+    return f"{_TRACE_CASE or ''}|{name}"
+
+
+def time_batch_kernels(
+    runs: Sequence[Callable[[], None]],
+    *,
+    warmup: int,
+    iters: int,
+    stream: int = 0,
+    names: Optional[Sequence[Optional[str]]] = None,
+) -> List[Optional[float]]:
+    """Per-candidate median of ``iters`` single-call kernel times.
+
+    A sample is :func:`rocke.runtime.kernel_timing.time_launches_kernels`'s:
+    the summed GPU durations of every kernel and fill one call launched.
+    ``names`` (the candidates' labels) tag each timed call for a kernel
+    trace (:func:`trace_tag`). ``None`` for a candidate whose launch raised.
+    """
+    from statistics import median
+
+    from rocke.runtime.hip_module import HipError
+    from rocke.runtime.kernel_timing import time_launches_kernels
+
+    out: List[Optional[float]] = []
+    for i, run in enumerate(runs):
+        try:
+            samples = time_launches_kernels(
+                run,
+                warmup=warmup,
+                iters=iters,
+                stream=stream,
+                tag=trace_tag(names[i] if names else None),
+            )
+        except (HipError, RuntimeError) as e:
+            print(f"  [kernels] finalist {i}: {e}; not ranked", flush=True)
+            out.append(None)
+            continue
+        out.append(median(samples) if samples else None)
+    return out
+
+
 def rank(
     n: int,
     make_run: Callable[[int], Optional[Callable[[], None]]],
@@ -359,6 +432,7 @@ def rank(
     held_bytes: Optional[Callable[[], int]] = None,
     chunk_bytes: int = 0,
     timing: str = DEFAULT_TIMING,
+    names: Optional[Callable[[int], str]] = None,
 ) -> List[Ranked]:
     """Probe all ``n`` candidates, then time the best ``finalists`` in full.
 
@@ -391,8 +465,9 @@ def rank(
 
     ``timing`` picks round 2's protocol (:data:`TIMINGS`): ``block`` times the
     finalists with :func:`time_batch`, ``staged`` with
-    :func:`time_batch_staged`, so ``ms`` is then a median of single-call
-    samples. The probe is the same either way.
+    :func:`time_batch_staged`, ``kernels`` with :func:`time_batch_kernels`
+    (both medians of single-call samples). ``names`` labels candidate ``i``
+    for the ``kernels`` trace markers. The probe is the same in every case.
 
     Returns one :class:`Ranked` per candidate, in candidate order.
     """
@@ -478,6 +553,14 @@ def rank(
     finals = [kept[i] for i in order]
     if timing == "staged":
         times = time_batch_staged(finals, warmup=warmup, iters=iters, stream=stream)
+    elif timing == KERNELS_TIMING:
+        times = time_batch_kernels(
+            finals,
+            warmup=warmup,
+            iters=iters,
+            stream=stream,
+            names=[names(i) for i in order] if names else None,
+        )
     else:
         times = time_batch(
             finals, warmup=warmup, iters=iters, stream=stream, chunk=chunk

@@ -64,9 +64,11 @@ Per direction, on top of that:
   ``prefetch_addr`` follow ``WgradConvSpec.default_lds_k_outer`` /
   ``default_prefetch_addr`` per geometry. On gfx950 the register-prefetch
   K loop (``prefetch_global_regs``) is built next to the plain loop of the 8 / 8
-  wide kernels on the ``CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover, with
+  wide kernels on the ``CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover, and
+  next to every fp32 K-outer 4 / 4 wide kernel, with
   the cshuffle epilogue (split_k = 1 and atomic split-K) and two-stage
-  split-K. On wave32 (WMMA, gfx1250) the
+  split-K -- and for the fp32 K-outer kernels also with the default
+  epilogue's atomic split-K (pointwise copies included). On wave32 (WMMA, gfx1250) the
   synchronous default-epilogue kernels (split_k = 1 and atomic split-K) are
   built on the whole grid; the cshuffle epilogue, two-stage split-K and the
   ``async_dma`` loop (global_load_async_to_lds) only on the
@@ -103,8 +105,10 @@ Per direction, on top of that:
   (``_dgrad_halo_knobs``), K-outer only (b = c in {2, 4, 8}, a = 8). The B
   tile takes the layout the JIT sweep
   picks (``DgradConvSpec.default_lds_k_outer``): K-outer wherever the arch,
-  dtype, atom and pipeline allow it and the B load is wider than one element,
-  M-outer otherwise. ``uniform_k_decode`` follows
+  dtype, atom (for fp32 storage, also the B tile width) and pipeline allow it
+  and the B load is wider than one element, M-outer otherwise; the M-outer row
+  pad follows ``DgradConvSpec.default_lds_k_pad`` (fp32 K-packed and gfx950
+  TF32 kernels). ``uniform_k_decode`` follows
   ``DgradConvSpec.default_uniform_k_decode``. On gfx950
   (``CACHE_DGRAD_SPLIT_K_ARCHS``) the a = b = 8 cshuffle tilde kernels of the
   ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover also get a split-K copy (atomic dX
@@ -112,13 +116,29 @@ Per direction, on top of that:
   the launch zeroes dX first.
 
 Every direction builds the grouped kernel only: it serves groups == 1 as well
-(``CACHE_GROUPED``), so there is no separate ungrouped binary.
+(``CACHE_GROUPED``), so there is no separate ungrouped binary -- except the
+fwd and wgrad pointwise twins below.
 
 Not swept (spec defaults): fwd ``lds_k_outer`` (off), wgrad ``async_dma``,
 ``chiplet_swizzle``, ``lds_layout``, ``waves_per_eu``, accumulator epilogues,
-``cshuffle_no_alias``, the pointwise fast path (1x1 problems run the general
-kernels) and 3-D convolution. The direct-conv cache sweeps its own grid: see
+``cshuffle_no_alias`` and the pointwise fast path (1x1 problems run the general
+kernels), apart from two covers. Forward: on ``CACHE_FWD_POINTWISE_ARCHS`` each
+register-prefetch kernel (plain, non-temporal store, filter pre-split,
+overlapped loop; not the uniform-decode, split-K or 3-D ones) gets an
+ungrouped pointwise twin (:func:`_fwd_pointwise_twin`). Wgrad: on ``CACHE_WGRAD_POINTWISE_ARCHS`` each
+fp32-storage (fp32, TF32) K-outer, widest-vector (4 / 4), default-epilogue
+split-K kernel (atomic and two-stage) gets an ungrouped pointwise twin
+(``is_pointwise``, 2-D only) with the flat dY / X addressing, served to 1x1 /
+stride 1 / pad 0 problems with one group -- the fp32 register-prefetch and the
+TF32 overlapped register-prefetch kernels included. The direct-conv cache sweeps its own grid: see
 :mod:`benchmarks.common.direct_kernel_sweep`.
+
+3-D convolution (NDHWC) is opt-in (``spatial_dims`` containing 3;
+``--compile-all --spatial-dims 2,3``): every job of the 2-D grid that has a 3-D form
+gets a 3-D copy (:func:`_lift_3d`), built against a 3-D probe and recorded as
+``is_3d``, so its binary only serves 3-D problems and the 2-D entries keep
+their hashes; dgrad lifts its tilde binaries only (not split-K). The forward
+split-K and group-merged kernels have no 3-D form and are dropped.
 
 Two more are not swept but are not left at the spec default either -- both are
 pure functions of the geometry, so they are derived rather than searched.
@@ -134,12 +154,11 @@ K-outer one, since that layout takes its stride from the builder.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from kernels.common.conv_split_k import FWD_SPLIT_K_ARCHS
 from kernels.conv.kernel_identity import KernelIdentity, current_llvm_flavor
-
 
 # ---------------------------------------------------------------------------
 # Implicit-GEMM AOT configuration grid
@@ -236,6 +255,12 @@ CACHE_WGRAD_WMMA_GEOMETRIES: Tuple[Tuple[int, int, int, int, int], ...] = (
 # least one layer; the rest never did, and neither did the default-epilogue
 # split_k = 1 kernel.
 CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS: Tuple[str, ...] = ("gfx950",)
+# Arches whose fp32-storage (fp32, TF32) split-K wgrad kernels also get an
+# ungrouped pointwise copy (see _wgrad_pointwise_copy).
+CACHE_WGRAD_POINTWISE_ARCHS: Tuple[str, ...] = ("gfx950",)
+# Arches whose register-prefetch forward kernels also get an ungrouped
+# pointwise twin (see _fwd_pointwise_twin).
+CACHE_FWD_POINTWISE_ARCHS: Tuple[str, ...] = ("gfx950",)
 CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
     Tuple[int, int, int, int, int, int], ...
 ] = (
@@ -481,6 +506,10 @@ CACHE_WGRAD_SPLIT_KS: Tuple[int, ...] = (1, 2)
 # split CTAs of one tile contend on far fewer L2 atomic transactions.
 # Unlisted arches keep dW tied to the X width.
 CACHE_WGRAD_ATOMIC_VEC_C: Dict[str, int] = {"gfx950": 2}
+# The same for an fp32 dW: one fp32 atomic per lane, a wave on consecutive
+# dwords (at the X width a lane's run spreads a wave's atomics over many
+# lines, each served in several passes).
+CACHE_WGRAD_F32_ATOMIC_VEC_C: Dict[str, int] = {"gfx950": 1}
 
 # Split-K forward (ImplicitGemmConvSpec.split_k): built for the small-M /
 # deep-K layers it exists for, so only small output tiles, the two WMMA
@@ -498,8 +527,14 @@ CACHE_FWD_SPLIT_K_VECS: Tuple[int, ...] = (4, 8)
 CACHE_FWD_SPLIT_K_MFMA_TILE_M: Tuple[int, ...] = (32, 64, 128)
 CACHE_FWD_SPLIT_K_MFMA_TILE_N: Tuple[int, ...] = (32, 64, 128)
 CACHE_FWD_SPLIT_K_MFMA_PIPELINES: Tuple[str, ...] = ("mem", "compv3")
-# 16-byte vectors only: the layers it serves have deep, 8-aligned channels.
-CACHE_FWD_SPLIT_K_MFMA_VECS: Tuple[int, ...] = (8,)
+# 16-byte vectors only (8 lanes of a 16-bit dtype, 4 of fp32 / tf32): the
+# layers it serves have deep, channel-aligned rows.
+CACHE_FWD_SPLIT_K_MFMA_LOAD_BYTES = 16
+# Extra output (Stage-1 slab) widths of an fp32-storage MFMA split-K forward
+# kernel, next to the 16-byte one: K = 18 detection heads (and any K that is
+# even but not a multiple of 4) cannot take the 4-wide store, and fall back to
+# an unsplit kernel that leaves most CUs idle.
+CACHE_FWD_SPLIT_K_MFMA_F32_EXTRA_VEC_C: Tuple[int, ...] = (2,)
 # Tallest output tile a one-wave (1x1-warp) MFMA split-K kernel is built at.
 # One wave holding 128 rows sits at the register ceiling, and the split adds
 # the slice bounds and the slab base on top: those binaries spill (to scratch
@@ -565,6 +600,14 @@ CACHE_WGRAD_STREAMK_SCALAR_REDUCTIONS: Tuple[str, ...] = ("tree", "workspace")
 CACHE_WGRAD_STREAMK_SCALAR_MIN_TILE_N = 128
 
 # Private aliases for internal use -- the generators below refer to these.
+# Spatial ranks the AOT grid can build. 2 is the default cache; 3 lifts the
+# jobs that have a 3-D form to NDHWC (see _lift_3d).
+CACHE_SPATIAL_DIMS: Tuple[int, ...] = (2,)
+SUPPORTED_SPATIAL_DIMS: Tuple[int, ...] = (2, 3)
+# Directions whose implicit-GEMM emitter has a 3-D form.
+_3D_DIRECTIONS: Tuple[str, ...] = ("fwd", "wgrad", "dgrad")
+
+
 _TILE_MN = CACHE_TILE_MN
 _TILE_K = CACHE_TILE_K
 _WARP_MN = CACHE_WARP_MN
@@ -815,14 +858,20 @@ def _wgrad_vec_c(
     """dW store width of a wgrad kernel (see ``CACHE_WGRAD_ATOMIC_VEC_C``).
 
     The default epilogue (and so every two-stage kernel) stores scalar; a
-    cshuffle kernel stores at the X width, except a packed 16-bit split-K
-    atomic on an arch listed in ``CACHE_WGRAD_ATOMIC_VEC_C``.
+    cshuffle kernel stores at the X width, except a split-K atomic on an
+    arch listed in ``CACHE_WGRAD_ATOMIC_VEC_C`` (packed 16-bit pairs) or
+    ``CACHE_WGRAD_F32_ATOMIC_VEC_C`` (fp32).
     """
     if epilogue == "default":
         return 1
-    vc = CACHE_WGRAD_ATOMIC_VEC_C.get(arch)
-    if vc and split_k > 1 and not two_stage and dtype_d in ("fp16", "bf16"):
-        return vc if vec_bc % vc == 0 else vec_bc
+    if split_k > 1 and not two_stage:
+        vc = (
+            CACHE_WGRAD_ATOMIC_VEC_C.get(arch)
+            if dtype_d in ("fp16", "bf16")
+            else CACHE_WGRAD_F32_ATOMIC_VEC_C.get(arch) if dtype_d == "fp32" else None
+        )
+        if vc:
+            return vc if vec_bc % vc == 0 else vec_bc
     return vec_bc
 
 
@@ -850,27 +899,139 @@ CACHE_DGRAD_SPLIT_K_GEOMETRIES: Tuple[
 
 
 def _dgrad_split_ks(
-    arch, wave_size, vec_a, vec_bc, pipeline, epilogue, caps, geometry
+    arch,
+    wave_size,
+    vec_a,
+    vec_bc,
+    pipeline,
+    epilogue,
+    caps,
+    geometry,
+    *,
+    fp32_storage: bool = False,
 ) -> Tuple[int, ...]:
     """Split-K degrees a dgrad configuration is also built with.
 
     ``geometry`` is ``(tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile)``:
     wave64 MFMA, the runtime-stride (tilde) binary, the widest vectors and the
-    cshuffle epilogue, on the ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover.
+    cshuffle epilogue, on the ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover -- or,
+    for fp32 storage (fp32 and TF32, widest vector 4), on the
+    ``CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32`` cover.
     """
+    cover, widest = (
+        (CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32, (4, 4))
+        if fp32_storage
+        else (CACHE_DGRAD_SPLIT_K_GEOMETRIES, (8, 8))
+    )
     if not (
         arch in CACHE_DGRAD_SPLIT_K_ARCHS
         and wave_size == 64
-        and (vec_a, vec_bc) == (8, 8)
+        and (vec_a, vec_bc) == widest
         and epilogue == "cshuffle"
         and not caps.get("stride", 0)
     ):
         return ()
     return tuple(
-        g[7]
-        for g in CACHE_DGRAD_SPLIT_K_GEOMETRIES
-        if tuple(g[:6]) == tuple(geometry) and g[6] == pipeline
+        g[7] for g in cover if tuple(g[:6]) == tuple(geometry) and g[6] == pipeline
     )
+
+
+# The fp32-storage (fp32 / TF32, 4-wide loads) split-K dgrad cover, same
+# format: the latency-bound layers (a few image rows of a wide layer, small
+# batches) whose single-pass kernels leave most CUs idle. Chosen by a greedy
+# cover of a sweep of every mem / compv3 / compv4 geometry up to 64 x 128 at
+# degrees 4..32 over the fp32 and TF32 dgrad layers that split.
+CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32: Tuple[
+    Tuple[int, int, int, int, int, int, str, int], ...
+] = (
+    (16, 32, 64, 1, 2, 16, "mem", 16),
+    (16, 64, 64, 1, 4, 16, "mem", 8),
+    (32, 16, 32, 2, 1, 16, "compv4", 16),
+    (32, 32, 32, 2, 2, 16, "compv4", 16),
+    (32, 32, 64, 2, 2, 16, "compv3", 16),
+    (32, 32, 64, 2, 2, 16, "mem", 4),
+    (32, 32, 64, 2, 2, 16, "mem", 8),
+    (32, 64, 32, 2, 2, 16, "compv4", 8),
+    (32, 64, 32, 2, 2, 16, "mem", 16),
+    (32, 64, 64, 1, 4, 16, "compv4", 4),
+    (32, 64, 64, 1, 4, 16, "mem", 4),
+    (32, 64, 64, 1, 4, 16, "mem", 8),
+    (32, 64, 64, 2, 2, 16, "compv3", 8),
+    (32, 64, 64, 2, 2, 16, "compv4", 4),
+    (32, 64, 64, 2, 4, 16, "compv4", 16),
+    (64, 16, 32, 4, 1, 16, "compv4", 16),
+    (64, 16, 64, 4, 1, 16, "compv4", 8),
+    (64, 32, 64, 2, 2, 16, "compv3", 4),
+    (64, 32, 64, 2, 2, 16, "mem", 8),
+    (64, 32, 64, 4, 1, 16, "mem", 8),
+    (64, 32, 64, 4, 2, 16, "compv4", 16),
+    (64, 64, 32, 2, 2, 16, "compv3", 4),
+    (64, 64, 32, 2, 2, 16, "compv3", 8),
+    (64, 64, 32, 2, 2, 16, "compv4", 4),
+    (64, 64, 64, 1, 4, 16, "compv4", 4),
+    (64, 64, 64, 1, 4, 16, "compv4", 8),
+    (64, 64, 64, 2, 2, 16, "compv3", 8),
+    (64, 64, 64, 2, 2, 16, "mem", 4),
+    (64, 64, 64, 2, 2, 32, "compv3", 4),
+    (64, 64, 64, 2, 2, 32, "compv3", 8),
+    (64, 64, 64, 2, 4, 16, "compv3", 4),
+    (64, 64, 64, 2, 4, 16, "compv4", 8),
+    (64, 64, 64, 2, 4, 16, "mem", 4),
+    (64, 64, 64, 2, 4, 16, "mem", 8),
+    (64, 64, 64, 4, 2, 16, "compv3", 4),
+    (64, 128, 64, 1, 4, 32, "compv3", 8),
+    (64, 128, 64, 1, 8, 16, "compv3", 4),
+    (64, 128, 64, 1, 8, 16, "compv4", 8),
+    (64, 128, 64, 2, 2, 16, "compv3", 8),
+    (64, 128, 64, 2, 2, 16, "compv4", 8),
+    (64, 128, 64, 2, 2, 32, "compv3", 8),
+    (64, 128, 64, 2, 4, 16, "compv4", 4),
+    (64, 128, 64, 2, 4, 32, "compv4", 4),
+    (64, 128, 64, 2, 8, 16, "mem", 4),
+    (64, 128, 64, 4, 1, 16, "compv3", 4),
+)
+
+
+# Split-slice launch-order twins of the fp32-storage (fp32 / TF32) split-K
+# dgrad kernels (DgradConvSpec.split_order): the stride-1 (folded record)
+# binary, so only the stride-1 capability serves them. Built for every
+# geometry up to 64 x 128 (the tiles a split reduction can fill the device
+# with) at each degree below; the slices of one tile run adjacent in launch
+# order, so with a degree that is a multiple of the XCD count each XCD owns
+# one slice.
+CACHE_DGRAD_SPLIT_ORDER_DEGREES: Tuple[int, ...] = (2, 4, 8, 16)
+CACHE_DGRAD_SPLIT_ORDER_MAX_TILE: Tuple[int, int] = (64, 128)
+
+
+def _dgrad_split_order_ks(
+    arch,
+    wave_size,
+    vec_a,
+    vec_bc,
+    pipeline,
+    epilogue,
+    caps,
+    geometry,
+    *,
+    fp32_storage: bool = False,
+) -> Tuple[int, ...]:
+    """Split-K degrees a dgrad configuration is also built with in the
+    split-slice launch order: the stride-1 binary of a geometry up to
+    :data:`CACHE_DGRAD_SPLIT_ORDER_MAX_TILE` (fp32 storage, widest vectors,
+    cshuffle, wave64 MFMA, no wavelet pipeline)."""
+    tile_m, tile_n = geometry[0], geometry[1]
+    if not (
+        fp32_storage
+        and arch in CACHE_DGRAD_SPLIT_K_ARCHS
+        and wave_size == 64
+        and (vec_a, vec_bc) == (4, 4)
+        and epilogue == "cshuffle"
+        and caps.get("stride", 0) == 1
+        and tile_m <= CACHE_DGRAD_SPLIT_ORDER_MAX_TILE[0]
+        and tile_n <= CACHE_DGRAD_SPLIT_ORDER_MAX_TILE[1]
+    ):
+        return ()
+    return CACHE_DGRAD_SPLIT_ORDER_DEGREES
 
 
 def _wgrad_two_stages(split_k: int) -> Tuple[bool, ...]:
@@ -1080,6 +1241,55 @@ def _fwd_jobs(
                     spec_kwargs=cfg,
                     caps=caps,
                 )
+                for extra in _fwd_store_variants(
+                    mma_family,
+                    da,
+                    epilogue,
+                    vec_ab,
+                    vec_c,
+                    unroll_k,
+                    async_dma,
+                    (tile_m, tile_n, tile_k),
+                    arch,
+                ):
+                    var_cfg = dict(cfg, **extra)
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="fwd",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            **var_cfg,
+                        ),
+                        direction="fwd",
+                        spec_kwargs=var_cfg,
+                        caps=caps,
+                    )
+                    if grouped and _fwd_pointwise_twin(arch, extra):
+                        # The ungrouped pointwise twin: flat A / B addressing
+                        # in place of the implicit-GEMM decode, served to
+                        # 1x1 / stride 1 / pad 0 problems with one group.
+                        yield BuildJob(
+                            identity=KernelIdentity(
+                                arch=arch,
+                                direction="fwd",
+                                algorithm="implicit_gemm",
+                                llvm_flavor=flavor,
+                                dtype_a=da,
+                                dtype_b=db,
+                                dtype_d=dd,
+                                grouped=False,
+                                is_pointwise=True,
+                                **var_cfg,
+                            ),
+                            direction="fwd",
+                            spec_kwargs=var_cfg,
+                            caps={"pointwise": True},
+                        )
         yield from _fwd_merged_jobs(
             arch,
             da,
@@ -1100,6 +1310,145 @@ def _fwd_jobs(
                 (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, atom),
                 cluster=_fwd_split_cluster_target(target, flavor),
             )
+
+
+def _fwd_pgr(mma_family: str, dtype_a: str, epilogue: str, vec_ab: int) -> bool:
+    """Whether the register-prefetch K loop (``prefetch_global_regs``) is
+    built next to a forward kernel: fp32-storage data (fp32 or TF32 compute) on
+    MFMA, the cshuffle epilogue and the 4-wide (16-byte) fp32 loads, whose next
+    tile it keeps in flight in VGPRs under the current tile's MFMAs."""
+    return (
+        mma_family == "mma"
+        and dtype_a in ("fp32", "tf32")
+        and epilogue == "cshuffle"
+        and vec_ab == 4
+    )
+
+
+def _fwd_pgr_unroll(dtype_a: str, tile: Tuple[int, int, int]) -> bool:
+    """Whether the overlapped register-prefetch loop (``prefetch_global_regs``
+    with ``unroll_k``) is built for a forward ``(tile_m, tile_n, tile_k)``:
+    TF32 compute on the 128 x 256 and 256 x 128 tiles, 32 deep: the widest
+    whose two pre-split LDS buffers fit next to the cshuffle tile."""
+    tile_m, tile_n, tile_k = tile
+    return dtype_a == "tf32" and tile_k == 32 and tile_m * tile_n == 128 * 256
+
+
+# Arches whose TF32 forward kernels get TF32 global pre-split twins
+# (``tf32_global_presplit_*``): the emulated BF16x3 atoms with pre-split tiles.
+_FWD_GPS_ARCHS = frozenset({"gfx950"})
+# The pre-split operand sets built: the filter alone. Its pre-pass is small
+# (and cacheable across calls); the input's pre-pass costs about what skipping
+# its split saves, so the both-operand twin is not built.
+_FWD_GPS_TWINS = ({"tf32_global_presplit_b": True},)
+
+
+def _fwd_gps(arch: str, dtype_a: str) -> bool:
+    """Whether TF32 global pre-split twins are built for a forward kernel."""
+    return arch in _FWD_GPS_ARCHS and dtype_a == "tf32"
+
+
+def _fwd_gps_twins(variants: List[dict]) -> List[dict]:
+    """The TF32 global pre-split twins of ``variants`` (extra spec keys)."""
+    return [dict(v, **t) for v in variants for t in _FWD_GPS_TWINS]
+
+
+def _fwd_wide_default(
+    mma_family: str,
+    dtype_a: str,
+    epilogue: str,
+    vec_ab: int,
+    tile: Tuple[int, int, int],
+    arch: str,
+) -> bool:
+    """Whether a forward kernel is a TF32 256 x 256 default-epilogue kernel
+    that gets the filter pre-split twins: of the plain loop (plain, with the
+    register-prefetch loop, and with that loop and the uniform reduction
+    decode) and of the ``unroll_k`` loop (the overlapped register-prefetch
+    loop, with and without the uniform decode).
+
+    The 256 x 256 tiles have no cshuffle form (its C tile does not fit the
+    LDS), so :func:`_fwd_store_variants` built no twins for them; on the
+    largest 3x3 layers their pre-split twins beat the 128-wide cshuffle tiles.
+    """
+    tile_m, tile_n, _ = tile
+    return (
+        mma_family == "mma"
+        and _fwd_gps(arch, dtype_a)
+        and epilogue == "default"
+        and vec_ab == 4
+        and tile_m * tile_n == 256 * 256
+    )
+
+
+def _fwd_store_variants(
+    mma_family: str,
+    dtype_a: str,
+    epilogue: str,
+    vec_ab: int,
+    vec_c: int,
+    unroll_k: bool,
+    async_dma: bool,
+    tile: Tuple[int, int, int] = (0, 0, 0),
+    arch: str = "",
+) -> List[dict]:
+    """Extra spec keys of the variants built next to a plain forward kernel.
+
+    The register-prefetch loop (``_fwd_pgr``) next to each plain-loop kernel,
+    and on the 16-byte (4 x fp32) cshuffle stores the non-temporal output
+    store (``nontemporal_store``) next to both: it wins on memory-bound layers
+    with large fp32 outputs and is not built where it cannot apply. On TF32
+    the register-prefetch loop is also built next to the ``unroll_k`` kernels
+    of the wide 32-deep tiles (``_fwd_pgr_unroll``): the overlapped loop that
+    splits the next tile under the current tile's MFMAs. The TF32 256 x 256
+    default-epilogue kernels get only the filter pre-split twins of the plain
+    and the register-prefetch loops, with and without the uniform reduction
+    decode (:func:`_fwd_wide_default`).
+    """
+    if async_dma:
+        return []
+    if _fwd_wide_default(mma_family, dtype_a, epilogue, vec_ab, tile, arch):
+        pgr = [
+            dict(prefetch_global_regs=True),
+            dict(prefetch_global_regs=True, uniform_k_decode=True),
+        ]
+        return _fwd_gps_twins(pgr if unroll_k else [{}] + pgr)
+    if not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
+        return []
+    out = []
+    pgr = not unroll_k or _fwd_pgr_unroll(dtype_a, tile)
+    if pgr:
+        out.append(dict(prefetch_global_regs=True))
+    if vec_c == 4:
+        out.append(dict(nontemporal_store=True))
+        if pgr:
+            out.append(dict(prefetch_global_regs=True, nontemporal_store=True))
+    # The per-tile uniform reduction decode (``uniform_k_decode``) next to the
+    # register-prefetch variants above (it pays off mostly on that loop):
+    # served to problems whose cpg is a multiple of tile_k.
+    out += [
+        dict(v, uniform_k_decode=True) for v in out if v.get("prefetch_global_regs")
+    ]
+    # TF32 global pre-split twins of the plain kernel and every variant: the
+    # operands are read as pre-split images written by the pre-pass.
+    if _fwd_gps(arch, dtype_a):
+        out += _fwd_gps_twins([{}] + out)
+    return out
+
+
+def _fwd_pointwise_twin(arch: str, extra: dict) -> bool:
+    """Whether the forward variant ``extra`` (spec keys of
+    :func:`_fwd_store_variants`) also gets an ungrouped pointwise twin: the
+    register-prefetch loop and its non-temporal-store and TF32 pre-split
+    variants, with the flat A / B addressing a 1x1 / stride 1 / pad 0 problem
+    allows. The uniform reduction decode has no pointwise form (the flat
+    addressing is already uniform), so its twins are not mirrored.
+    """
+    return (
+        arch in CACHE_FWD_POINTWISE_ARCHS
+        and bool(extra.get("prefetch_global_regs"))
+        and not extra.get("uniform_k_decode")
+    )
 
 
 def _fwd_split_target(arch: str) -> bool:
@@ -1140,11 +1489,27 @@ def _fwd_split_geometry(geometry: tuple) -> bool:
     )
 
 
-def _fwd_split_vecs(atom) -> Tuple[int, ...]:
-    """The load / store widths split-K forward kernels are built at."""
+def _fwd_split_vecs(atom, dtype_a: str) -> Tuple[int, ...]:
+    """The load / store widths split-K forward kernels are built at: on MFMA
+    the one 16-byte width of the ``dtype_a`` storage."""
     if atom.family != "wmma":
-        return CACHE_FWD_SPLIT_K_MFMA_VECS
+        return (
+            CACHE_FWD_SPLIT_K_MFMA_LOAD_BYTES
+            // {"fp16": 2, "bf16": 2, "fp32": 4}[storage_dtype(dtype_a)],
+        )
     return CACHE_FWD_SPLIT_K_VECS
+
+
+def _fwd_split_vecs_c(atom, dtype_a: str) -> Tuple[int, ...]:
+    """The output widths split-K forward kernels are built at: the load widths
+    (``_fwd_split_vecs``), plus ``CACHE_FWD_SPLIT_K_MFMA_F32_EXTRA_VEC_C`` for
+    fp32-storage (fp32 / TF32) data on MFMA."""
+    vecs = _fwd_split_vecs(atom, dtype_a)
+    if atom.family != "wmma" and storage_dtype(dtype_a) == "fp32":
+        return vecs + tuple(
+            v for v in CACHE_FWD_SPLIT_K_MFMA_F32_EXTRA_VEC_C if v not in vecs
+        )
+    return vecs
 
 
 def _fwd_split_cluster_geometry(geometry: tuple) -> bool:
@@ -1215,8 +1580,8 @@ def _fwd_split_jobs(
             )
     if not _fwd_split_geometry(geometry):
         return
-    vecs = _fwd_split_vecs(atom)
-    for vec_ab, vec_c in itertools.product(vecs, vecs):
+    vecs = _fwd_split_vecs(atom, da)
+    for vec_ab, vec_c in itertools.product(vecs, _fwd_split_vecs_c(atom, da)):
         cfg = dict(
             tile_m=tile_m,
             tile_n=tile_n,
@@ -1251,6 +1616,34 @@ def _fwd_split_jobs(
             spec_kwargs=cfg,
             caps=dict(grouped=True),
         )
+        variants = [{}]
+        if _fwd_pgr(atom.family, da, epilogue, vec_ab):
+            variants.append(dict(prefetch_global_regs=True))
+            # The per-tile uniform reduction decode next to the
+            # register-prefetch loop.
+            variants.append(dict(prefetch_global_regs=True, uniform_k_decode=True))
+            # TF32 global pre-split twins of each.
+            if _fwd_gps(arch, da):
+                variants += _fwd_gps_twins(list(variants))
+        for extra in variants[1:]:
+            var_cfg = dict(cfg, **extra)
+            yield BuildJob(
+                identity=KernelIdentity(
+                    arch=arch,
+                    direction="fwd",
+                    algorithm="implicit_gemm",
+                    llvm_flavor=flavor,
+                    dtype_a=da,
+                    dtype_b=db,
+                    dtype_d=dd,
+                    grouped=True,
+                    two_stage=True,
+                    **var_cfg,
+                ),
+                direction="fwd",
+                spec_kwargs=var_cfg,
+                caps=dict(grouped=True),
+            )
 
 
 def _fwd_merged_k_loops() -> Tuple[bool, ...]:
@@ -1437,7 +1830,11 @@ def _wgrad_jobs(
     llvm_flavor: Optional[str] = None,
     streamk_modes: Sequence[str] = (),
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
+    gps: bool = False,
 ) -> Iterator[BuildJob]:
+    """The wgrad jobs of the (2-D) grid. ``gps`` adds the TF32 global
+    pre-split twins (:func:`_wgrad_gps_twins`); :func:`_spatial_jobs` asks for
+    them on the 3-D grid only."""
     from kernels.common.conv_implicit_gemm_wgrad import (
         _DEFAULT_WS_REPLICAS,
         WgradConvSpec,
@@ -1478,6 +1875,8 @@ def _wgrad_jobs(
             warp_tile_m=wt,
             warp_tile_n=wt,
             wave_size=wave_size,
+            warp_tile_k=atom.k,
+            tf32=dtype == "tf32",
         )
         # The row stride is the LDS bank-conflict lever on the M-outer tile.
         # Left unset the spec falls back to a flat pad of 8, which is not
@@ -1551,7 +1950,7 @@ def _wgrad_jobs(
                     if chunks is None:
                         continue
                     kcfgs = [kcfg]
-                    if _wgrad_prefetch_global_regs(arch, kcfg):
+                    if _wgrad_prefetch_global_regs(arch, kcfg, dtype):
                         # The register-prefetch form of the plain K loop
                         # (WgradConvSpec.prefetch_global_regs), next to it. It
                         # replaces the carried-offset loop, so prefetch_addr
@@ -1559,6 +1958,27 @@ def _wgrad_jobs(
                         kcfgs.append(
                             dict(kcfg, prefetch_addr=False, prefetch_global_regs=True)
                         )
+                    if _wgrad_tf32_overlap(arch, kcfg, dtype):
+                        # The overlapped register-prefetch loop
+                        # (prefetch_global_regs + unroll_k), next to it: the
+                        # next tile's BF16x3 split shares the issue with this
+                        # tile's MFMAs. It replaces the carried-offset loop.
+                        kcfgs.append(
+                            dict(
+                                kcfg,
+                                prefetch_addr=False,
+                                prefetch_global_regs=True,
+                                unroll_k=True,
+                            )
+                        )
+                    # The in-kernel dW clear twin of the plain loop: one launch
+                    # instead of a memset plus the kernel.
+                    if not k_loop and _wgrad_zero_flag_twin(arch, kcfg, dtype):
+                        kcfgs.append(dict(kcfg, zero_flag=True))
+                    # TF32 global pre-split twins: dY / X read as pre-split
+                    # images written by the pre-pass.
+                    if gps:
+                        kcfgs += _wgrad_gps_twins(arch, kcfgs, dtype)
                     for kc in kcfgs:
                         yield BuildJob(
                             identity=KernelIdentity(
@@ -1577,6 +1997,34 @@ def _wgrad_jobs(
                             spec_kwargs=kc,
                             caps=caps,
                         )
+                        if (
+                            grouped
+                            and not kc.get("tf32_global_presplit_a")
+                            and not kc.get("tf32_global_presplit_b")
+                            and _wgrad_pointwise_copy(arch, kc, dtype)
+                        ):
+                            # The ungrouped pointwise twin: flat dY / X
+                            # addressing in place of the implicit-GEMM
+                            # decode, served to 1x1 / stride 1 / pad 0
+                            # problems with one group only.
+                            yield BuildJob(
+                                identity=KernelIdentity(
+                                    arch=arch,
+                                    direction="wgrad",
+                                    algorithm="implicit_gemm",
+                                    llvm_flavor=flavor,
+                                    dtype_a=da,
+                                    dtype_b=db,
+                                    dtype_d=dd,
+                                    grouped=False,
+                                    is_pointwise=True,
+                                    **kc,
+                                    **chunks,
+                                ),
+                                direction="wgrad",
+                                spec_kwargs=kc,
+                                caps={"pointwise": True},
+                            )
         # Stream-K kernels (opt-in). Default epilogue only, so the store is
         # scalar and B takes its own width; split_k stays 1 (stream-K owns the
         # K partition). The workspace reduction reuses the two-stage scratch,
@@ -1700,15 +2148,35 @@ def _wgrad_prefetch_global_regs_stage(
     return split_k > 1 and two_stage
 
 
-def _wgrad_prefetch_global_regs(arch: str, cfg: dict) -> bool:
+def _wgrad_prefetch_global_regs_fp32_stage(
+    epilogue: str, split_k: int, two_stage: bool
+) -> bool:
+    """:func:`_wgrad_prefetch_global_regs_stage` for the fp32 K-outer cover,
+    which also builds the default epilogue's atomic split-K kernels with the
+    register-prefetch loop: the short-slice split-K kernels small-batch layers
+    pick spend most of their K loop waiting on the next tile's loads, which
+    the carried-offset loop issues behind the barrier. Shared by
+    :func:`_wgrad_prefetch_global_regs` and :func:`count_jobs`."""
+    if epilogue == "default" and split_k > 1 and not two_stage:
+        return True
+    return _wgrad_prefetch_global_regs_stage(epilogue, split_k, two_stage)
+
+
+def _wgrad_prefetch_global_regs(arch: str, cfg: dict, dtype: str = "") -> bool:
     """Whether a wgrad job also gets the register-prefetch K loop.
 
     Built next to the plain synchronous loop of the widest-vector (8 / 8)
-    configurations of the :data:`CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover;
-    see WgradConvSpec.prefetch_global_regs.
+    configurations of the :data:`CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover,
+    and of every widest-vector (4 / 4) fp32 K-outer configuration (see
+    :func:`_wgrad_prefetch_global_regs_fp32`); see
+    WgradConvSpec.prefetch_global_regs.
     """
     if cfg.get("async_dma") or cfg.get("unroll_k"):
         return False
+    if _wgrad_prefetch_global_regs_fp32(arch, cfg, dtype):
+        return _wgrad_prefetch_global_regs_fp32_stage(
+            cfg["epilogue"], cfg.get("split_k", 1), cfg.get("two_stage", False)
+        )
     if (cfg.get("vector_size_a"), cfg.get("vector_size_b")) != (8, 8):
         return False
     geometry = (
@@ -1724,6 +2192,229 @@ def _wgrad_prefetch_global_regs(arch: str, cfg: dict) -> bool:
     ) and _wgrad_prefetch_global_regs_stage(
         cfg["epilogue"], cfg.get("split_k", 1), cfg.get("two_stage", False)
     )
+
+
+def _wgrad_pointwise_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether a wgrad geometry gets pointwise copies (for :func:`count_jobs`):
+    a default-epilogue, fp32-storage K-outer geometry on
+    :data:`CACHE_WGRAD_POINTWISE_ARCHS` (see :func:`_wgrad_pointwise_copy`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    return (
+        target.gfx in CACHE_WGRAD_POINTWISE_ARCHS
+        and storage_dtype(dtype) == "fp32"
+        and geometry[7] == "default"
+        and _wgrad_wmma_cover("wmma" if target.wave_size == 32 else "mma", geometry)
+        and WgradConvSpec.default_lds_k_outer(
+            arch=target.gfx,
+            dtype_a="fp32",
+            dtype_b="fp32",
+            warp_tile_m=geometry[5],
+            warp_tile_n=geometry[5],
+            wave_size=target.wave_size,
+            warp_tile_k=geometry[8].k,
+            tf32=dtype == "tf32",
+        )
+    )
+
+
+def _wgrad_kouter_fp32_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether an fp32 wgrad geometry builds the K-outer tile, and so gets the
+    fp32 register-prefetch kernels (for :func:`count_jobs`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    return (
+        target.gfx in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "fp32"
+        and WgradConvSpec.default_lds_k_outer(
+            arch=target.gfx,
+            dtype_a="fp32",
+            dtype_b="fp32",
+            warp_tile_m=geometry[5],
+            warp_tile_n=geometry[5],
+            wave_size=target.wave_size,
+            warp_tile_k=geometry[8].k,
+        )
+    )
+
+
+def _wgrad_kouter_tf32_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether a TF32 wgrad geometry builds the K-outer (pre-split) tile, and
+    so gets the overlapped register-prefetch kernels (for :func:`count_jobs`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    return (
+        target.gfx in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "tf32"
+        and target.wave_size == 64
+        and WgradConvSpec.default_lds_k_outer(
+            arch=target.gfx,
+            dtype_a="fp32",
+            dtype_b="fp32",
+            warp_tile_m=geometry[5],
+            warp_tile_n=geometry[5],
+            wave_size=target.wave_size,
+            warp_tile_k=geometry[8].k,
+            tf32=True,
+        )
+    )
+
+
+def _wgrad_tf32_overlap(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a TF32 wgrad job also gets the overlapped register-prefetch
+    K loop (``prefetch_global_regs`` + ``unroll_k``).
+
+    TF32 on the K-outer tile at the widest fp32 vectors (4 / 4), every
+    geometry and split-K stage, on the gfx950 register-prefetch archs: the
+    pre-split tiles split each element on the LDS store, and this loop places
+    the next tile's split between the current tile's MFMAs instead of between
+    two barriers. Its two LDS buffers keep it off the tiles that do not fit
+    twice (the spec validity check rejects them).
+    """
+    return (
+        arch in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "tf32"
+        and bool(cfg.get("lds_k_outer"))
+        and cfg.get("wave_size", 64) == 64
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+        and not cfg.get("async_dma")
+        and not cfg.get("unroll_k")
+    )
+
+
+# Arches whose TF32 wgrad kernels get TF32 global pre-split twins
+# (``tf32_global_presplit_*``): the emulated BF16x3 atoms with pre-split
+# K-outer tiles.
+_WGRAD_GPS_ARCHS = frozenset({"gfx950"})
+# The pre-split operand sets built (A = dY, B = X). Both wgrad operands are
+# activations, so each pre-pass costs about one copy of its tensor (8 bytes of
+# DRAM traffic per element), against one split per element per re-load in the
+# kernel: X is re-split once per filter tap and M tile, dY once per N tile.
+# That pays on the 3-D grid only (27 taps; the X image the most), where the
+# kernels ranked X alone and both operands first; dY alone never led by more
+# than noise. On 2-D layers (9 taps) the pre-pass costs about what it saves.
+_WGRAD_GPS_TWINS = (
+    {"tf32_global_presplit_b": True},
+    {"tf32_global_presplit_a": True, "tf32_global_presplit_b": True},
+)
+
+
+def _wgrad_gps(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a wgrad job gets TF32 global pre-split twins: TF32 on the
+    pre-split K-outer tile (``_wgrad_tf32_presplit``: register-staged, not the
+    single-buffer register-prefetch loop) at the widest fp32 vectors (4 / 4),
+    on the gfx950 arches."""
+    return (
+        arch in _WGRAD_GPS_ARCHS
+        and dtype == "tf32"
+        and bool(cfg.get("lds_k_outer"))
+        and cfg.get("wave_size", 64) == 64
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+        and not cfg.get("async_dma")
+        and (not cfg.get("prefetch_global_regs") or bool(cfg.get("unroll_k")))
+        and cfg.get("streamk", "off") == "off"
+    )
+
+
+def _wgrad_gps_twins(arch: str, kcfgs: List[dict], dtype: str) -> List[dict]:
+    """The TF32 global pre-split twins of the wgrad configurations ``kcfgs``."""
+    return [
+        dict(kc, **t)
+        for kc in kcfgs
+        if _wgrad_gps(arch, kc, dtype)
+        for t in _WGRAD_GPS_TWINS
+    ]
+
+
+def _wgrad_prefetch_global_regs_fp32(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether an fp32 wgrad configuration is in the register-prefetch cover.
+
+    fp32 (not TF32) on the K-outer tile at the widest fp32 vectors (4 / 4),
+    on every geometry: the fp32 MFMA atoms are four times slower than the
+    16-bit ones, so the next tile's loads always have a long MFMA phase to
+    hide under, whatever the tile.
+    """
+    return (
+        arch in CACHE_WGRAD_PREFETCH_GLOBAL_REGS_ARCHS
+        and dtype == "fp32"
+        and bool(cfg.get("lds_k_outer"))
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+    )
+
+
+# Workgroup tile heights whose atomic split-K wgrad kernels get the in-kernel
+# dW clear twin (WgradConvSpec.zero_flag). The layers whose split-K launch is
+# short enough for the clear's separate memset to matter have few output
+# channels (detection heads: K of 2 to a few dozen), which run these tiles.
+CACHE_WGRAD_ZERO_FLAG_TILE_M: Tuple[int, ...] = (16, 32, 64)
+
+
+def _wgrad_zero_flag_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether a wgrad geometry gets in-kernel dW clear twins (shared by
+    :func:`_wgrad_zero_flag_twin` and :func:`count_jobs`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import _WGRAD_ZERO_FLAG_ARCHES
+
+    return (
+        target.gfx in _WGRAD_ZERO_FLAG_ARCHES
+        and target.wave_size == 64
+        and storage_dtype(dtype) == "fp32"
+        and geometry[0] in CACHE_WGRAD_ZERO_FLAG_TILE_M
+    )
+
+
+def _wgrad_zero_flag_twin(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a wgrad job gets an in-kernel dW clear twin: the atomic
+    split-K kernels (not two-stage) of the zero-flag geometries."""
+    from rocke.core.arch import ArchTarget
+
+    return (
+        cfg.get("split_k", 1) > 1
+        and not cfg.get("two_stage")
+        and not cfg.get("async_dma")
+        and _wgrad_zero_flag_geometry(
+            ArchTarget.from_gfx(arch), dtype, (cfg["tile_m"],)
+        )
+    )
+
+
+def _wgrad_pointwise_stage(epilogue: str, split_k: int) -> bool:
+    """Whether a (epilogue, split-K) gets the pointwise copy: the default
+    epilogue's split-K kernels, atomic and two-stage. Shared by
+    :func:`_wgrad_pointwise_copy` and :func:`count_jobs`."""
+    return epilogue == "default" and split_k > 1
+
+
+def _wgrad_pointwise_copy(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a wgrad job also gets an ungrouped pointwise copy.
+
+    fp32-storage math (fp32, TF32) on the K-outer tile at the widest fp32
+    vectors (4 / 4), default-epilogue split-K (atomic and two-stage), on
+    :data:`CACHE_WGRAD_POINTWISE_ARCHS`. The fp32 K loop has room for little
+    besides its MFMAs, and the general X / dY decode (a magic division per
+    loaded row) costs a share of it that the flat pointwise addressing does
+    not; the split-K kernels are the ones 1x1 layers pick.
+    """
+    return (
+        arch in CACHE_WGRAD_POINTWISE_ARCHS
+        and storage_dtype(dtype) == "fp32"
+        and bool(cfg.get("lds_k_outer"))
+        and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+        and not cfg.get("async_dma")
+        and (not cfg.get("unroll_k") or _wgrad_tf32_overlap_kernel(cfg, dtype))
+        and _wgrad_pointwise_stage(cfg["epilogue"], cfg.get("split_k", 1))
+    )
+
+
+def _wgrad_tf32_overlap_kernel(cfg: dict, dtype: str) -> bool:
+    """Whether ``cfg`` is a TF32 overlapped register-prefetch kernel
+    (``prefetch_global_regs`` + ``unroll_k``, see :func:`_wgrad_tf32_overlap`).
+
+    Its default-epilogue split-K kernels get a pointwise copy too: on the
+    small-batch 1x1 layers the overlapped loop and the flat pointwise
+    addressing each take a share of the short K slice, and together they rank
+    ahead of either alone.
+    """
+    return dtype == "tf32" and bool(cfg.get("prefetch_global_regs"))
 
 
 def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
@@ -1744,6 +2435,61 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
         async_dma=cfg.get("async_dma", False),
         unroll_k=cfg.get("unroll_k", False),
     )
+
+
+def _dgrad_zero_flag_twin(arch: str, wave_size: int, dtype_d: str) -> bool:
+    """Whether the atomic split-K dgrad kernels get an in-kernel dX clear
+    twin (DgradConvSpec.zero_flag): fp32 dX (fp32 / TF32) on its targets."""
+    from kernels.common.conv_implicit_gemm_dgrad import _DGRAD_ZERO_FLAG_ARCHES
+
+    return (
+        arch in _DGRAD_ZERO_FLAG_ARCHES
+        and wave_size == 64
+        and storage_dtype(dtype_d) == "fp32"
+    )
+
+
+def _dgrad_m_outer_twin(dtype_b: str, lds_k_outer: bool) -> bool:
+    """Whether an fp32 / TF32 dgrad kernel whose B tile defaults to K-outer
+    also gets its M-outer (uniform-decode) twin."""
+    return lds_k_outer and dtype_b in ("fp32", "tf32")
+
+
+# Arches whose TF32 dgrad kernels get TF32 global pre-split twins
+# (DgradConvSpec.tf32_global_presplit_*): the emulated BF16x3 atoms with the
+# pre-split tiles.
+_DGRAD_GPS_ARCHS = frozenset({"gfx950"})
+# The load width (A and B) of the kernels that get the twins: the widest
+# fp32 one, which every pre-split winner uses; the narrow-load kernels serve
+# odd channel runs, where the twins would only add binaries.
+_DGRAD_GPS_VEC = 4
+# The pre-split operand sets built: the filter (B = W) alone. Its pre-pass is
+# small; dY's costs about what skipping its split saves (dY is re-split once
+# per filter tap row and N tile, too few times to pay for an 8 B / element
+# pre-pass on these tiles), so the both-operand twin is not built.
+_DGRAD_GPS_TWINS = ({"tf32_global_presplit_b": True},)
+
+
+def _dgrad_gps(
+    arch: str,
+    dtype_b: str,
+    wave_size: int,
+    pipeline: str,
+    tile_k: int,
+    lds_k_outer: bool,
+    k_pad: Optional[int],
+) -> bool:
+    """Whether a dgrad kernel gets TF32 global pre-split twins: it stages the
+    pre-split tiles (_dgrad_tf32_presplit: TF32, K-outer B tile, wave64, not
+    the wavelet loop, an A row stride that is a multiple of 8)."""
+    from kernels.common.conv_implicit_gemm_dgrad import _default_lds_k_pad
+
+    if arch not in _DGRAD_GPS_ARCHS or dtype_b != "tf32" or not lds_k_outer:
+        return False
+    if wave_size != 64 or pipeline == "wavelet":
+        return False
+    pad = _default_lds_k_pad(tile_k) if k_pad is None else k_pad
+    return (tile_k + pad) % 8 == 0
 
 
 def _dgrad_jobs(
@@ -1798,6 +2544,19 @@ def _dgrad_jobs(
                 cpg=vec_bc,
                 wave_size=wave_size,
                 pipeline=pipeline,
+                tf32=db == "tf32",
+                tile_n=tile_n,
+            )
+            # The M-outer row pad of the K-packed fp32 phase; None (the key
+            # omitted) leaves spec and identity at their defaults.
+            k_pad = DgradConvSpec.default_lds_k_pad(
+                arch=arch,
+                tile_k=tile_k,
+                dtype_a=da,
+                dtype_b=db,
+                lds_k_outer=lds_k_outer,
+                wave_size=wave_size,
+                pipeline=pipeline,
             )
             grouped = caps["grouped"]
             cfg = dict(
@@ -1816,6 +2575,7 @@ def _dgrad_jobs(
                 vector_size_b=vec_bc,
                 vector_size_c=vec_c,
                 lds_k_outer=lds_k_outer,
+                **({} if k_pad is None else {"lds_k_pad": k_pad}),
                 max_sub_gemms=max_sub_gemms,
                 # A pure function of the binary's own configuration (the
                 # kernel picks between its two K loops from the kernargs), so
@@ -1829,9 +2589,54 @@ def _dgrad_jobs(
             # uniform_k_decode loop and serves only problems whose kpg is a
             # multiple of tile_k (supports_problem).
             base_cfg = cfg
+            # TF32 global pre-split twins of the kernels that stage pre-split
+            # tiles: the operands are read as images the pre-pass writes.
+            gps = vec_a == vec_bc == _DGRAD_GPS_VEC and _dgrad_gps(
+                arch, db, wave_size, pipeline, tile_k, lds_k_outer, k_pad
+            )
+            gps_sets = ({},) + (_DGRAD_GPS_TWINS if gps else ())
             for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline):
                 if tapk:
                     cfg = {**cfg, "uniform_k_decode": False, "tap_outer_k": True}
+                for gps_set in gps_sets:
+                    gcfg = {**cfg, **gps_set}
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=caps.get("stride", 0),
+                            stride_w=caps.get("stride", 0),
+                            dilation_h=caps.get("dilation", 0),
+                            dilation_w=caps.get("dilation", 0),
+                            **gcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=gcfg,
+                        caps=caps,
+                    )
+            if _dgrad_m_outer_twin(db, lds_k_outer):
+                # The M-outer B tile next to the fp32 / TF32 K-outer default: the
+                # wide-vector uniform-decode kernel still wins some small
+                # problems, so fast-rank gets to choose.
+                m_pad = DgradConvSpec.default_lds_k_pad(
+                    arch=arch,
+                    tile_k=tile_k,
+                    dtype_a=da,
+                    dtype_b=db,
+                    lds_k_outer=False,
+                    wave_size=wave_size,
+                    pipeline=pipeline,
+                )
+                mcfg = {k: v for k, v in base_cfg.items() if k != "lds_k_pad"}
+                mcfg["lds_k_outer"] = False
+                if m_pad is not None:
+                    mcfg["lds_k_pad"] = m_pad
                 yield BuildJob(
                     identity=KernelIdentity(
                         arch=arch,
@@ -1846,10 +2651,10 @@ def _dgrad_jobs(
                         stride_w=caps.get("stride", 0),
                         dilation_h=caps.get("dilation", 0),
                         dilation_w=caps.get("dilation", 0),
-                        **cfg,
+                        **mcfg,
                     ),
                     direction="dgrad",
-                    spec_kwargs=cfg,
+                    spec_kwargs=mcfg,
                     caps=caps,
                 )
             for sk in _dgrad_split_ks(
@@ -1861,36 +2666,99 @@ def _dgrad_jobs(
                 epilogue,
                 caps,
                 (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                fp32_storage=storage_dtype(db) == "fp32",
             ):
-                # Split-K (atomic dX) for small-M, deep-K problems: the plain
-                # loop over one K slice, the degree baked. A cshuffle split
-                # kernel pairs its atomics lane-contiguous (dX width 2).
+                # Split-K (atomic dX) for small-M, deep-K problems: one K
+                # slice per CTA, the degree baked. A cshuffle split kernel
+                # puts a wave's atomics on consecutive dX elements: packed
+                # pairs (width 2) for a 16-bit dX, one element per lane
+                # (width 1) for fp32. The fp32-storage kernels keep the
+                # uniform-decode K loop; the 16-bit ones run the plain loop.
+                f32_dx = storage_dtype(dd) == "fp32"
                 skcfg = {
                     **base_cfg,
-                    "uniform_k_decode": False,
+                    "uniform_k_decode": base_cfg["uniform_k_decode"] and f32_dx,
                     "split_k": sk,
-                    "vector_size_c": 2 if epilogue == "cshuffle" else vec_c,
-                }
-                yield BuildJob(
-                    identity=KernelIdentity(
-                        arch=arch,
-                        direction="dgrad",
-                        algorithm="implicit_gemm",
-                        llvm_flavor=flavor,
-                        dtype_a=da,
-                        dtype_b=db,
-                        dtype_d=dd,
-                        grouped=grouped,
-                        stride_h=0,
-                        stride_w=0,
-                        dilation_h=0,
-                        dilation_w=0,
-                        **skcfg,
+                    "vector_size_c": (
+                        (1 if f32_dx else 2) if epilogue == "cshuffle" else vec_c
                     ),
-                    direction="dgrad",
-                    spec_kwargs=skcfg,
-                    caps=caps,
+                }
+                # The in-kernel dX clear twin (fp32 dX): one launch instead
+                # of a memset plus the kernel.
+                zf_sets = (
+                    ({}, {"zero_flag": True})
+                    if (_dgrad_zero_flag_twin(arch, wave_size, dd))
+                    else ({},)
                 )
+                for gps_set, zf_set in itertools.product(gps_sets, zf_sets):
+                    gcfg = {**skcfg, **gps_set, **zf_set}
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=0,
+                            stride_w=0,
+                            dilation_h=0,
+                            dilation_w=0,
+                            **gcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=gcfg,
+                        caps=caps,
+                    )
+
+            # The split-slice launch-order twins (stride-1 binary).
+            for sk in _dgrad_split_order_ks(
+                arch,
+                wave_size,
+                vec_a,
+                vec_bc,
+                pipeline,
+                epilogue,
+                caps,
+                (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                fp32_storage=storage_dtype(db) == "fp32",
+            ):
+                f32_dx = storage_dtype(dd) == "fp32"
+                skocfg = {
+                    **base_cfg,
+                    "uniform_k_decode": base_cfg["uniform_k_decode"] and f32_dx,
+                    "split_k": sk,
+                    "split_order": True,
+                    "vector_size_c": 1 if f32_dx else 2,
+                }
+                # No in-kernel dX clear twin: with the slices of a tile
+                # adjacent, slice 0's clear and release serialise the tile's
+                # other slices, and the one-launch kernel loses to the
+                # memset plus the kernel.
+                for gps_set in gps_sets:
+                    gcfg = {**skocfg, **gps_set}
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=caps["stride"],
+                            stride_w=caps["stride"],
+                            dilation_h=caps["dilation"],
+                            dilation_w=caps["dilation"],
+                            **gcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=gcfg,
+                        caps=caps,
+                    )
 
         # The dY halo mode of the tap-outer loop (stride 1 / dilation 1, the
         # filter and the widest Wo baked), on the halo tiles only.
@@ -2084,13 +2952,14 @@ def job_for_identity(identity: KernelIdentity) -> BuildJob:
         if identity.direction == "wgrad" and identity.streamk != "off"
         else {}
     )
-    for job in _direction_jobs(
+    for job in _spatial_jobs(
         identity.direction,
         identity.arch,
         dtype,
         target,
         (identity.split_k,),
         identity.max_sub_gemms,
+        spatial_dim=3 if identity.is_3d else 2,
         geometries=[geometry],
         llvm_flavor=identity.llvm_flavor,
         **streamk,
@@ -2200,9 +3069,14 @@ def count_jobs(
     streamk_modes: Sequence[str] = (),
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
     llvm_flavor: Optional[str] = None,
+    spatial_dims: Sequence[int] = CACHE_SPATIAL_DIMS,
 ) -> int:
     """Raw candidate count ``kernel_sweep.enumerate_jobs`` walks, before
     dedup/validation.
+
+    With 3 in ``spatial_dims`` each direction's count is taken once more: an
+    upper bound on the 3-D copies, since only part of the grid has a 3-D form
+    (see :func:`_lift_3d`).
 
     ``llvm_flavor`` is the flavor the enumeration records (see
     :func:`_job_flavor`); it gates the cluster split-K forward jobs.
@@ -2214,7 +3088,7 @@ def count_jobs(
     Counted per direction rather than once over a shared grid: wgrad walks a
     wider one (see :func:`_grid_axes`).
     """
-    da, db, _ = dtype_triple(dtype)
+    da, db, dd = dtype_triple(dtype)
     mma_family = "wmma" if target.wave_size == 32 else "mma"
     vecs = len(_VECS) * len(_VECS)
     layouts = len(_layout_caps())
@@ -2228,16 +3102,76 @@ def count_jobs(
     for direction in directions:
         if direction not in _AOT_ALIAS_PIPELINES:
             continue
+        before = total
+        gps_total = 0
+        halo_total = 0
         for geo in _geometries(target, mma_family, da, db, direction):
             pipeline = geo[6]
             if not _aot_pipeline(direction, pipeline):
                 continue
             if direction == "fwd":
                 total += vecs * len(_fwd_k_loops(pipeline)) * layouts
+                # The register-prefetch and non-temporal-store variants.
+                total += (
+                    sum(
+                        len(
+                            _fwd_store_variants(
+                                mma_family,
+                                da,
+                                geo[7],
+                                va,
+                                vc,
+                                unroll_k,
+                                async_dma,
+                                geo[:3],
+                                target.gfx,
+                            )
+                        )
+                        for va in _VECS
+                        for vc in _VECS
+                        for unroll_k, async_dma in _fwd_k_loops(pipeline)
+                    )
+                    * layouts
+                )
+                # The ungrouped pointwise twins of the register-prefetch
+                # variants (one per variant, built with the grouped layout).
+                if True in _GROUPED:
+                    total += sum(
+                        _fwd_pointwise_twin(target.gfx, extra)
+                        for va in _VECS
+                        for vc in _VECS
+                        for unroll_k, async_dma in _fwd_k_loops(pipeline)
+                        for extra in _fwd_store_variants(
+                            mma_family,
+                            da,
+                            geo[7],
+                            va,
+                            vc,
+                            unroll_k,
+                            async_dma,
+                            geo[:3],
+                            target.gfx,
+                        )
+                    )
                 if _fwd_merged_geometry(geo):
                     total += len(_FWD_GROUP_MERGES) * len(_fwd_merged_k_loops())
                 if fwd_split and _fwd_split_geometry(geo):
-                    total += len(_fwd_split_vecs(geo[8])) ** 2
+                    split_vecs = _fwd_split_vecs(geo[8], da)
+                    split_vecs_c = len(_fwd_split_vecs_c(geo[8], da))
+                    total += len(split_vecs) * split_vecs_c
+                    # The register-prefetch kernel and its uniform-decode
+                    # twin.
+                    # With TF32 global pre-split twins of all three.
+                    per_pgr = 2 + (
+                        3 * len(_FWD_GPS_TWINS) if _fwd_gps(target.gfx, da) else 0
+                    )
+                    total += (
+                        per_pgr
+                        * sum(
+                            _fwd_pgr(geo[8].family, da, geo[7], v) for v in split_vecs
+                        )
+                        * split_vecs_c
+                    )
                 if fwd_cluster and _fwd_split_cluster_geometry(geo):
                     total += len(CACHE_FWD_SPLIT_K_CLUSTER_DEGREES)
             elif direction == "wgrad":
@@ -2253,15 +3187,75 @@ def count_jobs(
                 else:
                     stages, asyncs = len(split_ks), 0
                 total += vecs * stages * layouts + asyncs * layouts
-                if 8 in _VECS and _wgrad_prefetch_global_regs_geometry(
-                    target.gfx, geo[:6]
-                ):
-                    # The register-prefetch variants of the (8, 8) kernel.
-                    total += layouts * sum(
-                        _wgrad_prefetch_global_regs_stage(geo[7], sk, ts)
+                kouter_fp32 = 4 in _VECS and _wgrad_kouter_fp32_geometry(
+                    target, dtype, geo
+                )
+                if (
+                    8 in _VECS
+                    and _wgrad_prefetch_global_regs_geometry(target.gfx, geo[:6])
+                ) or kouter_fp32:
+                    # The register-prefetch variants of the (8, 8) kernel, and
+                    # of the (4, 4) fp32 K-outer kernel.
+                    pgr_stage = (
+                        _wgrad_prefetch_global_regs_fp32_stage
+                        if kouter_fp32
+                        else _wgrad_prefetch_global_regs_stage
+                    )
+                    pgr_n = layouts * sum(
+                        pgr_stage(geo[7], sk, ts)
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                     )
+                    total += pgr_n
+                    if kouter_fp32 and target.gfx in _WGRAD_GPS_ARCHS:
+                        # The zero-halo X image twins (3-D grid only) of the
+                        # fp32 register-prefetch kernels, each counted once.
+                        halo_total += pgr_n
+                if 4 in _VECS and _wgrad_kouter_tf32_geometry(target, dtype, geo):
+                    # The overlapped register-prefetch twins of the (4, 4)
+                    # TF32 kernels, every stage.
+                    total += layouts * stages
+                    if target.gfx in _WGRAD_GPS_ARCHS:
+                        # The TF32 global pre-split twins of the plain and
+                        # the overlapped (4, 4) kernels (3-D grid only).
+                        gps_total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
+                        # ... and the zero-halo X image copies of the
+                        # uniform-decode twins of those.
+                        halo_total += layouts * stages * 2 * len(_WGRAD_GPS_TWINS)
+                if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
+                    # The ungrouped pointwise twins of the (4, 4) default-
+                    # epilogue split-K kernels, register-prefetch loop included.
+                    pgr = _wgrad_kouter_fp32_geometry(target, dtype, geo)
+                    # TF32: the copy of the overlapped register-prefetch twin.
+                    ov = _wgrad_kouter_tf32_geometry(target, dtype, geo)
+                    total += sum(1 for c in _layout_caps() if c["grouped"]) * sum(
+                        1
+                        + (
+                            pgr
+                            and _wgrad_prefetch_global_regs_fp32_stage(geo[7], sk, ts)
+                        )
+                        + ov
+                        for sk in split_ks
+                        for ts in _wgrad_two_stages(sk)
+                        if _wgrad_pointwise_stage(geo[7], sk)
+                    )
+                if _wgrad_zero_flag_geometry(target, dtype, geo):
+                    # The in-kernel dW clear twins of the atomic split-K
+                    # kernels, and the pointwise copies of the (4, 4) ones.
+                    n_atomic = sum(1 for sk in split_ks if sk > 1)
+                    total += vecs * n_atomic * layouts
+                    if (
+                        4 in _VECS
+                        and target.gfx in _WGRAD_GPS_ARCHS
+                        and _wgrad_kouter_tf32_geometry(target, dtype, geo)
+                    ):
+                        # The X pre-split copies of the (4, 4) zero_flag
+                        # kernels get zero-halo twins too (3-D grid only).
+                        halo_total += n_atomic * layouts * len(_WGRAD_GPS_TWINS)
+                    if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
+                        total += (
+                            sum(1 for c in _layout_caps() if c["grouped"]) * n_atomic
+                        )
                 total += merged
                 total += layouts * len(
                     _wgrad_streamk_builds(
@@ -2269,30 +3263,112 @@ def count_jobs(
                     )
                 )
             elif direction == "dgrad":
-                total += vecs * sum(
+                from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+
+                def _gps_n(vec_bc):
+                    # The TF32 global pre-split twins (_dgrad_gps) of a
+                    # kernel at load width vec_bc (= vec_a).
+                    if vec_bc != _DGRAD_GPS_VEC:
+                        return 0
+                    kouter = DgradConvSpec.default_lds_k_outer(
+                        arch=target.gfx,
+                        dtype_b=storage_dtype(db),
+                        warp_tile_n=geo[5],
+                        cpg=vec_bc,
+                        wave_size=wave_size,
+                        pipeline=pipeline,
+                        tf32=db == "tf32",
+                        tile_n=geo[1],
+                    )
+                    k_pad = DgradConvSpec.default_lds_k_pad(
+                        arch=target.gfx,
+                        tile_k=geo[2],
+                        dtype_a=da,
+                        dtype_b=db,
+                        lds_k_outer=kouter,
+                        wave_size=wave_size,
+                        pipeline=pipeline,
+                    )
+                    gps = _dgrad_gps(
+                        target.gfx, db, wave_size, pipeline, geo[2], kouter, k_pad
+                    )
+                    return len(_DGRAD_GPS_TWINS) if gps else 0
+
+                total += (vecs + _gps_n(_DGRAD_GPS_VEC)) * sum(
                     len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
                     for caps in _dgrad_caps()
                 )
+                total += len(_dgrad_caps()) * sum(
+                    _dgrad_m_outer_twin(
+                        db,
+                        DgradConvSpec.default_lds_k_outer(
+                            arch=target.gfx,
+                            dtype_b=storage_dtype(db),
+                            warp_tile_n=geo[5],
+                            cpg=vec_bc,
+                            wave_size=wave_size,
+                            pipeline=pipeline,
+                            tf32=db == "tf32",
+                            tile_n=geo[1],
+                        ),
+                    )
+                    for vec_a in _VECS
+                    for vec_bc in _VECS
+                )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
-                if 8 in _VECS:
-                    # The split-K (atomic dX) variants of the (8, 8) kernel.
-                    total += sum(
+                f32s = storage_dtype(db) == "fp32"
+                if (4 if f32s else 8) in _VECS:
+                    # The split-K (atomic dX) variants of the widest kernel.
+                    w = 4 if f32s else 8
+                    zf = 2 if _dgrad_zero_flag_twin(target.gfx, wave_size, dd) else 1
+                    total += (
+                        (1 + _gps_n(w))
+                        * zf
+                        * sum(
+                            len(
+                                _dgrad_split_ks(
+                                    target.gfx,
+                                    wave_size,
+                                    w,
+                                    w,
+                                    pipeline,
+                                    geo[7],
+                                    caps,
+                                    geo[:6],
+                                    fp32_storage=f32s,
+                                )
+                            )
+                            for caps in _dgrad_caps()
+                        )
+                    )
+                    total += (1 + _gps_n(w)) * sum(
                         len(
-                            _dgrad_split_ks(
+                            _dgrad_split_order_ks(
                                 target.gfx,
                                 wave_size,
-                                8,
-                                8,
+                                w,
+                                w,
                                 pipeline,
                                 geo[7],
                                 caps,
                                 geo[:6],
+                                fp32_storage=f32s,
                             )
                         )
                         for caps in _dgrad_caps()
                     )
                 if _is_patch_geometry(geo):
                     total += len(_VECS)
+        # A 3-D wgrad job also gets its uniform_k_decode twin
+        # (_wgrad_ukd_twin), so its 3-D copies count twice.
+        ranks = (2 in spatial_dims) + (
+            3 in spatial_dims and direction in _3D_DIRECTIONS
+        ) * (2 if direction == "wgrad" else 1)
+        total = before + (total - before) * ranks
+        # The 3-D wgrad grid's TF32 global pre-split twins, each with its
+        # uniform_k_decode twin.
+        total += gps_total * 2 * (3 in spatial_dims)
+        total += halo_total * (3 in spatial_dims)
     return total
 
 
@@ -2331,6 +3407,165 @@ def _direction_jobs(
     raise ValueError(f"unknown direction {direction!r}")
 
 
+def _lift_3d(job: BuildJob, arch: str) -> Optional[BuildJob]:
+    """The 3-D (NDHWC) copy of a 2-D job, or ``None`` if it has none.
+
+    The spec kwargs are the 2-D job's: the emitted code differs only through
+    the probe problem, which :func:`_probe_problem` gives a depth axis when
+    ``caps["is_3d"]`` is set. ``is_3d`` is a capability of the identity, so the
+    copy hashes apart from its 2-D twin and serves 3-D problems only. The async
+    loaders' chunk widths are taken from the probe, so they are re-derived on
+    the 3-D one rather than copied.
+    """
+    if job.direction not in _3D_DIRECTIONS:
+        return None
+    if job.caps.get("group_merge", 1) > 1:
+        # Group merging is 2-D only (the merged channel decode lives in the
+        # 2-D split address form).
+        return None
+    if job.caps.get("pointwise"):
+        # The flat pointwise addressing is 2-D only.
+        return None
+    if job.direction == "dgrad" and (
+        not job.caps.get("tilde")
+        or job.caps.get("patch")
+        or job.caps.get("halo_filter")
+        or job.identity.split_k > 1
+    ):
+        # 3-D dgrad is the tilde binary alone (DgradConvSpec's 3-D rules):
+        # it serves every stride, and the stride-1, patch, dY-halo and
+        # split-K variants are 2-D decompositions.
+        return None
+    caps = dict(job.caps, is_3d=True)
+    ident = job.identity
+    chunks: Dict[str, int] = {}
+    if ident.async_dma:
+        dtypes = (ident.dtype_a, ident.dtype_b, ident.dtype_d)
+        if job.direction == "fwd":
+            got = _async_chunks(job.spec_kwargs, dtypes, caps, arch)
+        else:
+            got = _wgrad_async_chunks(job.spec_kwargs, dtypes, caps, arch)
+            if got is None:
+                return None
+        chunks = dict(
+            async_chunk_a=got.get("async_chunk_a", 0),
+            async_chunk_b=got.get("async_chunk_b", 0),
+        )
+    return BuildJob(
+        identity=replace(ident, is_3d=True, **chunks),
+        direction=job.direction,
+        spec_kwargs=job.spec_kwargs,
+        caps=caps,
+    )
+
+
+def _spatial_jobs(
+    direction: str,
+    arch: str,
+    dtype: str,
+    target,
+    split_ks: Sequence[int],
+    max_sub_gemms: int,
+    spatial_dim: int = 2,
+    **kw,
+) -> Iterator[BuildJob]:
+    """:func:`_direction_jobs` for one spatial rank (2: NHWC, 3: NDHWC)."""
+    if spatial_dim not in SUPPORTED_SPATIAL_DIMS:
+        raise ValueError(
+            f"spatial_dim {spatial_dim}: the AOT grid builds "
+            f"{'/'.join(map(str, SUPPORTED_SPATIAL_DIMS))}-D convolution"
+        )
+    if spatial_dim == 2:
+        yield from _direction_jobs(
+            direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
+        )
+        return
+    if direction not in _3D_DIRECTIONS:
+        return
+    if direction == "wgrad":
+        kw = dict(kw, gps=True)
+    for job in _direction_jobs(
+        direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
+    ):
+        lifted = _lift_3d(job, arch)
+        if lifted is not None:
+            yield lifted
+            twin = _wgrad_ukd_twin(lifted)
+            if twin is not None:
+                yield twin
+                halo = _wgrad_halo_twin(twin, arch, dtype)
+                if halo is not None:
+                    yield halo
+
+
+def _wgrad_ukd_twin(job: BuildJob) -> Optional[BuildJob]:
+    """The ``uniform_k_decode`` copy of a 3-D wgrad job, or ``None``.
+
+    WgradConvSpec.uniform_k_decode decodes the reduction index once per K
+    tile instead of once per loaded row, which takes the per-row divisions
+    and vector multiplies out of the 3-D K loop; the binary serves problems
+    with Wo >= tile_k (identity_supports_problem). Where the target has one
+    the twin also walks its tiles XCD-contiguous (xcd_tile_order). Built
+    next to the plain kernel so the sweep ranks the two per problem:
+    synchronous wave64 loaders, not stream-K, not group-merged.
+    """
+    from kernels.common.conv_implicit_gemm_wgrad import _WGRAD_XCD_TILE_ORDER_ARCHES
+
+    ident = job.identity
+    if (
+        job.direction != "wgrad"
+        or not ident.is_3d
+        or ident.is_pointwise
+        or ident.wave_size != 64
+        or ident.async_dma
+        or ident.streamk != "off"
+        or ident.group_merge > 1
+        or ident.uniform_k_decode
+    ):
+        return None
+    # On the targets with an XCD-contiguous tile walk the twin takes it too:
+    # the split-K grid's N tiles of one K slice share their dY and X rows.
+    xcd = ident.arch in _WGRAD_XCD_TILE_ORDER_ARCHES and not ident.chiplet_swizzle
+    return BuildJob(
+        identity=replace(ident, uniform_k_decode=True, xcd_tile_order=xcd),
+        direction=job.direction,
+        spec_kwargs=dict(job.spec_kwargs, uniform_k_decode=True, xcd_tile_order=xcd),
+        caps=dict(job.caps, ukd=True),
+    )
+
+
+def _wgrad_halo_twin(job: BuildJob, arch: str, dtype: str) -> Optional[BuildJob]:
+    """The zero-halo X image copy (``WgradConvSpec.x_halo_image``) of a 3-D
+    uniform-decode wgrad job, or ``None``.
+
+    The halo pre-pass pads X once per launch so the loader drops its
+    per-element bounds masks. TF32 builds it on the X pre-split twins only (the
+    pre-pass splits on the way, one pass over the tensor either way); fp32 on
+    the register-prefetch K loop (``prefetch_global_regs``), the loop the fp32
+    winners use. Built next to the plain twin so the sweep ranks them per
+    problem; gfx950 only.
+    """
+    ident = job.identity
+    if (
+        arch not in _WGRAD_GPS_ARCHS
+        or not ident.uniform_k_decode
+        or ident.x_halo_image
+        or (ident.vector_size_a, ident.vector_size_b) != (4, 4)
+        or not (
+            ident.tf32_global_presplit_b
+            if dtype == "tf32"
+            else dtype == "fp32" and ident.prefetch_global_regs
+        )
+    ):
+        return None
+    return BuildJob(
+        identity=replace(ident, x_halo_image=True),
+        direction=job.direction,
+        spec_kwargs=dict(job.spec_kwargs, x_halo_image=True),
+        caps=job.caps,
+    )
+
+
 def _geometry_list(target, dtype: str, direction: Optional[str] = None) -> List[tuple]:
     mma_family = "wmma" if target.wave_size == 32 else "mma"
     da, db, _ = dtype_triple(dtype)
@@ -2348,6 +3583,10 @@ def _geometry_list(target, dtype: str, direction: Optional[str] = None) -> List[
 # We use a small canonical one.
 
 
+# Probe width of the uniform_k_decode wgrad kernels: Wo >= every tile_k.
+_UKD_PROBE_WI = 160
+
+
 def _probe_problem(direction: str, caps: Optional[dict] = None):
     """A canonical problem to build against.
 
@@ -2360,6 +3599,16 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
     from kernels.common._conv_implicit_gemm_common import ConvProblem
 
     caps = caps or {}
+    if caps.get("ukd"):
+        # The per-tile wgrad decode needs Wo >= tile_k: a wide probe.
+        flat = _probe_problem(direction, {k: v for k, v in caps.items() if k != "ukd"})
+        return replace(flat, Wi=_UKD_PROBE_WI)
+    if caps.get("is_3d"):
+        # The 3-D binary: the same probe with a depth axis that mirrors H.
+        flat = _probe_problem(
+            direction, {k: v for k, v in caps.items() if k != "is_3d"}
+        )
+        return replace(flat, Di=flat.Hi, Z=flat.Y, sD=flat.sH, pD=flat.pH, dD=flat.dH)
     if caps.get("patch"):
         # The patch dgrad's record is the patch embedding's own.
         return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2)
@@ -2391,6 +3640,10 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
         # Merging is depthwise only: cpg = kpg = 1, and 64 groups divide by
         # every merge degree.
         groups, channels = 64, 1
+    if caps.get("pointwise"):
+        # The pointwise (1x1, stride 1, pad 0, ungrouped) kernel: its flat
+        # addressing is selected by the problem, so the probe must be one.
+        return ConvProblem(N=1, Hi=extent, Wi=extent, C=channels, K=channels, Y=1, X=1)
     return ConvProblem(
         N=1,
         Hi=extent,

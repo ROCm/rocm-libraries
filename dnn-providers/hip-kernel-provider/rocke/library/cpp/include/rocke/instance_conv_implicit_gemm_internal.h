@@ -121,6 +121,103 @@ bool rocke_implicit_gemm_conv_spec_effective_lds_layout(const rocke_implicit_gem
                                                         char* reason,
                                                         size_t reason_cap);
 
+/* K-packed fp32 MFMA fragment reads (Python _F32_K_PACK_ARCHES /
+ * _F32_K_PACK_MAX, _f32_k_pack_applies, _f32_k_pack_degree in the shared conv
+ * helpers; used by forward and dgrad). On the K-packed arch an fp32 atom's
+ * one-element fragments are read k_pack at a time along K with one
+ * ds_read_b{64,128}, atom j taking element j of A and B alike.
+ *
+ *   rocke_conv_f32_k_pack_applies : fp32 storage and compute, wave64,
+ *       M-outer, outside the wavelet pipeline, on ROCKE_CONV_F32_K_PACK_ARCH.
+ *   rocke_conv_f32_k_pack_degree  : the widest power of two up to
+ *       ROCKE_CONV_F32_K_PACK_MAX dividing k_atoms whose packed reads the
+ *       layout's row stride keeps aligned; 1 on a swizzled layout. */
+#define ROCKE_CONV_F32_K_PACK_ARCH "gfx950"
+#define ROCKE_CONV_F32_K_PACK_MAX 4
+bool rocke_conv_f32_k_pack_applies(const char* arch,
+                                   const char* dtype_a,
+                                   const char* dtype_b,
+                                   const char* mma_dtype,
+                                   bool lds_k_outer,
+                                   int wave_size,
+                                   const char* pipeline);
+int rocke_conv_f32_k_pack_degree(const rocke_conv_lds_layout_t* layout, int k_atoms);
+
+/* Pre-split TF32 tiles (Python _tf32_presplit_applies / _tf32_presplit_elem /
+ * _tf32_presplit_store / _tf32_presplit_frag / _emit_tf32_presplit_mma in the
+ * shared conv helpers). The split values equal the BF16x3 lowering's, and the
+ * three physical BF16 MMAs follow its term order, so a pre-split kernel's
+ * result is bit-for-bit the emulated one.
+ *
+ *   ..._applies : TF32 compute on an MFMA atom emulated by BF16x3, an
+ *                 unswizzled layout whose row stride is a multiple of 8.
+ *   ..._store   : split the fp32 chunk v (n elements; a scalar when n == 1)
+ *                 and store big at [row, col], small at [row, col + small_col].
+ *   ..._frag    : read the n-element big and small fragments at [row, col].
+ *   ..._mma     : small*big, big*small, big*big on the physical atom. */
+/* Python _tf32_presplit_layout: (row_len, small_col) of a pre-split bf16
+ * tile in bf16 elements -- for a 32-wide atom the longest row of 4 (mod 8)
+ * dwords that holds both halves within the fp32 tile, else the fp32 row with
+ * small at row_stride. */
+void rocke_conv_tf32_presplit_layout(
+    int atom_m, int tile_k, int row_stride, int* out_row_len, int* out_small_col);
+bool rocke_conv_tf32_presplit_applies(const rocke_mmaop_t* op,
+                                      bool is_wmma,
+                                      bool is_tf32,
+                                      const rocke_conv_lds_layout_t* layout);
+/* Python _tf32_presplit_elem: the (big, small) bf16 halves of the fp32
+ * scalar x, with the BF16x3 lowering's values. */
+void rocke_conv_tf32_presplit_elem(rocke_ir_builder_t* b,
+                                   rocke_value_t* x,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small);
+/* Python _tf32_presplit_vec: the (big, small) bf16 vectors of the n-element
+ * fp32 vector v (n even, at most 32), in the packed form of the BF16x3
+ * lowering. */
+void rocke_conv_tf32_presplit_vec(rocke_ir_builder_t* b,
+                                  rocke_value_t* v,
+                                  int n,
+                                  rocke_value_t** out_big,
+                                  rocke_value_t** out_small);
+void rocke_conv_tf32_presplit_store(rocke_ir_builder_t* b,
+                                    rocke_value_t* smem,
+                                    rocke_value_t* row,
+                                    rocke_value_t* col,
+                                    rocke_value_t* v,
+                                    int n,
+                                    int small_col);
+/* Python _tf32_presplit_unpack: the (big, small) bf16 halves of a chunk of n
+ * elements loaded from a pre-split image (n == 1: a scalar f32 word). */
+void rocke_conv_tf32_presplit_unpack(rocke_ir_builder_t* b,
+                                     rocke_value_t* v,
+                                     int n,
+                                     rocke_value_t** out_big,
+                                     rocke_value_t** out_small);
+/* Python _tf32_presplit_store(..., pre_split=pre_split). */
+void rocke_conv_tf32_presplit_store_ex(rocke_ir_builder_t* b,
+                                       rocke_value_t* smem,
+                                       rocke_value_t* row,
+                                       rocke_value_t* col,
+                                       rocke_value_t* v,
+                                       int n,
+                                       int small_col,
+                                       bool pre_split);
+void rocke_conv_tf32_presplit_frag(rocke_ir_builder_t* b,
+                                   rocke_value_t* smem,
+                                   rocke_value_t* row,
+                                   rocke_value_t* col,
+                                   int n,
+                                   int small_col,
+                                   rocke_value_t** out_big,
+                                   rocke_value_t** out_small);
+rocke_value_t* rocke_conv_emit_tf32_presplit_mma(rocke_ir_builder_t* b,
+                                                 const rocke_mmaop_t* op,
+                                                 rocke_value_t* a_big,
+                                                 rocke_value_t* a_small,
+                                                 rocke_value_t* b_big,
+                                                 rocke_value_t* b_small,
+                                                 rocke_value_t* c);
+
 /* ============================================================ *
  * BufferResource (value-type slice)
  * ============================================================ *
@@ -390,6 +487,25 @@ typedef struct rocke_conv_build_ctx
     int mfmas_m; /* spec.mfmas_per_warp_m   */
     int mfmas_n; /* spec.mfmas_per_warp_n   */
     int k_atoms; /* spec.k_atoms_per_tile_k */
+    /* Atoms per packed K step of the fp32 MFMA phase (Python k_pack); 0 and 1
+     * both mean one atom per step (the plain phase). */
+    int f32_k_pack;
+    /* Pre-split TF32 tiles (Python presplit / presplit_col): each fp32 element
+     * is split into its BF16x3 halves once on the LDS store, into a bf16 tile
+     * of the fp32 tile's bytes with big at [0, S) and small at [S, 2 S). */
+    bool tf32_presplit;
+    int presplit_row; /* row length of the bf16 tile (Python presplit_row) */
+    int presplit_col; /* column of the small half (Python presplit_col) */
+    /* TF32 global pre-split operands (Python gps_a / gps_b): the A / B loads
+     * read pre-split images; the pre-split store takes them apart. */
+    bool gps_a;
+    bool gps_b;
+    /* Pre-split TF32 K-outer tiles (wgrad, Python _wgrad_tf32_presplit): big at
+     * columns [0, S) and small at [S, 2 S) of each K row, S per operand; read
+     * by the 16-bit transpose read. Zeroed by the ctx memset. */
+    bool tf32_presplit_kouter;
+    int presplit_kouter_col_a;
+    int presplit_kouter_col_b;
 
     /* ---- accumulators ---- */
     rocke_value_t* acc_init; /* zero_vec_f32(op->srcs[2].frag_len) */
@@ -475,6 +591,10 @@ typedef struct rocke_conv_build_ctx
     /* spec.lds_k_outer (wgrad only). Zeroed by the ctx memset, so the forward
      * and dgrad drivers keep their exact previous behaviour. */
     bool lds_k_outer;
+    /* K-outer fp32 tile read in place (wgrad only): the fp32 MFMA atoms take
+     * one element per lane, so the fragment at (k, free) needs no transpose
+     * read. Python _kouter_plain_read. Zeroed by the ctx memset. */
+    bool kouter_plain_read;
     /* Optional override for the A-operand descriptor on the ASYNC load path.
      * The sync path already has a_load_override; the async slot had no hook and
      * always called rocke_conv_a_descriptor, which is the forward descriptor.
@@ -574,6 +694,14 @@ typedef struct rocke_conv_build_ctx
      * offset before the MFMA phase. */
     rocke_value_t* k_off_capture;
 
+    /* ---- per-K-step hook of the MFMA phase ---- *
+     * Python emit_mfma_phase(between_steps=...): when set, the MFMA phase calls
+     * it after each K step (after the step's schedule hints) with the step and
+     * the step count. The overlapped register-prefetch loop sets it to spread
+     * its LDS stores between the MFMA steps; NULL everywhere else. */
+    void (*between_steps)(struct rocke_conv_build_ctx* ctx, int step, int steps);
+    void* between_steps_user;
+
     /* ---- K-loop result accumulators ---- *
      * All three K-loop drivers write their final-tile accs here; the epilogue
      * phase reads final_accs. */
@@ -591,7 +719,78 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* split_ystep; /* dH * A_stride_hi */
     rocke_value_t* split_xstep; /* dW * A_stride_wi */
     rocke_value_t* split_group_base; /* group_idx * cpg (c_gm merged), NULL when ungrouped */
+    /* 3-D only (NULL in 2-D): the depth origin's pad and one filter-depth step. */
+    rocke_value_t* split_neg_pD;
+    rocke_value_t* split_zstep; /* dD * A_stride_di */
+    /* Python ukd: spec.uniform_k_decode on the split addressing -- the
+     * descriptors take the tile's uniform tap from k_off_capture, or from
+     * tap[] when a K loop carries it (Python tap_capture). Named apart from
+     * the wgrad ukd below. */
+    bool split_ukd;
+    rocke_value_t* tap[4]; /* (y, x, c0) or (z, y, x, c0); tap[0] NULL when not carried */
+
+    /* ---- W-axis halo K loop (Python whalo / _emit_whalo_loop) ---- *
+     * whalo: the kernel carries the halo loop (rocke_conv_fwd_whalo_applies
+     * and no A override); A_smem then holds whalo_rows + 1 rows. The halo A
+     * descriptor reads whalo_q0 / whalo_c_off / whalo_real_rows. While
+     * whalo_map is set, the MFMA phase reads A fragment row mi at
+     * a_row + whalo_xt, or at whalo_zero_row when the tap leaves the image. */
+    bool whalo;
+    int whalo_rows;
+    rocke_value_t* whalo_q0;
+    rocke_value_t* whalo_c_off;
+    rocke_value_t* whalo_real_rows;
+    bool whalo_map;
+    rocke_value_t* whalo_xt;
+    rocke_value_t* whalo_dw;
+    rocke_value_t* whalo_zero_row;
+    rocke_value_t* whalo_wo[ROCKE_CONV_MAX_ACCS];
+    rocke_value_t* whalo_dh_ok[ROCKE_CONV_MAX_ACCS];
+
+    /* ---- wgrad uniform_k_decode (Python ukd block after k_off_capture) ----
+     * Set only when spec.uniform_k_decode; the dY / X closures then form their
+     * offsets from the K tile's uniform row pair (computed on the first
+     * closure call of each tile, keyed by k_off_capture) plus a lane term. */
+    bool ukd;
+    rocke_value_t* ukd_s_dy[4]; /* n, [do,] ho, wo dY strides (n_dig entries) */
+    rocke_value_t* ukd_s_x[4]; /* n, [sD*di,] sH*hi, sW*wi X strides */
+    int ukd_n_dig; /* 4 in 3-D, 3 in 2-D */
+    rocke_value_t* ukd_c1;
+    rocke_value_t* ukd_k0; /* the k_off_capture the cached uniforms belong to */
+    /* thr, dy0, dy1, x0, x1, w0, w1, h0, h1, d0, d1 (d* 3-D only) */
+    rocke_value_t* ukd_u[11];
+    /* x_halo_image (Python `halo`): the loop-invariant X offset steps from one
+     * output row to the next (plain, + ho carry, + do carry); 3-D uses all
+     * three, 2-D the first two. */
+    bool ukd_halo;
+    rocke_value_t* ukd_halo_k[3];
+
+    /* ---- wgrad zero_flag (Python _emit_wgrad_zero_flag_clear) ----
+     * The kernargs (bound by the param block), then the K slice index and the
+     * tile's ready-word indices the epilogue wait reads. */
+    rocke_value_t* zf_flags;
+    rocke_value_t* zf_tok_lo;
+    rocke_value_t* zf_tok_hi;
+    rocke_value_t* zf_slice;
+    rocke_value_t* zf_w_lo;
+    rocke_value_t* zf_w_hi;
+    rocke_value_t* zf_c0; /* the clear's zero, which the wait reuses */
 } rocke_conv_build_ctx_t;
+
+/* Python fwd_whalo_rows: tile_m + XMAX - 1 rounded up to whole A loader
+ * passes (the rows the halo loop loads; A_smem adds one zero row). */
+int rocke_conv_fwd_whalo_rows(const rocke_implicit_gemm_conv_spec_t* spec);
+
+/* Python fwd_whalo_applies: whether the forward kernel of spec carries the
+ * W-axis halo K loop (3-D, or 2-D with fp32 storage; MFMA register-staged
+ * plain loop, gfx950, narrow N tile unless 2-D TF32, and the taller A tile
+ * still fits the LDS). */
+bool rocke_conv_fwd_whalo_applies(const rocke_implicit_gemm_conv_spec_t* spec, const char* arch);
+
+/* Python _emit_whalo_loop: emits the halo loop, then points ctx->acc_inits at
+ * its results and ctx->kloop_k_lo at the plain loop's start (K_gemm when the
+ * halo loop ran, 0 otherwise). */
+void rocke_conv_emit_kloop_whalo(rocke_conv_build_ctx_t* ctx);
 
 /* Python mul_u24: x * y with both operands masked to 24 bits so the backend
  * selects v_mul_u32_u24. Only for terms the host bounds (conv_args.MUL24_REDUCTION_LIMIT). */
@@ -599,6 +798,11 @@ rocke_value_t* rocke_conv_mul_u24(rocke_ir_builder_t* b, rocke_value_t* x, rocke
 
 /* Python magic_divmod with runtime Values: *quot = val // dim through the
  * magic pair, *rem = val - quot * dim (rocke_conv_mul_u24 when u24). */
+/* Python tap_decode (fwd): k -> (y, x, c) through the runtime magic pairs for
+ * cpg and X, or (z, y, x, c) in 3-D; returns the count written to out. */
+int rocke_conv_fwd_tap_decode(rocke_conv_build_ctx_t* ctx,
+                              rocke_value_t* k_val,
+                              rocke_value_t** out);
 void rocke_conv_magic_divmod(rocke_ir_builder_t* b,
                              rocke_value_t* val,
                              rocke_value_t* mult,
@@ -817,6 +1021,11 @@ void rocke_conv_emit_kloop_unroll(rocke_conv_build_ctx_t* ctx);
 /* not-async branch (lines 1311-1319): single scf.for_iter load+sync+mfma+sync.
  * Covers mem, compv3, compv4, and basic (basic now uses the same runtime loop). */
 void rocke_conv_emit_kloop_simple(rocke_conv_build_ctx_t* ctx);
+/* Python prefetch_global_regs branch: the register-prefetch K loop. */
+void rocke_conv_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx);
+/* Python prefetch_global_regs + unroll_k branch: the overlapped
+ * register-prefetch K loop on two LDS buffers. */
+void rocke_conv_emit_kloop_prefetch_overlap(rocke_conv_build_ctx_t* ctx);
 
 /* async_dma branch (lines 1320-1347): SoftwarePipeline.run_ping_pong over the
  * AsyncTileLoader path. (SoftwarePipeline is a peer port; the driver reproduces

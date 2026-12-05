@@ -65,12 +65,17 @@ value as two BF16 parts. The expansion emits these lines per operand.
 
 ```llvm
 %x       = bitcast <N x i32>    %tf      to <N x float>   ; payload, reinterpreted
-%rne     = fptrunc <N x float>  %x       to <N x bfloat>  ; x rounded to nearest even
-%bits    = bitcast <N x bfloat> %rne     to <N x i16>     ; ... as bit patterns
-%sign    = and     <N x i16>    %bits, 0x8000             ; ... the sign bit
-%cap     = or      <N x i16>    %sign, 0x7f7f             ; ... largest finite bf16
-%over    = icmp ugt <N x i16>   %bits, %cap               ; ... is the rounding past it?
-%sat     = select  <N x i1> %over, <N x i16> %cap, <N x i16> %bits
+; for each element pair j (N/2 of them):
+%pair_j  = shufflevector <N x float> %x, <N x float> poison, <2 x i32> <i32 2j, i32 2j+1>
+%rne_j   = fptrunc <2 x float>  %pair_j to <2 x bfloat>  ; x rounded to nearest even
+%word_j  = bitcast <2 x bfloat> %rne_j   to i32           ; ... one packed lane
+%words   = insertelement <N/2 x i32> ..., i32 %word_j, i32 j
+; then:
+%bits    = bitcast <N/2 x i32>  %words   to <N x i16>     ; ... as bit patterns
+%nover   = icmp ugt <N x i16>   %bits, 0xff7f             ; ... a negative value past the largest finite?
+%nsat    = select  <N x i1> %nover, <N x i16> 0xff7f, <N x i16> %bits
+%over    = icmp sgt <N x i16>   %nsat, 0x7f7f             ; ... a non-negative one?
+%sat     = select  <N x i1> %over, <N x i16> 0x7f7f, <N x i16> %nsat
 %big     = bitcast <N x i16>    %sat     to <N x bfloat>
 %big_f32 = fpext   <N x bfloat> %big     to <N x float>   ; ... widened back
 %diff    = fsub    <N x float>  %x, %big_f32              ; ... what the payload lost
@@ -84,6 +89,18 @@ value as two BF16 parts. The expansion emits these lines per operand.
   `0x7f7f8000` or above, and that band holds the largest finite TF32 value. An uncapped
   split gives `big = +inf` and `small = -inf`, and the `inf * 0` cross term turns a finite
   product into NaN. Below the threshold the split is bit-identical to the uncapped form.
+- The cap is two clamps on the bit pattern. A negative value is `0x8000 | magnitude`, so an
+  unsigned compare against `0xff7f` catches exactly the negative values past the largest
+  finite one, and every non-negative pattern is below it; after that every negative pattern
+  is signed-negative, so a signed compare against `0x7f7f` catches exactly the non-negative
+  ones. Together they equal a cap at `sign | 0x7f7f` on every one of the 2^16 patterns. Each
+  clamp is a compare and a select against a constant, which the backend selects as one
+  packed 16-bit minimum per element pair (`v_pk_min_u16`, `v_pk_min_i16`).
+- `big` is narrowed one element pair at a time, each pair reinterpreted as one `i32` lane.
+  Narrowed as one `<N x bfloat>` and reinterpreted as `<N x i16>`, the backend legalises
+  the narrowing and the cap element by element -- a convert, a repack and a scalar cap per
+  element, more instructions than the packed form, all of them in the MMA
+  operand path. The values are the same either way.
 - LLVM defines `fptrunc ... to bfloat` as RNE, and the AMDGPU backend selects the packed
   `v_cvt_pk_bf16_f32` instruction on gfx950. This lands on the CK packed path, so no
   truncation appears.

@@ -183,6 +183,7 @@ def _wgrad_arg_names(
     is_3d: bool = False,
     two_stage: bool = False,
     streamk: Optional[str] = None,
+    zero_flag: bool = False,
 ) -> List[ArgSpec]:
     """Weight-gradient conv: ``dY`` (N[D]HWK), ``X`` (N[D]HWC), ``dW`` (K[Z]YXC).
 
@@ -255,6 +256,10 @@ def _wgrad_arg_names(
         out += [("sk_flags", "i32*"), ("sk_partials", "f32*")]
     if streamk is not None:
         out += [(name, "i32") for name in _STREAMK_SCALARS]
+    # ``zero_flag`` (atomic split-K only): the per-tile ready words and the
+    # launch token slice 0 writes into them once it has cleared its dW tile.
+    if zero_flag:
+        out += [("zf_flags", "i32*"), ("zf_tok_lo", "i32"), ("zf_tok_hi", "i32")]
     return out
 
 
@@ -311,6 +316,7 @@ def conv_arg_names(
     is_3d: bool = False,
     two_stage: bool = False,
     streamk: Optional[str] = None,
+    zero_flag: bool = False,
 ) -> List[ArgSpec]:
     """The implicit-GEMM conv kernarg ABI for one direction.
 
@@ -329,7 +335,17 @@ def conv_arg_names(
     ``streamk`` (wgrad only) is the stream-K reduction, or ``None`` for a
     kernel without stream-K. Stream-K partitions K itself, so it excludes the
     two-stage split-K variant.
+
+    ``zero_flag`` (wgrad / dgrad atomic split-K only) appends the in-kernel
+    dW / dX clear's ready-word buffer and launch token.
     """
+    if zero_flag and (
+        direction not in ("wgrad", "dgrad") or two_stage or streamk is not None
+    ):
+        raise ValueError(
+            "zero_flag is a wgrad / dgrad atomic split-K variant "
+            "(not two-stage or stream-K)"
+        )
     if two_stage and direction not in ("wgrad", "fwd"):
         raise ValueError(
             f"two_stage is a wgrad / fwd split-K variant (got direction={direction!r})"
@@ -349,9 +365,16 @@ def conv_arg_names(
     if direction == "fwd":
         return _fwd_arg_names(is_3d=is_3d, split_k=two_stage)
     if direction == "wgrad":
-        return _wgrad_arg_names(is_3d=is_3d, two_stage=two_stage, streamk=streamk)
+        return _wgrad_arg_names(
+            is_3d=is_3d, two_stage=two_stage, streamk=streamk, zero_flag=zero_flag
+        )
     if direction == "dgrad":
-        return _dgrad_arg_names(is_3d=is_3d)
+        out = _dgrad_arg_names(is_3d=is_3d)
+        if zero_flag:
+            # The in-kernel dX clear's ready words and launch token, appended
+            # last like wgrad's.
+            out += [("zf_flags", "i32*"), ("zf_tok_lo", "i32"), ("zf_tok_hi", "i32")]
+        return out
     raise ValueError(
         f"unknown direction {direction!r}; expected 'fwd', 'wgrad' or 'dgrad'"
     )
@@ -490,6 +513,7 @@ def conv_args_signature(
     is_3d: bool = False,
     two_stage: bool = False,
     streamk: Optional[str] = None,
+    zero_flag: bool = False,
 ) -> List[Dict[str, Any]]:
     """Implicit-GEMM conv launch signature for one direction.
 
@@ -505,7 +529,11 @@ def conv_args_signature(
     """
     return _conv_signature(
         conv_arg_names(
-            direction=direction, is_3d=is_3d, two_stage=two_stage, streamk=streamk
+            direction=direction,
+            is_3d=is_3d,
+            two_stage=two_stage,
+            streamk=streamk,
+            zero_flag=zero_flag,
         ),
         dtype,
         dtype_b or dtype,

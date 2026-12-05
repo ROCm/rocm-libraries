@@ -70,8 +70,8 @@ def test_comments_and_blanks_are_not_cases(tmp_path):
 @pytest.mark.parametrize(
     "spec,env,expected",
     [
-        ("4", {}, ["0", "1", "2", "3"]),
         ("2,5", {}, ["2", "5"]),
+        ("3,", {}, ["3"]),
         ("auto", {"HIP_VISIBLE_DEVICES": "3,4"}, ["3", "4"]),
         ("auto", {"ROCR_VISIBLE_DEVICES": "0,1,2"}, ["0", "1", "2"]),
         ("auto", {}, ["0"]),
@@ -81,9 +81,37 @@ def test_resolve_devices(spec, env, expected):
     assert run_conv_shards.resolve_devices(spec, env) == expected
 
 
+def test_num_devices_is_the_count():
+    assert run_conv_shards.resolve_devices("auto", {}, num_devices=4) == [
+        "0",
+        "1",
+        "2",
+        "3",
+    ]
+
+
+@pytest.mark.parametrize("spec", ["0", "2", "8"])
+def test_a_bare_integer_is_refused_as_ambiguous(spec):
+    with pytest.raises(ValueError, match="ambiguous"):
+        run_conv_shards.resolve_devices(spec, {})
+
+
 def test_resolve_devices_rejects_nothing_to_run_on():
     with pytest.raises(ValueError):
-        run_conv_shards.resolve_devices("0")
+        run_conv_shards.resolve_devices("auto", {}, num_devices=0)
+    with pytest.raises(ValueError):
+        run_conv_shards.resolve_devices(",", {})
+    with pytest.raises(ValueError, match="not both"):
+        run_conv_shards.resolve_devices("0,1", {}, num_devices=2)
+
+
+def test_main_refuses_a_bare_integer(tmp_path, capsys):
+    f = tmp_path / "cases.txt"
+    f.write_text("convbfp16 -n 1\n")
+    rc = run_conv_shards.main(["--miopen-file", str(f), "--devices", "2"])
+    assert rc == 2
+    assert "--num-devices" in capsys.readouterr().err
+    assert not list(tmp_path.glob("shard-*"))
 
 
 # --------------------------------------------------------------------------- queue
@@ -181,7 +209,7 @@ def test_the_runners_own_flags_are_refused_in_the_forwarded_args(
     f = tmp_path / "cases.txt"
     f.write_text("convbfp16 -n 1\n")
     rc = run_conv_shards.main(
-        ["--miopen-file", str(f), "--devices", "1", "--", flag, "x"]
+        ["--miopen-file", str(f), "--num-devices", "1", "--", flag, "x"]
     )
     assert rc == 2
     assert flag in capsys.readouterr().err
@@ -193,7 +221,7 @@ def test_a_jit_run_is_refused_before_any_process_starts(tmp_path, capsys):
     processes to watch them all exit 2."""
     f = tmp_path / "cases.txt"
     f.write_text("convbfp16 -n 1\n")
-    rc = run_conv_shards.main(["--miopen-file", str(f), "--devices", "2"])
+    rc = run_conv_shards.main(["--miopen-file", str(f), "--num-devices", "2"])
     assert rc == 2
     assert "--run-from-cache" in capsys.readouterr().err
     assert not list(tmp_path.glob("shard-*"))
@@ -476,7 +504,7 @@ def test_a_whole_run_splits_schedules_and_merges(tmp_path, monkeypatch, capsys):
         [
             "--miopen-file",
             str(cases),
-            "--devices",
+            "--num-devices",
             "2",
             "--shards",
             "4",
@@ -518,7 +546,7 @@ def test_a_run_whose_shards_measured_nothing_is_a_failure(tmp_path, monkeypatch)
         [
             "--miopen-file",
             str(cases),
-            "--devices",
+            "--num-devices",
             "1",
             "--log-dir",
             str(tmp_path / "logs"),
@@ -554,7 +582,7 @@ def test_resume_after_the_separator_is_caught_here(tmp_path, capsys):
         [
             "--miopen-file",
             str(f),
-            "--devices",
+            "--num-devices",
             "1",
             "--",
             "--run-from-cache",
@@ -582,7 +610,7 @@ def test_resume_carries_the_earlier_rows_and_skips_their_cases(
     runner = [
         "--miopen-file",
         str(cases),
-        "--devices",
+        "--num-devices",
         "1",
         "--shards",
         "2",

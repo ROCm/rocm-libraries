@@ -383,14 +383,21 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         fields = asdict(ident)
         del fields["prefetch_addr"]
         del fields["prefetch_global_regs"]  # the register-prefetch K loop, off
+        del fields["nontemporal_store"]  # forward streaming output stores, off
         del fields["ws_replicas"]
         del fields["uniform_k_decode"]  # dgrad's flag, likewise hash-neutral
+        del fields["xcd_tile_order"]  # wgrad's XCD tile walk, off
         del fields["patch"]  # dgrad's patch store, likewise
         del fields["tap_outer_k"]  # dgrad's tap-outer K loop, off
         del fields["dy_halo"], fields["halo_max_wo"]  # dgrad dY halo, off
         del fields["dy_halo_setprio"], fields["dy_halo_kouter_pad"]
         del fields["split_k_cluster"]  # cluster split-K forward, off
+        # forward TF32 global pre-split operands, off
+        del fields["tf32_global_presplit_a"], fields["tf32_global_presplit_b"]
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
+        del fields["zero_flag"]  # in-kernel dW / dX clear, off
+        del fields["x_halo_image"]  # wgrad's zero-halo X image, off
+        del fields["split_order"]  # dgrad split-slice launch order, off
         legacy = hashlib.sha1(
             json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()

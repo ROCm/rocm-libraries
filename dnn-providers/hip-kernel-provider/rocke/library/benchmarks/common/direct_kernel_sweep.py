@@ -302,6 +302,8 @@ def compile_all_direct(
     )
     if "fwd" in directions:
         prune_halo_entries(cache, all_jobs, log=log)
+    if "dgrad" in directions and dtype in _DEPTH_FOLD_DTYPES:
+        build_depth_fold_helpers(cache, arch, log=log)
     return rc
 
 
@@ -836,3 +838,175 @@ def launch_values(
     return step.conv_args.to_launch_values(
         a_ptr, b_ptr, d_ptr, a_bytes, b_bytes, d_bytes
     )
+
+
+# ---------------------------------------------------------------------------
+# Depth-folded 3-D dgrad (a one-channel 3x3x3 problem as a 2-D stem dgrad)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DepthFoldPlan(DirectPlan):
+    """A depth-folded dgrad: weight transpose, the 2-D dgrad of the folded
+    problem into the ``z`` scratch, then the depth overlap-add into dX.
+
+    The buffers are the 3-D problem's ``dy`` / ``w`` / ``dx`` plus the scratch
+    ``wt`` (``W'``) and ``z``; ``label`` names the folded 2-D kernel.
+    """
+
+    @property
+    def label(self) -> str:
+        return f"depthfold+{self.identity.label()}"
+
+
+_DEPTH_FOLD_KINDS = ("weights", "overlap_add")
+# Operand storage the depth-fold helpers handle: both read and write fp32
+# buffers, so the 3-D tensors must be fp32 (TF32 stores fp32).
+_DEPTH_FOLD_DTYPES = ("fp32", "tf32")
+
+
+def _depth_fold_blob_key(kind: str, arch: str) -> str:
+    return f"depth_fold-{kind}-{arch}"
+
+
+def build_depth_fold_helpers(cache: KernelCache, arch: str, log=print) -> int:
+    """Store the depth-fold helper binaries in ``cache`` (``--compile-all``),
+    so a ``--run-from-cache`` run loads them and never compiles. Returns the
+    number of helpers compiled (0 when already cached)."""
+    from kernels.common.conv_dgrad_depth_fold import compile_depth_fold
+
+    built = 0
+    for kind in _DEPTH_FOLD_KINDS:
+        key = _depth_fold_blob_key(kind, arch)
+        if cache.has_blob(key):
+            continue
+        art = compile_depth_fold(kind, arch)
+        cache.put_blob(key, art.hsaco, art.kernel_name)
+        built += 1
+    if built:
+        log(f"AOT compile-all: cached {built} depth-fold helper kernel(s)")
+    return built
+
+
+def _depth_fold_hsaco(
+    cache: KernelCache, kind: str, arch: str
+) -> Optional[Tuple[Path, str]]:
+    """``(hsaco path, kernel name)`` of the depth-fold helper ``kind`` stored
+    in ``cache`` by :func:`build_depth_fold_helpers`, or None when the cache
+    does not hold it. Never compiles."""
+    key = _depth_fold_blob_key(kind, arch)
+    if not cache.has_blob(key):
+        return None
+    return cache.blob_path(key), cache.blob_kernel_name(key)
+
+
+def depth_fold_dgrad_plans(
+    cache: KernelCache, problem, dtype: str, arch: str
+) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
+    """Plans that run the 3-D dgrad ``problem`` (a ``ConvProblem``) as the
+    2-D dgrad of its depth fold (:func:`kernels.common.conv_dgrad_depth_fold
+    .dgrad_depth_fold_problem`) between a weight transpose and a depth
+    overlap-add.
+
+    Returns ``(plans, rejected)`` like :func:`direct_plans`; both are empty
+    when ``problem`` does not fold.
+    """
+    from kernels.common.conv_dgrad_depth_fold import (
+        DEPTH_FOLD_BLOCK,
+        DgradDepthFoldSpec,
+        depth_fold_overlap_add_grid,
+        depth_fold_signature,
+        depth_fold_weights_grid,
+        dgrad_depth_fold_problem,
+        dgrad_depth_fold_reason,
+    )
+    from kernels.common.conv_direct_grouped import DirectConvProblem
+
+    if dgrad_depth_fold_reason(problem) is not None:
+        return [], []
+    if dtype not in _DEPTH_FOLD_DTYPES:
+        # The helpers move fp32 buffers; the folded kernel would read and
+        # write the transposed weights / scratch in the operand dtype.
+        return [], []
+    q = dgrad_depth_fold_problem(problem)
+    if q.sH != q.sW or q.pH != q.pW or q.dH != 1 or q.dW != 1:
+        return [], []
+    direct = DirectConvProblem(
+        N=q.N,
+        H=q.Hi,
+        W=q.Wi,
+        groups=1,
+        cpg=q.C,
+        kpg=q.K,
+        KH=q.Y,
+        KW=q.X,
+        PAD=q.pH,
+        stride=q.sH,
+        dtype=dtype,
+    )
+    wt = _depth_fold_hsaco(cache, "weights", arch)
+    oa = _depth_fold_hsaco(cache, "overlap_add", arch)
+    if wt is None or oa is None:
+        # --run-from-cache compiles nothing: the helpers come from the cache.
+        print(
+            "  [skip] depth fold: helper kernels are not in the cache "
+            "(rebuild the direct cache with --compile-all)",
+            flush=True,
+        )
+        return [], []
+    wt_path, wt_name = wt
+    oa_path, oa_name = oa
+    inner, rejected = direct_plans(cache, direct, "dgrad", arch)
+
+    eb = 4  # fp32 storage (fp32 and tf32)
+    w_elems = problem.K * problem.Z * problem.Y * problem.X
+    pix = problem.Hi * problem.Wi
+    z_bytes = eb * q.N * pix * q.C
+    w_spec = DgradDepthFoldSpec(kind="weights", block_size=DEPTH_FOLD_BLOCK)
+    oa_spec = DgradDepthFoldSpec(kind="overlap_add", block_size=DEPTH_FOLD_BLOCK)
+    transpose = DirectStep(
+        kernel_name=wt_name,
+        hsaco_path=wt_path,
+        signature=depth_fold_signature(w_spec),
+        grid=depth_fold_weights_grid(w_spec, w_elems),
+        block=(DEPTH_FOLD_BLOCK, 1, 1),
+        buffers=("w", None, "wt"),
+        scalars=(
+            ("elems", w_elems),
+            ("taps", problem.Z),
+            ("yx", problem.Y * problem.X),
+        ),
+        operand_args=("w_ptr", "wt_ptr", "w_bytes", "wt_bytes"),
+    )
+    overlap_add = DirectStep(
+        kernel_name=oa_name,
+        hsaco_path=oa_path,
+        signature=depth_fold_signature(oa_spec),
+        grid=depth_fold_overlap_add_grid(oa_spec, problem.N, problem.Di, pix),
+        block=(DEPTH_FOLD_BLOCK, 1, 1),
+        buffers=("z", None, "dx"),
+        scalars=(("pix", pix), ("depth", problem.Di)),
+        operand_args=("z_ptr", "dx_ptr", "z_bytes", "dx_bytes"),
+    )
+
+    def rebind(step: DirectStep) -> DirectStep:
+        # The folded dgrad reads the transposed weights and writes the scratch.
+        swap = {"w": "wt", "dx": "z"}
+        return replace(
+            step, buffers=tuple(swap.get(b, b) if b else b for b in step.buffers)
+        )
+
+    plans = []
+    for plan in inner:
+        # The folded kernel's own buffers must not collide with the 3-D ones.
+        if {"wt", "z"} & set(plan.workspaces):
+            continue
+        plans.append(
+            DepthFoldPlan(
+                plan.identity,
+                (transpose, *map(rebind, plan.steps), overlap_add),
+                {**plan.workspaces, "wt": eb * w_elems, "z": z_bytes},
+                plan.zeroed,
+            )
+        )
+    return plans, rejected

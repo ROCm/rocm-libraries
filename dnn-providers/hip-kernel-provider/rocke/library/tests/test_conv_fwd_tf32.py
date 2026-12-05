@@ -123,6 +123,9 @@ class TestConvFwdTf32Build(unittest.TestCase):
 
         mmas = _logical_mmas(kernel)
         self.assertTrue(mmas, "no tile.mma in the kernel")
+        if emulated and not extra.get("async_dma"):
+            self._check_presplit(kernel, ir, mmas, intrinsic)
+            return
         for op in mmas:
             for operand in op.operands[:2]:
                 self.assertIn("tf32", str(operand.type), "MMA operand is not TF32")
@@ -152,6 +155,30 @@ class TestConvFwdTf32Build(unittest.TestCase):
         self.assertTrue(lds_loads)
         for ty, align in lds_loads:
             self.assertIn("float", ty, f"non-fp32 LDS load {ty}")
+            self.assertLessEqual(int(align), 16, f"LDS load {ty} over-claims align")
+
+    def _check_presplit(self, kernel, ir, mmas, intrinsic):
+        """Pre-split TF32 tiles (gfx950 BF16x3, register-staged loads): the
+        bf16 halves come out of LDS and each logical MMA is the three physical
+        BF16 MMAs, so no TF32 operand and no reinterpretation is left."""
+        for op in mmas:
+            for operand in op.operands[:2]:
+                self.assertIn("bf16", str(operand.type), "MMA operand is not bf16")
+        self.assertEqual(len(mmas) % 3, 0)
+        self.assertFalse(_tf32_bitcasts(kernel))
+        calls = re.findall(r"call [^@\n]*@(llvm\.amdgcn\.mfma[\w.]*)\(", ir)
+        self.assertEqual(set(calls), {intrinsic}, "unexpected MFMA intrinsic")
+        self.assertEqual(len(calls), len(mmas))
+        # Fragment reads are bf16 (the cshuffle epilogue still reads float),
+        # none claiming more than a ds_read_b128's 16 bytes.
+        lds_loads = re.findall(
+            r"load (?:volatile )?(<\d+ x [\w]+>|[\w]+), "
+            r"ptr addrspace\(3\)[^\n]*align (\d+)",
+            ir,
+        )
+        self.assertTrue(any("bfloat" in ty for ty, _ in lds_loads))
+        for ty, align in lds_loads:
+            self.assertTrue("bfloat" in ty or "float" in ty, f"LDS load {ty}")
             self.assertLessEqual(int(align), 16, f"LDS load {ty} over-claims align")
 
     def test_matrix(self):
@@ -349,6 +376,474 @@ class TestConvFwdTf32SpecDict(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestConvFwdFp32KPack(unittest.TestCase):
+    """The K-packed fp32 MFMA phase (``_fwd_f32_k_pack``): fp32 storage and
+    compute on gfx950 read K_PACK K columns per lane in one wide LDS load and
+    issue every atom; other arches, TF32 compute and 16-bit data are untouched.
+    """
+
+    _FP32 = ConvDataSpec("fp32", "fp32", "fp32")
+
+    def _f32(self, m=16, k=4, **kw):
+        return _spec(m, k, data=self._FP32, **kw)
+
+    def test_degree(self):
+        from kernels.common.conv_implicit_gemm import _fwd_f32_k_pack
+
+        # 16x16x4: 8 atoms per 32-deep tile, 2 per 8-deep one, 1 per 4-deep one.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(), "gfx950"), 4)
+        self.assertEqual(_fwd_f32_k_pack(self._f32(tile_k=8), "gfx950"), 2)
+        self.assertEqual(_fwd_f32_k_pack(self._f32(tile_k=4), "gfx950"), 1)
+        # 32x32x2: 16 atoms per 32-deep tile.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(32, 2), "gfx950"), 4)
+        # A row stride that only keeps 8-byte reads aligned.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(lds_k_pad=2), "gfx950"), 2)
+        # Other arches and TF32 compute keep one atom per step.
+        self.assertEqual(_fwd_f32_k_pack(self._f32(), "gfx942"), 1)
+        self.assertEqual(_fwd_f32_k_pack(_spec(16, 32), "gfx950"), 1)
+
+    def _smem_load_widths(self, kernel):
+        return sorted(
+            {
+                op.results[0].type.count
+                for op in _walk(kernel.body)
+                if op.name == "tile.smem_load_vN"
+            }
+        )
+
+    def test_packed_phase_reads_wide_and_issues_every_atom(self):
+        for m, k, pipeline in ((16, 4, "mem"), (32, 2, "compv4")):
+            with self.subTest(atom=(m, k), pipeline=pipeline):
+                # The direct epilogue, so every LDS read is a fragment read.
+                spec = self._f32(m, k, pipeline=pipeline, epilogue="default")
+                kernel = build_implicit_gemm_conv(spec, arch="gfx950")
+                # Every atom of every K tile is still issued, in the plain
+                # K loop and in the W-axis halo loop built next to it.
+                from kernels.common.conv_implicit_gemm import fwd_whalo_applies
+
+                phases = 2 if fwd_whalo_applies(spec, "gfx950") else 1
+                self.assertEqual(
+                    len(_logical_mmas(kernel)),
+                    phases
+                    * spec.mfmas_per_warp_m
+                    * spec.mfmas_per_warp_n
+                    * spec.k_atoms_per_tile_k,
+                )
+                # One ds_read_b128 per fragment: four K columns per lane.
+                self.assertEqual(self._smem_load_widths(kernel), [4])
+
+    def test_plain_phase_elsewhere(self):
+        spec = self._f32(epilogue="default")
+        kernel = build_implicit_gemm_conv(spec, arch="gfx942")
+        self.assertEqual(self._smem_load_widths(kernel), [1])
+
+
+class TestConvFwdTf32Presplit(unittest.TestCase):
+    """Pre-split TF32 tiles (``_tf32_presplit_applies``) on gfx950."""
+
+    def test_clamps_equal_the_lowering_cap(self):
+        # The BF16x3 lowering caps a rounded bf16 pattern p at sign(p) | 0x7f7f
+        # when p is past it; the pre-split store clamps the widened word p << 16
+        # unsigned at 0xff7f0000, then signed at 0x7f7f0000. Every pattern.
+        from kernels.common._conv_implicit_gemm_common import (
+            _PRESPLIT_NEG_CAP,
+            _PRESPLIT_POS_CAP,
+        )
+
+        neg_cap = _PRESPLIT_NEG_CAP & 0xFFFFFFFF
+        for p in range(1 << 16):
+            cap = (p & 0x8000) | 0x7F7F
+            want = min(p, cap)
+            word = min(p << 16, neg_cap)
+            signed = word - (1 << 32) if word >= 1 << 31 else word
+            got = min(signed, _PRESPLIT_POS_CAP) & 0xFFFFFFFF
+            self.assertEqual(got & 0xFFFF, 0)
+            self.assertEqual(got >> 16, want, hex(p))
+
+    def test_layout(self):
+        from kernels.common._conv_implicit_gemm_common import _tf32_presplit_layout
+
+        # 32-wide atoms: the longest row of 4 (mod 8) dwords within the fp32
+        # row that holds both halves; small right after it.
+        self.assertEqual(_tf32_presplit_layout(32, 32, 40), (72, 40))
+        self.assertEqual(_tf32_presplit_layout(32, 16, 24), (40, 24))
+        self.assertEqual(_tf32_presplit_layout(32, 64, 72), (136, 72))
+        # 16-wide atoms keep the fp32 row, small at the fp32 stride.
+        self.assertEqual(_tf32_presplit_layout(16, 32, 40), (80, 40))
+        for atom, tk, stride in ((32, 32, 40), (32, 16, 24), (16, 64, 72)):
+            row, small = _tf32_presplit_layout(atom, tk, stride)
+            self.assertLessEqual(row, 2 * stride)  # within the fp32 bytes
+            self.assertGreaterEqual(small, tk)
+            self.assertLessEqual(small + tk, row)
+            self.assertEqual(small % 8, 0)  # 16-byte aligned halves
+            self.assertEqual(row % 8, 0)
+
+    def test_applies(self):
+        def pre(spec):
+            k = build_implicit_gemm_conv(spec, arch="gfx950")
+            return any("bf16" in str(op.operands[0].type) for op in _logical_mmas(k))
+
+        self.assertTrue(pre(_spec(16, 32)))
+        self.assertTrue(pre(_spec(32, 16, pipeline="compv4", unroll_k=True)))
+        # Async DMA writes LDS without a register stop.
+        self.assertFalse(pre(_spec(32, 16, async_dma=True)))
+        # A row stride of 36 would misalign the small half's 16-byte reads.
+        self.assertFalse(pre(_spec(16, 32, lds_k_pad=4)))
+
+
+class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
+    """``tf32_global_presplit_a`` / ``_b``: operands read as pre-split images
+    (``conv_tf32_presplit``) on gfx950; GPU bit-exactness is in
+    ``test_conv_fwd_correctness.TestConvFwdTf32GlobalPresplitBitExact``."""
+
+    @staticmethod
+    def _splits(kernel):
+        # One packed round per lane pair of every split; the unpack has none.
+        return sum(
+            1 for op in _walk(kernel.body) if op.name.startswith("vector.trunc_f32_to")
+        )
+
+    def test_name_tags_each_operand_before_tf32(self):
+        name = _spec(16, 32, tf32_global_presplit_b=True).kernel_name()
+        self.assertTrue(name.endswith("_gpsb_tf32"), name)
+        self.assertNotIn("gpsa", name)
+        name = _spec(
+            16, 32, tf32_global_presplit_a=True, tf32_global_presplit_b=True
+        ).kernel_name()
+        self.assertTrue(name.endswith("_gpsa_gpsb_tf32"), name)
+        self.assertNotIn("gps", _spec(16, 32).kernel_name())
+
+    def test_operands_drop_their_split(self):
+        base = self._splits(build_implicit_gemm_conv(_spec(16, 32), arch="gfx950"))
+        self.assertGreater(base, 0)
+        both = _spec(16, 32, tf32_global_presplit_a=True, tf32_global_presplit_b=True)
+        self.assertEqual(self._splits(build_implicit_gemm_conv(both, arch="gfx950")), 0)
+        for flag in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            one = build_implicit_gemm_conv(_spec(16, 32, **{flag: True}), arch="gfx950")
+            self.assertLess(0, self._splits(one))
+            self.assertLess(self._splits(one), base)
+
+    def test_groups_are_the_loader_widths(self):
+        from kernels.common.conv_implicit_gemm import tf32_global_presplit_groups
+
+        spec = _spec(16, 32, vector_size_a=2, vector_size_b=4)
+        self.assertEqual(tf32_global_presplit_groups(spec), (None, None))
+        self.assertEqual(
+            tf32_global_presplit_groups(
+                _spec(
+                    16,
+                    32,
+                    vector_size_a=2,
+                    vector_size_b=4,
+                    tf32_global_presplit_a=True,
+                    tf32_global_presplit_b=True,
+                )
+            ),
+            (2, 4),
+        )
+
+    def test_aot_twins(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        gps = {j.identity for j in jobs if j.identity.tf32_global_presplit_b}
+        want = {
+            replace(j.identity, tf32_global_presplit_b=True)
+            for j in jobs
+            if not j.identity.tf32_global_presplit_b
+            and not j.identity.async_dma
+            and j.identity.vector_size_a == 4
+            and not j.identity.split_k_cluster
+            and j.identity.group_merge == 1
+        }
+        # A filter pre-split twin next to every 16-byte register-staged kernel
+        # and variant, split-K too; no input pre-split twin.
+        self.assertEqual(gps, want)
+        self.assertTrue(any(i.split_k > 1 for i in gps))
+        self.assertFalse(any(j.identity.tf32_global_presplit_a for j in jobs))
+        for job in [j for j in jobs if j.identity in gps][:4]:
+            self.assertIn("-gpsb-", job.identity.label())
+            self.assertEqual(
+                KernelIdentity.from_label(job.identity.label()), job.identity
+            )
+            self.assertEqual(aj.job_for_identity(job.identity), job)
+        # fp32 compute has no twins.
+        f32_atom = target.mma.select_largest_k(
+            family="mma", a_dtype="fp32", b_dtype="fp32", c_dtype="fp32", m=32, n=32
+        )
+        f32_geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", f32_atom)]
+        f32 = list(
+            aj._fwd_jobs("gfx950", "fp32", 64, "mma", target, geometries=f32_geo)
+        )
+        self.assertFalse(any(j.identity.tf32_global_presplit_b for j in f32))
+
+    def test_aot_twins_wide_default(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(256, 256, 32, 4, 4, 32, "mem", "default", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        base = [
+            j.identity
+            for j in jobs
+            if not j.identity.tf32_global_presplit_b
+            and not j.identity.prefetch_global_regs
+            and not j.identity.async_dma
+            and j.identity.vector_size_a == 4
+        ]
+        self.assertTrue(any(i.unroll_k for i in base))
+        self.assertTrue(any(not i.unroll_k for i in base))
+        pgr = (
+            {"prefetch_global_regs": True},
+            {"prefetch_global_regs": True, "uniform_k_decode": True},
+        )
+        want = {
+            replace(i, tf32_global_presplit_b=True, **extra)
+            for i in base
+            for extra in (pgr if i.unroll_k else ({},) + pgr)
+        }
+        # The 256 x 256 tiles have no cshuffle form: their default-epilogue
+        # kernels get the filter pre-split twins of the plain loop and of the
+        # register-prefetch loops (with and without the uniform reduction
+        # decode), and no other variant.
+        variants = {
+            j.identity
+            for j in jobs
+            if j.identity not in set(base)
+            and not j.identity.async_dma
+            and not j.identity.is_pointwise
+            and j.identity.vector_size_a == 4
+        }
+        self.assertEqual(variants, want)
+        for job in [j for j in jobs if j.identity in want][:6]:
+            self.assertIn("-gpsb-", job.identity.label())
+            self.assertEqual(
+                KernelIdentity.from_label(job.identity.label()), job.identity
+            )
+            self.assertEqual(aj.job_for_identity(job.identity), job)
+        # A narrower default-epilogue tile keeps no twins.
+        narrow = [(128, 128, 32, 2, 2, 32, "mem", "default", atom)]
+        jobs = list(
+            aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=narrow)
+        )
+        self.assertFalse(any(j.identity.tf32_global_presplit_b for j in jobs))
+
+    def test_rejections(self):
+        for kw, needle in (
+            ({"data": ConvDataSpec("fp32", "fp32", "fp32"), "warp_tile_k": 4}, "TF32"),
+            ({"async_dma": True}, "async_dma"),
+            ({"lds_k_pad": 4}, "pre-split LDS tiles"),
+        ):
+            with self.subTest(knob=sorted(kw)):
+                spec = replace(_spec(16, 32), tf32_global_presplit_b=True, **kw)
+                ok, why = is_valid_spec(spec, "gfx950")
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+                with self.assertRaisesRegex(ValueError, needle):
+                    build_implicit_gemm_conv(spec, arch="gfx950")
+
+
+class TestConvFwdNontemporalStore(unittest.TestCase):
+    """``nontemporal_store``: streaming fp32 output stores in the cshuffle
+    epilogue, and the variants the AOT grid builds."""
+
+    def test_stores_carry_the_streaming_policy(self):
+        for tf32 in (False, True):
+            with self.subTest(tf32=tf32):
+                spec = (
+                    _spec(32, 16)
+                    if tf32
+                    else _spec(16, 4, data=ConvDataSpec("fp32", "fp32", "fp32"))
+                )
+                plain = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(spec, arch="gfx950"), arch="gfx950"
+                )
+                nts = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(
+                        replace(spec, nontemporal_store=True), arch="gfx950"
+                    ),
+                    arch="gfx950",
+                )
+                pat = r"call void @llvm\.amdgcn\.raw\.ptr\.buffer\.store\.v\d+i32\(.*, i32 (\d+)\)"
+                self.assertEqual(set(re.findall(pat, plain)), {"0"})
+                self.assertEqual(set(re.findall(pat, nts)), {"2"})
+
+    def test_needs_cshuffle_with_fp32_output(self):
+        ok, why = is_valid_spec(
+            _spec(32, 16, epilogue="default", nontemporal_store=True), "gfx950"
+        )
+        self.assertFalse(ok)
+        self.assertIn("nontemporal_store", why)
+        self.assertEqual(
+            _spec(32, 16, nontemporal_store=True).kernel_name().count("nts"), 1
+        )
+
+    def test_aot_variants(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        nts = [j.identity for j in jobs if j.identity.nontemporal_store]
+        self.assertTrue(nts)
+        for ident in nts:
+            self.assertEqual(ident.vector_size_c, 4)
+            self.assertEqual(ident.split_k, 1)
+            self.assertFalse(ident.async_dma)
+            self.assertIn("-nts-", ident.label())
+            self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+            aj.job_for_identity(ident)
+
+
+class TestConvFwdUniformKDecode(unittest.TestCase):
+    """``uniform_k_decode``: the per-tile (y, x, c0) decode on the uniform
+    tile offset, its validation and launch rule, and the AOT variants."""
+
+    def test_loads_take_no_per_lane_division(self):
+        # The plain addressing divides each lane's k by cpg and X (two
+        # magic multiplies per operand); the uniform decode divides the
+        # tile offset once, with no lane term in it.
+        for kw in ({}, {"prefetch_global_regs": True}):
+            with self.subTest(**kw):
+                spec = _spec(32, 16, **kw)
+                plain = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(spec, arch="gfx950"), arch="gfx950"
+                )
+                ukd_spec = replace(spec, uniform_k_decode=True)
+                ukd = lower_kernel_to_llvm(
+                    build_implicit_gemm_conv(ukd_spec, arch="gfx950"), arch="gfx950"
+                )
+                self.assertNotEqual(plain, ukd)
+                self.assertEqual(ukd_spec.kernel_name().count("ukd"), 1)
+                self.assertNotIn("ukd", spec.kernel_name())
+
+    def test_rejections(self):
+        from kernels.common.conv_implicit_gemm import is_valid_spec_for_problem
+
+        ok, why = is_valid_spec(
+            _spec(32, 16, problem="pointwise", uniform_k_decode=True), "gfx950"
+        )
+        self.assertFalse(ok)
+        self.assertIn("pointwise", why)
+        for problem in ("3d", "grouped"):
+            with self.subTest(problem=problem):
+                spec = _spec(32, 16, problem=problem, uniform_k_decode=True)
+                self.assertTrue(is_valid_spec(spec, "gfx950")[0])
+        # A K tile must lie inside one filter tap: cpg % tile_k == 0.
+        spec = _spec(32, 16, uniform_k_decode=True)
+        self.assertTrue(is_valid_spec_for_problem(spec, spec.problem, "gfx950")[0])
+        odd = ConvProblem(N=2, Hi=14, Wi=14, C=48, K=64, Y=3, X=3, pH=1, pW=1)
+        ok, why = is_valid_spec_for_problem(spec, odd, "gfx950")
+        self.assertFalse(ok)
+        self.assertIn("cpg % tile_k", why)
+
+    def test_aot_variants_and_launch_rule(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import (
+            KernelIdentity,
+            identity_supports_problem,
+        )
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(64, 128, 32, 2, 2, 32, "compv3", "cshuffle", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        ukd = [j for j in jobs if j.identity.uniform_k_decode]
+        plain = {
+            replace(j.identity, uniform_k_decode=True)
+            for j in jobs
+            if not j.identity.uniform_k_decode
+            and not j.identity.async_dma
+            and not j.identity.is_pointwise
+            and j.identity.vector_size_a == 4
+            and j.identity.prefetch_global_regs
+        }
+        # One twin next to every 16-byte register-prefetch kernel, split-K too.
+        self.assertEqual({j.identity for j in ukd}, plain)
+        self.assertTrue(any(j.identity.split_k > 1 for j in ukd))
+        good = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=128, Y=3, X=3, pH=1, pW=1)
+        bad = replace(good, C=48)
+        for job in ukd[:4]:
+            ident = job.identity
+            self.assertIn("-ukd-", ident.label())
+            self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+            self.assertEqual(aj.job_for_identity(ident), job)
+            flavor = ident.llvm_flavor
+            self.assertTrue(identity_supports_problem(ident, good, flavor)[0])
+            ok, why = identity_supports_problem(ident, bad, flavor)
+            self.assertFalse(ok)
+            self.assertIn("uniform_k_decode", why)
+            # The 3-D copy keeps the decode, with a depth axis.
+            lifted = aj._lift_3d(job, "gfx950")
+            self.assertTrue(lifted.identity.is_3d and lifted.identity.uniform_k_decode)
+
+
+class TestConvFwdTf32OverlappedPrefetch(unittest.TestCase):
+    """The overlapped register-prefetch K loop (``prefetch_global_regs`` with
+    ``unroll_k``): validity and the AOT grid variant."""
+
+    def test_valid_without_split_k(self):
+        spec = _spec(
+            32, 16, pipeline="compv4", unroll_k=True, prefetch_global_regs=True
+        )
+        self.assertTrue(is_valid_spec(spec, "gfx950")[0])
+        ok, why = is_valid_spec(replace(spec, split_k=2), "gfx950")
+        self.assertFalse(ok)
+        self.assertIn("unroll_k under split-K", why)
+
+    def test_aot_variant_on_wide_tiles_only(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        for tile, want in (((128, 256, 32, 2, 8), True), ((128, 128, 32, 2, 4), False)):
+            geo = [(*tile, 32, "compv4", "cshuffle", atom)]
+            jobs = list(
+                aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo)
+            )
+            ov = [
+                j.identity
+                for j in jobs
+                if j.identity.prefetch_global_regs and j.identity.unroll_k
+            ]
+            self.assertEqual(bool(ov), want, tile)
+            for ident in ov:
+                self.assertEqual(ident.vector_size_a, 4)
+                self.assertIn("-unroll-pgr", ident.label())
+                self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+                aj.job_for_identity(ident)
+        self.assertFalse(aj._fwd_pgr_unroll("fp32", (128, 256, 32)))
+
+
 def _compile(ir: str, arch: str) -> bytes:
     """comgr code object; skips only when comgr cannot target ``arch``."""
     try:
@@ -409,9 +904,17 @@ class TestConvFwdTf32Isa(unittest.TestCase):
                 if emulated:
                     phys = f"v_mfma_f32_{m}x{m}x{k}_bf16"
                     self.assertEqual(set(mfmas), {phys})
-                    self.assertEqual(len(mfmas), 3 * n_mma)
+                    # Pre-split tiles already carry the three physical BF16
+                    # MMAs per logical one in the IR; the emulated lowering
+                    # expands each TF32 MMA into three.
+                    presplit = any(
+                        "bf16" in str(op.operands[0].type)
+                        for op in _logical_mmas(kernel)
+                    )
+                    self.assertEqual(len(mfmas), (1 if presplit else 3) * n_mma)
                     self.assertIn("v_cvt_pk_bf16_f32", seen)
-                    # 8-wide fp32 fragments: two 128-bit reads each.
+                    # 8-wide fragments: 128-bit reads (two per fp32 fragment,
+                    # one per bf16 half of a pre-split one).
                     self.assertIn("ds_read_b128", seen)
                 else:
                     self.assertEqual(set(mfmas), {f"v_mfma_f32_{m}x{m}x{k}_xf32"})

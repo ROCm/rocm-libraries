@@ -212,14 +212,24 @@ class TestTf32Rejections(unittest.TestCase):
             spec.validate()
 
     def test_lds_k_outer(self):
-        self._both(_spec(lds_k_outer=True), "gfx950", "lds_k_outer")
+        # gfx950: the K-outer tile reads each fragment in place down k, so
+        # both BF16x3 atoms are admitted; gfx942 has no K-outer tile at all.
+        for atom in _ATOMS:
+            arch = atom[0]
+            with self.subTest(arch=arch, atom=atom[1:3]):
+                if arch == "gfx950":
+                    spec = _spec(atom, lds_k_outer=True)
+                    ok, why = is_valid_wgrad_spec(spec, arch)
+                    self.assertTrue(ok, why)
+                else:
+                    self._rejected(_spec(atom, lds_k_outer=True), arch, "lds_k_outer")
 
     def test_async_dma(self):
         self._both(_spec(async_dma=True), "gfx950", "async_dma")
         self._both(
             _spec(async_dma=True, lds_k_outer=True, pipeline="compv4"),
             "gfx950",
-            "lds_k_outer",
+            "async_dma",
         )
 
     def test_wmma(self):
@@ -293,6 +303,16 @@ class TestTf32KernelName(unittest.TestCase):
                 warp_tile_m=32, warp_tile_n=32,
             )  # fmt: skip
         )
+        # With the atom and the math named, TF32 takes the K-outer tile on
+        # its own atoms only.
+        for (edge, k), want in (((32, 16), True), ((16, 32), True), ((32, 2), False)):
+            self.assertEqual(
+                WgradConvSpec.default_lds_k_outer(
+                    arch="gfx950", dtype_a="fp32", dtype_b="fp32",
+                    warp_tile_m=edge, warp_tile_n=edge, warp_tile_k=k, tf32=True,
+                ),  # fmt: skip
+                want,
+            )
         self.assertIsNone(
             WgradConvSpec.default_lds_k_pad(
                 arch="gfx942", tile_k=32, dtype_a="fp32", dtype_b="fp32"
@@ -365,3 +385,212 @@ class TestTf32Isa(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTf32GlobalPresplit(unittest.TestCase):
+    """``tf32_global_presplit_a`` (dY) / ``_b`` (X): operands read as pre-split
+    images (``conv_tf32_presplit``) on the gfx950 pre-split K-outer tiles; GPU
+    bit-exactness is in
+    ``test_conv_wgrad_correctness.TestConvWgradTf32GlobalPresplitBitExact``."""
+
+    @staticmethod
+    def _kouter(**kw):
+        return _spec(lds_k_outer=True, prefetch_addr=True, **kw)
+
+    @staticmethod
+    def _splits(spec) -> int:
+        return str(build_implicit_gemm_conv_wgrad(spec, arch="gfx950")).count(
+            "vector.trunc_f32_to"
+        )
+
+    def test_name_tags_each_operand_before_tf32(self):
+        name = self._kouter(tf32_global_presplit_b=True).kernel_name()
+        self.assertTrue(name.endswith("_gpsb_tf32"), name)
+        self.assertNotIn("gpsa", name)
+        name = self._kouter(
+            tf32_global_presplit_a=True, tf32_global_presplit_b=True
+        ).kernel_name()
+        self.assertTrue(name.endswith("_gpsa_gpsb_tf32"), name)
+        self.assertNotIn("gps", self._kouter().kernel_name())
+
+    def test_operands_drop_their_split(self):
+        base = self._splits(self._kouter())
+        self.assertGreater(base, 0)
+        both = self._kouter(tf32_global_presplit_a=True, tf32_global_presplit_b=True)
+        self.assertEqual(self._splits(both), 0)
+        for flag in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            one = self._splits(self._kouter(**{flag: True}))
+            self.assertLess(0, one)
+            self.assertLess(one, base)
+
+    def test_groups_are_the_loader_widths(self):
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            tf32_global_presplit_groups,
+        )
+
+        self.assertEqual(tf32_global_presplit_groups(self._kouter()), (None, None))
+        both = dict(tf32_global_presplit_a=True, tf32_global_presplit_b=True)
+        self.assertEqual(
+            tf32_global_presplit_groups(
+                self._kouter(vector_size_a=2, vector_size_b=4, **both)
+            ),
+            (2, 4),
+        )
+        # A 32-wide dY tile over 512 threads spreads 2 elements per thread:
+        # the loader (and so the image) is 2-wide under a 4-wide cap.
+        narrow = replace(
+            self._kouter(**both), tile_m=32, tile_n=256, warp_m=1, warp_n=8
+        )
+        self.assertEqual(tf32_global_presplit_groups(narrow), (2, 4))
+
+    def test_identity_groups_match_the_spec(self):
+        """The AOT twins' image widths (from the identity) are the widths the
+        builder picks (from the spec), on every wgrad gps twin of a TF32
+        gfx950 geometry sample."""
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            tf32_global_presplit_groups,
+            tf32_global_presplit_identity_groups,
+        )
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        seen = 0
+        for job in aj._wgrad_jobs("gfx950", "tf32", 64, "mma", target, (1,), gps=True):
+            ident = job.identity
+            if not ident.tf32_global_presplit_a or not ident.tf32_global_presplit_b:
+                continue
+            spec = WgradConvSpec(problem=_P2, data=_TF32, **job.spec_kwargs)
+            self.assertEqual(
+                tf32_global_presplit_identity_groups(ident),
+                tf32_global_presplit_groups(spec),
+                ident.label(),
+            )
+            seen += 1
+            if seen >= 60:
+                break
+        self.assertGreater(seen, 0)
+
+    def test_aot_twins(self):
+        """Every gfx950 TF32 (4 / 4) pre-split K-outer wgrad kernel of the 3-D
+        grid gets an X and a both-operand twin; nothing else does."""
+        from kernels.common.conv_implicit_gemm_wgrad import _wgrad_tf32_presplit
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        jobs = list(
+            aj._wgrad_jobs("gfx950", "tf32", 64, "mma", target, (1, 4), gps=True)
+        )
+        gps = [
+            j
+            for j in jobs
+            if j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
+        ]
+        self.assertTrue(gps)
+        plain = {
+            j.identity.stable_hash()
+            for j in jobs
+            if not (
+                j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
+            )
+        }
+        for j in gps:
+            i = j.identity
+            self.assertEqual((i.vector_size_a, i.vector_size_b), (4, 4))
+            self.assertFalse(i.is_pointwise)
+            spec = WgradConvSpec(problem=_P2, data=_TF32, **j.spec_kwargs)
+            self.assertTrue(_wgrad_tf32_presplit(spec))
+            base = replace(
+                i, tf32_global_presplit_a=False, tf32_global_presplit_b=False
+            )
+            self.assertIn(base.stable_hash(), plain)
+        self.assertEqual(len(gps) % len(aj._WGRAD_GPS_TWINS), 0)
+        fp32 = aj._wgrad_jobs("gfx950", "fp32", 64, "mma", target, (1,), gps=True)
+        self.assertFalse(
+            any(
+                j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
+                for j in fp32
+            )
+        )
+
+    def test_rejections(self):
+        for spec, needle in (
+            (_spec(data=_FP32, lds_k_outer=True, warp_tile_k=2), "TF32 compute"),
+            (_spec(), "pre-split K-outer"),
+            (_spec(lds_k_outer=True, prefetch_global_regs=True), "pre-split K-outer"),
+        ):
+            with self.subTest(spec=spec.kernel_name()):
+                spec = replace(spec, tf32_global_presplit_a=True)
+                ok, why = is_valid_wgrad_spec(spec, "gfx950")
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+                with self.assertRaisesRegex(ValueError, needle):
+                    build_implicit_gemm_conv_wgrad(spec, arch="gfx950")
+
+    def test_aot_twins_on_the_3d_grid_only(self):
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        geo = [
+            g
+            for g in aj._geometry_list(target, "tf32", "wgrad")
+            if g[:3] == (32, 256, 32)
+        ]
+        self.assertTrue(geo)
+
+        def gps(dim):
+            return [
+                j.identity
+                for j in aj._spatial_jobs(
+                    "wgrad", "gfx950", "tf32", target, (1,), 64,
+                    spatial_dim=dim, geometries=geo[:1],
+                )
+                if j.identity.tf32_global_presplit_b
+            ]  # fmt: skip
+
+        self.assertEqual(gps(2), [])
+        three = gps(3)
+        self.assertTrue(three)
+        self.assertTrue(all(i.is_3d for i in three))
+        # Each gps binary also has its uniform-decode twin, and both are
+        # rebuilt from their labels.
+        self.assertTrue(any(i.uniform_k_decode for i in three))
+        for i in three[:4]:
+            self.assertEqual(aj.job_for_identity(i).identity, i)
+
+    def test_offered_only_where_taps_reuse_each_element(self):
+        """identity_supports_problem offers a wgrad gps binary to 3x3x3
+        stride-1 problems only: strided, 2-D and 1x1 problems re-split each
+        input element too few times for the pre-pass to pay."""
+        from kernels.conv.kernel_identity import identity_supports_problem
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        geo = [
+            g
+            for g in aj._geometry_list(target, "tf32", "wgrad")
+            if g[:3] == (32, 256, 32)
+        ]
+        ident = next(
+            j.identity
+            for j in aj._spatial_jobs(
+                "wgrad", "gfx950", "tf32", target, (4,), 64,
+                spatial_dim=3, geometries=geo[:1],
+            )
+            if j.identity.tf32_global_presplit_b and not j.identity.uniform_k_decode
+        )  # fmt: skip
+        d3 = dict(N=1, Di=24, Hi=24, Wi=24, C=32, K=32, Z=3, Y=3, X=3, pD=1, dD=1)
+        ok, why = identity_supports_problem(
+            ident, ConvProblem(**d3, sD=1, pH=1, pW=1), ident.llvm_flavor
+        )
+        self.assertTrue(ok, why)
+        for prob in (
+            ConvProblem(**d3, sD=2, sH=2, sW=2, pH=1, pW=1),
+            ConvProblem(**dict(d3, Z=2, Y=2, X=2, pD=0), sD=2, sH=2, sW=2),
+        ):
+            ok, why = identity_supports_problem(ident, prob, ident.llvm_flavor)
+            self.assertFalse(ok)
+            self.assertIn("filter taps per input element", why)

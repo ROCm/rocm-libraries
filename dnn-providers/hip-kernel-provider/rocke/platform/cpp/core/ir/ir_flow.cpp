@@ -1570,6 +1570,17 @@ void rocke_b_buffer_store_vN_f32(rocke_ir_builder_t* b,
                                  rocke_value_t* value,
                                  int n)
 {
+    rocke_b_buffer_store_vN_f32_ex(b, rsrc, voffset, soffset, value, n, 0);
+}
+
+void rocke_b_buffer_store_vN_f32_ex(rocke_ir_builder_t* b,
+                                    rocke_value_t* rsrc,
+                                    rocke_value_t* voffset,
+                                    rocke_value_t* soffset,
+                                    rocke_value_t* value,
+                                    int n,
+                                    int cachepolicy)
+{
     rocke_value_t* ops[4];
     rocke_attr_map_t attrs;
     if(!rocke_i_live(b))
@@ -1579,8 +1590,12 @@ void rocke_b_buffer_store_vN_f32(rocke_ir_builder_t* b,
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "buffer_store_vN_f32 n must be 1, 2, or 4 (got %d)", n);
         return;
     }
+    if(!rocke_i_check_cachepolicy(b, "buffer_store_vN_f32", cachepolicy))
+        return;
     attrs = rocke_i_attrs(b);
     rocke_attr_set_int(b, &attrs, "dwords", (int64_t)n);
+    if(cachepolicy)
+        rocke_attr_set_int(b, &attrs, "cachepolicy", (int64_t)cachepolicy);
     ops[0] = rsrc;
     ops[1] = voffset;
     ops[2] = soffset;

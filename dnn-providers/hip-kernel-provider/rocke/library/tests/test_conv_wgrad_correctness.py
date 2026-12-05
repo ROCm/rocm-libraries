@@ -42,6 +42,7 @@ Requires a ROCm GPU and torch. Run:
 from __future__ import annotations
 
 import ctypes
+import functools
 import importlib.util
 import os
 import re
@@ -1394,6 +1395,18 @@ class TestWgradDefaultLdsKOuter(unittest.TestCase):
         self.assertFalse(self._sel(dtype_a="fp32", dtype_b="fp32"))
         self.assertFalse(self._sel(warp_tile_m=64))
         self.assertFalse(self._sel(wave_size=32))
+
+    def test_fp32_atoms_on_gfx950(self):
+        """fp32 takes the K-outer tile on its own MFMA atoms (read in place),
+        never under TF32, and only where the atom is named."""
+        fp32 = dict(dtype_a="fp32", dtype_b="fp32")
+        for wt, k in ((16, 4), (32, 2)):
+            with self.subTest(atom=(wt, k)):
+                kw = dict(fp32, warp_tile_m=wt, warp_tile_n=wt, warp_tile_k=k)
+                self.assertTrue(self._sel(**kw))
+                self.assertFalse(self._sel(tf32=True, **kw))
+                self.assertFalse(self._sel(arch="gfx942", **kw))
+        self.assertFalse(self._sel(warp_tile_k=16, **fp32))
 
     def test_no_env_override(self):
         """The policy is a pure function of its arguments.
@@ -3269,8 +3282,47 @@ def _tf32_tensors(p, seed: int = 0):
     return X, dY, dW
 
 
-def _run_tf32(spec, arch: str):
+@functools.lru_cache(maxsize=1)
+def _tf32_tensors_and_reference(p, arch: str):
+    """``_tf32_tensors(p)`` and their TF32 reference, kept for the next spec of
+    the same problem (the long-reduction reference is seconds of CPU work)."""
+    X, dY, dW = _tf32_tensors(p)
+    ref = _wgrad_reference_nd(
+        tf32_reference_inputs(X, arch), tf32_reference_inputs(dY, arch), p
+    )
+    return X, dY, dW, ref
+
+
+def _tf32_global_presplit_images(spec, dY, X):
+    """``(dY, X)`` with each operand ``spec`` reads pre-split
+    (``tf32_global_presplit_a`` / ``_b``) replaced by its conv_tf32_presplit
+    image, written on the device in chunks of the binary's load width."""
+    import numpy as np
+    import torch
+
+    from kernels.common.conv_implicit_gemm_wgrad import tf32_global_presplit_groups
+
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return dY, X
+    from kernels.common.conv_tf32_presplit import tf32_presplit_spec_for
+    from tests.test_conv_tf32_presplit import run_presplit
+
+    out = []
+    for t, group in zip((dY, X), tf32_global_presplit_groups(spec)):
+        if group is None:
+            out.append(t)
+            continue
+        img = run_presplit(t.numpy(), tf32_presplit_spec_for(t.numel(), group))
+        out.append(torch.from_numpy(img.view(np.float32).copy()).reshape(t.shape))
+    return out[0], out[1]
+
+
+def _run_tf32(spec, arch: str, tensors=None):
     """Build, launch and return ``(dW, reference)`` for one TF32 wgrad spec.
+
+    ``tensors`` = ``(X, dY, dW)`` replaces the spec problem's own tensors (the
+    halo-image kernels launch on the haloed problem against the halo image of
+    X); the reference is then None.
 
     One runner for every epilogue mode: the plain / split-K-atomic launch, the
     two-stage pipeline (Stage 1 into the f32 scratch, then the Stage 2 reduce),
@@ -3303,10 +3355,13 @@ def _run_tf32(spec, arch: str):
     )
 
     p = spec.problem
-    X, dY, dW = _tf32_tensors(p)
-    ref = _wgrad_reference_nd(
-        tf32_reference_inputs(X, arch), tf32_reference_inputs(dY, arch), p
-    )
+    if tensors is None:
+        X, dY, dW, ref = _tf32_tensors_and_reference(p, arch)
+    else:
+        (X, dY, dW), ref = tensors, None
+    # TF32 global pre-split operands: the kernel reads the device pre-pass's
+    # images of dY (A) / X (B) in place of the tensors.
+    dY, X = _tf32_global_presplit_images(spec, dY, X)
 
     art = compile_kernel(build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch)
     streamk = spec.streamk != "off"
@@ -3315,7 +3370,11 @@ def _run_tf32(spec, arch: str):
         sig = wgrad_streamk_signature(spec)
     else:
         sig = conv_args_signature(
-            "fp32", direction="wgrad", is_3d=p.is_3d, two_stage=two_stage
+            "fp32",
+            direction="wgrad",
+            is_3d=p.is_3d,
+            two_stage=two_stage,
+            zero_flag=spec.zero_flag,
         )
     launcher = KernelLauncher(
         hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
@@ -3371,7 +3430,29 @@ def _run_tf32(spec, arch: str):
                     dY.nbytes, X.nbytes, dW.nbytes,
                     split_k=max(1, spec.split_k),
                 )  # fmt: skip
-            launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
+            if spec.zero_flag:
+                # The in-kernel clear: dW and the ready words start as garbage,
+                # and a second launch (next token) finds the first one's words
+                # and a filled dW -- it must clear, not add.
+                from kernels.common.conv_implicit_gemm_wgrad import (
+                    wgrad_zero_flag_workspace_nbytes,
+                    zero_flag_tokens,
+                )
+
+                zf_bytes = wgrad_zero_flag_workspace_nbytes(p, spec.tile_m, spec.tile_n)
+                zf = rt.alloc(zf_bytes)
+                bufs.append(zf)
+                rt.memset(zf, 0xA5, zf_bytes)
+                rt.memset(bufs[2], 0x7F, dW.nbytes)
+                for tok in zero_flag_tokens(2):
+                    launcher(
+                        dict(values, zf_flags=zf, **tok),
+                        config=LaunchConfig(grid=grid, block=block, fence=True),
+                    )
+            else:
+                launcher(
+                    values, config=LaunchConfig(grid=grid, block=block, fence=True)
+                )
             if two_stage:
                 rspec = WgradReduceSpec(
                     problem=p,
@@ -3415,6 +3496,100 @@ def _run_tf32(spec, arch: str):
 def _tf32_rel_err(out, ref) -> float:
     """max |out - ref| relative to the reference's peak |dW|."""
     return float((out - ref).abs().max() / ref.abs().max())
+
+
+class TestWgradKOuterFp32Pad(unittest.TestCase):
+    """The fp32 K-outer row pads (CPU only): a 16-wide atom puts two k rows of
+    16 in one 32-lane ds_read_b32 phase, so the row stride must be 16 mod 32;
+    a 32-wide atom reads 32 consecutive dwords of one row and takes no pad."""
+
+    def test_pads(self):
+        from kernels.common.conv_implicit_gemm_wgrad import _kouter_fp32_pad
+
+        for tile in (16, 32, 64, 128, 144, 192, 256):
+            with self.subTest(tile=tile):
+                pad16 = _kouter_fp32_pad(tile, 16)
+                self.assertEqual((tile + pad16) % 32, 16)
+                self.assertEqual(pad16 % 4, 0)
+                self.assertLess(pad16, 32)
+                self.assertEqual(_kouter_fp32_pad(tile, 32), 0)
+
+
+# fp32 K-outer numerics: the fp32 MFMA atoms (edge, k) on gfx950.
+_FP32_KOUTER_ATOMS = ((16, 4), (32, 2))
+
+
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH == "gfx950",
+    _SKIP_REASON or f"fp32 K-outer wgrad is gfx950 only (got {GPU_ARCH})",
+)
+class TestConvWgradFp32KOuter(unittest.TestCase):
+    """GPU numerics for the fp32 K-outer tile, whose one-element fragments are
+    read in place (no transpose read), across the epilogue modes and K loops
+    the gfx950 cache builds it with."""
+
+    def _check(self, problem, label: str, **kw) -> None:
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for edge, k in _FP32_KOUTER_ATOMS:
+            spec = _tf32_spec(
+                problem,
+                (edge, k),
+                **dict(
+                    dict(
+                        data=ConvDataSpec("fp32", "fp32", "fp32"),
+                        tile_k=16,
+                        lds_k_outer=True,
+                    ),
+                    **kw,
+                ),
+            )
+            with self.subTest(case=label, atom=f"{edge}x{edge}x{k}"):
+                ok, why = is_valid_wgrad_spec(spec, GPU_ARCH)
+                self.assertTrue(ok, f"{label}: {why}")
+                out, ref = _run_tf32(spec, GPU_ARCH)
+                rel = _tf32_rel_err(out, ref)
+                self.assertLess(rel, 1e-5, f"{label}: rel_err={rel:.3e}")
+
+    def test_epilogues(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            for epi in _EPILOGUES:
+                self._check(p, f"{shape.id}/{epi}", epilogue=epi)
+
+    def test_split_k(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/spk4", split_k=4, epilogue="cshuffle")
+            self._check(p, f"{shape.id}/two_stage", split_k=4, two_stage=True)
+
+    def test_k_loops(self):
+        p = _tf32_problem(_SHAPES[0])
+        self._check(
+            p, "pgr/two_stage", split_k=4, two_stage=True, pipeline="compv3",
+            prefetch_global_regs=True,
+        )  # fmt: skip
+        self._check(p, "pfa", prefetch_addr=True)
+        self._check(p, "unroll_k", unroll_k=True, pipeline="compv4")
+
+    def test_wide_tile_pads(self):
+        """A 144-wide A tile (pad 0 on the 16-wide atom) next to a 64-wide B."""
+        p = _tf32_problem(
+            _Shape("1x1_N2H14W14C64K144", N=2, Hi=14, Wi=14, C=64, K=144, Y=1, X=1)
+        )
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+        spec = WgradConvSpec(
+            problem=p,
+            data=ConvDataSpec("fp32", "fp32", "fp32"),
+            tile_m=144, tile_n=64, tile_k=16, warp_m=1, warp_n=2,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=4,
+            lds_k_outer=True, split_k=4, two_stage=True,
+        )  # fmt: skip
+        out, ref = _run_tf32(spec, GPU_ARCH)
+        self.assertLess(_tf32_rel_err(out, ref), 1e-5)
 
 
 class TestConvWgradTf32Bound(unittest.TestCase):
@@ -3474,6 +3649,82 @@ class TestConvWgradTf32(unittest.TestCase):
             _tf32_problem(_SHAPES[0]), "unroll_k", pipeline="compv4", unroll_k=True
         )
 
+    def test_lds_k_outer(self):
+        """gfx950: the K-outer tiles, staged pre-split, on every register-staged
+        K loop the cache builds them with."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/kouter", lds_k_outer=True)
+            self._check(
+                p, f"{shape.id}/kouter/two_stage", lds_k_outer=True, split_k=4,
+                two_stage=True, pipeline="compv3",
+            )  # fmt: skip
+            self._check(
+                p, f"{shape.id}/kouter/pfa", lds_k_outer=True, prefetch_addr=True,
+            )  # fmt: skip
+            self._check(
+                p, f"{shape.id}/kouter/pfa_rp", lds_k_outer=True, prefetch_addr=True,
+                register_prefetch=True, pipeline="compv3",
+            )  # fmt: skip
+            self._check(
+                p, f"{shape.id}/kouter/two_stage_pfa", lds_k_outer=True, split_k=4,
+                two_stage=True, pipeline="compv3", prefetch_addr=True,
+            )  # fmt: skip
+
+    def test_lds_k_outer_overlapped_loop(self):
+        """gfx950: the pre-split K-outer tiles on the overlapped
+        register-prefetch loop (prefetch_global_regs + unroll_k): odd and even
+        tile counts, split-K atomic (the zero-filled redirect past each slice
+        end), two-stage, and the same bits as the plain pre-split loop (on the
+        deterministic paths)."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
+        import torch
+
+        ov = dict(lds_k_outer=True, prefetch_global_regs=True, unroll_k=True)
+        for shape in (_SHAPES[0], _SHAPES[2]):
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/kouter/overlap", **ov)
+            self._check(p, f"{shape.id}/kouter/overlap/spk3", split_k=3, **ov)
+            self._check(
+                p, f"{shape.id}/kouter/overlap/two_stage", split_k=4,
+                two_stage=True, pipeline="compv3", **ov,
+            )  # fmt: skip
+        # N=2, 8x8: K_gemm = 128 = 4 tiles of 32; N=1 makes it 2, N=3 makes 6
+        # and a 7x7 image makes an odd count (98 -> 4 tiles, last one partial).
+        for n, hw in ((2, 8), (3, 8), (1, 7)):
+            p = _tf32_problem(_SHAPES[0])
+            from dataclasses import replace
+
+            p = replace(p, N=n, Hi=hw, Wi=hw)
+            for atom in _TF32_ATOMS[GPU_ARCH]:
+                # Two-stage, not atomic, split-K: the atomics' order is not
+                # deterministic, the workspace reduce is.
+                for kw in (dict(), dict(split_k=3, two_stage=True)):
+                    with self.subTest(n=n, hw=hw, atom=atom, **kw):
+                        got, _ = _run_tf32(_tf32_spec(p, atom, **ov, **kw), GPU_ARCH)
+                        ref, _ = _run_tf32(
+                            _tf32_spec(p, atom, lds_k_outer=True, **kw), GPU_ARCH
+                        )
+                        self.assertTrue(torch.equal(got, ref))
+
+    def test_presplit_matches_the_emulated_kernel_bit_for_bit(self):
+        """The pre-split K-outer tiles feed the three BF16 MFMAs the split
+        values the emulated (M-outer) kernel computes per fragment, in the same
+        order: the same bits."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest(f"the TF32 K-outer tile is gfx950 only (got {GPU_ARCH})")
+        import torch
+
+        p = _tf32_problem(_SHAPES[0])
+        for atom in _TF32_ATOMS[GPU_ARCH]:
+            with self.subTest(atom=atom):
+                pre, _ = _run_tf32(_tf32_spec(p, atom, lds_k_outer=True), GPU_ARCH)
+                emu, _ = _run_tf32(_tf32_spec(p, atom), GPU_ARCH)
+                self.assertTrue(torch.equal(pre, emu))
+
     def test_lds_k_pad_4(self):
         # Row stride tile_k + 4: aligned for the <=4-wide fragment loads but not
         # a multiple of gfx950's 8-wide fragment, so its two halves straddle a
@@ -3532,6 +3783,233 @@ class TestConvWgradTf32(unittest.TestCase):
                 p, f"3d/sk_{red}", streamk="dp_sk", streamk_ctas=6,
                 streamk_reduction=red,
             )  # fmt: skip
+
+
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH == "gfx950",
+    _SKIP_REASON or f"uniform_k_decode is exercised on gfx950 (got {GPU_ARCH})",
+)
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvWgradTf32GlobalPresplitBitExact(unittest.TestCase):
+    """TF32 global pre-split operands (``tf32_global_presplit_a`` = dY,
+    ``_b`` = X): the conv_tf32_presplit pre-pass writes each operand's image
+    on the device, the kernel reads the images, and dW equals the in-kernel
+    pre-split kernel's bit for bit -- on the carried-offset, plain and
+    overlapped register-prefetch loops, each operand alone and both, 1-, 2-
+    and 4-wide loads, two-stage split-K, 2-D and 3-D (uniform decode)."""
+
+    def test_bit_exact(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the TF32 global pre-split is gfx950-only")
+        from dataclasses import replace
+
+        import torch
+
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        p2 = _tf32_problem(_SHAPES[0])
+        p3 = ConvProblem(
+            N=1, Di=4, Hi=5, Wi=34, C=16, K=32, Z=3, Y=3, X=3,
+            sD=1, pD=1, dD=1, pH=1, pW=1,
+        )  # fmt: skip
+        ov = dict(prefetch_global_regs=True, unroll_k=True)
+        ts = dict(split_k=3, two_stage=True)
+        for atom, knobs, ops, p in (
+            ((32, 16), dict(prefetch_addr=True), "ab", p2),
+            ((32, 16), dict(prefetch_addr=True), "a", p2),
+            ((16, 32), dict(ts, pipeline="compv3", prefetch_addr=True), "b", p2),
+            ((32, 16), dict(ov), "ab", p2),
+            ((16, 32), dict(ov, **ts), "a", p2),
+            ((32, 16), dict(vector_size_a=1, vector_size_b=1), "ab", p2),
+            ((32, 16), dict(vector_size_a=2, vector_size_b=2), "ab", p2),
+            ((32, 16), dict(ov, uniform_k_decode=True, xcd_tile_order=True), "ab", p3),
+            ((32, 16), dict(ts, prefetch_addr=True), "ab", p3),
+        ):
+            with self.subTest(atom=atom, knobs=knobs, ops=ops, is_3d=p.is_3d):
+                spec = _tf32_spec(p, atom, lds_k_outer=True, **knobs)
+                gps = replace(
+                    spec,
+                    tf32_global_presplit_a="a" in ops,
+                    tf32_global_presplit_b="b" in ops,
+                )
+                got, _ = _run_tf32(gps, GPU_ARCH)
+                want, _ = _run_tf32(spec, GPU_ARCH)
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "global pre-split dW differs from the in-kernel split",
+                )
+
+
+class TestConvWgradUniformKDecode(unittest.TestCase):
+    """GPU numerics for ``uniform_k_decode`` (the per-tile reduction decode).
+
+    A K tile of 16 rows starts anywhere in an output row, so the shapes put
+    the wo carry inside the tile (Wo not a multiple of tile_k), chain it into
+    ho, do and n (small Ho / Do), meet Wo == tile_k exactly, stride by 2 and
+    run grouped and 2-D, across the K loops the gfx950 cache builds.
+    """
+
+    @staticmethod
+    def _p3(**kw):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        base = dict(
+            N=2, Di=5, Hi=4, Wi=20, C=16, K=32, Z=3, Y=3, X=3,
+            sD=1, pD=1, dD=1, pH=1, pW=1,
+        )  # fmt: skip
+        base.update(kw)
+        return ConvProblem(**base)
+
+    def _check(self, problem, label: str, tol: float = 1e-5, **kw) -> None:
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        opts = dict(
+            data=ConvDataSpec("fp32", "fp32", "fp32"),
+            tile_k=16,
+            lds_k_outer=True,
+            uniform_k_decode=True,
+        )
+        opts.update(kw)
+        atom = opts.pop("atom", (16, 4))
+        spec = _tf32_spec(problem, atom, **opts)
+        with self.subTest(case=label):
+            ok, why = is_valid_wgrad_spec(spec, GPU_ARCH)
+            self.assertTrue(ok, f"{label}: {why}")
+            out, ref = _run_tf32(spec, GPU_ARCH)
+            rel = _tf32_rel_err(out, ref)
+            self.assertLess(rel, tol, f"{label}: rel_err={rel:.3e}")
+
+    def test_carries(self):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        cases = {
+            "wo20_ho4_do5": self._p3(),
+            "wo16_exact": self._p3(Wi=16),
+            "stride2_wo19": self._p3(N=1, Di=7, Hi=7, Wi=37, sD=2, sH=2, sW=2),
+            "grouped2": self._p3(C=32, K=64, groups=2),
+            "2d_wo18": ConvProblem(N=2, Hi=6, Wi=18, C=32, K=32, Y=3, X=3, pH=1, pW=1),
+        }
+        for name, p in cases.items():
+            self._check(p, f"{name}/mem")
+            self._check(p, f"{name}/spk4_pfa", split_k=4, prefetch_addr=True)
+            # The XCD tile walk permutes (z, m, n): grouped, split-K and two
+            # or more M tiles (tile_m=16 over K=32 / 64).
+            self._check(
+                p, f"{name}/spk3_xcd", split_k=3, xcd_tile_order=True, tile_m=16,
+                warp_m=1, prefetch_addr=True,
+            )  # fmt: skip
+
+    def test_k_loops(self):
+        p = self._p3()
+        self._check(
+            p, "pgr/two_stage", split_k=4, two_stage=True, pipeline="compv3",
+            prefetch_global_regs=True,
+        )  # fmt: skip
+        self._check(p, "compv4/pfa/32x32", prefetch_addr=True, pipeline="compv4",
+                    atom=(32, 2))  # fmt: skip
+        self._check(p, "unroll_k", unroll_k=True, pipeline="compv4")
+        self._check(
+            p, "pgr/two_stage/xcd", split_k=5, two_stage=True, pipeline="compv3",
+            prefetch_global_regs=True, xcd_tile_order=True,
+        )  # fmt: skip
+
+    def test_tf32_presplit(self):
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+
+        p = self._p3(Wi=40)
+        for atom in _TF32_ATOMS["gfx950"]:
+            self._check(
+                p,
+                f"tf32/{atom}",
+                tol=tf32_reference_tol(GPU_ARCH),
+                data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                tile_k=32,
+                prefetch_addr=True,
+                split_k=2,
+                atom=atom,
+            )
+
+
+# The accumulation floor's GPU check: a corpus problem whose reduction
+# (wg_K = N*Do*Ho*Wo = 4194304) failed the TF32 bound on the unsplit K-outer
+# binaries the gfx950 cache builds (relative error 1.3e-4).
+# (family, its split-K twins): the two-stage twin has the default epilogue only.
+_FLOOR_FAMILIES = (
+    ("t32x32x32-w2x2-a16x16x32-v4x1x1-compv3-default", ("-sk2", "-sk2-2stage-wsr8")),
+    ("t32x32x32-w2x2-a16x16x32-v4x1x1-mem-cshuffle", ("-sk2",)),
+)
+
+
+def _floor_label(family: str, split: str) -> str:
+    return (
+        f"wgrad-implicit_gemm-tf32.tf32.fp32-3d-{family}-grp-kouter{split}-pfa-"
+        "wave64-gfx950-llvm23"
+    )
+
+
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH == "gfx950",
+    _SKIP_REASON or f"the TF32 accumulation floor is gfx950 only (got {GPU_ARCH})",
+)
+class TestConvWgradTf32AccuracyFloor(unittest.TestCase):
+    """Every binary the accumulation floor admits for a long TF32 reduction
+    verifies: the unsplit K-outer binaries are refused by the offer predicate,
+    and their split-K twins (atomic and two-stage) pass the 1e-4 TF32 bound at
+    the floor degree, twice it, and the degree the resolver picks."""
+
+    def test_admitted_kernels_verify(self):
+        from dataclasses import replace
+
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            _wg_K,
+            wgrad_accuracy_min_split_k,
+        )
+        from kernels.common.conv_split_k import resolve_conv_split_k
+        from kernels.conv.aot_jobs import job_for_identity, spec_for_job
+        from kernels.conv.kernel_identity import (
+            KernelIdentity,
+            identity_supports_problem,
+        )
+
+        p = _tf32_problem_3d_long()
+        floor = wgrad_accuracy_min_split_k(_wg_K(p), "gfx950", "tf32")
+        self.assertEqual(floor, 4)
+        ran = 0
+        for family, splits in _FLOOR_FAMILIES:
+            unsplit = KernelIdentity.from_label(_floor_label(family, ""))
+            ok, why = identity_supports_problem(unsplit, p, llvm_flavor="llvm23")
+            self.assertFalse(ok, family)
+            self.assertIn("split_k >= 4", why)
+            for split in splits:
+                ident = KernelIdentity.from_label(_floor_label(family, split))
+                ok, why = identity_supports_problem(ident, p, llvm_flavor="llvm23")
+                self.assertTrue(ok, f"{family}{split}: {why}")
+                spec = replace(spec_for_job(job_for_identity(ident), "tf32"), problem=p)
+                picked = resolve_conv_split_k(
+                    "wgrad", p, arch="gfx950", dtype="fp32",
+                    tile_m=spec.tile_m, tile_n=spec.tile_n, tile_k=spec.tile_k,
+                    block_size=spec.block_size,
+                    reduction="workspace" if spec.two_stage else "atomic",
+                    allow_unsplit=False, compute_dtype="tf32",
+                ).split_k  # fmt: skip
+                self.assertGreaterEqual(picked, floor)
+                for degree in sorted({floor, 2 * floor, picked}):
+                    with self.subTest(kernel=f"{family}{split}", split_k=degree):
+                        out, ref = _run_tf32(replace(spec, split_k=degree), "gfx950")
+                        rel = _tf32_rel_err(out, ref)
+                        self.assertLess(rel, tf32_reference_tol("gfx950"), rel)
+                        ran += 1
+        self.assertGreaterEqual(ran, 3 * 2)
+
+
+def _tf32_problem_3d_long():
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+    return ConvProblem(
+        N=2, Di=128, Hi=128, Wi=128, C=1, K=32, Z=3, Y=3, X=3,
+        sD=1, pD=1, dD=1, pH=1, pW=1,
+    )  # fmt: skip
 
 
 if __name__ == "__main__":

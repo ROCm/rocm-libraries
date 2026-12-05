@@ -182,10 +182,10 @@ static const char*
 }
 
 /* bf16 as the i16 lanes the TF32 split saturates on (Python _BF16_MAX_FINITE and
- * _BF16_SIGN_BIT): the largest finite bf16 has magnitude pattern 0x7f7f, and the
- * sign bit is LLVM's signed i16 literal for 0x8000. */
+ * _BF16_NEG_MAX_FINITE): the largest finite bf16 has the pattern 0x7f7f, its
+ * negative 0xff7f is LLVM's signed i16 literal -0x81. */
 static const int kBf16MaxFinite = 0x7F7F;
-static const int kBf16SignBit = -0x8000;
+static const int kBf16NegMaxFinite = -0x81;
 
 /* `<n x i16>` constant with every lane `value` (the `lanes` helper in Python
  * _split_f32_to_bf16). An explicit list rather than `splat (...)`, which older
@@ -236,6 +236,17 @@ static const char* _i16_lanes(rocke_lower_t* L, int value, int n)
  * bf16's own precision of it -- and the three terms sum to the same product as
  * anywhere else. Payloads below the threshold are untouched, bit for bit.
  *
+ * The cap is two packed clamps on the bf16 bit pattern: an unsigned
+ * min(bits, 0xff7f) caps every negative value and leaves the non-negative ones,
+ * then a signed min(.., 0x7f7f) caps the non-negative values and leaves the
+ * negative ones -- an icmp and a select against a constant each, selected as
+ * v_pk_min_u16 / v_pk_min_i16.
+ *
+ * PACKING. ``big`` is narrowed one element pair at a time, each pair a
+ * <2 x bfloat> reinterpreted as one i32 lane, so the backend keeps the narrowing
+ * on v_cvt_pk_bf16_f32; narrowed as one <n x bfloat> and reinterpreted as
+ * <n x i16> it legalises element by element. The values are the same either way.
+ *
  * A non-finite payload goes through the same cap, which makes ``big`` finite for
  * it too. ``small`` is computed from the payload itself, so it stays +-inf (or
  * NaN), and small*big -- the first term issued -- is then non-finite whatever the
@@ -254,34 +265,74 @@ static void _split_f32_to_bf16(rocke_lower_t* L,
     char f32v[24];
     char bf16v[24];
     char i16v[24];
-    char name_hint[32];
-    const char* big_rne;
+    char i32v[24];
+    char name_hint[48];
+    const char* word = "poison";
     const char* bits;
-    const char* sign;
-    const char* cap;
+    const char* neg_over;
+    const char* neg_sat;
     const char* over;
     const char* sat;
     const char* big;
     const char* big_f32;
     const char* diff;
     const char* small;
-    const char* sign_lanes;
+    const char* clip_lanes;
     const char* max_lanes;
+    int j;
+
+    if(n % 2)
+    {
+        rocke_ll_fail(L,
+                      ROCKE_ERR_NOTIMPL,
+                      "the bf16x3 split narrows element pairs; got a %d-element fragment",
+                      n);
+        out_big->name = NULL;
+        out_small->name = NULL;
+        return;
+    }
 
     snprintf(f32v, sizeof(f32v), "<%d x float>", n);
     snprintf(bf16v, sizeof(bf16v), "<%d x bfloat>", n);
     snprintf(i16v, sizeof(i16v), "<%d x i16>", n);
+    snprintf(i32v, sizeof(i32v), "<%d x i32>", n / 2);
 
     /* Fresh names are allocated in emission order, so the temp counter matches
      * the Python lowerer's and the two engines agree byte for byte. */
-    snprintf(name_hint, sizeof(name_hint), "%s_big_rne", hint);
-    big_rne = rocke_ll_fresh(L, name_hint);
+    for(j = 0; j < n / 2; ++j)
+    {
+        const char* pair;
+        const char* rne;
+        const char* packed;
+        const char* vec;
+        snprintf(name_hint, sizeof(name_hint), "%s_big_pair", hint);
+        pair = rocke_ll_fresh(L, name_hint);
+        snprintf(name_hint, sizeof(name_hint), "%s_big_rne", hint);
+        rne = rocke_ll_fresh(L, name_hint);
+        snprintf(name_hint, sizeof(name_hint), "%s_big_word", hint);
+        packed = rocke_ll_fresh(L, name_hint);
+        snprintf(name_hint, sizeof(name_hint), "%s_big_words", hint);
+        vec = rocke_ll_fresh(L, name_hint);
+        rocke_ll_emitf(L,
+                       "  %s = shufflevector %s %s, %s poison, <2 x i32> <i32 %d, i32 %d>",
+                       pair,
+                       f32v,
+                       src,
+                       f32v,
+                       2 * j,
+                       2 * j + 1);
+        rocke_ll_emitf(L, "  %s = fptrunc <2 x float> %s to <2 x bfloat>", rne, pair);
+        rocke_ll_emitf(L, "  %s = bitcast <2 x bfloat> %s to i32", packed, rne);
+        rocke_ll_emitf(L, "  %s = insertelement %s %s, i32 %s, i32 %d", vec, i32v, word, packed, j);
+        word = vec;
+    }
+
     snprintf(name_hint, sizeof(name_hint), "%s_big_bits", hint);
     bits = rocke_ll_fresh(L, name_hint);
-    snprintf(name_hint, sizeof(name_hint), "%s_big_sign", hint);
-    sign = rocke_ll_fresh(L, name_hint);
-    snprintf(name_hint, sizeof(name_hint), "%s_big_cap", hint);
-    cap = rocke_ll_fresh(L, name_hint);
+    snprintf(name_hint, sizeof(name_hint), "%s_big_neg_over", hint);
+    neg_over = rocke_ll_fresh(L, name_hint);
+    snprintf(name_hint, sizeof(name_hint), "%s_big_neg_sat", hint);
+    neg_sat = rocke_ll_fresh(L, name_hint);
     snprintf(name_hint, sizeof(name_hint), "%s_big_over", hint);
     over = rocke_ll_fresh(L, name_hint);
     snprintf(name_hint, sizeof(name_hint), "%s_big_sat", hint);
@@ -295,20 +346,34 @@ static void _split_f32_to_bf16(rocke_lower_t* L,
     snprintf(name_hint, sizeof(name_hint), "%s_small", hint);
     small = rocke_ll_fresh(L, name_hint);
 
-    sign_lanes = _i16_lanes(L, kBf16SignBit, n);
+    clip_lanes = _i16_lanes(L, kBf16NegMaxFinite, n);
     max_lanes = _i16_lanes(L, kBf16MaxFinite, n);
 
-    rocke_ll_emitf(L, "  %s = fptrunc %s %s to %s", big_rne, f32v, src, bf16v);
-    /* The bf16 bit patterns are ordered like their magnitudes, so "past the
-     * largest finite value" is an unsigned compare against that pattern with the
-     * value's own sign bit attached: it catches +-inf and every NaN (all 0x7f80
-     * and up in magnitude) and nothing finite. */
-    rocke_ll_emitf(L, "  %s = bitcast %s %s to %s", bits, bf16v, big_rne, i16v);
-    rocke_ll_emitf(L, "  %s = and %s %s, %s", sign, i16v, bits, sign_lanes);
-    rocke_ll_emitf(L, "  %s = or %s %s, %s", cap, i16v, sign, max_lanes);
-    rocke_ll_emitf(L, "  %s = icmp ugt %s %s, %s", over, i16v, bits, cap);
-    rocke_ll_emitf(
-        L, "  %s = select <%d x i1> %s, %s %s, %s %s", sat, n, over, i16v, cap, i16v, bits);
+    rocke_ll_emitf(L, "  %s = bitcast %s %s to %s", bits, i32v, word, i16v);
+    /* Negative values (0x8000 | magnitude) are unsigned above 0xff7f exactly when
+     * the magnitude is past the largest finite bf16 (+-inf, NaN). */
+    rocke_ll_emitf(L, "  %s = icmp ugt %s %s, %s", neg_over, i16v, bits, clip_lanes);
+    rocke_ll_emitf(L,
+                   "  %s = select <%d x i1> %s, %s %s, %s %s",
+                   neg_sat,
+                   n,
+                   neg_over,
+                   i16v,
+                   clip_lanes,
+                   i16v,
+                   bits);
+    /* Non-negative values are signed above 0x7f7f exactly when past it; every
+     * negative pattern is signed-negative and passes through. */
+    rocke_ll_emitf(L, "  %s = icmp sgt %s %s, %s", over, i16v, neg_sat, max_lanes);
+    rocke_ll_emitf(L,
+                   "  %s = select <%d x i1> %s, %s %s, %s %s",
+                   sat,
+                   n,
+                   over,
+                   i16v,
+                   max_lanes,
+                   i16v,
+                   neg_sat);
     rocke_ll_emitf(L, "  %s = bitcast %s %s to %s", big, i16v, sat, bf16v);
     rocke_ll_emitf(L, "  %s = fpext %s %s to %s", big_f32, bf16v, big, f32v);
     rocke_ll_emitf(L, "  %s = fsub %s %s, %s", diff, f32v, src, big_f32);

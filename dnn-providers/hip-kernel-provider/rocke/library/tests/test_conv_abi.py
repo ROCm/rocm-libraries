@@ -282,27 +282,36 @@ def test_fwd_launch_values_reject_a_reduction_past_the_mul24_bound():
     ).to_launch_values(1, 2, 3, 4, 5, 6)
 
 
-def test_dgrad_3d_abi_exists_but_the_spec_refuses_to_build_it():
-    """The 3-D dgrad ABI is declared; only the spec validator says no.
+def test_dgrad_3d_abi():
+    """The 3-D dgrad kernel, the host values and the signature agree.
 
-    Keeping the refusal in exactly one place matters: if the argument builder
-    also refused, a future 3-D dgrad kernel would land and silently have no
-    way to be launched, and the second refusal would be found by debugging
-    rather than by reading the validator.
+    The 3-D block was declared before the kernel existed; the kernel now takes
+    it, and the argument builder fills it without a 3-D special case.
     """
-    from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+    from kernels.common.conv_implicit_gemm_dgrad import (
+        DgradConvSpec,
+        build_implicit_gemm_conv_dgrad,
+    )
 
-    # The host can fill the 3-D block, and it matches the declared ABI.
     values = ConvArgs.from_problem(
         _P3D, direction="dgrad", tile_m=64, tile_n=64
     ).to_launch_values(1, 2, 3, 4, 5, 6, sub_gemm_buf=7, num_sub_gemms=1)
     assert sorted(values) == sorted(
         n for n, _ in conv_arg_names(direction="dgrad", is_3d=True)
     )
+    kernel = build_implicit_gemm_conv_dgrad(
+        DgradConvSpec(problem=_P3D, data=_DATA, **_TILE), arch=_ARCH
+    )
+    _assert_abi(
+        kernel,
+        conv_arg_names(direction="dgrad", is_3d=True),
+        conv_args_signature("fp16", direction="dgrad", is_3d=True),
+        "dgrad-3d",
+    )
 
-    # Building a kernel for it is what fails, and it says why.
+    # The 2-D-only loops refuse a 3-D problem, and say why.
     with pytest.raises(ValueError, match="3-D"):
-        DgradConvSpec(problem=_P3D, data=_DATA, **_TILE).validate()
+        DgradConvSpec(problem=_P3D, data=_DATA, split_k=2, **_TILE).validate()
 
 
 # ---------------------------------------------------------------------
@@ -1998,6 +2007,174 @@ def test_count_jobs_matches_the_generators(monkeypatch, directions):
     )
     assert walked > 0
     assert counted == walked
+
+
+@pytest.mark.parametrize("dtype", ["fp32", "tf32"])
+def test_aot_wgrad_fp32_kouter_and_register_prefetch(monkeypatch, dtype):
+    """gfx950 fp32-storage wgrad caches the K-outer tile on the atoms of its
+    math (fp32, or the TF32 BF16x3 ones); fp32 also gets the register-prefetch
+    loop of each widest-vector (4 / 4) cshuffle or default-epilogue split-K
+    (atomic and two-stage) kernel. TF32 gets
+    only its overlapped form (with unroll_k), next to every (4 / 4) K-outer
+    kernel. ``count_jobs`` counts exactly what the walk yields."""
+    from rocke.core.arch import ArchTarget
+
+    _shrink_sweep_grid(monkeypatch)
+    monkeypatch.setattr(aj, "_TILE_K", (16, 32))
+    monkeypatch.setattr(aj, "_VECS", (2, 4))
+    target = ArchTarget.from_gfx("gfx950")
+    split_ks = (1, 2)
+    jobs = list(aj._wgrad_jobs("gfx950", dtype, 64, "mma", target, split_ks))
+    assert jobs
+    assert len(jobs) == aj.count_jobs(
+        dtype=dtype, target=target, directions=("wgrad",), split_ks=split_ks
+    )
+    pgr = [j.identity for j in jobs if j.identity.prefetch_global_regs]
+    atoms = ((32, 16), (16, 32)) if dtype == "tf32" else ((16, 4), (32, 2))
+    for j in jobs:
+        i = j.identity
+        assert i.lds_k_outer == ((i.warp_tile_m, i.warp_tile_k) in atoms)
+    assert any(j.identity.lds_k_outer for j in jobs)
+    if dtype == "tf32":
+        assert pgr and all(
+            i.unroll_k
+            and i.lds_k_outer
+            and (i.vector_size_a, i.vector_size_b) == (4, 4)
+            and not i.prefetch_addr
+            for i in pgr
+        )
+        return
+    assert pgr and all(
+        i.lds_k_outer
+        and (i.vector_size_a, i.vector_size_b) == (4, 4)
+        and not i.prefetch_addr
+        and (i.split_k > 1 if i.epilogue == "default" else not i.two_stage)
+        for i in pgr
+    )
+    # The default epilogue's register-prefetch kernels: two-stage and atomic
+    # split-K both.
+    assert {i.two_stage for i in pgr if i.epilogue == "default"} == {False, True}
+
+
+@pytest.mark.parametrize("dtype", ["fp32", "tf32", "bf16"])
+def test_aot_wgrad_fp32_pointwise_copies(monkeypatch, dtype):
+    """gfx950 fp32-storage wgrad caches an ungrouped pointwise twin of each
+    widest-vector (4 / 4) K-outer default-epilogue split-K kernel (atomic and
+    two-stage); 16-bit dtypes get none. Each twin builds the same spec as its
+    grouped kernel, is rebuilt from its own identity, has no 3-D form, and
+    ``count_jobs`` counts it."""
+    from rocke.core.arch import ArchTarget
+
+    _shrink_sweep_grid(monkeypatch)
+    monkeypatch.setattr(aj, "_TILE_K", (16, 32))
+    monkeypatch.setattr(aj, "_VECS", (2, 4))
+    target = ArchTarget.from_gfx("gfx950")
+    split_ks = (1, 2)
+    jobs = list(aj._wgrad_jobs("gfx950", dtype, 64, "mma", target, split_ks))
+    assert len(jobs) == aj.count_jobs(
+        dtype=dtype, target=target, directions=("wgrad",), split_ks=split_ks
+    )
+    pw = [j for j in jobs if j.identity.is_pointwise]
+    if dtype == "bf16":
+        assert not pw
+        return
+    assert pw
+    assert {(j.identity.two_stage) for j in pw} == {False, True}
+    grouped = {
+        (j.identity.stable_hash()): j for j in jobs if not j.identity.is_pointwise
+    }
+    for j in pw:
+        i = j.identity
+        assert not i.grouped and j.caps == {"pointwise": True}
+        assert i.epilogue == "default" and i.split_k > 1 and i.lds_k_outer
+        assert (i.vector_size_a, i.vector_size_b) == (4, 4)
+        twin = dc_replace(i, grouped=True, is_pointwise=False)
+        assert grouped[twin.stable_hash()].spec_kwargs == j.spec_kwargs
+        assert aj._lift_3d(j, "gfx950") is None
+        assert aj.spec_for_job(j, dtype).problem.is_pointwise
+
+
+def test_aot_wgrad_pointwise_job_rebuilds_from_its_identity():
+    """``job_for_identity`` (reproduce_kernel's inverse of the generator)
+    finds the pointwise twin by its own identity."""
+    from rocke.core.arch import ArchTarget
+
+    target = ArchTarget.from_gfx("gfx950")
+    geo = next(
+        g
+        for g in aj._geometries(target, "mma", "fp32", "fp32", "wgrad")
+        if g[:6] == (64, 64, 32, 2, 2, 16) and g[6:8] == ("mem", "default")
+    )
+    pw = next(
+        j
+        for j in aj._wgrad_jobs(
+            "gfx950", "fp32", 64, "mma", target, (1, 2), geometries=[geo]
+        )
+        if j.identity.is_pointwise and j.identity.two_stage
+    )
+    assert aj.job_for_identity(pw.identity) == pw
+
+
+def test_widest_vector_pruning_keeps_the_fp32_atomic_default_epilogue():
+    """The fp32 atomic split-K wgrad kernels add one dword per atomic whatever
+    the epilogue, so a cshuffle copy storing wider does not drop the
+    default-epilogue ones; two-stage and 16-bit atomic kernels keep the rule."""
+    from benchmarks.common.benchmark_implicit_gemm_conv import (
+        _widest_vector_sizes,
+    )
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    base = KernelIdentity.from_label(
+        "wgrad-implicit_gemm-fp32-2d-t64x64x32-w2x2-a16x16x4-v4x4x1-mem-"
+        "default-grp-kouter-sk2-pfa-wave64-gfx950-llvm23"
+    )
+
+    def kept(idents):
+        return {
+            (i.epilogue, i.two_stage, i.dtype_d)
+            for i, *_ in _widest_vector_sizes([(i, None) for i in idents])
+        }
+
+    csh = dc_replace(base, epilogue="cshuffle", vector_size_c=4)
+    assert kept([base, csh]) == {
+        ("default", False, "fp32"),
+        ("cshuffle", False, "fp32"),
+    }
+    ts = dc_replace(base, two_stage=True, ws_replicas=8)
+    ts_csh = dc_replace(ts, epilogue="cshuffle", vector_size_c=4)
+    assert ("default", True, "fp32") not in kept([ts, ts_csh])
+    bf = dc_replace(base, dtype_a="bf16", dtype_b="bf16", dtype_d="bf16")
+    bf_csh = dc_replace(bf, epilogue="cshuffle", vector_size_c=4)
+    assert kept([bf, bf_csh]) == {("cshuffle", False, "bf16")}
+
+
+def test_widest_vector_pruning_keeps_geometries_without_a_cshuffle_copy():
+    """A default-epilogue kernel is dropped where a cshuffle kernel of its
+    geometry stores wider; a geometry with no cshuffle copy (the 256 x 256
+    forward tiles, whose C tile does not fit the LDS) keeps its default
+    kernels, at their widest loads."""
+    from benchmarks.common.benchmark_implicit_gemm_conv import (
+        _widest_vector_sizes,
+    )
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    wide = KernelIdentity.from_label(
+        "fwd-implicit_gemm-tf32.tf32.fp32-2d-t256x256x64-w4x2-a32x32x16-"
+        "v4x4x1-mem-default-grp-gpsb-wave64-gfx950-llvm23"
+    )
+    narrow = KernelIdentity.from_label(
+        "fwd-implicit_gemm-tf32.tf32.fp32-2d-t128x128x64-w2x2-a16x16x32-"
+        "v4x4x4-compv3-cshuffle-grp-gpsb-wave64-gfx950-llvm23"
+    )
+    narrow_default = dc_replace(narrow, epilogue="default", vector_size_c=1)
+    wide_2 = dc_replace(wide, vector_size_a=2, vector_size_b=2)
+    kept = {
+        i.label()
+        for i, *_ in _widest_vector_sizes(
+            [(i, None) for i in (wide, wide_2, narrow, narrow_default)]
+        )
+    }
+    assert kept == {wide.label(), narrow.label()}
 
 
 def test_aot_wgrad_dgrad_jobs_pick_the_lds_layout_and_split(monkeypatch):

@@ -36,6 +36,7 @@ from rocke.core.ir import (
     BF16,
     F16,
     F32,
+    I16,
     I32,
     TF32,
     IRBuilder,
@@ -655,6 +656,249 @@ def _load_mma_operand(
     return _to_mma_operand(b, frag, data)
 
 
+# ---------------------------------------------------------------------
+# K-packed fp32 MFMA fragment reads (shared by forward and dgrad)
+# ---------------------------------------------------------------------
+
+# fp32 on the native fp32 MFMA atoms (16x16x4, 32x32x2): an atom takes one
+# element per lane, so the plain MFMA phase reads every operand fragment with a
+# ds_read_b32. Where the atom count of a K tile allows, the K-packed phase reads
+# K_PACK consecutive K elements per lane in one ds_read_b{64,128} and issues
+# K_PACK atoms, atom j taking element j: lane group g covers K columns
+# g*K_PACK .. g*K_PACK + K_PACK - 1 of each packed step instead of one column
+# per atom. A and B use the same mapping, so every K column still meets its
+# partner exactly once; only the summation order changes. Arches whose fp32
+# kernels were measured with it; mirrors ROCKE_CONV_F32_K_PACK_ARCH.
+_F32_K_PACK_ARCHES = frozenset({"gfx950"})
+_F32_K_PACK_MAX = 4
+
+
+def _f32_k_pack_applies(
+    arch: str,
+    *,
+    dtype_a: str,
+    dtype_b: str,
+    mma_dtype: Optional[str],
+    lds_k_outer: bool,
+    wave_size: int,
+    pipeline: str,
+) -> bool:
+    """Whether the K-packed fp32 MFMA phase is the one this kernel runs."""
+    return (
+        arch in _F32_K_PACK_ARCHES
+        and wave_size == 64
+        and dtype_a == "fp32"
+        and dtype_b == "fp32"
+        and mma_dtype is None
+        and not lds_k_outer
+        and pipeline != "wavelet"
+    )
+
+
+def _f32_k_pack_degree(layout, k_atoms: int) -> int:
+    """Atoms per packed K step on an M-outer ``layout``; 1 is the plain phase.
+
+    The widest power of two up to ``_F32_K_PACK_MAX`` that divides ``k_atoms``
+    (the atom count of a K tile), provided the row stride keeps every packed
+    read aligned to its width. A swizzled layout keeps the plain reads.
+    Mirrors ``rocke_conv_f32_k_pack_degree`` in the C++ engine.
+    """
+    if layout.swizzle is not None:
+        return 1
+    k_pack = _F32_K_PACK_MAX
+    while k_pack > 1 and (k_atoms % k_pack or layout.row_stride % k_pack):
+        k_pack //= 2
+    return k_pack
+
+
+# ---------------------------------------------------------------------
+# Pre-split TF32 tiles (BF16x3 emulation, split once on the LDS store)
+# ---------------------------------------------------------------------
+#
+# An emulated TF32 MMA (gfx950 BF16x3) splits each fp32 operand into a bf16
+# ``big`` and ``small`` part inside its lowering, i.e. once per *fragment read*:
+# every wave that reads an LDS element splits it again, and the split is VALU
+# work that the MFMA pipe waits on. The pre-split tile does the same split once
+# per element, on the way into LDS, and stores the two bf16 halves side by side
+# in one tile of the fp32 tile's bytes: row ``r`` holds ``big`` at columns
+# ``[0, S)`` and ``small`` at ``[S, 2 S)``, ``S`` being the fp32 row stride in
+# elements. The MFMA phase then reads both bf16 fragments and issues the three
+# physical BF16 MMAs itself, in the order the emulated lowering does, so the
+# result is bit-for-bit the emulated one.
+
+# The split's saturation as two clamps on the fp32 word of the widened bf16:
+# unsigned against the largest finite negative bf16 (catches -inf and negative
+# NaN), then signed against the largest finite positive one (+inf, positive
+# NaN). Together they equal the BF16x3 lowering's sign-carrying cap on every
+# bf16 pattern.
+_PRESPLIT_NEG_CAP = -0x00810000  # 0xff7f0000
+_PRESPLIT_POS_CAP = 0x7F7F0000
+
+
+def _tf32_presplit_elem(b: IRBuilder, x: Value) -> Tuple[Value, Value]:
+    """``(big, small)`` bf16 halves of the fp32 scalar ``x``.
+
+    The same values the BF16x3 lowering (``_split_f32_to_bf16``) produces:
+    ``big`` is ``x`` rounded to bf16 (nearest even) and capped at the largest
+    finite bf16 of its sign whenever the rounding is not finite; ``small`` is
+    ``x - big`` rounded to bf16. The cap works on the rounded value widened back
+    to fp32 (exact), whose top half is then ``big``'s bit pattern.
+    """
+    bits = b.bitcast(b.cast_to_f32(b.trunc_f32_to_bf16(x)), I32)
+    neg_cap = b.const_i32(_PRESPLIT_NEG_CAP)
+    neg = b.select(b.cmp_ult(bits, neg_cap), bits, neg_cap)
+    sat = b.smin(neg, b.const_i32(_PRESPLIT_POS_CAP))
+    big = b.bitcast(b.trunc(b.lshr(sat, b.const_i32(16)), I16), BF16)
+    small = b.trunc_f32_to_bf16(b.fsub(x, b.bitcast(sat, F32)))
+    return big, small
+
+
+def _tf32_presplit_vec(b: IRBuilder, v: Value, n: int) -> Tuple[Value, Value]:
+    """``(big, small)`` bf16 vectors of the fp32 vector ``v`` (``n`` elements).
+
+    The values of :func:`_tf32_presplit_elem` lane by lane, in the packed form
+    of the BF16x3 lowering: one rounding of the whole vector (two lanes per
+    convert), the saturation as an unsigned then a signed clamp on the bf16
+    lanes themselves (two lanes per packed 16-bit min; the same caps as the
+    widened-word clamps, shifted down 16 bits), and ``small`` from the capped
+    ``big`` widened back to fp32.
+    """
+    if n % 2 or n > 32:
+        raise ValueError(f"_tf32_presplit_vec: n must be even and at most 32, got {n}")
+    i16v = VectorType(I16, n)
+    # One packed convert per lane pair, each pair kept as its own 32-bit word
+    # so the backend does not widen the rounding back into per-lane converts.
+    words = [
+        b.bitcast(
+            b.vec_trunc_f32_to_bf16(
+                b.vec_pack([b.vec_extract(v, 2 * j), b.vec_extract(v, 2 * j + 1)], F32)
+            ),
+            I32,
+        )
+        for j in range(n // 2)
+    ]
+    bits = b.vec_bitcast(b.vec_pack(words, I32), i16v)
+    neg_cap = b.vector_splat(b.trunc(b.const_i32(_PRESPLIT_NEG_CAP >> 16), I16), n)
+    pos_cap = b.vector_splat(b.trunc(b.const_i32(_PRESPLIT_POS_CAP >> 16), I16), n)
+    neg = b.vector_select(b.vector_cmp("ult", bits, neg_cap), bits, neg_cap)
+    big = b.vec_bitcast(b.vector_smin(neg, pos_cap), VectorType(BF16, n))
+    big_f32 = b.vec_pack([b.cast_to_f32(b.vec_extract(big, i)) for i in range(n)], F32)
+    small = b.vec_trunc_f32_to_bf16(b.vector_sub(v, big_f32))
+    return big, small
+
+
+def _tf32_presplit_unpack(b: IRBuilder, v: Value, n: int) -> Tuple[Value, Value]:
+    """``(big, small)`` bf16 halves of a chunk loaded from a pre-split image.
+
+    ``v`` is what the loader read where the fp32 chunk of ``n`` elements lives
+    (a scalar when ``n == 1``); in the image (``conv_tf32_presplit`` with
+    ``group == n``) those bytes hold the ``n`` bf16 ``big`` halves followed by
+    the ``n`` ``small`` halves. Reinterpretation only: no value changes.
+    """
+    if n == 1:
+        pair = b.bitcast(v, VectorType(BF16, 2))
+        return b.vec_extract(pair, 0), b.vec_extract(pair, 1)
+    if n % 2:
+        raise ValueError(f"_tf32_presplit_unpack: n must be 1 or even, got {n}")
+    words = b.vec_bitcast(v, VectorType(I32, n))
+    half = n // 2
+    halves = []
+    for first in (0, half):
+        if half == 1:
+            word = b.vec_extract(words, first)
+            halves.append(b.bitcast(word, VectorType(BF16, 2)))
+        else:
+            part = b.vec_pack(
+                [b.vec_extract(words, first + i) for i in range(half)], I32
+            )
+            halves.append(b.vec_bitcast(part, VectorType(BF16, n)))
+    return halves[0], halves[1]
+
+
+def _tf32_presplit_store(
+    b: IRBuilder,
+    smem: Value,
+    row: Value,
+    col: Value,
+    v: Value,
+    n: int,
+    small_col: int,
+    *,
+    pre_split: bool = False,
+) -> None:
+    """Split the fp32 chunk ``v`` (``n`` elements, a scalar when ``n == 1``)
+    and store its bf16 ``big`` at ``[row, col]`` and ``small`` at
+    ``[row, col + small_col]`` of the pre-split tile ``smem``. With
+    ``pre_split`` the chunk was loaded from a pre-split image and already
+    holds the halves (:func:`_tf32_presplit_unpack`)."""
+    if pre_split:
+        big, small = _tf32_presplit_unpack(b, v, n)
+    elif n == 1:
+        big, small = _tf32_presplit_elem(b, v)
+    else:
+        big, small = _tf32_presplit_vec(b, v, n)
+    b.smem_store_vN(smem, [row, col], big, n)
+    b.smem_store_vN(smem, [row, b.add(col, b.const_i32(small_col))], small, n)
+
+
+def _tf32_presplit_frag(
+    b: IRBuilder, smem: Value, row: Value, col: Value, n: int, small_col: int
+) -> Tuple[Value, Value]:
+    """The ``(big, small)`` bf16 fragments of ``n`` elements at ``[row, col]``
+    of the pre-split tile ``smem`` (one ``ds_read_b128`` each for ``n == 8``)."""
+    big = b.smem_load_vN(smem, row, col, dtype=BF16, n=n)
+    small = b.smem_load_vN(
+        smem, row, b.add(col, b.const_i32(small_col)), dtype=BF16, n=n
+    )
+    return big, small
+
+
+def _emit_tf32_presplit_mma(
+    b: IRBuilder, op, a: Tuple[Value, Value], bv: Tuple[Value, Value], c: Value
+) -> Value:
+    """One emulated TF32 MMA on pre-split operands: the three physical BF16
+    MMAs of the BF16x3 recipe, ``small*big``, ``big*small``, ``big*big``, in the
+    order (and with the accumulator threading) of the emulated lowering."""
+    physical = op.emulation.physical_op_id
+    (a_big, a_small), (b_big, b_small) = a, bv
+    acc = b.mma(physical, a_small, b_big, c)
+    acc = b.mma(physical, a_big, b_small, acc)
+    return b.mma(physical, a_big, b_big, acc)
+
+
+def _tf32_presplit_layout(atom_m: int, tile_k: int, row_stride: int) -> Tuple[int, int]:
+    """``(row_len, small_col)`` of a pre-split bf16 tile, in bf16 elements.
+
+    The tile keeps at most the fp32 tile's bytes (``row_len <= 2 * row_stride``)
+    and both halves of a row 16-byte aligned. The 32-wide atoms read 32 rows
+    per ``ds_read_b128`` phase group, which are bank-conflict-free when the row
+    is ``4 (mod 8)`` dwords long, so they take the longest such row that still
+    holds both halves (``small`` right after the gap that makes it so). Every
+    other atom keeps the fp32 row (``small`` at ``row_stride``), already
+    conflict-free for the 16-wide read.
+    """
+    if atom_m == 32:
+        dwords = [r for r in range(tile_k, row_stride + 1) if r % 8 == 4]
+        if dwords:
+            row = 2 * max(dwords)
+            return row, row - tile_k
+    return 2 * row_stride, row_stride
+
+
+def _tf32_presplit_applies(op, data: ConvDataSpec, layout) -> bool:
+    """Whether a TF32 kernel on the emulated BF16x3 atom ``op`` can stage its
+    tiles pre-split: an unswizzled layout whose fp32 row stride keeps the
+    small half of every 8-element bf16 fragment 16-byte aligned."""
+    return (
+        data.is_tf32
+        and op.family == "mma"
+        and op.emulation is not None
+        and op.emulation.recipe.value == "bf16x3"
+        and layout.swizzle is None
+        and layout.row_stride % 8 == 0
+    )
+
+
 def _tf32_reason(spec, target, family: str, arch: str) -> Optional[str]:
     """Why ``spec`` (TF32 compute) cannot build on ``arch``, or ``None``.
 
@@ -717,7 +961,11 @@ def _tf32_any_arch_frag_len(spec) -> Optional[int]:
 
 
 def _tf32_conv_spec_reason(
-    spec, arch: Optional[str] = None, *, async_needs_k_outer: bool = False
+    spec,
+    arch: Optional[str] = None,
+    *,
+    async_needs_k_outer: bool = False,
+    k_outer_plain_read: bool = False,
 ) -> str:
     """Why ``spec``'s dtypes cannot build (on ``arch``, if given), or ``""``.
 
@@ -749,7 +997,7 @@ def _tf32_conv_spec_reason(
         return why
     if not data.is_tf32:
         return ""
-    if spec.lds_k_outer:
+    if spec.lds_k_outer and not k_outer_plain_read:
         return (
             "mma_dtype='tf32': lds_k_outer is not supported -- the K-outer "
             "operand fetch is a 16-bit transpose read (ds_read_b64_tr_b16) with "

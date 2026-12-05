@@ -54,6 +54,10 @@
  * off a multiple of the LDS bank period while staying 16-byte aligned for the
  * wide store. Mirrors _KOUTER_PAD in conv_implicit_gemm_wgrad.py. */
 #define ROCKE_WGRAD_KOUTER_PAD 8
+/* Row pad (fp32 elements) of the pre-split TF32 K-outer tiles (Python
+ * _PRESPLIT_KOUTER_PAD): a row stride of 64 modulo 128 bytes keeps the four K
+ * rows of one transpose-read phase of the 32-wide atom on distinct banks. */
+#define ROCKE_WGRAD_PRESPLIT_KOUTER_PAD 16
 
 /* The wave64 regime's arch. The K-outer tile is fed by an LDS transpose read
  * that exists in two regimes: ds_read_tr16_b64 on gfx950 (wave64) and
@@ -231,6 +235,76 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * existing aggregate initialisers keep their layout.
      * Default false: every existing config emits byte-identical IR. */
     bool prefetch_global_regs; /* default false */
+    /* uniform_k_decode: decode the reduction index per K tile (uniform digits
+     * of the tile base, scalar) instead of per loaded row; each row then sits
+     * on the base's output row or the next one, picked by one compare. Serves
+     * problems with Wo >= tile_k only. Rejected for pointwise problems,
+     * group_merge > 1, stream-K, async_dma and wave32. Mirrors
+     * WgradConvSpec.uniform_k_decode.
+     * Where Wo >= tile_k is enforced (the binary takes N and the extents as
+     * kernargs, so it is checked against every problem it may launch, not only
+     * the spec's): rocke_implicit_gemm_conv_wgrad_is_valid_spec (the spec's own
+     * problem, through rocke_wgrad_uniform_k_decode_serves), and a launcher
+     * must call rocke_wgrad_uniform_k_decode_serves with the launched Wo
+     * before it launches. Python: wgrad_uniform_k_decode_problem_reason, used
+     * by validate / is_valid_wgrad_spec, identity_supports_problem and the
+     * benchmark launch plan (_cached_bind). A K tile that crosses a batch
+     * boundary is covered by the n carry of the tile decode. Appended last so existing aggregate
+     * initialisers keep their layout.
+     * Default false: every existing config emits byte-identical IR. */
+    bool uniform_k_decode; /* default false */
+    /* xcd_tile_order: remap the flat launch id so each XCD walks one
+     * contiguous range of (z, m, n) tiles (rocke_xcd_remap_contiguous) and
+     * decode the tile and z from it. On ROCKE_WGRAD_XCD_TILE_ORDER_ARCH only;
+     * rejected with stream-K and chiplet_swizzle. Mirrors
+     * WgradConvSpec.xcd_tile_order. Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool xcd_tile_order; /* default false */
+    /* TF32 global pre-split per GEMM operand (A = dY, B = X;
+     * WgradConvSpec.tf32_global_presplit_a / _b): the operand buffer holds the
+     * conv_tf32_presplit image (per loader-width chunk, the bf16 big halves
+     * then the small halves), which the pre-split K-outer LDS store takes
+     * apart instead of splitting. Needs the pre-split K-outer TF32 tiles
+     * (rocke_wgrad_tf32_presplit). Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool tf32_global_presplit_a; /* default false */
+    bool tf32_global_presplit_b; /* default false */
+    /* zero_flag: the atomic split-K kernel clears dW itself. K slice 0 of each
+     * tile stores zeros over the tile, releases them and writes the launch
+     * token (zf_tok_lo / zf_tok_hi kernargs) into the tile's ready words in
+     * zf_flags; the other slices wait for both words (relaxed polls) before
+     * their atomics. fp32 dW on ROCKE_WGRAD_ZERO_FLAG_ARCH (wave64 MFMA);
+     * rejected with two-stage, stream-K, group_merge and the tile remaps.
+     * Launch contract (Python: ZeroFlagBuffer): zf_flags holds at least two
+     * i32 words per (group, m tile, n tile) -- rocke_wgrad_zero_flag_workspace_bytes,
+     * checked by rocke_wgrad_zero_flag_buffer_ok; every launch on a zf_flags
+     * buffer carries a token that differs from the previous launch's (a
+     * monotonic 64-bit counter per buffer, split into zf_tok_lo / zf_tok_hi), so
+     * a launch must never replay a token: no hipGraph capture / replay with
+     * frozen kernargs, no relaunch of one packed argument buffer back to back;
+     * and one buffer serves one launch in flight (one stream) at a time. The
+     * waiters spin on slice 0's token, so slice 0 of a tile must be dispatched
+     * before its waiters: workgroups of one XCD start in increasing linear id
+     * and slice 0 has the lowest id of its tile, which is why the tile remaps,
+     * stream-K and group_merge are rejected. Mirrors WgradConvSpec.zero_flag.
+     * Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool zero_flag; /* default false */
+    /* x_halo_image: the X buffer is the zero-halo image of the tensor (padded
+     * by the problem's pads; pre-split as well with tf32_global_presplit_b) and
+     * the kernel launches on the haloed problem, so the uniform-decode loader
+     * drops its bounds masks. Needs uniform_k_decode. Mirrors
+     * WgradConvSpec.x_halo_image. Appended last.
+     * Launch contract (Python: HaloImage): the X kernarg must be the halo image
+     * built for the launched problem with the spec's pads, exactly
+     * rocke_wgrad_x_halo_image_nbytes bytes (<= INT32_MAX: the i32 bytes
+     * kernarg), the kernel launching on the haloed problem (pads 0). The launch
+     * plan builds the image itself (halo pre-pass) and hands the kernel only
+     * that buffer; any other X (the plain tensor, another pad) reads wrong
+     * interior values and past the allocation at the far edge, with no mask to
+     * contain it. Wo >= tile_k applies as for uniform_k_decode.
+     * Default false: every existing config emits byte-identical IR. */
+    bool x_halo_image; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
@@ -249,6 +323,63 @@ int rocke_wgrad_conv_spec_mfmas_per_warp_m(const rocke_implicit_gemm_conv_wgrad_
 
 /* spec.mfmas_per_warp_n: tile_n / (warp_n * warp_tile_n). */
 int rocke_wgrad_conv_spec_mfmas_per_warp_n(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+
+/* Python _kouter_plain_read: fp32 A/B storage (fp32 or TF32 math), whose
+ * K-outer fragments are read in place rather than through a transpose read. */
+bool rocke_wgrad_kouter_plain_read(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+/* Python _wgrad_tf32_presplit: TF32 with the K-outer tiles, wave64, on the
+ * register-staged loops (not async; the register-prefetch loop only in its
+ * overlapped unroll_k form): the tiles are staged pre-split
+ * (rocke_conv_tf32_presplit_*) and read by the 16-bit
+ * transpose read. */
+bool rocke_wgrad_tf32_presplit(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+/* Python _wgrad_tf32_global_presplit_reason: why tf32_global_presplit_{a,b}
+ * cannot be honoured, or NULL. */
+const char* rocke_wgrad_tf32_global_presplit_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+/* Python _wgrad_x_halo_reason: why x_halo_image cannot be honoured, or NULL. */
+const char* rocke_wgrad_x_halo_reason(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+
+/* Python wgrad_uniform_k_decode_problem_reason: can a uniform_k_decode kernel of
+ * K tile tile_k serve a problem whose output width is wo? False (with the
+ * Python message in reason) unless wo >= tile_k. */
+bool rocke_wgrad_uniform_k_decode_serves(int tile_k, int wo, char* reason, size_t reason_cap);
+
+/* Python wgrad_zero_flag_workspace_nbytes: bytes of the zf_flags buffer of the
+ * spec's problem, groups * ceil(wg_M / tile_m) * ceil(wg_N / tile_n) tiles of
+ * two i32 words each. 0 for a NULL spec. */
+size_t rocke_wgrad_zero_flag_workspace_bytes(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+
+/* Python ZeroFlagBuffer's size check: a zf_flags buffer of have_bytes serves the
+ * spec's launch only if it holds rocke_wgrad_zero_flag_workspace_bytes (and a
+ * whole number of i32 words). False, with the reason, otherwise. */
+bool rocke_wgrad_zero_flag_buffer_ok(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                     size_t have_bytes,
+                                     char* reason,
+                                     size_t reason_cap);
+
+/* Python halo_image_nbytes(problem): bytes of the zero-halo X image of the
+ * spec's problem taken as the UN-haloed problem (extents grown by its pads),
+ * rounded up to ROCKE_TF32_PRESPLIT_ALIGN. The image of an x_halo_image launch
+ * must be exactly this large. */
+long long rocke_wgrad_x_halo_image_nbytes(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+
+/* Python HaloImage.plan's size rules: does a buffer of x_bytes hold the halo
+ * image of the spec's (un-haloed) problem, and does that image fit the i32
+ * bytes kernarg? False, with the reason, otherwise. */
+bool rocke_wgrad_x_halo_buffer_ok(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                  long long x_bytes,
+                                  char* reason,
+                                  size_t reason_cap);
+
+/* Python _kouter_fp32_pad: the row pad (elements) of one fp32 K-outer operand
+ * tile -- (16 - tile_mn) mod 32 for the 16-wide atom, 0 for the 32-wide one. */
+int rocke_wgrad_kouter_fp32_pad(int tile_mn, int warp_tile_mn);
+
+/* Python _kouter_storage_pad: rocke_wgrad_kouter_fp32_pad for fp32 math, 0 for
+ * TF32. */
+int rocke_wgrad_kouter_storage_pad(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                   int tile_mn,
+                                   int warp_tile_mn);
 
 /* spec.wg_M: output channels per group (p.K / p.groups). */
 int rocke_wgrad_conv_spec_wg_M(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
@@ -333,6 +464,16 @@ size_t rocke_wgrad_conv_streamk_workspace_bytes(const rocke_implicit_gemm_conv_w
 
 /* spec.wg_K: output spatial positions (N * Ho * Wo [* Do]). */
 int rocke_wgrad_conv_spec_wg_K(const rocke_implicit_gemm_conv_wgrad_spec_t* s);
+
+/* Python wgrad_accuracy_min_split_k(wg_K, arch, compute_dtype): the smallest
+ * split-K degree whose K slices (wg_K / degree) stay within the accumulation
+ * limit of the (arch, MMA compute dtype) -- 2**20 for TF32 on gfx950 -- and 1
+ * where there is none. A NULL arch is gfx950. */
+int rocke_wgrad_accuracy_min_split_k(long long wg_K, const char* arch, const char* compute_dtype);
+
+/* The same for a spec: its wg_K and MMA A dtype (mma_dtype, else dtype_a). */
+int rocke_wgrad_conv_spec_accuracy_min_split_k(const rocke_implicit_gemm_conv_wgrad_spec_t* s,
+                                               const char* arch);
 
 /* spec.wg_K_padded(): wg_K rounded up to tile_k * split_k. */
 int rocke_wgrad_conv_spec_wg_K_padded(const rocke_implicit_gemm_conv_wgrad_spec_t* s);

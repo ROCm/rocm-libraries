@@ -130,13 +130,14 @@ int main()
         {79, nullptr},
         {80, "LDS budget 196608 bytes (A/B=x2 98304, C=16384) > 163840 cap on gfx950"},
         {81, "LDS budget 196608 bytes (A/B=196608, C=131072) > 163840 cap on gfx950"},
-        /* 82..84: a two-stage split with fp32 output: TF32 on gfx950 and
-         * gfx942, plain fp32 on gfx1250 WMMA */
-        {82, k_fp32_split},
+        /* 82..84: a two-stage split with fp32 output: TF32 on gfx950 (MFMA:
+         * Stage 2 folds into fp32; gfx950 only, so the gfx942 TF32 config 83
+         * keeps Stage 2's fp16 / bf16 rule), plain fp32 on gfx1250 WMMA */
+        {82, nullptr},
         {83, k_fp32_split},
-        {84, k_fp32_split},
-        /* 85: config 84 in the cluster form, which folds with the same cast */
-        {85, "split-K forward folds through the cluster: dtype_d must be fp16 or bf16 (got fp32)"},
+        {84, "split-K forward with fp32 output is wired for MFMA only"},
+        /* 85: config 84 in the cluster form, which is not wired for fp32 */
+        {85, "split-K forward folds through the cluster: fp32 output is not wired"},
     };
     for(const Case& c : cases)
         run(c);

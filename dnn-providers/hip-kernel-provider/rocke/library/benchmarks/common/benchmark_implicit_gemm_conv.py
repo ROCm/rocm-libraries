@@ -1787,6 +1787,15 @@ def main() -> int:
         "each case's own direction.",
     )
     cache_grp.add_argument(
+        "--spatial-dims",
+        default="2",
+        dest="spatial_dims",
+        metavar="LIST",
+        help="--compile-all only: comma-separated spatial ranks to build, of 2 "
+        "(NHWC, default) and 3 (NDHWC). --run-from-cache serves each case "
+        "from the kernels of its own rank.",
+    )
+    cache_grp.add_argument(
         "--limit",
         type=int,
         default=None,
@@ -1800,6 +1809,14 @@ def main() -> int:
         default=None,
         help="--run-from-cache only: run just the cached kernels whose labels the file "
         "lists (a label without its fwd-/dgrad-/wgrad- prefix names every direction)",
+    )
+    parser.add_argument(
+        "--depth-fold",
+        action="store_true",
+        help="--run-from-cache only: run a pointwise 3-D problem as the 2-D "
+        "problem of height D * H (fold_depth), on the cached 2-D kernels, "
+        "instead of on the 3-D ones. Off by default: the 3-D kernels win some "
+        "directions, so the sweep runs both and keeps the faster.",
     )
     args = parser.parse_args()
     conv_fill.set_mode(args.fill)
@@ -1844,6 +1861,15 @@ def main() -> int:
     )
     if args.direction is None:
         args.direction = "fwd"
+    try:
+        args.spatial_dims = tuple(
+            sorted({int(d) for d in args.spatial_dims.split(",") if d.strip()})
+        )
+    except ValueError:
+        args.spatial_dims = ()
+    if not args.spatial_dims or not set(args.spatial_dims) <= {2, 3}:
+        print("--spatial-dims: expected a list of 2 and/or 3", file=sys.stderr)
+        return 2
 
     # Checked here rather than left to the slice: --csv-top is a bare bound on
     # rocke_results, so 0 would write a headers-only CSV and a negative value
@@ -2370,6 +2396,8 @@ def _build_wgrad_one(args_tuple):
         warp_tile_m=warp_tile_mn,
         warp_tile_n=warp_tile_mn,
         wave_size=target.wave_size,
+        warp_tile_k=warp_tile_k,
+        tf32=dtype == "tf32",
     )
     # Likewise deduced per combo: the M-outer row stride is a function of
     # tile_k, which is a sweep axis. None means "no derivation for this
@@ -2402,9 +2430,12 @@ def _build_wgrad_one(args_tuple):
             group_merge=group_merge,
             split_k=split_k,
             reduction="atomic",
+            compute_dtype=dtype_triple(dtype)[0],
         ).split_k
     except ValueError:
         return None
+    if resolved_split_k < _wgrad_accuracy_floor(problem, arch, dtype_triple(dtype)[0]):
+        return None  # an explicit degree too shallow for this reduction
 
     spec = WgradConvSpec(
         problem=problem,
@@ -2533,9 +2564,12 @@ def _build_wgrad_two_stage_one(args_tuple):
             split_k=split_k,
             reduction="workspace",
             allow_unsplit=False,
+            compute_dtype=dtype_triple(dtype)[0],
         ).split_k
     except ValueError:
         return None  # nothing to split: the two-stage leg does not apply
+    if resolved_split_k < _wgrad_accuracy_floor(problem, arch, dtype_triple(dtype)[0]):
+        return None  # an explicit degree too shallow for this reduction
 
     # Two-stage only makes sense for split_k > 1.
     if resolved_split_k <= 1:
@@ -2552,6 +2586,8 @@ def _build_wgrad_two_stage_one(args_tuple):
         warp_tile_m=warp_tile_mn,
         warp_tile_n=warp_tile_mn,
         wave_size=target.wave_size,
+        warp_tile_k=warp_tile_k,
+        tf32=dtype == "tf32",
     )
 
     spec = WgradConvSpec(
@@ -2720,6 +2756,8 @@ def _build_dgrad_one(args_tuple):
             cpg=problem.cpg,
             wave_size=target.wave_size,
             pipeline=pipeline,
+            tf32=dtype == "tf32",
+            tile_n=tile_n,
         ),
         name="rocke_bench_igemm_dgrad",
         data=conv_data_spec(dtype),
@@ -2745,6 +2783,19 @@ def _build_dgrad_one(args_tuple):
             arch=arch, wave_size=target.wave_size, pipeline=pipeline
         ),
     )
+    # The M-outer row pad the AOT cache builds for this combo (the K-packed
+    # fp32 phase); None keeps the spec default.
+    _k_pad = DgradConvSpec.default_lds_k_pad(
+        arch=arch,
+        tile_k=tile_k,
+        dtype_a=spec.data.mma_a,
+        dtype_b=spec.data.mma_b,
+        lds_k_outer=spec.lds_k_outer,
+        wave_size=target.wave_size,
+        pipeline=pipeline,
+    )
+    if _k_pad is not None:
+        spec = dc_replace(spec, lds_k_pad=_k_pad)
     ok, _ = is_valid_dgrad_spec(spec, arch)
     if not ok:
         return None
@@ -3888,6 +3939,7 @@ def _run_wgrad_sweep(
                 group_merge=spec.group_merge,
                 two_stage=False,
                 degrees=args.split_k_degrees,
+                compute_dtype=dtype_triple(dtype)[0],
             )
             if _sweep
             else (resolved_split_k,)
@@ -4145,6 +4197,7 @@ def _run_wgrad_sweep(
                     two_stage=True,
                     degrees=args.split_k_degrees,
                     ws_replicas=spec.ws_replicas,
+                    compute_dtype=dtype_triple(dtype)[0],
                 )
                 if args.split_k == 0
                 else (resolved_split_k,)
@@ -4856,6 +4909,7 @@ def _cache_dispatch(args, arch, target, cases) -> int:
                     limit=args.limit,
                     streamk_modes=args.streamk_modes,
                     streamk_reductions=args.streamk_reductions,
+                    spatial_dims=args.spatial_dims,
                 ),
             )
         return rc
@@ -4901,6 +4955,10 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
     import torch
 
     from benchmarks.common.module_cache import ModuleCache
+    from kernels.common.conv_dgrad_depth_fold import (
+        fwd_depth_fold_problem,
+        fwd_depth_fold_reason,
+    )
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import HipError, Runtime
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
@@ -4940,6 +4998,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
         case_direction = case[2] if len(case) > 2 else args.direction
 
         for direction in directions or (case_direction,):
+            batched_timing.set_trace_case(case_key(problem, case_dtype, direction))
             if case_key(problem, case_dtype, direction) in done:
                 # Counted, not printed: resuming a few thousand cases would
                 # otherwise open with a few thousand lines of nothing.
@@ -4948,7 +5007,26 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # The problem the kernels launch on (fwd and dgrad run width-folded, as
             # the dispatcher launches it); the tensors, the reference and the
             # FLOP count stay the case's own -- the fold keeps every byte.
-            run_problem = _launch_problem(direction, problem)
+            run_problem = _launch_problem(
+                direction, problem, depth_fold=args.depth_fold
+            )
+            # A one-channel 3x3x3 forward runs as the 2-D stem forward over
+            # the depth-stacked input (the gather pass) -- see
+            # kernels.common.conv_dgrad_depth_fold.
+            c1_fold = (
+                args.depth_fold
+                and direction == "fwd"
+                and fwd_depth_fold_reason(problem) is None
+            )
+            if c1_fold:
+                if not args.fast_rank:
+                    print(
+                        f"Case {case_idx} {problem.short()} {case_dtype} fwd: "
+                        f"the depth-folded forward runs with --fast-rank only",
+                        flush=True,
+                    )
+                    continue
+                run_problem = fwd_depth_fold_problem(problem)
             try:
                 batch_chunks = _batch_chunks(direction, run_problem, case_dtype)
             except ValueError as e:
@@ -5103,9 +5181,13 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # wgrad contracts dY x X -> dW, dgrad contracts dY x W -> dX. The
             # three tensors always bind to the same three kernarg slots, so
             # only their extents differ.
-            nhwc = (problem.N, problem.Hi, problem.Wi, problem.C)
-            nhwk = (problem.N, problem.Ho, problem.Wo, problem.K)
-            krsc = (problem.K, problem.Y, problem.X, problem.cpg)
+            # 3-D: N[D]HWC / N[D]HWK / K[Z]YXC.
+            depth = (problem.Di,) if problem.is_3d else ()
+            nhwc = (problem.N, *depth, problem.Hi, problem.Wi, problem.C)
+            depth = (problem.Do,) if problem.is_3d else ()
+            nhwk = (problem.N, *depth, problem.Ho, problem.Wo, problem.K)
+            depth = (problem.Z,) if problem.is_3d else ()
+            krsc = (problem.K, *depth, problem.Y, problem.X, problem.cpg)
             if direction == "wgrad":
                 a_shape, b_shape, d_shape = nhwk, nhwc, krsc
             elif direction == "dgrad":
@@ -5129,6 +5211,21 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             D_dev = rt.alloc(D_t.nbytes)
             rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
             rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
+            # The folded forward's operands: the depth-stacked input and the
+            # transposed weights, rebuilt by ``pre_launch`` before every launch.
+            run_ptrs = (A_dev, B_dev, D_dev)
+            run_sizes = (A_t.nbytes, B_t.nbytes, D_t.nbytes)
+            pre_launch = None
+            fold_bufs = ()
+            if c1_fold:
+                xs_dev = rt.alloc(3 * A_t.nbytes)
+                wt_dev = rt.alloc(B_t.nbytes)
+                fold_bufs = (xs_dev, wt_dev)
+                pre_launch = _c1_fwd_passes(
+                    problem, A_dev, B_dev, xs_dev, wt_dev, A_t.nbytes, B_t.nbytes
+                )
+                run_ptrs = (xs_dev, wt_dev, D_dev)
+                run_sizes = (3 * A_t.nbytes, B_t.nbytes, D_t.nbytes)
 
             flop = float(problem.flops)
             bytes_xfer = float(A_t.nbytes + B_t.nbytes + D_t.nbytes)
@@ -5164,8 +5261,9 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                         case_dtype=case_dtype,
                         arch=arch,
                         rt=rt,
-                        ptrs=(A_dev, B_dev, D_dev),
-                        sizes=(A_t.nbytes, B_t.nbytes, D_t.nbytes),
+                        ptrs=run_ptrs,
+                        sizes=run_sizes,
+                        pre_launch=pre_launch,
                         stage2_kernels=stage2_kernels,
                         ref_out=ref_out,
                         D_t=D_t,
@@ -5179,7 +5277,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                     if failed:
                         overall_rc = 1
                     if stopped:
-                        for buf in (A_dev, B_dev, D_dev):
+                        for buf in (A_dev, B_dev, D_dev, *fold_bufs):
                             rt.free(buf)
                         return 1
                 candidates = []
@@ -5395,7 +5493,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # module end_case unloads.
             modules.end_case()
             _free_extras(rt, live_extras)
-            for buf in (A_dev, B_dev, D_dev):
+            for buf in (A_dev, B_dev, D_dev, *fold_bufs):
                 rt.free(buf)
             if ref_out is not None:
                 print(
@@ -5449,26 +5547,102 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
     return overall_rc
 
 
-def _launch_problem(direction, problem):
+def _c1_fwd_passes(problem, x_dev, w_dev, xs_dev, wt_dev, x_bytes, w_bytes):
+    """The two passes before the folded forward of a one-channel 3x3x3
+    ``problem``: the weight transpose ``w_dev -> wt_dev`` and the depth gather
+    ``x_dev -> xs_dev``. Returns a no-argument callable that launches both."""
+    from kernels.common.conv_dgrad_depth_fold import (
+        DEPTH_FOLD_BLOCK,
+        DgradDepthFoldSpec,
+        compile_depth_fold,
+        depth_fold_overlap_add_grid,
+        depth_fold_signature,
+        depth_fold_weights_grid,
+    )
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    def launcher(kind):
+        spec = DgradDepthFoldSpec(kind=kind, block_size=DEPTH_FOLD_BLOCK)
+        art = compile_depth_fold(kind)
+        return spec, KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=depth_fold_signature(spec),
+        )
+
+    pix = problem.Hi * problem.Wi
+    w_elems = problem.K * problem.Z * problem.Y * problem.X
+    w_spec, w_launcher = launcher("weights")
+    g_spec, g_launcher = launcher("gather")
+    block = (DEPTH_FOLD_BLOCK, 1, 1)
+    steps = [
+        w_launcher.bind(
+            {
+                "w_ptr": int(w_dev),
+                "wt_ptr": int(wt_dev),
+                "elems": w_elems,
+                "taps": problem.Z,
+                "yx": problem.Y * problem.X,
+                "w_bytes": w_bytes,
+                "wt_bytes": w_bytes,
+            },
+            config=LaunchConfig(
+                grid=depth_fold_weights_grid(w_spec, w_elems), block=block, stream=0
+            ),
+        ),
+        g_launcher.bind(
+            {
+                "x_ptr": int(x_dev),
+                "xs_ptr": int(xs_dev),
+                "pix": pix,
+                "depth": problem.Di,
+                "x_bytes": x_bytes,
+                "xs_bytes": 3 * x_bytes,
+            },
+            config=LaunchConfig(
+                grid=depth_fold_overlap_add_grid(g_spec, problem.N, problem.Di, pix),
+                block=block,
+                stream=0,
+            ),
+        ),
+    ]
+
+    def run():
+        for step in steps:
+            step()
+
+    return run
+
+
+def _launch_problem(direction, problem, *, depth_fold=False):
     """The problem the cached kernels of ``direction`` launch on for ``problem``.
 
     A forward or dgrad pass whose width folds into its channels runs folded
     (:func:`kernels.common.conv_implicit_gemm_dgrad.fold_width`) -- the same
     bytes in all three tensors, fewer and wider sub-GEMMs (dgrad) or
     vector-wide patch rows (fwd) -- exactly as ``dispatch.grouped_convolution``
-    launches it, so what is benchmarked here is what dispatch runs. Every
-    other problem (and wgrad) launches as it is.
+    launches it, so what is benchmarked here is what dispatch runs. With
+    ``depth_fold`` a pointwise 3-D problem runs as the 2-D problem of height
+    ``D * H`` in every direction (:func:`fold_depth`). Every other problem
+    (and wgrad's width) launches as it is.
     """
+    from kernels.common.conv_implicit_gemm_dgrad import fold_depth, fold_width
+
+    if depth_fold:
+        problem = fold_depth(problem)
     if direction not in ("fwd", "dgrad"):
         return problem
-    from kernels.common.conv_implicit_gemm_dgrad import fold_width
-
     return fold_width(problem)
 
 
 def _extras_bytes(extras) -> int:
     """Device bytes :func:`_extras_and_grid` allocated for one launch config."""
-    return int(extras.get("ws_bytes", 0)) + int(extras.get("sub_gemm_bytes", 0))
+    return (
+        int(extras.get("ws_bytes", 0))
+        + int(extras.get("sub_gemm_bytes", 0))
+        + int(extras.get("gps_bytes", 0))
+        + int(extras.get("zf_bytes", 0))
+    )
 
 
 def _fast_rank_candidates(
@@ -5493,8 +5667,13 @@ def _fast_rank_candidates(
     results,
     stop,
     u8,
+    pre_launch=None,
 ):
     """Rank one case's cached kernels with :mod:`benchmarks.common.batched_timing`.
+
+    ``pre_launch`` (a no-argument callable) runs before every launch of every
+    kernel, inside what is timed and verified: the passes that rebuild the
+    operands the kernels read (the depth-folded forward's gather).
 
     The probe times every kernel with one device drain per chunk instead of
     three per kernel, and only the best ``--fast-rank-finalists`` are timed
@@ -5566,9 +5745,11 @@ def _fast_rank_candidates(
     def _release(mine) -> None:
         for extras in mine:
             held["bytes"] -= _extras_bytes(extras)
-            for key in ("ws_ptr", "sub_gemm_buf"):
+            for key in ("ws_ptr", "sub_gemm_buf", "zf_flags"):
                 if key in extras:
                     rt.free(extras[key])
+            for buf in extras.get("gps_bufs", ()):
+                rt.free(buf)
 
     def make_run(i):
         ident, hsaco_path, meta, split_k = items[i]
@@ -5632,6 +5813,12 @@ def _fast_rank_candidates(
         owned[i] = mine
         held["bytes"] += sum(_extras_bytes(e) for e in mine)
         run, labels[i] = bound
+        if pre_launch is not None:
+
+            def run(run=run):
+                pre_launch()
+                run()
+
         return run
 
     def on_drop(i) -> None:
@@ -5684,6 +5871,7 @@ def _fast_rank_candidates(
         chunk=args.fast_rank_chunk,
         primer=args.fast_rank_primer,
         timing=args.timing,
+        names=lambda i: labels[i],
         on_probe=on_probe,
         on_finalist=on_finalist,
         on_drop=on_drop,
@@ -5727,9 +5915,11 @@ def _fast_rank_candidates(
 def _free_extras(rt, live_extras: list) -> None:
     """Free the device buffers :func:`_extras_and_grid` allocated, and forget them."""
     for extras in live_extras:
-        for key in ("ws_ptr", "sub_gemm_buf"):
+        for key in ("ws_ptr", "sub_gemm_buf", "zf_flags"):
             if key in extras:
                 rt.free(extras[key])
+        for buf in extras.get("gps_bufs", ()):
+            rt.free(buf)
     live_extras.clear()
 
 
@@ -5751,7 +5941,10 @@ def _widest_vector_sizes(candidates):
     its copies use where a synchronous one records its width caps, which its
     loader can narrow at build time, so the two do not compare. Default-epilogue
     kernels are dropped altogether where a kernel of the same kind can store
-    wider than 1 for this problem.
+    wider than 1 for this problem -- except the fp32-accumulating atomic
+    split-K wgrad kernels, whose partials go out one dword per atomic add
+    whatever the epilogue, so the wider cshuffle store buys them nothing, and
+    the geometries with no wider-storing (cshuffle) copy among the candidates.
     ``supports_problem`` has already dropped widths the problem cannot take,
     so the widest combination present in a kind is the problem's maximum;
     configurations that cannot reach it are dropped, and every configuration
@@ -5799,14 +5992,50 @@ def _widest_vector_sizes(candidates):
             ident.streamk_reduction,
         )
 
+    # An fp32 atomic split-K wgrad kernel adds its partials into dW one dword
+    # per atomic (there is no wider fp32 atomic add), so the cshuffle copy's
+    # wider c does not make its reduction cheaper; the default epilogue skips
+    # the LDS round trip and keeps its place.
+    def scalar_atomic_store(ident):
+        return (
+            ident.direction == "wgrad"
+            and ident.split_k > 1
+            and not ident.two_stage
+            and ident.dtype_d == "fp32"
+            and ident.streamk == "off"
+        )
+
+    # The rule only applies where the geometry has a wider-storing form: a
+    # tile whose cshuffle copy cannot be built (its C tile does not fit the
+    # LDS, e.g. 256 x 256) keeps its default-epilogue kernels, or no kernel of
+    # that geometry would ever run.
+    def geometry(ident):
+        return store_kind(ident) + (
+            ident.tile_m,
+            ident.tile_n,
+            ident.tile_k,
+            ident.warp_m,
+            ident.warp_n,
+            ident.warp_tile_m,
+            ident.warp_tile_n,
+        )
+
     widest_store = {}
+    wide_geometries = set()
     for ident, *_ in candidates:
         k = store_kind(ident)
         widest_store[k] = max(widest_store.get(k, 0), ident.vector_size_c)
+        if ident.epilogue != "default":
+            wide_geometries.add(geometry(ident))
     candidates = [
         c
         for c in candidates
-        if not (c[0].epilogue == "default" and widest_store[store_kind(c[0])] > 1)
+        if not (
+            c[0].epilogue == "default"
+            and widest_store[store_kind(c[0])] > 1
+            and geometry(c[0]) in wide_geometries
+            and not scalar_atomic_store(c[0])
+        )
     ]
 
     best = {}
@@ -5854,10 +6083,14 @@ def _signature_for_identity(ident, dtype):
             is_3d=ident.is_3d,
             two_stage=ident.two_stage,
             streamk=ident.streamk_reduction if ident.streamk != "off" else None,
+            zero_flag=getattr(ident, "zero_flag", False),
         )
     if ident.direction == "dgrad":
         return conv_args_signature(
-            storage_dtype(dtype), direction="dgrad", is_3d=ident.is_3d
+            storage_dtype(dtype),
+            direction="dgrad",
+            is_3d=ident.is_3d,
+            zero_flag=getattr(ident, "zero_flag", False),
         )
     return conv_args_signature(
         storage_dtype(dtype), is_3d=ident.is_3d, two_stage=ident.two_stage
@@ -6114,6 +6347,7 @@ def _split_k_degrees(
     ws_replicas: int = 0,
     include_resolved: bool = True,
     direction: str = "wgrad",
+    compute_dtype: "str | None" = None,
 ) -> tuple:
     """Split-K degrees to launch a wgrad split-K kernel with, largest first.
 
@@ -6169,6 +6403,7 @@ def _split_k_degrees(
                     ws_replicas=ws_replicas,
                     reduction="workspace" if two_stage else "atomic",
                     allow_unsplit=False,
+                    compute_dtype=compute_dtype,
                 ).split_k
             )
         except ValueError:
@@ -6205,10 +6440,34 @@ def _split_k_degrees(
 
         return fwd_split_k_workspace_nbytes(args_.gemm_m, problem.K, sk) <= _INT32_MAX
 
+    # A wgrad slice longer than the compute dtype's accumulation limit misses
+    # the verify bound (wgrad_accuracy_min_split_k), so shallower degrees are
+    # not launched.
+    floor = (
+        _wgrad_accuracy_floor(problem, arch, compute_dtype)
+        if direction == "wgrad" and compute_dtype
+        else 1
+    )
     return tuple(
         sk
         for sk in sorted(candidates, reverse=True)
-        if 1 < sk <= k_tiles and grid_groups * sk <= _MAX_GRID_DIM_Z and _fits(sk)
+        if max(2, floor) <= sk <= k_tiles
+        and grid_groups * sk <= _MAX_GRID_DIM_Z
+        and _fits(sk)
+    )
+
+
+def _wgrad_accuracy_floor(problem, arch: str, compute_dtype: str) -> int:
+    """Smallest wgrad split-K degree accurate for ``problem`` (1: any)."""
+    from rocke.core.arch.target import base_arch_from_target_id
+
+    from kernels.common.conv_implicit_gemm_wgrad import (
+        _wg_K,
+        wgrad_accuracy_min_split_k,
+    )
+
+    return wgrad_accuracy_min_split_k(
+        _wg_K(problem), base_arch_from_target_id(arch), compute_dtype
     )
 
 
@@ -6331,6 +6590,7 @@ def _runtime_split_ks(
         degrees=swept,
         ws_replicas=ident.ws_replicas,
         include_resolved=include_resolved,
+        compute_dtype=ident.dtype_a,
     )
 
 
@@ -6386,20 +6646,334 @@ def _wgrad_accumulates(ident) -> bool:
     non-split kernel stores dW, and two-stage and stream-K finish with a
     reduce that overwrites it, so each slice would erase the previous ones.
     """
-    return ident.split_k > 1 and not ident.two_stage and ident.streamk == "off"
+    return (
+        ident.split_k > 1
+        and not ident.two_stage
+        and ident.streamk == "off"
+        # The in-kernel clear zeroes dW on every launch, slices included.
+        and not getattr(ident, "zero_flag", False)
+    )
 
 
-def _cached_bind_batch(batch_chunks, direction, problem, ident, *rest):
+def _tf32_presplit_launch(
+    rt, compiled, KernelLauncher, LaunchConfig, arch, src, nbytes, group
+):
+    """``(run, ws, ws_bytes)``: the TF32 global pre-split pre-pass of the fp32
+    buffer ``src`` (``nbytes``) into a fresh workspace image ``ws`` read in
+    chunks of ``group``. The pre-pass is shape-generic (the element count is a
+    kernarg) and compiled once per (group, vec) in a run, like Stage 2."""
+    from rocke import compile_kernel
+    from kernels.common.conv_tf32_presplit import (
+        build_conv_tf32_presplit,
+        tf32_presplit_grid,
+        tf32_presplit_image_nbytes,
+        tf32_presplit_signature,
+        tf32_presplit_spec_for,
+    )
+
+    elems = nbytes // 4
+    spec = tf32_presplit_spec_for(elems, group)
+    key = ("tf32_presplit", spec.group, spec.vec)
+    if key not in compiled:
+        art = compile_kernel(build_conv_tf32_presplit(spec, arch=arch), arch=arch)
+        compiled[key] = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=tf32_presplit_signature(spec),
+        )
+    ws_bytes = tf32_presplit_image_nbytes(elems)
+    if ws_bytes > _INT32_MAX:
+        raise ValueError(f"TF32 pre-split image of {ws_bytes} bytes exceeds i32")
+    ws = rt.alloc(ws_bytes)
+    run = compiled[key].bind(
+        {
+            "x_ptr": src,
+            "ws_ptr": ws,
+            "elems": elems,
+            "x_bytes": nbytes,
+            "ws_bytes": ws_bytes,
+        },
+        config=LaunchConfig(
+            grid=tf32_presplit_grid(spec, elems),
+            block=(spec.block_size, 1, 1),
+            stream=0,
+        ),
+    )
+    return run, ws, ws_bytes
+
+
+def _halo_pad_launch(
+    rt, compiled, KernelLauncher, LaunchConfig, arch, problem, src, nbytes, group
+):
+    """``(run, ws, ws_bytes)``: the zero-halo pre-pass of the fp32 X buffer
+    ``src`` of ``problem`` (``group`` > 0: also BF16x3 pre-split in chunks of
+    ``group``) into a fresh workspace image the wgrad ``x_halo_image`` kernel
+    reads on :func:`halo_problem`. Compiled once per (group, vec) in a run."""
+    from rocke import compile_kernel
+    from kernels.common.conv_tf32_presplit import (
+        build_conv_halo_pad,
+        halo_image_nbytes,
+        halo_pad_launch_values,
+        halo_pad_problem_grid,
+        halo_pad_signature,
+        halo_pad_spec_for,
+    )
+
+    spec = halo_pad_spec_for(problem.C, group)
+    key = ("halo_pad", spec.group, spec.vec)
+    if key not in compiled:
+        art = compile_kernel(build_conv_halo_pad(spec, arch=arch), arch=arch)
+        compiled[key] = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=halo_pad_signature(spec),
+        )
+    ws_bytes = halo_image_nbytes(problem)
+    if ws_bytes > _INT32_MAX:
+        raise ValueError(f"halo image of {ws_bytes} bytes exceeds i32")
+    ws = rt.alloc(ws_bytes)
+    run = compiled[key].bind(
+        halo_pad_launch_values(problem, src, ws, nbytes, ws_bytes),
+        config=LaunchConfig(
+            grid=halo_pad_problem_grid(problem),
+            block=(spec.block_size, 1, 1),
+            stream=0,
+        ),
+    )
+    return run, ws, ws_bytes
+
+
+def _halo_image(problem, ws, ws_bytes, group):
+    """The :class:`HaloImage` of ``problem``'s X held in the pre-pass workspace
+    ``ws`` (``ValueError`` if its size is not the haloed image's)."""
+    from kernels.common.conv_tf32_presplit import HaloImage
+
+    return HaloImage.plan(problem, ws, ws_bytes, group)
+
+
+def _cached_bind_halo_chunks(chunks, problem, ident, groups, flags, ptrs, sizes, rest):
+    """:func:`_cached_bind_gps` of an ``x_halo_image`` binary whose haloed X
+    image does not fit the kernels' i32 operand addressing as a whole: one
+    halo pre-pass and one launch per batch slice, the launches adding into the
+    dW the first one zeroes (so only an accumulating binary is offered)."""
+    from kernels.common.conv_tf32_presplit import halo_problem
+
+    meta, rt, launcher, case_dtype, split_k, _p, _s, arch, compiled = rest[:9]
+    KernelLauncher, LaunchConfig, live_extras = rest[9:12]
+    if not _wgrad_accumulates(ident) or flags[0]:
+        print(
+            f"  [skip] {ident.label()}: a wgrad problem split into "
+            f"{len(chunks)} batch slices needs a kernel that accumulates into dW "
+            f"and reads dY as is",
+            flush=True,
+        )
+        return None
+    a_image, b_image = sizes[0] // problem.N, sizes[1] // problem.N
+    bufs = []
+    live_extras.append({"gps_bufs": bufs})
+    runs, label = [], None
+    for n0, n in chunks:
+        pn = dc_replace(problem, N=n)
+        try:
+            run_h, ws, ws_bytes = _halo_pad_launch(
+                rt,
+                compiled,
+                KernelLauncher,
+                LaunchConfig,
+                arch,
+                pn,
+                ptrs[1] + n0 * b_image,
+                n * b_image,
+                (groups[1] or 0) if flags[1] else 0,
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        bufs.append(ws)
+        bound = _cached_bind(
+            "wgrad",
+            halo_problem(pn),
+            ident,
+            meta,
+            rt,
+            launcher,
+            case_dtype,
+            split_k,
+            (ptrs[0] + n0 * a_image, ws, ptrs[2]),
+            (n * a_image, ws_bytes, sizes[2]),
+            *rest[7:],
+            zero_dw=n0 == 0,
+            halo=_halo_image(pn, ws, ws_bytes, (groups[1] or 0) if flags[1] else 0),
+        )
+        if bound is None:
+            return None
+        runs.append((run_h, bound[0]))
+        label = bound[1]
+
+    def run(runs=tuple(runs)):
+        for pre, conv in runs:
+            pre()
+            conv()
+
+    return run, label
+
+
+def _cached_bind_gps(batch_chunks, direction, problem, ident, *rest):
+    """:func:`_cached_bind_batch` of a binary that reads TF32 global pre-split
+    operands (``tf32_global_presplit_{a,b}``; A / B are the kernarg slots 0 / 1:
+    fwd X / W, dgrad dY / W, wgrad dY / X).
+
+    Each pre-split operand is split into a workspace image by the
+    conv_tf32_presplit pre-pass (its chunk width is the binary's load width
+    for that operand), the binary is bound on the images, and ``run`` issues
+    the pre-passes and then the binary: the pre-pass is part of the op's time
+    and of what ``--verify`` checks. An image of the weights could be cached
+    across calls in real use; here every image is rebuilt and timed every launch.
+    """
+    meta, rt, launcher, case_dtype, split_k, ptrs, sizes, arch, compiled = rest[:9]
+    KernelLauncher, LaunchConfig, live_extras = rest[9:12]
+    flags = (ident.tf32_global_presplit_a, ident.tf32_global_presplit_b)
+    halo = bool(getattr(ident, "x_halo_image", False))
+    from kernels.common.conv_tf32_presplit import tf32_presplit_identity_groups
+
+    groups = tf32_presplit_identity_groups(ident) if any(flags) else (None, None)
+    pre, bufs, total = [], [], 0
+    halo_image = None
+    new_ptrs = list(ptrs)
+    new_sizes = tuple(sizes)
+    kproblem = problem
+    extras = {"gps_bufs": bufs}
+    live_extras.append(extras)
+    if halo:
+        # X (B) goes through the halo pre-pass (pre-splitting on the way when
+        # B is a pre-split operand); the kernel runs on the haloed problem.
+        from kernels.common.conv_tf32_presplit import halo_problem
+
+        if direction != "wgrad" or (sizes[1] // 4) % problem.C:
+            print(f"  [skip] {ident.label()}: no halo image of X", flush=True)
+            return None
+        try:
+            # The image is larger than X, so slice on its own size.
+            chunks = _batch_chunks(direction, halo_problem(problem), case_dtype)
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        if len(chunks) > 1:
+            return _cached_bind_halo_chunks(
+                chunks, problem, ident, groups, flags, ptrs, sizes, rest
+            )
+        try:
+            run_h, ws, ws_bytes = _halo_pad_launch(
+                rt,
+                compiled,
+                KernelLauncher,
+                LaunchConfig,
+                arch,
+                problem,
+                ptrs[1],
+                sizes[1],
+                (groups[1] or 0) if flags[1] else 0,
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        bufs.append(ws)
+        total += ws_bytes
+        extras["gps_bytes"] = total
+        pre.append(run_h)
+        new_ptrs[1] = ws
+        new_sizes = (sizes[0], ws_bytes, sizes[2])
+        kproblem = halo_problem(problem)
+        try:
+            halo_image = _halo_image(
+                problem, ws, ws_bytes, (groups[1] or 0) if flags[1] else 0
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+    for i in (0, 1):
+        if not flags[i] or (halo and i == 1):
+            continue
+        if not groups[i] or (sizes[i] // 4) % groups[i]:
+            print(
+                f"  [skip] {ident.label()}: no pre-split image of operand "
+                f"{'AB'[i]} for load width {groups[i]}",
+                flush=True,
+            )
+            return None
+        try:
+            run_i, ws, ws_bytes = _tf32_presplit_launch(
+                rt,
+                compiled,
+                KernelLauncher,
+                LaunchConfig,
+                arch,
+                ptrs[i],
+                sizes[i],
+                groups[i],
+            )
+        except ValueError as e:
+            print(f"  [skip] {ident.label()}: {e}", flush=True)
+            return None
+        bufs.append(ws)
+        total += ws_bytes
+        extras["gps_bytes"] = total
+        pre.append(run_i)
+        new_ptrs[i] = ws
+    bound = _cached_bind_batch(
+        batch_chunks,
+        direction,
+        kproblem,
+        ident,
+        meta,
+        rt,
+        launcher,
+        case_dtype,
+        split_k,
+        tuple(new_ptrs),
+        new_sizes,
+        *rest[7:],
+        _gps_done=True,
+        halo=halo_image,
+    )
+    if bound is None:
+        return None
+    conv_run, label = bound
+
+    def run(pre=tuple(pre), conv_run=conv_run):
+        for launch in pre:
+            launch()
+        conv_run()
+
+    return run, label
+
+
+def _cached_bind_batch(
+    batch_chunks,
+    direction,
+    problem,
+    ident,
+    *rest,
+    _gps_done: bool = False,
+    halo=None,
+):
     """:func:`_cached_bind` over the batch slices of :func:`_batch_chunks`.
 
     ``rest`` is the rest of :func:`_cached_bind`'s arguments. One slice binds
     the problem as is; several bind one launch each -- the A and D operands
     (the activations; B is the weights) offset to the slice's first image --
-    and ``run`` issues them in order.
+    and ``run`` issues them in order. A binary of any direction on TF32
+    global pre-split operands goes through :func:`_cached_bind_gps` first.
     """
+    if not _gps_done and (
+        getattr(ident, "tf32_global_presplit_a", False)
+        or getattr(ident, "tf32_global_presplit_b", False)
+        or getattr(ident, "x_halo_image", False)
+    ):
+        return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:
-        return _cached_bind(direction, problem, ident, *rest)
-    (meta, rt, launcher, case_dtype, split_k, ptrs, sizes, *tail) = rest
+        return _cached_bind(direction, problem, ident, *rest, halo=halo)
+    meta, rt, launcher, case_dtype, split_k, ptrs, sizes, *tail = rest
     runs = []
     if direction == "wgrad":
         # A (dY) and B (X) are the activations, D (dW) the reduction target:
@@ -6449,6 +7023,42 @@ def _cached_bind_batch(batch_chunks, direction, problem, ident, *rest):
     return run, bound[1]
 
 
+def _wgrad_launch_contract_reason(direction, problem, ident, ptrs, sizes, halo):
+    """Why the wgrad binary ``ident`` must not launch ``problem`` on these
+    buffers, or None. The launch-time half of two contracts the kernels rest on:
+
+    * ``uniform_k_decode``: a K tile spans at most one output row, so the
+      launched Wo must be at least ``tile_k`` (the binary takes the extents as
+      kernargs; the spec check only saw the problem it was built for).
+    * ``x_halo_image``: the loader drops its bounds masks, so X must be the
+      halo image the launch plan built for this problem (``halo``), on the
+      haloed problem, as many bytes as that image.
+    """
+    if direction != "wgrad" or getattr(ident, "is_direct", False):
+        return None
+    from kernels.common.conv_implicit_gemm_wgrad import (
+        wgrad_uniform_k_decode_problem_reason,
+    )
+
+    if ident.uniform_k_decode:
+        why = wgrad_uniform_k_decode_problem_reason(ident.tile_k, problem)
+        if why is not None:
+            return why
+    if getattr(ident, "x_halo_image", False):
+        if halo is None:
+            return (
+                "x_halo_image reads X without bounds masks and needs the halo "
+                "image the launch plan builds (no HaloImage given)"
+            )
+        try:
+            halo.check_launch(problem, ptrs[1], sizes[1], ident)
+        except ValueError as e:
+            return str(e)
+    elif halo is not None:
+        return "a halo image was given to a kernel that does not read one"
+    return None
+
+
 def _cached_bind(
     direction,
     problem,
@@ -6466,8 +7076,14 @@ def _cached_bind(
     LaunchConfig,
     live_extras: list,
     zero_dw: bool = True,
+    halo=None,
 ):
     """``(run, label)`` of a cached (non-stream-K) binary at ``split_k``.
+
+    ``halo`` is the :class:`kernels.common.conv_tf32_presplit.HaloImage` the
+    X operand of an ``x_halo_image`` binary must be: that binary has no bounds
+    mask on its X loads, so it is refused without one, and the problem and
+    buffer launched are checked against it.
 
     ``zero_dw=False`` leaves out the dW clear of the packed-atomic split-K
     wgrad launch: the later batch slices of a sliced wgrad problem add into
@@ -6483,6 +7099,10 @@ def _cached_bind(
 
     from benchmarks.common.kernel_sweep import _launch_values_for
 
+    why = _wgrad_launch_contract_reason(direction, problem, ident, ptrs, sizes, halo)
+    if why is not None:
+        print(f"  [skip] {ident.label()}: {why}", flush=True)
+        return None
     try:
         extras, grid = _extras_and_grid(
             direction, problem, ident, rt, case_dtype, split_k=split_k
@@ -6517,6 +7137,27 @@ def _cached_bind(
         cluster=cluster,
     )
     run = launcher.bind(values, config=cfg)
+    if "zf_flags" in extras:
+        # In-kernel dW / dX clear: no memset. Every launch passes a token that
+        # differs from the previous launch's on these ready words, so two
+        # pre-packed launches alternate (zero_flag_tokens).
+        from rocke.runtime.hip_module import _stream_is_capturing
+
+        zf_buffer = extras["zf_buffer"]
+        runs = [
+            launcher.bind(dict(values, **t), config=cfg) for t in zf_buffer.tokens(2)
+        ]
+        flip = [0]
+        zf_stream = resolve_stream(cfg.stream)
+
+        def run(runs=runs, flip=flip, zf_buffer=zf_buffer, zf_stream=zf_stream):
+            # Two pre-packed launches alternate their tokens, so consecutive
+            # launches on the ready words always differ. A captured replay or
+            # a second stream would break that: refuse (ZeroFlagBuffer).
+            zf_buffer.check_launch(zf_stream, _stream_is_capturing(zf_stream))
+            runs[flip[0]]()
+            flip[0] ^= 1
+
     # The stream ``bind`` resolved ``cfg.stream`` to, so a zeroing step below
     # queues ahead of this kernel's launches rather than draining for them.
     stream = resolve_stream(cfg.stream)
@@ -6526,6 +7167,7 @@ def _cached_bind(
         and ident.split_k > 1
         and not ident.two_stage
         and ident.streamk == "off"
+        and "zf_flags" not in extras
     ):
         # The packed-atomic split-K epilogue accumulates into dW, so every
         # launch needs dW zeroed first -- part of the algorithm's cost, as the
@@ -6578,7 +7220,7 @@ def _cached_bind(
         # The cluster form folds in-kernel and has no Stage 2.
         s2_launcher, s2_values, s2_cfg = _fwd_stage2(
             problem,
-            case_dtype,
+            ident.dtype_d,
             arch,
             stage2_kernels,
             KernelLauncher,
@@ -6699,6 +7341,30 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             -(-sg.gemm_m // ident.tile_m) * -(-sg.gemm_n // ident.tile_n)
             for sg in sub_gemms
         )
+        if getattr(ident, "zero_flag", False):
+            # The in-kernel dX clear covers what the records store, so the
+            # records must store every dX pixel (else the memset kernel runs).
+            from builders.common.convolution_backward_data import _dx_fully_written
+            from kernels.common.conv_implicit_gemm_dgrad import (
+                dgrad_zero_flag_workspace_nbytes,
+            )
+            from kernels.common.conv_implicit_gemm_wgrad import ZeroFlagBuffer
+
+            if not _dx_fully_written(problem, sub_gemms, False):
+                raise ValueError(
+                    "zero_flag: the tilde records leave dX pixels unwritten "
+                    "(a strided filter misses a residue); needs the memset"
+                )
+            # The ready words: never cleared, by contract; filled with a
+            # pattern once so a launch cannot lean on zeros.
+            zf_bytes = dgrad_zero_flag_workspace_nbytes(
+                sub_gemms, ident.tile_m, ident.tile_n, problem.groups
+            )
+            zf = rt.alloc(zf_bytes)
+            rt.memset(zf, 0xA5, zf_bytes)
+            extras["zf_flags"] = zf
+            extras["zf_bytes"] = zf_bytes
+            extras["zf_buffer"] = ZeroFlagBuffer(zf, zf_bytes, zf_bytes)
         # The flat tile count is per group; the kernel reads its conv group
         # from blockIdx.y, as in the dispatcher's _dgrad_grid.
         return extras, (blocks, max(1, problem.groups), max(1, ident.split_k))
@@ -6722,6 +7388,22 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             rt.memset(ws, 0, ws_bytes)
             extras["ws_ptr"] = ws
             extras["ws_bytes"] = ws_bytes
+        if getattr(ident, "zero_flag", False):
+            # The in-kernel clear's ready words. Never cleared, by contract;
+            # filled with a pattern once so a launch cannot lean on zeros.
+            from kernels.common.conv_implicit_gemm_wgrad import (
+                ZeroFlagBuffer,
+                wgrad_zero_flag_workspace_nbytes,
+            )
+
+            zf_bytes = wgrad_zero_flag_workspace_nbytes(
+                problem, ident.tile_m, ident.tile_n
+            )
+            zf = rt.alloc(zf_bytes)
+            rt.memset(zf, 0xA5, zf_bytes)
+            extras["zf_flags"] = zf
+            extras["zf_bytes"] = zf_bytes
+            extras["zf_buffer"] = ZeroFlagBuffer(zf, zf_bytes, zf_bytes)
         return extras, _grid_for(direction, problem, ident, split_k)
 
     if ident.two_stage:

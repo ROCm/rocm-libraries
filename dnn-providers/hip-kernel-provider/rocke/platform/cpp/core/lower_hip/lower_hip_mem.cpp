@@ -890,10 +890,17 @@ static rocke_status_t _op_memref_global_flag_wait_eq(rocke_h_lowerer_t* lw, cons
         return rocke_h_fail(lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_eq: too few operands");
     }
     scp = hip_sync_attr(lw, op, "scope", k_hip_sync_scopes);
+    const char* ord = rocke_attr_get_str(&op->attrs, "ordering");
+    if(!ord)
+        ord = "acquire";
+    else if(strcmp(ord, "acquire") != 0 && strcmp(ord, "monotonic") != 0)
+        return rocke_h_fail(
+            lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_eq: unknown ordering '%s'", ord);
     rocke_h_emitf(lw,
-                  "while (__hip_atomic_load(&%s[%s], __ATOMIC_ACQUIRE, %s) != %s) {}",
+                  "while (__hip_atomic_load(&%s[%s], %s, %s) != %s) {}",
                   rocke_h_name(lw, op->operands[0]),
                   rocke_h_name(lw, op->operands[1]),
+                  hip_atomic_order(ord),
                   hip_memory_scope(scp),
                   rocke_h_name(lw, op->operands[2]));
     return lw->status;
@@ -1698,7 +1705,7 @@ static rocke_status_t _op_tile_buffer_store_vN_f32(rocke_h_lowerer_t* lw, const 
 {
     rocke_value_t *rsrc, *voffset, *soffset, *val;
     const char *vname, *b_suffix, *tmp;
-    int64_t dwords;
+    int64_t dwords, cp;
     if(!rocke_h_live(lw))
         return lw->status;
     if(op->num_operands < 4)
@@ -1708,27 +1715,29 @@ static rocke_status_t _op_tile_buffer_store_vN_f32(rocke_h_lowerer_t* lw, const 
     soffset = op->operands[2];
     val = op->operands[3];
     dwords = mem_attr_int(op, "dwords", 0);
+    cp = mem_attr_int(op, "cachepolicy", 0);
     vname = rocke_h_name(lw, val);
     tmp = rocke_arena_printf(&lw->b->arena, "_ub32_%s", vname);
     if(dwords == 1)
     {
         rocke_h_emitf(lw,
                       "unsigned int %s = 0; __builtin_memcpy(&%s, &%s, 4); "
-                      "__builtin_amdgcn_raw_buffer_store_b32(%s, %s, %s, %s, 0);",
+                      "__builtin_amdgcn_raw_buffer_store_b32(%s, %s, %s, %s, %lld);",
                       tmp,
                       tmp,
                       vname,
                       tmp,
                       rocke_h_name(lw, rsrc),
                       rocke_h_name(lw, voffset),
-                      rocke_h_name(lw, soffset));
+                      rocke_h_name(lw, soffset),
+                      (long long)cp);
     }
     else if(dwords == 2 || dwords == 4)
     {
         b_suffix = (dwords == 2) ? "_b64" : "_b128";
         rocke_h_emitf(lw,
                       "i32x%lld %s; __builtin_memcpy(&%s, &%s, %lld); "
-                      "__builtin_amdgcn_raw_buffer_store%s(%s, %s, %s, %s, 0);",
+                      "__builtin_amdgcn_raw_buffer_store%s(%s, %s, %s, %s, %lld);",
                       (long long)dwords,
                       tmp,
                       tmp,
@@ -1738,7 +1747,8 @@ static rocke_status_t _op_tile_buffer_store_vN_f32(rocke_h_lowerer_t* lw, const 
                       tmp,
                       rocke_h_name(lw, rsrc),
                       rocke_h_name(lw, voffset),
-                      rocke_h_name(lw, soffset));
+                      rocke_h_name(lw, soffset),
+                      (long long)cp);
     }
     else
     {

@@ -322,6 +322,12 @@ static void op_memref_global_flag_wait_eq(rocke_lower_t* L, const rocke_op_t* op
     const rocke_value_t* expect = op->operands[2];
     rocke_ll_require_global_header_ptr(L, "global_flag_wait_eq", ptr, "ptr");
     const char* scope = ll_sync_attr(L, op, "scope", k_ll_sync_scopes);
+    const char* ordering = rocke_attr_get_str(&op->attrs, "ordering");
+    if(!ordering)
+        ordering = "acquire";
+    else if(strcmp(ordering, "acquire") != 0 && strcmp(ordering, "monotonic") != 0)
+        rocke_ll_fail(
+            L, ROCKE_ERR_VALUE, "memref.global_flag_wait_eq: unknown ordering '%s'", ordering);
     const char* gep = rocke_ll_fresh(L, "gep");
     rocke_ll_block_t* cur = rocke_ll_current(L);
     rocke_ll_block_t* spin;
@@ -343,10 +349,11 @@ static void op_memref_global_flag_wait_eq(rocke_lower_t* L, const rocke_op_t* op
     hit = rocke_ll_fresh(L, "flag.hit");
     rocke_ll_block_emitf(L,
                          spin,
-                         "  %s = load atomic i32, ptr addrspace(1) %s%s acquire, align 4",
+                         "  %s = load atomic i32, ptr addrspace(1) %s%s %s, align 4",
                          val,
                          gep,
-                         ll_syncscope(L, scope));
+                         ll_syncscope(L, scope),
+                         ordering);
     rocke_ll_block_emitf(
         L, spin, "  %s = icmp eq i32 %s, %s", hit, val, rocke_ll_operand(L, expect));
     done = rocke_ll_new_block(L, "flag.done");
@@ -1600,6 +1607,7 @@ static void op_tile_buffer_store_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
     const rocke_value_t* soffset = op->operands[2];
     const rocke_value_t* val = op->operands[3];
     int64_t dwords = ll_attr_int(op, "dwords", 0);
+    const long long cp = (long long)ll_attr_int(op, "cachepolicy", 0);
     if(dwords == 1)
     {
         const char* scalar;
@@ -1613,11 +1621,12 @@ static void op_tile_buffer_store_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
         rocke_ll_emitf(L, "  %s = bitcast float %s to i32", bc, scalar);
         rocke_ll_emitf(L,
                        "  call void @llvm.amdgcn.raw.ptr.buffer.store.i32("
-                       "i32 %s, ptr addrspace(8) %s, i32 %s, i32 %s, i32 0)",
+                       "i32 %s, ptr addrspace(8) %s, i32 %s, i32 %s, i32 %lld)",
                        bc,
                        rocke_ll_operand(L, rsrc),
                        rocke_ll_operand(L, voffset),
-                       rocke_ll_operand(L, soffset));
+                       rocke_ll_operand(L, soffset),
+                       cp);
     }
     else
     {
@@ -1634,13 +1643,14 @@ static void op_tile_buffer_store_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
                        (long long)dwords);
         rocke_ll_emitf(L,
                        "  call void @llvm.amdgcn.raw.ptr.buffer.store.v%lldi32("
-                       "<%lld x i32> %s, ptr addrspace(8) %s, i32 %s, i32 %s, i32 0)",
+                       "<%lld x i32> %s, ptr addrspace(8) %s, i32 %s, i32 %s, i32 %lld)",
                        (long long)dwords,
                        (long long)dwords,
                        bc,
                        rocke_ll_operand(L, rsrc),
                        rocke_ll_operand(L, voffset),
-                       rocke_ll_operand(L, soffset));
+                       rocke_ll_operand(L, soffset),
+                       cp);
     }
 }
 

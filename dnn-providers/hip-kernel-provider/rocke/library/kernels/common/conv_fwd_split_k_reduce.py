@@ -62,10 +62,16 @@ class FwdSplitKReduceSpec:
     def validate(self) -> None:
         if self.vec not in (1, 2, 4):
             raise ValueError(f"vec must be 1, 2 or 4 (got {self.vec})")
-        if self.dtype_d not in ("fp16", "bf16"):
-            raise ValueError(f"dtype_d must be fp16 or bf16 (got {self.dtype_d})")
+        if self.dtype_d not in ("fp16", "bf16", "fp32"):
+            raise ValueError(f"dtype_d must be fp16, bf16 or fp32 (got {self.dtype_d})")
         if self.degree < 0:
             raise ValueError(f"degree must be >= 0 (got {self.degree})")
+
+
+def _d_ir_type(dtype_d: str):
+    """IR type of the output: fp32 here, the 16-bit I/O types via
+    ``io_ir_type``."""
+    return F32 if dtype_d == "fp32" else io_ir_type(dtype_d)
 
 
 def build_conv_fwd_split_k_reduce(
@@ -81,7 +87,7 @@ def build_conv_fwd_split_k_reduce(
     )
     d_ptr = b.param(
         "d_ptr",
-        PtrType(io_ir_type(spec.dtype_d), "global"),
+        PtrType(_d_ir_type(spec.dtype_d), "global"),
         noalias=True,
         writeonly=True,
         align=16,
@@ -120,7 +126,13 @@ def build_conv_fwd_split_k_reduce(
                 parts = _load(b.add(b.mul(s, elems), idx))
                 b.scf_yield(*[b.fadd(a, p) for a, p in zip(accs, parts)])
             total = list(loop.results)
-        if vec == 1:
+        if spec.dtype_d == "fp32":
+            # The fold is already in the output dtype: store it as is.
+            if vec == 1:
+                b.global_store(d_ptr, idx, total[0])
+            else:
+                b.global_store_vN(d_ptr, idx, b.vec_pack(total, F32), vec)
+        elif vec == 1:
             store_scalar_from_f32(b, d_ptr, idx, total[0], dtype=spec.dtype_d)
         else:
             b.global_store_vN(
