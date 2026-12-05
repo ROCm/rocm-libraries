@@ -29,6 +29,8 @@
     "cpw",
     "npw",
     "slots",
-    "geom_rank"
+    "geom_rank",
+    "reg_chunks",
+    "recompute_stats"
   ]
 }

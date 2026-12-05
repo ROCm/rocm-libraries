@@ -89,6 +89,8 @@ inline OrderFeatures
                            instance.cpw,
                            instance.npw,
                            instance.slots,
+                           instance.regChunks,
+                           instance.recomputeStats,
                            static_cast<int64_t>(plan.steps.size()),
                            gridMain,
                            gridFirst,

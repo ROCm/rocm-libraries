@@ -94,6 +94,14 @@
     {
       "name": "geom_rank",
       "type": "int"
+    },
+    {
+      "name": "reg_chunks",
+      "type": "int"
+    },
+    {
+      "name": "recompute_stats",
+      "type": "int"
     }
   ]
 }

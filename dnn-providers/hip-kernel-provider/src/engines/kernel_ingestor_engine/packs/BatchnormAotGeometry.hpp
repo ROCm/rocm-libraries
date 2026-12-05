@@ -164,6 +164,11 @@ struct Instance
     /// the plan a kernel always ran. Only a split, NHWC (not fused) or read-once primary has
     /// more than one; helpers are rank 0. The compiled code is the same at every rank.
     int64_t geomRank = 0;
+    /// Backward family only: the register-cached single-pass kernel (each thread holds this
+    /// many vector chunks of the CTA's channel; 0 = the loop kernel), and the fused kernel that
+    /// computes the channel's statistics itself (no saved statistics, one launch).
+    int64_t regChunks = 0;
+    int64_t recomputeStats = 0;
 
     /// Every field: what tells two catalog instances of one pack apart (the adapter's spec
     /// less instance_id, which is a digest of the same fields, and the geometry rank).
@@ -189,7 +194,9 @@ struct Instance
                                cpw,
                                npw,
                                slots,
-                               geomRank);
+                               geomRank,
+                               regChunks,
+                               recomputeStats);
     }
 
     bool operator==(const Instance& other) const
@@ -203,7 +210,7 @@ struct Instance
 };
 
 /// The geometry fields, in KMD order (the adapter's GEOMETRY_FIELDS).
-inline constexpr std::array<std::string_view, 14> GEOMETRY_FIELDS{"block_size",
+inline constexpr std::array<std::string_view, 16> GEOMETRY_FIELDS{"block_size",
                                                                   "vec",
                                                                   "channels_per_block",
                                                                   "n_groups",
@@ -216,11 +223,13 @@ inline constexpr std::array<std::string_view, 14> GEOMETRY_FIELDS{"block_size",
                                                                   "cpw",
                                                                   "npw",
                                                                   "slots",
-                                                                  "geom_rank"};
+                                                                  "geom_rank",
+                                                                  "reg_chunks",
+                                                                  "recompute_stats"};
 
 inline int64_t* geometryField(Instance& instance, size_t index)
 {
-    std::array<int64_t*, 14> fields{&instance.blockSize,
+    std::array<int64_t*, 16> fields{&instance.blockSize,
                                     &instance.vec,
                                     &instance.channelsPerBlock,
                                     &instance.nGroups,
@@ -233,7 +242,9 @@ inline int64_t* geometryField(Instance& instance, size_t index)
                                     &instance.cpw,
                                     &instance.npw,
                                     &instance.slots,
-                                    &instance.geomRank};
+                                    &instance.geomRank,
+                                    &instance.regChunks,
+                                    &instance.recomputeStats};
     return fields[index];
 }
 
@@ -314,11 +325,14 @@ inline uint32_t familyGeometryMask(Family family)
     constexpr uint32_t NPW = 1U << 11U;
     constexpr uint32_t SLOTS = 1U << 12U;
     constexpr uint32_t RANK = 1U << 13U;
+    constexpr uint32_t CHUNKS = 1U << 14U;
+    constexpr uint32_t RS = 1U << 15U;
     switch(family)
     {
     case Family::DYN:
-    case Family::BWD:
         return BLOCK | VEC | CPB | NG | FR;
+    case Family::BWD:
+        return BLOCK | VEC | CPB | NG | FR | CHUNKS | RS;
     case Family::FLAT:
         return BLOCK | VEC | UNROLL | ALIGNED;
     case Family::SPLIT:
@@ -417,6 +431,10 @@ inline std::string instanceError(const Instance& instance, Op op, const Target& 
        || (instance.aligned != 0 && instance.aligned != 1))
     {
         return "fast_reduce and aligned are 0 or 1";
+    }
+    if((instance.recomputeStats != 0 && instance.recomputeStats != 1) || instance.regChunks < 0)
+    {
+        return "recompute_stats is 0 or 1 and reg_chunks is not negative";
     }
     if(instance.geomRank < 0 || instance.geomRank >= GEOM_RANKS)
     {
@@ -1002,6 +1020,20 @@ inline const std::vector<std::string_view>& argOrder(Family family, Mode mode, R
     }
 }
 
+/// The kernel arguments of @p instance in ABI order (the adapter's arg_order): those of its kind,
+/// or, for the fused-statistics backward kernel, no Mean / InvStd and the statistics epsilon
+/// after W (ARG_ORDER_FUSED_STATS).
+inline const std::vector<std::string_view>& argOrder(const Instance& instance)
+{
+    static const std::vector<std::string_view> s_fusedStats{
+        "X", "dY", "Scale", "dX", "dScale", "dBias", "N", "C", "H", "W", "eps"};
+    if(instance.family == Family::BWD && instance.recomputeStats != 0)
+    {
+        return s_fusedStats;
+    }
+    return argOrder(instance.family, instance.mode, instance.role);
+}
+
 /// Whether ABI argument @p name is a device pointer (else a 4-byte i32 or f32 value).
 inline bool isPointerArgument(std::string_view name)
 {
@@ -1057,11 +1089,14 @@ inline std::optional<Instance> reduceHelper(const Instance& instance)
 
 /// The training kernels (launch order) of the statistics pre-pass of backward instance
 /// @p instance of engine @p op (stats_helpers): its training twin, same geometry, same-dtype
-/// X stream. Empty for anything but a backward primary.
+/// X stream. Empty for anything but a backward primary, and for the fused and register-cached
+/// backward kernels (the fused one computes its statistics itself, the register-cached one has
+/// no training twin).
 inline std::vector<Instance> statsHelpers(const Instance& instance, Op op)
 {
     if(op != Op::BWD || instance.mode != Mode::BWD || instance.helper != 0
-       || instance.role == Role::REDUCE)
+       || instance.role == Role::REDUCE || instance.regChunks != 0
+       || instance.recomputeStats != 0)
     {
         return {};
     }
@@ -1671,7 +1706,7 @@ inline std::optional<Step> makeStep(const Instance& instance,
         return std::nullopt;
     }
     Step step{instance, *label, grid, block, {}};
-    for(const auto name : argOrder(instance.family, instance.mode, instance.role))
+    for(const auto name : argOrder(instance))
     {
         const auto it = std::find_if(
             values.begin(), values.end(), [name](const Arg& arg) { return arg.name == name; });
@@ -1706,6 +1741,10 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
     case Family::DYN:
     case Family::BWD:
         // The dispatcher candidate's capability relations; its spec is the instance's.
+        if(instance.recomputeStats != 0 && problem.saved)
+        {
+            return {{}, "fused statistics kernel serves requests without saved statistics"};
+        }
         if(c % instance.channelsPerBlock != 0)
         {
             return {{}, "c not a multiple of channels_per_block"};
@@ -1714,14 +1753,26 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         {
             return {{}, "n not a multiple of n_groups"};
         }
+        if(instance.regChunks != 0)
+        {
+            // bwd_cached_admits: the channel fits the register cache.
+            if(hw % instance.vec != 0)
+            {
+                return {{}, "H*W not a multiple of vec"};
+            }
+            if(n * hw > instance.regChunks * instance.blockSize * instance.vec)
+            {
+                return {{}, "channel does not fit the register cache"};
+            }
+            if(!i32IndexFits(elementCount(problem), instance.blockSize * instance.vec))
+            {
+                return {{}, "element count out of i32 range"};
+            }
+        }
         return {{}, ""};
     case Family::FLAT:
     {
-        // The flat candidates' capability is f16 / bf16, then flat_infer_admits.
-        if(problem.dtype == Dtype::FP32)
-        {
-            return {{}, "capability: the flat kernels are f16 / bf16 only"};
-        }
+        // flat_infer_admits (the flat candidates serve f16, bf16 and f32).
         const auto total = elementCount(problem);
         const int64_t tile = instance.blockSize * instance.vec * instance.unroll;
         if(!total || *total <= 0 || !i32IndexFits(total, tile))
@@ -2034,18 +2085,28 @@ inline PlanResult instancePlan(const Instance& instance,
     {
         return {std::nullopt, why};
     }
-    const Values values = op == Op::INFER
-                              ? inferValues(problem)
-                              : (op == Op::FWD_TRAIN ? fwdValues(problem) : bwdValues(problem));
+    // The fused-statistics backward kernel takes the pre-pass epsilon, no saved statistics.
+    const Values values
+        = op == Op::INFER
+              ? inferValues(problem)
+              : (op == Op::FWD_TRAIN
+                     ? fwdValues(problem)
+                     : (instance.recomputeStats != 0
+                            ? merged(bwdValues(problem), {real("eps", DEFAULT_EPS)})
+                            : bwdValues(problem)));
     const int64_t c = problem.c;
     Cursor cursor;
     std::vector<Step> statsSteps;
     int64_t scratch = 0;
-    if(op == Op::BWD && !problem.saved)
+    if(op == Op::BWD && !problem.saved && instance.recomputeStats == 0)
     {
         // bwd_recompute_plan: the training twin of the instance, same geometry; its
         // statistics land in [Mean(C) | InvStd(C)], rounded up to 64 floats.
         const auto stats = statsHelpers(instance, op);
+        if(stats.empty())
+        {
+            return {std::nullopt, std::string(REASON_NO_STATISTICS_KERNEL)};
+        }
         for(const auto& helper : stats)
         {
             if(!labelOf(helper))

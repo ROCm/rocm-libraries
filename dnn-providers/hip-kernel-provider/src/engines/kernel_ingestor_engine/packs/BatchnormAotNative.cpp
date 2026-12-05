@@ -1118,7 +1118,7 @@ std::vector<KernelArgument> kernelSignature(const bn::Instance& instance)
 {
     std::vector<KernelArgument> signature;
     uint32_t offset = 0;
-    for(const auto name : bn::argOrder(instance.family, instance.mode, instance.role))
+    for(const auto name : bn::argOrder(instance))
     {
         const bool pointer = bn::isPointerArgument(name);
         const uint32_t size = pointer ? sizeof(void*) : sizeof(int32_t);
