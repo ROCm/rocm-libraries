@@ -1,11 +1,8 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Pure host test: fmha_fwd_pagedkv_tdm_sched_applicable is a plain bool function, no GPU
-// needed. Pins the gate's behavior directly, independent of whether anything in the
-// generated dispatch chain currently reaches it or happens to coincide with the runner's
-// own blanket page_block_size % 128 check (kN0 == 128 is only the one currently-shipped
-// geometry; the gate itself takes kN0 as a parameter and must hold for any future one).
+// Host test of fmha_fwd_pagedkv_tdm_sched_applicable. The example runner has its own
+// page_block_size % 128 check, so the gate is exercised here directly, for any kN0.
 
 #include "example/ck_tile/01_fmha/fmha_fwd.hpp"
 #include "gtest/gtest.h"
@@ -30,7 +27,7 @@ TEST(FmhaFwdPagedKVTdmSchedGate, MatchesExpectedForEachCase)
         // page_block_size, is_gappy, kN0, expected
         {192, false, 128, false}, // not a multiple of kN0
         {128, false, 128, true},  // exactly one page per tile
-        {256, false, 128, true},  // two pages per tile, still evenly divides
+        {256, false, 128, true},  // two tiles per page
         {128, false, 256, false}, // page smaller than the tile
         {0, false, 128, false},   // no paging at all
         {64, false, 128, false},  // page smaller than the tile, does not divide

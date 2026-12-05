@@ -871,10 +871,13 @@ struct FmhaFwdPagedKVKernel
         features.is_bhsd = kargs.stride_q == kargs.hdim_q && kargs.nhead_stride_q > kargs.hdim_q;
         // uniform_lengths is left false, unlike FmhaFwdKernel: key lengths may differ per batch
         // (seqlen_k_ptr), so the XCD orders stay off.
-        // square_causal compares against the max seqlen_k; it only picks an order.
+        // Square lengths with no right window, as in FmhaFwdKernel::GetTileIndex. It compares
+        // against the max seqlen_k and only picks an order.
         if constexpr(kHasMask)
             features.square_causal = kargs.seqlen_q == kargs.seqlen_k &&
-                                     kargs.window_size_left < 0 && kargs.window_size_right == 0;
+                                     kargs.window_size_right == 0 &&
+                                     (kargs.window_size_left < 0 ||
+                                      kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC);
 
         // FmhaFwdKernel enables head-major on gfx12 (CK_TILE_FMHA_FORCE_HEAD_MAJOR); this path
         // only runs on gfx125.
@@ -1465,8 +1468,11 @@ struct FmhaFwdPagedKVKernel
                     static_cast<long_index_t>(i_batch) * kargs.batch_stride_block_table;
                 const index_t num_pages_tdm =
                     integer_divide_ceil(kv_global_len, kargs.page_block_size);
+                // No pages: an empty last view, so nothing can be loaded through the tracker.
                 const index_t last_page_rows =
-                    kv_global_len - (num_pages_tdm - 1) * kargs.page_block_size;
+                    num_pages_tdm == 0
+                        ? 0
+                        : kv_global_len - (num_pages_tdm - 1) * kargs.page_block_size;
 
                 const auto k_page_tracker = make_tdm_page_tracker<const KDataType>(
                     kargs.k_ptr,
@@ -1489,14 +1495,8 @@ struct FmhaFwdPagedKVKernel
 
                 using Policy = typename FmhaPipeline::Policy;
                 static_assert(FmhaPipeline::GetSmemSize() == Policy::GetLdsArenaSize());
-                // smem_ptr above is already sized to Policy::GetLdsArenaSize()
-                // for this path (see GetSmemSize()); reuse it as the fixed
-                // segmented arena instead of declaring a second __shared__
-                // buffer. Four independent __shared__ arrays (one per
-                // smem_ptrk0/k1/v0/v1) would work too, but would double-count
-                // shared memory against this already-sized allocation and
-                // diverge from the layout fmha_fwd_kernel.hpp's identically
-                // flagged (kUsesFixedSegmentedLdsArena) dense sibling uses.
+                // smem_ptr is sized to Policy::GetLdsArenaSize() on this path (see
+                // GetSmemSize()) and serves as the fixed segmented arena.
                 return FmhaPipeline{}(q_dram_window,
                                       k_dram_window_tdm,
                                       v_dram_window_tdm,

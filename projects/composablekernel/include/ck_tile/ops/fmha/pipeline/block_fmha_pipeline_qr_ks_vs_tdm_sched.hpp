@@ -16,51 +16,84 @@
 
 namespace ck_tile {
 
+// Declared in block_fmha_pipeline_problem.hpp.
+template <typename QDataType_,
+          typename KDataType_,
+          typename VDataType_,
+          typename SaccDataType_,
+          typename SMPLComputeDataType_,
+          typename BiasDataType_,
+          typename LSEDataType_,
+          typename PDataType_,
+          typename OaccDataType_,
+          typename ODataType_,
+          typename BlockFmhaShape_,
+          bool kIsGroupMode_,
+          typename AttentionVariant_,
+          typename FmhaMask_,
+          typename Traits_>
+struct BlockFmhaFwdPagedKVPipelineProblem;
+
 namespace detail {
 
-// What the scheduled pipeline reads from either problem type. The paged-KV problem
-// (BlockFmhaFwdPagedKVPipelineProblem) has no dropout, quant scale enum or rand-val type.
-template <typename Problem, typename = void>
-struct FmhaTdmSchedRandValOutput
+// The scheduled pipeline takes two problem types. BlockFmhaFwdPagedKVPipelineProblem has no
+// dropout, quant scale enum or rand-val type; it carries kIsPagedKV and kDoFp8StaticQuant.
+template <typename Problem>
+struct FmhaTdmSchedIsPagedKVProblem : std::false_type
 {
-    using type = uint8_t;
+};
+
+template <typename Q,
+          typename K,
+          typename V,
+          typename Sacc,
+          typename SMPL,
+          typename Bias,
+          typename LSE,
+          typename P,
+          typename Oacc,
+          typename O,
+          typename Shape,
+          bool kIsGroupMode_,
+          typename Variant,
+          typename Mask,
+          typename Traits>
+struct FmhaTdmSchedIsPagedKVProblem<BlockFmhaFwdPagedKVPipelineProblem<Q,
+                                                                       K,
+                                                                       V,
+                                                                       Sacc,
+                                                                       SMPL,
+                                                                       Bias,
+                                                                       LSE,
+                                                                       P,
+                                                                       Oacc,
+                                                                       O,
+                                                                       Shape,
+                                                                       kIsGroupMode_,
+                                                                       Variant,
+                                                                       Mask,
+                                                                       Traits>> : std::true_type
+{
+};
+
+template <typename Problem, bool = FmhaTdmSchedIsPagedKVProblem<Problem>::value>
+struct FmhaTdmSchedProblemView
+{
+    using RandValOutputDataType       = typename Problem::RandValOutputDataType;
+    static constexpr bool kIsPagedKV  = false;
+    static constexpr bool kHasDropout = Problem::kHasDropout;
+    static constexpr bool kIsQuantized =
+        Problem::QScaleEnum != BlockAttentionQuantScaleEnum::NO_SCALE;
 };
 
 template <typename Problem>
-struct FmhaTdmSchedRandValOutput<Problem, std::void_t<typename Problem::RandValOutputDataType>>
+struct FmhaTdmSchedProblemView<Problem, true>
 {
-    using type = typename Problem::RandValOutputDataType;
+    using RandValOutputDataType        = uint8_t;
+    static constexpr bool kIsPagedKV   = Problem::kIsPagedKV;
+    static constexpr bool kHasDropout  = false;
+    static constexpr bool kIsQuantized = Problem::kDoFp8StaticQuant;
 };
-
-template <typename Problem>
-using FmhaTdmSchedRandValOutputT = typename FmhaTdmSchedRandValOutput<Problem>::type;
-
-template <typename Problem>
-CK_TILE_HOST_DEVICE constexpr bool FmhaTdmSchedIsPagedKV()
-{
-    if constexpr(requires { Problem::kIsPagedKV; })
-        return Problem::kIsPagedKV;
-    else
-        return false;
-}
-
-template <typename Problem>
-CK_TILE_HOST_DEVICE constexpr bool FmhaTdmSchedHasDropout()
-{
-    if constexpr(requires { Problem::kHasDropout; })
-        return Problem::kHasDropout;
-    else
-        return false;
-}
-
-template <typename Problem>
-CK_TILE_HOST_DEVICE constexpr bool FmhaTdmSchedIsQuantized()
-{
-    if constexpr(requires { Problem::QScaleEnum; })
-        return Problem::QScaleEnum != BlockAttentionQuantScaleEnum::NO_SCALE;
-    else
-        return Problem::kDoFp8StaticQuant;
-}
 
 } // namespace detail
 
@@ -81,13 +114,14 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
     using Problem               = remove_cvref_t<Problem_>;
     using Policy                = remove_cvref_t<Policy_>;
+    using ProblemView           = detail::FmhaTdmSchedProblemView<Problem>;
     using QDataType             = remove_cvref_t<typename Problem::QDataType>;
     using KDataType             = remove_cvref_t<typename Problem::KDataType>;
     using VDataType             = remove_cvref_t<typename Problem::VDataType>;
     using SaccDataType          = remove_cvref_t<typename Problem::SaccDataType>;
     using SMPLComputeDataType   = remove_cvref_t<typename Problem::SMPLComputeDataType>;
     using BiasDataType          = remove_cvref_t<typename Problem::BiasDataType>;
-    using RandValOutputDataType = detail::FmhaTdmSchedRandValOutputT<Problem>;
+    using RandValOutputDataType = typename ProblemView::RandValOutputDataType;
     using LSEDataType           = remove_cvref_t<typename Problem::LSEDataType>;
     using PDataType             = remove_cvref_t<typename Problem::PDataType>;
     using OaccDataType          = remove_cvref_t<typename Problem::OaccDataType>;
@@ -124,13 +158,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static constexpr bool kPadHeadDimQ       = Problem::kPadHeadDimQ;
     static constexpr bool kPadHeadDimV       = Problem::kPadHeadDimV;
     static constexpr bool kHasLogitsSoftCap  = Problem::kHasLogitsSoftCap;
-    static constexpr bool kHasDropout        = detail::FmhaTdmSchedHasDropout<Problem>();
+    static constexpr bool kHasDropout        = ProblemView::kHasDropout;
     static constexpr auto BiasEnum           = Problem::BiasEnum;
     static constexpr bool kStoreLSE          = Problem::kStoreLSE;
     static constexpr bool kHasUnevenSplits   = true;
     static constexpr bool kHasSink           = Problem::kHasSink;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
-    static constexpr bool kIsPagedKV         = detail::FmhaTdmSchedIsPagedKV<Problem>();
+    static constexpr bool kIsPagedKV         = ProblemView::kIsPagedKV;
 
     static_assert(CK_TILE_FMHA_FWD_FAST_EXP2,
                   "qr_tdm_sched: every softmax site calls exp2, so log2(e) must be folded into "
@@ -139,7 +173,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                   "qr_tdm_sched does not implement attention bias");
     static_assert(!kHasLogitsSoftCap, "qr_tdm_sched does not implement logits soft cap");
     static_assert(!kHasDropout, "qr_tdm_sched does not support dropout");
-    static_assert(!detail::FmhaTdmSchedIsQuantized<Problem>(),
+    static_assert(!ProblemView::kIsQuantized,
                   "qr_tdm_sched does not implement quantized attention yet");
 
     // last dimension vector length used to create tensor view(and decide buffer_load vector length)

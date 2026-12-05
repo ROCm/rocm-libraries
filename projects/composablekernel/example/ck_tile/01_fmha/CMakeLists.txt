@@ -90,6 +90,10 @@ endif()
 # split-KV. The pagedkv pipeline gtests are built either way.
 option(FMHA_FWD_GFX125_PAGEDKV_PREFILL "Build the pagedkv_prefill API for gfx125x" OFF)
 if(FMHA_FWD_HAS_GFX125 AND NOT FMHA_FWD_GFX125_PAGEDKV_PREFILL)
+  if("pagedkv_prefill" IN_LIST FMHA_FWD_ENABLE_APIS)
+    message(STATUS "CK Tile FMHA FWD: pagedkv_prefill is not built for gfx125x "
+                   "(set FMHA_FWD_GFX125_PAGEDKV_PREFILL=ON to build it)")
+  endif()
   list(REMOVE_ITEM FMHA_FWD_ENABLE_APIS "pagedkv_prefill")
 endif()
 

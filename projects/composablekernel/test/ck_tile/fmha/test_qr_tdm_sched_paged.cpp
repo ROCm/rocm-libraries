@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -122,13 +123,9 @@ std::vector<std::int32_t> make_shuffled_block_table(int num_pages)
         return true;
     };
 
-    // A fixed-seed shuffle can land on the identity permutation for small n
-    // (confirmed at n == 2, where {0, 1} and {1, 0} are equally likely). Keep
-    // drawing from the same generator (still fully deterministic from the
-    // fixed seed) until the result moves something; fall back to a rotate by
-    // 1, which is non-identity for every n >= 2, if that still fails to move
-    // anything within a handful of attempts (defensive; not expected to
-    // trigger in practice).
+    // A fixed-seed shuffle can land on the identity permutation for small n. Keep drawing
+    // from the same generator until the result moves something, then fall back to a rotate
+    // by 1, which is not the identity for any n >= 2.
     std::mt19937 gen{0xC0FFEE};
     int attempt = 0;
     do
@@ -330,7 +327,8 @@ FwdResult LaunchBatch(int batch,
                       MaskKind mask_kind,
                       int window,
                       int sink,
-                      const OLayout& o_layout = {})
+                      const OLayout& o_layout = {},
+                      bool key_length_ptr     = false)
 {
     if(hdim != kHeadDim)
         throw std::invalid_argument("harness only supports hdim=128 (fixed tile geometry)");
@@ -390,10 +388,13 @@ FwdResult LaunchBatch(int batch,
 
     if constexpr(IsPaged)
     {
-        if(seqlen_k % page_block_size != 0)
-            throw std::invalid_argument("harness requires seqlen_k % page_block_size == 0");
-        const int pages_per_batch = seqlen_k / page_block_size;
-        const int total_pages     = batch * pages_per_batch;
+        // The pool holds whole pages. Rows past seqlen_k stay NaN: the kernel must not read
+        // them, and a NaN V row would reach the output even where the score is masked. With
+        // key_length_ptr the pool has a spare page per batch and the kernel gets the key length
+        // through seqlen_k_ptr, with seqlen_k as the capacity.
+        const int pages_per_batch =
+            (seqlen_k + page_block_size - 1) / page_block_size + (key_length_ptr ? 1 : 0);
+        const int total_pages = batch * pages_per_batch;
 
         const std::vector<std::int32_t> block_table = [&] {
             if(shuffle)
@@ -406,10 +407,9 @@ FwdResult LaunchBatch(int batch,
         const std::size_t page_elems_k =
             static_cast<std::size_t>(nhead) * page_block_size * kHeadDim;
         const std::size_t page_elems_v = static_cast<std::size_t>(nhead) * page_block_size * hdim_v;
-        std::vector<Data> k_phys(static_cast<std::size_t>(total_pages) * page_elems_k,
-                                 ck_tile::type_convert<Data>(0.0f));
-        std::vector<Data> v_phys(static_cast<std::size_t>(total_pages) * page_elems_v,
-                                 ck_tile::type_convert<Data>(0.0f));
+        const Data slack = ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN());
+        std::vector<Data> k_phys(static_cast<std::size_t>(total_pages) * page_elems_k, slack);
+        std::vector<Data> v_phys(static_cast<std::size_t>(total_pages) * page_elems_v, slack);
 
         for(int b = 0; b < batch; ++b)
             for(int h = 0; h < nhead; ++h)
@@ -420,6 +420,8 @@ FwdResult LaunchBatch(int batch,
                     for(int row = 0; row < page_block_size; ++row)
                     {
                         const int s = lp * page_block_size + row;
+                        if(s >= seqlen_k)
+                            break;
                         const std::size_t page_base_k =
                             static_cast<std::size_t>(physical) * page_elems_k +
                             static_cast<std::size_t>(h) * page_block_size * kHeadDim +
@@ -442,6 +444,8 @@ FwdResult LaunchBatch(int batch,
         vb.Upload(v_phys);
         Buffer<std::int32_t> table_buf(block_table.size());
         table_buf.Upload(block_table);
+        Buffer<std::int32_t> key_length_buf(static_cast<std::size_t>(batch));
+        key_length_buf.Upload(std::vector<std::int32_t>(static_cast<std::size_t>(batch), seqlen_k));
 
         fmha_fwd_pagedkv_args args{};
         args.q_ptr    = qb.ptr;
@@ -459,11 +463,11 @@ FwdResult LaunchBatch(int batch,
 
         args.seqstart_q_ptr = nullptr;
         args.seqstart_k_ptr = nullptr;
-        args.seqlen_k_ptr   = nullptr;
+        args.seqlen_k_ptr   = key_length_ptr ? key_length_buf.ptr : nullptr;
         args.sink_ptr       = nullptr;
 
         args.seqlen_q     = seqlen_q;
-        args.seqlen_k     = seqlen_k;
+        args.seqlen_k     = key_length_ptr ? pages_per_batch * page_block_size : seqlen_k;
         args.batch        = batch;
         args.max_seqlen_q = seqlen_q;
         args.hdim_q       = kHeadDim;
@@ -600,8 +604,9 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
                       int hdim,
                       int page_block_size,
                       bool shuffle,
-                      MaskKind mask_kind = MaskKind::None,
-                      int window         = 0)
+                      MaskKind mask_kind  = MaskKind::None,
+                      int window          = 0,
+                      bool key_length_ptr = false)
 {
     if(hdim != kHeadDim)
         throw std::invalid_argument("harness only supports hdim=128 (fixed tile geometry)");
@@ -664,10 +669,10 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         std::vector<int> pages_per_batch(static_cast<std::size_t>(batch));
         for(int b = 0; b < batch; ++b)
         {
-            if(seqlens_k[b] % page_block_size != 0)
-                throw std::invalid_argument(
-                    "harness requires seqlen_k % page_block_size == 0 per batch");
-            pages_per_batch[b] = seqlens_k[b] / page_block_size;
+            // Whole pages, NaN past the keys, and a spare page with key_length_ptr (see
+            // LaunchBatch).
+            pages_per_batch[b] =
+                (seqlens_k[b] + page_block_size - 1) / page_block_size + (key_length_ptr ? 1 : 0);
         }
         const int max_pages_per_batch =
             *std::max_element(pages_per_batch.begin(), pages_per_batch.end());
@@ -693,10 +698,9 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
 
         const std::size_t page_elems_k = static_cast<std::size_t>(page_block_size) * kHeadDim;
         const std::size_t page_elems_v = static_cast<std::size_t>(page_block_size) * hdim_v;
-        std::vector<Data> k_phys(static_cast<std::size_t>(total_pages) * page_elems_k,
-                                 ck_tile::type_convert<Data>(0.0f));
-        std::vector<Data> v_phys(static_cast<std::size_t>(total_pages) * page_elems_v,
-                                 ck_tile::type_convert<Data>(0.0f));
+        const Data slack = ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN());
+        std::vector<Data> k_phys(static_cast<std::size_t>(total_pages) * page_elems_k, slack);
+        std::vector<Data> v_phys(static_cast<std::size_t>(total_pages) * page_elems_v, slack);
 
         for(int b = 0; b < batch; ++b)
             for(int lp = 0; lp < pages_per_batch[b]; ++lp)
@@ -706,6 +710,8 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
                 for(int row = 0; row < page_block_size; ++row)
                 {
                     const int s = lp * page_block_size + row;
+                    if(s >= seqlens_k[b])
+                        break;
                     const std::size_t logical_k =
                         (static_cast<std::size_t>(seqstart_k[b]) + s) * kHeadDim;
                     const std::size_t logical_v =
@@ -726,6 +732,15 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         vb.Upload(v_phys);
         Buffer<std::int32_t> table_buf(block_table.size());
         table_buf.Upload(block_table);
+        // With key_length_ptr the kernel gets each batch's capacity through seqstart_k_ptr and
+        // its key length through seqlen_k_ptr.
+        std::vector<std::int32_t> capacity_start(static_cast<std::size_t>(batch) + 1, 0);
+        for(int b = 0; b < batch; ++b)
+            capacity_start[b + 1] = capacity_start[b] + pages_per_batch[b] * page_block_size;
+        Buffer<std::int32_t> capacity_start_buf(capacity_start.size());
+        capacity_start_buf.Upload(capacity_start);
+        Buffer<std::int32_t> key_length_buf(static_cast<std::size_t>(batch));
+        key_length_buf.Upload(std::vector<std::int32_t>(seqlens_k.begin(), seqlens_k.end()));
 
         fmha_fwd_pagedkv_args args{};
         args.q_ptr    = qb.ptr;
@@ -742,12 +757,12 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         args.cache_batch_idx          = nullptr;
 
         args.seqstart_q_ptr = seqstart_q_buf.ptr;
-        args.seqstart_k_ptr = seqstart_k_buf.ptr;
-        args.seqlen_k_ptr   = nullptr;
+        args.seqstart_k_ptr = key_length_ptr ? capacity_start_buf.ptr : seqstart_k_buf.ptr;
+        args.seqlen_k_ptr   = key_length_ptr ? key_length_buf.ptr : nullptr;
         args.sink_ptr       = nullptr;
 
         args.seqlen_q     = max_seqlen_q;
-        args.seqlen_k     = total_k;
+        args.seqlen_k     = key_length_ptr ? capacity_start[batch] : total_k;
         args.batch        = batch;
         args.max_seqlen_q = max_seqlen_q;
         args.hdim_q       = kHeadDim;
@@ -939,15 +954,8 @@ FwdResult run_paged_tdm_sched_with_lse(
 
 TEST(QrTdmSchedPagedHarness, ShuffledBlockTableIsNotIdentity)
 {
-    // A representative sample of page counts, not an exhaustive list of every
-    // value the run_paged_* tests in this file request (that set keeps changing
-    // as tests are added/resized, e.g. SlidingWindowMaskMatchesDense alone can
-    // request 32). The guarantee this is actually checking --
-    // make_shuffled_block_table producing a non-identity permutation -- holds
-    // for any n >= 2, so a few representative sizes are sufficient; the small
-    // ones (2, 3) are kept because a fixed-seed single shuffle is most likely to
-    // land on the identity by chance there (confirmed at n == 2 before
-    // make_shuffled_block_table was fixed to guard against it).
+    // A sample of page counts. The small ones (2, 3) are where a single fixed-seed shuffle
+    // is most likely to be the identity.
     for(const int num_pages : {2, 3, 4, 6, 8, 12, 16})
     {
         SCOPED_TRACE(num_pages);
@@ -980,8 +988,7 @@ TEST(QrTdmSchedPaged, MatchesDenseForIdenticalLogicalContent)
     }
 }
 
-// Masking reads the window origin as a global seqlen_k coordinate. The paged
-// path must not disturb that, so these should pass with no pipeline changes.
+// Masking reads the window origin as a sequence row, which the page tracker must preserve.
 TEST(QrTdmSchedPaged, CausalMaskMatchesDense)
 {
     // seqlen_q == seqlen_k so the last query tile's causal range reaches all the
@@ -1104,8 +1111,6 @@ TEST(QrTdmSchedPaged, AttentionSinkMatchesDense)
 TEST(QrTdmSchedPaged, GroupModeMatchesDenseForIdenticalLogicalContent)
 {
     const std::vector<int> seqlens_q{64, 192, 128};
-    // Every entry must be divisible by every page_block_size exercised below
-    // (128 and 256); the harness requires seqlen_k % page_block_size == 0.
     const std::vector<int> seqlens_k{256, 512, 768};
     constexpr int hdim = 128;
 
@@ -1122,9 +1127,7 @@ TEST(QrTdmSchedPaged, GroupModeMatchesDenseForIdenticalLogicalContent)
     }
 }
 
-// Group mode: variable seqlen per batch via seqstart_k_ptr. Every length is
-// divisible by both page sizes exercised below; LaunchGroup throws otherwise
-// rather than silently mis-sizing pages.
+// Group mode: variable seqlen per batch via seqstart_k_ptr.
 TEST(QrTdmSchedPaged, GroupModeMatchesDense)
 {
     const std::vector<int> seqlens_q = {64, 300, 128, 512};
@@ -1142,6 +1145,124 @@ TEST(QrTdmSchedPaged, GroupModeMatchesDense)
         for(size_t i = 0; i < dense.out.size(); ++i)
             ASSERT_EQ(dense.out[i], paged.out[i])
                 << "page_block_size=" << page_block_size << " elem=" << i;
+    }
+}
+
+void ExpectSameOutput(const FwdResult& dense, const FwdResult& paged, const std::string& what)
+{
+    AssertNotAllZero(dense.out, "dense.out");
+    AssertAllFinite(paged.out, "paged.out");
+    ASSERT_EQ(dense.out.size(), paged.out.size()) << what;
+    for(std::size_t i = 0; i < dense.out.size(); ++i)
+        ASSERT_EQ(dense.out[i], paged.out[i]) << what << " elem=" << i;
+}
+
+// seqlen_k is a multiple of neither the page nor kN0, so the last page is partial (a shorter
+// last view) and so is the last tile. The rows after the keys are NaN in the pool.
+TEST(QrTdmSchedPaged, PartialLastPageMatchesDense)
+{
+    constexpr int batch = 2, nhead = 2, hdim = 128;
+    for(int seqlen : {1000, 37, 129})
+        for(int page_block_size : {128, 256})
+        {
+            const std::string what =
+                "seqlen=" + std::to_string(seqlen) + " page=" + std::to_string(page_block_size);
+            ExpectSameOutput(
+                run_dense_tdm_sched(batch, nhead, seqlen, seqlen, hdim),
+                run_paged_tdm_sched(batch, nhead, seqlen, seqlen, hdim, page_block_size, true),
+                what);
+            ExpectSameOutput(
+                run_dense_tdm_sched(batch, nhead, seqlen, seqlen, hdim, MaskKind::Causal),
+                run_paged_tdm_sched(
+                    batch, nhead, seqlen, seqlen, hdim, page_block_size, true, MaskKind::Causal),
+                what + " causal");
+        }
+}
+
+TEST(QrTdmSchedPaged, GroupModePartialLastPageMatchesDense)
+{
+    const std::vector<int> seqlens_q = {64, 300, 128, 1};
+    const std::vector<int> seqlens_k = {300, 1000, 130, 37};
+    for(int page_block_size : {128, 256})
+        ExpectSameOutput(
+            run_dense_tdm_sched_group(seqlens_q, seqlens_k, 128),
+            run_paged_tdm_sched_group(seqlens_q, seqlens_k, 128, page_block_size, true),
+            "page=" + std::to_string(page_block_size));
+}
+
+// The key length comes from seqlen_k_ptr while seqlen_k / seqstart_k_ptr only give the
+// capacity of each batch's pages (one spare page, NaN-filled).
+TEST(QrTdmSchedPaged, KeyLengthPointerMatchesDense)
+{
+    constexpr int batch = 3, nhead = 2, hdim = 128;
+    for(int seqlen : {1024, 1000})
+        for(int page_block_size : {128, 256})
+        {
+            const std::string what =
+                "seqlen=" + std::to_string(seqlen) + " page=" + std::to_string(page_block_size);
+            ExpectSameOutput(
+                LaunchBatch<false, false, false, false>(
+                    batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::None, 0, 0),
+                LaunchBatch<true, false, false, false>(batch,
+                                                       nhead,
+                                                       seqlen,
+                                                       seqlen,
+                                                       hdim,
+                                                       page_block_size,
+                                                       true,
+                                                       MaskKind::None,
+                                                       0,
+                                                       0,
+                                                       OLayout{},
+                                                       /*key_length_ptr=*/true),
+                what);
+            ExpectSameOutput(
+                LaunchBatch<false, true, false, false>(
+                    batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::Causal, 0, 0),
+                LaunchBatch<true, true, false, false>(batch,
+                                                      nhead,
+                                                      seqlen,
+                                                      seqlen,
+                                                      hdim,
+                                                      page_block_size,
+                                                      true,
+                                                      MaskKind::Causal,
+                                                      0,
+                                                      0,
+                                                      OLayout{},
+                                                      /*key_length_ptr=*/true),
+                what + " causal");
+        }
+}
+
+TEST(QrTdmSchedPaged, GroupModeKeyLengthPointerMatchesDense)
+{
+    const std::vector<int> seqlens_q = {64, 300, 128, 200};
+    const std::vector<int> seqlens_k = {256, 1000, 130, 512};
+    for(int page_block_size : {128, 256})
+    {
+        const std::string what = "page=" + std::to_string(page_block_size);
+        ExpectSameOutput(LaunchGroup<false>(seqlens_q, seqlens_k, 128, 0, false),
+                         LaunchGroup<true>(seqlens_q,
+                                           seqlens_k,
+                                           128,
+                                           page_block_size,
+                                           true,
+                                           MaskKind::None,
+                                           0,
+                                           /*key_length_ptr=*/true),
+                         what);
+        ExpectSameOutput(
+            LaunchGroup<false, true>(seqlens_q, seqlens_k, 128, 0, false, MaskKind::Causal),
+            LaunchGroup<true, true>(seqlens_q,
+                                    seqlens_k,
+                                    128,
+                                    page_block_size,
+                                    true,
+                                    MaskKind::Causal,
+                                    0,
+                                    /*key_length_ptr=*/true),
+            what + " causal");
     }
 }
 
@@ -1291,10 +1412,8 @@ TEST(QrTdmSchedPaged, UnalignedOutputStrideMatchesAlignedLayout)
         ASSERT_EQ(aligned.out[i], unaligned.out[i]) << "elem " << i;
 }
 
-// Confirm the dense baseline itself is numerically correct against the
-// independent CPU reference oracle, so a
-// bitwise dense==paged match above cannot hide both sides being equally
-// wrong. Uses -v=1 (CPU reference) semantics per project convention.
+// The dense baseline against the independent CPU reference, so that a bitwise
+// dense == paged match cannot hide both sides being equally wrong.
 TEST(QrTdmSchedPaged, DenseMatchesCpuReference)
 {
     constexpr int batch    = 1;

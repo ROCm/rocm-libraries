@@ -108,7 +108,7 @@ template<>
 float fmha_fwd_pagedkv_<trait_{F_idx}, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_pagedkv_args a)
 {{
     using k_ = fmha_kernel_{F_idx};
-    if(s.log_level_ > 0)
+{F_occupancy_contract}    if(s.log_level_ > 0)
         std::cout << ", " << k_::GetName() << std::flush;
     auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<k_>(a);
     const dim3 blocks                      = k_::BlockSize();
@@ -512,6 +512,14 @@ class FmhaFwdKernel:
             F_mask=get_mask_map(self.mask_impl)[self.F_pipeline.F_mask],
             F_mode=MODE_MAP[self.F_mode],
             F_pipeline=FMHA_FWD_PAGEDKV_PIPELINE_MAP[self.F_pipeline.tag],
+            # The tile's occupancy must be the one the scheduled policy is tuned for.
+            F_occupancy_contract=(
+                f"    static_assert(fmha_pipeline_problem_{self.F_idx}::kBlockPerCu == k_::kBlockPerCu,\n"
+                f'                  "{self.F_pipeline.tag} codegen occupancy must match '
+                'policy tuning");\n'
+                if self.F_pipeline.tag == "qr_pagedkv_tdm_sched"
+                else ""
+            ),
         )
 
     @property

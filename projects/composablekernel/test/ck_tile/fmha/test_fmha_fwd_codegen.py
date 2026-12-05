@@ -2896,15 +2896,11 @@ class TestGfx125PagedKVTdmSchedGateCodegen(unittest.TestCase):
     """Baseline tripwire for the paged-KV counterpart of qr_tdm_sched.
 
     fmha_fwd_pagedkv_tdm_sched_applicable(a.page_block_size, is_gappy, bn0)
-    (see tdm_sched_gate in fmha_pagedkv_prefill.py) is the only place that
-    enforces page_block_size % kN0 == 0 and keeps gappy group mode away from
-    the generated qr_pagedkv_tdm_sched dispatch
-    branches. This asserts, by literal substring count only (no
+    (see tdm_sched_gate in fmha_pagedkv_prefill.py) is what makes dispatch
+    fall back to the generic pipeline when page_block_size % kN0 != 0 or in
+    gappy group mode. This asserts, by literal substring count only (no
     re-derivation of the gating predicate), that every rendered
-    QRKSVS_TDM_SCHED branch carries exactly one such gate call -- same style
-    as test_cmake_family_esm2_exact_scope above, which tripwires the ESM
-    compile flag by literal filename string instead of re-deriving the cmake
-    predicate.
+    QRKSVS_TDM_SCHED branch carries exactly one such gate call.
     """
 
     def test_every_tdm_sched_branch_has_applicable_gate(self):
