@@ -473,6 +473,7 @@ def store_acc_to_global(
     N: int,
     out_dtype: str = "f16",
     atomic_add: bool = False,
+    store_ordering: Optional[str] = None,
     epilogue: Optional[
         Callable[
             [IRBuilder, MfmaAtom, "LaneDecode", Value, Value, Value, Value, int, str],
@@ -529,4 +530,5 @@ def store_acc_to_global(
                 addr,
                 val,
                 align=4 if out_dtype == "f32" else 2,
+                ordering=store_ordering,
             )
