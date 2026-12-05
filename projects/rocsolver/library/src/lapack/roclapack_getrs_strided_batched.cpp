@@ -88,7 +88,7 @@ try
     if(!mem)
         return rocblas_status_memory_error;
 
-    ROCBLAS_CHECK(work_helper.assign_buffer<T>(handle, mem[0]));
+    work_helper.assign_buffer<T>(handle, mem[0]);
 
     if(n == 0 || nrhs == 0)
         return rocblas_status_success;
@@ -103,9 +103,9 @@ try
         auto const ipiv_sweep = (ipiv == nullptr) ? nullptr : ipiv + bid * strideP;
 
         // execution
-        ROCBLAS_CHECK(rocsolver_getrs_template<false, true, T>(
-            handle, trans, n, nrhs, A_sweep, shiftA, inca, lda, strideA, ipiv_sweep, strideP,
-            B_sweep, shiftB, incb, ldb, strideB, batch_count, &work_helper, pivot));
+        rocsolver_getrs_template<false, true, T>(handle, trans, n, nrhs, A_sweep, shiftA, inca, lda,
+                                                 strideA, ipiv_sweep, strideP, B_sweep, shiftB, incb,
+                                                 ldb, strideB, batch_count, &work_helper, pivot);
     }
 
     return rocblas_status_success;

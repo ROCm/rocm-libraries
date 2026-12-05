@@ -182,7 +182,7 @@ rocblas_status rocsolver_ormqr_unmqr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // if the matrix is small, use the unblocked variant of the algorithm
     if(k <= xxMQx_BLOCKSIZE)
@@ -300,7 +300,7 @@ rocblas_status rocsolver_ormqr_unmqr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // if the matrix is small, use the unblocked variant of the algorithm
     if(k <= xxMQx_BLOCKSIZE)
@@ -408,7 +408,7 @@ void rocsolver_ormqr_unmqr_template(rocblas_handle handle,
                                     T** workArr2)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_int blocks = (batch_count - 1) / 256 + 1;
     ROCSOLVER_LAUNCH_KERNEL(get_array, dim3(blocks), dim3(256), 0, stream, workArr2, C, strideC,

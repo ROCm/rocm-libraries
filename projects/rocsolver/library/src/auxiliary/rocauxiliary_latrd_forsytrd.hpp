@@ -873,7 +873,7 @@ rocblas_status rocsolver_latrd_forsytrd_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // configure updateA and updateW kernels:
     rocblas_int dr, dc;

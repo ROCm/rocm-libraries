@@ -572,7 +572,7 @@ rocblas_status rocsolver_getf2_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I blocks = (batch_count - 1) / 256 + 1;
     dim3 grid(blocks, 1, 1);

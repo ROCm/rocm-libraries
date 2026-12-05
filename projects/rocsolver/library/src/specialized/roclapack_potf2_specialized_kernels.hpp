@@ -352,7 +352,7 @@ rocblas_status potf2_run_small(rocblas_handle handle,
                     "bc:", batch_count);
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const auto nb = (n + BS2 - 1) / BS2;
 
@@ -378,7 +378,7 @@ rocblas_status potf2_run_small(rocblas_handle handle,
             potf2_kernel_small<15, BS2, T, I, INFO, U>, potf2_kernel_small<16, BS2, T, I, INFO, U>};
         if(nb < 1 || static_cast<size_t>(nb) > kernel.size())
         {
-            return rocblas_status_internal_error;
+            throw rocblas_status_internal_error;
         }
         ROCSOLVER_LAUNCH_KERNEL(kernel[nb - 1], dim3(1, 1, batch_count), dim3(BS2, BS2, 1),
                                 lmemsize, stream, is_upper, n, A, shiftA, lda, strideA, info);
@@ -392,14 +392,14 @@ rocblas_status potf2_run_small(rocblas_handle handle,
             potf2_kernel_small<7, BS2, T, I, INFO, U>, potf2_kernel_small<8, BS2, T, I, INFO, U>};
         if(nb < 1 || static_cast<size_t>(nb) > kernel.size())
         {
-            return rocblas_status_internal_error;
+            throw rocblas_status_internal_error;
         }
         ROCSOLVER_LAUNCH_KERNEL(kernel[nb - 1], dim3(1, 1, batch_count), dim3(BS2, BS2, 1),
                                 lmemsize, stream, is_upper, n, A, shiftA, lda, strideA, info);
     }
     else
     {
-        return rocblas_status_internal_error;
+        throw rocblas_status_internal_error;
     }
 
     return rocblas_status_success;

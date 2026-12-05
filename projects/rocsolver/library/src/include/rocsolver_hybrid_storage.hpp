@@ -163,9 +163,9 @@ struct rocsolver_hybrid_storage
                     THROW_IF_ROCBLAS_ERROR(rocblas_status_memory_error);
 #endif
                 memset(batch_array, 0, batch_bytes);
-                HIP_CHECK(
+                THROW_IF_HIP_ERROR(
                     hipMemcpyAsync(batch_array, array, batch_bytes, hipMemcpyDeviceToHost, stream));
-                HIP_CHECK(hipStreamSynchronize(stream));
+                THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
             }
         }
         else
@@ -254,16 +254,16 @@ struct rocsolver_hybrid_storage
                 // read data to val_array
                 if(batch_count == 1 || stride == dim)
                 {
-                    HIP_CHECK(hipMemcpyAsync(val_array, src_array + shift, val_bytes,
-                                             hipMemcpyDeviceToHost, stream));
+                    THROW_IF_HIP_ERROR(hipMemcpyAsync(val_array, src_array + shift, val_bytes,
+                                                      hipMemcpyDeviceToHost, stream));
                 }
                 else
                 {
                     for(I bid = 0; bid < batch_count; bid++)
                     {
-                        HIP_CHECK(hipMemcpyAsync(val_array + bid * dim,
-                                                 src_array + shift + bid * stride, dim_bytes,
-                                                 hipMemcpyDeviceToHost, stream));
+                        THROW_IF_HIP_ERROR(hipMemcpyAsync(val_array + bid * dim,
+                                                          src_array + shift + bid * stride,
+                                                          dim_bytes, hipMemcpyDeviceToHost, stream));
                     }
                 }
             }
@@ -282,15 +282,15 @@ struct rocsolver_hybrid_storage
                     THROW_IF_ROCBLAS_ERROR(rocblas_status_memory_error);
 #endif
                 memset(batch_array, 0, batch_bytes);
-                HIP_CHECK(
+                THROW_IF_HIP_ERROR(
                     hipMemcpyAsync(batch_array, array, batch_bytes, hipMemcpyDeviceToHost, stream));
-                HIP_CHECK(hipStreamSynchronize(stream));
+                THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
                 // read data to val_array
                 for(I bid = 0; bid < batch_count; bid++)
                 {
-                    HIP_CHECK(hipMemcpyAsync(val_array + bid * dim, batch_array[bid] + shift,
-                                             dim_bytes, hipMemcpyDeviceToHost, stream));
+                    THROW_IF_HIP_ERROR(hipMemcpyAsync(val_array + bid * dim, batch_array[bid] + shift,
+                                                      dim_bytes, hipMemcpyDeviceToHost, stream));
                 }
             }
         }
@@ -327,15 +327,16 @@ struct rocsolver_hybrid_storage
             {
                 if(batch_count == 1 || stride == dim)
                 {
-                    HIP_CHECK(hipMemcpyAsync(src_array, val_array, val_bytes, hipMemcpyHostToDevice,
-                                             stream));
+                    THROW_IF_HIP_ERROR(hipMemcpyAsync(src_array, val_array, val_bytes,
+                                                      hipMemcpyHostToDevice, stream));
                 }
                 else
                 {
                     for(I bid = 0; bid < batch_count; bid++)
                     {
-                        HIP_CHECK(hipMemcpyAsync(src_array + bid * stride, val_array + bid * dim,
-                                                 dim_bytes, hipMemcpyHostToDevice, stream));
+                        THROW_IF_HIP_ERROR(hipMemcpyAsync(src_array + bid * stride,
+                                                          val_array + bid * dim, dim_bytes,
+                                                          hipMemcpyHostToDevice, stream));
                     }
                 }
             }
@@ -343,8 +344,8 @@ struct rocsolver_hybrid_storage
             {
                 for(I bid = 0; bid < batch_count; bid++)
                 {
-                    HIP_CHECK(hipMemcpyAsync(batch_array[bid], val_array + bid * dim, dim_bytes,
-                                             hipMemcpyHostToDevice, stream));
+                    THROW_IF_HIP_ERROR(hipMemcpyAsync(batch_array[bid], val_array + bid * dim,
+                                                      dim_bytes, hipMemcpyHostToDevice, stream));
                 }
             }
         }

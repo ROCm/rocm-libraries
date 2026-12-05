@@ -46,18 +46,22 @@ std::mutex rocsolver_logger::_mutex;
 static std::string rocblas_version()
 {
     size_t size;
-    rocblas_get_version_string_size(&size);
+    if(rocblas_get_version_string_size(&size) != rocblas_status_success || size == 0)
+        return "unknown";
     std::string str(size - 1, '\0');
-    rocblas_get_version_string(str.data(), size);
+    if(rocblas_get_version_string(str.data(), size) != rocblas_status_success)
+        return "unknown";
     return str;
 }
 
 static std::string rocsolver_version()
 {
     size_t size;
-    rocsolver_get_version_string_size(&size);
+    if(rocsolver_get_version_string_size(&size) != rocblas_status_success || size == 0)
+        return "unknown";
     std::string str(size - 1, '\0');
-    rocsolver_get_version_string(str.data(), size);
+    if(rocsolver_get_version_string(str.data(), size) != rocblas_status_success)
+        return "unknown";
     return str;
 }
 
@@ -104,8 +108,7 @@ rocsolver_log_entry& rocsolver_logger::push_log_entry(rocblas_handle handle, std
 
 #if ROCSOLVER_USE_ASYNC_LOGGER
     // HIP event-based timing: create and record a start event
-    hipStream_t stream = nullptr;
-    rocblas_get_stream(handle, &stream);
+    hipStream_t stream = get_stream(handle);
     result.start_evt = rocsolver_logger::_instance->get_event();
     THROW_IF_HIP_ERROR(hipEventRecord(result.start_evt, stream));
 #else
@@ -133,8 +136,7 @@ rocsolver_log_entry rocsolver_logger::pop_log_entry(rocblas_handle handle)
 
 #if ROCSOLVER_USE_ASYNC_LOGGER
     // HIP event-based timing: create and record a stop event
-    hipStream_t stream = nullptr;
-    rocblas_get_stream(handle, &stream);
+    hipStream_t stream = get_stream(handle);
     result.stop_evt = rocsolver_logger::_instance->get_event();
     THROW_IF_HIP_ERROR(hipEventRecord(result.stop_evt, stream));
 #endif

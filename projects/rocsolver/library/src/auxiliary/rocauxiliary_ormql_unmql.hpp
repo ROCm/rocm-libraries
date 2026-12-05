@@ -181,7 +181,7 @@ rocblas_status rocsolver_ormql_unmql_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // if the matrix is small, use the unblocked variant of the algorithm
     if(k <= xxMQx_BLOCKSIZE)
@@ -294,7 +294,7 @@ rocblas_status rocsolver_ormql_unmql_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // if the matrix is small, use the unblocked variant of the algorithm
     if(k <= xxMQx_BLOCKSIZE)

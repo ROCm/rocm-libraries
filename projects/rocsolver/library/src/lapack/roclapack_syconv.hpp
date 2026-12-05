@@ -616,7 +616,7 @@ static inline rocblas_status rocsolver_syconv_getMemorySize(rocblas_handle handl
     size_t size_rocprim = 0;
     {
         hipStream_t stream;
-        rocblas_get_stream(handle, &stream);
+        THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
         // Functor to generate offsets
         struct mul_n
@@ -648,11 +648,11 @@ static inline rocblas_status rocsolver_syconv_getMemorySize(rocblas_handle handl
             // ------------------------------------------------
             I* const d_data = nullptr;
 
-            HIP_CHECK(rocprim::segmented_inclusive_scan(temp, temp_bytes,
-                                                        d_data, // input
-                                                        d_data, // output (same pointer)
-                                                        batch_count, offsets, offsets + 1,
-                                                        rocprim::plus<I>(), stream));
+            THROW_IF_HIP_ERROR(rocprim::segmented_inclusive_scan(temp, temp_bytes,
+                                                                 d_data, // input
+                                                                 d_data, // output (same pointer)
+                                                                 batch_count, offsets, offsets + 1,
+                                                                 rocprim::plus<I>(), stream));
 
             size_rocprim = temp_bytes;
         }
@@ -699,7 +699,7 @@ static rocblas_status rocsolver_syconv_template(rocblas_handle handle,
     auto ceildiv = [](auto n, auto b) { return ((n <= 0) ? 0 : (n - 1) / b + 1); };
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I const max_blocks = 64 * 1024 - 3;
     I const nbx = std::max(I(1), std::min(max_blocks, ceildiv(n, I(SYCONV_MAX_THDS))));
@@ -752,11 +752,11 @@ static rocblas_status rocsolver_syconv_template(rocblas_handle handle,
         // NOTE:  rocprim expect argument temp_bytes as  size_t&
         //        and not as size_t *
         // ------------------------------
-        HIP_CHECK(rocprim::segmented_inclusive_scan(temp, temp_bytes,
-                                                    d_data, // input
-                                                    d_data, // output (same pointer)
-                                                    batch_count, offsets, offsets + 1,
-                                                    rocprim::plus<I>(), stream));
+        THROW_IF_HIP_ERROR(rocprim::segmented_inclusive_scan(temp, temp_bytes,
+                                                             d_data, // input
+                                                             d_data, // output (same pointer)
+                                                             batch_count, offsets, offsets + 1,
+                                                             rocprim::plus<I>(), stream));
 
         size_t const size_remain = (pwork + size_work) - pfree;
         if(temp_bytes > size_remain)
@@ -768,13 +768,14 @@ static rocblas_status rocsolver_syconv_template(rocblas_handle handle,
         // actual execution for (in place)
         // prefix sum scan
         // --------------------------------
-        HIP_CHECK(rocprim::segmented_inclusive_scan(temp, temp_bytes, d_data, d_data, batch_count,
-                                                    offsets, offsets + 1, rocprim::plus<I>(), stream));
+        THROW_IF_HIP_ERROR(rocprim::segmented_inclusive_scan(temp, temp_bytes, d_data, d_data,
+                                                             batch_count, offsets, offsets + 1,
+                                                             rocprim::plus<I>(), stream));
 
         return rocblas_status_success;
     };
 
-    ROCBLAS_CHECK(segmented_inclusive_scan_inplace(icount, n, batch_count));
+    segmented_inclusive_scan_inplace(icount, n, batch_count);
 
     // ----------------------------------------
     // NOTE: icount now contains the prefix sum

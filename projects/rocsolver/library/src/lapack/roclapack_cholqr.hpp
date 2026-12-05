@@ -379,13 +379,13 @@ static rocblas_status cal_sigma(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
 
     // compute square of gnorm
     // reuse sigma
     size_t const size_sigma = sizeof(S) * batch_count;
-    HIP_CHECK(hipMemsetAsync(sigma, 0, size_sigma, stream));
+    THROW_IF_HIP_ERROR(hipMemsetAsync(sigma, 0, size_sigma, stream));
 
     I const lds_size = sizeof(S);
 
@@ -474,7 +474,7 @@ static void add_shift(rocblas_handle handle,
         return;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I const nx = 64;
 
@@ -604,8 +604,8 @@ static rocblas_status rocsolver_cholqr_getMemorySize(const rocsolver_cholqr_shif
 
     // storage for computing Q = A / R
     size_t w1 = 0, w2 = 0, w3 = 0, w4 = 0;
-    ROCBLAS_CHECK(rocblasCall_trsm_mem<BATCHED, T>(side, rocblas_operation_none, m, n, ldw, lda,
-                                                   batch_count, &w1, &w2, &w3, &w4));
+    rocblasCall_trsm_mem<BATCHED, T>(side, rocblas_operation_none, m, n, ldw, lda, batch_count, &w1,
+                                     &w2, &w3, &w4);
     *size_work1 = std::max(*size_work1, w1);
     *size_work2 = std::max(*size_work2, w2);
     *size_work3 = std::max(*size_work3, w3);
@@ -668,7 +668,7 @@ static rocblas_status rocsolver_cholqr1_template(rocblas_handle handle,
                                                  const bool update_nr)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const T zero = T(0);
     const T one = T(1);
@@ -699,9 +699,8 @@ static rocblas_status rocsolver_cholqr1_template(rocblas_handle handle,
 
     // compute B = A' * A  (or B = A * A')
     // B is stored in W
-    ROCBLAS_CHECK(rocblasCall_gemm<T>(handle, trans1, trans2, mn, mn, MN, &one, A, shiftA, lda,
-                                      strideA, A, shiftA, lda, strideA, &zero, W, shiftW, ldw,
-                                      strideW, batch_count, workArr));
+    rocblasCall_gemm<T>(handle, trans1, trans2, mn, mn, MN, &one, A, shiftA, lda, strideA, A,
+                        shiftA, lda, strideA, &zero, W, shiftW, ldw, strideW, batch_count, workArr);
 
     // optional, if sigma != 0
     // B <- B + sigma * identity
@@ -711,9 +710,9 @@ static rocblas_status rocsolver_cholqr1_template(rocblas_handle handle,
     // perform Cholesky factorization
     // B = W' * W with W upper triangular (or B = W * W' with W lower triangular)
     // W will over-write B
-    ROCBLAS_CHECK(rocsolver_potrf_template<false, true, T, I, I, S>(
+    rocsolver_potrf_template<false, true, T, I, I, S>(
         handle, uplo, mn, W, shiftW, ldw, strideW, iinfo, batch_count, scalars, work1, work2, work3,
-        work4, pivots, iinfo + batch_count, optim_mem));
+        work4, pivots, iinfo + batch_count, optim_mem);
 
     // clean cholesky factor W if factorization of all columns (rows) failed
     I max_blocks = 1024;
@@ -727,10 +726,9 @@ static rocblas_status rocsolver_cholqr1_template(rocblas_handle handle,
 
     // compute Q by solving triangular system
     // note Q over-writes original matrix A
-    ROCBLAS_CHECK(rocblasCall_trsm<T>(handle, side, uplo, rocblas_operation_none,
-                                      rocblas_diagonal_non_unit, m, n, &one, W, shiftW, ldw,
-                                      strideW, A, shiftA, lda, strideA, batch_count, optim_mem,
-                                      work1, work2, work3, work4, workArr));
+    rocblasCall_trsm<T>(handle, side, uplo, rocblas_operation_none, rocblas_diagonal_non_unit, m, n,
+                        &one, W, shiftW, ldw, strideW, A, shiftA, lda, strideA, batch_count,
+                        optim_mem, work1, work2, work3, work4, workArr);
 
     if(update_nr)
     {
@@ -779,7 +777,7 @@ static rocblas_status rocsolver_cholqr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // set nr=0
     I blocks = ceil(batch_count, BS1);
@@ -799,7 +797,7 @@ static rocblas_status rocsolver_cholqr_template(rocblas_handle handle,
     bool add_sigma = (cholshift == rocsolver_cholqr_shift_computed
                       || cholshift == rocsolver_cholqr_shift_provided);
     if(compute_sigma)
-        ROCBLAS_CHECK(cal_sigma<T, I>(handle, m, n, A, shiftA, lda, strideA, sigma, batch_count));
+        cal_sigma<T, I>(handle, m, n, A, shiftA, lda, strideA, sigma, batch_count);
 
     // save a copy of A to restore it if necessary when using the shifted algorithm
     I blocksm, blocksn;
@@ -814,10 +812,10 @@ static rocblas_status rocsolver_cholqr_template(rocblas_handle handle,
     // compute initial cholqr step
     bool set_nr = true;
     bool update_nr = false;
-    ROCBLAS_CHECK(rocsolver_cholqr1_template<BATCHED, STRIDED, T>(
+    rocsolver_cholqr1_template<BATCHED, STRIDED, T>(
         handle, m, n, A, shiftA, lda, strideA, W, shiftW, ldw, strideW, sigma, nr, batch_count,
         scalars, work1, work2, work3, work4, pivots, iinfo, workArr, optim_mem, add_sigma, set_nr,
-        update_nr));
+        update_nr);
 
     // refinement iteration
     // (if the initial cholesky was shifted, the first iteration updates the size nr of the
@@ -842,10 +840,10 @@ static rocblas_status rocsolver_cholqr_template(rocblas_handle handle,
 
     for(auto k = 1; k < cholnum; ++k)
     {
-        ROCBLAS_CHECK(rocsolver_cholqr1_template<BATCHED, STRIDED, T>(
+        rocsolver_cholqr1_template<BATCHED, STRIDED, T>(
             handle, m, n, A, shiftA, lda, strideA, W1, 0, mn, mn * mn, sigma, nr, batch_count,
             scalars, work1, work2, work3, work4, pivots, iinfo, workArr, optim_mem, add_sigma,
-            set_nr, update_nr));
+            set_nr, update_nr);
 
         if(update_nr)
         {
@@ -857,9 +855,9 @@ static rocblas_status rocsolver_cholqr_template(rocblas_handle handle,
                                     strideA, W, shiftW, ldw, strideW, Acpy, batch_count);
         }
 
-        ROCBLAS_CHECK(rocblasCall_trmm<T>(handle, side, uplo, rocblas_operation_none,
-                                          rocblas_diagonal_non_unit, mn, mn, &one, 0, W1, 0, mn,
-                                          mn * mn, W, shiftW, ldw, strideW, batch_count, workArr));
+        rocblasCall_trmm<T>(handle, side, uplo, rocblas_operation_none, rocblas_diagonal_non_unit,
+                            mn, mn, &one, 0, W1, 0, mn, mn * mn, W, shiftW, ldw, strideW,
+                            batch_count, workArr);
     }
 
     return rocblas_status_success;

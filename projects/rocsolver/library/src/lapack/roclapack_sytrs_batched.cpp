@@ -66,8 +66,7 @@ try
     // memory workspace sizes:
     // ----------------------
     size_t size_work = 0;
-    ROCBLAS_CHECK(
-        rocsolver_sytrs_getMemorySize<T>(handle, n, nrhs, batch_count, lda, ldb, &size_work));
+    rocsolver_sytrs_getMemorySize<T>(handle, n, nrhs, batch_count, lda, ldb, &size_work);
 
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(handle, size_work);

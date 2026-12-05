@@ -590,7 +590,7 @@ rocblas_status getf2_run_small(rocblas_handle handle,
     dim3 block(nthds, ngrp, 1);
     size_t lmemsize = msize * ngrp * sizeof(T);
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // instantiate cases to make number of columns n known at compile time
     // this should allow loop unrolling.
@@ -718,7 +718,7 @@ rocblas_status getf2_run_panel(rocblas_handle handle,
     dim3 grid(1, 1, batch_count);
     dim3 block(dimx, dimy, 1);
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     if(pivot)
     {
@@ -756,7 +756,7 @@ void getf2_run_scale_update(rocblas_handle handle,
     dim3 threads(dimx, dimy, 1);
     dim3 grid(blocks, 1, batch_count);
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // scale and update trailing matrix with local function
     ROCSOLVER_LAUNCH_KERNEL((getf2_scale_update_kernel<T>), grid, threads, lmemsize, stream, m, n,

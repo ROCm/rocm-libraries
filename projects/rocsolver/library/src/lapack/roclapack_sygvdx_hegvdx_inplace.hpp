@@ -240,7 +240,7 @@ rocblas_status rocsolver_sygvdx_hegvdx_inplace_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_int blocksReset = (batch_count - 1) / BS1 + 1;
     dim3 gridReset(blocksReset, 1, 1);
@@ -321,9 +321,9 @@ rocblas_status rocsolver_sygvdx_hegvdx_inplace_template(rocblas_handle handle,
     // copy nev from device to host
     if(h_nev)
     {
-        HIP_CHECK(hipMemcpyAsync(h_nev, d_nev, sizeof(rocblas_int) * batch_count,
-                                 hipMemcpyDeviceToHost, stream));
-        HIP_CHECK(hipStreamSynchronize(stream));
+        THROW_IF_HIP_ERROR(hipMemcpyAsync(h_nev, d_nev, sizeof(rocblas_int) * batch_count,
+                                          hipMemcpyDeviceToHost, stream));
+        THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
     }
 
     return rocblas_status_success;

@@ -117,7 +117,7 @@ rocblas_status rocsolver_orgql_ungql_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // if the matrix is small, use the unblocked variant of the algorithm
     if(k <= xxGQx_xxGQx2_SWITCHSIZE)

@@ -260,6 +260,16 @@ private:
     // returns a unique_ptr to a file stream or a given default stream
     std::ostream* open_log_stream(const char* environment_variable);
 
+    // returns the stream of the given handle, or the null stream if the handle is invalid; the
+    // logger must not change the result of the logged call, and runs from destructors
+    static hipStream_t get_stream(rocblas_handle handle)
+    {
+        hipStream_t stream = nullptr;
+        if(rocblas_get_stream(handle, &stream) != rocblas_status_success)
+            return nullptr;
+        return stream;
+    }
+
 #if ROCSOLVER_USE_ASYNC_LOGGER
     // recurse and accumulate HIP event timings (previously lambda in log_end_impl)
     void accumulate_times(rocsolver_profile_map& m);
@@ -335,8 +345,7 @@ private:
     void log_profile(rocblas_handle handle, rocsolver_log_entry& from_stack)
     {
 #if !ROCSOLVER_USE_ASYNC_LOGGER
-        hipStream_t stream;
-        rocblas_get_stream(handle, &stream);
+        hipStream_t stream = get_stream(handle);
         double elapsed_time = get_time_us_sync(stream) - from_stack.start_time;
 #endif
         const std::lock_guard<std::mutex> lock(rocsolver_logger::_mutex);
@@ -434,8 +443,7 @@ public:
         if(profile_enabled)
         {
             // Synchronize the stream and accumulate times for immediate profiling
-            hipStream_t stream;
-            rocblas_get_stream(handle, &stream);
+            hipStream_t stream = get_stream(handle);
             THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
             auto profile_lock = acquire_lock();

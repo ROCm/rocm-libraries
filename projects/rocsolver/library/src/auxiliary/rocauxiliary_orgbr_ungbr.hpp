@@ -167,7 +167,7 @@ rocblas_status rocsolver_orgbr_ungbr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // if column-wise, compute orthonormal columns of matrix Q in the
     // bi-diagonalization of a m-by-k matrix A (given by gebrd)
