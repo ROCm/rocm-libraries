@@ -5,6 +5,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] target: std.mfma, std.mma and std.block.gemm are VERIFIED(hw) on gfx908 and gfx90a (jitkc_test_mfma);
+  the std.mfma header names the evidence per target. No code object changes.
 - [minor] target (2): gfx908 has facts (`arch = "cdna1"`, `has_fdot2`).
 - [minor] mfma (2): gfx908 atoms. Every shape lists the targets that have it and declines elsewhere
   (`jitkc.require`); `has(ab, shape)` and `default_shape(ab, name)`. CDNA1 bf16 shapes `32x32x4` and `16x16x8`

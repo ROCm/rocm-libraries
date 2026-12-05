@@ -49,9 +49,10 @@
 -- p0 lowest); a device i32 is passed as is. S:a_coord(ln, e, pos) -> row, k for value e with positions
 -- pos (a table of 4). Fields: kind = "smfmac", a_per_lane = 4, a_type (vec<ab,4>), a_operand_type, and
 -- the 16x16 atom's m, n, k, k_per_lane, frag_type (B), operand_type (B), acc_type, acc_slots, intrinsic.
--- Targets: gfx942, gfx950 VERIFIED(hw) (32x32x8 / 32x32x16 in an LDS-tiled GEMM; std self-test mma.jitkc);
--- gfx908, gfx90a COMPILED (every form: std self-test mma.jitkc, tests/test_mfma.cpp). Others:
--- jitkc.require (clean decline), as is a shape or element type the target lacks.
+-- Targets: VERIFIED(hw) by jitkc_test_mfma (every form the target has vs a CPU reference, and the gemm_blocks
+-- tile bit-exact on integers; 2026-12-03) on gfx908 (MI100), gfx90a (MI210) and gfx942 (MI325X: also xf32,
+-- 4x4x4, smfmac); gfx950 VERIFIED(hw) for 32x32x8 / 32x32x16 in an LDS-tiled GEMM, its other forms COMPILED.
+-- Others: jitkc.require (clean decline), as is a shape or element type the target lacks.
 -- Do not use when: the target is wave32 (gfx1250's WMMA is a different atom: std.mma).
 
 local M = {}

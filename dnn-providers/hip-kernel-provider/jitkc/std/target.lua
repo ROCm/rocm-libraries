@@ -113,10 +113,12 @@ end
 -- Hardware verification status of std modules per target (see the header). One row per module;
 -- targets not listed are COMPILED when the module's compile matrix passes, else unsupported.
 -- gfx1151: jitkc_test_std / gemm_std / layernorm_bwd / fused kernel; gfx942 (MI325X) and gfx950
--- (MI355X): the same binaries, 2026-11-19; gfx1201: the std.wmma kernels.
+-- (MI355X): the same binaries, 2026-11-19; gfx1201: the std.wmma kernels. Until a074cd4a43b jitkc_test_std
+-- ran no module self-test (its file match never hit), so a row resting on it alone is unconfirmed.
+-- gfx908 (MI100), gfx90a (MI210): std.mfma / std.mma / std.block.gemm by jitkc_test_mfma, 2026-12-03.
 local HW = {
   ["std.wmma"]       = {gfx1151 = true, gfx1201 = true},
-  ["std.mfma"]       = {gfx942 = true, gfx950 = true},
+  ["std.mfma"]       = {gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
   ["std.block.attn"] = {gfx1151 = true},
   ["std.softmax"]    = {gfx1151 = true},
   ["std.epilogue"]   = {gfx1151 = true},
@@ -129,7 +131,7 @@ local HW = {
   ["std.quant"]       = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.rng"]         = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.math"]        = {gfx1151 = true, gfx942 = true, gfx950 = true},
-  ["std.mma"]         = {gfx1151 = true, gfx942 = true, gfx950 = true},
+  ["std.mma"]         = {gfx1151 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
   ["std.target"]      = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.version"]     = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.index"]       = {gfx1151 = true, gfx942 = true, gfx950 = true},
@@ -144,7 +146,7 @@ local HW = {
   ["std.tiles"]       = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.pipeline"]    = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.block.rows"]  = {gfx1151 = true, gfx942 = true, gfx950 = true},
-  ["std.block.gemm"]  = {gfx1151 = true, gfx942 = true, gfx950 = true},
+  ["std.block.gemm"]  = {gfx1151 = true, gfx908 = true, gfx90a = true, gfx942 = true, gfx950 = true},
   ["std.block.quant"] = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.block.moe"]   = {gfx1151 = true, gfx942 = true, gfx950 = true},
   ["std.block.igemm"] = {gfx1151 = true, gfx942 = true, gfx950 = true},
