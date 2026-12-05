@@ -68,8 +68,8 @@ class Property:
 _MATCHING_ORDER = {
     'EqualityMatching': 0,
     'RangeMatching': 1,
-    'PredictionMatching': 2,
-    'MeshBasedMatching': 3,
+    'MeshBasedMatching': 2,
+    'PredictionMatching': 3,
     'GridBasedMatching': 4,
     'FreeSizeMatching': 5,
     'TruePred': 6,
@@ -97,7 +97,7 @@ class Predicate(Property):
         return cls('Or', value=predicates)
 
     def __lt__(self, other):
-        # EqualityMatching < RangeMatching < PredictionMatching < MeshBasedMatching < GridBasedMatching < FreeSizeMatching < TruePred
+        # EqualityMatching < RangeMatching < MeshBasedMatching < PredictionMatching < GridBasedMatching < FreeSizeMatching < TruePred
         if self.tag in _MATCHING_ORDER and other.tag in _MATCHING_ORDER:
             return _MATCHING_ORDER[self.tag] < _MATCHING_ORDER[other.tag]
 

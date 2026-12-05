@@ -507,10 +507,18 @@ namespace TensileLite
         {
         };
 
+        // The regions are stored under "value" and are optional: libraries written before
+        // mesh regions existed carry a bare MeshBasedMatching, active everywhere.
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::MeshBasedMatching, IO>
-            : public AutoMappingTraits<Predicates::Contraction::MeshBasedMatching, IO>
         {
+            using iot = IOTraits<IO>;
+            static void mapping(IO& io, Predicates::Contraction::MeshBasedMatching& pred)
+            {
+                iot::mapOptional(io, "value", pred.regions);
+            }
+
+            const static bool flow = true;
         };
 
         template <typename IO>
