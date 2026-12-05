@@ -71,6 +71,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
 
+/* Gemm data of a matmul descriptor. Building it is most of the host cost of a small GEMM for a caller that
+ * creates one descriptor per call, so each thread keeps the data of the last destroyed descriptor of each
+ * (data type, compute type) and hands it to the next one, restored to the state of a new descriptor.
+ * acquire() returns the key to pass to release(). */
+int  acquireTensileGemmData(hipDataType dataType, rocblaslt_compute_type typeCompute, std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
+
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
  *******************************************************************************/

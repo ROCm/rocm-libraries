@@ -1844,17 +1844,9 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
             else if(computeType == rocblaslt_compute_i32)
                 dataType = HIP_R_32I;
 
-            initTensileGemmData(nullptr,
-                                rocblaslt::RocGemmType::ROCBLASLT_GEMM,
-                                HIPBLAS_OP_N,
-                                HIPBLAS_OP_N,
-                                dataType,
-                                dataType,
-                                dataType,
-                                dataType,
-                                computeTypeInit,
-                                0,
-                                (*matmulDesc)->m_data);
+            (*matmulDesc)->m_data_pool_key
+                = acquireTensileGemmData(dataType, computeTypeInit, (*matmulDesc)->m_data);
+            (*matmulDesc)->m_data_acquired = (*matmulDesc)->m_data.get();
 
             log_api(__func__,
                     "matmulDesc[out]",
@@ -1888,6 +1880,10 @@ rocblaslt_status rocblaslt_matmul_desc_destroy(const rocblaslt_matmul_desc matmu
     // Destruct
     try
     {
+        // Recycle the gemm data if it is still the object this descriptor was created with.
+        auto desc = const_cast<rocblaslt_matmul_desc>(matmulDesc);
+        if(desc->m_data_acquired && desc->m_data.get() == desc->m_data_acquired)
+            releaseTensileGemmData(desc->m_data_pool_key, desc->m_data);
         delete matmulDesc;
     }
     catch(const rocblaslt_status& status)

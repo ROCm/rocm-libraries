@@ -4335,6 +4335,65 @@ void initTensileGemmData(rocblaslt_handle       handle,
     throw std::runtime_error("Gemm problem type initialization not implemented.");
 }
 
+namespace
+{
+    // One spare per (data type, compute type), per thread: what the last destroyed descriptor of that
+    // kind owned, next to a pristine copy to restore it from.
+    struct DescDataSlot
+    {
+        TensileDataGemm                  pristine;
+        std::shared_ptr<TensileDataGemm> spare;
+    };
+
+    std::unordered_map<int, DescDataSlot>& descDataSlots()
+    {
+        thread_local std::unordered_map<int, DescDataSlot> slots;
+        return slots;
+    }
+}
+
+int acquireTensileGemmData(hipDataType            dataType,
+                           rocblaslt_compute_type typeCompute,
+                           std::shared_ptr<void>& gemmData)
+{
+    const int key   = (static_cast<int>(dataType) << 16) | static_cast<int>(typeCompute);
+    auto&     slots = descDataSlots();
+    auto      it    = slots.find(key);
+    if(it == slots.end())
+    {
+        it = slots.emplace(key, DescDataSlot{}).first;
+        it->second.pristine.problem = CreateTensileProblem(HIPBLAS_OP_N,
+                                                           HIPBLAS_OP_N,
+                                                           dataType,
+                                                           dataType,
+                                                           dataType,
+                                                           dataType,
+                                                           typeCompute,
+                                                           1.0f,
+                                                           1.0f,
+                                                           false,
+                                                           0);
+    }
+    auto& slot = it->second;
+    // Assigning the whole object puts every member back to what a new descriptor has, so nothing the
+    // previous owner set can survive; a recycled object keeps its heap blocks, which is the saving.
+    auto data = slot.spare ? std::move(slot.spare) : std::make_shared<TensileDataGemm>();
+    slot.spare.reset();
+    *data    = slot.pristine;
+    gemmData = std::static_pointer_cast<void>(data);
+    return key;
+}
+
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData)
+{
+    if(gemmData.use_count() != 1)
+        return; // still shared: let the last owner free it
+    auto it = descDataSlots().find(poolKey);
+    if(it != descDataSlots().end() && !it->second.spare)
+        it->second.spare = std::static_pointer_cast<TensileDataGemm>(gemmData);
+    gemmData.reset();
+}
+
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob)
 {
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
