@@ -7809,7 +7809,11 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
                             Instance(
                                 "sdpa_gfx1250",
                                 dtype,
-                                PRIORITY_SPECIALIZED if baked is not None else PRIORITY_GENERIC,
+                                (
+                                    PRIORITY_SPECIALIZED
+                                    if baked is not None
+                                    else PRIORITY_GENERIC
+                                ),
                                 {
                                     "head_dim": baked,
                                     "causal": causal,
@@ -7831,7 +7835,11 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
     # D256 causal prefill: keep Q resident and compute the full V width once
     # rather than repeating QK and softmax in two output-column workgroups.
     instances.extend(
-        replace(row, priority=row.priority + 1, knobs=row.knobs | {"dv_split": 1, "q_resident": 1})
+        replace(
+            row,
+            priority=row.priority + 1,
+            knobs=row.knobs | {"dv_split": 1, "q_resident": 1},
+        )
         for row in tuple(instances)
         if row.dtype == "bf16"
         and row.knobs["head_dim_max"] == 256
