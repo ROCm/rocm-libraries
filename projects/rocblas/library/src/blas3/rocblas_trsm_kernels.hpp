@@ -3209,7 +3209,7 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_backward_substitution(rocblas_operat
                     sA[aCol * blockDim.x + aRow] = A[aCol * lda_norm + aRow * lda_trans];
                 else if(aRow == aCol && aRow < m && !UNIT)
                 {
-                    auto valA = A[aCol * lda_norm + aRow * lda_trans];
+                    auto valA                    = A[aCol * lda_norm + aRow * lda_trans];
                     sA[aCol * blockDim.x + aRow] = 1.0 / (CONJ ? conj(valA) : valA);
                 }
             }
@@ -3243,11 +3243,12 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_backward_substitution(rocblas_operat
                 __syncthreads();
 
                 if(tx < i)
-                    valB -= (CONJ ? conj(
-                                 A_shared_or_global[i * size_t(lda_norm) + tx * size_t(lda_trans)])
-                                  : A_shared_or_global[i * size_t(lda_norm)
-                                                       + tx * size_t(lda_trans)])
-                            * sB[ty];
+                    valB
+                        -= (CONJ
+                                ? conj(A_shared_or_global[i * size_t(lda_norm)
+                                                          + tx * size_t(lda_trans)])
+                                : A_shared_or_global[i * size_t(lda_norm) + tx * size_t(lda_trans)])
+                           * sB[ty];
             }
 
             if(!UNIT && tx == 0)
@@ -3321,7 +3322,7 @@ ROCBLAS_KERNEL_NO_BOUNDS rocblas_trsm_block_forward_substitution(rocblas_operati
                     sA[aCol * blockDim.x + aRow] = A[aCol * lda_norm + aRow * lda_trans];
                 else if(aRow == aCol && aRow < m && !UNIT)
                 {
-                    auto valA = A[aCol * lda_norm + aRow * lda_trans];
+                    auto valA                    = A[aCol * lda_norm + aRow * lda_trans];
                     sA[aCol * blockDim.x + aRow] = 1.0 / (CONJ ? conj(valA) : valA);
                 }
             }

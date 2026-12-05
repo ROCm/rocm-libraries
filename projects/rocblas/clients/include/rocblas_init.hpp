@@ -35,7 +35,6 @@
 #endif
 #include <vector>
 
-
 //!
 //! @brief enum to check for NaN initialization of the Input vector/matrix
 //!
