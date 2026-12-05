@@ -80,10 +80,8 @@ void run_mel_filter_bank(const AudioConfig& cfg, const MelFilterBankParams& p) {
     const std::size_t srcBytes = audio_byte_size(srcDesc);
     const std::size_t dstBytes = audio_byte_size(dstDesc);
 
-    std::vector<Rpp32f> input = make_audio_output(srcDesc);
-    for_each_audio_plane_element(
-        srcDesc, srcPlanes,
-        [&](Rpp32u s, Rpp32u k, Rpp32u t, std::size_t idx) { input[idx] = Power{}(s, k, t); });
+    const std::vector<Rpp32f> input = make_audio_plane_input(
+        srcDesc, srcPlanes, [](Rpp32u s, Rpp32u t, Rpp32u k) { return Power{}(s, k, t); });
     std::vector<Rpp32f> golden = make_audio_output(dstDesc);
     std::vector<Rpp32f> actual = golden;
     mel_filter_bank_reference(input.data(), srcDesc, golden.data(), dstDesc, srcPlanes, p.args);

@@ -41,11 +41,13 @@ using namespace rpptest;
 
 namespace {
 
-// A power signal: squared noise, so non-negative and spread over several decades, scaled per
+// A power signal: a squared signal, so non-negative and spread over several decades, scaled per
 // sample so each sample has a different maximum.
+template <typename Signal>
 struct Power {
+    Signal signal;
     Rpp32f operator()(Rpp32u n, Rpp32u t, Rpp32u c) const {
-        const Rpp32f v = Noise{}(n, t, c);
+        const Rpp32f v = signal(n, t, c);
         return (0.5f + 0.75f * n) * v * v;
     }
 };
@@ -66,7 +68,7 @@ struct ToDecibelsParams {
 };
 
 // Runs rppt_to_decibels on input and returns its output. dst starts as the sentinel.
-std::vector<Rpp32f> rpp_to_decibels(const AudioConfig& cfg, RpptDesc desc,
+std::vector<Rpp32f> rpp_to_decibels(const AudioConfig& cfg, const RppHandle& handle, RpptDesc desc,
                                     const std::vector<Rpp32f>& input,
                                     const std::vector<RpptImagePatch>& patches,
                                     const ToDecibelsParams& p) {
@@ -80,7 +82,6 @@ std::vector<Rpp32f> rpp_to_decibels(const AudioConfig& cfg, RpptDesc desc,
     src.write(input.data(), bytes);
     dst.write(actual.data(), bytes);
 
-    RppHandle handle(cfg.backend, desc.n);
     const RppStatus status =
         rppt_to_decibels(src.ptr(), &desc, dst.ptr(), &desc, srcDims.data(), p.cutOffDB,
                          p.multiplier, p.referenceMagnitude, handle.get(), cfg.backend);
@@ -99,36 +100,42 @@ void run_to_decibels_1d(const AudioConfig& cfg, const ToDecibelsParams& p) {
     const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
     RpptDesc desc = make_audio_descriptor(cfg);
 
-    const std::vector<Rpp32f> input = make_audio_input(desc, lengths, Power{});
+    const std::vector<Rpp32f> input =
+        make_audio_input(desc, lengths, Power<TailPeak<Noise>>{{Noise{}, lengths}});
     std::vector<Rpp32f> golden = make_audio_output(desc);
     to_decibels_reference(input.data(), golden.data(), desc, lengths, p.cutOffDB, p.multiplier,
                           p.referenceMagnitude);
 
+    RppHandle handle(cfg.backend, desc.n);
     const std::vector<Rpp32f> actual =
-        rpp_to_decibels(cfg, desc, input, audio_patch_tensor(lengths), p);
+        rpp_to_decibels(cfg, handle, desc, input, audio_patch_tensor(lengths), p);
     EXPECT_TRUE(compare_audio(actual.data(), golden.data(), desc, lengths, kBound));
 }
 
-void run_to_decibels_2d(const AudioConfig& cfg, const ToDecibelsParams& p) {
+// gain scales the whole input, so a louder call can leave larger partial maxima in the scratch.
+// Each sample's peak is its last frame (column), so a max reduction must cover the tail.
+void run_to_decibels_2d(const AudioConfig& cfg, const RppHandle& handle, const ToDecibelsParams& p,
+                        Rpp32f gain = 1.0f) {
     const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
     const Rpp32u n = static_cast<Rpp32u>(lengths.size());
     std::vector<AudioPlane> planes(n);
     std::vector<RpptImagePatch> patches(n);
+    std::vector<Rpp32s> frames(n);
     for (Rpp32u i = 0; i < n; ++i) {
-        planes[i] = {kMelRows, static_cast<Rpp32u>(lengths[i] / kFrameStep + 1)};
+        frames[i] = lengths[i] / kFrameStep + 1;
+        planes[i] = {kMelRows, static_cast<Rpp32u>(frames[i])};
         patches[i] = {planes[i].cols, planes[i].rows};  // width, height
     }
     RpptDesc desc = make_audio_plane_descriptor(planes, NFT);
 
-    std::vector<Rpp32f> input = make_audio_output(desc);
-    for_each_audio_plane_element(desc, planes, [&](Rpp32u s, Rpp32u k, Rpp32u t, std::size_t i) {
-        input[i] = Power{}(s, k * 1000 + t, 0);
-    });
+    const Power<TailPeak<Noise>> power{{Noise{}, frames}};
+    const std::vector<Rpp32f> input = make_audio_plane_input(
+        desc, planes, [&](Rpp32u s, Rpp32u t, Rpp32u k) { return gain * power(s, t, k); });
     std::vector<Rpp32f> golden = make_audio_output(desc);
     to_decibels_reference(input.data(), golden.data(), desc, planes, p.cutOffDB, p.multiplier,
                           p.referenceMagnitude);
 
-    const std::vector<Rpp32f> actual = rpp_to_decibels(cfg, desc, input, patches, p);
+    const std::vector<Rpp32f> actual = rpp_to_decibels(cfg, handle, desc, input, patches, p);
     EXPECT_TRUE(compare_audio_plane(actual.data(), golden.data(), desc, planes, kBound));
 }
 
@@ -140,9 +147,10 @@ class ToDecibelsTest : public SkipListTest<AudioWithParams<ToDecibelsParams>> {}
 
 TEST_P(ToDecibelsTest, Correctness) {
     const auto& p = GetParam();
-    if (p.op.twoD)
-        run_to_decibels_2d(p.cfg, p.op);
-    else
+    if (p.op.twoD) {
+        RppHandle handle(p.cfg.backend, audio_lengths(p.cfg.shape).size());
+        run_to_decibels_2d(p.cfg, handle, p.op);
+    } else
         run_to_decibels_1d(p.cfg, p.op);
 }
 
@@ -156,3 +164,22 @@ INSTANTIATE_TEST_SUITE_P(Audio_Arithmetic, ToDecibelsTest,
                                                        {-30.0f, 10.0f, 0.0f, true},
                                                        {-40.0f, 20.0f, 2.0f, true}})),
                          audio_op_config_name<ToDecibelsParams>);
+
+// Full name:
+// Audio_Arithmetic/ToDecibelsReusedHandleTest.Correctness/<Backend>_F32toF32_1ch_Ragged_*
+class ToDecibelsReusedHandleTest : public SkipListTest<AudioConfig> {};
+
+// A loud uniform mel batch, then a ragged one through the same handle. Both share one grid, so
+// blocks wholly outside the narrower ragged samples line up with scratch the loud call filled;
+// each sample's reference must still be the maximum of its own plane.
+TEST_P(ToDecibelsReusedHandleTest, Correctness) {
+    const AudioConfig& cfg = GetParam();
+    const ToDecibelsParams p{-30.0f, 10.0f, 0.0f, true};
+    RppHandle handle(cfg.backend, audio_lengths(cfg.shape).size());
+    run_to_decibels_2d({cfg.backend, cfg.channels, AudioShape::Uniform}, handle, p, 1000.0f);
+    run_to_decibels_2d(cfg, handle, p);
+}
+
+INSTANTIATE_TEST_SUITE_P(Audio_Arithmetic, ToDecibelsReusedHandleTest,
+                         ::testing::ValuesIn(make_audio_configs({1}, {AudioShape::Ragged})),
+                         audio_config_param_name);
