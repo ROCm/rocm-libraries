@@ -140,6 +140,112 @@ def test_validate_uniform_summation_order_must_be_bool(tmp_path, value, ok):
         assert "CustomKernel.uniformSummationOrder" in msg
 
 
+def _rocroller_mx_kernel(unroll_line="unroll: 2", workspace_lines=""):
+    return f"""\
+          Source:
+            Origin: rocroller
+          Version: 1.0.0
+          Features: {{}}
+          InternalSupportParams:
+            KernArgsVersion: 0
+          ProblemType:
+            MXBlockA: 32
+            MXBlockB: 32
+          MatrixInstruction: [16, 16, 128, 1]
+          CustomKernel:
+            args: []
+            macrotile: [16, 16, 128]
+            threads: [64, 1, 1]
+            grid: [TilesX, TilesY, Batch]
+            {unroll_line}
+            {workspace_lines}
+        """
+
+
+@pytest.mark.parametrize("unroll_line,ok", [
+    ("unroll: 2", True),
+    ("unroll: 4", True),
+    ("", False),
+    ("unroll: 0", False),
+    ("unroll: true", False),
+    ("unroll: two", False),
+])
+def test_validate_rocroller_mx_kernel_declares_its_unroll(tmp_path, unroll_line, ok):
+    """hipBLASLt's rocRoller-off selector matches a rocRoller MX kernel to
+    rocRoller's pick on CustomKernel.unroll and never picks one without it."""
+    write_kernel(tmp_path / "rr.s", _rocroller_mx_kernel(unroll_line))
+
+    valid, msg = validateCustomKernelMetadata("rr", str(tmp_path))
+
+    assert valid is ok, msg
+    if not ok:
+        assert "CustomKernel.unroll" in msg
+
+
+@pytest.mark.parametrize("occupancy_line,ok", [("occupancy: 2", True), ("", False), ("occupancy: 0", False)])
+def test_validate_rocroller_streamk_kernel_declares_its_occupancy(tmp_path, occupancy_line, ok):
+    """A rocRoller Stream-K launch reproduces rocRoller's grid only from the
+    kernel's declared occupancy."""
+    write_kernel(tmp_path / "rr.s", _rocroller_mx_kernel(
+        workspace_lines=f"workspaceType: RocRollerStreamK\n            {occupancy_line}"))
+
+    valid, msg = validateCustomKernelMetadata("rr", str(tmp_path))
+
+    assert valid is ok, msg
+    if not ok:
+        assert "CustomKernel.occupancy" in msg
+
+
+def test_validate_only_rocroller_mx_kernels_need_an_unroll(tmp_path):
+    """Other external kernels, and a rocRoller kernel without MX scales, are
+    not served by the rocRoller-off selector."""
+    write_kernel(tmp_path / "other.s", _rocroller_mx_kernel("").replace("Origin: rocroller", "Origin: test"))
+    write_kernel(tmp_path / "plain.s", _rocroller_mx_kernel("").replace(
+        "MXBlockA: 32\n            MXBlockB: 32", "MXBlockA: 0"))
+
+    for name in ("other", "plain"):
+        valid, msg = validateCustomKernelMetadata(name, str(tmp_path))
+        assert valid, msg
+
+
+def _kernel_declaring_unroll(origin_line):
+    return f"""\
+          {origin_line}
+          InternalSupportParams:
+            KernArgsVersion: 0
+          MXScaleFormat: NoSwizzle
+          ProblemType: {{MXBlockA: 32, MXBlockB: 32}}
+          MatrixInstruction: [16, 16, 128, 1]
+          CustomKernel:
+            args: []
+            macrotile: [16, 16, 128]
+            threads: [64, 1, 1]
+            grid: [TilesX, TilesY, Batch]
+            unroll: 2
+        """
+
+
+@pytest.mark.parametrize("origin_line", ["Source: {Origin: aiter}", "Source: {Origin: RocRoller}", ""])
+def test_only_a_rocroller_kernel_may_declare_an_unroll(tmp_path, origin_line):
+    """hipBLASLt's rocRoller-off selector serves any custom kernel that declares
+    an unroll as a rocRoller kernel, so no other origin may declare one."""
+    write_kernel(tmp_path / "k.s", _kernel_declaring_unroll(origin_line))
+
+    with pytest.raises(RuntimeError, match="CustomKernel.unroll"):
+        getCustomKernelConfig("k", {}, str(tmp_path))
+    valid, msg = validateCustomKernelMetadata("k", str(tmp_path))
+    assert not valid
+    assert "CustomKernel.unroll (rocRoller kernels only" in msg
+
+
+def test_a_rocroller_kernel_keeps_its_unroll(tmp_path):
+    write_kernel(tmp_path / "k.s", _kernel_declaring_unroll("Source: {Origin: rocroller}"))
+
+    assert getCustomKernelConfig("k", {}, str(tmp_path))["CustomKernel"]["unroll"] == 2
+    valid, msg = validateCustomKernelMetadata("k", str(tmp_path))
+    assert "CustomKernel.unroll (rocRoller" not in msg
+
+
 def test_validate_tensile_kernel_only_needs_kern_args_version(tmp_path):
     """TensileLite-generated kernels carry only InternalSupportParams.KernArgsVersion;
     ProblemType and tuning state come from the consuming logic file or test YAML."""
@@ -933,6 +1039,14 @@ def test_metadata_arg_magic_size_without_a_supported_algorithm_raises(name):
         _metadataArgToCustomArg(_meta_arg(name))
 
 
+def test_metadata_arg_streamk_dynamic_semantics():
+    assert _metadataArgToCustomArg(_meta_arg("TotalItems"))["semantic"] == "TotalItems"
+    assert _metadataArgToCustomArg(_meta_arg("SKTiles"))["semantic"] == "SKTiles"
+    assert _metadataArgToCustomArg(_meta_arg("SKSplit"))["semantic"] == "SKSplit"
+    assert _metadataArgToCustomArg(_meta_arg("SKItersPerWI"))["semantic"] == "SKItersPerWI"
+    assert _metadataArgToCustomArg(_meta_arg("SKGrid"))["semantic"] == "SKGrid"
+
+
 def test_metadata_arg_missing_field_raises():
     with pytest.raises(RuntimeError, match="missing required field"):
         _metadataArgToCustomArg({".name": "D"})
@@ -989,7 +1103,7 @@ def test_validate_at_build_counts_issues_and_dedups(tmp_path):
 def test_handle_custom_kernel_uses_mapping_name(monkeypatch):
     monkeypatch.setattr(
         hck_mod, "getCustomKernelConfig",
-        lambda name, isp, directory=None: {"MatrixInstruction": [16, 16, 16, 1]},
+        lambda name, isp, directory=None, *, problemType=None: {"MatrixInstruction": [16, 16, 16, 1]},
     )
     sol = {"CustomKernel": {"name": "k0"}}
 
@@ -1000,7 +1114,7 @@ def test_handle_custom_kernel_uses_mapping_name(monkeypatch):
 
 
 def test_handle_custom_kernel_skips_on_config_error(monkeypatch, capsys):
-    def _raise(name, isp, directory):
+    def _raise(name, isp, directory=None, *, problemType=None):
         raise RuntimeError("missing custom.config")
 
     monkeypatch.setattr(hck_mod, "getCustomKernelConfig", _raise)
@@ -1193,6 +1307,15 @@ def test_build_from_metadata_macrotile_name_fallback():
     assert ck["macrotile"] == [128, 256, 64]
 
 
+def test_build_from_metadata_does_not_read_a_rocroller_tile_name():
+    # A rocRoller capture declares its tile in custom.config; the WGT_ token in
+    # its name is not a source for it.
+    ck = _buildCustomKernelFromMetadata(
+        "RR_GEMM_TN_FP8_FP8_Float_Float_Float_WGT_128x256x64_UR_2", _kernel_yaml([_D_ARG]), {}
+    )
+    assert ck["macrotile"] == [0, 0, 0]
+
+
 # --------------------------------------------------------------------------- #
 # validateCustomKernelMetadata edge branches
 # --------------------------------------------------------------------------- #
@@ -1231,6 +1354,29 @@ def test_validate_metadata_custom_kernel_not_mapping(tmp_path):
     assert not valid
     assert "CustomKernel (mapping)" in msg
 
+
+def test_validate_external_allows_individual_dynamic_semantics(tmp_path):
+    write_kernel(tmp_path / "external.s", """\
+          Source:
+            Origin: test
+          Version: 1.0.0
+          Features: {}
+          InternalSupportParams:
+            KernArgsVersion: 0
+          ProblemType: {}
+          MatrixInstruction: [16, 16, 16, 1]
+          CustomKernel:
+            args:
+              - {type: uint32, semantic: SKSplit}
+              - {type: uint32, semantic: SKItersPerWI}
+            macrotile: [16, 16, 16]
+            threads: [64, 1, 1]
+            grid: [TilesX, TilesY, One]
+        """)
+
+    valid, msg = validateCustomKernelMetadata("external", str(tmp_path))
+
+    assert valid, msg
 
 # --------------------------------------------------------------------------- #
 # Remaining CustomKernels branch coverage
@@ -1916,3 +2062,85 @@ def test_emitted_predicate_tags_are_registered_in_cpp(key, value):
     definition = re.search(rf'struct {tag}\b.*?return "([^"]*)";', predicates.read_text(), re.S)
     assert definition is not None, f"{tag} is not defined in ContractionProblemPredicates.hpp"
     assert definition.group(1) == tag
+
+
+def _metadata_streamk_args():
+    return [
+        {".name": "numWG", ".size": 4, ".value_kind": "by_value"},
+        {".name": "MagicNumberItersPerTile", ".size": 4, ".value_kind": "by_value"},
+        {".name": "MagicShiftItersPerTile", ".size": 4, ".value_kind": "by_value"},
+        {".name": "SKItersPerWG", ".size": 4, ".value_kind": "by_value"},
+        {".name": "skGrid", ".size": 4, ".value_kind": "by_value"},
+        {".name": "skTiles", ".size": 4, ".value_kind": "by_value"},
+    ]
+
+
+def _metadata_semantics():
+    ck = _buildCustomKernelFromMetadata(
+        "k", _kernel_yaml(_metadata_streamk_args()),
+        {"MatrixInstruction": [16, 16, 16, 1], "TileProcessingStrategy": "StreamK"})
+    return [a["semantic"] for a in ck["args"] if a["semantic"] != "NumWorkGroups"]
+
+
+def test_metadata_inference_maps_the_static_streamk_names():
+    assert _metadata_semantics() == [
+        "MagicNumberItersPerTile", "MagicShiftItersPerTile", "SKItersPerWG", "SKGrid",
+        "SKTilesAndSplit"]
+
+
+def _streamk_family_config(work_assignment, semantics):
+    return {
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": work_assignment,
+        "CustomKernel": {
+            "name": "k",
+            "args": [{"semantic": s, "type": "uint32"} for s in semantics],
+        },
+    }
+
+
+_STATIC_FAMILY = ["MagicNumberItersPerTile", "MagicShiftItersPerTile", "SKItersPerWG",
+                  "SKGrid", "SKTilesAndSplit"]
+_DYNAMIC_FAMILY = ["TotalItems", "SKTiles", "SKSplit", "SKItersPerWI", "SKGrid"]
+_HYBRID_FAMILY = ["HybridMagicNumberItersPerTileOrTotalItems",
+                  "HybridMagicShiftItersPerTileOrSKTiles", "HybridSKItersPerWGOrSKSplit",
+                  "HybridSKGridOrSKItersPerWI", "HybridSKTilesAndSplitOrSKGrid"]
+
+
+@pytest.mark.parametrize("work_assignment, semantics", [
+    ("StaticGrid", _STATIC_FAMILY),
+    ("DynamicWorkQueue", _DYNAMIC_FAMILY),
+    ("Hybrid", _HYBRID_FAMILY),
+])
+def test_streamk_family_matching_the_work_assignment_is_accepted(work_assignment, semantics):
+    ck_mod.validateCustomPersistentArgs(_streamk_family_config(work_assignment, semantics))
+
+
+@pytest.mark.parametrize("work_assignment, semantics, offender", [
+    ("Hybrid", _STATIC_FAMILY, "MagicNumberItersPerTile"),
+    ("Hybrid", _DYNAMIC_FAMILY, "TotalItems"),
+    ("DynamicWorkQueue", _STATIC_FAMILY, "MagicNumberItersPerTile"),
+    ("DynamicWorkQueue", _HYBRID_FAMILY, "HybridMagicNumberItersPerTileOrTotalItems"),
+    ("StaticGrid", _DYNAMIC_FAMILY, "TotalItems"),
+    ("StaticGrid", _HYBRID_FAMILY, "HybridMagicNumberItersPerTileOrTotalItems"),
+])
+def test_streamk_family_of_another_work_assignment_is_rejected(work_assignment, semantics, offender):
+    with pytest.raises(ValueError, match=f"'{offender}'.*WorkAssignment {work_assignment}"):
+        ck_mod.validateCustomPersistentArgs(_streamk_family_config(work_assignment, semantics))
+
+
+def test_streamk_family_check_waits_for_a_declared_work_assignment():
+    # A minimal custom.config inherits its selectors from the logic file, so with no
+    # WorkAssignment there is nothing to compare the semantics with yet.
+    config = _streamk_family_config("Hybrid", _STATIC_FAMILY)
+    del config["WorkAssignment"]
+    ck_mod.validateCustomPersistentArgs(config)
+
+
+def test_hybrid_kernel_inferred_from_metadata_with_static_names_is_rejected():
+    config = {"MatrixInstruction": [16, 16, 16, 1], "TileProcessingStrategy": "StreamK",
+              "WorkAssignment": "Hybrid"}
+    config["CustomKernel"] = _buildCustomKernelFromMetadata(
+        "k", _kernel_yaml(_metadata_streamk_args()), config)
+    with pytest.raises(ValueError, match="StreamK argument.*WorkAssignment Hybrid"):
+        ck_mod.validateCustomPersistentArgs(config)
