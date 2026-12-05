@@ -35,6 +35,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseV2Native.cpp
 )
 
 # serialization/ingestor_plan_generated.h is committed, and the build compiles against it.

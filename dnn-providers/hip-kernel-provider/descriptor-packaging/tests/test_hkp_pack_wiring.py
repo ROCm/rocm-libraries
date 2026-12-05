@@ -713,3 +713,62 @@ endforeach()
     consumer._write(gates(True))
     output = consumer.configure()
     assert _reported(output, "offered") == ("TRUE" if enable_rocke == "ON" else "FALSE")
+
+
+@pytest.mark.parametrize("arch", ["gfx90a", "gfx942"])
+def test_standalone_test_targets_configure_with_an_arch_pruned_product(consumer, arch):
+    """Configure the real test directory, including its dependency and census edges.
+
+    Only the external link targets and test-runner helpers are stand-ins: no HIP
+    compiler or SDK is needed to generate these targets without building them.
+    """
+    provider = PKG.parent
+    bundle = (
+        provider
+        / "src/engines/kernel_ingestor_engine/descriptors/hip/standalone_pointwise"
+    )
+    shutil.copytree(bundle, consumer.source / "authored" / "standalone")
+    kdp_path = consumer.source / "authored/standalone/standalone_pointwise.kdp.json"
+    kdp = json.loads(kdp_path.read_text(encoding="utf-8"))
+    kdp["arch"] = ["gfx942"]
+    kdp_path.write_text(json.dumps(kdp), encoding="utf-8")
+    (consumer.source / "hipConfig.cmake").write_text(
+        "add_library(hip::host INTERFACE IMPORTED)\n", encoding="utf-8"
+    )
+    # This parent table is consumed by src/tests too; do not restate its rows.
+    source_cmake = (provider / "src/CMakeLists.txt").read_text(encoding="utf-8")
+    table = re.search(r"set\(\s*HKP_PINNED_ATTENTION_ENGINES\s[^)]*\)", source_cmake)
+    assert table is not None
+    consumer._write(
+        f"""enable_language(CXX)
+enable_testing()
+set(hip_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}")
+foreach(_target hipdnn_test_sdk hipdnn_plugin_sdk hip_kernel_provider_private
+                GTest::gtest GTest::gmock)
+    add_library(${{_target}} INTERFACE IMPORTED)
+endforeach()
+function(clang_tidy_check)
+endfunction()
+function(add_unit_test_target)
+endfunction()
+set(PROJECT_SOURCE_DIR "{provider.as_posix()}")
+set(HIPDNN_ENABLE_KERNEL_INGESTOR ON)
+set(HIPKERNELPROVIDER_ENABLE_TESTS ON)
+set(HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR "${{CMAKE_CURRENT_BINARY_DIR}}/test-descriptors")
+{table[0]}
+"""
+        + _wire_root("product", arches=arch)
+        + f"""
+set_property(GLOBAL APPEND PROPERTY HKP_PACK_DORMANT_LABELS unit)
+add_subdirectory("{(provider / 'src/tests').as_posix()}" provider-tests)
+hkp_product_offers_engine(_offered "hipkernel:StandalonePointwise")
+{_report("offered", "${_offered}")}
+get_target_property(_deps hip_kernel_provider_tests MANUALLY_ADDED_DEPENDENCIES)
+{_report("deps", "${_deps}")}
+"""
+    )
+    output = consumer.configure()
+    assert _reported(output, "offered") == "TRUE"
+    assert ("hkp_packaging_product" in _reported(output, "deps").split(";")) == (
+        arch == "gfx942"
+    )

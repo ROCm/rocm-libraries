@@ -3896,6 +3896,23 @@ TEST(TestCpuReferencePointwiseScalarDefaults, OmittedScalarAttributesDefaultToOn
     EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), 1.4621171573f, 1e-7f); // 2 * sigmoid(1)
 }
 
+TEST(TestCpuReferencePointwiseSwishBackward, SaturatedGradientAvoidsOverflow)
+{
+    for(const float beta : {-3e38f, 3e38f})
+    {
+        for(const float input : {-2.0f, 2.0f})
+        {
+            for(const float gradient : {-2.0f, 2.0f})
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << "beta=" << beta << " input=" << input << " dy=" << gradient);
+                const auto expected = (beta > 0.0f) == (input > 0.0f) ? gradient : 0.0f;
+                EXPECT_EQ(pointwise::SwishBackward<float>{beta}(gradient, input), expected);
+            }
+        }
+    }
+}
+
 // --- Softplus switches to the linear branch once beta * x exceeds 20 ---
 
 TEST(TestCpuReferencePointwiseSoftplusLinearBranch, MatchesFormulaAroundTheCutoff)
