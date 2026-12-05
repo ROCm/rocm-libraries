@@ -468,7 +468,27 @@ private:
                                              0,
                                              LLVMInlineAsmDialectATT,
                                              0);
-        LLVMBuildCall2(_b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+        LLVMValueRef call
+            = LLVMBuildCall2(_b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+        // The statement only reads its operands into SGPRs: memory(none) on the call and captures(none) on
+        // its pointer operands. Without them LLVM assumes the asm may write through every pointer argument,
+        // so no later load is known unclobbered: wave-uniform loads stay global_load instead of s_load, and
+        // neighbouring loads do not merge.
+        const auto callAttr = [&](unsigned idx, const char* name) {
+            const unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
+            if(kind != 0)
+            {
+                LLVMAddCallSiteAttribute(call, idx, LLVMCreateEnumAttribute(_ctx, kind, 0));
+            }
+        };
+        callAttr(LLVMAttributeFunctionIndex, "memory");
+        for(size_t i = 0; i < args.size(); ++i)
+        {
+            if(LLVMGetTypeKind(tys[i]) == LLVMPointerTypeKind)
+            {
+                callAttr(static_cast<unsigned>(i + 1), "captures");
+            }
+        }
     }
 
     // Kernarg preloading (gfx942 / gfx950): the backend puts the leading arguments marked inreg in user
