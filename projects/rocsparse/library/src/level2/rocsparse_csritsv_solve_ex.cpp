@@ -83,7 +83,7 @@ namespace
                                      const I* __restrict__ ptr_diag,
                                      const J              ptr_shift,
                                      rocsparse_index_base ptr_diag_base,
-                                     rocsparse_int* __restrict__ zero_pivot)
+                                     J* __restrict__ zero_pivot)
         {
             for(J tid = rocsparse::csritsv_grid_index<BLOCKSIZE>(); tid < m;
                 tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
@@ -99,13 +99,13 @@ namespace
                     }
                     else
                     {
-                        rocsparse::atomic_min<rocsparse_int>(zero_pivot, tid + base);
+                        rocsparse::atomic_min<J>(zero_pivot, tid + base);
                         invdiag[tid] = static_cast<T>(1);
                     }
                 }
                 else
                 {
-                    rocsparse::atomic_min<rocsparse_int>(zero_pivot, tid + base);
+                    rocsparse::atomic_min<J>(zero_pivot, tid + base);
                     invdiag[tid] = static_cast<T>(1);
                 }
             }
@@ -122,7 +122,7 @@ namespace
                                           const I* __restrict__ csr_diag_ind,
                                           J                    ptr_shift,
                                           rocsparse_index_base csr_diag_ind_base,
-                                          rocsparse_int* __restrict__ zero_pivot)
+                                          J* __restrict__ zero_pivot)
         {
             ROCSPARSE_ROUTINE_TRACE;
 
@@ -224,20 +224,10 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
     dim3                      threads(BLOCKSIZE);
 
     //
-    // reinitialize zero pivot.
+    // reinitialize zero pivot; the non-unit solve detects structural and numerical pivots again.
     //
-    if(descr->diag_type == rocsparse_diag_type_unit)
-    {
-        rocsparse_int max = std::numeric_limits<rocsparse_int>::max();
-        RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(info->csritsv_info->get_position(),
-                                                     &max,
-                                                     sizeof(rocsparse_int),
-                                                     hipMemcpyHostToDevice,
-                                                     stream));
-
-        // Wait for device transfer to finish
-        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
-    }
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_max_async(
+        1, info->csritsv_info->get_indextype(), info->csritsv_info->get_position(), stream));
 
     const rocsparse_fill_mode fill_mode = descr->fill_mode;
     const rocsparse_diag_type diag_type = descr->diag_type;
@@ -303,11 +293,11 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
         }
         else
         {
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_async(
-                1,
-                reinterpret_cast<rocsparse_int*>(info->csritsv_info->get_position()),
-                (rocsparse_int)descr->base,
-                stream));
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::assign_async(1,
+                                        reinterpret_cast<J*>(info->csritsv_info->get_position()),
+                                        static_cast<J>(descr->base),
+                                        stream));
             return rocsparse_status_success;
         }
     }
@@ -445,8 +435,9 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
                                                                 ptr_diag,
                                                                 ptr_diag_shift,
                                                                 descr->base,
-                                                                (rocsparse_int*)info->csritsv_info
-                                                                    ->get_position()));
+                                                                reinterpret_cast<J*>(
+                                                                    info->csritsv_info
+                                                                        ->get_position())));
 
         int64_t zero_pivot;
         auto    csritsv_info = info->csritsv_info;
