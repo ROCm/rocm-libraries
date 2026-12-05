@@ -21,6 +21,7 @@ engine's registered list (``dispatch/batchnorm_instances/<arch>_batchnorm_<op>.j
 from __future__ import annotations
 
 import itertools
+import re
 from dataclasses import fields, replace
 
 import pytest
@@ -1211,3 +1212,76 @@ def test_the_default_order_features_are_the_plans(op, specs):
         assert named["fills"] == len(plan.memset_spans())
         assert named["M"] == 32 * 28 * 28 and named["C"] == 256
         assert all(isinstance(f, int) for f in features)
+
+
+_GOOD_RECORD = {"label": "k", "dtype": "fp16", "kernel_family": "dyn", "mode": "train"}
+
+
+def _list_doc(**changes):
+    doc = {
+        "arch": "gfx950",
+        "op": "fwd_train",
+        "llvm_flavor": "llvm22",
+        "abi_version": "v",
+        "instances": [dict(_GOOD_RECORD)],
+    }
+    doc.update(changes)
+    return {k: v for k, v in doc.items() if v is not None}
+
+
+@pytest.mark.parametrize(
+    "doc, reason",
+    [
+        (_list_doc(abi_version=None), "missing 'abi_version'"),
+        (_list_doc(extra=1), "unknown key(s) ['extra']"),
+        (
+            _list_doc(instances=[{"label": "k", "dtype": "fp16", "mode": "train"}]),
+            "needs a string 'kernel_family'",
+        ),
+        (
+            _list_doc(instances=[dict(_GOOD_RECORD, block_size="256")]),
+            "field 'block_size' must be an int",
+        ),
+        (
+            _list_doc(instances=[dict(_GOOD_RECORD, vec=True)]),
+            "field 'vec' must be an int",
+        ),
+        (
+            _list_doc(instances=[dict(_GOOD_RECORD), dict(_GOOD_RECORD)]),
+            "duplicate instance k",
+        ),
+        (
+            _list_doc(
+                instances=[dict(_GOOD_RECORD, label="b"), dict(_GOOD_RECORD, label="a")]
+            ),
+            "not sorted by (dtype, label)",
+        ),
+    ],
+)
+def test_the_instance_list_loader_refuses_a_broken_list(tmp_path, doc, reason):
+    import json
+
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(lists.InstanceListError, match=re.escape(reason)):
+        lists.load_instance_list(path)
+
+
+def test_the_instance_list_loader_reads_a_good_list(tmp_path):
+    import json
+
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(_list_doc()))
+    lst = lists.load_instance_list(path)
+    assert (lst.arch, lst.op) == ("gfx950", "fwd_train")
+    assert lst.records[0]["label"] == "k" and lst.records[0]["role"] == "main"
+
+
+def test_a_list_registered_under_another_op_is_refused(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(_list_doc(op="bwd")))
+    monkeypatch.setattr(lists, "instance_list_path", lambda arch, op: path)
+    with pytest.raises(lists.InstanceListError, match="registered as gfx950 fwd_train"):
+        lists.registered_instance_records("gfx950", "fwd_train")
