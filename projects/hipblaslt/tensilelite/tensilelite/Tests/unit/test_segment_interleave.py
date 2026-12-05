@@ -763,6 +763,12 @@ def test_brotate_mx_rejects_full_wave_unsupported():
     assert "2D MXSB" in b_rotate_reason(s)
     assert "WavefrontSize/2 or WavefrontSize" in b_rotate_reason(_brot_mx_state(MatrixInstN=8))
 
+def _with_mx(state, **mx):
+    state["ProblemType"] = {**state["ProblemType"], **mx}
+    state["MXScaleFormat"] = "InMemorySwizzle"
+    state["WavefrontSize"] = 32
+    return state
+
 def _brot_rejects(state, text):
     reason = b_rotate_reason(state)
     assert reason is not None and text in reason, reason
@@ -1460,13 +1466,7 @@ def test_brotate_41_off_or_auto_keeps_asymmetric_layout():
 
 def test_brotate_41_rejects_unsupported():
     _brot_rejects(_brot41_state(VectorWidthB=8), "even")  # nV == 1: B stays one component
-    s = _brot41_state()
-    s["ProblemType"] = {**s["ProblemType"], "MXBlockA": 32, "MXBlockB": 32}
-    _brot_rejects(s, "MX: MIWaveGroup [4,1]")
-    for mx in ({"MXBlockA": 32}, {"MXBlockB": 32}):
-        s = _brot41_state()
-        s["ProblemType"] = {**s["ProblemType"], **mx}
-        _brot_rejects(s, "MX: MIWaveGroup [4,1]")
+    _brot_rejects(_with_mx(_brot41_state(VectorWidthB=2), MXBlockB=32), "MIWaveTile[1]/VectorWidthB == 2")
     # A not coarse (VWA != WaveTileA) and no TDMSplit: no split layout, so no B-rotate.
     s = _brot41_state(VectorWidthA=2)
     assert not evaluate(s)["applicable"]
@@ -1550,11 +1550,6 @@ def test_brotate_14_rejects_unsupported():
     # aligned layout needs PGR=2
     r = evaluate(_brot14_state(PrefetchGlobalRead=1))
     assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
-    # MX (A or B)
-    for mx in ({"MXBlockA": 32}, {"MXBlockB": 32}):
-        s = _brot14_state()
-        s["ProblemType"] = {**s["ProblemType"], **mx}
-        _brot_rejects(s, "MX: MIWaveGroup [4,1] / [1,4]")
     # B components must be in different 64K segments
     s = _brot14_state()
     s["StoreSwapAddr"] = True
@@ -1567,3 +1562,18 @@ def test_brotate_14_rejects_unsupported():
     s = _brot_state()
     s["LDSSegInterleaveOffsets"] = {**s["LDSSegInterleaveOffsets"], "aBaseline": True, "activeTC": "B"}
     _brot_rejects(s, "aBaseline")
+
+
+def test_brotate_mx_scales_on_41_and_14():
+    for mx in (dict(MXBlockB=32), dict(MXBlockA=32, MXBlockB=32)):
+        assert b_rotate_reason(_with_mx(_brot41_state(), **mx)) is None
+    s = _with_mx(_brot14_state(MIWaveTile=[8, 2], VectorWidthA=8, VectorWidthB=1), MXBlockA=32, MXBlockB=32)
+    assert b_rotate_reason(s) is None
+    s = _with_mx(_brot14_state(MIWaveTile=[8, 2], VectorWidthA=2, VectorWidthB=1), MXBlockA=32, MXBlockB=32)
+    assert b_rotate_reason(s) is None
+
+def test_brotate_rejects_full_wave_mxsb_outside_2x2():
+    for build in (_brot41_state, _brot14_state):
+        s = _with_mx(build(MatrixInstN=32, DepthU=128), MXBlockB=32)
+        reason = b_rotate_reason(s)
+        assert reason is not None and "full-wave MXSB rotation needs MIWaveGroup [2,2]" in reason, (build.__name__, reason)

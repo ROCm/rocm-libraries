@@ -18,10 +18,10 @@ TestParameters:
 # vIdx groups v and v + h + 1; the middle group straddles the two components and is read unrotated
 # through LocalReadAddrB+2.
 # Group 9: F8 MT256x128 on MIWaveGroup [4,1] (aligned layout, B split into two components, A split per
-# wave pair); non-MX only, MX / TDMSplit / odd WaveTileB/VWB are rejected by the gate.
+# wave pair); MX runs in segment_b_rotate_mx_scale; TDMSplit / odd WaveTileB/VWB are rejected by the gate.
 # Group 10: F8 MT128x128 on MIWaveGroup [1,4], aligned layout [B0][A][pad][B1] (A stays one block, B is split by
-# vIdx and rotated); non-MX only. VWB 1 + BR 1 is the rotated kernel, VWB 2 + BR 0 the coarse reference (the
-# other two combinations are rejected by design). MX / TDMSplit / tight layout / odd WaveTileB/VWB are rejected.
+# vIdx and rotated). VWB 1 + BR 1 is the rotated kernel, VWB 2 + BR 0 the coarse reference (the
+# other two combinations are rejected by design). TDMSplit / tight layout / odd WaveTileB/VWB are rejected.
 # Group 11: F8 MT256x256 on [4,1], tight paired layout (A0+B0 >= 64K). HalfPLR 3 is required to fit the VGPRs (1 and 2 overflow
 # 1024 and are dropped by the assembler), VWB 4 / 8 = WaveTileB/VWB 4 / 2.
 

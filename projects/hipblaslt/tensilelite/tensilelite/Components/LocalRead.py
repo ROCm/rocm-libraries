@@ -706,7 +706,7 @@ class LocalReadMFMA(LocalRead):
         rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
         if tc == "MXSB" and kernel.get("LDSSegmentBRotate") and not rotateSplit:
             # LRA rotates MXSB by flipping the half-wave select; group g holds vectors g and g + G.
-            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and kernel["MIWaveGroup"][1] > 1, \
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and (kernel["MIWaveGroup"][1] > 1 or rotateGroups == 1), \
                 "LDSSegmentBRotate: MXSB needs the TileSpan wave-split layout"
             assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
                 "LDSSegmentBRotate: MXSB with more than one TileSpan group needs unpadded 1D scales"

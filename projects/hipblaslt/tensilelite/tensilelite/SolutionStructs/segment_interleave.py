@@ -622,8 +622,8 @@ def b_rotate_reason(state):
     """LDSSegmentBRotate gate. Returns None when B-rotate can be applied, else the reject reason.
 
     Validate the logical [2,2] split layout used by aligned and paired tight kernels. MIWaveGroup [4,1]
-    (non-MX, non-TDMSplit) reuses the same layout: all four waves share B, which evaluate() splits
-    into two components, and the pair is still wave id & 1. MIWaveGroup [1,4] (non-MX, non-TDMSplit,
+    (non-TDMSplit) reuses the same layout: all four waves share B, which evaluate() splits
+    into two components, and the pair is still wave id & 1. MIWaveGroup [1,4] (non-TDMSplit,
     aligned only) keeps A as one block and splits B by vIdx: [B0][A][pad][B1] with S == 64K.
     B's logical component stride stays in [64K, 128K), so LocalReadAddrB+h still selects
     half h. The physical component stride comes from the selected layout; a per-wave
@@ -653,8 +653,6 @@ def b_rotate_reason(state):
         return "needs 2 LDS buffers"
     if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
         return "needs MIWaveGroup [2,2], [4,1] or [1,4], 4 waves, wave32"
-    if list(state["MIWaveGroup"]) in ([4, 1], [1, 4]) and (pt.get("MXBlockA") or pt.get("MXBlockB")):
-        return "MX: MIWaveGroup [4,1] / [1,4] not supported"
     if is14 and (baseB + fB - 1) // SEG >= (baseB + S) // SEG:
         return "[1,4]: B components must lie in different 64K segments"
     fA = _footprint(state, "A")
@@ -685,11 +683,14 @@ def b_rotate_reason(state):
         if state.get("DirectToVgprMXSB"):                     return "MX: DirectToVgprMXSB not supported"
         if state.get("MXScaleFormat") != "InMemorySwizzle":   return "MX: needs MXScaleFormat InMemorySwizzle"
         if state["MatrixInstN"] == state["WavefrontSize"] // 2:
+            if state["MIWaveGroup"][1] == 1 and wtb // vwb != 2:
+                return "MX: MIWaveGroup [4,1] MXSB needs MIWaveTile[1]/VectorWidthB == 2"
             if wtb // vwb != 2 and (pt.get("MXBlockFreeB") or 1) > 1:
                 return "MX: 2D MXSB scales need MIWaveTile[1]/VectorWidthB == 2"
             if wtb // vwb != 2 and (state.get("LdsPadMXSB") or 0) > 0:
                 return "MX: padded MXSB needs MIWaveTile[1]/VectorWidthB == 2"
         elif state["MatrixInstN"] == state["WavefrontSize"]:
+            if list(state["MIWaveGroup"]) != [2, 2]:          return "MX: full-wave MXSB rotation needs MIWaveGroup [2,2]"
             if (pt.get("MXBlockFreeB") or 1) > 1:             return "MX: 2D MXSB scales not supported"
         else:
             return "MX: needs MatrixInstN == WavefrontSize/2 or WavefrontSize"

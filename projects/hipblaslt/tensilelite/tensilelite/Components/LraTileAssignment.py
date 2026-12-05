@@ -1043,6 +1043,16 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                 # so lanes 0..MI-1 vs MI..2MI-1 already carry block 2g / partner 2g+1 in the
                 # lower/upper half-wave of a single ds_load; no hi offset needed.
                 module.addComment0("N offset: nIdx = wtid")
+                if tc == "MXSB" and kernel.get("LDSSegmentBRotate"):
+                    assert matrixInstTO * 2 == waveWidth and num1DBlocks == 1
+                    module.add(vectorStaticDivide(dummy, dividendReg, waveWidth, tmpVgprRes, \
+                        "8. (B-rotate) wave id = tid / wavelength(%u)" % waveWidth))
+                    module.add(VAndB32(dst=vgpr(dummy), src0=1, src1=vgpr(dummy), \
+                        comment="8. (B-rotate) pair = wave id & 1"))
+                    module.add(vectorStaticMultiply(vgpr(dummy), vgpr(dummy), matrixInstTO, tmpSgprInfo, \
+                        "8. (B-rotate) pair * MI_dim(%u)" % matrixInstTO))
+                    module.add(VXorB32(dst=vgpr(tReg), src0=vgpr(dummy), src1=vgpr(tReg), \
+                        comment="8. (B-rotate) nIdx ^= pair * MI: swap half-waves for pair 1"))
 
             applyVWCalcEarly = perpStride > 1 and kernel["ProblemType"]["TLU%s"%tc] == 0 and kernel["ProblemType"]["DataType"].numBytes() != 2
             if applyVWCalcEarly:
