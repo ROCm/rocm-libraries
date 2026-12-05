@@ -1356,10 +1356,11 @@ bool matchesQualifiedD256(const MatchContext& context,
 
 bool matchesFp32Wmma(const MatchContext& context, const GraphFacts& facts, int64_t width)
 {
-    constexpr int64_t BATCH = 64, HEADS = 16, SEQ = 512;
+    constexpr int64_t BATCH = 64, SEQ = 512;
+    const int64_t heads = width == 128 ? 8 : 16;
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.dtype != "fp32" || facts.graphClass != CLASS_PLAIN || facts.dropout || facts.dbias
-       || facts.batch != BATCH || facts.numHeads != HEADS || facts.numKvHeads != HEADS
+       || facts.batch != BATCH || facts.numHeads != heads || facts.numKvHeads != heads
        || facts.seqLenQ != SEQ || facts.seqLenKv != SEQ || facts.headDimQk != width
        || facts.headDimV != width || context.graph.nodeCount() != 1)
     {
@@ -1379,11 +1380,11 @@ bool matchesFp32Wmma(const MatchContext& context, const GraphFacts& facts, int64
         return t != nullptr && !t->ragged_offset_tensor_uid().has_value()
                && t->data_type() == data_objects::DataType::FLOAT && t->dims() != nullptr
                && t->strides() != nullptr && t->dims()->size() == 4 && t->strides()->size() == 4
-               && t->dims()->Get(0) == BATCH && t->dims()->Get(1) == HEADS
+               && t->dims()->Get(0) == BATCH && t->dims()->Get(1) == heads
                && t->dims()->Get(2) == SEQ && t->dims()->Get(3) == d
-               && t->strides()->Get(0) == HEADS * SEQ * d
+               && t->strides()->Get(0) == heads * SEQ * d
                && t->strides()->Get(1) == (stats ? SEQ : d)
-               && t->strides()->Get(2) == (stats ? 1 : HEADS * d) && t->strides()->Get(3) == 1;
+               && t->strides()->Get(2) == (stats ? 1 : heads * d) && t->strides()->Get(3) == 1;
     };
     for(const auto uid : {a.q_tensor_uid(),
                           a.k_tensor_uid(),
@@ -1563,14 +1564,16 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             }
             break;
         case 1000:
+        case 1001:
         case 1002:
         {
-            const int64_t width = *policy == 1000 ? 64 : 32;
+            const int64_t width = *policy == 1000 ? 64 : (*policy == 1001 ? 128 : 32);
             if(SLOT == Slot::PREP || row->tile != width || row->padded != 0
                || blockThreadsOf(SLOT, *row) != 64
-               || (SLOT == Slot::DKDV
-                       ? row->blockQ != 32 || row->blockKv != 32
-                       : row->blockM != 32 || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32)
+               || (SLOT == Slot::DKDV ? row->blockQ != 32 || row->blockKv != 32
+                                      : row->blockM != 32
+                                            || flydsl_sdpa::integerMetadata(kernel, "block_n")
+                                                   != (width == 128 ? 16 : 32))
                || !matchesFp32Wmma(context, *facts, width))
             {
                 return false;

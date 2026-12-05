@@ -1128,9 +1128,9 @@ TEST(TestFlydslSdpaBwdSplitKernel, Fp32WmmaRejectsUnqualifiedShapesAndStatsLayou
     auto arch = testDeviceProperties();
     arch.gcnArchName = "gfx1250";
     arch.warpSize = 32;
-    for(const int64_t width : {32, 64})
+    for(const int64_t width : {32, 64, 128})
     {
-        auto spec = dimsSpec(64, 16, 512, 512, width);
+        auto spec = dimsSpec(64, width == 128 ? 8 : 16, 512, 512, width);
         spec.dtype = DataType::FLOAT;
         spec = spec.withEdit([](SdpaBwdGraph& graph) {
             for(auto& tensor : graph.tensors)
@@ -1153,7 +1153,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, Fp32WmmaRejectsUnqualifiedShapesAndStatsLayou
         for(const auto slot : {Slot::DKDV, Slot::DQ})
         {
             auto row = makeRow(slot, rowSpec);
-            row.metadata["gfx1250_long_causal_bshd"] = int64_t{width == 32 ? 1002 : 1000};
+            row.metadata["gfx1250_long_causal_bshd"]
+                = int64_t{width == 32 ? 1002 : (width == 128 ? 1001 : 1000)};
             row.metadata["block_threads"] = int64_t{64};
             if(slot == Slot::DKDV)
             {
@@ -1163,7 +1164,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, Fp32WmmaRejectsUnqualifiedShapesAndStatsLayou
             else
             {
                 row.metadata["block_m"] = int64_t{32};
-                row.metadata["block_n"] = int64_t{32};
+                row.metadata["block_n"] = int64_t{width == 128 ? 16 : 32};
             }
             const auto& pack = splitSymbols(slot);
             const auto matches = [&](const auto& graphSpec) {
@@ -1182,7 +1183,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, Fp32WmmaRejectsUnqualifiedShapesAndStatsLayou
             auto& installed = installedSlot.packs.emplace_back();
             installed.arch = {"gfx1250"};
             installed.kernels.emplace_back().metadata = row.metadata;
-            EXPECT_EQ(prefers(), slot == Slot::DQ);
+            EXPECT_EQ(prefers(), slot == Slot::DQ && width != 128);
         }
     }
 }

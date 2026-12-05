@@ -7608,7 +7608,7 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                         | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=policy),
                     )
                 )
-        for width, policy in ((32, 1002), (64, 1000)):
+        for width, policy in ((32, 1002), (64, 1000), (128, 1001)):
             base = next(
                 row
                 for row in instances
@@ -7620,7 +7620,7 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
             tile = (
                 dict(block_q=32, block_kv=32)
                 if kind == "dkdv"
-                else dict(block_m=32, block_n=32)
+                else dict(block_m=32, block_n=16 if width == 128 else 32)
             )
             instances.append(
                 replace(

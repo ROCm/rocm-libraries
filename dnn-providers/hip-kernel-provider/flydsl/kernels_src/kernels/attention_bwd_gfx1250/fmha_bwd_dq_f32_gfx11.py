@@ -132,9 +132,10 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         or meta.dropout
         or meta.cls != "plain"
         or knobs.dump
-        or (HD, BM, BN, knobs.num_waves) not in ((32, 32, 32, 2), (64, 32, 32, 2))
+        or (HD, BM, BN, knobs.num_waves)
+        not in ((32, 32, 32, 2), (64, 32, 32, 2), (128, 32, 16, 2))
     ):
-        raise ValueError("FP32 WMMA requires a plain exact D32/D64 two-wave tile")
+        raise ValueError("FP32 WMMA requires a qualified plain exact two-wave tile")
     DC = knobs.d_chunk
     DCP = DC + 1
     NCH = HD // DC
@@ -209,7 +210,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
             ptr,
         )
 
-    LDS_PAD = 2 if HD == 64 else 0
+    LDS_PAD = 2 if HD in (64, 128) else 0
 
     @fx.struct
     class WmmaStorage:

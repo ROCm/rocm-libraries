@@ -102,9 +102,10 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
         or meta.dropout
         or meta.cls != "plain"
         or knobs.dump
-        or (HD, BM, BN, knobs.num_waves) not in ((32, 32, 32, 2), (64, 32, 32, 2))
+        or (HD, BM, BN, knobs.num_waves)
+        not in ((32, 32, 32, 2), (64, 32, 32, 2), (128, 32, 32, 2))
     ):
-        raise ValueError("FP32 WMMA requires a plain exact D32/D64 two-wave tile")
+        raise ValueError("FP32 WMMA requires a qualified plain exact two-wave tile")
     CH = G.chunks
     LY = G.lds()
     PITCH = tun.LDS_PITCH
@@ -148,11 +149,12 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
     class SharedStorage:
         buf: fx.Array[fx.Float32, LY.total, 16]
 
-    LDS_PAD = 2 if HD == 64 else 0
+    LDS_PAD = 2 if HD in (64, 128) else 0
+    WMMA_BM = 16 if HD == 128 else BM
 
     @fx.struct
     class WmmaStorage:
-        buf: fx.Array[fx.Float32, 2 * (BM + BN) * (HD + LDS_PAD), 16]
+        buf: fx.Array[fx.Float32, 2 * (WMMA_BM + BN) * (HD + LDS_PAD), 16]
 
     @flyc.kernel(known_block_size=[T_, 1, 1])
     def fmha_bwd_dkdv_f32_gfx1250_kernel(
@@ -239,7 +241,7 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
             l_ptr, delta_ptr = _gptr(LSE), _gptr(Delta)
             stats = (b * fx.Int64(num_head_q) + h) * fx.Int64(512)
             lds = fx.SharedAllocator().allocate(WmmaStorage).peek().buf.ptr
-            KL, VL, QL, OL = 0, BN * HD, 2 * BN * HD, (2 * BN + BM) * HD
+            KL, VL, QL, OL = 0, BN * HD, 2 * BN * HD, (2 * BN + WMMA_BM) * HD
 
             def physical(index):
                 return index + (index // fx.Int32(HD)) * fx.Int32(LDS_PAD)
@@ -285,22 +287,22 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
             zero = Vec.filled(8, 0.0, fx.Float32)
             chunks = HD // 16
             result = [zero.ir_value() for _ in range_constexpr(2 * chunks)]
-            for q0, prior in range(fx.Int32(0), fx.Int32(512), BM, init=result):
-                stage(q_ptr, qb, stride_q_seq, q0, QL, BM)
-                stage(do_ptr, ob, stride_do_seq, q0, OL, BM)
+            for q0, prior in range(fx.Int32(0), fx.Int32(512), WMMA_BM, init=result):
+                stage(q_ptr, qb, stride_q_seq, q0, QL, WMMA_BM)
+                stage(do_ptr, ob, stride_do_seq, q0, OL, WMMA_BM)
                 gpu.barrier()
-                scores = [zero for _ in range_constexpr(BM // 16)]
-                dscores = [zero for _ in range_constexpr(BM // 16)]
+                scores = [zero for _ in range_constexpr(WMMA_BM // 16)]
+                dscores = [zero for _ in range_constexpr(WMMA_BM // 16)]
                 for step in range_constexpr(HD // 4):
                     cc = fx.Int32(step * 4) + half * fx.Int32(2)
                     k = pair(fx.Int32(KL) + local_key * fx.Int32(HD) + cc)
                     v = pair(fx.Int32(VL) + local_key * fx.Int32(HD) + cc)
-                    for group in range_constexpr(BM // 16):
+                    for group in range_constexpr(WMMA_BM // 16):
                         r = (lane + fx.Int32(group * 16)) * fx.Int32(HD) + cc
                         scores[group] = dot(pair(fx.Int32(QL) + r), k, scores[group])
                         dscores[group] = dot(pair(fx.Int32(OL) + r), v, dscores[group])
                 prob, ds = [], []
-                for group in range_constexpr(BM // 16):
+                for group in range_constexpr(WMMA_BM // 16):
                     for j in range_constexpr(8):
                         r = (
                             stats
@@ -318,7 +320,7 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
                         ds.append(weight * (fx.Float32(dscores[group][j]) - delta))
                 dk = [Vec(prior[d]) for d in range_constexpr(chunks)]
                 dv = [Vec(prior[d + chunks]) for d in range_constexpr(chunks)]
-                for step in range_constexpr(BM // 4):
+                for step in range_constexpr(WMMA_BM // 4):
                     qrow = 4 * step
                     index = (qrow // 16) * 8 + qrow % 8
                     owner = (qrow // 8) % 2

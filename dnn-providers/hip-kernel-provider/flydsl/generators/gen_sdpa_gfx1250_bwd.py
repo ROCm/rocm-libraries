@@ -88,7 +88,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        fp32_wmma = policy in (1000, 1002)
+        fp32_wmma = policy in (1000, 1001, 1002)
         guarded = fp32_wmma or policy in (
             1,
             2,
@@ -115,9 +115,15 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
             spec = replace(spec, padded=0, floor="tail")
             if fp32_wmma:
                 tiling = (
-                    dict(block_q=32, block_kv=32)
+                    dict(
+                        block_q=instance.knobs["block_q"],
+                        block_kv=instance.knobs["block_kv"],
+                    )
                     if kind == "dkdv"
-                    else dict(block_m=32, block_n=32)
+                    else dict(
+                        block_m=instance.knobs["block_m"],
+                        block_n=instance.knobs["block_n"],
+                    )
                 )
                 spec = replace(spec, **tiling)
             elif kind == "dkdv":
@@ -226,7 +232,7 @@ def _threads(kind: str, knobs: dict) -> int:
         threads = knobs.get("block_threads")
         allowed = (
             (64,)
-            if knobs.get("gfx1250_long_causal_bshd") in (1000, 1002)
+            if knobs.get("gfx1250_long_causal_bshd") in (1000, 1001, 1002)
             else (128, 256, 512)
         )
         if type(threads) is not int or threads not in allowed:
@@ -341,7 +347,7 @@ def _launcher(
             knobs = replace(knobs, block_dmodel=tile, block_dmodel_v=tile)
         else:
             knobs = replace(knobs, tile=tile)
-        fp32_wmma = policy in (1000, 1002)
+        fp32_wmma = policy in (1000, 1001, 1002)
         if fp32_wmma:
             knobs = replace(knobs, num_waves=2)
         return builder(meta, knobs, fp32_wmma=fp32_wmma), built.hints, knobs
