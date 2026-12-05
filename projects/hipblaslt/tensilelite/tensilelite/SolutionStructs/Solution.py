@@ -8804,6 +8804,29 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason, tdmStoreReject)
       return
 
+    # NonTemporalGate -1 (auto, the default) resolves here: 0 without Gate. Gate is read once, so
+    # `nt` looks like the right hint, but `nt` evicts a cache line after its first L2 request: when
+    # the epilogue reads a line in several requests, the later ones re-fetch it. Measured on
+    # gfx942/gfx950, `nt` only pays off when every request covers a full line. A lane loads
+    # StoreVectorWidth consecutive Gate elements (at most 16B per load); consecutive addresses span
+    # MatrixInstM lanes with SourceSwap and WavefrontSize / MatrixInstM lanes (one MFMA output
+    # column) without it. Needs the final StoreVectorWidth / _VectorStore above; arches with
+    # TemporalHint ignore the nt bit.
+    if state["NonTemporalGate"] == -1:
+      full = False
+      if state["ProblemType"]["UseGateResidual"] and state["EnableMatrixInstruction"] \
+          and not isaInfoMap[isa].asmCaps.get("HasTHModifier", False):
+        gateList = state["ProblemType"]["GateResidualDataTypeList"] or [state["ProblemType"]["DestDataType"]]
+        lineBytes = isaInfoMap[isa].archCaps["CacheLineBytes"]
+        lanes = state["MatrixInstM"] if state["SourceSwap"] else state["WavefrontSize"] // state["MatrixInstM"]
+        svw = state["StoreVectorWidth"] if state["_VectorStore"] else 1
+        full = True
+        for gate in gateList:
+          laneBytes = svw * gate.numBytes()
+          if min(lineBytes, lanes * laneBytes) * min(1, 16 / laneBytes) < lineBytes:
+            full = False
+      state["NonTemporalGate"] = 4 if full else 0
+
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
     state["AssignedDerivedParameters"] = True
