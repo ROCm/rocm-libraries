@@ -67,6 +67,7 @@ target_sources(tensilelite-host
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/RocRollerStreamKKernargs.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/RocRollerWgmKernargs.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/PropertyMatching.hpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/ProviderRows.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/ReadMostlyMap.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/ScalarValueTypes.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/ScaleAlphaVec.hpp"
