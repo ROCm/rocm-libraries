@@ -1556,3 +1556,41 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
 }
+
+// sync_split must return the last iterate for any number of sweeps: k sweeps in one call
+// (nmaxiter = 1 + nfreeiter per iteration) equal k calls of one sweep each.
+TEST_F(PrecondItilu0, sync_split_returns_the_last_sweep)
+{
+    const auto alg   = rocsparse_itilu0_alg_sync_split;
+    const auto check = [&](auto tag, rocsparse_int nmaxiter, rocsparse_int nfreeiter) {
+        using T                     = decltype(tag);
+        const rocsparse_int nsweeps = nmaxiter * (1 + nfreeiter);
+        SCOPED_TRACE("nmaxiter " + std::to_string(nmaxiter) + " nfreeiter "
+                     + std::to_string(nfreeiter));
+        const auto a = make_band_matrix<T>(24, 2);
+
+        itilu0_run<T> one_call;
+        one_call.prepare(handle, alg, a, 0, nmaxiter);
+        ASSERT_EQ(one_call.compute(handle, default_tol<T>(), nfreeiter).compute_status,
+                  rocsparse_status_success);
+
+        itilu0_run<T> stepwise;
+        stepwise.prepare(handle, alg, a, 0, 1);
+        for(rocsparse_int k = 0; k < nsweeps; ++k)
+        {
+            ASSERT_EQ(stepwise.compute(handle, default_tol<T>()).compute_status,
+                      rocsparse_status_success);
+        }
+
+        const std::vector<T> got = to_host(one_call.dilu);
+        EXPECT_NE(got, a.val);
+        EXPECT_EQ(got, to_host(stepwise.dilu));
+    };
+    for(const rocsparse_int nmaxiter : {1, 2, 3, 4, 5})
+    {
+        check(double{}, nmaxiter, 0);
+        check(float{}, nmaxiter, 0);
+    }
+    check(double{}, 1, 2);
+    check(double{}, 2, 1);
+}
