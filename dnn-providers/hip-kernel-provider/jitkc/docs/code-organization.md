@@ -89,7 +89,7 @@ with the knowledge-base tools and policy files they read) and take a build direc
 | `jitkc-tools`, `jitkc_run/` | `jitkc-tools run`: launches, checks and times one variant with no test harness. The descriptor names the operation the kernel computes; the operation's references, tolerance classes and smoke problems come from the operation library (`ops/`). Also `jitkc-tools golden` and `jitkc-tools lds`. A developer tool, not part of the compile path |
 | `golden.py` | Resource budgets (a gate) and the codegen change report for every kernel under the given directories; statistics are recorded in `<kernel>.golden.json` beside each descriptor |
 | `check_determinism.py` | Every kernel under the given directories compiles to the same bytes, key and metadata in four processes; also reports compile latency |
-| `run_cases.py` | `jitkc-tools run` over a kernel tree: a list of GPU runs against their references, or a dry run of every kernel that names an operation |
+| `run_cases.py` | `jitkc-tools run` over a kernel tree: GPU runs against their references (cases files, or every per-kernel `<kernel>.cases.json` under a directory), or a dry run of every kernel that names an operation |
 | `check_kernel_tree.py` | A kernel tree's layout: per-kernel files beside their descriptor, every kernel file used, test files valid, `NOTES.md` sections and paths, and each operation stated once (no run file beside a descriptor whose operation is in the library) |
 | `check_boundaries.py` | The [boundary rules](design.md#3-separate-parts-and-kernels-outside-them), with no allowed violations (the `jitkc_check_boundaries` test) |
 | `jitkc_ctypes.py` | A minimal ctypes binding of the C API, used by the robustness tests and the determinism tool |

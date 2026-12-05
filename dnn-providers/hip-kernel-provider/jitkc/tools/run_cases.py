@@ -3,18 +3,20 @@
 # SPDX-License-Identifier: MIT
 """Runs `jitkc-tools run` cases for a kernel tree: a list of GPU runs, or a dry run of every kernel jitkc-tools run can check.
 
-  run_cases.py BUILD CASES.json --target T          gpu: every case in CASES.json, checked against its reference
+  run_cases.py BUILD CASES... --target T            gpu: every case of every CASES, checked against its reference
   run_cases.py BUILD --dry-run ROOT... [--targets gfx1151,gfx942]
                                                     nogpu: every descriptor under the ROOTs that names an operation
                                                     (or has a <name>.run.py beside it) validates, compiles and
                                                     binds on one of the targets
 
-BUILD is a jitkc build directory or an install prefix. CASES.json is a list of
-  {"what": "<label>", "desc": "<descriptor, relative to CASES.json>", "args": ["--knobs", "{...}", ...],
+BUILD is a jitkc build directory or an install prefix. Each CASES is a cases file or a directory; a directory stands for
+every per-kernel cases file (<name>.cases.json, beside <name>.jitkcd.json) under it, in path order. A cases file is a
+list of
+  {"what": "<label>", "desc": "<descriptor, relative to the cases file>", "args": ["--knobs", "{...}", ...],
    "wmma_layout": ["gfx11", ...]}
-and each case must pass (`jitkc-tools run` exit 0 and "ok"). A case with "wmma_layout" (an RDNA WMMA kernel) runs only on
-a target with WMMA in one of those layouts (target.wmma_layout) and is SKIP elsewhere. `jitkc-tools run` takes the GPU
-lock itself, after validation and compile.
+where a per-kernel file may leave out "desc" (its own descriptor). Each case must pass (`jitkc-tools run` exit 0 and
+"ok"). A case with "wmma_layout" (an RDNA WMMA kernel) runs only on a target with WMMA in one of those layouts
+(target.wmma_layout) and is SKIP elsewhere. `jitkc-tools run` takes the GPU lock itself, after validation and compile.
 """
 import argparse
 import json
@@ -49,11 +51,47 @@ def target_facts(build, target):
         api.close()
 
 
-def gpu(build, cases_file, target):
-    fails = 0
+CASES_SUFFIX = ".cases.json"
+
+
+def cases_files(args):
+    """The cases files the CASES arguments name: a file as given, a directory as its per-kernel cases files."""
+    files = []
+    for a in args:
+        if not os.path.isdir(a):
+            files.append(os.path.abspath(a))
+            continue
+        for d, dirs, names in os.walk(os.path.abspath(a)):
+            dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+            files += [
+                os.path.join(d, n) for n in sorted(names) if n.endswith(CASES_SUFFIX)
+            ]
+    return files
+
+
+def load_cases(cases_file):
+    """The cases of one file, each with "desc" resolved to a path (a per-kernel file's default: its descriptor)."""
     base = os.path.dirname(os.path.abspath(cases_file))
+    name = os.path.basename(cases_file)
+    own = (
+        name[: -len(CASES_SUFFIX)] + ".jitkcd.json"
+        if name.endswith(CASES_SUFFIX)
+        else None
+    )
+    cases = []
+    for c in json.load(open(cases_file, encoding="utf-8")):
+        desc = c.get("desc", own)
+        if desc is None:
+            raise ValueError('%s: case %r has no "desc"' % (cases_file, c.get("what")))
+        cases.append(dict(c, desc=os.path.join(base, desc)))
+    return cases
+
+
+def gpu(build, cases_args, target):
+    fails = 0
     facts = None
-    for c in json.load(open(cases_file)):
+    cases = [c for f in cases_files(cases_args) for c in load_cases(f)]
+    for c in cases:
         if "wmma_layout" in c:
             if facts is None:
                 facts = target_facts(build, target)
@@ -66,7 +104,7 @@ def gpu(build, cases_file, target):
                 )
                 continue
         code, rec, dt = jitkc_tools_run(
-            build, "--target", target, os.path.join(base, c["desc"]), *c.get("args", [])
+            build, "--target", target, c["desc"], *c.get("args", [])
         )
         outs = rec.get("check", {}).get("outputs", {})
         summary = ", ".join(
@@ -131,7 +169,7 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("build")
-    ap.add_argument("cases", nargs="?")
+    ap.add_argument("cases", nargs="*")
     ap.add_argument("--target", default="gfx1151")
     ap.add_argument("--dry-run", nargs="+", metavar="ROOT")
     ap.add_argument(
@@ -148,7 +186,7 @@ def main():
     elif a.cases:
         fails = gpu(build, a.cases, a.target)
     else:
-        ap.error("CASES.json or --dry-run ROOT... is required")
+        ap.error("CASES... or --dry-run ROOT... is required")
     print("%d failures" % fails)
     return 1 if fails else 0
 

@@ -6,7 +6,8 @@
   check_kernel_tree.py ROOT [--path-base DIR]...
 
 1. Per-kernel files sit beside their descriptor: every <name>.run.py (run file), <name>.golden.json (resource
-   goldens) and <name>.test.json (budgets and tolerances) has a <name>.jitkcd.json in the same directory.
+   goldens), <name>.test.json (budgets and tolerances) and <name>.cases.json (jitkc-tools run cases, run_cases.py)
+   has a <name>.jitkcd.json in the same directory.
 2. Every kernel file (*.jitkc) is the kernel of some descriptor in the tree.
 3. Every <name>.test.json is valid (kb/tools/kernel_policy.py).
 4. Every NOTES.md has the sections kb/policy/notes.md requires, in order; its backticked repository paths exist
@@ -40,7 +41,7 @@ NOTES_SECTIONS = (
 PATH = re.compile(
     r"`((?:B/)?(?:kb|tests|tools|src|kernels|ported|examples|std|include|cmake|docs|ops)/[A-Za-z0-9_./{},*<>-]*)`"
 )
-PER_KERNEL = (".run.py", ".golden.json", ".test.json")
+PER_KERNEL = (".run.py", ".golden.json", ".test.json", ".cases.json")
 
 
 def walk(root):
