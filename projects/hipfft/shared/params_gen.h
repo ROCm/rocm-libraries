@@ -546,6 +546,17 @@ auto param_generator_token(const double base_prob, const Tcontainer& tokens)
             std::cout << "invalid token\n";
         }
     }
+    if(params.empty() && tokens.size() > 0)
+    {
+        // We want at least one parameter, or gtest will complain.
+        static std::mt19937                        gen(random_seed);
+        std::uniform_int_distribution<std::size_t> dist(0, tokens.size() - 1);
+
+        fft_params param;
+        param.from_token(*std::next(tokens.begin(), dist(gen)));
+        param.validate();
+        params.push_back(param);
+    }
     return params;
 }
 
