@@ -12,7 +12,7 @@
 --
 -- Facts (a jkl table; every field is present on every target, false/0/"" when absent):
 --   name           base processor ("gfx942" for "gfx942:sramecc+")
---   arch           "cdna2" | "cdna3" | "cdna4" | "rdna2" | "rdna3" | "rdna3.5" | "rdna4" | "gfx1250"
+--   arch           "cdna1" | "cdna2" | "cdna3" | "cdna4" | "rdna2" | "rdna3" | "rdna3.5" | "rdna4" | "gfx1250"
 --   wave           wave size (32 | 64)
 --   mma            matrix-core family: "mfma" (gfx9 CDNA), "wmma_gfx11" (RDNA3/3.5), "wmma_gfx12"
 --                  (RDNA4), "wmma_gfx1250" (gfx1250: its own 16x16x32 atoms), "dot" (no matrix core:
@@ -28,7 +28,7 @@
 --   has_bf16_cvt         hardware f32 -> bf16 conversion (v_cvt_pk_bf16_f32): gfx950 (kernels rely on it)
 --   has_fp8_cvt          fp8/bf8 conversions (cvt.pk.fp8.f32): gfx942 (FNUZ), gfx950 / gfx12 / gfx1250 (OCP)
 --   fp8_format           "fnuz" (gfx942) | "ocp" (gfx950, gfx12, gfx1250) | "" (none)
---   has_fdot2            v_dot2_f32_f16 (llvm.amdgcn.fdot2): gfx90a/942/950 and RDNA
+--   has_fdot2            v_dot2_f32_f16 (llvm.amdgcn.fdot2): gfx908/90a/942/950 and RDNA
 --   buffer_rsrc_word3    the compiler's default resource flags (target.buffer_rsrc_word3)
 -- Labels per fact: kb/gpu/gfx942.md, gfx950.md, gfx1151.md, matrix-instructions.md (VERIFIED or SOURCED
 -- there), and src/core/intrinsics.cpp (what the compiler admits; a fact here never admits an intrinsic
@@ -37,10 +37,10 @@
 -- that GPU; COMPILED = compiles there, never run; SOURCED = from documents only.
 -- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma); read
 -- `target` for those.
--- Targets: the 17 rows of the compiler's target table; an unknown target is an error.
+-- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target).
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 2
 
 local function base_name()
   local n = target.name
@@ -51,6 +51,7 @@ local function base_name()
 end
 
 local function arch_of(n, f)
+  if n == "gfx908" then return "cdna1" end
   if n == "gfx90a" then return "cdna2" end
   if n == "gfx942" then return "cdna3" end
   if n == "gfx950" then return "cdna4" end
@@ -98,7 +99,7 @@ function M.facts()
     has_bf16_cvt = n == "gfx950",
     has_fp8_cvt = n == "gfx942" or n == "gfx950" or g == 12,
     fp8_format = n == "gfx942" and "fnuz" or ((n == "gfx950" or g == 12) and "ocp" or ""),
-    has_fdot2 = n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
+    has_fdot2 = n == "gfx908" or n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
     buffer_rsrc_word3 = target.buffer_rsrc_word3,
   }
   return cache

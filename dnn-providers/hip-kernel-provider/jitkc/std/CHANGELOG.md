@@ -5,6 +5,11 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] target (2): gfx908 has facts (`arch = "cdna1"`, `has_fdot2`).
+- [minor] mfma (2): gfx908 atoms. Every shape lists the targets that have it and declines elsewhere
+  (`jitkc.require`); `has(ab, shape)` and `default_shape(ab, name)`. CDNA1 bf16 shapes `32x32x4` and `16x16x8`
+  (gfx908, gfx90a; `vec<i16,2>` operands); bf16 defaults to `32x32x4` on gfx908. Atoms carry `math` (`ab`).
+  gfx90a / gfx942 / gfx950 code objects are byte-identical.
 - [patch] sched: the `fence` header comment says what it does not do: instruction selection can still move pure
   instructions such as MFMAs across it. Comment only; no code object changes.
 - [patch] sched: `prio(n)` emits `s_setprio` with an i16 immediate (through `jitkc.setprio`); LLVM 24 rejected the

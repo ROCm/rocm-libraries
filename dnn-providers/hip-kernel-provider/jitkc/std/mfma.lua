@@ -1,7 +1,7 @@
 -- Copyright © Advanced Micro Devices, Inc., or its affiliates.
 -- SPDX-License-Identifier: MIT
 
--- std.mfma: wave64 MFMA atoms (CDNA2/3/4: gfx90a, gfx942, gfx950) with the std.mma atom contract.
+-- std.mfma: wave64 MFMA atoms (CDNA1-4: gfx908, gfx90a, gfx942, gfx950) with the std.mma atom contract.
 --
 --   local mfma = jitkc.import("std.mfma")
 --   local A = mfma.atom{ab = "f16"}                     -- 32x32x8 f16 -> f32 (default shape)
@@ -16,34 +16,54 @@
 --   A (src0)  lane: row idx, K elements grp * kpl .. grp * kpl + kpl - 1
 --   B (src1)  lane: column idx, the same K elements
 --   C slot i  row (i / 4) * 4G + 4 * grp + i % 4, column idx       (32x32: 8*(i/4) + 4*grp + i%4)
--- Shapes (f32 accumulate): "32x32x8" f16/bf16 (all CDNA), "16x16x16" f16/bf16 (all CDNA),
--- "32x32x16" / "16x16x32" f16/bf16 (gfx950 only), "32x32x2" / "16x16x4" f32 (all CDNA, kpl = 1).
--- bf16 on the x8 / x16 shapes uses the ".1k" intrinsics, whose operands are raw bits (vec<i16,4>);
--- gfx950's x16 / x32 bf16 take vec<bf16,8> as is (kb/gpu/gfx950.md, VERIFIED(compiler)).
+-- Shapes (f32 accumulate) and targets:
+--   "32x32x8", "16x16x16"   f16 all; bf16 (".1k", raw-bit vec<i16,4> operands) gfx90a, gfx942, gfx950
+--   "32x32x4", "16x16x8"    bf16 (CDNA1 form: 2 bf16 a lane, vec<i16,2> operands) gfx908, gfx90a
+--   "32x32x16", "16x16x32"  f16 / bf16 (vec<bf16,8> as is) gfx950
+--   "32x32x2", "16x16x4"    f32 (kpl = 1) all
+-- Default shape (M.default_shape): "32x32x8"; bf16 on gfx908 (no .1k forms) "32x32x4"; f32
+-- "32x32x2". M.has(ab [, shape]): whether this target has the atom (never declines).
 -- Modifiers (cbsz, abid, blgp): always 0 here. opts.mods = "const" creates one i32 0 at atom()
 -- and passes it three times (gemm_mfma's form); "inline" (default) passes jkl 0s (a fresh constant per
 -- call, the FlyDSL ports' form). Same instruction; the BIR text (and so the byte-identity of a
 -- migration) depends on it.
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
--- acc_type, acc_slots, intrinsic, k_lane_invariant = false, ab_replicated = false, c_layout = "mfma".
+-- acc_type, acc_slots, intrinsic, k_lane_invariant = false, ab_replicated = false, c_layout = "mfma"; also
+-- math (= ab).
 -- Targets: gfx942, gfx950 VERIFIED(hw) (32x32x8 / 32x32x16 in an LDS-tiled GEMM; std self-test mma.jitkc);
--- gfx90a COMPILED. Others: jitkc.require (clean decline).
+-- gfx908, gfx90a COMPILED (every form: std self-test mma.jitkc, tests/test_mfma.cpp). Others:
+-- jitkc.require (clean decline), as is a shape or element type the target lacks.
 -- Do not use when: the target is wave32 (gfx1250's WMMA is a different atom: std.mma).
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 2
 
 local types = jitkc.import("std.types")
 
--- {intrinsic suffix, operand type (nil = frag type), gfx950 only}
+-- Target sets: a shape's form exists on these base processors (nil = every MFMA target).
+local NO_908 = {gfx90a = true, gfx942 = true, gfx950 = true}
+local CDNA1_BF16 = {gfx908 = true, gfx90a = true}
+local G950 = {gfx950 = true}
+
+-- {intrinsic suffix, operand type (nil = frag type), targets, element type (nil = ab)}
 local SHAPES = {
-  ["32x32x8"]  = {f16 = {"32x32x8f16"}, bf16 = {"32x32x8bf16.1k", "vec<i16,4>"}},
-  ["16x16x16"] = {f16 = {"16x16x16f16"}, bf16 = {"16x16x16bf16.1k", "vec<i16,4>"}},
-  ["32x32x16"] = {f16 = {"32x32x16.f16", nil, true}, bf16 = {"32x32x16.bf16", nil, true}},
-  ["16x16x32"] = {f16 = {"16x16x32.f16", nil, true}, bf16 = {"16x16x32.bf16", nil, true}},
+  ["32x32x8"]  = {f16 = {"32x32x8f16"}, bf16 = {"32x32x8bf16.1k", "vec<i16,4>", NO_908}},
+  ["16x16x16"] = {f16 = {"16x16x16f16"}, bf16 = {"16x16x16bf16.1k", "vec<i16,4>", NO_908}},
+  ["32x32x4"]  = {bf16 = {"32x32x4bf16", "vec<i16,2>", CDNA1_BF16}},
+  ["16x16x8"]  = {bf16 = {"16x16x8bf16", "vec<i16,2>", CDNA1_BF16}},
+  ["32x32x16"] = {f16 = {"32x32x16.f16", nil, G950}, bf16 = {"32x32x16.bf16", nil, G950}},
+  ["16x16x32"] = {f16 = {"16x16x32.f16", nil, G950}, bf16 = {"16x16x32.bf16", nil, G950}},
   ["32x32x2"]  = {f32 = {"32x32x2f32", "f32"}},
   ["16x16x4"]  = {f32 = {"16x16x4f32", "f32"}},
 }
+
+local function names(set)
+  local t = {}
+  for _, n in ipairs({"gfx908", "gfx90a", "gfx942", "gfx950"}) do
+    if set[n] then t[#t + 1] = n end
+  end
+  return table.concat(t, ", ")
+end
 
 local function shape_dims(s)
   local d, cur = {}, ""
@@ -58,25 +78,48 @@ end
 local Atom = {}
 Atom.__index = Atom
 
--- mfma.atom{ab, acc = "f32", shape = "32x32x8", mods = "inline" | "const"} (or mfma.atom(ab, acc, shape)).
+-- The default shape for an element type on this target.
+function M.default_shape(ab, name)
+  if ab == "bf16" and name == "gfx908" then return "32x32x4" end
+  if ab == "f32" then return "32x32x2" end
+  return "32x32x8"
+end
+
+-- Whether this target has the (ab, shape) atom (shape default: M.default_shape); never declines.
+function M.has(ab, shape)
+  local base = jitkc.import("std.target").facts()
+  if base.mma ~= "mfma" then return false end
+  local row = SHAPES[shape or M.default_shape(ab, base.name)]
+  local e = row and row[ab]
+  if not e then return false end
+  return e[3] == nil or e[3][base.name] == true
+end
+
+-- mfma.atom{ab, acc = "f32", shape, mods = "inline" | "const"} (or mfma.atom(ab, acc, shape)).
 function M.atom(p, acc, shape)
   if type(p) == "string" then p = {ab = p, acc = acc, shape = shape} end
-  local ab, sh = p.ab, p.shape or "32x32x8"
+  local ab = p.ab
   local base = jitkc.import("std.target").facts()
   jitkc.require(base.mma == "mfma", "std.mfma: no MFMA on " .. target.name)
+  local sh = p.shape or M.default_shape(ab, base.name)
   if (p.acc or "f32") ~= "f32" then error("std.mfma.atom: only f32 accumulation is described (acc = \"f32\")") end
   local row = SHAPES[sh]
   if not row then error("std.mfma.atom: unknown shape '" .. tostring(sh) .. "'") end
   local e = row[ab]
   if not e then error("std.mfma.atom: no " .. tostring(ab) .. " atom of shape " .. sh) end
-  jitkc.require(not e[3] or base.name == "gfx950", "std.mfma: the " .. sh .. " " .. ab .. " atom is gfx950-only")
+  if e[3] then
+    jitkc.require(e[3][base.name] == true,
+                  "std.mfma: the " .. sh .. " " .. ab .. " atom exists on " .. names(e[3]) .. " only, not "
+                  .. target.name)
+  end
+  local elem = e[4] or ab
   local m, n, k = shape_dims(sh)
   local groups = 64 // m
   local kpl = k // groups
-  local frag = types.vec(ab, kpl)
+  local frag = types.vec(elem, kpl)
   local a = setmetatable({
     family = "mfma", kind = "mfma", wave = 64,
-    ab = ab, acc = "f32", shape = sh,
+    ab = elem, math = ab, acc = "f32", shape = sh,
     m = m, n = n, k = k,
     groups = groups,                   -- lane groups along K (lane / m)
     k_per_lane = kpl,

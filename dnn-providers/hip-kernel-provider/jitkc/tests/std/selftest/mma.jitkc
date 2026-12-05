@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 # std.mma / std.mfma / std.wmma self-test: one wave. For every atom the target has (std.mma's family
-# atom for f16 and bf16, every std.mfma shape, and the VALU "dot" atom), each lane builds its A and B
-# fragments from the contract's lane maps (A:a_coord / A:b_coord) with small exact integers
+# atom for f16 and bf16; every std.mfma shape and element type the target has, std.mfma.has, CDNA1 bf16
+# included; and the VALU "dot" atom),
+# each lane builds its A and B fragments from the contract's lane maps (A:a_coord / A:b_coord) with small exact integers
 #   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,
 # runs one atom (C = A B^T over the atom's K), and each accumulator slot i is checked against the
 # integer dot product at A:c_coord(ln, i). A wrong lane map, K split or C layout shows as a mismatch.
@@ -52,16 +53,12 @@ code:
     run(mma.atom{ab = "bf16"})
   end
   if F.mma == "mfma" then
+    -- every atom the target has (std.mfma.has); the 32x32x8 defaults ran above
     local mfma = jitkc.import("std.mfma")
-    for _, sh in ipairs({"16x16x16", "32x32x2", "16x16x4"}) do
-      local ab = (sh == "32x32x2" or sh == "16x16x4") and "f32" or "f16"
-      run(mfma.atom{ab = ab, shape = sh})
-      if ab == "f16" then run(mfma.atom{ab = "bf16", shape = sh}) end
-    end
-    if F.name == "gfx950" then
-      for _, sh in ipairs({"32x32x16", "16x16x32"}) do
-        run(mfma.atom{ab = "f16", shape = sh})
-        run(mfma.atom{ab = "bf16", shape = sh, mods = "const"})
+    for _, sh in ipairs({"16x16x16", "32x32x2", "16x16x4", "32x32x4", "16x16x8", "32x32x16", "16x16x32"}) do
+      for _, ab in ipairs({"f16", "bf16", "f32"}) do
+        local mods = (ab == "bf16" and sh == "16x16x32") and "const" or nil
+        if mfma.has(ab, sh) then run(mfma.atom{ab = ab, shape = sh, mods = mods}) end
       end
     end
   end

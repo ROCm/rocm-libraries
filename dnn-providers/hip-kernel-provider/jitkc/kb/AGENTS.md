@@ -29,7 +29,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | Run, check or time one variant (no harness) | `policy/testing.md` → the descriptor's `op` and `B/ops/<name>.json` (add the operation if the library lacks it) |
 | Pick a tolerance, or compare against another variant / an earlier object | `policy/tolerances.md` → `policy/testing.md` (a kernel's own rows and budgets: its `<kernel>.test.json`) |
 | Will this LDS access pattern conflict? | `tools/jitkc_lds.py` → `gpu/<target>.md` (§LDS banks) |
-| A hardware fact (lanes, LDS, occupancy, caches, WMMA/MFMA, power and clocks) | `gpu/gfx1151.md`, `gpu/gfx942.md`, `gpu/gfx950.md`, `gpu/cdna-common.md` (MFMA latency and hazards, buffer limits, LLC policy, LDS swizzle rules shared by gfx942 and gfx950), `gpu/matrix-instructions.md`, `gpu/cdna-profiling.md` |
+| A hardware fact (lanes, LDS, occupancy, caches, WMMA/MFMA, power and clocks) | `gpu/gfx1151.md`, `gpu/gfx908.md` (CDNA1: separate AGPRs, CDNA1 bf16 MFMAs), `gpu/gfx942.md`, `gpu/gfx950.md`, `gpu/cdna-common.md` (MFMA latency and hazards, buffer limits, LLC policy, LDS swizzle rules shared by gfx942 and gfx950), `gpu/matrix-instructions.md`, `gpu/cdna-profiling.md` |
 | Verify a hardware fact | `gpu/probes/README.md` |
 | Change the `jitkc` builder API | `B/src/front/jkl_front.cpp`, then update `language/reference.md` and run `python3 kb/tools/check_reference.py` |
 | Change jitkc's own code: C++, CMake, the interpreter, tools, tests, harnesses | `B/docs/code-organization.md` → `B/docs/building.md` (§Windows, §Writing code that also runs on Windows) |
