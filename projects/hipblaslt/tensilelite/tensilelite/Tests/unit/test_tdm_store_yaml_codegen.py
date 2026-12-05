@@ -41,8 +41,9 @@ def test_every_tdm_store_configuration_generates(config, index):
   of the group gives a TDMStoreInst solution that no other configuration gives, and every kernel generates without the
   error code of such a drop and stores D with tensor_store_from_lds. The store vector widths of a group that lists one
   MatrixInstruction per vector width are 1, 2, 4 and 8. A MultipleBufferSingleKernel kernel keeps the buffer_store of
-  its workspace slots, which keeps them in L2 for the workgroup that reads them back, and takes no other workspace store
-  through the TDM block. A static GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store stores the
+  its workspace slots, which keeps them in L2 for the workgroup that reads them back; without AdaptiveGemmGSUA it takes
+  no other workspace store through the TDM block, and with it it also holds the MB store, which the block takes. A
+  static GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store stores the
   workspace slices of its GSU>1 pass, MB, with its buffer_store cascade, stores D through the block in both betas of
   its GSU == 1 path, and has a PostGSU kernel of the TDMStoreInst name that stores D with tensor_store_from_lds."""
   from test_TDMStoreInst import _stores
@@ -81,7 +82,7 @@ def test_every_tdm_store_configuration_generates(config, index):
   dualPath = 0
   for kernel, (name, source, error) in zip(kernels, results):
     assert error == 0 and "tensor_store_from_lds" in source, (config, index, name, error)
-    if kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
+    if kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel" and not kernel["AdaptiveGemmGSUA"]:
       assert _SLOT_STORE.search(source) and not kernel.get("_TDMStoreWorkspace"), (config, index, name)
     if workspaceOnBufferStore:
       stores = _stores(source)
@@ -93,7 +94,10 @@ def test_every_tdm_store_configuration_generates(config, index):
       workspace = [block for key, block in _stores(source).items() if key[0].split("_")[-1] == "MB" and key[1] == "0"]
       assert workspace and all(len(block["then"]) == 1 and block["tdm"] == block["then"] for block in workspace), \
         (config, index, name)
-    # A kernel whose batch stores one element at a time holds the MB store alone.
+    # A MultipleBuffer kernel whose batch stores one element at a time holds the MB store alone; a
+    # MultipleBufferSingleKernel kernel holds both.
+    if (config, index) in _GSUA_GROUPS and kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
+      assert ("MBSK", "0") in _stores(source) and ("MB", "0") in _stores(source), (config, index, name)
     if (config, index) in _GSUA_GROUPS and ("MBSK", "0") in _stores(source):
       dualPath += 1
       assert _stores(source)[("MBSK", "0")]["stores"] and _TD_STORE.search(source), (config, index, name)

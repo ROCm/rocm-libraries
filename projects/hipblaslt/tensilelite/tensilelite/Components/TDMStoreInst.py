@@ -49,8 +49,9 @@ tdmStorePitch elements apart: MacroTile0 and the pad rows of _TDMStoreLdsPad, wh
 TDM store drops them and the C load fills them with zeros. Solution derives that pad from the kernel with
 tdmStoreLdsPads, as it derives _TailFolding: no parameter sets it.
 
-TDMStoreInst also sends the workspace store of a GlobalSplitU MultipleBuffer kernel, and the parallel-reduction copy
-of a StreamK kernel, through the same block: in the GSU>1 pass each workgroup stores its tile of its GSU slice, which
+TDMStoreInst also sends the workspace store of a GlobalSplitU MultipleBuffer kernel, the MultipleBuffer store of an
+AdaptiveGemmGSUA kernel compiled with either GSU algorithm, and the parallel-reduction copy of a StreamK kernel, through
+the same block: in the GSU>1 pass each workgroup stores its tile of its GSU slice, which
 has the shape of D and the compute type, and the PostGSU kernel reduces the slices. tensor_dim bounds the slice like
 D, so the store reaches generateBetaModules as one block too (tdmStoreSinglePath). The block then stages
 compute-type elements (tdmStagedBpe) at a pitch of its own, tdmStagedPitch: MacroTile0 and the pad rows of
@@ -244,7 +245,7 @@ def tdmStoreWorkspaceBypassReason(state):
   - MultipleBufferSingleKernel: the workgroup that reduces a tile reads its slots back right after the other workgroups
     write them. tensor_store_from_lds writes them as streaming traffic that does not stay in L2, whatever cache hint
     the store carries, so that read-back goes to memory; buffer_store with the default temporal hint leaves them in L2,
-    where the read-back hits.
+    where the read-back hits. With AdaptiveGemmGSUA only these slots keep buffer_store (below).
   - The copy of a StreamK kernel with another GlobalSplitUAlgorithm or with AdaptiveGemmGSUA is not a MultipleBuffer
     slice, which is what the block stores for the copy.
   - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
@@ -262,11 +263,13 @@ def tdmStoreWorkspaceBypassReason(state):
   TDMStoreInst admits has 4-byte (fp32, int32), 8-byte (fp64, complex float) or 16-byte (complex double) partials, and
   a 16-byte element is two 8-byte data_size units. The PostGSU kernel reads the workspace in the compute type.
 
-  AdaptiveGemmGSUA keeps no workspace on buffer_store either. Its GSU>1 pass holds the store of each algorithm it picks
-  at run time, MB and MBSK, and globalWriteElements sets _GlobalAccumulation to that algorithm for each, so the block
-  takes the MultipleBuffer slice of MB (storesWorkspace) after its own register check, while the slots of MBSK keep
-  buffer_store as above. The LDS degradation and the occupancy guard decide for the MB store alone: MBSK stages no
-  workspace tile.
+  AdaptiveGemmGSUA keeps no workspace on buffer_store either, compiled with MultipleBuffer or with
+  MultipleBufferSingleKernel: the host picks MB or MBSK for each launch, its GSU>1 pass holds the store of each, and
+  globalWriteElements sets _GlobalAccumulation to that algorithm for each, so the block takes the MultipleBuffer slice
+  of MB (storesWorkspace) after its own register check, while the slots of MBSK keep buffer_store as above. The staged
+  workspace tile of MB shares the kernel's LDS with the D tile MBSK stages for its reduced tile, so the LDS degradation
+  and the occupancy guard weigh it for the whole kernel: where it does not fit, or lowers the workgroups the LDS lets a
+  CU hold, the MB store keeps buffer_store too.
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
   tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
@@ -289,7 +292,7 @@ def tdmStoreWorkspaceBypassReason(state):
   elif state["GlobalSplitUAlgorithm"] in ("SingleBuffer", "AtomicDest"):
     return "GlobalSplitUAlgorithm %s adds the GSU slices atomically, and the TDM has no atomic store" \
       % state["GlobalSplitUAlgorithm"]
-  elif state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
+  elif state["GlobalSplitUAlgorithm"] != "MultipleBuffer" and not state["AdaptiveGemmGSUA"]:
     return "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back by the reducing workgroup hits in L2"
   return None
 
@@ -431,9 +434,11 @@ def tdmStoreLdsPads(state, bpe=None):
 
 
 def _stagesWorkspaceTile(state):
-  """Whether the TDM block stages a workspace tile at a pitch: the MultipleBuffer slice of the GSU>1 pass or of the
-  StreamK parallel-reduction copy of a _TDMStoreWorkspace kernel, not the thread-linear partial tiles."""
-  return state.get("_TDMStoreWorkspace", False) and state["GlobalSplitUAlgorithm"] == "MultipleBuffer"
+  """Whether the TDM block stages a workspace tile at a pitch: the MultipleBuffer slice of the GSU>1 pass, which an
+  AdaptiveGemmGSUA kernel compiled with MultipleBufferSingleKernel also holds, or of the StreamK parallel-reduction copy
+  of a _TDMStoreWorkspace kernel, not the thread-linear partial tiles."""
+  return state.get("_TDMStoreWorkspace", False) \
+    and (state["GlobalSplitUAlgorithm"] == "MultipleBuffer" or state["AdaptiveGemmGSUA"] == 1)
 
 
 def tdmStoreWorkspaceLdsPads(state):
