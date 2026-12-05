@@ -1437,6 +1437,31 @@ public:
         // Everything below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
         // Exchange regions that are adjacent in the workspace are zeroed by one fill.
+        // Every runtime scalar a step reads is resolved and checked before anything is enqueued,
+        // so a refused value launches nothing.
+        std::optional<float> epsilon;
+        std::optional<float> momentum;
+        for(const auto& preparedStep : bnPrepared.steps())
+        {
+            for(const auto& arg : preparedStep.step.args)
+            {
+                if(arg.kind != bn::ArgKind::SCALAR)
+                {
+                    continue;
+                }
+                if(arg.ref == "eps")
+                {
+                    if(!epsilon)
+                    {
+                        epsilon = scalar(bnPrepared.eps(), true, "epsilon");
+                    }
+                }
+                else if(!momentum)
+                {
+                    momentum = scalar(bnPrepared.momentum(), false, "momentum");
+                }
+            }
+        }
         const auto spans = bn::memsetSpans(regions, bnPrepared.memsets());
         if(!spans)
         {
@@ -1488,9 +1513,7 @@ public:
                 }
                 case bn::ArgKind::SCALAR:
                 {
-                    const bool isEps = arg.ref == "eps";
-                    const float value = isEps ? scalar(bnPrepared.eps(), true, "epsilon")
-                                              : scalar(bnPrepared.momentum(), false, "momentum");
+                    const float value = arg.ref == "eps" ? *epsilon : *momentum;
                     std::memcpy(slot, &value, sizeof(value));
                     break;
                 }
