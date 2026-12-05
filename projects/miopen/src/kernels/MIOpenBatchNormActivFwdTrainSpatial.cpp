@@ -211,7 +211,7 @@ struct MIOpenBatchNormActivFwdTrainSpatialHIPImpl<1, FpType, FpPrecType, FpAccum
 
         __syncthreads();
 
-        if constexpr(mio_bn_config::hw >= 4096)
+        if constexpr(mio_bn_config::hw >= 4096 && mio_bn_config::hw % 4 == 0)
         {
             using fp_type4 = typename mapped_vector_type<FpType, 4>::type;
             fp_type4 read4;

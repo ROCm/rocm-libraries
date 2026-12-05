@@ -92,8 +92,14 @@ void ComputeCPUBNBwd(DLModule& dl_module)
     ReshapeIfNeeded(dl_module.bnScale.desc);
     ReshapeIfNeeded(dl_module.dScale_ref.desc);
     ReshapeIfNeeded(dl_module.dBias_ref.desc);
-    ReshapeIfNeeded(dl_module.savedMean.desc);
-    ReshapeIfNeeded(dl_module.savedInvVar.desc);
+    if(!dl_module.savedMean.data.empty())
+    {
+        ReshapeIfNeeded(dl_module.savedMean.desc);
+    }
+    if(!dl_module.savedInvVar.data.empty())
+    {
+        ReshapeIfNeeded(dl_module.savedInvVar.desc);
+    }
 
     if(dl_module.bn_mode == miopenBNSpatial)
     {
@@ -119,6 +125,7 @@ void ComputeCPUBNBwd(DLModule& dl_module)
                                     dl_module.bnScale,
                                     dl_module.dScale_ref,
                                     dl_module.dBias_ref,
+                                    dl_module.epsilon,
                                     dl_module.savedMean,
                                     dl_module.savedInvVar);
     }
