@@ -33,15 +33,6 @@ _CAST_TYPE = {"fp16": "half", "bf16": "bfloat"}
 _EXP2 = "llvm.amdgcn.exp2.f32"
 _MAXNUM = "llvm.maxnum.f32"
 _BPERMUTE = "llvm.amdgcn.ds.bpermute"
-_FP_FLAGS = ("fast", "contract", "afn", "reassoc", "nnan", "ninf", "nsz", "arcp")
-_FP_MODE_ATTRIBUTES = (
-    "denormal-fp-math",
-    "unsafe-fp-math",
-    "no-nans-fp-math",
-    "no-infs-fp-math",
-    "approx-func-fp-math",
-    "no-signed-zeros-fp-math",
-)
 _FP_TYPE = re.compile(r"\b(float|half|bfloat|double)\b")
 _INSTRUCTION = re.compile(r"^\s*(%[-\w.]+) = (.+)$")
 _VALUE = re.compile(r"%[-\w.]+")
@@ -78,6 +69,34 @@ def _parse(ir: str) -> dict[str, _Instruction]:
             name, opcode, text, tuple(_VALUE.findall(arguments))
         )
     return instructions
+
+
+def fp_policy_violations(ir: str) -> list[str]:
+    """Every line of ``ir`` that carries a fast-math flag, ``!fpmath`` metadata
+    or a floating-point mode attribute, as ``"<kind>: <line>"``. The unmasked
+    and the masked path checks share it."""
+    flags = {"fast", "contract", "afn", "reassoc", "nnan", "ninf", "nsz", "arcp"}
+    mode_attributes = (
+        "denormal-fp-math",
+        "unsafe-fp-math",
+        "no-nans-fp-math",
+        "no-infs-fp-math",
+        "approx-func-fp-math",
+        "no-signed-zeros-fp-math",
+    )
+    violations: list[str] = []
+    for line in ir.splitlines():
+        stripped = line.strip()
+        match = re.search(r"= (?:f\w+|call|select|phi) ((?:\w+ )*)", stripped)
+        if match and set(match.group(1).split()) & flags:
+            violations.append(f"fast-math flags: {stripped}")
+        if "!fpmath" in stripped:
+            violations.append(f"!fpmath metadata: {stripped}")
+        if stripped.startswith("attributes #"):
+            for attribute in mode_attributes:
+                if f'"{attribute}' in stripped:
+                    violations.append(f"FP mode attribute {attribute}: {stripped}")
+    return violations
 
 
 def classify_unmasked_path(ir: str, dtype: str, block_n: int) -> tuple[list, Counter]:
@@ -123,17 +142,9 @@ def classify_unmasked_path(ir: str, dtype: str, block_n: int) -> tuple[list, Cou
                 found.append(user)
         return found
 
+    violations.extend(fp_policy_violations(ir))
     for line in ir.splitlines():
         stripped = line.strip()
-        match = re.search(r"= (?:f\w+|call|select|phi) ((?:\w+ )*)", stripped)
-        if match and set(match.group(1).split()) & set(_FP_FLAGS):
-            violations.append(f"fast-math flags: {stripped}")
-        if "!fpmath" in stripped:
-            violations.append(f"!fpmath metadata: {stripped}")
-        if stripped.startswith("attributes #"):
-            for attribute in _FP_MODE_ATTRIBUTES:
-                if f'"{attribute}' in stripped:
-                    violations.append(f"FP mode attribute {attribute}: {stripped}")
         declared = _DECLARE.match(stripped)
         if declared:
             returned, callee, arguments = declared.groups()
@@ -596,26 +607,42 @@ def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
     return violations, counts
 
 
-def expected_path_counts(block_n: int, head_size: int) -> dict[str, int]:
-    """Instruction counts of the modeled path, per lane and key tile.
+def lane_output_elements(head_size: int) -> int:
+    """Accumulator elements one lane holds: 16 per 32 output columns."""
+    return 16 * (head_size // 32)
 
-    Two lane halves share a key tile; a lane holds 16 accumulator elements per
-    32 output columns; an MFMA call takes eight products."""
+
+def expected_tile_counts(block_n: int, head_size: int) -> dict[str, int]:
+    """Instruction counts every modeled dense path has, per lane and key tile,
+    with or without a mask.
+
+    Two lane halves share a key tile and an MFMA call takes eight products. A
+    path adds the counts of what it alone has to these."""
     lane_keys = block_n // 2
-    output_elements = 16 * (head_size // 32)
     return {
-        "exp2_probability": lane_keys,
-        "exp2_alpha": 1,
         "score": lane_keys,
         "lane_chain": lane_keys,
-        "shuffle": 1,
         "combine": 1,
+        "exp2_alpha": 1,
         "rescale_normalizer": 1,
-        "rescale_accumulator": output_elements,
+        "rescale_accumulator": lane_output_elements(head_size),
+        "mfma": (block_n // 32) * (head_size // 8) + (head_size // 32) * (block_n // 8),
+    }
+
+
+def expected_path_counts(block_n: int, head_size: int) -> dict[str, int]:
+    """Instruction counts of the modeled path, per lane and key tile: those of
+    :func:`expected_tile_counts`, the probabilities, the lane shuffle and the
+    epilogue."""
+    lane_keys = block_n // 2
+    output_elements = lane_output_elements(head_size)
+    return {
+        **expected_tile_counts(block_n, head_size),
+        "exp2_probability": lane_keys,
+        "shuffle": 1,
         "cast_probability": lane_keys,
         "output_product": output_elements,
         "cast_output": output_elements,
-        "mfma": (block_n // 32) * (head_size // 8) + (head_size // 32) * (block_n // 8),
     }
 
 
