@@ -631,7 +631,7 @@ void exec_testcases(MPI_Comm                          mpi_comm,
                                                                  : nullptr,
                        out_elem_size);
 
-    init_local_input<decltype(params), gpubuf>(
+    init_local_input<gpubuf>(
         mpi_rank, params, params.ifields.back().bricks, in_elem_size, local_input_ptrs);
 
     // gather input for FFTW before we transform, in case we're doing an in-place FFT
@@ -721,7 +721,7 @@ void exec_testcases(MPI_Comm                          mpi_comm,
         {
             if(i > 0)
             {
-                init_local_input<decltype(params), gpubuf>(
+                init_local_input<gpubuf>(
                     mpi_rank, params, params.ifields.back().bricks, in_elem_size, local_input_ptrs);
             }
 
