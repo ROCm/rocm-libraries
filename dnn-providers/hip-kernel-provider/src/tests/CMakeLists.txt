@@ -994,12 +994,22 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                     SplitsPrimariesFromHelpers
                     ResolvesEveryNativeSymbolItsDescriptorsName
             )
+            # Forward training binds a trained L2 ranker after the native selector; inference
+            # and backward bind the native selector alone.
+            if(_hkp_bn_op STREQUAL "FwdTrain")
+                set(_hkp_bn_binding_cases
+                    BindsTheNativeSelectorFirst
+                    TheBoundL2KernelRankerLoads
+                    TheBoundL2KernelRankerScoresEveryShippedKernel)
+            else()
+                set(_hkp_bn_binding_cases BindsTheNativeSelectorAndNoTrainedModel)
+            endif()
             hkp_register_census_tests(
                 TARGET hip_kernel_provider_census_tests
                 PACK_NAME product
                 ARCHES gfx950
                 SUITES TestGfx950Batchnorm${_hkp_bn_op}AotModelBinding
-                EXPECTED_CASES BindsTheNativeSelectorAndNoTrainedModel
+                EXPECTED_CASES ${_hkp_bn_binding_cases}
             )
         else()
             message(STATUS
