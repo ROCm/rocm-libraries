@@ -149,6 +149,33 @@ def unit():
         b = oracle.kernel_policy.budget_for(desc, "gfx942")
         check(b["vgpr_spill"]["max"] == 0, "budgets: other targets keep the default")
         check(
+            b["sgpr_spill_lanes"]["max"] == 0 and b["sgpr_spill_memory"]["max"] == 0,
+            "budgets: the default forbids SGPR spills to VGPR lanes and to memory, separately",
+        )
+        # A kernel may allow lane spills and still forbid memory spills; its total (pre-split) sgpr_spill
+        # limit bounds its lane spills too.
+        for limits, lanes, memory in (
+            ({"sgpr_spill_lanes": {"max": 12}}, 12, 0),
+            ({"sgpr_spill": {"max": 7}}, 7, 0),
+            ({"sgpr_spill": {"max": 7}, "sgpr_spill_lanes": {"max": 2}}, 2, 0),
+            ({"sgpr_spill_memory": {"max": 4}}, 0, 4),
+        ):
+            json.dump(
+                {
+                    "schema": "jitkc.kernel-test/v0",
+                    "budgets": [{"target": "*", "limits": limits, "why": "test"}],
+                },
+                open(os.path.join(td, "k.test.json"), "w"),
+            )
+            oracle.kernel_policy._cache.clear()
+            b = oracle.kernel_policy.budget_for(desc, "gfx942")
+            check(
+                b["sgpr_spill_lanes"]["max"] == lanes
+                and b["sgpr_spill_memory"]["max"] == memory,
+                "budgets: %s -> lanes <= %d, memory <= %d"
+                % (sorted(limits), lanes, memory),
+            )
+        check(
             oracle.kernel_policy.check_test_file(os.path.join(td, "k.test.json")) == [],
             "a valid kernel test file passes",
         )

@@ -654,14 +654,23 @@ Stage compilePrepared(const CompileRequest& req,
         }
         meta["notes"] = notes;
     }
-    meta["resources"] = {{"vgpr", km.value(".vgpr_count", 0)},
-                         {"sgpr", km.value(".sgpr_count", 0)},
-                         {"agpr", km.value(".agpr_count", 0)},
-                         {"vgpr_spill", km.value(".vgpr_spill_count", 0)},
-                         {"sgpr_spill", km.value(".sgpr_spill_count", 0)},
-                         {"lds_bytes", km.value(".group_segment_fixed_size", 0)},
-                         {"scratch_bytes", km.value(".private_segment_fixed_size", 0)},
-                         {"wavefront_size", km.value(".wavefront_size", 0)}};
+    meta["resources"]
+        = {{"vgpr", km.value(".vgpr_count", 0)},
+           {"sgpr", km.value(".sgpr_count", 0)},
+           {"agpr", km.value(".agpr_count", 0)},
+           {"vgpr_spill", km.value(".vgpr_spill_count", 0)},
+           {"sgpr_spill", km.value(".sgpr_spill_count", 0)},
+           // SGPR spills split by where they go: VGPR lanes (v_writelane / v_readlane, no memory
+           // traffic) or memory through scratch. LLVM spills SGPRs to VGPR lanes and falls back to
+           // memory only when it has no lanes left; the code object counts both together, so a
+           // kernel with any scratch has its SGPR spills counted as memory spills (conservative).
+           {"sgpr_spill_lanes",
+            km.value(".private_segment_fixed_size", 0) == 0 ? km.value(".sgpr_spill_count", 0) : 0},
+           {"sgpr_spill_memory",
+            km.value(".private_segment_fixed_size", 0) == 0 ? 0 : km.value(".sgpr_spill_count", 0)},
+           {"lds_bytes", km.value(".group_segment_fixed_size", 0)},
+           {"scratch_bytes", km.value(".private_segment_fixed_size", 0)},
+           {"wavefront_size", km.value(".wavefront_size", 0)}};
     // Post-codegen resource report. A private segment beyond the hardware's per-lane limit cannot be
     // launched (COMPUTE_TMPRING_SIZE.WAVESIZE): an error. Spills to scratch above SCRATCH_WARN_BYTES
     // (one register file's worth) usually mean a tile too large for the target: a warning, in the

@@ -108,8 +108,13 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 `jitkc_resource_budgets` for the test kernels; all `nogpu`) does two things. Only budgets can fail. Neither needs a GPU.
 
 - **Budgets: the gate.** Budgets are hand-written statements of what a kernel must keep.
-  - The default for every kernel × target is `scratch_bytes <= 0`, `vgpr_spill <= 0` and `sgpr_spill <= 0`
-    (`B/kb/policy/budgets.json`, which holds only the default).
+  - The default for every kernel × target is `scratch_bytes <= 0`, `vgpr_spill <= 0`, `sgpr_spill_lanes <= 0` and
+    `sgpr_spill_memory <= 0` (`B/kb/policy/budgets.json`, which holds only the default).
+  - SGPR spills are split by destination. `sgpr_spill_lanes` go to VGPR lanes (`v_writelane`, no memory traffic,
+    common in kernels with many wave-uniform arguments). `sgpr_spill_memory` go through scratch. A kernel that
+    allows lane spills can still forbid memory spills. The code object counts both together, so in a kernel with
+    any scratch all its SGPR spills count as memory spills. A kernel's `sgpr_spill` limit (the total) also bounds
+    its lane spills.
   - A kernel that needs other limits lists them in its own `<kernel>.test.json`, beside its descriptor:
     `"budgets": [{"target": "<target or glob>", "limits": {...}, "why": "..."}]`. An entry overrides the default for
     the targets it matches, and must say `why`.

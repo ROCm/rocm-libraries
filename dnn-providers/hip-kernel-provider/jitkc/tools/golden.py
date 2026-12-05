@@ -51,6 +51,8 @@ RESOURCE_KEYS = (
     "scratch_bytes",
     "vgpr_spill",
     "sgpr_spill",
+    "sgpr_spill_lanes",
+    "sgpr_spill_memory",
 )
 COUNT_KEYS = re.compile(
     r"^(instructions|matrix|valu|salu|barrier|s_waitcnt|scratch_ops|branch|scalar_load|cache_invalidate|vopd_pairs|"

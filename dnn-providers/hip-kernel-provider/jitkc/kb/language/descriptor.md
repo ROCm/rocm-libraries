@@ -193,7 +193,7 @@ Written by `jitkc compile` and `jitkcArtifactMetadataJson`: `kernel`, `symbol`, 
 `compiler {jitkc, llvm}`, `knobs`, `params[] {name, type, offset, size, facts}` (descriptor params then
 fusion params), `kernarg_size`, `launch {workgroup (numbers), grid (expressions), dynamic_lds}`,
 `applicability`, `let` (when the descriptor has lets), `hooks`, `fusion` (canonical request or null), `resources {vgpr, sgpr, agpr, vgpr_spill,
-sgpr_spill, lds_bytes, scratch_bytes, wavefront_size}`, and `amdhsa` (the raw code-object kernel metadata).
+sgpr_spill, sgpr_spill_lanes, sgpr_spill_memory, lds_bytes, scratch_bytes, wavefront_size}`, and `amdhsa` (the raw code-object kernel metadata).
 
 The **key** is a content hash of: compiler build id, descriptor text, kernel file text, resolved knobs,
 target, front-end language and the canonical fusion request. Same inputs and same compiler build give the same

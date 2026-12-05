@@ -38,6 +38,8 @@ RESOURCES = (
     "scratch_bytes",
     "vgpr_spill",
     "sgpr_spill",
+    "sgpr_spill_lanes",
+    "sgpr_spill_memory",
     "occupancy",
 )
 
@@ -73,6 +75,10 @@ def budget_for(descriptor, target):
         if fnmatch.fnmatch(target, entry.get("target", "*")):
             for k, v in entry["limits"].items():
                 b[k] = dict(v, why=entry.get("why"))
+                if k == "sgpr_spill" and "sgpr_spill_lanes" not in entry["limits"]:
+                    # A kernel's total SGPR-spill limit (before the split) also bounds its lane spills;
+                    # memory spills keep the default unless the kernel says otherwise.
+                    b["sgpr_spill_lanes"] = dict(v, why=entry.get("why"))
     return b
 
 
