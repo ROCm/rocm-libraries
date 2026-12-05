@@ -257,17 +257,30 @@ def test_the_committed_bundle_names_its_own_native_symbols(op):
     assert [f["name"] for f in kmd["fields"]] == [f["name"] for f in tool.kmd_fields()]
 
 
+#: DVC folders each engine's bundle ships: the KDPs, and the trained ranker where one is bound.
+DVC_FOLDERS = {
+    "infer": ("artifacts",),
+    "fwd_train": ("artifacts", "heuristics"),
+    "bwd": ("artifacts",),
+}
+
+
 def test_the_committed_bundle_has_the_dvc_layout(op):
     folder = shipped_dir(op)
-    names = sorted(p.name for p in folder.iterdir() if p.name not in ("artifacts",))
+    dvc = DVC_FOLDERS[op]
+    names = sorted(p.name for p in folder.iterdir() if p.name not in dvc)
     assert names == sorted(
         [f"{slug(op)}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
-        + ["kernel_dtype_matches_graph.umd.json", "artifacts.dvc", ".gitignore"]
+        + ["kernel_dtype_matches_graph.umd.json", ".gitignore"]
+        + [f"{name}.dvc" for name in dvc]
     )
-    assert (folder / ".gitignore").read_text().split() == ["/artifacts"]
-    pointer = (folder / "artifacts.dvc").read_text()
-    assert "path: artifacts" in pointer and "remote: ingestor" in pointer
-    assert "nfiles: 3" in pointer
+    assert sorted((folder / ".gitignore").read_text().split()) == sorted(
+        f"/{name}" for name in dvc
+    )
+    for name in dvc:
+        pointer = (folder / f"{name}.dvc").read_text()
+        assert f"path: {name}" in pointer and "remote: ingestor" in pointer
+    assert "nfiles: 3" in (folder / "artifacts.dvc").read_text()
 
 
 def test_the_committed_kdps_are_the_regenerated_ones(op, specs, tmp_path):

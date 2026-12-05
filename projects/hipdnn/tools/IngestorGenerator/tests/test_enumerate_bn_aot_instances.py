@@ -68,6 +68,7 @@ def test_every_primary_lists_its_helpers(specs):
     assert tool.missing_helpers(specs) == []
 
 
+@pytest.mark.allow_skip(reason="the inference engine launches no helper kernels")
 def test_a_missing_helper_is_named(op, specs):
     helpers = [s for s in specs if s.helper]
     if not helpers:
