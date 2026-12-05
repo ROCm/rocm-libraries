@@ -445,6 +445,21 @@ def main():
         lambda: k.check(k.knobs({"block": 32}), "gfx942"),
         "constraint violated: wave_ok",
     )
+    # target.name is the processor, without target-id features (as jitkcTargetFactsJson reports it)
+    kt = load(api, mutate(["let", "is942"], 'target.name == "gfx942"'))
+    for tgt in ("gfx942", "gfx942:sramecc+:xnack-", "gfx942:xnack+"):
+        r = kt.resolve(kt.knobs({"block": 64}), tgt, {"n": 1000})
+        check(
+            r["let"]["is942"] is True,
+            "target.name drops features: " + tgt,
+            json.dumps(r["let"]),
+        )
+    r = kt.resolve(kt.knobs({"block": 64}), "gfx90a:sramecc+:xnack-", {"n": 1000})
+    check(
+        r["let"]["is942"] is False,
+        "target.name of another processor",
+        json.dumps(r["let"]),
+    )
     k.check_args(kn, "gfx1151", {"n": 1000})
     check(True, "applicability through a let holds")
     expect_error(

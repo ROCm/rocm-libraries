@@ -1343,7 +1343,10 @@ std::optional<Val> targetFact(const std::string& target, const std::string& name
     }
     if(name == "name")
     {
-        return Val(target);
+        // The processor, without target-id features: "gfx942" for "gfx942:sramecc+:xnack-", as
+        // jitkcTargetFactsJson reports it, so a constraint on the name holds for every feature
+        // setting of that processor.
+        return Val(std::string(t->name));
     }
     if(name == "wave_size")
     {
