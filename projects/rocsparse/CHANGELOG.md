@@ -3,6 +3,12 @@
 Documentation for rocSPARSE is available at
 [https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/](https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/).
 
+## (Unreleased) rocSPARSE 5.4.0
+
+### Resolved issues
+* Fixed `rocsparse_Xgpsv_interleaved_batch` returning NaN for a nonsingular pentadiagonal system when every band and the right-hand side are multiplied by a very large or very small factor, such as `1e20` or `1e-20` in single precision. The complex Givens QR kernel formed squared magnitudes and reciprocals of them directly, which overflowed or underflowed outside the square root of the floating-point range. The rotation is now scaled by its largest component before the hypotenuse is formed, and the backsolve divides without squaring the denominator. The scaling does not change the solution. The real routines `rocsparse_sgpsv_interleaved_batch` and `rocsparse_dgpsv_interleaved_batch` use Householder QR, which formed the sum of squares of the two entries below the diagonal and the diagonal norm from the raw entries and failed on the same scaled systems. Large scales produced NaN. Sufficiently small scales, such as `1e-25` in single precision or `1e-200` in double precision, could return success with a finite but inaccurate solution, because the squared lower coefficients underflowed to zero and the elimination was skipped. Before those squares are formed, each step divides the diagonal entry and the two entries below it by the largest of their magnitudes. The elimination is skipped only when both entries below the diagonal are exactly zero. Complex division in the backsolve no longer overflows for a finite quotient.
+* Fixed `rocsparse_Xgtsv_interleaved_batch` with the default and QR algorithms returning NaN for the same kind of uniform scaling. The tridiagonal QR kernel formed the Givens radius the same way. It now uses the scaled rotation and division. This applies to real and complex types, since both use that kernel.
+
 ## (Unreleased) rocSPARSE 5.3.0
 
 ### Added

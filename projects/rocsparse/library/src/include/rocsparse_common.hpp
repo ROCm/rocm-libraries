@@ -31,6 +31,7 @@
 #endif
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include <type_traits>
 
 #include "rocsparse_assert.hpp"
 
@@ -606,6 +607,86 @@ namespace rocsparse
     __device__ __forceinline__ double imag(const rocsparse_double_complex& x)
     {
         return std::imag(x);
+    }
+
+    __device__ __forceinline__ int ilogb(float x)
+    {
+        return std::ilogb(x);
+    }
+    __device__ __forceinline__ int ilogb(double x)
+    {
+        return std::ilogb(x);
+    }
+
+    __device__ __forceinline__ float scalbn(float x, int n)
+    {
+        return std::scalbn(x, n);
+    }
+    __device__ __forceinline__ double scalbn(double x, int n)
+    {
+        return std::scalbn(x, n);
+    }
+
+    // a / b for real and complex T.
+    // A real quotient is a single division. For complex T, operator/ computes 1/|b|^2 and leaves
+    // the floating-point range when |b| is far from 1, and any order of the products and the
+    // scaling by a single factor can overflow on a finite quotient, depending on the direction
+    // of a relative to b. Instead a and b are each scaled by a power of two, so that their larger
+    // components lie in [1, 2). Scaling by a power of two is exact. In this range |b|^2 lies in
+    // [1, 8) and every product below is smaller than 8, so no intermediate overflows or
+    // underflows. The quotient of the scaled operands is then scaled back by 2^(ea - eb), which
+    // is exact unless the quotient itself leaves the range, and rounds once if it is subnormal.
+    //
+    // An exact zero a gives zero. A zero b, or an operand with an infinite or NaN component, is
+    // left to operator/, which handles those values by the usual rules.
+    template <typename T>
+    __device__ __forceinline__ T scaled_div(T a, T b)
+    {
+        if constexpr(std::is_same<T, float>() || std::is_same<T, double>())
+        {
+            return a / b;
+        }
+        else
+        {
+            auto ar = rocsparse::real(a);
+            auto ai = rocsparse::imag(a);
+            auto br = rocsparse::real(b);
+            auto bi = rocsparse::imag(b);
+
+            using real_t = decltype(br);
+
+            if(!(std::isfinite(ar) && std::isfinite(ai) && std::isfinite(br) && std::isfinite(bi)))
+            {
+                return a / b;
+            }
+
+            const real_t a_scale = rocsparse::max(rocsparse::abs(ar), rocsparse::abs(ai));
+            const real_t b_scale = rocsparse::max(rocsparse::abs(br), rocsparse::abs(bi));
+            if(b_scale == static_cast<real_t>(0))
+            {
+                return a / b;
+            }
+            if(a_scale == static_cast<real_t>(0))
+            {
+                return T(static_cast<real_t>(0), static_cast<real_t>(0));
+            }
+
+            const int ea = rocsparse::ilogb(a_scale);
+            const int eb = rocsparse::ilogb(b_scale);
+
+            ar = rocsparse::scalbn(ar, -ea);
+            ai = rocsparse::scalbn(ai, -ea);
+            br = rocsparse::scalbn(br, -eb);
+            bi = rocsparse::scalbn(bi, -eb);
+
+            // a' * conj(b') / |b'|^2 with a' = a / 2^ea and b' = b / 2^eb.
+            const real_t inv_denom = static_cast<real_t>(1) / rocsparse::fma(br, br, bi * bi);
+            const real_t qr        = rocsparse::fma(ar, br, ai * bi) * inv_denom;
+            const real_t qi        = rocsparse::fma(ai, br, -(ar * bi)) * inv_denom;
+
+            // a / b = (a' / b') * 2^(ea - eb).
+            return T(rocsparse::scalbn(qr, ea - eb), rocsparse::scalbn(qi, ea - eb));
+        }
     }
 
     __device__ __forceinline__ bool gt(const float& x, const float& y)
