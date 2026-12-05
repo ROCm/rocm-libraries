@@ -226,6 +226,12 @@ class BatchnormAotSpec:
     #: ``GEOM_RANKS`` ranks (:func:`geom_rank_count`); the compiled code is the same, the
     #: instances differ in the plan the engine runs it with.
     geom_rank: int = 0
+    #: Backward family only. ``reg_chunks`` > 0: the register-cached single-pass kernel (each
+    #: thread holds that many vector chunks of the CTA's channel). ``recompute_stats`` 1: the
+    #: fused kernel that computes the channel's statistics itself (serves the backward without
+    #: saved statistics in one launch; it has no ``Mean`` / ``InvStd`` arguments).
+    reg_chunks: int = 0
+    recompute_stats: int = 0
 
     # -- identity -----------------------------------------------------------
 
@@ -324,7 +330,15 @@ FAMILY_GEOMETRY = {
     "nhwc": ("block_size", "tx", "vec", "unroll", "geom_rank"),
     "mcw": ("waves", "cpw", "npw", "slots", "vec"),
     "ro": ("block_size", "vec", "regs", "fast_reduce", "geom_rank"),
-    "bwd": ("block_size", "vec", "channels_per_block", "n_groups", "fast_reduce"),
+    "bwd": (
+        "block_size",
+        "vec",
+        "channels_per_block",
+        "n_groups",
+        "fast_reduce",
+        "reg_chunks",
+        "recompute_stats",
+    ),
 }
 
 
@@ -464,6 +478,8 @@ def _rocke_spec(spec: BatchnormAotSpec):
             n_groups=spec.n_groups,
             fast_reduce=bool(spec.fast_reduce),
             wave_size=wave,
+            reg_chunks=spec.reg_chunks,
+            recompute_stats=bool(spec.recompute_stats),
         )
     raise ValueError(f"unknown kernel_family {fam!r}")
 
@@ -500,10 +516,23 @@ def instance_id_for(spec: BatchnormAotSpec) -> str:
 
 @functools.lru_cache(maxsize=None)
 def _dyn_candidates() -> dict:
-    """spec_id -> dispatcher candidate of the one-block, flat and single-backward kernels."""
+    """spec_id -> dispatcher candidate of the one-block, flat and single-backward kernels
+    (the backward ones: loop, fused-statistics and register-cached forms)."""
     out = {c.spec_id: c for c in _dsp.dynamic_batchnorm_candidates()}
-    out.update({c.spec_id: c for c in _dsp.dynamic_batchnorm_bwd_candidates()})
+    for cands in _single_bwd_candidate_sets():
+        out.update({c.spec_id: c for c in cands})
     return out
+
+
+def _single_bwd_candidate_sets() -> tuple:
+    """The dispatcher's single-launch backward candidates: the loop kernels, the fused
+    no-saved-statistics loop kernels and both register-cached forms."""
+    return (
+        _dsp.dynamic_batchnorm_bwd_candidates(),
+        _dsp.dynamic_batchnorm_bwd_recompute_candidates(),
+        _dsp.dynamic_batchnorm_bwd_cached_candidates(False),
+        _dsp.dynamic_batchnorm_bwd_cached_candidates(True),
+    )
 
 
 def _candidate(spec: BatchnormAotSpec):
@@ -516,7 +545,9 @@ def _candidate(spec: BatchnormAotSpec):
         sid = f"batchnorm_dyn_b{spec.block_size}_v{spec.vec}{cpb}{ng}{fr}"
         return _dyn_candidates().get(sid)
     if fam == "bwd":
-        sid = f"batchnorm_bwd_dyn_b{spec.block_size}_v{spec.vec}{cpb}{ng}{fr}"
+        stem = "batchnorm_bwd_rs_dyn" if spec.recompute_stats else "batchnorm_bwd_dyn"
+        k = f"_k{spec.reg_chunks}" if spec.reg_chunks else ""
+        sid = f"{stem}_b{spec.block_size}_v{spec.vec}{cpb}{ng}{k}{fr}"
         return _dyn_candidates().get(sid)
     if fam == "flat":
         al = "_al" if spec.aligned else ""
@@ -603,6 +634,8 @@ def supports_batchnorm_aot(
             return False, f"{spec.kernel_family} kernels do not take {name}"
     if spec.fast_reduce not in (0, 1) or spec.aligned not in (0, 1):
         return False, "fast_reduce and aligned are 0 or 1"
+    if spec.recompute_stats not in (0, 1) or spec.reg_chunks < 0:
+        return False, "recompute_stats is 0 or 1 and reg_chunks is not negative"
     if not 0 <= spec.geom_rank < geom_rank_count(spec):
         return False, "geom_rank is outside the geometry ranks the kernel is offered at"
     if (
@@ -1002,6 +1035,21 @@ ARG_ORDER = {
 }
 
 
+#: Argument order of the fused no-saved-statistics backward kernel (``recompute_stats``): no
+#: ``Mean`` / ``InvStd``, the statistics epsilon after ``W``.
+ARG_ORDER_FUSED_STATS = (
+    ("X", "dY", "Scale", "dX", "dScale", "dBias") + _DIMS + ("eps",)
+)
+
+
+def arg_order(spec: BatchnormAotSpec) -> tuple[str, ...]:
+    """The kernel argument names of ``spec`` in ABI order (:data:`ARG_ORDER` by kind; the
+    fused-statistics backward kernel has its own)."""
+    if spec.kernel_family == "bwd" and spec.recompute_stats:
+        return ARG_ORDER_FUSED_STATS
+    return ARG_ORDER[(spec.kernel_family, spec.mode, spec.role)]
+
+
 def kernel_arg_names(spec: BatchnormAotSpec) -> tuple[str, ...]:
     """The argument names (ABI order) of the kernel ``spec`` builds, read from the
     built kernel itself."""
@@ -1203,6 +1251,15 @@ def _bwd_values(problem: BatchnormAotProblem) -> dict:
     }
 
 
+def _fused_stats_bwd_values(problem: BatchnormAotProblem) -> dict:
+    """Arguments of the fused no-saved-statistics backward kernel: the statistics come from
+    ``X`` inside the kernel, with the pre-pass epsilon."""
+    values = _bwd_values(problem)
+    del values["Mean"], values["InvStd"]
+    values["eps"] = (ARG_FLOAT, BWD_RECOMPUTE_EPS)
+    return values
+
+
 def _infer_values(problem: BatchnormAotProblem) -> dict:
     inv = problem.stat_form == "inv_var"
     return {
@@ -1221,7 +1278,7 @@ def _infer_values(problem: BatchnormAotProblem) -> dict:
 def _step(
     spec: BatchnormAotSpec, grid, block: int, values: dict, order=None
 ) -> BatchnormAotStep:
-    order = order or ARG_ORDER[(spec.kernel_family, spec.mode, spec.role)]
+    order = order or arg_order(spec)
     missing = [name for name in order if name not in values]
     if missing:
         raise KeyError(f"no value for kernel argument(s) {missing} of {spec.label}")
@@ -1250,12 +1307,16 @@ def reduce_helper(spec: BatchnormAotSpec) -> BatchnormAotSpec | None:
 def stats_helpers(spec: BatchnormAotSpec) -> tuple[BatchnormAotSpec, ...]:
     """The training kernels (in launch order) of the statistics pre-pass of backward
     instance ``spec``: its training twin (``bwd_recompute_plan``), same geometry, same-dtype
-    ``X`` stream. Empty for a spec that is not a backward primary."""
+    ``X`` stream. Empty for a spec that is not a backward primary, and for the fused and
+    register-cached backward kernels (the fused one computes its statistics itself; the
+    register-cached one has no training twin)."""
     if (
         spec.OP != "bwd"
         or spec.mode != "bwd"
         or spec.helper
         or spec.role == ROLE_REDUCE
+        or spec.reg_chunks
+        or spec.recompute_stats
     ):
         return ()
     fam = spec.kernel_family
@@ -1625,8 +1686,10 @@ def batchnorm_aot_plan(
         memsets: list[str] = []
         stats_steps: list[BatchnormAotStep] = []
         scratch = 0
-        if spec.OP == "bwd" and not problem.saved:
-            stats_primary = stats_helpers(spec)[-1]
+        if spec.recompute_stats:
+            # fused: the kernel computes the statistics itself (it admits no saved ones)
+            values = _fused_stats_bwd_values(problem)
+        elif spec.OP == "bwd" and not problem.saved:
             rplan = _dsp.bwd_recompute_plan(
                 spec.candidate(),
                 c,
@@ -1635,8 +1698,10 @@ def batchnorm_aot_plan(
                 arch=arch,
                 out_dtype=_out_token(problem.out_dtype),
             )
-            if rplan is None:
+            helpers = stats_helpers(spec)
+            if rplan is None or not helpers:
                 return None, REASON_NO_STATISTICS_KERNEL
+            stats_primary = helpers[-1]
             if spec.kernel_family == "ro":
                 why = _stats_capacity_error(stats_primary, geom, max_resident)
                 if why:
@@ -1792,8 +1857,8 @@ batchnorm_bwd_aot_plan, batchnorm_bwd_aot_serves = _typed("bwd")
 # ---------------------------------------------------------------------------
 
 _DYN_ID = re.compile(
-    r"batchnorm_(?P<bwd>bwd_)?dyn_b(?P<bs>\d+)_v(?P<v>\d+)(?:_cpb(?P<cpb>\d+))?"
-    r"(?:_ng(?P<ng>\d+))?(?P<fr>_fr)?$"
+    r"batchnorm_(?P<bwd>bwd_)?(?P<rs>rs_)?dyn_b(?P<bs>\d+)_v(?P<v>\d+)"
+    r"(?:_cpb(?P<cpb>\d+))?(?:_ng(?P<ng>\d+))?(?:_k(?P<k>\d+))?(?P<fr>_fr)?$"
 )
 _FLAT_ID = re.compile(
     r"batchnorm_flat_b(?P<bs>\d+)_v(?P<v>\d+)_u(?P<u>\d+)(?P<al>_al)?$"
@@ -1825,7 +1890,7 @@ def _geometry_variants(arch: str):
                 aligned=int(bool(m["al"])),
             )
             yield "flat", ("infer",), (ROLE_MAIN,), geom
-    for cand in _dsp.dynamic_batchnorm_bwd_candidates():
+    for cand in (c for cands in _single_bwd_candidate_sets() for c in cands):
         m = _DYN_ID.fullmatch(cand.spec_id)
         geom = dict(
             block_size=int(m["bs"]),
@@ -1834,6 +1899,10 @@ def _geometry_variants(arch: str):
             n_groups=int(m["ng"] or 1),
             fast_reduce=int(bool(m["fr"])),
         )
+        if m["k"]:
+            geom["reg_chunks"] = int(m["k"])
+        if m["rs"]:
+            geom["recompute_stats"] = 1
         yield "bwd", ("bwd",), (ROLE_MAIN,), geom
     for cands in (
         _dsp.dynamic_batchnorm_split_candidates(),

@@ -62,6 +62,8 @@ _GEOMETRY = (
     "cpw",
     "npw",
     "slots",
+    "reg_chunks",
+    "recompute_stats",
 )
 
 #: The model's inputs, in order. ``bl*`` are bit lengths; ``bpc`` / ``bpt`` / ``chanCtas`` are
