@@ -752,17 +752,16 @@ def build_and_run_fmha(String arch){
     return cmd
 }
 
-// The example's smoke test on its bf16 instances only (half of them to build): every instance
-// of both data types is built and run by test_ck_tile_gdpa.
+// The example's smoke test, then test_ck_tile_gdpa_fwd (the same instances, built once): the
+// gtest is a regression test, which no other stage runs on gfx1250.
 def build_and_run_gdpa(String arch){
     def cmd = """ cmake -G Ninja -DCMAKE_PREFIX_PATH="${env.WORKSPACE}/projects/composablekernel/install;/opt/rocm" \
                 -DGPU_TARGETS="${arch}" \
-                -DGDPA_FWD_INSTANCE_FILTER="gdpa_fwd_d128_bf16_*" \
                 -DCMAKE_CXX_COMPILER="${params.BUILD_COMPILER}" \
                 -DCMAKE_HIP_COMPILER="${params.BUILD_COMPILER}" .. && \
-                ninja -j128 tile_example_gdpa_fwd && \
+                ninja -j128 tile_example_gdpa_fwd test_ck_tile_gdpa_fwd && \
                 cd ../ &&
-                GDPA_SMOKE_PRECS=bf16 example/ck_tile/58_gdpa/script/run_full_test.sh "CI_${params.COMPILER_VERSION}" "${env.BRANCH_NAME}" "${NODE_NAME}" "${arch}" """
+                example/ck_tile/58_gdpa/script/run_full_test.sh "CI_${params.COMPILER_VERSION}" "${env.BRANCH_NAME}" "${NODE_NAME}" "${arch}" """
     return cmd
 }
 

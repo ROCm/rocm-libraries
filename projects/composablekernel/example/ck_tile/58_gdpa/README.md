@@ -73,8 +73,9 @@ no residual whose keys stream (their layer norm runs in registers).
 Runner: `-rms_norm=1`, `-q_residual=1`, `-layernorm=1`, `-norm_weights=1`,
 `-norm_residual=1` (a tensor of its own) or `2` (Q), `-norm_eps=`.
 
-`max_seqlen_k` is a dispatch hint as well as a bound: a caller that knows its batches' key
-lengths are short passes them so the resident kernel can be chosen.
+`max_seqlen_k` bounds the batches' keys, and is a dispatch hint as well: a caller that knows
+its batches' key lengths are short passes them so the resident kernel can be chosen. The
+fused norms on up to 128 keys keep to the bound: keys past it are left out.
 
 ## Build
 

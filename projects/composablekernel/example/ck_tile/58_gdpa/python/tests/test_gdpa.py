@@ -210,7 +210,22 @@ def test_gdpa_fp8_raises():
         gdpa_infer(q, q, q, lens, lens, 64, 64)
 
 
-def norms_ref(q, k, v, q_lens, k_lens, scale, q_residual, layernorm, rms_w, ln_w, ln_b, residual):
+def norms_ref(
+    q,
+    k,
+    v,
+    q_lens,
+    k_lens,
+    scale,
+    q_residual,
+    layernorm,
+    rms_w,
+    ln_w,
+    ln_b,
+    residual,
+    rms_eps=1e-5,
+    ln_eps=1e-5,
+):
     """The fused norms on the reference GDPA, each over a row's nheads * d values."""
     n, c = q.shape[0], q.shape[1] * q.shape[2]
     if layernorm:
@@ -220,7 +235,7 @@ def norms_ref(q, k, v, q_lens, k_lens, scale, q_residual, layernorm, rms_w, ln_w
                 [c],
                 None if ln_w is None else ln_w.float().view(c),
                 None if ln_b is None else ln_b.float().view(c),
-                1e-5,
+                ln_eps,
             )
             .to(q.dtype)
             .view(q.shape)
@@ -228,7 +243,7 @@ def norms_ref(q, k, v, q_lens, k_lens, scale, q_residual, layernorm, rms_w, ln_w
     x = gdpa_ref(q, k, v, q_lens, k_lens, scale).view(n, c)
     if q_residual:
         x = x + q.view(n, c).float()
-    y = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-5)
+    y = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + rms_eps)
     if rms_w is not None:
         y = y * rms_w.float().view(c)
     if residual is not None:
@@ -324,6 +339,92 @@ def test_gdpa_fused_norms_batch_mode():
         None,
     )
     assert rel_l2(out.reshape(800, 3, 128), ref) < tolerance(torch.bfloat16)
+
+
+def test_gdpa_fused_norms_eps():
+    # the two eps, different and large enough to show in the result: one taken for the
+    # other, or dropped, fails
+    torch.manual_seed(0)
+    q_lens, k_lens = [300, 129], [200, 64]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, torch.bfloat16)
+    q = q * 0.05
+    args = (q, k, v, offsets(q_lens, q.device), offsets(k_lens, q.device), 300, 200)
+    kwargs = dict(scale=1 / 16, fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True)
+    out = gdpa_varlen_func(*args, **kwargs, rms_norm_eps=0.5, layernorm_eps=0.02)
+    ref = norms_ref(
+        q, k, v, q_lens, k_lens, 1 / 16, True, True, None, None, None, None, 0.5, 0.02
+    )
+    swapped = norms_ref(
+        q, k, v, q_lens, k_lens, 1 / 16, True, True, None, None, None, None, 0.02, 0.5
+    )
+    assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+    assert rel_l2(out, swapped) > 3 * tolerance(torch.bfloat16)
+
+
+def test_gdpa_fused_layernorm_of_nearly_constant_rows():
+    # E[x^2] - E[x]^2 of such a row rounds below 0 in fp32: no NaN comes of it
+    n = 256
+    x = torch.full((1, n, 3, 128), 27.0, device="cuda", dtype=torch.bfloat16)
+    x[:, :, 0, 0] = 27.125
+    kv = torch.randn(1, 64, 3, 128, device="cuda", dtype=torch.bfloat16) * 0.01
+    for kwargs in (dict(), dict(residual=x)):
+        out = gdpa_func(
+            x, kv, kv, fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True, **kwargs
+        )
+        assert torch.isfinite(out.float()).all()
+
+
+def test_gdpa_fused_norms_forward_only():
+    # a norm argument that needs a gradient raises, as q, k and v do
+    q, k, v = jagged([64], [64], 3, 3, torch.bfloat16)
+    lens = offsets([64], q.device)
+    w = torch.ones(3 * 128, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    r = torch.zeros_like(q).requires_grad_()
+    for kwargs in (dict(rms_norm_weight=w), dict(residual=r)):
+        with pytest.raises(NotImplementedError):
+            gdpa_varlen_func(q, k, v, lens, lens, 64, 64, fused_rms_norm=True, **kwargs)
+        with pytest.raises(NotImplementedError):
+            gdpa_infer(q, k, v, lens, lens, 64, 64, fused_rms_norm=True, **kwargs)
+        with torch.no_grad():
+            gdpa_infer(q, k, v, lens, lens, 64, 64, fused_rms_norm=True, **kwargs)
+
+
+def test_gdpa_fused_q_residual_scale_0():
+    # the Q residual on a scale next to 0 has no kernel (some would overflow): it raises
+    q, k, v = jagged([300], [300], 3, 3, torch.bfloat16)
+    lens = offsets([300], q.device)
+    with pytest.raises(NotImplementedError):
+        gdpa_varlen_func(
+            q, k, v, lens, lens, 300, 300, scale=0.0, fused_rms_norm=True, fused_q_residual_add=True
+        )
+    out = gdpa_varlen_func(q, k, v, lens, lens, 300, 300, scale=0.0, fused_rms_norm=True)
+    assert torch.isfinite(out.float()).all()
+
+
+def test_gdpa_batch_mode_without_keys_or_queries():
+    q = torch.randn(2, 100, 3, 128, device="cuda", dtype=torch.bfloat16)
+    k = torch.randn(2, 0, 3, 128, device="cuda", dtype=torch.bfloat16)
+    for f in (gdpa_func, gdpa_infer):
+        out = f(q, k, k)
+        assert out.shape == q.shape and (out == 0).all()
+        assert f(q[:, :0], q, q).shape == (2, 0, 3, 128)
+    # ... the norms of no keys' O: the RMS norm of q with the Q residual
+    out = gdpa_func(q, k, k, fused_rms_norm=True, fused_q_residual_add=True)
+    ref = F.rms_norm(q.float().view(200, 384), [384], None, 1e-5).view(q.shape)
+    assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+
+
+def test_gdpa_infer_out_not_16_byte_aligned():
+    # (copied to: the kernels write O in 16-byte vectors)
+    torch.manual_seed(0)
+    q, k, v = jagged([64], [64], 3, 3, torch.bfloat16)
+    lens = offsets([64], q.device)
+    ref = gdpa_infer(q, k, v, lens, lens, 64, 64)
+    buf = torch.empty(q.numel() + 3, device="cuda", dtype=torch.bfloat16)
+    out = buf[3:].view(q.shape)
+    assert out.data_ptr() % 16 != 0
+    assert gdpa_infer(q, k, v, lens, lens, 64, 64, out=out) is out
+    assert torch.equal(out, ref)
 
 
 def test_gdpa_fused_norms_arguments():

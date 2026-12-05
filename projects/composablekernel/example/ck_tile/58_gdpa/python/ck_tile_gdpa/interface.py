@@ -201,12 +201,20 @@ else:
     _wrapped_gdpa_varlen_forward = _gdpa_varlen_forward
 
 
-def _gdpa_check(name, q, k, v, activation):
+def _needs_grad(tensors):
+    """Whether a gradient would be asked of this call: grad mode on, and a tensor of its
+    inputs (q, k, v and the norms' weights, bias and residual; None left out) requires one."""
+    return torch.is_grad_enabled() and any(
+        t is not None and t.requires_grad for t in tensors
+    )
+
+
+def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
     if activation == "softmax":
         raise ValueError(
             f"{name} takes a GDPA activation; softmax is the fmha_* functions (ck_tile_fmha)"
         )
-    if torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v)):
+    if _needs_grad((q, k, v, *norm_tensors)):
         raise NotImplementedError(f"{name} is forward only")
 
 
@@ -252,8 +260,18 @@ def gdpa_varlen_func(
     with the ``+ q'`` under ``fused_q_residual_add``. The weights and the bias are contiguous
     tensors of nheads * d values, residual one of out's size (added to the rounded RMS norm),
     all of q's dtype; None leaves them out.
+
+    max_seqlen_k bounds the batches' keys. The fused norms on up to 128 keys keep to it: of a
+    batch with more keys than it says, the keys past them are left out.
     """
-    _gdpa_check("gdpa_varlen_func", q, k, v, activation)
+    _gdpa_check(
+        "gdpa_varlen_func",
+        q,
+        k,
+        v,
+        activation,
+        (rms_norm_weight, layernorm_weight, layernorm_bias, residual),
+    )
     return _wrapped_gdpa_varlen_forward(
         q,
         k,
@@ -279,6 +297,7 @@ def gdpa_varlen_func(
 # the offsets of b batches of s rows each, per (b, s, device): batch-mode GDPA runs on the
 # group-mode kernels, whose equal-length batches are the batch layout
 _gdpa_uniform_offsets = {}
+_GDPA_UNIFORM_OFFSETS_MAX = 256
 
 
 def _uniform_offsets(b, s, device):
@@ -287,8 +306,14 @@ def _uniform_offsets(b, s, device):
     cacheable = type(b) is int and type(s) is int and not _is_compiling() and _no_dispatch_mode()
     t = _gdpa_uniform_offsets.get((b, s, device)) if cacheable else None
     if t is None:
-        t = torch.arange(0, (b + 1) * s, s, dtype=torch.int32, device=device)
+        if s == 0:  # (no rows a batch: arange takes no step of 0)
+            t = torch.zeros(b + 1, dtype=torch.int32, device=device)
+        else:
+            t = torch.arange(0, (b + 1) * s, s, dtype=torch.int32, device=device)
         if cacheable:
+            # (a caller whose lengths keep changing does not keep a tensor per length)
+            if len(_gdpa_uniform_offsets) >= _GDPA_UNIFORM_OFFSETS_MAX:
+                _gdpa_uniform_offsets.clear()
             _gdpa_uniform_offsets[(b, s, device)] = t
     return t
 
@@ -314,7 +339,14 @@ def gdpa_func(
 
     q: [b, s_q, nheads, d], k/v: [b, s_k, nheads_k, d]; otherwise as gdpa_varlen_func.
     """
-    _gdpa_check("gdpa_func", q, k, v, activation)
+    _gdpa_check(
+        "gdpa_func",
+        q,
+        k,
+        v,
+        activation,
+        (rms_norm_weight, layernorm_weight, layernorm_bias, residual),
+    )
     b, s_q = q.shape[0], q.shape[1]
     s_k = k.shape[1]
     q, k, v = [maybe_contiguous(x) for x in (q, k, v)]
@@ -367,7 +399,8 @@ def gdpa_infer(
 
     Batch mode: q [b, s_q, nheads, d], k/v [b, s_k, nheads_k, d]. Group mode (jagged, given
     cu_seqlens_q and cu_seqlens_k, GPU int32 [batch + 1], and max_seqlen_q/k): q
-    [total_q, nheads, d], k/v [total_k, nheads_k, d]. out: optional output tensor, q's
+    [total_q, nheads, d], k/v [total_k, nheads_k, d]. out: optional output tensor (it shares
+    no memory with the inputs), q's
     shape and dtype. Otherwise as gdpa_varlen_func.
     """
     group = cu_seqlens_q is not None
@@ -406,11 +439,15 @@ def gdpa_infer(
         and type(k) is Tensor
         and type(v) is Tensor
         and q.is_cuda
-        and (out is None or (_plain_eager((out,)) and out.is_contiguous()))
+        # (the kernels write O in 16-byte vectors: an out they cannot write is copied to)
+        and (
+            out is None
+            or (_plain_eager((out,)) and out.is_contiguous() and out.data_ptr() % 16 == 0)
+        )
         and not _is_compiling()
         and _no_dispatch_mode()
-        and not (
-            (q.requires_grad or k.requires_grad or v.requires_grad) and torch.is_grad_enabled()
+        and not _needs_grad(
+            (q, k, v, rms_norm_weight, layernorm_weight, layernorm_bias, residual)
         )
         and activation != "softmax"
     ):
@@ -420,7 +457,14 @@ def gdpa_infer(
             q3, k3, v3, offs_q, offs_k, mq, mk, float(scale), activation, out3, norms
         )
         return res.view(q.shape) if out is None else out
-    _gdpa_check("gdpa_infer", q, k, v, activation)
+    _gdpa_check(
+        "gdpa_infer",
+        q,
+        k,
+        v,
+        activation,
+        (rms_norm_weight, layernorm_weight, layernorm_bias, residual),
+    )
     res = _wrapped_gdpa_varlen_forward(
         q3, k3, v3, offs_q, offs_k, mq, mk, float(scale), activation, *norms
     ).view(q.shape)

@@ -1862,6 +1862,13 @@ struct FmhaFwdKernel
             {
                 if(kargs.num_head_q != FmhaPipeline::kTeams)
                     return false;
+                // (a team's head is the workgroup's team, not a grid index: the grid of
+                // padded key lengths, which takes the head from it, has no such kernel)
+                if constexpr(kIsGroupMode)
+                {
+                    if(kargs.seqlen_k_ptr != nullptr)
+                        return false;
+                }
             }
         }
 

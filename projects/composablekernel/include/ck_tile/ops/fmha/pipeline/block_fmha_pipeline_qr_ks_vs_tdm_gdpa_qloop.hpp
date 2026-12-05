@@ -788,12 +788,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         Base::ReduceRowSync(sum_sq, f_sum);
         ExchangeRowSums(arena, team, event, sum, sum_sq);
         const float eps = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::layernorm_eps);
-        // a row's 1 / std (sum_sq) and -mean / std (sum): Var(x) = E[x^2] - E[x]^2, and
+        // a row's 1 / std (sum_sq) and -mean / std (sum): Var(x) = E[x^2] - E[x]^2 (of a row
+        // of nearly one value the difference rounds below 0: none is taken), and
         // (x - mean) / std a fused multiply-add an element
         tile_elementwise_inout(
             [&](auto& m, auto& r) {
                 m *= kInvN;
-                r = __builtin_amdgcn_rsqf(r * kInvN - m * m + eps);
+                r = __builtin_amdgcn_rsqf(max(r * kInvN - m * m, 0.f) + eps);
                 m *= -r;
             },
             sum,
@@ -1156,10 +1157,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         Base::ReduceRowSync(sum_sq, f_sum);
         ExchangeRowSums(arena, team, 0, sum, sum_sq);
         const float eps = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::layernorm_eps);
+        // (Var(x) = E[x^2] - E[x]^2, not below 0: see MegaLayerNorm)
         tile_elementwise_inout(
             [&](auto& m, auto& r) {
                 m *= kInvN;
-                r = __builtin_amdgcn_rsqf(r * kInvN - m * m + eps);
+                r = __builtin_amdgcn_rsqf(max(r * kInvN - m * m, 0.f) + eps);
                 m *= -r;
             },
             sum,
@@ -1362,7 +1364,16 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                              {0, 0},
                              Policy::template MakeVRegTileDistribution<Problem>());
 
-        const index_t nk           = integer_divide_ceil(seqlen_k, kN0);
+        // (A head a team with its keys staged: a team has kKSlots slots, what the dispatch's
+        // max_seqlen_k bounds. A batch with more keys than its caller said keeps to them, its
+        // last key tiles left out, rather than staging over the slots' end.)
+        const index_t nk = [&]() {
+            const index_t tiles = integer_divide_ceil(seqlen_k, kN0);
+            if constexpr(kHeadTeams && kKvStaged)
+                return min(tiles, static_cast<index_t>(Layout::kKSlots));
+            else
+                return tiles;
+        }();
         const auto q_origin        = q_dram_block_window_tmp.get_window_origin();
         const index_t q_issue_trip = nk > kQIssueAhead ? nk - kQIssueAhead : 0;
         const index_t num_total    = nk * num_q_tiles;
@@ -1684,7 +1695,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 s_wait_dscnt<0>();
             };
             // the tile done: the RMS norm (O's factor with it)
-            const auto end_tile = [&]() { MegaRmsNorm(o_acc, arena, team, 1, o_factor); };
+            // (The exchanges take the two buffers of row sums in turn: with a layer norm
+            // that is the next tile's, in buffer 0; without one, the tiles' RMS norms
+            // alternate.)
+            const auto end_tile = [&](index_t i_q) {
+                MegaRmsNorm(o_acc, arena, team, Policy::kLayerNorm ? 1 : (i_q & 1), o_factor);
+            };
             if constexpr(!stream)
             {
                 stage_tiles(nk);
@@ -1716,7 +1732,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         if(i_k < nk)
                             trip(i_k + 1 < nk);
                     } while(++i_k < nk);
-                    end_tile();
+                    end_tile(i_q);
                     if(next)
                     {
                         s_wait_tensorcnt<0>(); // this wave's next Q rows
@@ -1795,7 +1811,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                 kv_first ^= 1;
                             }
                         } while(++i_k < nk);
-                        end_tile();
+                        end_tile(i_q);
                         MegaStoreOverQ(o_acc, x_region(i_q), arena, team);
                         store_o(o_acc, i_q + first_q_tile, static_cast<void*>(x_region(i_q)), true);
                         if(next)
@@ -1872,7 +1888,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             v_first = v_first == 2 ? 0 : v_first + 1;
                         }
                     } while(++i_k < nk);
-                    end_tile();
+                    end_tile(i_q);
                     if(next)
                     {
                         s_wait_tensorcnt<0>(); // this wave's next Q rows
@@ -1987,6 +2003,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             s_wait_tensorcnt_barrier<0>();
         }
         q_tile = load_tile(q_lds_read_window);
+        // (resident: read, before a trip issues the next Q over these rows)
+        if constexpr(kResident)
+            s_wait_dscnt<0>();
         prefetch_k(k_buf0);
 
         clear_tile(o_acc);
@@ -2001,6 +2020,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 // and the next trip's K; every wave is done with the last trip's buffers, which
                 // take V two trips ahead and K three
                 s_wait_tensorcnt<2>();
+                // (the trip that issues the next Q: every wave's O copy out of Q's region is
+                // done by the barrier, not this wave's alone, since the rows a wave stages O
+                // in are not the rows its Q transfer writes)
+                if(i_k == q_issue_trip)
+                    s_wait_asynccnt<0>();
                 block_sync_lds<0>();
                 issue_v(v_buf2);
                 issue_k(k_buf3);

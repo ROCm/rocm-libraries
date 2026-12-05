@@ -182,6 +182,7 @@ struct gdpa_fwd_args {
     const void* rms_norm_weight_ptr = nullptr; const void* layernorm_weight_ptr = nullptr;
     const void* layernorm_bias_ptr = nullptr; const void* norm_residual_ptr = nullptr;
     const void* q_ptr = nullptr; long stride_q = 0; long nhead_stride_q = 0; long batch_stride_q = 0;
+    int seqlen_q = 0; int seqlen_k = 0; float scale_s = 1;
 };
 template <ck_tile::index_t HDim_, typename DataType_, bool kIsGroupMode_, ck_tile::index_t kBlockPerCu_,
           bool kPadS_, bool kPadSK_, ck_tile::BlockAttentionActivationEnum Activation_,
@@ -215,6 +216,7 @@ int main(int argc, char** argv) {
     if(norms & 16) a.layernorm_weight_ptr = o;
     if(norms & 32) a.layernorm_bias_ptr = o;
     if(norms & 64) a.norm_residual_ptr = o;
+    a.seqlen_q = a.max_seqlen_q; a.seqlen_k = a.max_seqlen_k;
     a.q_ptr = (norms & 128) ? o : o + 32;
     a.stride_q = a.stride_o + ((norms & 256) ? 8 : 0);
     a.nhead_stride_q = a.nhead_stride_o; a.batch_stride_q = a.batch_stride_o;

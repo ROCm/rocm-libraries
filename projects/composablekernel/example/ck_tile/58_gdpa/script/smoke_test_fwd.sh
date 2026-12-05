@@ -33,7 +33,12 @@ for prec in $PRECS; do
             run -prec=$prec -mode=$mode -b=3 $heads -s=1000 -s_k=500
         done
         # the K/V-resident kernel: a grid that fills the GPU twice over, up to 384 keys
-        run -prec=$prec -mode=$mode -b=768 -h=3 -s=200 -s_k=256
+        out=$(run -prec=$prec -mode=$mode -b=768 -h=3 -s=200 -s_k=256)
+        echo "$out"
+        case "$out" in
+            *_resident_*) ;;
+            *) echo "not the resident kernel" >&2; exit 1 ;;
+        esac
         # the fused norms: keys staged (up to 128) and streaming, each combination
         for norms in "" "-q_residual=1" "-layernorm=1" "-q_residual=1 -layernorm=1"; do
             for keys in 100 300; do

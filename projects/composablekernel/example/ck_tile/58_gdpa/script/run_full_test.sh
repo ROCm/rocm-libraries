@@ -26,3 +26,9 @@ echo 'GPU_arch: ' $GPU_arch
 
 #run verification tests
 time example/ck_tile/58_gdpa/script/smoke_test_fwd.sh
+
+#... and the gtest, where the build has it (a regression test: no other stage runs it on gfx1250)
+GTEST="$(find . -name test_ck_tile_gdpa_fwd -type f | head -n 1)"
+if [ -n "$GTEST" ]; then
+    time "$GTEST"
+fi

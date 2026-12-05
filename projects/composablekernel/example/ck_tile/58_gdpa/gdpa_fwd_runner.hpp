@@ -209,8 +209,9 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     args.norm_residual_ptr    = p.norm_residual == 2   ? args.q_ptr
                                 : p.norm_residual == 1 ? residual_buf.GetDeviceBuffer()
                                                        : nullptr;
-    args.rms_norm_eps         = p.norm_eps;
-    args.layernorm_eps        = p.norm_eps;
+    // (the layer norm's eps twice the RMS norm's: one taken for the other shows)
+    args.rms_norm_eps  = p.norm_eps;
+    args.layernorm_eps = 2 * p.norm_eps;
     std::string kname;
     args.selected_kernel_name = &kname;
 
@@ -260,7 +261,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         q = reference_gdpa_layernorm(q.data(),
                                      static_cast<size_t>(rows_q),
                                      n,
-                                     p.norm_eps,
+                                     2 * p.norm_eps,
                                      ln_w.empty() ? nullptr : ln_w.data(),
                                      ln_b.empty() ? nullptr : ln_b.data());
     std::vector<float> ref(o.size());
