@@ -64,9 +64,9 @@ CK_TILE_DEVICE int32_t block_reduce_min_i32(int32_t val, int32_t* scratch, index
 // runtime loop var, a runtime cross-thread access ck_tile distributed tensors can't express (they
 // only allow compile-time-indexed access to a thread's own registers, and have no tile-level sort).
 // kStride = block thread count. N <= kStride: one-thread-per-element, inner stages (j < warp_size)
-// stay within a wavefront so wave_barrier suffices. N > kStride (strided): a thread may own both i
-// and (i ^ j) and warp neighbors aren't consecutive, so wave_barrier is unsafe -> CTA-wide
-// block_sync_lds between every stage.
+// stay within a wavefront so wave_barrier suffices, except at the end of a pass (see below). N >
+// kStride (strided): a thread may own both i and (i ^ j) and warp neighbors aren't consecutive, so
+// wave_barrier is unsafe -> CTA-wide block_sync_lds between every stage.
 template <index_t N, index_t kStride>
 CK_TILE_DEVICE void bitonic_sort_desc_smem(float* keys, int32_t* vals, index_t tid)
 {
@@ -98,7 +98,11 @@ CK_TILE_DEVICE void bitonic_sort_desc_smem(float* keys, int32_t* vals, index_t t
                     }
                 }
             }
-            if(strided || j >= wsz)
+            // A wave barrier is enough while compare-exchange partners share a wavefront (j < wsz).
+            // The last stage of a pass (j == 1) still needs the CTA-wide sync when what follows
+            // reaches across wavefronts: the next pass opens with partner distance k, and after
+            // the final pass every thread reads the sorted result.
+            if(strided || j >= wsz || (j == 1 && k >= wsz))
                 block_sync_lds();
             else
                 __builtin_amdgcn_wave_barrier();
