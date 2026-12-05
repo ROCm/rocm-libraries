@@ -3,6 +3,8 @@
 
 """Generalized dot-product attention (GDPA): out = act(scale * q k^T) v, forward only."""
 
+from typing import Optional
+
 import torch
 
 from . import _C as gdpa_gpu
@@ -81,13 +83,39 @@ def _op_when_compiling(op, impl):
     return call
 
 
+# The fused norms' arguments, as every function here takes them (see gdpa_varlen_func):
+# (fused_rms_norm, fused_q_residual_add, fused_layernorm, rms_norm_weight, layernorm_weight,
+#  layernorm_bias, residual, rms_norm_eps, layernorm_eps)
+_NO_NORMS = (False, False, False, None, None, None, None, 1e-5, 1e-5)
+
+
 def _gdpa_varlen_fwd(
-    q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, scale, activation, out
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q,
+    max_seqlen_k,
+    scale,
+    activation,
+    out,
+    norms=_NO_NORMS,
 ):
     """The GDPA binding call; out: None, or the output tensor the kernel writes."""
     q, k, v = [maybe_contiguous(x) for x in (q, k, v)]
     return gdpa_gpu.varlen_fwd(
-        q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, scale, activation, out
+        q,
+        k,
+        v,
+        cu_seqlens_q,
+        cu_seqlens_k,
+        max_seqlen_q,
+        max_seqlen_k,
+        scale,
+        activation,
+        out,
+        *norms,
     )
 
 
@@ -101,9 +129,38 @@ def _gdpa_varlen_forward_impl(
     max_seqlen_k: int,
     scale: float,
     activation: str,
+    fused_rms_norm: bool = False,
+    fused_q_residual_add: bool = False,
+    fused_layernorm: bool = False,
+    rms_norm_weight: Optional[torch.Tensor] = None,
+    layernorm_weight: Optional[torch.Tensor] = None,
+    layernorm_bias: Optional[torch.Tensor] = None,
+    residual: Optional[torch.Tensor] = None,
+    rms_norm_eps: float = 1e-5,
+    layernorm_eps: float = 1e-5,
 ) -> torch.Tensor:
     return _gdpa_varlen_fwd(
-        q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, scale, activation, None
+        q,
+        k,
+        v,
+        cu_seqlens_q,
+        cu_seqlens_k,
+        max_seqlen_q,
+        max_seqlen_k,
+        scale,
+        activation,
+        None,
+        (
+            fused_rms_norm,
+            fused_q_residual_add,
+            fused_layernorm,
+            rms_norm_weight,
+            layernorm_weight,
+            layernorm_bias,
+            residual,
+            rms_norm_eps,
+            layernorm_eps,
+        ),
     )
 
 
@@ -114,7 +171,24 @@ _gdpa_varlen_forward = _torch_custom_op_wrapper(
 
 @_torch_register_fake_wrapper("ck_tile_gdpa::_gdpa_varlen_forward")
 def _gdpa_varlen_forward_fake(
-    q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, scale, activation
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q,
+    max_seqlen_k,
+    scale,
+    activation,
+    fused_rms_norm=False,
+    fused_q_residual_add=False,
+    fused_layernorm=False,
+    rms_norm_weight=None,
+    layernorm_weight=None,
+    layernorm_bias=None,
+    residual=None,
+    rms_norm_eps=1e-5,
+    layernorm_eps=1e-5,
 ):
     return q.new_empty(q.shape)
 
@@ -146,6 +220,15 @@ def gdpa_varlen_func(
     max_seqlen_k,
     scale=1.0,
     activation="fast_gelu",
+    fused_rms_norm=False,
+    fused_q_residual_add=False,
+    fused_layernorm=False,
+    rms_norm_weight=None,
+    layernorm_weight=None,
+    layernorm_bias=None,
+    residual=None,
+    rms_norm_eps=1e-5,
+    layernorm_eps=1e-5,
 ):
     """Generalized dot-product attention over jagged batches (group mode), forward only
     (gfx1250); the GDPA counterpart of ck_tile_fmha's
@@ -159,6 +242,16 @@ def gdpa_varlen_func(
     cu_seqlens_q/k: GPU int32 [batch + 1]. FP16/BF16, d 128 (the only head dim with
     kernels). No gradient: inputs that need one raise. Arguments no kernel of this build
     serves raise NotImplementedError.
+
+    Fused norms (three query heads): with ``fused_rms_norm`` the kernel also normalizes each
+    query row over all its heads (nheads * d values),
+
+        q' = layer_norm(q) * layernorm_weight + layernorm_bias    (fused_layernorm)
+        out = rms_norm(gdpa(q', k, v) + q') * rms_norm_weight + residual
+
+    with the ``+ q'`` under ``fused_q_residual_add``. The weights and the bias are contiguous
+    tensors of nheads * d values, residual one of out's size (added to the rounded RMS norm),
+    all of q's dtype; None leaves them out.
     """
     _gdpa_check("gdpa_varlen_func", q, k, v, activation)
     return _wrapped_gdpa_varlen_forward(
@@ -171,6 +264,15 @@ def gdpa_varlen_func(
         max_seqlen_k,
         float(scale),
         activation,
+        fused_rms_norm,
+        fused_q_residual_add,
+        fused_layernorm,
+        rms_norm_weight,
+        layernorm_weight,
+        layernorm_bias,
+        residual,
+        float(rms_norm_eps),
+        float(layernorm_eps),
     )
 
 
@@ -191,7 +293,22 @@ def _uniform_offsets(b, s, device):
     return t
 
 
-def gdpa_func(q, k, v, scale=1.0, activation="fast_gelu"):
+def gdpa_func(
+    q,
+    k,
+    v,
+    scale=1.0,
+    activation="fast_gelu",
+    fused_rms_norm=False,
+    fused_q_residual_add=False,
+    fused_layernorm=False,
+    rms_norm_weight=None,
+    layernorm_weight=None,
+    layernorm_bias=None,
+    residual=None,
+    rms_norm_eps=1e-5,
+    layernorm_eps=1e-5,
+):
     """Generalized dot-product attention (batch mode), forward only (gfx1250); the GDPA
     counterpart of ck_tile_fmha's fmha_func.
 
@@ -211,6 +328,15 @@ def gdpa_func(q, k, v, scale=1.0, activation="fast_gelu"):
         s_k,
         float(scale),
         activation,
+        fused_rms_norm,
+        fused_q_residual_add,
+        fused_layernorm,
+        rms_norm_weight,
+        layernorm_weight,
+        layernorm_bias,
+        residual,
+        float(rms_norm_eps),
+        float(layernorm_eps),
     )
     return out.view(q.shape)
 
@@ -226,6 +352,15 @@ def gdpa_infer(
     scale=1.0,
     activation="fast_gelu",
     out=None,
+    fused_rms_norm=False,
+    fused_q_residual_add=False,
+    fused_layernorm=False,
+    rms_norm_weight=None,
+    layernorm_weight=None,
+    layernorm_bias=None,
+    residual=None,
+    rms_norm_eps=1e-5,
+    layernorm_eps=1e-5,
 ):
     """GDPA for inference with the least host work per call; the GDPA counterpart of
     ck_tile_fmha's fmha_infer.
@@ -254,6 +389,17 @@ def gdpa_infer(
         mq, mk = s_q, s_k
     if out is not None and (out.shape != q.shape or out.dtype != q.dtype or out.device != q.device):
         raise RuntimeError("out must match query in dtype, device and shape")
+    norms = (
+        fused_rms_norm,
+        fused_q_residual_add,
+        fused_layernorm,
+        rms_norm_weight,
+        layernorm_weight,
+        layernorm_bias,
+        residual,
+        float(rms_norm_eps),
+        float(layernorm_eps),
+    )
     Tensor = torch.Tensor
     if (
         type(q) is Tensor
@@ -270,11 +416,13 @@ def gdpa_infer(
     ):
         # eager: straight to the binding, which writes out when given
         out3 = None if out is None else out.view(q3.shape)
-        res = _gdpa_varlen_fwd(q3, k3, v3, offs_q, offs_k, mq, mk, float(scale), activation, out3)
+        res = _gdpa_varlen_fwd(
+            q3, k3, v3, offs_q, offs_k, mq, mk, float(scale), activation, out3, norms
+        )
         return res.view(q.shape) if out is None else out
     _gdpa_check("gdpa_infer", q, k, v, activation)
     res = _wrapped_gdpa_varlen_forward(
-        q3, k3, v3, offs_q, offs_k, mq, mk, float(scale), activation
+        q3, k3, v3, offs_q, offs_k, mq, mk, float(scale), activation, *norms
     ).view(q.shape)
     if out is None:
         return res

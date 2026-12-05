@@ -18,5 +18,14 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
           pybind11::arg("max_seqlen_k"),
           pybind11::arg("scale"),
           pybind11::arg("activation"),
-          pybind11::arg("out") = pybind11::none());
+          pybind11::arg("out")                  = pybind11::none(),
+          pybind11::arg("fused_rms_norm")       = false,
+          pybind11::arg("fused_q_residual_add") = false,
+          pybind11::arg("fused_layernorm")      = false,
+          pybind11::arg("rms_norm_weight")      = pybind11::none(),
+          pybind11::arg("layernorm_weight")     = pybind11::none(),
+          pybind11::arg("layernorm_bias")       = pybind11::none(),
+          pybind11::arg("residual")             = pybind11::none(),
+          pybind11::arg("rms_norm_eps")         = 1e-5f,
+          pybind11::arg("layernorm_eps")        = 1e-5f);
 }

@@ -29,6 +29,17 @@ at::Tensor varlen_fwd(const at::Tensor& q,            // total_q x num_heads x h
                       int max_seqlen_k,
                       float scale,
                       const std::string& activation,
-                      std::optional<at::Tensor> out_); // total_q x num_heads x head_size
+                      std::optional<at::Tensor> out_, // total_q x num_heads x head_size
+                      // the fused norms (gdpa_fwd_traits / gdpa_fwd_args): weights and bias of
+                      // num_heads * head_size values, residual of out's shape
+                      bool fused_rms_norm,
+                      bool fused_q_residual_add,
+                      bool fused_layernorm,
+                      std::optional<at::Tensor> rms_norm_weight,
+                      std::optional<at::Tensor> layernorm_weight,
+                      std::optional<at::Tensor> layernorm_bias,
+                      std::optional<at::Tensor> residual,
+                      float rms_norm_eps,
+                      float layernorm_eps);
 
 } // namespace ck_tile::gdpa::torch_api

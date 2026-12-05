@@ -39,6 +39,20 @@ out = gdpa_infer(q, k, v, cu_seqlens_q=None, cu_seqlens_k=None, max_seqlen_q=Non
                  max_seqlen_k=None, scale=1.0, activation="fast_gelu", out=None)
 ```
 
+Every function also takes the fused norms (three query heads; see the example's README):
+
+```python
+# q' = layer_norm(q) * layernorm_weight + layernorm_bias                  (fused_layernorm)
+# out = rms_norm(gdpa(q', k, v) + q') * rms_norm_weight + residual        (+ q': fused_q_residual_add)
+out = gdpa_infer(q, k, v, ..., fused_rms_norm=True, fused_q_residual_add=True,
+                 fused_layernorm=False, rms_norm_weight=None, layernorm_weight=None,
+                 layernorm_bias=None, residual=None, rms_norm_eps=1e-5, layernorm_eps=1e-5)
+```
+
+Each norm is over a query row's `h * 128` values; the weights and the bias have that many,
+`residual` out's size. A call no kernel serves (other head counts) raises
+`NotImplementedError`.
+
 `max_seqlen_k` also selects the kernel: up to 384 keys a batch on a grid that fills the GPU
 twice over, the one that keeps a batch's K and V in LDS (see the example's README). The
 functions work under `torch.compile` (custom op `ck_tile_gdpa::_gdpa_varlen_forward`).
