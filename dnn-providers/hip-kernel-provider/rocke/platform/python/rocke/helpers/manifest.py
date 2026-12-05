@@ -76,6 +76,7 @@ __all__ = [
     "make_conv_manifest",
     "make_gemm_manifest",
     "make_simple_op_manifest",
+    "require_gemm_split_k_fields",
     "write_artifact",
 ]
 
@@ -315,6 +316,22 @@ def make_simple_op_manifest(
     return manifest
 
 
+def require_gemm_split_k_fields(split_k: int, c_accumulates: bool) -> None:
+    """Raise ``ValueError`` unless a GEMM manifest's split-K fields describe a
+    launch that can run: ``split_k`` (the K-slice count) is at least 1, and
+    with several K-slices the kernel adds into its output (``c_accumulates``),
+    the only output they can share. ``make_gemm_manifest`` checks the fields
+    it writes, and the GEMM manifest runner the fields it reads."""
+    if split_k < 1:
+        raise ValueError(f"gemm manifest failed - split_k={split_k}, expected >= 1")
+    if split_k > 1 and not c_accumulates:
+        raise ValueError(
+            f"gemm manifest failed - split_k={split_k} with c_accumulates=False, "
+            "expected c_accumulates=True: K-slices can only share an output "
+            "they add into"
+        )
+
+
 def make_gemm_manifest(
     *,
     artifact: KernelArtifact,
@@ -353,10 +370,7 @@ def make_gemm_manifest(
     `extra` lets you splice in kernel-specific fields (e.g. an MLIR
     config dump, a transform-DAG JSON, dispatcher metadata).
     """
-    if int(split_k) < 1:
-        raise ValueError(
-            f"make_gemm_manifest failed - split_k={split_k}, expected >= 1"
-        )
+    require_gemm_split_k_fields(int(split_k), bool(c_accumulates))
     args = args_signature if args_signature is not None else gemm_args_signature()
     manifest: Dict[str, Any] = {
         "schema": MANIFEST_SCHEMA,

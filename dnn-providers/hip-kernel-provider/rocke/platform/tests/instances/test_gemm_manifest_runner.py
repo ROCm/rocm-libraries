@@ -389,9 +389,19 @@ class TestGemmManifestSplitKFields(unittest.TestCase):
 
     def test_split_k_below_one_is_refused(self):
         with self.assertRaisesRegex(
-            ValueError, r"make_gemm_manifest failed - split_k=0, expected >= 1"
+            ValueError, r"gemm manifest failed - split_k=0, expected >= 1"
         ):
             self._manifest(split_k=0)
+
+    def test_split_k_without_an_accumulating_output_is_refused_when_written(self):
+        # The runner refuses such a manifest when it reads it; the writer
+        # refuses to make it in the first place.
+        with self.assertRaisesRegex(
+            ValueError,
+            r"gemm manifest failed - split_k=4 with c_accumulates=False, "
+            r"expected c_accumulates=True",
+        ):
+            self._manifest(split_k=4)
 
 
 class TestGemmArgSignatureDtype(unittest.TestCase):

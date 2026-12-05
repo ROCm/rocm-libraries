@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 from typing import Optional, Tuple
 
+from ....helpers.manifest import require_gemm_split_k_fields
 from ....numeric.fp8 import bf8e5m2_encode, fp8e4m3_encode
 from ....runtime.hip_module import Runtime
 from .utils import as_u8_buffer, nbytes, require_numpy
@@ -57,12 +58,7 @@ def run_gemm_manifest_problem(
     np = require_numpy()
     split_k = int(manifest.get("split_k", 1))
     c_accumulates = bool(manifest.get("c_accumulates", False))
-    if split_k > 1 and not c_accumulates:
-        raise ValueError(
-            f"gemm manifest failed - split_k={split_k} with c_accumulates=False, "
-            "expected c_accumulates=True: K-slices can only share an output "
-            "they add into"
-        )
+    require_gemm_split_k_fields(split_k, c_accumulates)
     if shape is None:
         ds = manifest.get("default_shape", [3328, 4096, 4096])
         M, N, K = int(ds[0]), int(ds[1]), int(ds[2])
