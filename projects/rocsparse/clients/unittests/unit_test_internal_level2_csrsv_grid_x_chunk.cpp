@@ -655,8 +655,8 @@ namespace
                                              d_row_ptr.ptr,
                                              d_col_ind.ptr,
                                              d_val.ptr,
-                                             rocsparse_indextype_i32,
-                                             rocsparse_indextype_i32,
+                                             rocsparse_ut::it_of<rocsparse_int>(),
+                                             rocsparse_ut::it_of<rocsparse_int>(),
                                              rocsparse_index_base_zero,
                                              rocsparse_datatype_f64_r),
                   rocsparse_status_success);
@@ -781,7 +781,7 @@ TEST(internal_level2_csrsv_grid_x_chunk, sptrsv_batched_small_grids)
         }
     }
 
-    for(int grid : {2, row_blocks(A.m) - 1})
+    for(rocsparse_int grid : {rocsparse_int(2), row_blocks(A.m) - 1})
     {
         std::vector<double> got;
         ASSERT_NO_FATAL_FAILURE(sptrsv_batched(A, batch_count, alpha, x, grid, got));

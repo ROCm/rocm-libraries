@@ -37,6 +37,11 @@ if(BUILD_CLIENTS_ONLY)
   return()
 endif()
 
+# The tests and the library sources they compile must see the same rocsparse_int as the library.
+if(BUILD_ROCSPARSE_ILP64)
+  add_compile_options(-Drocsparse_ILP64)
+endif()
+
 # Unit-test sources (the tests themselves + a minimal gtest main).
 #
 # Subsequent per-area unit-test branches append their host-pure sources here.
