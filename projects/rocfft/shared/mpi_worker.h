@@ -813,7 +813,7 @@ void exec_testcases(MPI_Comm                          mpi_comm,
 
     for(auto& p : all_params)
     {
-        p.free();
+        p.destroy_plan();
         p.cleanup();
     }
 }

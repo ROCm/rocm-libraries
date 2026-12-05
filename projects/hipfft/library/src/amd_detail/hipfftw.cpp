@@ -1,4 +1,4 @@
-// Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2025 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -23,8 +23,8 @@
 #include "../../../shared/client_data_layout_helpers.h"
 #include "../../../shared/environment.h"
 #include "../../../shared/rocfft_enums_vs_fft_enums.h"
+#include "../../../shared/rocfft_wrapper.h"
 #include "rocfft/rocfft.h"
-#include "rocfft_wrapper.h"
 #include <algorithm>
 #include <array>
 #include <cstdint> // std::int64_t
