@@ -595,6 +595,40 @@ struct Region
     int64_t bytes = 0;
 };
 
+/// The zero-fills the executor issues (BatchnormAotPlan.memset_spans): (offset, bytes) in launch
+/// order; regions of @p memsets that follow each other in the workspace are one fill, so a
+/// read-once plan costs one memset launch. Returns nullopt when a memset names no region.
+inline std::optional<std::vector<std::pair<int64_t, int64_t>>>
+    memsetSpans(const std::vector<Region>& regions, const std::vector<std::string_view>& memsets)
+{
+    std::vector<std::pair<int64_t, int64_t>> spans;
+    for(const auto name : memsets)
+    {
+        const Region* found = nullptr;
+        for(const auto& entry : regions)
+        {
+            if(entry.name == name)
+            {
+                found = &entry;
+                break;
+            }
+        }
+        if(found == nullptr)
+        {
+            return std::nullopt;
+        }
+        if(!spans.empty() && spans.back().first + spans.back().second == found->offset)
+        {
+            spans.back().second += found->bytes;
+        }
+        else
+        {
+            spans.emplace_back(found->offset, found->bytes);
+        }
+    }
+    return spans;
+}
+
 /// Everything one instance does for one problem, in order: zero the memset regions, then run
 /// the steps on one stream (BatchnormAotPlan).
 struct Plan
@@ -613,6 +647,11 @@ struct Plan
             end = std::max(end, region.offset + region.bytes);
         }
         return end;
+    }
+
+    std::optional<std::vector<std::pair<int64_t, int64_t>>> memsetSpans() const
+    {
+        return batchnorm_aot::memsetSpans(regions, memsets);
     }
 
     std::optional<Region> region(std::string_view name) const

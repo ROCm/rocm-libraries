@@ -1409,11 +1409,20 @@ public:
         };
         // Everything below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
-        for(const auto name : bnPrepared.memsets())
+        // Exchange regions that are adjacent in the workspace are zeroed by one fill.
+        const auto spans = bn::memsetSpans(regions, bnPrepared.memsets());
+        if(!spans)
         {
-            const auto [base, bytes] = region(name);
-            checkHip(hipMemsetAsync(base, 0, static_cast<size_t>(bytes), stream),
-                     "read-once exchange zero-fill");
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                engineMessage(E, "plan zeroes a workspace region it does not lay out"));
+        }
+        for(const auto& [offset, bytes] : *spans)
+        {
+            checkHip(
+                hipMemsetAsync(
+                    static_cast<char*>(workspace) + offset, 0, static_cast<size_t>(bytes), stream),
+                "read-once exchange zero-fill");
         }
         for(const auto& [code, step] : bnPrepared.steps())
         {
