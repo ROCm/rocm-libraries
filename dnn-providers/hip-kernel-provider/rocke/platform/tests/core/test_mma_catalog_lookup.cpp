@@ -8,9 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <atomic>
 #include <initializer_list>
-#include <thread>
 #include <vector>
 
 #include "mma_family_index.h"
@@ -24,6 +22,7 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/mma_operand_internal.h"
 #include "rocke/wmma_scale_internal.h"
+#include "run_together.h"
 
 /* Layout canary. Growing or reordering rocke_mma_op_t changes the stride of the
  * ops[] array every catalog hands out. The ABI floor excludes libraries
@@ -616,39 +615,27 @@ static int test_required_indexed_dtypes()
 
 static int test_family_index_first_use()
 {
-    std::atomic<int> ready{0};
-    std::atomic<bool> start{false};
-    std::thread workers[8];
     bool passed[8] = {};
-    for(int i = 0; i < 8; ++i)
-        workers[i] = std::thread([&, i] {
-            ++ready;
-            while(!start.load())
-                std::this_thread::yield();
-            int count = 0;
-            const auto* arches = rocke_known_arches(&count);
-            bool ok = true;
-            for(int a = 0; a < count; ++a)
+    rocke_test_run_together(8, [&](int i) {
+        int count = 0;
+        const auto* arches = rocke_known_arches(&count);
+        bool ok = true;
+        for(int a = 0; a < count; ++a)
+        {
+            const auto* arch = rocke_arch_target_from_gfx(arches[(a + i) % count]);
+            for(int j = 0; j < arch->mma.num_ops; ++j)
             {
-                const auto* arch = rocke_arch_target_from_gfx(arches[(a + i) % count]);
-                for(int j = 0; j < arch->mma.num_ops; ++j)
-                {
-                    const auto& op = arch->mma.ops[j];
-                    char copied_id[256];
-                    snprintf(copied_id, sizeof(copied_id), "%s", op.op_id);
-                    const char* family = rocke_arch_mma_op_id_family(copied_id);
-                    ok &= family && strcmp(family, op.family) == 0;
-                    ok &= family == rocke_arch_mma_op_id_family(op.op_id);
-                }
+                const auto& op = arch->mma.ops[j];
+                char copied_id[256];
+                snprintf(copied_id, sizeof(copied_id), "%s", op.op_id);
+                const char* family = rocke_arch_mma_op_id_family(copied_id);
+                ok &= family && strcmp(family, op.family) == 0;
+                ok &= family == rocke_arch_mma_op_id_family(op.op_id);
             }
-            passed[i] = ok && !rocke_arch_mma_op_id_family(NULL) && !rocke_arch_mma_op_id_family("")
-                        && !rocke_arch_mma_op_id_family("unknown");
-        });
-    while(ready.load() != 8)
-        std::this_thread::yield();
-    start = true;
-    for(auto& worker : workers)
-        worker.join();
+        }
+        passed[i] = ok && !rocke_arch_mma_op_id_family(NULL) && !rocke_arch_mma_op_id_family("")
+                    && !rocke_arch_mma_op_id_family("unknown");
+    });
     for(bool ok : passed)
         CHECK(ok);
     return 0;

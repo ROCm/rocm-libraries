@@ -20,13 +20,13 @@
  *
  * The per-op handlers live in the parallel bucket files (lower_hip_*.c); each
  * exports a registration table that this file stitches into a single
- * opcode-indexed dispatch array at first use. All shared helpers declared in
+ * opcode-indexed dispatch array once per process. All shared helpers declared in
  * lower_hip_internal.h are DEFINED here and only called from the other buckets.
  *
  * This round's goal is a LINKING engine. The spine logic mirrors the Python
- * lowerer faithfully; a couple of side-table details (smem) use a small linear
- * arena-backed table keyed by the producing Value pointer, since the frozen IR
- * attrs must not be mutated.
+ * lowerer faithfully; the smem storage side table is a small linear list
+ * headed on the lowerer, keyed by the producing Value pointer, since the
+ * frozen IR attrs must not be mutated.
  */
 #include "rocke/tf32_internal.h"
 #include <math.h>
@@ -45,6 +45,7 @@
 #include "rocke/vec.h"
 
 #include <exception>
+#include <mutex>
 #include <new>
 
 /* ============================== prologue ============================== */
@@ -729,110 +730,27 @@ rocke_status_t rocke_h_require_ds_read_tr(rocke_h_lowerer_t* lw, const char* op_
 
 /* ============================== smem side table ====================== */
 
-/* The lowerer threads no extra state pointer to the buckets beyond lw itself,
- * so the smem storage side table is hung off the lowerer via a small
- * arena-backed parallel array keyed by the producing Value pointer. We grow it
- * lazily; entries are never removed. Stored in two arena-allocated arrays
- * referenced from a header stashed at the front of a dedicated arena block,
- * pointed to by a static-free design: we keep the table in the lowerer struct?
- * The struct is fixed by the header, so instead we maintain a tiny intrusive
- * arena list anchored in a per-call singly-linked node chain reachable from the
- * builder arena. To avoid mutating the public lowerer struct, the table head is
- * embedded as the first emitted smem_decls slot? No -- cleanest within the ABI:
- * keep a per-lowerer hashless linear list whose head we recover by scanning a
- * dedicated chain. Simplest correct approach: a singly linked list allocated in
- * the arena, whose head we store in a small registry keyed by lowerer pointer.
- */
-
-typedef struct h_smem_node
+/* The storage name recorded for each tile.smem_alloc result. The list head is
+ * on the lowerer (lw->smem_storage) and the nodes are in the builder arena, so
+ * concurrent lowerings share no smem state. A linear list is enough: a kernel
+ * allocates few smem buffers. */
+struct rocke_h_smem_storage_node
 {
     const rocke_value_t* key;
     const char* storage;
-    struct h_smem_node* next;
-} h_smem_node_t;
-
-/* Registry mapping a lowerer instance -> its smem list head. lowerers are
- * stack-scoped and there is exactly one active per call in practice, but a
- * small linear registry keeps this robust and reentrant-enough for the port.
- * Entries are reused across calls keyed by the lowerer pointer; since lowerers
- * live on the stack, a stale pointer can only collide after the prior call
- * fully returned, at which point its list is logically dead -- we reset the
- * list head whenever a fresh lowering binds the slot (see driver below). */
-#define H_SMEM_REGISTRY_CAP 16
-typedef struct h_smem_reg_entry
-{
-    const rocke_h_lowerer_t* lw;
-    h_smem_node_t* head;
-} h_smem_reg_entry_t;
-
-static h_smem_reg_entry_t g_smem_registry[H_SMEM_REGISTRY_CAP];
-
-static h_smem_reg_entry_t* h_smem_slot(const rocke_h_lowerer_t* lw, int create)
-{
-    int i, free_idx = -1;
-    for(i = 0; i < H_SMEM_REGISTRY_CAP; i++)
-    {
-        if(g_smem_registry[i].lw == lw)
-        {
-            return &g_smem_registry[i];
-        }
-        if(free_idx < 0 && g_smem_registry[i].lw == NULL)
-        {
-            free_idx = i;
-        }
-    }
-    if(!create)
-    {
-        return NULL;
-    }
-    if(free_idx < 0)
-    {
-        /* registry full: overwrite slot 0 (best-effort; rare in practice). */
-        free_idx = 0;
-    }
-    g_smem_registry[free_idx].lw = lw;
-    g_smem_registry[free_idx].head = NULL;
-    return &g_smem_registry[free_idx];
-}
-
-/* Bind a fresh, empty smem table to this lowerer for a new lowering pass. */
-static void h_smem_reset(const rocke_h_lowerer_t* lw)
-{
-    h_smem_reg_entry_t* slot = h_smem_slot(lw, /*create=*/1);
-    if(slot)
-    {
-        slot->head = NULL;
-    }
-}
-
-/* Release this lowerer's registry slot once lowering has finished. */
-static void h_smem_release(const rocke_h_lowerer_t* lw)
-{
-    h_smem_reg_entry_t* slot = h_smem_slot(lw, /*create=*/0);
-    if(slot)
-    {
-        slot->lw = NULL;
-        slot->head = NULL;
-    }
-}
+    rocke_h_smem_storage_node_t* next;
+};
 
 void rocke_h_smem_set_storage(rocke_h_lowerer_t* lw,
                               const rocke_value_t* smem_result,
                               const char* storage_name)
 {
-    h_smem_reg_entry_t* slot;
-    h_smem_node_t* node;
+    rocke_h_smem_storage_node_t* node;
     if(!rocke_h_live(lw))
     {
         return;
     }
-    slot = h_smem_slot(lw, /*create=*/1);
-    if(!slot)
-    {
-        rocke_h_fail(lw, ROCKE_ERR_OOM, "smem registry exhausted");
-        return;
-    }
-    node = (h_smem_node_t*)rocke_arena_alloc(&lw->b->arena, sizeof(*node));
+    node = (rocke_h_smem_storage_node_t*)rocke_arena_alloc(&lw->b->arena, sizeof(*node));
     if(!node)
     {
         rocke_h_fail(lw, ROCKE_ERR_OOM, "out of memory recording smem storage");
@@ -840,23 +758,18 @@ void rocke_h_smem_set_storage(rocke_h_lowerer_t* lw,
     }
     node->key = smem_result;
     node->storage = rocke_arena_strdup(&lw->b->arena, storage_name ? storage_name : "");
-    node->next = slot->head;
-    slot->head = node;
+    node->next = lw->smem_storage;
+    lw->smem_storage = node;
 }
 
 const char* rocke_h_smem_storage(rocke_h_lowerer_t* lw, const rocke_value_t* smem_result)
 {
-    h_smem_reg_entry_t* slot = h_smem_slot(lw, /*create=*/0);
-    h_smem_node_t* n;
-    if(!slot)
+    const rocke_h_smem_storage_node_t* node;
+    for(node = lw ? lw->smem_storage : NULL; node; node = node->next)
     {
-        return NULL;
-    }
-    for(n = slot->head; n; n = n->next)
-    {
-        if(n->key == smem_result)
+        if(node->key == smem_result)
         {
-            return n->storage;
+            return node->storage;
         }
     }
     return NULL;
@@ -868,7 +781,6 @@ const char* rocke_h_smem_storage(rocke_h_lowerer_t* lw, const rocke_value_t* sme
  * registration array. Buckets export rocke_h_handlers_*(); a NULL-handler /
  * ROCKE_OP_INVALID terminator ends each table. */
 static rocke_h_handler_fn g_dispatch[ROCKE_OP__COUNT];
-static int g_dispatch_ready;
 
 static void h_install(const rocke_h_handler_entry_t* table)
 {
@@ -885,27 +797,27 @@ static void h_install(const rocke_h_handler_entry_t* table)
     }
 }
 
+/* Lowerings run concurrently (one per thread): the table is filled exactly
+ * once per process, at the lowering entry, before any lowering reads it. */
 static void h_build_dispatch(void)
 {
-    if(g_dispatch_ready)
-    {
-        return;
-    }
-    memset(g_dispatch, 0, sizeof(g_dispatch));
-    /* core/arith + math bucket (lower_hip_ops.c) */
-    h_install(rocke_h_handlers_arith());
-    /* casts/conversions + gpu ids */
-    h_install(rocke_h_handlers_cast());
-    /* memory / LDS / buffer / async / atomics */
-    h_install(rocke_h_handlers_mem());
-    /* mma / cross-lane / barriers / vector / control flow */
-    h_install(rocke_h_handlers_mma());
-    g_dispatch_ready = 1;
+    static std::once_flag built;
+    std::call_once(built, [] {
+        memset(g_dispatch, 0, sizeof(g_dispatch));
+        /* core/arith + math bucket (lower_hip_ops.c) */
+        h_install(rocke_h_handlers_arith());
+        /* casts/conversions + gpu ids */
+        h_install(rocke_h_handlers_cast());
+        /* memory / LDS / buffer / async / atomics */
+        h_install(rocke_h_handlers_mem());
+        /* mma / cross-lane / barriers / vector / control flow */
+        h_install(rocke_h_handlers_mma());
+    });
 }
 
+/* The handler for an opcode; the lowering entry has already built the table. */
 rocke_h_handler_fn rocke_h_dispatch(rocke_opcode_t opcode)
 {
-    h_build_dispatch();
     if((int)opcode <= 0 || (int)opcode >= ROCKE_OP__COUNT)
     {
         return NULL;
@@ -1140,20 +1052,19 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
     lw.gpu_check_word = NULL;
     lw.status = ROCKE_OK;
     lw.err[0] = '\0';
+    lw.smem_storage = NULL;
 
-    h_smem_reset(&lw);
+    h_build_dispatch();
 
     /* ---- build the signature (Python sig_args loop) ---- */
     if(rocke_strbuf_init(&sig, 64) != 0)
     {
-        h_smem_release(&lw);
         return ROCKE_ERR_OOM;
     }
 
     /* A failure anywhere in lowering raises a ckc::Error; catch it here so the
-     * signature buffer and smem registry slot are always released, then
-     * translate it into the legacy status code (keeping the extern "C" ABI
-     * unchanged). */
+     * signature buffer is always released, then translate it into the legacy
+     * status code (keeping the extern "C" ABI unchanged). */
     try
     {
         for(i = 0; i < kernel->num_params; i++)
@@ -1218,7 +1129,6 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
     catch(const ckc::Error& e)
     {
         rocke_strbuf_free(&sig);
-        h_smem_release(&lw);
         /* The header promises the reason on the builder's error channel. */
         rocke_i_set_err_msg(b, e.code(), e.what());
         return e.code();
@@ -1226,24 +1136,20 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
     catch(const std::bad_alloc&)
     {
         rocke_strbuf_free(&sig);
-        h_smem_release(&lw);
         return ROCKE_ERR_OOM;
     }
     catch(const std::exception&)
     {
         rocke_strbuf_free(&sig);
-        h_smem_release(&lw);
         return ROCKE_ERR_VALUE;
     }
     catch(...)
     {
         rocke_strbuf_free(&sig);
-        h_smem_release(&lw);
         return ROCKE_ERR_VALUE;
     }
 
     rocke_strbuf_free(&sig);
-    h_smem_release(&lw);
 
     if(out->oom)
     {
