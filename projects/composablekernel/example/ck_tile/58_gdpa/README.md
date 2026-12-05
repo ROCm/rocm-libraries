@@ -67,7 +67,8 @@ to 128 keys a batch (`max_seqlen_k <= 128`) stay staged in LDS, more stream thro
 A residual that is Q itself (`norm_residual_ptr == q_ptr`, Q and O of one layout: the
 pre-norm block `x + RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`) has instances of its
 own (`_resq`): a team keeps a tile's Q in LDS until its O takes it, so the residual is not
-read from memory a second time. They serve any number of keys.
+read from memory a second time. They serve any number of keys, and the calls with weights and
+no residual whose keys stream (their layer norm runs in registers).
 
 Runner: `-rms_norm=1`, `-q_residual=1`, `-layernorm=1`, `-norm_weights=1`,
 `-norm_residual=1` (a tensor of its own) or `2` (Q), `-norm_eps=`.

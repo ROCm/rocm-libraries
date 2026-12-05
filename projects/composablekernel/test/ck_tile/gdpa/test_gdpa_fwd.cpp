@@ -102,7 +102,7 @@ std::string param_name(const testing::TestParamInfo<Param>& info)
 }
 
 // (dtype, group mode, Q residual, layer norm, nhead_k, keys, queries, the norms' arguments: 0,
-// or weights, a bias, another eps and a residual, 1: a tensor of its own, 2: Q)
+// or weights, a bias, another eps and a residual, 1: a tensor of its own, 2: Q, 3: none)
 using MegaParam = std::tuple<std::string, bool, bool, bool, int, int, int, int>;
 
 class GdpaFwdMega : public testing::TestWithParam<MegaParam>
@@ -116,7 +116,7 @@ TEST_P(GdpaFwdMega, MatchesReference)
 
     gdpa_fwd_problem p;
     p.norm_weights  = norm_args != 0;
-    p.norm_residual = norm_args;
+    p.norm_residual = norm_args == 3 ? 0 : norm_args;
     p.norm_eps      = norm_args != 0 ? 1e-3f : 1e-5f;
     p.mode          = group ? mode_enum::group : mode_enum::batch;
     p.nhead_q       = 3; // a head a team
@@ -149,12 +149,13 @@ TEST_P(GdpaFwdMega, MatchesReference)
                                                    : run_gdpa_fwd<GdpaFwdBf16>(p, config);
     ASSERT_EQ(result, gdpa_fwd_result::success);
     // (the instance with the arguments' code where they are given; up to 128 keys a batch
-    // staged, more streaming; a residual that is Q: kept in LDS, the keys streaming)
+    // staged, more streaming; a residual that is Q, or arguments without a residual on
+    // streaming keys: the instance that keeps Q in LDS)
     const std::string path = std::string("_mega") + (q_residual ? "_qres" : "") +
                              (layernorm ? "_ln" : "") + (norm_args != 0 ? "_affine" : "") +
-                             (norm_args == 2 ? "_stream_resq"
-                              : keys > 128   ? "_stream"
-                                             : "") +
+                             (norm_args == 2 || (norm_args == 3 && keys > 128) ? "_stream_resq"
+                              : keys > 128                                     ? "_stream"
+                                                                               : "") +
                              (group ? "_pssk_" : "_npad_");
     EXPECT_NE(kname.find(path), std::string::npos) << kname;
 }
@@ -166,7 +167,8 @@ std::string mega_param_name(const testing::TestParamInfo<MegaParam>& info)
     std::ostringstream s;
     s << dtype << (group ? "_group" : "_batch") << (q_residual ? "_qres" : "")
       << (layernorm ? "_ln" : "") << "_hk" << nhead_k << "_k" << keys << "_q" << queries
-      << (norm_args == 2   ? "_args_resq"
+      << (norm_args == 3   ? "_args_nores"
+          : norm_args == 2 ? "_args_resq"
           : norm_args == 1 ? "_args"
                            : "");
     return s.str();
@@ -196,7 +198,7 @@ INSTANTIATE_TEST_SUITE_P(NormArguments,
                                           testing::Values(3),
                                           testing::Values(128, 500),
                                           testing::Values(300, 5252),
-                                          testing::Values(1)),
+                                          testing::Values(1, 3)),
                          mega_param_name);
 
 // ... the residual Q itself: a tile's Q kept in LDS for it (one tile, a partial one, several;

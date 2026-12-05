@@ -197,9 +197,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy : BlockFmhaPipelineQRKSVSTdmPing
     static constexpr bool kAffine    = kAffine_;
     static constexpr bool kStreamKV  = kStreamKV_;
     // The residual past the RMS norm is Q itself (the rows the kernel reads: the layer norm's
-    // input). A team then keeps a tile's Q in LDS until its O takes it, in a second Q region
-    // made of four of its key slots: no residual is read from memory. Its keys stream through
-    // the two K and two V buffers left.
+    // input), or there is none. A team then keeps a tile's Q in LDS until its O takes it, in a
+    // second Q region made of four of its key slots: no residual is read from memory, and the
+    // layer norm runs in registers. Its keys stream through the two K and two V buffers left.
     static constexpr bool kQKept = kQKept_;
     static_assert(!kQKept || (kStreamKV && kAffine),
                   "Q kept: the keys stream, the norms' arguments");
@@ -1022,7 +1022,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
 
     // Q kept, a tile's trips and RMS norm done: O = round(round(o_acc * weight) + Q), each
     // slice over this wave's rows of the tile's Q (x: its region), staged there for
-    // StoreOTile's copy.
+    // StoreOTile's copy. Without a residual, O = round(o_acc * weight).
     template <typename OAccTile>
     CK_TILE_DEVICE static void
     MegaStoreOverQ(const OAccTile& o_acc, QDataType* x, char* arena, index_t team)
@@ -1031,32 +1031,43 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         static_assert(std::is_same_v<QDataType, ODataType> && Policy::kAffine);
         auto view = make_tensor_view<address_space_enum::lds>(
             x, Policy::template MakeQLdsBlockDescriptor<Problem>());
-        static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
-            constexpr index_t n0 = s * kNormSliceN;
-            auto o_slice =
-                get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
-            auto window          = make_tile_window(view,
-                                           make_tuple(number<kM0>{}, number<kNormSliceN>{}),
-                                                    {0, n0},
-                                           o_slice.get_tile_distribution());
-            const auto r         = TileAsFloat(load_tile(window));
-            const auto weight    = ParkedRmsWeights(arena, team, s);
-            constexpr auto spans = decltype(o_slice)::get_distributed_spans();
-            sweep_tile_span(spans[I0], [&](auto idx0) {
-                index_t j = 0;
-                sweep_tile_span(spans[I1], [&](auto idx1) {
-                    o_slice(make_tuple(idx0, idx1)) *= weight[j];
-                    ++j;
+        const auto store_slices = [&](auto with_residual) {
+            static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
+                constexpr index_t n0 = s * kNormSliceN;
+                auto o_slice =
+                    get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
+                auto window          = make_tile_window(view,
+                                               make_tuple(number<kM0>{}, number<kNormSliceN>{}),
+                                                        {0, n0},
+                                               o_slice.get_tile_distribution());
+                const auto weight    = ParkedRmsWeights(arena, team, s);
+                constexpr auto spans = decltype(o_slice)::get_distributed_spans();
+                sweep_tile_span(spans[I0], [&](auto idx0) {
+                    index_t j = 0;
+                    sweep_tile_span(spans[I1], [&](auto idx1) {
+                        o_slice(make_tuple(idx0, idx1)) *= weight[j];
+                        ++j;
+                    });
                 });
+                if constexpr(with_residual)
+                {
+                    const auto r = TileAsFloat(load_tile(window));
+                    tile_elementwise_inout(
+                        [](auto& o, const auto& e) {
+                            o = type_convert<float>(type_convert<ODataType>(o)) + e;
+                        },
+                        o_slice,
+                        r);
+                }
+                store_tile(window, cast_tile<QDataType>(o_slice));
             });
-            tile_elementwise_inout(
-                [](auto& o, const auto& e) {
-                    o = type_convert<float>(type_convert<ODataType>(o)) + e;
-                },
-                o_slice,
-                r);
-            store_tile(window, cast_tile<QDataType>(o_slice));
-        });
+        };
+        // (a call without a residual takes these instances too, for their end of a tile: a
+        // path of its own)
+        if(NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::residual) != nullptr)
+            store_slices(bool_constant<true>{});
+        else
+            store_slices(bool_constant<false>{});
         s_wait_dscnt<0>();
     }
 

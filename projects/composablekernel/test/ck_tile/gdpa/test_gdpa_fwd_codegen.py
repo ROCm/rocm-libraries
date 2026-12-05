@@ -402,6 +402,14 @@ class TestDispatch(unittest.TestCase):
             self.select(norms=7 + 8 + 16 + 32 + 64 + 128, seqlen_k=100)[2],
             "mega_qres_ln_affine_stream_resq",
         )
+        # ... as do arguments without a residual on streaming keys
+        self.assertEqual(
+            self.select(norms=1 + 8, seqlen_k=300)[2], "mega_affine_stream_resq"
+        )
+        self.assertEqual(
+            self.select(norms=7 + 8 + 16 + 32, seqlen_k=129)[2],
+            "mega_qres_ln_affine_stream_resq",
+        )
         # (Q's pointer without the residual, or another row stride: not that instance)
         self.assertEqual(self.select(norms=1 + 8 + 128, seqlen_k=100)[2], "mega_affine")
         self.assertEqual(

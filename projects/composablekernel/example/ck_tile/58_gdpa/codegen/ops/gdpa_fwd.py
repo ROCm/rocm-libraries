@@ -71,6 +71,13 @@ GFX125_GDPA_MEGA_Q_KEPT = (
     "a.stride_q == a.stride_o && a.nhead_stride_q == a.nhead_stride_o && "
     "(t.is_group_mode || a.batch_stride_q == a.batch_stride_o))"
 )
+# ... as do the streaming calls with the norms' arguments and no residual, for those
+# instances' end of a tile (the layer norm in registers).
+GFX125_GDPA_MEGA_KEPT = (
+    f"({GFX125_GDPA_MEGA_Q_KEPT} || "
+    f"({GFX125_GDPA_MEGA_AFFINE} && a.norm_residual_ptr == nullptr && "
+    f"!({GFX125_GDPA_MEGA_STAGED})))"
+)
 # (affine, stream, kept) of the mega instances
 GDPA_MEGA_VARIANTS = (
     (False, False, False),
@@ -402,14 +409,15 @@ class GdpaFwdKernel:
         staged = (
             f"!({GFX125_GDPA_MEGA_STAGED})" if self.stream else GFX125_GDPA_MEGA_STAGED
         )
-        # (a residual that is Q: the kQKept instance, whatever the keys)
+        # (a residual that is Q, whatever the keys; no residual, the keys streaming: the
+        # kQKept instance)
         if self.kept:
-            return CppConstraint(GFX125_GDPA_MEGA_Q_KEPT)
+            return CppConstraint(GFX125_GDPA_MEGA_KEPT)
         if self.affine:
             return (
                 CppConstraint(affine)
                 & CppConstraint(staged)
-                & CppConstraint(f"!{GFX125_GDPA_MEGA_Q_KEPT}")
+                & CppConstraint(f"!{GFX125_GDPA_MEGA_KEPT}")
             )
         return CppConstraint(affine) & CppConstraint(staged)
 
