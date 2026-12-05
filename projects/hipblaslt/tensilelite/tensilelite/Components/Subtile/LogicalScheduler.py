@@ -8298,7 +8298,6 @@ class LogicalScheduler:
             from .InstructionScheduler import dropRelaxedFencesThatRetireNothing
             dropRelaxedFencesThatRetireNothing(self._mainLoopBodies(mainloop))
         clearRelaxedFenceMarks()
-        self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
         if self.halfDisjoint:
@@ -8373,29 +8372,6 @@ class LogicalScheduler:
 
         walk(mainloop)
         return bodies
-
-    def _dropExitDominatedLgkmWaits(self, module):
-        """Run dropDominatedLgkmWaits on every exit and tail region of module.
-
-        The main-loop bodies run it in _emitLoop. Each region starts with
-        nothing proven, so a wait right after a region's entry label stays.
-        """
-        from .InstructionScheduler import _isCodeModule, dropDominatedLgkmWaits
-        if not self.halfDisjoint:
-            return
-
-        def walk(container):
-            for item in container.items():
-                if not _isCodeModule(item):
-                    continue
-                name = getattr(item, "name", None)
-                if name in self._regionLabels:
-                    if not name.startswith(("MAINLOOP", "PRELOOP")):
-                        dropDominatedLgkmWaits(item)
-                else:
-                    walk(item)
-
-        walk(module)
 
     def _dropRedundantExitSyncs(self, writer, kernel, module, firstExitItem):
         """Run dropRedundantExitSyncs on the exits that follow the main loop.
