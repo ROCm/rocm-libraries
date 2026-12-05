@@ -386,9 +386,22 @@ protected:
 
     void TearDown() override
     {
-        // A case that forced a capacity must not leave it for the next.
-        EXPECT_EQ(detail::setProviderBatchnormResidentCtas(0), "");
+        // A case that forced a capacity must not leave it for the next. A skipped case (no
+        // device, or the engine does not ship for it) forced none.
+        if(!this->IsSkipped())
+        {
+            EXPECT_EQ(detail::setProviderBatchnormResidentCtas(0), "");
+        }
         ServedEngineHarness<BnCase>::TearDown();
+    }
+
+    /// The engines keep no state across executions: every workspace region a kernel reads
+    /// before writing it is zeroed by the plan itself. 0xFF bytes are NaN in the f32 regions
+    /// and -1 in the i32 exchange counters, so a plan that read stale workspace fails the
+    /// comparison or its read-once exchange.
+    void prepareWorkspace(void* workspace, size_t bytes) override
+    {
+        ASSERT_EQ(hipMemset(workspace, 0xFF, bytes), hipSuccess);
     }
 
     /// Random in [-1, 1], variances in [0.5, 1.5]: every operand the node reads as a variance
