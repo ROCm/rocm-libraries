@@ -209,6 +209,61 @@ TEST(TestInputDomain, AGraphWithoutThemNeedsNoPositiveInput)
     EXPECT_TRUE(hipdnn_bench::positiveDomainReads(bytes.data(), bytes.size()).empty());
 }
 
+namespace
+{
+
+template <typename TAttributes>
+std::set<int64_t> positiveReadsOf(TAttributes attributes)
+{
+    fb::GraphT graph;
+    addNode(graph, std::move(attributes));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(fb::CreateGraph(builder, &graph));
+    return hipdnn_bench::positiveDomainReads(builder.GetBufferPointer(), builder.GetSize());
+}
+
+} // namespace
+
+TEST(TestInputDomain, BatchnormVarianceStatisticsAreFilledPositive)
+{
+    fb::BatchnormInferenceAttributesT inference;
+    inference.x_tensor_uid = 1;
+    inference.mean_tensor_uid = 2;
+    inference.inv_variance_tensor_uid = 3;
+    inference.scale_tensor_uid = 4;
+    inference.bias_tensor_uid = 5;
+    inference.y_tensor_uid = 6;
+    EXPECT_EQ(positiveReadsOf(inference), (std::set<int64_t>{3}));
+
+    fb::BatchnormInferenceAttributesVarianceExtT withVariance;
+    withVariance.x_tensor_uid = 1;
+    withVariance.mean_tensor_uid = 2;
+    withVariance.variance_tensor_uid = 3;
+    withVariance.scale_tensor_uid = 4;
+    withVariance.bias_tensor_uid = 5;
+    withVariance.y_tensor_uid = 6;
+    withVariance.epsilon_tensor_uid = 7;
+    EXPECT_EQ(positiveReadsOf(withVariance), (std::set<int64_t>{3}));
+
+    fb::BatchnormAttributesT training;
+    training.x_tensor_uid = 1;
+    training.prev_running_mean_tensor_uid = 2;
+    training.prev_running_variance_tensor_uid = 3;
+    EXPECT_EQ(positiveReadsOf(training), (std::set<int64_t>{3}));
+    // Without running statistics there is no variance to read.
+    training.prev_running_variance_tensor_uid.reset();
+    EXPECT_TRUE(positiveReadsOf(training).empty());
+
+    fb::BatchnormBackwardAttributesT backward;
+    backward.dy_tensor_uid = 1;
+    backward.x_tensor_uid = 2;
+    backward.mean_tensor_uid = 3;
+    backward.inv_variance_tensor_uid = 4;
+    EXPECT_EQ(positiveReadsOf(backward), (std::set<int64_t>{4}));
+    backward.inv_variance_tensor_uid.reset();
+    EXPECT_TRUE(positiveReadsOf(backward).empty());
+}
+
 // Zeroed timing buffers would run lengths of 0 and a mask keeping nothing; the declared
 // problem is every query and key of every batch. The block mask is UINT8, one bit per tile
 // (SEM-025), so every byte is 0xFF: a value of 1 would keep one tile column in eight.
