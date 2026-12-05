@@ -22,8 +22,8 @@
     "global.load.b32": 2,
     "global.store.b32": 1,
     "instructions": 27,
-    "s_waitcnt": 3,
-    "salu": 2,
+    "s_waitcnt": 2,
+    "salu": 3,
     "scalar_load": 3,
     "valu": 11
    }
@@ -47,8 +47,8 @@
     "global.load.b32": 2,
     "global.store.b32": 1,
     "instructions": 27,
-    "s_waitcnt": 3,
-    "salu": 2,
+    "s_waitcnt": 2,
+    "salu": 3,
     "scalar_load": 3,
     "valu": 11
    }
@@ -60,7 +60,7 @@
     "lds_bytes": 0,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 14,
+    "sgpr": 16,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -71,8 +71,8 @@
     "branch": 1,
     "global.load.b32": 2,
     "global.store.b32": 1,
-    "instructions": 20,
-    "s_waitcnt": 3,
+    "instructions": 19,
+    "s_waitcnt": 2,
     "salu": 2,
     "scalar_load": 3,
     "valu": 8
@@ -85,7 +85,7 @@
     "lds_bytes": 0,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 14,
+    "sgpr": 16,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -96,8 +96,8 @@
     "branch": 1,
     "global.load.b32": 2,
     "global.store.b32": 1,
-    "instructions": 20,
-    "s_waitcnt": 3,
+    "instructions": 19,
+    "s_waitcnt": 2,
     "salu": 2,
     "scalar_load": 3,
     "valu": 8

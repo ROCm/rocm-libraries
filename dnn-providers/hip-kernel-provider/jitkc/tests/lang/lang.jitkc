@@ -87,6 +87,10 @@ code:
     local w = lds.read_shifted(L, idx[tid] & 127, 2, 2, c == "lds_shift8" and 8 or 4)
     out[tid] = w:extract(0):bitcast("f32")
     out[tid + 64] = w:extract(1):bitcast("f32")
+  elseif c == "kernarg_late" then
+    -- n is used first and out / idx only behind a branch: every kernarg load still issues in the entry
+    -- block, ahead of one wait
+    jitkc.if_(tid:lt(n), function() out[idx[tid]] = 1.0 end)
   elseif c == "unroll_default" or c == "unroll_never" or c == "unroll_4" or c == "unroll_full" then
     -- jitkc.for_'s unroll option on a 16-trip store loop (one store an iteration; the opaque value keeps the
     -- loop vectorizer out, so the ISA shows the unroll alone), and on a 96-trip one LLVM unrolls only in part

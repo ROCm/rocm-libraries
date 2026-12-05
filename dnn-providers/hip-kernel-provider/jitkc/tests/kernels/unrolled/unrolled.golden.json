@@ -21,8 +21,8 @@
     "branch": 1,
     "global.load.b32": 1025,
     "global.store.b32": 1,
-    "instructions": 10259,
-    "s_waitcnt": 1026,
+    "instructions": 10258,
+    "s_waitcnt": 1025,
     "salu": 3,
     "scalar_load": 3,
     "valu": 6149
@@ -46,12 +46,12 @@
     "branch": 1,
     "global.load.b32": 1025,
     "global.store.b32": 1,
-    "instructions": 9972,
-    "s_waitcnt": 1026,
-    "salu": 184,
+    "instructions": 9971,
+    "s_waitcnt": 1025,
+    "salu": 185,
     "scalar_load": 3,
     "valu": 6149,
-    "vopd_pairs": 169
+    "vopd_pairs": 170
    }
   },
   "gfx942": {
@@ -61,7 +61,7 @@
     "lds_bytes": 0,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 14,
+    "sgpr": 16,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -72,8 +72,8 @@
     "branch": 1,
     "global.load.b32": 1025,
     "global.store.b32": 1,
-    "instructions": 6158,
-    "s_waitcnt": 1026,
+    "instructions": 6157,
+    "s_waitcnt": 1025,
     "salu": 2,
     "scalar_load": 3,
     "valu": 4100
@@ -86,7 +86,7 @@
     "lds_bytes": 0,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 14,
+    "sgpr": 16,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -97,8 +97,8 @@
     "branch": 1,
     "global.load.b32": 1025,
     "global.store.b32": 1,
-    "instructions": 6158,
-    "s_waitcnt": 1026,
+    "instructions": 6157,
+    "s_waitcnt": 1025,
     "salu": 2,
     "scalar_load": 3,
     "valu": 4100

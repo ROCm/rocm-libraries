@@ -10,7 +10,7 @@
     "lds_bytes": 64,
     "occupancy": 16,
     "scratch_bytes": 0,
-    "sgpr": 30,
+    "sgpr": 34,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -25,14 +25,14 @@
     "global.store.b128": 2,
     "global.store.b32": 1,
     "global.store.b64": 2,
-    "instructions": 494,
+    "instructions": 493,
     "lds.load.b32": 2,
     "lds.store.b32": 2,
     "s_waitcnt": 15,
-    "salu": 53,
-    "scalar_load": 3,
+    "salu": 54,
+    "scalar_load": 2,
     "valu": 363,
-    "vopd_pairs": 24
+    "vopd_pairs": 25
    }
   },
   "gfx1151": {
@@ -42,7 +42,7 @@
     "lds_bytes": 64,
     "occupancy": 16,
     "scratch_bytes": 0,
-    "sgpr": 30,
+    "sgpr": 34,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -57,14 +57,14 @@
     "global.store.b128": 2,
     "global.store.b32": 1,
     "global.store.b64": 2,
-    "instructions": 490,
+    "instructions": 488,
     "lds.load.b32": 2,
     "lds.store.b32": 2,
     "s_waitcnt": 10,
-    "salu": 53,
-    "scalar_load": 3,
+    "salu": 54,
+    "scalar_load": 2,
     "valu": 362,
-    "vopd_pairs": 24
+    "vopd_pairs": 25
    }
   },
   "gfx942": {
@@ -74,7 +74,7 @@
     "lds_bytes": 32,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 42,
+    "sgpr": 50,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -88,12 +88,12 @@
     "global.store.b128": 2,
     "global.store.b32": 1,
     "global.store.b64": 2,
-    "instructions": 469,
+    "instructions": 468,
     "lds.load.b32": 2,
     "lds.store.b32": 2,
     "s_waitcnt": 33,
     "salu": 55,
-    "scalar_load": 3,
+    "scalar_load": 2,
     "valu": 327
    }
   },
@@ -104,7 +104,7 @@
     "lds_bytes": 32,
     "occupancy": 8,
     "scratch_bytes": 0,
-    "sgpr": 36,
+    "sgpr": 50,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -118,12 +118,12 @@
     "global.store.b128": 2,
     "global.store.b32": 1,
     "global.store.b64": 2,
-    "instructions": 475,
+    "instructions": 474,
     "lds.load.b32": 2,
     "lds.store.b32": 2,
     "s_waitcnt": 33,
     "salu": 57,
-    "scalar_load": 3,
+    "scalar_load": 2,
     "valu": 331
    }
   }

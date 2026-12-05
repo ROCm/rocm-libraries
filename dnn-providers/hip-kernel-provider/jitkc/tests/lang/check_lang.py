@@ -269,6 +269,28 @@ for c, want in (
     )
 
 
+# --- kernarg loads: every argument is fetched in the entry block, ahead of a single wait (codegen
+# fetchKernargsAtEntry), even when the first use of some is behind a branch
+def scalar_mem(isa):
+    ops = []
+    for line in isa.splitlines():
+        w = line.split()
+        if w and (
+            w[0].startswith("s_load") or (w[0] == "s_waitcnt" and "lgkmcnt" in line)
+        ):
+            ops.append(w[0])
+    return ops
+
+
+_, f = case("kernarg_late", "gfx942", emit="isa")
+ops = scalar_mem(f["s"])
+check(
+    "kernarg: loads issue together, one wait",
+    ops.count("s_waitcnt") == 1 and ops[-1] == "s_waitcnt" and len(ops) > 1,
+    ops,
+)
+
+
 # --- jitkc.for_'s unroll option (clang's #pragma unroll n / nounroll / unroll): BIR prints it, the back edge carries
 # llvm.loop metadata, and the ISA has one store per kept iteration: a 16-trip loop is unrolled in full by default,
 # kept rolled with unroll = 1, four stores a trip with unroll = 4; "full" also unrolls a 96-trip loop LLVM keeps

@@ -211,6 +211,7 @@ public:
                                             p.fields[f].name.c_str());
             }
         }
+        fetchKernargsAtEntry();
         declareFuncs();
         // Interned constants first: LLVM constants (a vector one folds to a constant vector), no
         // instructions, usable from every block and device function.
@@ -380,6 +381,86 @@ private:
             }
         }
     }
+
+    // Every kernel argument is read in the entry block, before anything uses one: an empty inline-asm
+    // statement takes them all as SGPR operands. The backend lowers the arguments to scalar loads from
+    // the kernarg segment at the start of the entry block; left alone, machine sinking moves each load
+    // to the block of its first use, so a kernel whose early blocks read few arguments pays one load
+    // round trip (s_load, s_waitcnt lgkmcnt) per block that first needs another. With every argument
+    // used here, the loads stay together and the load/store optimizer merges adjacent ones into
+    // s_load_dwordx2 .. x16, behind one wait. Arguments keep their attributes (noalias, align, range).
+    // Only for a kernel whose arguments take at most MAX_ENTRY_FETCH_DWORDS SGPRs: the statement keeps
+    // them all live from the entry, and a kernel with many arguments then runs short of SGPRs. The
+    // attention prefill kernel (over 100 argument dwords) failed register allocation on the statement;
+    // a 3-D direct conv tile at about 30 dwords spilled 29 SGPRs instead of 19. The depthwise row-tile
+    // kernels this is for take 27. Above the cap the backend's placement stays.
+    static constexpr unsigned MAX_ENTRY_FETCH_DWORDS = 28;
+
+    void fetchKernargsAtEntry()
+    {
+        std::vector<LLVMValueRef> args;
+        std::string constraints;
+        unsigned dwords = 0;
+        const auto take = [&](LLVMValueRef v) {
+            LLVMTypeRef t = LLVMTypeOf(v);
+            const LLVMTypeKind kind = LLVMGetTypeKind(t);
+            if(kind == LLVMVectorTypeKind || kind == LLVMStructTypeKind
+               || (kind == LLVMIntegerTypeKind && LLVMGetIntTypeWidth(t) < 16))
+            {
+                return; // an i1/i8 or a vector param: left to its own load
+            }
+            if(kind == LLVMPointerTypeKind || kind == LLVMDoubleTypeKind)
+            {
+                dwords += 2;
+            }
+            else if(kind == LLVMIntegerTypeKind)
+            {
+                dwords += (LLVMGetIntTypeWidth(t) + 31) / 32;
+            }
+            else
+            {
+                dwords += 1;
+            }
+            args.push_back(v);
+            constraints += constraints.empty() ? "s" : ",s";
+        };
+        for(size_t i = 0; i < _k.params.size(); ++i)
+        {
+            const Param& p = _k.params[i];
+            if(p.isStruct())
+            {
+                for(const auto& f : p.fields)
+                {
+                    take(_vals[f.value->id]);
+                }
+                continue;
+            }
+            take(_vals[p.value->id]);
+        }
+        if(args.empty() || dwords > MAX_ENTRY_FETCH_DWORDS)
+        {
+            return;
+        }
+        std::vector<LLVMTypeRef> tys;
+        tys.reserve(args.size());
+        for(LLVMValueRef a : args)
+        {
+            tys.push_back(LLVMTypeOf(a));
+        }
+        LLVMTypeRef fty = LLVMFunctionType(
+            LLVMVoidTypeInContext(_ctx), tys.data(), static_cast<unsigned>(tys.size()), 0);
+        LLVMValueRef asmv = LLVMGetInlineAsm(fty,
+                                             const_cast<char*>(""),
+                                             0,
+                                             constraints.data(),
+                                             constraints.size(),
+                                             1,
+                                             0,
+                                             LLVMInlineAsmDialectATT,
+                                             0);
+        LLVMBuildCall2(_b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+    }
+
     void enumAttr(unsigned idx, const char* name, uint64_t v)
     {
         const unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
