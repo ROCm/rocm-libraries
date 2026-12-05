@@ -210,6 +210,9 @@ def main(argv=None) -> int:
     _bind_rocke(args.rocke_root)
     _cfg.check_arch(parser, arch)
     failed = False
+    # Every list is written only after every requested operation converted, so a failure
+    # leaves all committed lists as they were.
+    pending = []
     print(f"{'op':10s} {'dtype':6s} {'primary':>7s} {'helper':>6s}")
     for op in args.op or OPS:
         excludes_path = args.excludes or Path(EXCLUDES.format(arch=arch, op=op))
@@ -256,13 +259,13 @@ def main(argv=None) -> int:
                         print(f"{path} is out of date", file=sys.stderr)
                         failed = True
             else:
-                if failed:
-                    continue
-                args.output_dir.mkdir(parents=True, exist_ok=True)
-                write_instances(path, doc)
+                pending.append((path, doc))
     if failed:
         print("unsupported catalog entries; nothing written", file=sys.stderr)
         return 1
+    for path, doc in pending:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        write_instances(path, doc)
     return 0
 
 
