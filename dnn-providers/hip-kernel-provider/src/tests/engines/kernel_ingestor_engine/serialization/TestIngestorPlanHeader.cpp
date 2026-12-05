@@ -115,15 +115,15 @@ TEST(TestIngestorPlanHeader, RefusesAnotherMajorVersion)
         const std::string payloadVersion = "version " + std::to_string(major) + ".0 ";
         expectHeaderRefusal(
             bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, payloadVersion);
-        expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "1.0 to 1.0");
+        expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "1.0 to 1.1");
     }
 }
 
 TEST(TestIngestorPlanHeader, RefusesANewerMinorVersion)
 {
     std::vector<uint8_t> bytes = validHeader();
-    setU16(bytes, MINOR_OFFSET, 1);
-    expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "version 1.1 ");
+    setU16(bytes, MINOR_OFFSET, 2);
+    expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "version 1.2 ");
 }
 
 TEST(TestIngestorPlanHeader, ReadableVersionRuleAcceptsAnyMinorUpToTheReaders)
@@ -142,7 +142,7 @@ TEST(TestIngestorPlanHeader, ReadableVersionRuleAcceptsAnyMinorUpToTheReaders)
 
 TEST(TestIngestorPlanHeader, RefusesAnUnknownKind)
 {
-    for(const uint16_t kind : {uint16_t{0}, uint16_t{2}})
+    for(const uint16_t kind : {uint16_t{0}, uint16_t{3}})
     {
         SCOPED_TRACE("kind " + std::to_string(kind));
         std::vector<uint8_t> bytes = validHeader();
@@ -152,6 +152,16 @@ TEST(TestIngestorPlanHeader, RefusesAnUnknownKind)
                             HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
                             "unknown ingestor plan kind " + std::to_string(kind));
     }
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramUsesTheNewMinorVersion)
+{
+    auto bytes = encodeIngestorPlanHeader(IngestorPlanKind::SLOT_PROGRAM, {});
+    const auto header = decodeIngestorPlanHeader(bytes.data(), bytes.size());
+    EXPECT_EQ(header.kind, IngestorPlanKind::SLOT_PROGRAM);
+    EXPECT_EQ(header.formatMinor, 1);
+    setU16(bytes, MINOR_OFFSET, 0);
+    expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "kind");
 }
 
 TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)
@@ -171,7 +181,7 @@ TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)
     const IngestorPlanHeader header = decodeIngestorPlanHeader(bytes.data(), bytes.size());
     EXPECT_EQ(header.headerSize, 64);
     EXPECT_EQ(header.formatMajor, INGESTOR_PLAN_FORMAT_MAJOR);
-    EXPECT_EQ(header.formatMinor, INGESTOR_PLAN_FORMAT_MINOR);
+    EXPECT_EQ(header.formatMinor, 0); // The single-kernel writer still emits version 1.0.
     EXPECT_EQ(header.kind, IngestorPlanKind::SINGLE_KERNEL_PLAN);
     EXPECT_EQ(header.bodyDigest, knownDigest());
 }

@@ -94,8 +94,9 @@ off and does not require DVC artifacts for these two engines.
 
 - `hipkernel:gfx1250_sdpa_split_kv` serves dense BF16/FP16 D64/D128/D256
   short queries with optional Stats and diagonal windows. Its paged path is
-  limited to D128 and at most 32 queries and requires both device length
-  tensors and both INT32 K/V page tables; it is not general paged prefill.
+  limited to equal Q/K/V widths of 64, 128, or 256 and at most 64 queries.
+  It requires both device length tensors and both INT32 K/V page tables;
+  it is not general paged prefill.
   The planner bounds the splits by the mask-visible key span and workspace
   cap. If only one split is useful or fits, it runs without scratch.
   Split outputs are normalized in FP32 before the merge, which combines
@@ -175,7 +176,7 @@ dense, unmasked FP32 forward graphs with exact equal Q/K and V widths of
 the existing FP32 kernels.
 
 See [gfx1250 forward/backward pairs](flydsl/COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
-for the training coverage and the 16-bit forward-only combinations.
+for the training coverage and the combinations that remain forward-only.
 
 ### AOTriton gfx1250 attention
 

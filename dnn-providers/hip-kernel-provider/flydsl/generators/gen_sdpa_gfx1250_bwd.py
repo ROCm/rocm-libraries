@@ -36,7 +36,10 @@ from ._manifest import (
     inputs_digest,
     sha256,
 )
+from ._sdpa_bwd_spec import U2_SYMBOLS
 from .gen_sdpa_bwd_tailzero import PARAMS as TAILZERO_PARAMS
+from .gen_sdpa_bwd_tailzero import PARAMS_HV as TAILZERO_HV_PARAMS
+from .gen_sdpa_bwd_tailzero import SYMBOL_HV as TAILZERO_HV_SYMBOLS
 
 OPS = tuple(f"sdpa_bwd_{kind}" for kind in abi.SPLIT_KERNELS)
 LDS_LIMIT = 320 * 1024
@@ -46,6 +49,7 @@ _SYMBOLS = {
     "dq": "fmha_bwd_dq_gfx1250_kernel_0",
     "dbias_reduce": "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "tailzero": "fmha_bwd_tailzero_gfx11_kernel_0",
+    "tailzero_hv": TAILZERO_HV_SYMBOLS[SDPA_BWD_GFX11_TARGET],
     "c2_producer": "fmha_bwd_dkdv_c2_gfx1250_kernel_0",
     "c2_merge": "fmha_bwd_c2_merge_gfx1250",
     "c3_merge": "fmha_bwd_c2_merge_gfx1250",
@@ -69,6 +73,8 @@ def _functional_key(instance: Instance, donor_tile: int | None = None) -> tuple:
         k["has_dropout"],
         k["padded"],
         k.get("store_db", -1),
+        k.get("bias_f32", -1),
+        k.get("u2", "auto"),
     )
 
 
@@ -81,9 +87,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
             donor.specs_for(kind, SDPA_BWD_GFX11_TARGET),
             strict=True,
         )
-        if instance.knobs.get("bias_f32", -1) != 1
-        and instance.knobs.get("u2", "auto") == "auto"
-        and spec.hdv in (None, 0, -1)
+        if spec.hdv in (None, 0, -1)
     }
     rows = []
     for instance in instances_for(op, env.TARGET):
@@ -186,14 +190,17 @@ def companion_specs(op: str) -> tuple[str, ...]:
         return tuple(f"c{count}_merge,bf16;arch=gfx1250" for count in (2, 3, 4))
     if op != "sdpa_bwd_dq":
         return ()
-    return tuple(
-        f"{role},{dtype};arch={env.TARGET}"
-        for role in ("dbias_reduce", "tailzero")
-        for dtype in (*DTYPES, "fp32")
+    return (
+        *(
+            f"{role},{dtype};arch={env.TARGET}"
+            for role in ("dbias_reduce", "tailzero")
+            for dtype in (*DTYPES, "fp32")
+        ),
+        *(f"tailzero_hv,{dtype};arch={env.TARGET}" for dtype in DTYPES),
     )
 
 
-def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
+def _expected_arguments(kind: str, u2: bool = False) -> tuple[tuple, int, list[dict]]:
     if kind == "c2_producer":
         signature, _, args = _expected_arguments("dkdv")
         extra = (("global_buffer", 8, 440), ("global_buffer", 8, 448))
@@ -217,7 +224,12 @@ def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
             ("global_buffer" if i < 4 else "by_value", 8, i * 8) for i in range(10)
         ) + (("by_value", 4, 80), ("by_value", 4, 84))
         return signature, 88, arg_records(names, signature)
-    params = TAILZERO_PARAMS if kind == "tailzero" else abi._PARAMS[kind]
+    if kind == "tailzero":
+        params = TAILZERO_PARAMS
+    elif kind == "tailzero_hv":
+        params = TAILZERO_HV_PARAMS
+    else:
+        params = abi._PARAMS[f"{kind}_u2" if u2 else kind]
     signature, names = abi._signature(params)
     size = signature[-1][1] + signature[-1][2]
     return signature, size, arg_records(names, signature)
@@ -255,7 +267,8 @@ def verify_record(
     ):
         kind = "c2_producer"
     verify_target(blob, described, where)
-    signature, size, args = _expected_arguments(kind)
+    u2 = record.get("knobs", {}).get("u2") in ("dk", "dv", "dq")
+    signature, size, args = _expected_arguments(kind, u2)
     if described["signature"] != signature or described["kernarg_segment_size"] != size:
         raise GeneratorError(
             f"{where}: {kind} ELF kernarg layout disagrees with the split ABI"
@@ -267,9 +280,14 @@ def verify_record(
     dtype = record.get("dtype")
     if dtype is None:
         dtype = record.get("spec", "").split(";")[0].split(",")[-1]
-    expected_symbol = (
-        _FP32_SYMBOLS.get(kind, _SYMBOLS[kind]) if dtype == "fp32" else _SYMBOLS[kind]
-    )
+    if u2:
+        expected_symbol = U2_SYMBOLS[env.TARGET, kind]
+    else:
+        expected_symbol = (
+            _FP32_SYMBOLS.get(kind, _SYMBOLS[kind])
+            if dtype == "fp32"
+            else _SYMBOLS[kind]
+        )
     if (
         record.get("symbol") != expected_symbol
         or described["symbol"] != expected_symbol
@@ -280,7 +298,12 @@ def verify_record(
         raise GeneratorError(
             f"{where}: manifest declares a different launch block than {threads}"
         )
-    if kind in abi.SPLIT_KERNELS and record.get("grid_rule") != donor._GRID_RULE[kind]:
+    grid = (
+        donor._GRID_RULE_DVONLY
+        if record.get("knobs", {}).get("u2") == "dv"
+        else donor._GRID_RULE.get(kind)
+    )
+    if kind in abi.SPLIT_KERNELS and record.get("grid_rule") != grid:
         raise GeneratorError(
             f"{where}: manifest grid disagrees with the split dispatch"
         )
@@ -303,14 +326,15 @@ def _launcher(
     split_kv=False,
     policy=0,
 ):
-    if kind == "tailzero":
+    if kind in ("tailzero", "tailzero_hv"):
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
 
-        return (
-            mod.build_fmha_bwd_tailzero_gfx11_module_primary(dtype),
-            mod._COMPILE_HINTS,
-            None,
+        build = (
+            mod.build_fmha_bwd_tailzero_hv_gfx11_module_primary
+            if kind == "tailzero_hv"
+            else mod.build_fmha_bwd_tailzero_gfx11_module_primary
         )
+        return build(dtype), mod._COMPILE_HINTS, None
     if kind == "dbias_reduce":
         mod, builder = donor._family(
             abi.dbias_reduce_spec(dtype, SDPA_BWD_GFX11_TARGET), kind
@@ -580,7 +604,9 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
             blob, _ = hsaco_from_dump(dump)
         described = describe(blob, label)
         threads = _threads(kind, instance.knobs if instance is not None else {})
-        _, size, args = _expected_arguments("c2_producer" if split_kv else kind)
+        _, size, args = _expected_arguments(
+            "c2_producer" if split_kv else kind, bool(spec and spec.u2)
+        )
         record = instance.to_record() if instance else {"spec": label}
         if instance:
             record.update(

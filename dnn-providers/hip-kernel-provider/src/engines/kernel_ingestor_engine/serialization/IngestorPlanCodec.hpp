@@ -64,6 +64,9 @@ std::vector<uint8_t> encodeIngestorPlan(const IngestorPlanPayload& payload);
 /// load.
 IngestorPlanPayload decodeIngestorPlan(const uint8_t* data, size_t size);
 
+EncodedIngestorPlan encodeSlotProgram(SlotProgramPayload payload);
+SlotProgramPayload decodeSlotProgram(const uint8_t* data, size_t size);
+
 /// Returns `text` for use in an error message. Text longer than 80 characters is cut, and
 /// the result gives the full length.
 std::string ingestorPlanMessageText(const std::string& text);

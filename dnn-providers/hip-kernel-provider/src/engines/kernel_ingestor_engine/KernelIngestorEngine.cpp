@@ -23,6 +23,7 @@
 
 #include "engines/kernel_ingestor_engine/HandleDeviceResolver.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -261,6 +262,61 @@ void rediscoverSharedStatesForTesting()
 
 bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
+    namespace sdk = hipdnn_plugin_sdk::ingestor;
+    if(!set.slots.empty())
+    {
+        if(set.engine.name != "hipkernel:flydsl_sdpa_bwd_split" || set.slots.size() != 3)
+        {
+            return false;
+        }
+        registerNativeIngestorSymbols();
+        for(const auto& slot : set.slots)
+        {
+            bool hasSlotKernel = false;
+            for(const auto& pack : slot.packs)
+            {
+                if(pack.kernels.empty())
+                {
+                    continue;
+                }
+                const auto dispatch = std::find_if(
+                    set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
+                        return candidate.id == pack.dispatchId;
+                    });
+                const auto* handler
+                    = dispatch == set.dispatches.end()
+                          ? nullptr
+                          : sdk::DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
+                const auto* slotHandler
+                    = dynamic_cast<const ISlottedDispatchSerialization*>(handler);
+                if(slotHandler == nullptr || slotHandler->savedSlotName() != slot.name)
+                {
+                    return false;
+                }
+                for(const auto& kernel : pack.kernels)
+                {
+                    if(kernel.sources.empty()
+                           ? !serialization::isSerializableSourceKind(kernel.source.kind)
+                           : std::any_of(kernel.sources.begin(),
+                                         kernel.sources.end(),
+                                         [](const auto& launch) {
+                                             return !serialization::isSerializableSourceKind(
+                                                 launch.second.kind);
+                                         }))
+                    {
+                        return false;
+                    }
+                }
+                hasSlotKernel = true;
+            }
+            if(!hasSlotKernel)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool hasKernel = false;
     for(const auto& pack : set.packs)
     {
@@ -311,12 +367,15 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
 #ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
     if(engine.name == "hipkernel:flydsl_sdpa_gfx1250")
     {
-        engine.advertiseWorkspaceLimit = std::any_of(set.packs.begin(), set.packs.end(), [](const auto& pack) {
-            return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
-                const auto* source = hipdnn_plugin_sdk::ingestor::singleLaunchSource(kernel);
-                return source != nullptr && source->symbol == "hkp_fp32_sdpa_workspace";
-            });
-        });
+        engine.advertiseWorkspaceLimit
+            = std::any_of(set.packs.begin(), set.packs.end(), [](const auto& pack) {
+                  return std::any_of(
+                      pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
+                          const auto* source
+                              = hipdnn_plugin_sdk::ingestor::singleLaunchSource(kernel);
+                          return source != nullptr && source->symbol == "hkp_fp32_sdpa_workspace";
+                      });
+              });
     }
 #endif
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD

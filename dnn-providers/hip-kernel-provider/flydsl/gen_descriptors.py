@@ -897,6 +897,11 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
     return attach_dvonly(entries)
 
 
+def _spec_key(entry: KernelEntry) -> str:
+    field = "donor_spec" if is_gfx1250_bwd(entry.op, entry.path.parent.name) else "spec"
+    return entry.record[field]
+
+
 def attach_dvonly(entries: list[KernelEntry]) -> list[KernelEntry]:
     """@p entries with each dV-only dK/dV row (``u2=dv``) attached to its dK-only row (``u2=dk``) and no longer an entry of its own.
 
@@ -916,14 +921,14 @@ def attach_dvonly(entries: list[KernelEntry]) -> list[KernelEntry]:
     dv_rows: dict[Spec, KernelEntry] = {}
     for entry in entries:
         if role(entry) == "dv":
-            dv_rows[replace(Spec.parse(entry.record["spec"]), u2="dk")] = entry
+            dv_rows[replace(Spec.parse(_spec_key(entry)), u2="dk")] = entry
     kept: list[KernelEntry] = []
     paired: set[Spec] = set()
     for entry in entries:
         if role(entry) == "auto":
             kept.append(entry)
         elif role(entry) == "dk":
-            spec = Spec.parse(entry.record["spec"])
+            spec = Spec.parse(_spec_key(entry))
             partner = dv_rows.get(spec)
             if partner is None:
                 raise ValueError(
@@ -944,7 +949,7 @@ def attach_dvonly(entries: list[KernelEntry]) -> list[KernelEntry]:
                     companions={
                         **(entry.companions or {}),
                         DVONLY_ROLE: {
-                            "spec": partner.record["spec"],
+                            "spec": _spec_key(partner),
                             "file": partner.record["file"],
                             "symbol": partner.record["symbol"],
                             "sha256": partner.record["sha256"],
@@ -1016,12 +1021,7 @@ def rne_pin_problem(spec: Spec) -> str | None:
 def _spec_keys(entry: KernelEntry) -> list[str]:
     """The Spec keys of the objects of @p entry: its own and, for a dK-only row, its dV-only partner's."""
     dvonly = (entry.companions or {}).get(DVONLY_ROLE)
-    key = (
-        entry.record["donor_spec"]
-        if is_gfx1250_bwd(entry.op, entry.path.parent.name)
-        else entry.record["spec"]
-    )
-    return [key, *([dvonly["spec"]] if dvonly else [])]
+    return [_spec_key(entry), *([dvonly["spec"]] if dvonly else [])]
 
 
 def require_rne_pins(entries: list[KernelEntry]) -> None:

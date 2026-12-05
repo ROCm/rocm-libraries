@@ -29,7 +29,7 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using Dims = std::array<int64_t, 4>;
 constexpr auto D = splitkv::HEAD_DIM;
 constexpr size_t WORKSPACE_ALIGNMENT = 32; // FP32x8 normalized split output stores
-constexpr int MAX_PAGED_QUERY = 32;
+constexpr int MAX_PAGED_QUERY = 64;
 constexpr int MAX_PAGED_SPLITS = 16;
 constexpr int KEYS_PER_SPLIT = 256;
 constexpr int MAX_GRID_Y = 65535;
@@ -85,19 +85,18 @@ struct Match
 
 bool commonFeatures(const SdpaAttributes& a)
 {
-    return a.implementation() == AttentionImplementation::AUTO
-           && !a.scale_tensor_uid().has_value() && !a.attn_mask_tensor_uid().has_value()
-           && !a.sink_token_tensor_uid().has_value() && !a.alibi_mask()
-           && !a.cu_seq_len_q_tensor_uid().has_value() && !a.cu_seq_len_kv_tensor_uid().has_value()
-           && !a.block_mask_tensor_uid().has_value() && a.dropout_probability().value_or(0) == 0
-           && !a.seed_tensor_uid().has_value() && !a.offset_tensor_uid().has_value()
-           && !a.dropout_mask_tensor_uid().has_value() && !a.dropout_scale_tensor_uid().has_value()
-           && !a.rng_dump_tensor_uid().has_value() && !a.max_tensor_uid().has_value()
-           && !a.sum_exp_tensor_uid().has_value() && !a.descale_q_tensor_uid().has_value()
-           && !a.descale_k_tensor_uid().has_value() && !a.descale_v_tensor_uid().has_value()
-           && !a.descale_s_tensor_uid().has_value() && !a.scale_s_tensor_uid().has_value()
-           && !a.scale_o_tensor_uid().has_value() && !a.amax_s_tensor_uid().has_value()
-           && !a.amax_o_tensor_uid().has_value();
+    return a.implementation() == AttentionImplementation::AUTO && !a.scale_tensor_uid().has_value()
+           && !a.attn_mask_tensor_uid().has_value() && !a.sink_token_tensor_uid().has_value()
+           && !a.alibi_mask() && !a.cu_seq_len_q_tensor_uid().has_value()
+           && !a.cu_seq_len_kv_tensor_uid().has_value() && !a.block_mask_tensor_uid().has_value()
+           && a.dropout_probability().value_or(0) == 0 && !a.seed_tensor_uid().has_value()
+           && !a.offset_tensor_uid().has_value() && !a.dropout_mask_tensor_uid().has_value()
+           && !a.dropout_scale_tensor_uid().has_value() && !a.rng_dump_tensor_uid().has_value()
+           && !a.max_tensor_uid().has_value() && !a.sum_exp_tensor_uid().has_value()
+           && !a.descale_q_tensor_uid().has_value() && !a.descale_k_tensor_uid().has_value()
+           && !a.descale_v_tensor_uid().has_value() && !a.descale_s_tensor_uid().has_value()
+           && !a.scale_s_tensor_uid().has_value() && !a.scale_o_tensor_uid().has_value()
+           && !a.amax_s_tensor_uid().has_value() && !a.amax_o_tensor_uid().has_value();
 }
 
 bool denseFeatures(const SdpaAttributes& a)
@@ -105,10 +104,9 @@ bool denseFeatures(const SdpaAttributes& a)
     return commonFeatures(a)
            && a.generate_stats().value_or(a.stats_tensor_uid().has_value())
                   == a.stats_tensor_uid().has_value()
-           && !a.padding_mask()
-           && !a.seq_len_q_tensor_uid().has_value() && !a.seq_len_kv_tensor_uid().has_value()
-           && !a.max_seq_len_kv().has_value() && !a.page_table_k_tensor_uid().has_value()
-           && !a.page_table_v_tensor_uid().has_value();
+           && !a.padding_mask() && !a.seq_len_q_tensor_uid().has_value()
+           && !a.seq_len_kv_tensor_uid().has_value() && !a.max_seq_len_kv().has_value()
+           && !a.page_table_k_tensor_uid().has_value() && !a.page_table_v_tensor_uid().has_value();
 }
 
 bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
@@ -118,8 +116,7 @@ bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
     for(uint32_t i = 0; i < dims.size(); ++i)
     {
         const auto stride = t.strides()->Get(i);
-        if(t.dims()->Get(i) != dims[i] || stride < 0
-           || (dims[i] != 1 && stride != expected[i]))
+        if(t.dims()->Get(i) != dims[i] || stride < 0 || (dims[i] != 1 && stride != expected[i]))
         {
             return false;
         }
@@ -127,9 +124,8 @@ bool packed(const TensorAttributes& t, const Dims& dims, bool bshd)
     return true;
 }
 
-std::optional<Match> matchFp32Prefix(const MatchContext& context,
-                                    const SdpaAttributes& a,
-                                    size_t cap)
+std::optional<Match>
+    matchFp32Prefix(const MatchContext& context, const SdpaAttributes& a, size_t cap)
 {
     if(!denseFeatures(a) || !a.stats_tensor_uid()
        || (a.mma_core_mode() != DataType::UNSET && a.mma_core_mode() != DataType::FLOAT))
@@ -146,19 +142,21 @@ std::optional<Match> matchFp32Prefix(const MatchContext& context,
         return std::nullopt;
     }
     const auto scale = a.attn_scale_value().value_or(1.0F);
-    if(band.alignment != DiagonalAlignment::TOP_LEFT || band.leftBound != -1
-       || band.rightBound != 0 || !(std::abs(static_cast<double>(scale)) <= graph::MAX_SOFTMAX_SCALE))
+    if(band.alignment != DiagonalAlignment::TOP_LEFT || band.leftBound != -1 || band.rightBound != 0
+       || !(std::abs(static_cast<double>(scale)) <= graph::MAX_SOFTMAX_SCALE))
     {
         return std::nullopt;
     }
     Match m;
-    m.uids = {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
+    m.uids = {a.q_tensor_uid(),
+              a.k_tensor_uid(),
+              a.v_tensor_uid(),
+              a.o_tensor_uid(),
               *a.stats_tensor_uid()};
     // Bound admission to the measured layout and geometry. Other FP32 graphs
     // continue to use the general provider; they do not inherit this schedule.
-    constexpr std::array<Dims, 5> dimensions{{
-        {1, 8, 384, 128}, {1, 2, 768, 128}, {1, 2, 768, 128},
-        {1, 8, 384, 128}, {1, 8, 384, 1}}};
+    constexpr std::array<Dims, 5> dimensions{
+        {{1, 8, 384, 128}, {1, 2, 768, 128}, {1, 2, 768, 128}, {1, 8, 384, 128}, {1, 8, 384, 1}}};
     fp32_prefix::Shape args{{}, {}, {}, {}, {}, 8, 2, 384, 768, scale};
     const std::array<fp32_prefix::Stride*, 5> strides{
         &args.q, &args.k, &args.v, &args.o, &args.lse};
@@ -219,7 +217,10 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
     }
     Match m;
     auto& args = m.args.base;
-    m.uids = {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
+    m.uids = {a.q_tensor_uid(),
+              a.k_tensor_uid(),
+              a.v_tensor_uid(),
+              a.o_tensor_uid(),
               a.stats_tensor_uid()};
     std::array<const TensorAttributes*, 5> tensors{};
     for(size_t i = 0; i < tensors.size(); ++i)
@@ -229,8 +230,9 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
             continue;
         }
         const auto* t = graph::findTensor(context, *m.uids[i]);
-        if(t == nullptr || !graph::isWellFormedOperand(*t) || t->ragged_offset_tensor_uid().has_value()
-           || t->ragged_offset_multiplier() != 1 || !graph::declaresAlignment(*t, i == 4 ? 4 : 16))
+        if(t == nullptr || !graph::isWellFormedOperand(*t)
+           || t->ragged_offset_tensor_uid().has_value() || t->ragged_offset_multiplier() != 1
+           || !graph::declaresAlignment(*t, i == 4 ? 4 : 16))
         {
             return std::nullopt;
         }
@@ -248,10 +250,10 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
     const auto dtype = p.dataType;
     const auto scale = a.attn_scale_value().value_or(1.0f);
     if((dtype != DataType::BFLOAT16 && dtype != DataType::HALF)
-       || (p.headSize != 64 && p.headSize != 128 && p.headSize != 256)
-       || p.batch < 1 || p.batch > 16 || p.numQueryHeads < 1 || p.numQueryHeads > 128
-       || p.numKvHeads < 1 || p.numQueryHeads % p.numKvHeads != 0
-       || p.seqLenQ < 1 || p.seqLenQ > 32 || p.seqLenKv < 1024 || p.seqLenKv > 32768
+       || (p.headSize != 64 && p.headSize != 128 && p.headSize != 256) || p.batch < 1
+       || p.batch > 16 || p.numQueryHeads < 1 || p.numQueryHeads > 128 || p.numKvHeads < 1
+       || p.numQueryHeads % p.numKvHeads != 0 || p.seqLenQ < 1 || p.seqLenQ > 32
+       || p.seqLenKv < 1024 || p.seqLenKv > 32768
        || (a.mma_core_mode() != DataType::UNSET && a.mma_core_mode() != dtype)
        || !(static_cast<double>(scale) >= -graph::MAX_SOFTMAX_SCALE
             && static_cast<double>(scale) <= graph::MAX_SOFTMAX_SCALE))
@@ -283,9 +285,8 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
             layout[0] &= bh;
             layout[1] &= bs;
         }
-        const auto stride = [&](uint32_t axis) {
-            return dims[axis] == 1 ? int64_t{0} : t.strides()->Get(axis);
-        };
+        const auto stride
+            = [&](uint32_t axis) { return dims[axis] == 1 ? int64_t{0} : t.strides()->Get(axis); };
         *strides[i] = {stride(0), stride(1), stride(2)};
         m.bytes[i] = static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3])
                      * (i == STATS ? sizeof(float) : sizeof(uint16_t));
@@ -328,17 +329,19 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
     // by useful key work and by the merge's single-wave metadata capacity.
     const auto populated = std::max<int64_t>(1, b * hk * liveTiles);
     constexpr int TARGET_CTAS = 128;
-    auto splits = std::clamp<int64_t>(std::min((TARGET_CTAS + populated - 1) / populated,
-                                               int64_t{(longest + KEYS_PER_SPLIT - 1) / KEYS_PER_SPLIT}),
-                                      1, MAX_PAGED_SPLITS);
+    auto splits
+        = std::clamp<int64_t>(std::min((TARGET_CTAS + populated - 1) / populated,
+                                       int64_t{(longest + KEYS_PER_SPLIT - 1) / KEYS_PER_SPLIT}),
+                              1,
+                              MAX_PAGED_SPLITS);
     bool exact = false;
     bool allowIntermediateSplits = false;
     if(args.left < 0 && args.right < 0)
     {
         for(const auto& s : SCHEDULES)
         {
-            if(d == s.dim && b == s.b && h == s.h && hk == s.hk && sq == s.sq
-               && sk == s.sk && layout[s.bshd])
+            if(d == s.dim && b == s.b && h == s.h && hk == s.hk && sq == s.sq && sk == s.sk
+               && layout[s.bshd])
             {
                 splits = m.bf16 ? s.bfSplits : s.f16Splits;
                 exact = true;
@@ -350,9 +353,8 @@ std::optional<Match> matchDense(const MatchContext& context, const SdpaAttribute
     const auto bytesPerSplit = static_cast<size_t>(b * h * sq * (d + 2)) * sizeof(float);
     // Four splits fill the device on this aligned GQA shape. Below exact fit,
     // keep the incumbent two-split schedule (or its single-pass fallback).
-    if(m.bf16 && d == D && b == 1 && layout[true] && args.left < 0 && args.right < 0
-       && h == 32 && hk == 8 && sq == 32 && sk == 8192
-       && cap / bytesPerSplit >= 4)
+    if(m.bf16 && d == D && b == 1 && layout[true] && args.left < 0 && args.right < 0 && h == 32
+       && hk == 8 && sq == 32 && sk == 8192 && cap / bytesPerSplit >= 4)
     {
         splits = 4;
     }
@@ -459,8 +461,8 @@ std::optional<Match> matchPaged(const MatchContext& context, const SdpaAttribute
     // of whether the producer also sets padding_mask.
     const bool stats = a.stats_tensor_uid().has_value();
     if(!commonFeatures(a) || a.generate_stats().value_or(stats) != stats
-       || !a.page_table_k_tensor_uid() || !a.page_table_v_tensor_uid()
-       || !a.seq_len_q_tensor_uid() || !a.seq_len_kv_tensor_uid())
+       || !a.page_table_k_tensor_uid() || !a.page_table_v_tensor_uid() || !a.seq_len_q_tensor_uid()
+       || !a.seq_len_kv_tensor_uid())
     {
         return std::nullopt;
     }
@@ -531,12 +533,12 @@ std::optional<Match> matchPaged(const MatchContext& context, const SdpaAttribute
     const auto [b, h, sq, d] = views[Q].dims;
     const auto [kp, hk, ks, kd] = views[K].dims;
     const auto [vp, hv, vs, vd] = views[V].dims;
-    if(d != D || kd != D || vd != D || hv != hk || h % hk != 0 || sq > MAX_PAGED_QUERY
-       || b > MAX_GRID_Y / hk || h > graph::INT32_LIMIT
+    if((d != 64 && d != D && d != 256) || kd != d || vd != d || hv != hk || h % hk != 0
+       || sq > MAX_PAGED_QUERY || b > MAX_GRID_Y / hk || h > graph::INT32_LIMIT
        || views[O].dims != views[Q].dims || (stats && views[STATS].dims != Dims{b, h, sq, 1})
        || views[Q_LENGTH].dims != Dims{b, 1, 1, 1} || views[KV_LENGTH].dims != Dims{b, 1, 1, 1}
-       || kp > graph::INT32_LIMIT || vp > graph::INT32_LIMIT
-       || ks > graph::INT32_LIMIT || vs > graph::INT32_LIMIT)
+       || kp > graph::INT32_LIMIT || vp > graph::INT32_LIMIT || ks > graph::INT32_LIMIT
+       || vs > graph::INT32_LIMIT)
     {
         return std::nullopt;
     }
@@ -563,13 +565,29 @@ std::optional<Match> matchPaged(const MatchContext& context, const SdpaAttribute
 
     m.bf16 = dtype == DataType::BFLOAT16;
     auto& p = m.args;
-    p.base = {views[Q].stride, views[K].stride, views[V].stride, views[O].stride, views[STATS].stride,
-              static_cast<int>(b), static_cast<int>(h), static_cast<int>(hk), static_cast<int>(sq),
-              static_cast<int>(sk), 1, scale};
-    p.k_page = {static_cast<int>(ks), static_cast<int>(kp), static_cast<int>(kw),
-                views[K_TABLE].stride.b, views[K_TABLE].stride.s};
-    p.v_page = {static_cast<int>(vs), static_cast<int>(vp), static_cast<int>(vw),
-                views[V_TABLE].stride.b, views[V_TABLE].stride.s};
+    p.base = {views[Q].stride,
+              views[K].stride,
+              views[V].stride,
+              views[O].stride,
+              views[STATS].stride,
+              static_cast<int>(b),
+              static_cast<int>(h),
+              static_cast<int>(hk),
+              static_cast<int>(sq),
+              static_cast<int>(sk),
+              1,
+              scale,
+              static_cast<int>(d)};
+    p.k_page = {static_cast<int>(ks),
+                static_cast<int>(kp),
+                static_cast<int>(kw),
+                views[K_TABLE].stride.b,
+                views[K_TABLE].stride.s};
+    p.v_page = {static_cast<int>(vs),
+                static_cast<int>(vp),
+                static_cast<int>(vw),
+                views[V_TABLE].stride.b,
+                views[V_TABLE].stride.s};
     p.q_length_stride = views[Q_LENGTH].stride.b;
     p.kv_length_stride = views[KV_LENGTH].stride.b;
     // Any larger bound covers the cache/query span for all valid actual lengths.
@@ -584,9 +602,8 @@ std::optional<Match> matchPaged(const MatchContext& context, const SdpaAttribute
     // left bound limits it, even as the per-batch lengths change.
     const auto limitingBound = p.bottom_right ? p.left : p.right;
     const auto span = limitingBound < 0 ? sk : std::min(sk, sq + limitingBound);
-    const auto usefulSplits
-        = std::min<int64_t>(MAX_PAGED_SPLITS, 1 + (span - 1) / KEYS_PER_SPLIT);
-    const auto bytesPerSplit = static_cast<size_t>(nrows) * (D + 2) * sizeof(float);
+    const auto usefulSplits = std::min<int64_t>(MAX_PAGED_SPLITS, 1 + (span - 1) / KEYS_PER_SPLIT);
+    const auto bytesPerSplit = static_cast<size_t>(nrows * (d + 2)) * sizeof(float);
     const auto fitting = std::max<size_t>(1, cap / bytesPerSplit);
     p.base.splits = static_cast<int>(std::min(static_cast<size_t>(usefulSplits), fitting));
     if(p.base.splits > 1)
@@ -601,9 +618,8 @@ std::optional<Match> match(const MatchContext& context, size_t cap)
     const std::string_view arch = context.deviceProperties.gcnArchName;
     const auto wave = context.deviceProperties.warpSize;
     const auto* a = graph::sdpaNode(context);
-    if(arch.substr(0, arch.find(':')) != "gfx1250" || (wave != 0 && wave != 32)
-       || a == nullptr || context.graph.getGraph().is_override_shape_enabled()
-       || !graph::computesInFloat(context))
+    if(arch.substr(0, arch.find(':')) != "gfx1250" || (wave != 0 && wave != 32) || a == nullptr
+       || context.graph.getGraph().is_override_shape_enabled() || !graph::computesInFloat(context))
     {
         return std::nullopt;
     }
@@ -612,9 +628,8 @@ std::optional<Match> match(const MatchContext& context, size_t cap)
         return matchPaged(context, *a, cap);
     }
     const auto* q = graph::findTensor(context, a->q_tensor_uid());
-    return q != nullptr && q->data_type() == DataType::FLOAT
-               ? matchFp32Prefix(context, *a, cap)
-               : matchDense(context, *a, cap);
+    return q != nullptr && q->data_type() == DataType::FLOAT ? matchFp32Prefix(context, *a, cap)
+                                                             : matchDense(context, *a, cap);
 }
 
 [[noreturn]] void badBuffer(const char* detail)
@@ -631,9 +646,16 @@ bool overlaps(const void* a, size_t aBytes, const void* b, size_t bBytes)
 class SplitKvPlan final : public Plan
 {
 public:
-    SplitKvPlan(Match matched, int device) : _matched(matched), _device(device) {}
+    SplitKvPlan(Match matched, int device)
+        : _matched(matched)
+        , _device(device)
+    {
+    }
 
-    size_t getWorkspaceSize(const Handle&) const override { return _matched.workspace; }
+    size_t getWorkspaceSize(const Handle&) const override
+    {
+        return _matched.workspace;
+    }
 
     void execute(const Handle& handle,
                  const hipdnnPluginDeviceBuffer_t* buffers,
@@ -652,7 +674,8 @@ public:
                 continue;
             }
             auto* ptr = hipdnn_plugin_sdk::findDeviceBuffer(*_matched.uids[i], buffers, count).ptr;
-            if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % static_cast<uintptr_t>(alignment(i)) != 0)
+            if(ptr == nullptr
+               || reinterpret_cast<uintptr_t>(ptr) % static_cast<uintptr_t>(alignment(i)) != 0)
             {
                 badBuffer("gfx1250 split-KV: null or misaligned operand");
             }
@@ -668,7 +691,8 @@ public:
         }
         if(_matched.workspace != 0)
         {
-            if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % WORKSPACE_ALIGNMENT != 0)
+            if(workspace == nullptr
+               || reinterpret_cast<uintptr_t>(workspace) % WORKSPACE_ALIGNMENT != 0)
             {
                 badBuffer("gfx1250 split-KV: missing or misaligned workspace");
             }
@@ -681,11 +705,11 @@ public:
             }
         }
         const splitkv::Buffers args{static_cast<const uint16_t*>(ptrs[Q]),
-                                   static_cast<const uint16_t*>(ptrs[K]),
-                                   static_cast<const uint16_t*>(ptrs[V]),
-                                   static_cast<uint16_t*>(ptrs[O]),
-                                   static_cast<float*>(ptrs[STATS]),
-                                   static_cast<float*>(workspace)};
+                                    static_cast<const uint16_t*>(ptrs[K]),
+                                    static_cast<const uint16_t*>(ptrs[V]),
+                                    static_cast<uint16_t*>(ptrs[O]),
+                                    static_cast<float*>(ptrs[STATS]),
+                                    static_cast<float*>(workspace)};
         const auto stream = handle.getStream();
         int streamDevice = -1;
         if(hipdnn_plugin_sdk::getDeviceFromStream(stream, &streamDevice) != hipSuccess
@@ -702,26 +726,25 @@ public:
         if(_matched.prefix)
         {
             const fp32_prefix::Buffers prefixBuffers{static_cast<const float*>(ptrs[Q]),
-                                               static_cast<const float*>(ptrs[K]),
-                                               static_cast<const float*>(ptrs[V]),
-                                               static_cast<float*>(ptrs[O]),
-                                               static_cast<float*>(ptrs[STATS]),
-                                               static_cast<float*>(workspace)};
-            const auto launch = _matched.onlinePrefix ? fp32_prefix::launchOnline
-                                                       : fp32_prefix::launch;
+                                                     static_cast<const float*>(ptrs[K]),
+                                                     static_cast<const float*>(ptrs[V]),
+                                                     static_cast<float*>(ptrs[O]),
+                                                     static_cast<float*>(ptrs[STATS]),
+                                                     static_cast<float*>(workspace)};
+            const auto launch
+                = _matched.onlinePrefix ? fp32_prefix::launchOnline : fp32_prefix::launch;
             status = launch(*_matched.prefix, prefixBuffers, _matched.workspace, stream);
         }
         else if(_matched.paged)
         {
-            status = splitkv::launchPagedForward(
-                _matched.bf16,
-                _matched.args,
-                {args,
-                 static_cast<const int32_t*>(ptrs[K_TABLE]),
-                 static_cast<const int32_t*>(ptrs[V_TABLE]),
-                 static_cast<const int32_t*>(ptrs[Q_LENGTH]),
-                 static_cast<const int32_t*>(ptrs[KV_LENGTH])},
-                stream);
+            status = splitkv::launchPagedForward(_matched.bf16,
+                                                 _matched.args,
+                                                 {args,
+                                                  static_cast<const int32_t*>(ptrs[K_TABLE]),
+                                                  static_cast<const int32_t*>(ptrs[V_TABLE]),
+                                                  static_cast<const int32_t*>(ptrs[Q_LENGTH]),
+                                                  static_cast<const int32_t*>(ptrs[KV_LENGTH])},
+                                                 stream);
         }
         else
         {

@@ -47,11 +47,14 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250LocalSchedule.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
+#include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
+#include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 
 /**
  * @file FlydslSdpaBwdSplitNative.cpp
@@ -2474,6 +2477,26 @@ public:
         return _tailzero->kernelForStream(stream);
     }
 
+    const IngestorKernelCode& primaryCode() const
+    {
+        return _code;
+    }
+
+    const std::optional<IngestorKernelCode>& dvonlyCode() const
+    {
+        return _dvonly;
+    }
+
+    const std::optional<IngestorKernelCode>& reduceCode() const
+    {
+        return _reduce;
+    }
+
+    const std::optional<IngestorKernelCode>& tailzeroCode() const
+    {
+        return _tailzero;
+    }
+
 private:
     SplitPlan _plan;
     IngestorKernelCode _code;
@@ -2497,7 +2520,8 @@ private:
  * the V-head dQ kernel and the V-head tail-zero kernel; the standard dq dispatches refuse
  * such a row and `dq_u2` refuses any other.
  *
- * Split handlers do not save plans: supportsSaving() is the SDK default, false.
+ * The saved slot contract versions the matcher metadata and launch argument semantics
+ * independently from descriptor registration.
  */
 struct C2ProducerArgs : DkdvKernargs
 {
@@ -2567,7 +2591,8 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
 }
 
 template <Slot SLOT, bool SOURCES = false, bool DQ_U2 = false, bool C2 = false>
-class FlydslSdpaBwdSplitDispatchHandler : public IKernelDispatchHandler<Handle>
+class FlydslSdpaBwdSplitDispatchHandler : public IKernelDispatchHandler<Handle>,
+                                          public ISlottedDispatchSerialization
 {
 public:
     FlydslSdpaBwdSplitDispatchHandler(const compilation::IKernelCompiler& kernelCompiler,
@@ -2624,10 +2649,195 @@ public:
         return 0;
     }
 
+    std::string_view savedSlotName() const override
+    {
+        return slotName(SLOT);
+    }
+
+    size_t alignedSharedBytes(const MatchContext& context) const override
+    {
+        const auto problem = problemOf(context);
+        return alignSharedWorkspace(
+            native::workspaceLayout(problem, requestFor(problem)).sharedBytes);
+    }
+
+    serialization::SlotStagePayload captureSlot(const KernelDefinition& kernel,
+                                                const PreparedDispatch& prepared,
+                                                size_t scratchBytes) const override
+    {
+        const auto& split = dynamic_cast<const PreparedFlydslSdpaBwdSplit&>(prepared);
+        serialization::SlotStagePayload stage;
+        stage.name = slotName(SLOT);
+        stage.kernelId = kernel.kernelId;
+        stage.scratchBytes = scratchBytes;
+        stage.dispatch = {savedDispatchSymbol(), kernel.metadata};
+        const auto save = [&](std::string_view name, const IngestorKernelCode& code) {
+            const auto& source
+                = name.empty() ? kernel.source : kernel.sources.at(std::string(name));
+            if(!serialization::isSerializableSourceKind(source.kind))
+            {
+                serialization::refuseIngestorPlanSave(
+                    serialization::IngestorPlanRefusal::INCOMPATIBLE,
+                    "slot " + stage.name + " has an unsupported source");
+            }
+            auto object = code.readCodeObject();
+            stage.launches.emplace_back(name,
+                                        SavedKernelCode{kernel.kernelId,
+                                                        source.kind,
+                                                        std::move(object.symbol),
+                                                        std::move(object.target),
+                                                        std::move(object.sha256),
+                                                        source.signature,
+                                                        std::move(object.bytes)});
+        };
+        if constexpr(C2)
+        {
+            save("producer", split.primaryCode());
+            save("merge", *split.reduceCode());
+        }
+        else
+        {
+            save(primaryLaunchName(), split.primaryCode());
+            if(split.dvonlyCode())
+            {
+                save(DVONLY_LAUNCH, *split.dvonlyCode());
+            }
+            if(split.reduceCode())
+            {
+                save(REDUCE_LAUNCH, *split.reduceCode());
+            }
+            if(split.tailzeroCode())
+            {
+                save(TAILZERO_LAUNCH, *split.tailzeroCode());
+            }
+        }
+        return stage;
+    }
+
+    std::unique_ptr<PreparedDispatch>
+        restoreSlot(const MatchContext& context,
+                    serialization::SlotStagePayload stage) const override
+    {
+        if(stage.dispatch.dispatchSymbol != savedDispatchSymbol())
+        {
+            refuseSlot("the saved slot dispatch contract is not supported");
+        }
+        auto bound = flydslSdpaBwdSplitGraphMatches(context);
+        if(!bound)
+        {
+            refuseSlot("the saved graph does not match split backward");
+        }
+        KernelDefinition kernel;
+        kernel.kernelId = stage.kernelId;
+        kernel.name = "saved " + stage.name;
+        kernel.metadata = std::move(stage.dispatch.values);
+        for(const auto& [name, object] : stage.launches)
+        {
+            if(name.empty() && !primaryLaunchName().empty())
+            {
+                refuseSlot("unexpected unnamed slot launch");
+            }
+            KernelSource source;
+            source.kind = object.sourceKind;
+            source.symbol = object.symbol;
+            source.signature = object.recordedSignature;
+            if(name.empty())
+            {
+                kernel.source = std::move(source);
+            }
+            else
+            {
+                kernel.sources.emplace(name, std::move(source));
+            }
+        }
+        if(!flydslSdpaBwdSplitKernelMatches<SLOT>(context, *bound, kernel)
+           || workspaceBytes(context, *bound, kernel) != stage.scratchBytes)
+        {
+            refuseSlot("the saved slot metadata or scratch does not match the graph");
+        }
+        auto prepared = prepareImpl(context, *bound, kernel, &stage);
+        if(std::any_of(stage.launches.begin(), stage.launches.end(), [](const auto& launch) {
+               return !launch.second.codeObject.empty();
+           }))
+        {
+            refuseSlot("the saved slot contains an unconsumed launch");
+        }
+        return prepared;
+    }
+
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
+        return prepareImpl(context, bound, kernel, nullptr);
+    }
+
+private:
+    static std::string_view primaryLaunchName()
+    {
+        if constexpr(C2)
+        {
+            return "producer";
+        }
+        else if constexpr(SLOT == Slot::DQ)
+        {
+            return DQ_LAUNCH;
+        }
+        else if constexpr(SLOT == Slot::DKDV && SOURCES)
+        {
+            return DKDV_LAUNCH;
+        }
+        return {};
+    }
+
+public:
+    static std::string savedDispatchSymbol()
+    {
+        const std::string_view dispatch
+            = C2                   ? "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch"
+              : SLOT == Slot::PREP ? PREP_DISPATCH_SYMBOL
+              : SLOT == Slot::DKDV ? (SOURCES ? DKDV_U2_DISPATCH_SYMBOL : DKDV_DISPATCH_SYMBOL)
+              : SOURCES            ? DQ_REDUCE_DISPATCH_SYMBOL
+              : DQ_U2              ? DQ_U2_DISPATCH_SYMBOL
+                                   : DQ_DISPATCH_SYMBOL;
+        return std::string(dispatch) + ".saved.v1";
+    }
+
+private:
+    [[noreturn]] static void refuseSlot(const char* reason)
+    {
+        serialization::refuseIngestorPlan(serialization::IngestorPlanRefusal::INCOMPATIBLE, reason);
+    }
+
+    std::unique_ptr<PreparedDispatch> prepareImpl(const MatchContext& context,
+                                                  const BoundTokens& bound,
+                                                  const KernelDefinition& kernel,
+                                                  serialization::SlotStagePayload* saved) const
+    {
+        const auto codeFor = [&](std::string_view name,
+                                 const KernelDefinition& source,
+                                 const std::vector<KernelArgument>& signature) {
+            if(saved == nullptr)
+            {
+                const compilation::KernelCompileOptions options(
+                    context.deviceProperties.gcnArchName);
+                return buildIngestorKernelCode(
+                    _kernelCompiler, _kpackLoader, context, source, options, signature);
+            }
+            const auto found
+                = std::find_if(saved->launches.begin(),
+                               saved->launches.end(),
+                               [name](const auto& item) { return item.first == name; });
+            if(found == saved->launches.end() || found->second.codeObject.empty())
+            {
+                refuseSlot("the saved slot is missing a required launch");
+            }
+            auto object = std::move(found->second);
+            found->second.codeObject.clear();
+            requireSignatureMatch(object.recordedSignature, signature, object.symbol, kernel.name);
+            return IngestorKernelCode::fromSavedKernelCode(
+                std::move(object), kernel.name, context.deviceId);
+        };
         auto plan = planFor(SLOT, context, bound, kernel);
         if constexpr(C2)
         {
@@ -2647,23 +2857,16 @@ public:
             plan.c2PartK = layout.partK;
             plan.c2PartV = layout.partV;
             plan.c2Bytes = layout.bytes;
-            const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
-            auto producer = buildIngestorKernelCode(_kernelCompiler,
-                                                    _kpackLoader,
-                                                    context,
-                                                    launchKernelDefinition(kernel, "producer"),
-                                                    options,
-                                                    native::signatureOf<C2ProducerArgs>());
+            auto producer = codeFor("producer",
+                                    launchKernelDefinition(kernel, "producer"),
+                                    native::signatureOf<C2ProducerArgs>());
             producer.setBlockSize(256, 1, 1);
             producer.setGridSize(plan.grid.x + static_cast<unsigned>(prefixTiles),
                                  plan.grid.y,
                                  prefixTiles ? 1 : splits);
-            auto merge = buildIngestorKernelCode(_kernelCompiler,
-                                                 _kpackLoader,
-                                                 context,
-                                                 launchKernelDefinition(kernel, "merge"),
-                                                 options,
-                                                 native::signatureOf<C2MergeArgs>());
+            auto merge = codeFor("merge",
+                                 launchKernelDefinition(kernel, "merge"),
+                                 native::signatureOf<C2MergeArgs>());
             merge.setBlockSize(128, 1, 1);
             merge.setGridSize(
                 prefixTiles ? static_cast<unsigned>(prefixTiles) : plan.grid.x, plan.grid.y, 1);
@@ -2758,10 +2961,7 @@ public:
         }
         const KernelDefinition& slotKernel = *slotSource;
 
-        // Built from the arch alone; see FlydslRmsNormNative.cpp's prepare().
-        const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
-        auto code = buildIngestorKernelCode(
-            _kernelCompiler, _kpackLoader, context, slotKernel, options, slotSignature);
+        auto code = codeFor(primaryLaunchName(), slotKernel, slotSignature);
         code.setBlockSize(plan.blockThreads, 1, 1);
         code.setGridSize(plan.grid.x, plan.grid.y, plan.grid.z);
 
@@ -2769,8 +2969,7 @@ public:
         std::optional<IngestorKernelCode> dvonlyCode;
         if(dvonlyKernel.has_value())
         {
-            dvonlyCode.emplace(buildIngestorKernelCode(
-                _kernelCompiler, _kpackLoader, context, *dvonlyKernel, options, slotSignature));
+            dvonlyCode.emplace(codeFor(DVONLY_LAUNCH, *dvonlyKernel, slotSignature));
             dvonlyCode->setBlockSize(plan.blockThreads, 1, 1);
             dvonlyCode->setGridSize(plan.dvonlyGrid.x, plan.dvonlyGrid.y, plan.dvonlyGrid.z);
         }
@@ -2778,25 +2977,17 @@ public:
         std::optional<IngestorKernelCode> reduceCode;
         if(reduceKernel.has_value())
         {
-            reduceCode.emplace(buildIngestorKernelCode(_kernelCompiler,
-                                                       _kpackLoader,
-                                                       context,
-                                                       *reduceKernel,
-                                                       options,
-                                                       native::reduceSignature()));
+            reduceCode.emplace(codeFor(REDUCE_LAUNCH, *reduceKernel, native::reduceSignature()));
             reduceCode->setBlockSize(native::REDUCE_THREADS, 1, 1);
             reduceCode->setGridSize(plan.reduceGrid.x, plan.reduceGrid.y, 1);
         }
         std::optional<IngestorKernelCode> tailzeroCode;
         if(tailzeroKernel.has_value())
         {
-            tailzeroCode.emplace(buildIngestorKernelCode(_kernelCompiler,
-                                                         _kpackLoader,
-                                                         context,
-                                                         *tailzeroKernel,
-                                                         options,
-                                                         plan.u2 ? native::tailzeroHvSignature()
-                                                                 : native::tailzeroSignature()));
+            tailzeroCode.emplace(
+                codeFor(TAILZERO_LAUNCH,
+                        *tailzeroKernel,
+                        plan.u2 ? native::tailzeroHvSignature() : native::tailzeroSignature()));
             tailzeroCode->setBlockSize(native::TAILZERO_THREADS, 1, 1);
             tailzeroCode->setGridSize(plan.tailzeroGrid.x, plan.tailzeroGrid.y, 1);
         }
@@ -2807,6 +2998,7 @@ public:
                                                             std::move(tailzeroCode));
     }
 
+public:
     void launch(const Handle& handle,
                 const PreparedDispatch& prepared,
                 const hipdnnPluginDeviceBuffer_t* deviceBuffers,
@@ -2997,20 +3189,21 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(DKDV_KERNEL_MATCHER_SYMBOL),
               &flydslSdpaBwdSplitKernelMatches<Slot::DKDV>);
     scope.add(std::string(DQ_KERNEL_MATCHER_SYMBOL), &flydslSdpaBwdSplitKernelMatches<Slot::DQ>);
-    scope.add(std::string(PREP_DISPATCH_SYMBOL), &flydslSdpaBwdSplitDispatchHandler<Slot::PREP>());
-    scope.add(std::string(DKDV_DISPATCH_SYMBOL), &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV>());
+    const auto addDispatch = [&scope](std::string_view symbol, const auto& handler) {
+        scope.add(std::string(symbol), &handler);
+        scope.add(handler.savedDispatchSymbol(), &handler);
+    };
+    addDispatch(PREP_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::PREP>());
+    addDispatch(DKDV_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DKDV>());
     static const HipMlopsKernelCompiler c2Compiler;
     static const compilation::KpackKernelLoader c2Loader(flydslSdpaBwdSplitKpackModuleCache());
     static const FlydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, true> c2Handler(
         c2Compiler, c2Loader);
-    scope.add("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch", &c2Handler);
-    scope.add(std::string(DQ_DISPATCH_SYMBOL), &flydslSdpaBwdSplitDispatchHandler<Slot::DQ>());
-    scope.add(std::string(DQ_REDUCE_DISPATCH_SYMBOL),
-              &flydslSdpaBwdSplitDispatchHandler<Slot::DQ, true>());
-    scope.add(std::string(DKDV_U2_DISPATCH_SYMBOL),
-              &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, true>());
-    scope.add(std::string(DQ_U2_DISPATCH_SYMBOL),
-              &flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, true>());
+    addDispatch("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch", c2Handler);
+    addDispatch(DQ_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DQ>());
+    addDispatch(DQ_REDUCE_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DQ, true>());
+    addDispatch(DKDV_U2_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, true>());
+    addDispatch(DQ_U2_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, true>());
 }
 
 FlydslSdpaBwdSplitLaunchDump describeFlydslSdpaBwdSplitLaunchForTesting(

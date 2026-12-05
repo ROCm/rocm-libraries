@@ -11,9 +11,11 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 
 /// @file IngestorPlanPayload.hpp
 /// The format constants of a saved ingestor plan, and the in-memory form of its contents.
@@ -30,11 +32,11 @@ inline constexpr std::array<uint8_t, 4> INGESTOR_PLAN_MARKER = {0x48, 0x4B, 0x49
 /// The format version this provider writes. It reads the same major and any minor up to
 /// this one. The rule for a new format version is in ingestor_plan.fbs.
 inline constexpr uint16_t INGESTOR_PLAN_FORMAT_MAJOR = 1;
-inline constexpr uint16_t INGESTOR_PLAN_FORMAT_MINOR = 0;
+inline constexpr uint16_t INGESTOR_PLAN_FORMAT_MINOR = 1;
 
 /// The SHA-256 of ingestor_plan.fbs, with LF line ends. Set it again after each schema edit.
 inline constexpr std::string_view INGESTOR_PLAN_SCHEMA_SHA256
-    = "65cc97481be3c66e98f5bcf6e1e6d36ca62db83b52b2ce863185fa8abcef129a";
+    = "8218e4e9a7e62c2baa663a1badb09577cc2d3dc2341349fd10727338e9530563";
 
 /// The header size this provider writes. A reader accepts a larger header that keeps the
 /// alignment rule.
@@ -61,6 +63,7 @@ using IngestorPlanDigest = std::array<uint8_t, INGESTOR_PLAN_DIGEST_SIZE>;
 enum class IngestorPlanKind : uint16_t
 {
     SINGLE_KERNEL_PLAN = 1, ///< One selected kernel and one dispatch handler.
+    SLOT_PROGRAM = 2, ///< Ordered selected kernels with a shared workspace region.
 };
 
 /// The contents of a saved single-kernel plan.
@@ -85,6 +88,26 @@ struct IngestorPlanPayload
     std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument> recordedSignature;
     std::vector<uint8_t> codeObject;
     /// The version of the provider that saved the plan. Diagnostic only: it never gates a load.
+    std::string providerVersion;
+};
+
+struct SlotStagePayload
+{
+    std::string name;
+    hipdnn_plugin_sdk::ingestor::DescriptorId kernelId{};
+    hipdnn_plugin_sdk::ingestor::SavedLaunchInputs dispatch;
+    uint64_t scratchBytes = 0;
+    // Empty name denotes a single-launch descriptor. An absent optional launch was
+    // not prepared for this graph and must not be loaded during restore.
+    std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::SavedKernelCode>> launches;
+};
+
+struct SlotProgramPayload
+{
+    std::vector<uint8_t> graph;
+    uint64_t alignedSharedBytes = 0;
+    uint64_t workspaceBytes = 0;
+    std::vector<SlotStagePayload> stages;
     std::string providerVersion;
 };
 

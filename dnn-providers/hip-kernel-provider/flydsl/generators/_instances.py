@@ -7357,8 +7357,6 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
             continue
         instance = _sdpa_bwd_rdna_row(kind, SDPA_BWD_GFX1250_TARGET, row)
         knobs = instance.knobs
-        if knobs.get("u2", "auto") != "auto" or knobs.get("bias_f32") == 1:
-            continue
         tile = knobs["head_dim"]
         geometry = {}
         if instance.dtype == "fp32" and kind == "dkdv":
@@ -7396,7 +7394,10 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 block_threads=32 * waves,
                 bias_stage_resolved="direct" if knobs["has_bias"] else "na",
             )
-        instances.append(replace(instance, knobs={**knobs, **geometry, "grid": grid}))
+        row_grid = "kvblocks_by_vheads_by_seqs" if knobs.get("u2") == "dv" else grid
+        instances.append(
+            replace(instance, knobs={**knobs, **geometry, "grid": row_grid})
+        )
     # The corpus has plain/causal widths above 384. Use the 256 schedule
     # at a 512 capacity; the generator checks actual LDS and launch geometry.
     instances.extend(

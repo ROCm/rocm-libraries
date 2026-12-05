@@ -121,13 +121,15 @@ public:
                          Timer timer = {},
                          RecordFn record = {},
                          std::string benchmarkId = {},
-                         std::string deviceIdentity = {})
+                         std::string deviceIdentity = {},
+                         std::shared_ptr<const std::vector<uint8_t>> savedGraph = {})
         : _slots(std::move(slots))
         , _alignedSharedBytes(alignedSharedBytes)
         , _timer(std::move(timer))
         , _record(std::move(record))
         , _benchmarkId(std::move(benchmarkId))
         , _deviceIdentity(std::move(deviceIdentity))
+        , _savedGraph(std::move(savedGraph))
     {
         if(_slots.empty())
         {
@@ -171,6 +173,11 @@ public:
             served = resolveServed(Launch{&handle, deviceBuffers, numDeviceBuffers, workspace});
         }
         served->execute(handle, deviceBuffers, numDeviceBuffers, workspace);
+    }
+
+    const SlotProgramPlan<THandle>* servedProgram() const
+    {
+        return _served.load(std::memory_order_acquire);
     }
 
 private:
@@ -225,7 +232,7 @@ private:
         {
             stages.push_back({_slots[slot].name, _slots[slot].kernels[picks[slot]].plan});
         }
-        return std::make_shared<const Program>(std::move(stages), _alignedSharedBytes);
+        return std::make_shared<const Program>(std::move(stages), _alignedSharedBytes, _savedGraph);
     }
 
     /// The composite id of @p picks, as an enumerated candidate names it.
@@ -521,6 +528,7 @@ private:
     RecordFn _record;
     std::string _benchmarkId;
     std::string _deviceIdentity;
+    std::shared_ptr<const std::vector<uint8_t>> _savedGraph;
     mutable std::shared_ptr<const Program> _servedOwner;
     mutable std::atomic<const Program*> _served{nullptr};
     mutable std::mutex _mutex;

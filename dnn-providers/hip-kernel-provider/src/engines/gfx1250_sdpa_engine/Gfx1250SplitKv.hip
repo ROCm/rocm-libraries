@@ -413,10 +413,10 @@ __global__ __launch_bounds__(32 * W) void segments(Forward p, Buffers t) {
     segments_impl<BF, W, Direct, Aligned, false, D, Masked>(p, t, shared);
 }
 
-template<bool BF, int W, bool Direct>
+template<bool BF, int W, bool Direct, int D>
 __global__ __launch_bounds__(32 * W) void paged_segments(PagedForward p, PagedBuffers t) {
-    __shared__ WaveLds<HEAD_DIM> shared[W];
-    segments_impl<BF, W, Direct, false, true, HEAD_DIM>(p.base, t.base, shared, &p, &t);
+    __shared__ WaveLds<D> shared[W];
+    segments_impl<BF, W, Direct, false, true, D>(p.base, t.base, shared, &p, &t);
 }
 
 // Four rows per workgroup, one wave per row. Each lane reads one split's
@@ -489,19 +489,19 @@ hipError_t launch_dense(Forward p, Buffers t, hipStream_t stream) {
     return launch<BF, D, false, false>(p, t, stream);
 }
 
-template<bool BF> hipError_t launch_paged(const PagedForward& shape, const PagedBuffers& buffers,
-                                         hipStream_t stream) {
+template<bool BF, int D>
+hipError_t launch_paged(const PagedForward& shape, const PagedBuffers& buffers, hipStream_t stream) {
     constexpr int W = 4;
     const Forward& p = shape.base;
     const dim3 grid((p.heads / p.kv_heads * p.sq + R - 1) / R, p.batch * p.kv_heads, p.splits);
     if (p.splits == 1) {
-        paged_segments<BF, W, true><<<grid, 32 * W, 0, stream>>>(shape, buffers);
+        paged_segments<BF, W, true, D><<<grid, 32 * W, 0, stream>>>(shape, buffers);
         return hipGetLastError();
     }
-    paged_segments<BF, W, false><<<grid, 32 * W, 0, stream>>>(shape, buffers);
+    paged_segments<BF, W, false, D><<<grid, 32 * W, 0, stream>>>(shape, buffers);
     if (auto status = hipGetLastError(); status != hipSuccess) return status;
     const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
-    merge<BF, HEAD_DIM><<<(nrows + 3) / 4, 128, 0, stream>>>(p, buffers.base);
+    merge<BF, D><<<(nrows + 3) / 4, 128, 0, stream>>>(p, buffers.base);
     return hipGetLastError();
 }
 } // namespace
@@ -524,7 +524,18 @@ hipError_t launchForward(bool bf16, const Forward& shape, const Buffers& buffers
 
 hipError_t launchPagedForward(bool bf16, const PagedForward& shape, const PagedBuffers& buffers,
                               hipStream_t stream) {
-    return bf16 ? launch_paged<true>(shape, buffers, stream)
-                : launch_paged<false>(shape, buffers, stream);
+    switch (shape.base.dim) {
+    case 64:
+        return bf16 ? launch_paged<true, 64>(shape, buffers, stream)
+                    : launch_paged<false, 64>(shape, buffers, stream);
+    case HEAD_DIM:
+        return bf16 ? launch_paged<true, HEAD_DIM>(shape, buffers, stream)
+                    : launch_paged<false, HEAD_DIM>(shape, buffers, stream);
+    case 256:
+        return bf16 ? launch_paged<true, 256>(shape, buffers, stream)
+                    : launch_paged<false, 256>(shape, buffers, stream);
+    default:
+        return hipErrorInvalidValue;
+    }
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv

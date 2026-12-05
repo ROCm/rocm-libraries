@@ -100,16 +100,16 @@ def _is_dvonly(record: dict) -> bool:
     return record["knobs"].get("u2") == "dv"
 
 
-def _dvonly_of(manifest: dict, record: dict) -> dict | None:
-    """The dV-only record of the ``u2=dk`` row @p record: the manifest's row whose Spec equals its own apart from ``u2``."""
+def _dvonly_of(manifest: dict, record: dict, spec_field: str) -> dict | None:
+    """The dV-only record whose Spec equals the dK-only row's apart from ``u2``."""
     if record["knobs"].get("u2") != "dk":
         return None
-    wanted = replace(Spec.parse(record["spec"]), u2="dv")
+    wanted = replace(Spec.parse(record[spec_field]), u2="dv")
     return next(
         (
             other
             for other in manifest["instances"]
-            if _is_dvonly(other) and Spec.parse(other["spec"]) == wanted
+            if _is_dvonly(other) and Spec.parse(other[spec_field]) == wanted
         ),
         None,
     )
@@ -151,7 +151,7 @@ def _launches_companions(companions: list[dict], record: dict) -> bool:
 
 
 def _launch_problems(
-    where, name, document, record, manifest, want_dir, main_launch
+    where, name, document, record, manifest, want_dir, main_launch, spec_field
 ) -> list[str]:
     """What is wrong with the ``sources`` UKD @p document of the manifest row @p record."""
     provenance = document.get("provenance", {})
@@ -180,7 +180,7 @@ def _launch_problems(
         # No standalone reduce object: the reduce is a second kernel of the row's own object.
         wanted[REDUCE_ROLE] = (record["file"], record["sha256"], reduce_symbol)
     if record["knobs"].get("u2") == "dk":
-        dvonly = _dvonly_of(manifest, record)
+        dvonly = _dvonly_of(manifest, record, spec_field)
         if dvonly is None:
             return [f"{where}: {name} has no dV-only row (u2=dv) in the manifest"]
         wanted[DVONLY_ROLE] = (dvonly["file"], dvonly["sha256"], dvonly["symbol"])
@@ -256,6 +256,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
             if not families.covers(target, arch):
                 continue
             served += 1
+            spec_field = "donor_spec" if is_gfx1250_bwd(op, target) else "spec"
             folder = out_root / arch / content_dir.name / op / target
             shipped = {}
             shipped_ids = set()
@@ -314,6 +315,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                         manifest,
                         want_dir,
                         LAUNCH_NAME[op],
+                        spec_field,
                     )
                     continue
                 if (
@@ -323,7 +325,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                         in (2, 6, 7, 9)
                     )
                     or _launches_companions(manifest.get("companions", []), record)
-                    or _dvonly_of(manifest, record)
+                    or _dvonly_of(manifest, record, spec_field)
                 ):
                     problems.append(
                         f"{where}: {name} launches companion objects "

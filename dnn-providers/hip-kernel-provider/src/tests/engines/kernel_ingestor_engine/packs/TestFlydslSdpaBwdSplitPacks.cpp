@@ -27,10 +27,11 @@
 #include <nlohmann/json.hpp>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNoSerialization.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
@@ -622,8 +623,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     else
                     {
-                        EXPECT_EQ(floorLabel, guarded != 0 && guarded != 5 ? "tail"
-                                             : headDim == 512 ? "384" : "g1");
+                        EXPECT_EQ(floorLabel,
+                                  guarded != 0 && guarded != 5 ? "tail"
+                                  : headDim == 512             ? "384"
+                                                               : "g1");
                         const auto waves = integer("num_waves");
                         EXPECT_TRUE(waves == 4 || waves == 8 || waves == 16);
                         EXPECT_EQ(integer("block_threads"), 32 * waves);
@@ -636,15 +639,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     {
                         ASSERT_EQ(kernel.sources.count("producer"), 1U);
                         ASSERT_EQ(kernel.sources.count("merge"), 1U);
-                        EXPECT_EQ(kernel.sources.at("producer").symbol, "fmha_bwd_dkdv_c2_gfx1250_kernel_0");
+                        EXPECT_EQ(kernel.sources.at("producer").symbol,
+                                  "fmha_bwd_dkdv_c2_gfx1250_kernel_0");
                         EXPECT_EQ(kernel.sources.at("merge").symbol, "fmha_bwd_c2_merge_gfx1250");
                     }
                     else
                     {
-                        const auto& primary = slotName == "dq" ? kernel.sources.at(DQ_LAUNCH)
-                                                               : kernel.source;
+                        const auto& primary
+                            = slotName == "dq" ? kernel.sources.at(DQ_LAUNCH) : kernel.source;
                         const auto symbol = "fmha_bwd_" + slotName + (dtype == "fp32" ? "_f32" : "")
-                                            + (slotName == "prep" ? "_gfx11" : "_gfx1250") + "_kernel_0";
+                                            + (slotName == "prep" ? "_gfx11" : "_gfx1250")
+                                            + "_kernel_0";
                         EXPECT_EQ(primary.symbol, symbol);
                     }
                 }
@@ -671,7 +676,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                         const auto policy = guardedSchedule(kernel);
                         if(concrete && (policy == 2 || policy == 6 || policy == 7))
                         {
-                            EXPECT_EQ(packDispatch, "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
+                            EXPECT_EQ(packDispatch,
+                                      "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
                             EXPECT_EQ(kernel.sources.size(), 2U);
                         }
                         else
@@ -1004,8 +1010,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
     const auto tailzeroHv = expand(
         {{"global_buffer", 8, 5}, {"by_value", 4, 8}, {"by_value", 8, 9}, {"by_value", 4, 1}});
 
-    const auto reduce
-        = expand({{"global_buffer", 8, 2}, {"by_value", 4, 6}, {"by_value", 8, 6}});
+    const auto reduce = expand({{"global_buffer", 8, 2}, {"by_value", 4, 6}, {"by_value", 8, 6}});
 
     const auto offsetsOf = [](const Signature& slots) {
         std::vector<uint32_t> offsets;
@@ -1073,8 +1078,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                     {
                         ASSERT_EQ(kernel.sources.count("producer"), 1U) << kernel.name;
                         ASSERT_EQ(kernel.sources.count("merge"), 1U) << kernel.name;
-                        expectSignature(kernel.name + " producer", kernel.sources.at("producer"), c2Producer);
-                        expectSignature(kernel.name + " merge", kernel.sources.at("merge"), c2Merge);
+                        expectSignature(
+                            kernel.name + " producer", kernel.sources.at("producer"), c2Producer);
+                        expectSignature(
+                            kernel.name + " merge", kernel.sources.at("merge"), c2Merge);
                         continue;
                     }
                     // A dkdv row of V heads of its own: the dK-only and dV-only launches take
@@ -1688,19 +1695,22 @@ void expectGfx1250ProbeMatches(const std::array<std::vector<KernelDefinition>, 3
     for(const char* dtype : {"bf16", "f16", "fp32"})
     {
         check(dtype, {"causal with dropout", 64, {64, 64, 64}, "none", "aligned", "causal", "1"});
-        check(dtype, {"aligned bias and dBias", 64, {64, 64, 64}, "same", "aligned", "none", "0", "1"});
+        check(dtype,
+              {"aligned bias and dBias", 64, {64, 64, 64}, "same", "aligned", "none", "0", "1"});
         check(dtype, {"last donor width", 256, {256, 256, 256}});
         check(dtype, {"exclusive wide floor", 384, {0, 0, 0}});
         check(dtype, {"above wide floor", 392, {512, 512, 512}});
         check(dtype, {"wide causal", 512, {512, 512, 512}, "none", "aligned", "causal"});
-        check(dtype, {"wide causal with dropout", 512, {512, 0, 0}, "none", "aligned", "causal", "1"});
+        check(dtype,
+              {"wide causal with dropout", 512, {512, 0, 0}, "none", "aligned", "causal", "1"});
         check(dtype, {"wide bias", 512, {512, 0, 0}, "same"});
     }
     for(const char* dtype : {"bf16", "f16"})
     {
         check(dtype, {"unaligned bias", 64, {64, 64, 64}, "same", "unaligned"});
         check(dtype, {"f32 bias", 64, {64, 0, 0}, "f32"});
-        check(dtype, {"independent V heads", 64, {64, 0, 0}, "none", "aligned", "none", "0", "0", "2"});
+        check(dtype,
+              {"independent V heads", 64, {64, 0, 0}, "none", "aligned", "none", "0", "0", "2"});
     }
 }
 
@@ -2094,11 +2104,19 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-// Pins that neither engine advertises or performs plan saving. Remove or invert when RFC 0021
-// slot-program saving lands (split) or the merged dispatch handler implements save/restore.
-TEST_F(TestFlydslSdpaBwdSplitPacks, RefusesPlanSerialization)
+TEST_F(TestFlydslSdpaBwdSplitPacks, AdvertisesSerializationForAllSlots)
 {
-    expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+    const auto& set = loadedSet(ENGINE_NAME);
+    ASSERT_TRUE(supportsExecutionPlanSerialization(set));
+    const auto notes = engineWithComputedBehaviorNotes(set).behaviorNotes;
+    EXPECT_NE(std::find(notes.begin(),
+                        notes.end(),
+                        HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION),
+              notes.end());
+
+    auto incomplete = set;
+    incomplete.slots.back().packs.clear();
+    EXPECT_FALSE(supportsExecutionPlanSerialization(incomplete));
 }
 
 } // namespace

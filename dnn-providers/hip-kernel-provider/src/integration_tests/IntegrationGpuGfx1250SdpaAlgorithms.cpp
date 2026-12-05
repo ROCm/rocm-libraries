@@ -10,7 +10,9 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -151,7 +153,7 @@ protected:
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     }
 
-    void compareWithReference(VerificationRun& run, Graph& graph)
+    void compareWithReference(VerificationRun& run, const Graph& graph)
     {
         auto [serializedGraph, error] = graph.to_binary();
         ASSERT_TRUE(error.is_good()) << error.get_message();
@@ -168,8 +170,12 @@ protected:
 
     void verifyEagerAndReplay(Graph& graph,
                               GraphVerificationContext& context,
-                              int64_t fallbackWorkspace = 0)
+                              int64_t fallbackWorkspace = 0,
+                              const Graph* referenceGraph = nullptr,
+                              hipdnnHandle_t executionHandle = nullptr)
     {
+        const auto& reference = referenceGraph == nullptr ? graph : *referenceGraph;
+        const auto handle = executionHandle == nullptr ? _handle : executionHandle;
         int64_t bytes = -1;
         auto result = graph.get_workspace_size(bytes);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -188,15 +194,15 @@ protected:
         auto pack = run.gpuBundle.toDeviceVariantPack();
         {
             SCOPED_TRACE("eager execute");
-            result = graph.execute(_handle, pack, workspace.get());
+            result = graph.execute(handle, pack, workspace.get());
             ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
             ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
-            ASSERT_NO_FATAL_FAILURE(compareWithReference(run, graph));
+            ASSERT_NO_FATAL_FAILURE(compareWithReference(run, reference));
         }
 
         CapturedGraph capture;
         ASSERT_EQ(hipStreamBeginCapture(stream(), hipStreamCaptureModeThreadLocal), hipSuccess);
-        result = graph.execute(_handle, pack, workspace.get());
+        result = graph.execute(handle, pack, workspace.get());
         // End the capture even if submitting the pinned plan failed.
         const auto endStatus = hipStreamEndCapture(stream(), &capture.graph);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -208,13 +214,13 @@ protected:
         for(const auto seed : {71u, 113u})
         {
             SCOPED_TRACE(::testing::Message() << "capture replay, seed " << seed);
-            initializeBundle(graph, run.cpuBundle, seed);
-            initializeBundle(graph, run.gpuBundle, seed);
+            initializeBundle(reference, run.cpuBundle, seed);
+            initializeBundle(reference, run.gpuBundle, seed);
             run.gpuBundle.sentinelFillOutputTensors();
             ASSERT_TRUE(run.gpuBundle.toDeviceVariantPack() == pack);
             ASSERT_EQ(hipGraphLaunch(capture.executable, stream()), hipSuccess);
             ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
-            ASSERT_NO_FATAL_FAILURE(compareWithReference(run, graph));
+            ASSERT_NO_FATAL_FAILURE(compareWithReference(run, reference));
         }
     }
 };
@@ -290,29 +296,42 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, DenseDecodeUsesIntermediateSplitsUnderC
 
 class IntegrationGpuGfx1250SdpaPagedSplitKv : public NativeSdpaVerification
 {
+protected:
+    void verifyPagedLargeValues(int64_t width, int32_t queryRows);
 };
 
-TEST_P(IntegrationGpuGfx1250SdpaPagedSplitKv, LargeFiniteValuesRemainExactAcrossSplits)
+void IntegrationGpuGfx1250SdpaPagedSplitKv::verifyPagedLargeValues(int64_t width, int32_t queryRows)
 {
     constexpr auto DTYPE = DataType::BFLOAT16;
     constexpr int32_t KV = 4096;
     constexpr int32_t PAGE = 32;
     constexpr int32_t PAGES = KV / PAGE;
-    constexpr int64_t D = 128;
+    const auto D = width;
     constexpr uint16_t VALUE = (127 + 117) << 7; // BF16 bits for 2^117
     constexpr int64_t TABLE_UID = 7, Q_LEN_UID = 8, KV_LEN_UID = 9;
-    const std::vector<int64_t> qDims{1, 1, 1, D};
+    const std::vector<int64_t> qDims{1, 1, queryRows, D};
     const std::vector<int64_t> cacheDims{PAGES, 1, PAGE, D};
-    Workspace qBuffer(D * sizeof(uint16_t)), oBuffer(D * sizeof(uint16_t));
-    Workspace kBuffer(KV * D * sizeof(uint16_t)), vBuffer(KV * D * sizeof(uint16_t));
-    Workspace tableBuffer(PAGES * sizeof(int32_t)), statsBuffer(sizeof(float));
+    const auto outputElements = static_cast<size_t>(queryRows * D);
+    const auto statsElements = static_cast<size_t>(queryRows);
+    const auto cacheElements = static_cast<size_t>(KV * D);
+    const auto outputBytes = outputElements * sizeof(uint16_t);
+    const auto statsBytes = statsElements * sizeof(float);
+    Workspace qBuffer(outputBytes), oBuffer(outputBytes);
+    const auto cacheBytes = cacheElements * sizeof(uint16_t);
+    Workspace kBuffer(cacheBytes), vBuffer(cacheBytes);
+    Workspace tableBuffer(PAGES * sizeof(int32_t)), statsBuffer(statsBytes);
     Workspace qLengthBuffer(sizeof(int32_t)), kvLengthBuffer(sizeof(int32_t));
-    const std::vector<uint16_t> values(KV * D, VALUE);
+    std::vector<uint16_t> values(cacheElements);
+    for(size_t i = 0; i < cacheElements; ++i)
+    {
+        values[i]
+            = i % static_cast<size_t>(D) < static_cast<size_t>(D / 2) ? VALUE : VALUE - (1 << 7);
+    }
     std::vector<int32_t> pages(PAGES);
     std::iota(pages.begin(), pages.end(), 0);
-    const int32_t qLength = 1;
-    ASSERT_EQ(hipMemset(qBuffer.get(), 0, D * sizeof(uint16_t)), hipSuccess);
-    ASSERT_EQ(hipMemset(kBuffer.get(), 0, KV * D * sizeof(uint16_t)), hipSuccess);
+    const int32_t qLength = queryRows == 1 ? 1 : queryRows - 3;
+    ASSERT_EQ(hipMemset(qBuffer.get(), 0, outputBytes), hipSuccess);
+    ASSERT_EQ(hipMemset(kBuffer.get(), 0, cacheBytes), hipSuccess);
     ASSERT_EQ(
         hipMemcpy(
             vBuffer.get(), values.data(), values.size() * sizeof(uint16_t), hipMemcpyHostToDevice),
@@ -323,7 +342,8 @@ TEST_P(IntegrationGpuGfx1250SdpaPagedSplitKv, LargeFiniteValuesRemainExactAcross
         hipSuccess);
     ASSERT_EQ(hipMemcpy(kvLengthBuffer.get(), &KV, sizeof(KV), hipMemcpyHostToDevice), hipSuccess);
 
-    for(const int64_t cap : {0, 1040, 8320})
+    const int64_t splitBytes = queryRows * (width + 2) * static_cast<int64_t>(sizeof(float));
+    for(const int64_t cap : {int64_t{0}, 2 * splitBytes, 16 * splitBytes})
     {
         SCOPED_TRACE(cap);
         Graph graph;
@@ -349,7 +369,7 @@ TEST_P(IntegrationGpuGfx1250SdpaPagedSplitKv, LargeFiniteValuesRemainExactAcross
         o->set_uid(O_UID);
         stats->set_uid(STATS_UID);
         setOutput(o, DTYPE, qDims);
-        setOutput(stats, DataType::FLOAT, {1, 1, 1, 1});
+        setOutput(stats, DataType::FLOAT, {1, 1, queryRows, 1});
         ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, SPLIT_KV_ENGINE_NAME, cap));
 
         int64_t bytes = -1;
@@ -371,29 +391,48 @@ TEST_P(IntegrationGpuGfx1250SdpaPagedSplitKv, LargeFiniteValuesRemainExactAcross
             ASSERT_EQ(
                 hipMemcpy(qLengthBuffer.get(), &length, sizeof(length), hipMemcpyHostToDevice),
                 hipSuccess);
-            ASSERT_EQ(hipMemset(oBuffer.get(), 0xff, D * sizeof(uint16_t)), hipSuccess);
-            ASSERT_EQ(hipMemset(statsBuffer.get(), 0xff, sizeof(float)), hipSuccess);
+            ASSERT_EQ(hipMemset(oBuffer.get(), 0xff, outputBytes), hipSuccess);
+            ASSERT_EQ(hipMemset(statsBuffer.get(), 0xff, statsBytes), hipSuccess);
             result = graph.execute(_handle, pack, workspace.get());
             ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
             ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
-            std::vector<uint16_t> output(D);
-            float lse = 0;
-            ASSERT_EQ(
-                hipMemcpy(
-                    output.data(), oBuffer.get(), D * sizeof(uint16_t), hipMemcpyDeviceToHost),
-                hipSuccess);
-            ASSERT_EQ(hipMemcpy(&lse, statsBuffer.get(), sizeof(lse), hipMemcpyDeviceToHost),
+            std::vector<uint16_t> output(outputElements);
+            std::vector<float> lse(statsElements);
+            ASSERT_EQ(hipMemcpy(output.data(), oBuffer.get(), outputBytes, hipMemcpyDeviceToHost),
                       hipSuccess);
-            EXPECT_EQ(output, std::vector<uint16_t>(D, length != 0 ? VALUE : 0));
-            if(length != 0)
+            ASSERT_EQ(hipMemcpy(lse.data(), statsBuffer.get(), statsBytes, hipMemcpyDeviceToHost),
+                      hipSuccess);
+            for(int32_t row = 0; row < queryRows; ++row)
             {
-                EXPECT_NEAR(lse, std::log(static_cast<float>(KV)), 1e-6f);
-            }
-            else
-            {
-                EXPECT_TRUE(std::isinf(lse) && lse < 0);
+                const auto rowLse = lse[static_cast<size_t>(row)];
+                ASSERT_TRUE(std::equal(output.begin() + row * D,
+                                       output.begin() + (row + 1) * D,
+                                       values.begin(),
+                                       [active = row < length](uint16_t observed, uint16_t value) {
+                                           return observed == (active ? value : 0);
+                                       }))
+                    << "query row " << row;
+                if(row < length)
+                {
+                    EXPECT_NEAR(rowLse, std::log(static_cast<float>(KV - length + row + 1)), 2e-6f);
+                }
+                else
+                {
+                    EXPECT_TRUE(std::isinf(rowLse) && rowLse < 0);
+                }
             }
         }
+    }
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaPagedSplitKv, LargeFiniteValuesRemainExactAcrossSplits)
+{
+    for(const auto& [width, rows] :
+        std::array<std::pair<int64_t, int32_t>, 3>{{{128, 1}, {64, 64}, {256, 47}}})
+    {
+        SCOPED_TRACE(width);
+        SCOPED_TRACE(rows);
+        ASSERT_NO_FATAL_FAILURE(verifyPagedLargeValues(width, rows));
     }
 }
 
@@ -543,6 +582,225 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, AllGradientsMatchCpuThroughCapt
         = BATCH * QUERY_HEADS * SEQ_Q * sizeof(float) + alignof(float) - 1;
     ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context, DELTA_WORKSPACE));
 }
+
+#ifdef HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION
+using IntegrationGpuGfx1250SdpaTrainingPair = NativeSdpaVerification;
+
+TEST_P(IntegrationGpuGfx1250SdpaTrainingPair, SplitBackwardConsumesGeneralForwardSavedState)
+{
+    constexpr int64_t SQ = 17, SK = 67;
+    const std::vector<int64_t> qDims{1, 4, SQ, HEAD_DIM}, kDims{1, 2, SK, HEAD_DIM};
+    const std::vector<int64_t> statsDims{1, 4, SQ, 1}, biasDims{1, 1, SQ, SK};
+    for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const bool useBias : {false, true})
+        {
+            SCOPED_TRACE(::testing::Message()
+                         << "dtype=" << static_cast<int>(dtype) << ", float bias=" << useBias);
+            const std::vector<int64_t> vDims{1, useBias ? 2 : 1, SK, HEAD_DIM};
+            const auto tensor = [&](int64_t uid, const char* name, const auto& dims) {
+                return makeTensor(uid, name, dtype, dims);
+            };
+            const auto configure = [&](Graph& graph) {
+                graph.set_io_data_type(dtype)
+                    .set_intermediate_data_type(DataType::FLOAT)
+                    .set_compute_data_type(DataType::FLOAT);
+            };
+            Graph forward;
+            configure(forward);
+            SdpaAttributes fwdAttributes;
+            fwdAttributes.set_attn_scale(SCALE).set_generate_stats(true);
+            if(useBias)
+            {
+                fwdAttributes.set_bias(makeTensor(BIAS_UID, "Bias", DataType::FLOAT, biasDims));
+            }
+            auto [o, stats] = forward.sdpa(tensor(Q_UID, "Q", qDims),
+                                           tensor(K_UID, "K", kDims),
+                                           tensor(V_UID, "V", vDims),
+                                           fwdAttributes);
+            o->set_uid(O_UID);
+            stats->set_uid(STATS_UID);
+            setOutput(o, dtype, qDims);
+            setOutput(stats, DataType::FLOAT, statsDims);
+            ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(forward, "hipkernel:flydsl_sdpa_gfx1250"));
+            int64_t fwdBytes = -1;
+            ASSERT_TRUE(forward.get_workspace_size(fwdBytes).is_good());
+            ASSERT_GE(fwdBytes, 0);
+            Workspace fwdWorkspace(static_cast<size_t>(fwdBytes));
+            auto [referenceForward, saved] = forward.to_binary();
+            ASSERT_TRUE(saved.is_good()) << saved.get_message();
+            auto& forwardBinary = referenceForward;
+
+            Graph backward;
+            configure(backward);
+            SdpaBackwardAttributes bwdAttributes;
+            bwdAttributes.set_attn_scale(SCALE);
+            std::shared_ptr<TensorAttributes> dbias;
+            if(useBias)
+            {
+                dbias = makeTensor(DBIAS_UID, "dBias", DataType::FLOAT, biasDims);
+                setOutput(dbias, DataType::FLOAT, biasDims);
+                constexpr int64_t BIAS_ROW_STRIDE = (SK + 3) / 4 * 4;
+                dbias->set_stride({SQ * BIAS_ROW_STRIDE, SQ * BIAS_ROW_STRIDE, BIAS_ROW_STRIDE, 1});
+                bwdAttributes.set_bias(makeTensor(BIAS_UID, "Bias", DataType::FLOAT, biasDims))
+                    .set_dbias(dbias);
+            }
+            auto [dq, dk, dv]
+                = backward.sdpa_backward(tensor(Q_UID, "Q", qDims),
+                                         tensor(K_UID, "K", kDims),
+                                         tensor(V_UID, "V", vDims),
+                                         tensor(O_UID, "O", qDims),
+                                         tensor(DO_UID, "dO", qDims),
+                                         makeTensor(STATS_UID, "Stats", DataType::FLOAT, statsDims),
+                                         bwdAttributes);
+            setOutput(dq, dtype, qDims);
+            setOutput(dk, dtype, kDims);
+            setOutput(dv, dtype, vDims);
+            ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(backward, "hipkernel:flydsl_sdpa_bwd_split"));
+            int64_t bwdBytes = -1;
+            ASSERT_TRUE(backward.get_workspace_size(bwdBytes).is_good());
+            ASSERT_GT(bwdBytes, 0);
+            Workspace bwdWorkspace(static_cast<size_t>(bwdBytes));
+            GraphVerificationContext context(backward);
+            for(const auto& grad : {dq, dk, dv, dbias})
+            {
+                if(grad != nullptr)
+                {
+                    ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 3e-3f, 1e-2f));
+                }
+            }
+            VerificationRun run;
+            ASSERT_NO_FATAL_FAILURE(prepareVerification(context, 17, run));
+
+            const auto generateSavedState = [&](unsigned int seed) {
+                initializeBundle(backward, run.cpuBundle, seed);
+                initializeBundle(backward, run.gpuBundle, seed);
+                auto gpuPack = run.gpuBundle.toDeviceVariantPack();
+                auto cpuPack = run.cpuBundle.toHostVariantPack();
+                const auto forwardPack = [&](const auto& pack) {
+                    std::unordered_map<int64_t, void*> inputs;
+                    for(const auto uid : {Q_UID, K_UID, V_UID, O_UID, STATS_UID, BIAS_UID})
+                    {
+                        if(const auto it = pack.find(uid); it != pack.end())
+                        {
+                            inputs.emplace(uid, it->second);
+                        }
+                    }
+                    return inputs;
+                };
+                auto gpuForwardPack = forwardPack(gpuPack);
+                const auto result = forward.execute(_handle, gpuForwardPack, fwdWorkspace.get());
+                ASSERT_TRUE(result.is_good()) << result.get_message();
+                ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
+                executeCpuReferenceGraph(
+                    forwardBinary.data(), forwardBinary.size(), forwardPack(cpuPack));
+                for(const auto uid : {O_UID, STATS_UID})
+                {
+                    auto& actual = run.gpuBundle.getTensor(uid);
+                    auto& expected = run.cpuBundle.getTensor(uid);
+                    actual.markDeviceModified();
+                    auto checker = createAllCloseValidator(
+                        frontendToSdkDataType(uid == O_UID ? dtype : DataType::FLOAT),
+                        3e-3f,
+                        1e-2f);
+                    ASSERT_TRUE(checker->allClose(expected, actual)) << "saved UID " << uid;
+                    const auto bytes = actual.elementSpace() * actual.elementSize();
+                    ASSERT_EQ(expected.fillWithData(actual.rawHostData(), bytes), bytes);
+                }
+                run.gpuBundle.sentinelFillOutputTensors();
+                ASSERT_EQ(hipMemsetAsync(
+                              bwdWorkspace.get(), 0xa5, static_cast<size_t>(bwdBytes), stream()),
+                          hipSuccess);
+            };
+
+            ASSERT_NO_FATAL_FAILURE(generateSavedState(23));
+            auto pack = run.gpuBundle.toDeviceVariantPack();
+            ASSERT_TRUE(backward.execute(_handle, pack, bwdWorkspace.get()).is_good());
+            ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
+            ASSERT_NO_FATAL_FAILURE(compareWithReference(run, backward));
+            CapturedGraph capture;
+            ASSERT_EQ(hipStreamBeginCapture(stream(), hipStreamCaptureModeThreadLocal), hipSuccess);
+            const auto result = backward.execute(_handle, pack, bwdWorkspace.get());
+            const auto end = hipStreamEndCapture(stream(), &capture.graph);
+            ASSERT_TRUE(result.is_good()) << result.get_message();
+            ASSERT_EQ(end, hipSuccess);
+            ASSERT_EQ(hipGraphInstantiate(&capture.executable, capture.graph, nullptr, nullptr, 0),
+                      hipSuccess);
+            ASSERT_NO_FATAL_FAILURE(generateSavedState(47));
+            ASSERT_EQ(run.gpuBundle.toDeviceVariantPack(), pack);
+            ASSERT_EQ(hipGraphLaunch(capture.executable, stream()), hipSuccess);
+            ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
+            ASSERT_NO_FATAL_FAILURE(compareWithReference(run, backward));
+        }
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Native,
+                         IntegrationGpuGfx1250SdpaTrainingPair,
+                         ::testing::Values(WorkspaceMode::Default));
+#endif
+
+#ifdef HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION
+TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSharedWorkspace)
+{
+    if(GetParam() == WorkspaceMode::Zero)
+    {
+        GTEST_SKIP() << "FlyDSL split backward needs shared workspace";
+    }
+    constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
+    constexpr auto TYPE = DataType::FLOAT;
+    const std::vector<int64_t> qDims{1, 4, 17, HEAD_DIM}, kvDims{1, 2, 67, HEAD_DIM};
+    Graph source;
+    source.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(TYPE);
+    auto [dq, dk, dv] = source.sdpa_backward(makeTensor(Q_UID, "Q", TYPE, qDims),
+                                             makeTensor(K_UID, "K", TYPE, kvDims),
+                                             makeTensor(V_UID, "V", TYPE, kvDims),
+                                             makeTensor(O_UID, "O", TYPE, qDims),
+                                             makeTensor(DO_UID, "dO", TYPE, qDims),
+                                             makeTensor(STATS_UID, "Stats", TYPE, {1, 4, 17, 1}),
+                                             SdpaBackwardAttributes().set_attn_scale(SCALE));
+    setOutput(dq, TYPE, qDims);
+    setOutput(dk, TYPE, kvDims);
+    setOutput(dv, TYPE, kvDims);
+    ASSERT_TRUE(source.validate().is_good());
+    ASSERT_TRUE(source.build_operation_graph(_handle).is_good());
+    std::vector<int64_t> ranked;
+    ASSERT_TRUE(source.get_ranked_engine_ids(ranked).is_good());
+    const auto engine = engineNameToId(ENGINE);
+    ASSERT_NE(std::find(ranked.begin(), ranked.end(), engine), ranked.end());
+    ASSERT_TRUE(source.create_execution_plan_ext(engine, {}).is_good());
+    ASSERT_TRUE(source.check_support().is_good());
+    ASSERT_TRUE(source.build_plans().is_good());
+    int64_t workspace = 0;
+    ASSERT_TRUE(source.get_workspace_size(workspace).is_good());
+    ASSERT_GT(workspace, 0);
+
+    GraphVerificationContext context(source);
+    for(const auto& grad : {dq, dk, dv})
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 2e-4f));
+    }
+    for(const bool planOnly : {false, true})
+    {
+        SCOPED_TRACE(planOnly ? "plan only" : "graph and plan");
+        auto [bytes, saved] = planOnly ? source.to_compiled_plan_binary() : source.to_binary();
+        ASSERT_TRUE(saved.is_good()) << saved.get_message();
+        hipdnnHandle_t handle = nullptr;
+        ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
+        const std::unique_ptr<std::remove_pointer_t<hipdnnHandle_t>, decltype(&hipdnnDestroy)>
+            fresh(handle, hipdnnDestroy);
+        ASSERT_EQ(hipdnnSetStream(handle, stream()), HIPDNN_STATUS_SUCCESS);
+        Graph restored;
+        auto loaded = planOnly ? restored.from_compiled_plan_binary(handle, bytes)
+                               : restored.from_binary(handle, bytes);
+        ASSERT_TRUE(loaded.is_good()) << loaded.get_message();
+        int64_t size = 0;
+        ASSERT_TRUE(restored.get_workspace_size(size).is_good());
+        ASSERT_EQ(size, workspace);
+        ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(restored, context, 0, &source, handle));
+    }
+}
+#endif
 
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, ScalarBiasGradientMatchesCpuThroughCapture)
 {

@@ -85,6 +85,10 @@ if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS AND HIPDNN_ENABLE_SDPA)
     target_sources(hip_kernel_provider_integration_tests PRIVATE
         IntegrationGpuGfx1250SdpaAlgorithms.cpp
     )
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR AND HIPKERNELPROVIDER_FLYDSL_ACTIVE)
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION=1)
+    endif()
 endif()
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # The attention knob suites: each a source and the comma-separated engines it pins. A
@@ -178,14 +182,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             kernel_ingestor_engine/IntegrationGpuFlydslSdpaFrontendFeatures.cpp
         )
     endif()
-    # The architectures the FlyDSL SDPA forward engines have objects for: the content list,
-    # not GPU_TARGETS, so the frontend lane skips exactly the architectures FlyDSL ships no
-    # SDPA objects for (FlydslSdpaFrontendGraphs.hpp, flydslSdpaServes). Empty without content.
+    # This shared forward feature lane targets the RDNA/CDNA packs, not the dedicated gfx1250
+    # suite. The concrete gfx1250 RDNA decode objects alone do not cover the lane's cases.
     set(_flydsl_sdpa_archs "")
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         foreach(_flydsl_op sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_cdna sdpa_cdna_decode)
             list(APPEND _flydsl_sdpa_archs ${HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_${_flydsl_op}})
         endforeach()
+        list(REMOVE_ITEM _flydsl_sdpa_archs gfx1250)
         list(REMOVE_DUPLICATES _flydsl_sdpa_archs)
     endif()
     string(REPLACE ";" "," _flydsl_sdpa_archs "${_flydsl_sdpa_archs}")

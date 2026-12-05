@@ -13,9 +13,12 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SlotProgramBenchmark.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/RestoredIngestorPlan.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
+#include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 #include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 #include "version.h"
@@ -119,6 +122,54 @@ serialization::IngestorPlanPayload captureIngestorPlan(const hipdnn_plugin_sdk::
     payload.codeObject = std::move(code.bytes);
     payload.providerVersion = HIP_KERNEL_PROVIDER_VERSION_STRING;
     return payload;
+}
+
+serialization::EncodedIngestorPlan saveIngestorPlan(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                                                    const Handle& handle)
+{
+    namespace sdk = hipdnn_plugin_sdk::ingestor;
+    auto* program = dynamic_cast<const sdk::SlotProgramPlan<Handle>*>(&plan);
+    if(const auto* benchmark = dynamic_cast<const sdk::SlotProgramBenchmark<Handle>*>(&plan))
+    {
+        program = benchmark->servedProgram();
+        if(program == nullptr)
+        {
+            serialization::refuseIngestorPlanSave(
+                IngestorPlanRefusal::INCOMPATIBLE,
+                "the slot program has not chosen a kernel in every slot; execute it once, "
+                "or build it with benchmarking off, then save");
+        }
+    }
+    if(program == nullptr)
+    {
+        return serialization::encodeIngestorPlanToBuffer(captureIngestorPlan(plan, handle));
+    }
+    if(!program->savedGraph())
+    {
+        refuseNonIngestorPlanSave();
+    }
+
+    serialization::SlotProgramPayload payload;
+    payload.graph = *program->savedGraph();
+    payload.alignedSharedBytes = program->alignedSharedBytes();
+    // A benchmark plan may have reserved more scratch than its selected slots need.
+    // Keep its advertised workspace so a restored plan preserves the frontend contract.
+    payload.workspaceBytes = plan.getWorkspaceSize(handle);
+    payload.providerVersion = HIP_KERNEL_PROVIDER_VERSION_STRING;
+    payload.stages.reserve(program->stages().size());
+    for(const auto& stage : program->stages())
+    {
+        const auto* dispatch
+            = dynamic_cast<const ISlottedDispatchSerialization*>(&stage.plan->handler());
+        if(dispatch == nullptr || dispatch->savedSlotName() != stage.slot)
+        {
+            serialization::refuseIngestorPlanSave(IngestorPlanRefusal::INCOMPATIBLE,
+                                                  "unsupported saved slot '" + stage.slot + "'");
+        }
+        payload.stages.push_back(dispatch->captureSlot(
+            stage.plan->kernel(), stage.plan->prepared(), stage.plan->scratchBytes()));
+    }
+    return serialization::encodeSlotProgram(std::move(payload));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
