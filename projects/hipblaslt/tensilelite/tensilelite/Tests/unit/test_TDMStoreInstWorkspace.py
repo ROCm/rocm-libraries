@@ -113,21 +113,26 @@ def test_every_admitted_compute_type_leaves_the_workspace_to_the_block(ct):
   assert tdmStoreWorkspaceBypassReason(_inst(DestDataType=DataType(ct), ComputeDataType=DataType(ct))) is None
 
 
-def test_adaptive_gemm_gsua_leaves_its_mb_workspace_to_the_block():
-  """AdaptiveGemmGSUA holds the MultipleBuffer and the MultipleBufferSingleKernel store of its GSU>1 pass: the block
-  takes the first, and the accumulation of each store, not a bypass of the kernel, keeps the second on buffer_store."""
-  assert tdmStoreWorkspaceBypassReason(_inst(AdaptiveGemmGSUA=1)) is None
+@pytest.mark.parametrize("algorithm", ["MultipleBuffer", "MultipleBufferSingleKernel"])
+def test_adaptive_gemm_gsua_leaves_its_mb_workspace_to_the_block(algorithm):
+  """AdaptiveGemmGSUA holds the MultipleBuffer and the MultipleBufferSingleKernel store of its GSU>1 pass, compiled with
+  either algorithm: the block takes the first, and the accumulation of each store, not a bypass of the kernel, keeps
+  the second on buffer_store. A MultipleBufferSingleKernel kernel without it holds the slots alone and keeps them on
+  buffer_store."""
+  assert tdmStoreWorkspaceBypassReason(_inst(AdaptiveGemmGSUA=1, GlobalSplitUAlgorithm=algorithm)) is None
+  assert tdmStoreWorkspaceBypassReason(_inst(GlobalSplitUAlgorithm="MultipleBufferSingleKernel")) == _MBSK
 
 
 # A buffer_store of an MBSK slot of an AdaptiveGemmGSUA kernel, which goes to SrdTD.
 _TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
 
 
-def test_adaptive_gemm_gsua_stores_its_mb_workspace_through_tdm(gp_gfx1250, gfx1250_iim, assembler, capsys):
+@pytest.mark.parametrize("algorithm", ["MultipleBuffer", "MultipleBufferSingleKernel"])
+def test_adaptive_gemm_gsua_stores_its_mb_workspace_through_tdm(gp_gfx1250, gfx1250_iim, assembler, capsys, algorithm):
   """AdaptiveGemmGSUA picks MultipleBuffer or MultipleBufferSingleKernel for its GSU>1 pass at run time and holds the
-  store of each. The block takes the MultipleBuffer slice: MB is one TDM block in place of its cascade, while the
-  MultipleBufferSingleKernel slots of MBSK keep buffer_store, whose read-back hits in L2."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer",
+  store of each, compiled with either algorithm. The block takes the MultipleBuffer slice: MB is one TDM block in place
+  of its cascade, while the MultipleBufferSingleKernel slots of MBSK keep buffer_store, whose read-back hits in L2."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm=algorithm,
                        AdaptiveGemmGSUA=1)
   assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
   stores = _stores(asm)
@@ -135,6 +140,27 @@ def test_adaptive_gemm_gsua_stores_its_mb_workspace_through_tdm(gp_gfx1250, gfx1
   assert len(mb["then"]) == 1 and mb["tdm"] == mb["then"], mb
   assert not mb["nonEdge"] and not mb["buffer"], mb
   assert ("MBSK", "0") in stores and stores[("MBSK", "0")]["stores"] and _TD_STORE.search(asm), sorted(stores)
+
+
+@pytest.mark.parametrize("case", ["lds", "registers"])
+def test_an_mbsk_compiled_gsua_kernel_keeps_its_mb_store_on_buffer_store_where_it_does_not_fit(
+    gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, case):
+  """An AdaptiveGemmGSUA kernel compiled with MultipleBufferSingleKernel weighs the workspace tile of its MB store
+  against its own LDS and registers. Where the tile does not fit even unpadded, or the registers of the TDM block do not
+  fit at the MB store, the MB store keeps buffer_store like the slots of MBSK, and the kernel stays valid."""
+  args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBufferSingleKernel", AdaptiveGemmGSUA=1)
+  if case == "registers":
+    _noWorkspaceRegisters(monkeypatch)
+  else:
+    base, _ = _emit_asm(gfx1250_iim, assembler, **args)
+    assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
+    args["MaxLDS"] = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
+  sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
+  assert sol.get("Valid") and asm, capsys.readouterr().out
+  assert bool(sol.get("_TDMStoreWorkspace")) == (case == "registers")
+  stores = _stores(asm)
+  assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], stores[("MB", "0")]
+  assert stores[("MBSK", "0")]["stores"] and _TD_STORE.search(asm), sorted(stores)
 
 
 def test_a_complex_double_workspace_goes_through_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -368,14 +394,17 @@ def test_a_workspace_tile_that_does_not_fit_keeps_buffer_store(gp_gfx1250, gfx12
   assert _normalised(asm) == _normalised(refAsm)
 
 
+@pytest.mark.parametrize("algorithm, gsua", [("MultipleBuffer", 0), ("MultipleBufferSingleKernel", 1)],
+                         ids=["mb", "gsua_mbsk"])
 @pytest.mark.parametrize("mi, depthU, kept", [(None, 64, True), (_MT128, 32, False)], ids=["mt256_du64", "mt128_du32"])
 def test_a_workspace_tile_that_lowers_lds_occupancy_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
-                                                                      monkeypatch, mi, depthU, kept):
+                                                                      monkeypatch, mi, depthU, kept, algorithm, gsua):
   """The staged fp32 workspace tile shares the region of the D tile. Where it takes the kernel's LDS past what lets a CU
   hold as many workgroups as the kernel that stages D alone, as at MT128x128 with DepthU 32, the workspace writes keep
   buffer_store and the kernel is the one TDMStoreInst builds without a workspace; where the workgroups stay, as at
-  MT256x256 with DepthU 64, the workspace stays on the block."""
-  args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer", DepthU=depthU)
+  MT256x256 with DepthU 64, the workspace stays on the block. The MB store of an AdaptiveGemmGSUA kernel compiled with
+  MultipleBufferSingleKernel is weighed against that kernel's LDS the same way."""
+  args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm=algorithm, AdaptiveGemmGSUA=gsua, DepthU=depthU)
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, **args)
   assert sol.get("Valid"), capsys.readouterr().out
   assert ("_TDMStoreWorkspace" in sol) == kept
@@ -696,6 +725,16 @@ def test_no_workspace_pad_without_the_staged_workspace_tile():
   """Only a _TDMStoreWorkspace kernel has a workspace pad, whatever the D pad is."""
   state = _inst(SourceSwap=False, MacroTile0=256, VectorWidthB=1, StoreVectorWidth=4)
   assert tdmStoreLdsPads(state) != [0] and tdmStoreWorkspaceLdsPads(state) == [0]
+
+
+def test_an_mbsk_compiled_gsua_kernel_pads_the_workspace_tile_of_its_mb_store():
+  """The MB store of an AdaptiveGemmGSUA kernel compiled with MultipleBufferSingleKernel stages the workspace tile at a
+  pitch, so the tile takes the workspace pads; a MultipleBufferSingleKernel kernel without it stages no workspace
+  tile."""
+  state = lambda gsua: _inst(SourceSwap=False, MacroTile0=256, VectorWidthB=1, StoreVectorWidth=4, AdaptiveGemmGSUA=gsua,
+                             GlobalSplitUAlgorithm="MultipleBufferSingleKernel", _TDMStoreWorkspace=True)
+  assert tdmStoreWorkspaceLdsPads(state(1)) == tdmStoreLdsPads(state(1), 4) == [4, 2, 1, 0]
+  assert tdmStoreWorkspaceLdsPads(state(0)) == [0]
 
 
 def test_workspace_pad_keeps_tile_dim0_within_16_bits():

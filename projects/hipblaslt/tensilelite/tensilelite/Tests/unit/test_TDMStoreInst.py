@@ -1044,8 +1044,8 @@ def test_dynamic_gsu_with_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, c
   """GlobalSplitU=-1 with bias and ScaleAlphaVec, for every algorithm and AdaptiveGemmGSUA: the GSU == 1 branch,
   the OptNLL store and, with MultipleBufferSingleKernel and MbskPrefetchMethod 0, the TDM copy of the reduced tile
   go through the TDM block, beside the buffer_store copy of the reduced tile. The MultipleBuffer slice of the GSU > 1
-  branch goes through it as well without AdaptiveGemmGSUA, as one block; the other partials and atomics of that
-  branch keep buffer_store or buffer atomics. AtomicDest runs without the vectors, which develop rejects with it (the
+  branch goes through it as well, as one block, also the MB store an AdaptiveGemmGSUA kernel compiled with
+  MultipleBufferSingleKernel holds; the other partials and atomics of that branch keep buffer_store or buffer atomics. AtomicDest runs without the vectors, which develop rejects with it (the
   epilogue would run per GSU slice), and with the even AssertFree0ElementMultiple of packed bf16 atomics."""
   extra = {"AssertFree0ElementMultiple": 2} if algorithm == "AtomicDest" else \
     {"ProblemType": {"UseBias": 1, "UseScaleAlphaVec": 1}}
@@ -1069,7 +1069,7 @@ def test_dynamic_gsu_with_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, c
   partials = [path for path in stores if not path[0].startswith(("GSU1", "OptNLL", "MBSK"))]
   assert reduced or partials
   workspace = [path for path in partials if path[0] == "MB"] if sol.get("_TDMStoreWorkspace") else []
-  assert bool(workspace) == (algorithm == "MultipleBuffer" and not aga), (workspace, partials)
+  assert bool(workspace) == (algorithm == "MultipleBuffer" or aga == 1), (workspace, partials)
   assert all(stores[path]["tdm"] == stores[path]["then"] and len(stores[path]["then"]) == 1 for path in workspace)
   assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in partials if path not in workspace), partials
   assert sum(len(stores[path]["tdm"]) + stores[path]["nonEdgeTdm"] for path in stores) == asm.count("tensor_store_from_lds ")
