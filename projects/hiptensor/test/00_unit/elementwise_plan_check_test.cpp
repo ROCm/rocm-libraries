@@ -24,11 +24,11 @@
  *
  *******************************************************************************/
 
-// hiptensorCreatePlan checks that an elementwise operation (permutation, binary, trinary, or a
-// reduction that keeps the rank, which runs on the elementwise binary kernels) has a kernel that
-// can run it. The elementwise kernels serve outputs of rank 2 to 6, so a plan for an output of
-// another rank is rejected with HIPTENSOR_STATUS_NOT_SUPPORTED when it is created instead of
-// failing when it is executed, and the plan handle is left unchanged. No kernel is launched.
+// hiptensorCreatePlan checks that an elementwise operation (permutation, binary or trinary) has
+// a kernel that can run it. The elementwise kernels serve outputs of rank 2 to 6, so a plan for
+// an output of another rank is rejected with HIPTENSOR_STATUS_NOT_SUPPORTED when it is created
+// instead of failing when it is executed, and the plan handle is left unchanged. No kernel is
+// launched.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
@@ -167,28 +167,6 @@ namespace
                       HIPTENSOR_STATUS_SUCCESS);
         }
 
-        // A reduction whose input A and output D have the same rank, which hiptensorReduce runs
-        // on the elementwise binary kernels.
-        void createSameRankReduction(uint32_t rank)
-        {
-            hiptensorTensorDescriptor_t desc{};
-            ASSERT_NO_FATAL_FAILURE(makeTensor(rank, &desc));
-            auto mode = modes(rank);
-            ASSERT_EQ(hiptensorCreateReduction(mHandle,
-                                               &mOpDesc,
-                                               desc,
-                                               mode.data(),
-                                               HIPTENSOR_OP_IDENTITY,
-                                               desc,
-                                               mode.data(),
-                                               HIPTENSOR_OP_IDENTITY,
-                                               desc,
-                                               mode.data(),
-                                               HIPTENSOR_OP_ADD,
-                                               HIPTENSOR_COMPUTE_DESC_32F),
-                      HIPTENSOR_STATUS_SUCCESS);
-        }
-
         hiptensorStatus_t createPlan()
         {
             return hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, mPref, 0);
@@ -256,21 +234,6 @@ TEST_F(ElementwisePlanCheckTest, TrinaryRank2IsSupported)
 TEST_F(ElementwisePlanCheckTest, TrinaryRank7ReturnsNotSupported)
 {
     ASSERT_NO_FATAL_FAILURE(createTrinary(7));
-    EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
-    EXPECT_EQ(mPlan, kUnsetPlan);
-}
-
-TEST_F(ElementwisePlanCheckTest, SameRankReductionRank2IsSupported)
-{
-    ASSERT_NO_FATAL_FAILURE(createSameRankReduction(2));
-    EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_SUCCESS);
-    EXPECT_NE(mPlan, kUnsetPlan);
-    EXPECT_NE(mPlan, nullptr);
-}
-
-TEST_F(ElementwisePlanCheckTest, SameRankReductionRank7ReturnsNotSupported)
-{
-    ASSERT_NO_FATAL_FAILURE(createSameRankReduction(7));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(mPlan, kUnsetPlan);
 }

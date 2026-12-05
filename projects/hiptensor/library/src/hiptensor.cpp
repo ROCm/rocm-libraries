@@ -1319,15 +1319,6 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
     newPlan->mOpDesc = newPlan->mOwnedOpDesc.get();
     newPlan->mPref   = newPlan->mOwnedPref.get();
 
-    // A reduction that keeps the rank reduces nothing: hiptensorReduce runs it as the
-    // elementwise binary operation D = alpha * A + beta * C. Set that operation here,
-    // while the plan is private to this call, so executions sharing the plan only read it.
-    if(desc->mOperationType == HIPTENSOR_REDUCTION && desc->mDescA != nullptr
-       && desc->mDescD != nullptr && desc->mDescA->mLengths.size() == desc->mDescD->mLengths.size())
-    {
-        newPlan->mOwnedOpDesc->mOpAC = HIPTENSOR_OP_ADD;
-    }
-
     // The backend is selected and prepared now, for every operation. The plan keeps its own copy
     // of the descriptors, so the problem the backend checks is the one every execution runs.
     auto status = hiptensor::backend::createPlanBackend(handle, newPlan, workspaceSizeLimit);
