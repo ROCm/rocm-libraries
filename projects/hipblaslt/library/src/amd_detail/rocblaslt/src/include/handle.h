@@ -318,6 +318,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
+
+    // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
+    bool device_comm_direct[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
 #endif
 };
 
