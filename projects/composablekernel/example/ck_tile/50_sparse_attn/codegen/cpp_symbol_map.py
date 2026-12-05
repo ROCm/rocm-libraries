@@ -58,12 +58,16 @@ PIPELINE_MAP = {
     "qr_async_jenga": "ck_tile::BlockFmhaPipelineQRKSVSAsyncJenga",
     "qr_async_vsa": "ck_tile::BlockFmhaPipelineQRKSVSAsyncVSA",
     "qr_async_sparge": "ck_tile::BlockFmhaPipelineQRKSVSAsyncSparge",
+    "qr_async_trload_sparge": "ck_tile::BlockFmhaPipelineQRKSVSAsyncTrloadSparge",
+    "qr_async_trload_sparge_npv": "ck_tile::BlockFmhaPipelineQRKSVSAsyncTrloadSpargeNoPvSkip",
 }
 
 PIPELINE_ENUM_MAP = {
     "qr_async_jenga": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC",
     "qr_async_vsa": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC",
     "qr_async_sparge": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC",
+    "qr_async_trload_sparge": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC_TRLOAD",
+    "qr_async_trload_sparge_npv": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC_TRLOAD",
 }
 
 BOOL_MAP = {

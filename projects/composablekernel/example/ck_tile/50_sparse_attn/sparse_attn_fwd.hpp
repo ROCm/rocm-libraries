@@ -17,6 +17,12 @@
 #include <utility>
 #include <variant>
 
+// Dispatch sparge to the qr_async_trload_sparge instances (K/V loaded straight into LDS). Those
+// exist for gfx950 only, so this is opt-in: set it when every device target is gfx950.
+#ifndef CK_TILE_SPARGE_USE_TRLOAD
+#define CK_TILE_SPARGE_USE_TRLOAD 0
+#endif
+
 namespace ck_tile {
 inline bool is_load_tr_supported() { return is_gfx95_supported(); }
 } // namespace ck_tile
@@ -742,7 +748,8 @@ template <ck_tile::index_t HDim_,
           bool kPadD_,
           bool kPadDv_,
           bool kIsGroupMode_                        = false,
-          ck_tile::BlockAttentionBiasEnum BiasEnum_ = ck_tile::BlockAttentionBiasEnum::NO_BIAS>
+          ck_tile::BlockAttentionBiasEnum BiasEnum_ = ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+          bool kHasPvSkip_                          = true>
 struct fmha_sparge_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim           = HDim_;
@@ -763,6 +770,8 @@ struct fmha_sparge_fwd_traits_
     static constexpr bool kPadDv                     = kPadDv_;
     static constexpr bool kIsGroupMode               = kIsGroupMode_;
     static constexpr auto BiasEnum                   = BiasEnum_;
+    // false: the instance has no stage-2 (pvthreshd) filter and only serves pvthreshd == 0.
+    static constexpr bool kHasPvSkip = kHasPvSkip_;
 };
 
 using fmha_sparge_fwd_traits = fmha_jenga_fwd_traits;

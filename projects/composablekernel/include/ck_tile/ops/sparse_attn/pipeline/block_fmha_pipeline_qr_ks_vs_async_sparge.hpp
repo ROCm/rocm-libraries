@@ -98,6 +98,10 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
     }();
 
     static constexpr const char* name = "qr_async_sparge";
+    // Tokens per LUT K-block: one kN0 tile.
+    static constexpr index_t kLutBlockN                = kN0;
+    static constexpr bool kUsesUntransposedVKernelPath = false;
+    static constexpr bool kHasPvSkip                   = true;
 
     static constexpr index_t kNumWarps = kBlockSize / get_warp_size();
 
@@ -509,34 +513,35 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
             };
 
             // Rescale by exp2(m_old - m) outside the pv-skip branch: it does not depend on P, and
-            // keeping o_acc's only in-branch updates to the gemm_1 accumulation avoids o_acc phi copies.
+            // keeping o_acc's only in-branch updates to the gemm_1 accumulation avoids o_acc phi
+            // copies.
             {
-            constexpr auto o_spans = decltype(o_acc)::get_distributed_spans();
-            sweep_tile_span(o_spans[number<0>{}], [&](auto idx0) {
-                constexpr auto i_idx = make_tuple(idx0);
+                constexpr auto o_spans = decltype(o_acc)::get_distributed_spans();
+                sweep_tile_span(o_spans[number<0>{}], [&](auto idx0) {
+                    constexpr auto i_idx = make_tuple(idx0);
 #if CK_TILE_FMHA_FWD_FAST_EXP2
-                const auto tmp = [&]() {
-                    if constexpr((BiasEnum != BlockAttentionBiasEnum::NO_BIAS) ||
-                                 kHasLogitsSoftCap)
-                    {
-                        // s_acc already in log2-space (BIAS path / LogitsTransform).
-                        return exp2(m_old[i_idx] - get_validated_m(m[i_idx]));
-                    }
-                    else
-                    {
-                        auto row_max = scale_s * get_validated_m(m[i_idx]);
-                        return exp2(scale_s * m_old[i_idx] - row_max);
-                    }
-                }();
+                    const auto tmp = [&]() {
+                        if constexpr((BiasEnum != BlockAttentionBiasEnum::NO_BIAS) ||
+                                     kHasLogitsSoftCap)
+                        {
+                            // s_acc already in log2-space (BIAS path / LogitsTransform).
+                            return exp2(m_old[i_idx] - get_validated_m(m[i_idx]));
+                        }
+                        else
+                        {
+                            auto row_max = scale_s * get_validated_m(m[i_idx]);
+                            return exp2(scale_s * m_old[i_idx] - row_max);
+                        }
+                    }();
 #else
                 const auto tmp = exp(m_old[i_idx] - get_validated_m(m[i_idx]));
 #endif
-                l(i_idx) = tmp * l[i_idx];
-                sweep_tile_span(o_spans[number<1>{}], [&](auto idx1) {
-                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                    o_acc(i_j_idx) *= tmp;
+                    l(i_idx) = tmp * l[i_idx];
+                    sweep_tile_span(o_spans[number<1>{}], [&](auto idx1) {
+                        constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                        o_acc(i_j_idx) *= tmp;
+                    });
                 });
-            });
             }
 
             if(!skip_block)
@@ -668,10 +673,8 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
                 if constexpr(k1_loops >= 2 &&
                              LdsSeq.at(number<0>{}) == LdsSeq.at(number<k0_loops + k1_loops - 2>{}))
                     __builtin_amdgcn_s_barrier();
-                async_load_tile_raw(k_lds_store(LdsSeq.at(number<0>{})),
-                                    k_dram_window,
-                                    number<-1>{},
-                                    k_oob_ck);
+                async_load_tile_raw(
+                    k_lds_store(LdsSeq.at(number<0>{})), k_dram_window, number<-1>{}, k_oob_ck);
                 move_tile_window(k_dram_window, {0, kK0});
             }
         } while(i_total_loops < num_total_loop);

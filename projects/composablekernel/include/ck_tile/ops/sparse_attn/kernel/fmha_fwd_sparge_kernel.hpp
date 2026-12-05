@@ -737,6 +737,11 @@ struct FmhaFwdSpargeKernel
     static constexpr bool kHasMask = FmhaMask::IsMasking;
 
     static constexpr bool kUseAsyncCopy = FmhaPipeline::Policy::AsyncCopy;
+    // qr_async_trload_sparge: Q/K/V go straight to LDS through XOR-layout DRAM views, V is not
+    // transposed, and the pipeline owns the K/V double buffers.
+    static constexpr bool kUsesTrload = FmhaPipeline::kUsesUntransposedVKernelPath;
+    // Tokens per LUT K-block; a block may span several kN0 tiles.
+    static constexpr ck_tile::index_t kLutBlockN = FmhaPipeline::kLutBlockN;
 
     template <ck_tile::index_t I>
     struct FmhaFwdEmptyKargs
@@ -1076,8 +1081,6 @@ struct FmhaFwdSpargeKernel
 
     CK_TILE_DEVICE void operator()(Kargs kargs) const
     {
-        __shared__ char smem_ptr[GetSmemSize()];
-
         const auto tile_index  = GetTileIndex(kargs);
         const index_t i_tile_m = tile_index.at(number<0>{});
         const index_t i_tile_n = tile_index.at(number<1>{});
@@ -1172,7 +1175,7 @@ struct FmhaFwdSpargeKernel
             if constexpr(kIsGroupMode)
             {
                 const index_t k_blocks_b =
-                    ck_tile::integer_divide_ceil(seqlen_k_actual, FmhaPipeline::kN0);
+                    ck_tile::integer_divide_ceil(seqlen_k_actual, kLutBlockN);
                 return base + lut_xstart_b * kargs.num_head_q +
                        static_cast<long_index_t>(i_nhead) * lut_x_b +
                        static_cast<long_index_t>(i_tile_m) * k_blocks_b;
@@ -1182,7 +1185,7 @@ struct FmhaFwdSpargeKernel
                 const index_t num_q_blocks =
                     ck_tile::integer_divide_ceil(kargs.seqlen_q, FmhaPipeline::kM0);
                 const index_t num_k_blocks =
-                    ck_tile::integer_divide_ceil(kargs.seqlen_k, FmhaPipeline::kN0);
+                    ck_tile::integer_divide_ceil(kargs.seqlen_k, kLutBlockN);
                 const long_index_t lut_batch_head_offset =
                     (static_cast<long_index_t>(i_batch) * kargs.num_head_q + i_nhead) *
                     num_q_blocks;
@@ -1206,6 +1209,98 @@ struct FmhaFwdSpargeKernel
                             i_tile_m];
             }
         }();
+
+        FmhaMask mask_obj = [&]() {
+            if constexpr(kHasMask)
+                return ck_tile::make_generic_attention_mask_from_lr_window<FmhaMask>(
+                    kargs.window_size_left,
+                    kargs.window_size_right,
+                    seqlen_q_actual,
+                    seqlen_k_actual,
+                    kargs.mask_type == GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
+            else
+                return FmhaMask{seqlen_q_actual, seqlen_k_actual};
+        }();
+
+        BlockIndices block_indices{i_batch, i_nhead, i_nhead / kargs.nhead_ratio_qk};
+
+        auto store_output = [&](const auto& o_acc_tile) {
+            auto o_dram = [&]() {
+                const auto o_dram_naive = make_naive_tensor_view<address_space_enum::global>(
+                    o_ptr,
+                    make_tuple(seqlen_q_actual, kargs.hdim_v),
+                    make_tuple(kargs.stride_o, 1),
+                    number<FmhaPipeline::kAlignmentO>{},
+                    number<1>{});
+
+                return pad_tensor_view(
+                    o_dram_naive,
+                    make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
+                    sequence<kPadSeqLenQ, kPadHeadDimV>{});
+            }();
+
+            auto o_dram_window = make_tile_window(
+                o_dram,
+                make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
+                {i_m0, i_n1});
+
+            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
+        };
+
+        if constexpr(kUsesTrload)
+        {
+            RunTrload(kargs,
+                      q_ptr,
+                      k_ptr,
+                      v_ptr,
+                      seqlen_q_actual,
+                      seqlen_k_actual,
+                      i_m0,
+                      lut_row,
+                      valid_block_num_value,
+                      mask_obj,
+                      block_indices,
+                      store_output);
+        }
+        else
+        {
+            RunAsync(kargs,
+                     q_ptr,
+                     k_ptr,
+                     v_ptr,
+                     seqlen_q_actual,
+                     seqlen_k_actual,
+                     i_m0,
+                     i_n1,
+                     i_batch,
+                     i_nhead,
+                     lut_row,
+                     valid_block_num_value,
+                     mask_obj,
+                     block_indices,
+                     store_output);
+        }
+    }
+
+    // qr_async_sparge: K through async copies into one LDS block, V transposed.
+    template <typename StoreOutput>
+    CK_TILE_DEVICE static void RunAsync(const Kargs& kargs,
+                                        const QDataType* q_ptr,
+                                        const KDataType* k_ptr,
+                                        const VDataType* v_ptr,
+                                        index_t seqlen_q_actual,
+                                        index_t seqlen_k_actual,
+                                        index_t i_m0,
+                                        index_t i_n1,
+                                        index_t i_batch,
+                                        index_t i_nhead,
+                                        const int* lut_row,
+                                        int valid_block_num_value,
+                                        FmhaMask mask_obj,
+                                        const BlockIndices& block_indices,
+                                        const StoreOutput& store_output)
+    {
+        __shared__ char smem_ptr[GetSmemSize()];
 
         const auto q_dram = [&]() {
             const auto q_dram_naive = make_naive_tensor_view<address_space_enum::global>(
@@ -1340,18 +1435,6 @@ struct FmhaFwdSpargeKernel
             }
         }();
 
-        FmhaMask mask_obj = [&]() {
-            if constexpr(kHasMask)
-                return ck_tile::make_generic_attention_mask_from_lr_window<FmhaMask>(
-                    kargs.window_size_left,
-                    kargs.window_size_right,
-                    seqlen_q_actual,
-                    seqlen_k_actual,
-                    kargs.mask_type == GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
-            else
-                return FmhaMask{seqlen_q_actual, seqlen_k_actual};
-        }();
-
         // ALIBI slope: stride_bias=0 -> slope[i_nhead] (shared); else slope[b*stride_bias + h].
         auto position_encoding = [&]() {
             if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI)
@@ -1387,8 +1470,6 @@ struct FmhaFwdSpargeKernel
                 return ck_tile::StandardAttentionParams<FmhaMask>{mask_obj, kargs.scale_s};
         }();
 
-        BlockIndices block_indices{i_batch, i_nhead, i_nhead / kargs.nhead_ratio_qk};
-
         auto o_acc_tile = FmhaPipeline{}(q_dram_window,
                                          k_dram_window,
                                          v_dram_window,
@@ -1405,26 +1486,198 @@ struct FmhaFwdSpargeKernel
                                          kargs.pvthreshd,
                                          kargs.pvthreshd_per_head_ptr);
 
-        auto o_dram = [&]() {
-            const auto o_dram_naive = make_naive_tensor_view<address_space_enum::global>(
-                o_ptr,
-                make_tuple(seqlen_q_actual, kargs.hdim_v),
-                make_tuple(kargs.stride_o, 1),
-                number<FmhaPipeline::kAlignmentO>{},
+        store_output(o_acc_tile);
+    }
+
+    // qr_async_trload_sparge. The DRAM views carry the XOR layout the direct-to-LDS loads write,
+    // exactly as FmhaFwdKernel builds them for qr_async_trload.
+    template <typename StoreOutput>
+    CK_TILE_DEVICE static void RunTrload(const Kargs& kargs,
+                                         const QDataType* q_ptr,
+                                         const KDataType* k_ptr,
+                                         const VDataType* v_ptr,
+                                         index_t seqlen_q_actual,
+                                         index_t seqlen_k_actual,
+                                         index_t i_m0,
+                                         const int* lut_row,
+                                         int valid_block_num_value,
+                                         FmhaMask mask_obj,
+                                         const BlockIndices& block_indices,
+                                         const StoreOutput& store_output)
+    {
+        const auto q_dram = [&]() {
+            const auto q_dram_naive = make_naive_tensor_view<address_space_enum::global,
+                                                             memory_operation_enum::set,
+                                                             amd_buffer_coherence_enum::SYSTEM_NT1>(
+                q_ptr,
+                make_tuple(seqlen_q_actual, kargs.hdim_q),
+                make_tuple(kargs.stride_q, 1),
+                number<FmhaPipeline::kAlignmentQ>{},
                 number<1>{});
 
-            return pad_tensor_view(
-                o_dram_naive,
-                make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
-                sequence<kPadSeqLenQ, kPadHeadDimV>{});
+            const auto q_dram_pad = pad_tensor_view(
+                q_dram_naive,
+                make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kK0>{}),
+                sequence<false, kPadHeadDimQ>{});
+
+            const auto q_dram_unmerged = transform_tensor_view(
+                q_dram_pad,
+                make_tuple(make_pass_through_transform(seqlen_q_actual),
+                           make_unmerge_transform(make_tuple(
+                               number<FmhaPipeline::kQKHeaddim / FmhaPipeline::kAlignmentQ>{},
+                               number<FmhaPipeline::kAlignmentQ>{}))),
+                make_tuple(sequence<0>{}, sequence<1>{}),
+                make_tuple(sequence<0>{}, sequence<1, 2>{}));
+
+            const auto q_dram_permuted = transform_tensor_view(
+                q_dram_unmerged,
+                make_tuple(make_xor_transform(make_tuple(
+                               seqlen_q_actual,
+                               number<FmhaPipeline::kQKHeaddim / FmhaPipeline::kAlignmentQ>{})),
+                           make_pass_through_transform(number<FmhaPipeline::kAlignmentQ>{})),
+                make_tuple(sequence<0, 1>{}, sequence<2>{}),
+                make_tuple(sequence<0, 1>{}, sequence<2>{}));
+
+            return transform_tensor_view(
+                q_dram_permuted,
+                make_tuple(make_pass_through_transform(seqlen_q_actual),
+                           make_merge_transform_v3_division_mod(make_tuple(
+                               number<FmhaPipeline::kQKHeaddim / FmhaPipeline::kAlignmentQ>{},
+                               number<FmhaPipeline::kAlignmentQ>{}))),
+                make_tuple(sequence<0>{}, sequence<1, 2>{}),
+                make_tuple(sequence<0>{}, sequence<1>{}));
         }();
 
-        auto o_dram_window =
-            make_tile_window(o_dram,
-                             make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
-                             {i_m0, i_n1});
+        const auto k_dram = [&]() {
+            const auto k_dram_naive = make_naive_tensor_view<address_space_enum::global>(
+                k_ptr,
+                make_tuple(seqlen_k_actual, kargs.hdim_q),
+                make_tuple(kargs.stride_k, 1),
+                number<FmhaPipeline::kAlignmentK>{},
+                number<1>{});
 
-        EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
+            const auto k_dram_pad = pad_tensor_view(
+                k_dram_naive,
+                make_tuple(number<FmhaPipeline::kN0>{}, number<FmhaPipeline::kK0>{}),
+                sequence<false, kPadHeadDimQ>{});
+
+            constexpr auto kDramTileK =
+                FmhaPipeline::kKLoadOnce ? FmhaPipeline::kQKHeaddim : FmhaPipeline::kK0;
+
+            const auto k_dram_unmerged = transform_tensor_view(
+                k_dram_pad,
+                make_tuple(make_pass_through_transform(seqlen_k_actual),
+                           make_unmerge_transform(
+                               make_tuple(number<FmhaPipeline::kQKHeaddim / kDramTileK>{},
+                                          number<kDramTileK / FmhaPipeline::kAlignmentK>{},
+                                          number<FmhaPipeline::kAlignmentK>{}))),
+                make_tuple(sequence<0>{}, sequence<1>{}),
+                make_tuple(sequence<0>{}, sequence<1, 2, 3>{}));
+
+            const auto k_dram_permuted = transform_tensor_view(
+                k_dram_unmerged,
+                make_tuple(
+                    make_xor_transform(make_tuple(
+                        seqlen_k_actual, number<kDramTileK / FmhaPipeline::kAlignmentK>{})),
+                    make_pass_through_transform(number<FmhaPipeline::kQKHeaddim / kDramTileK>{}),
+                    make_pass_through_transform(number<FmhaPipeline::kAlignmentK>{})),
+                make_tuple(sequence<0, 2>{}, sequence<1>{}, sequence<3>{}),
+                make_tuple(sequence<0, 2>{}, sequence<1>{}, sequence<3>{}));
+
+            return transform_tensor_view(
+                k_dram_permuted,
+                make_tuple(make_pass_through_transform(seqlen_k_actual),
+                           make_merge_transform_v3_division_mod(
+                               make_tuple(number<FmhaPipeline::kQKHeaddim / kDramTileK>{},
+                                          number<kDramTileK / FmhaPipeline::kAlignmentK>{},
+                                          number<FmhaPipeline::kAlignmentK>{}))),
+                make_tuple(sequence<0>{}, sequence<1, 2, 3>{}),
+                make_tuple(sequence<0>{}, sequence<1>{}));
+        }();
+
+        const auto v_dram = [&]() {
+            const auto v_dram_naive = make_naive_tensor_view<address_space_enum::global>(
+                v_ptr,
+                make_tuple(seqlen_k_actual, kargs.hdim_v),
+                make_tuple(kargs.stride_v, 1),
+                number<FmhaPipeline::kAlignmentV>{},
+                number<1>{});
+
+            constexpr index_t XorGroupSize =
+                FmhaPipeline::Problem::BlockFmhaShape::Gemm1WarpTile::at(number<0>{});
+
+            const auto v_dram_pad = pad_tensor_view(
+                v_dram_naive,
+                make_tuple(number<FmhaPipeline::kK1>{}, number<FmhaPipeline::kN1>{}),
+                sequence<kPadSeqLenK, false>{});
+
+            const auto v_dram_unmerged = transform_tensor_view(
+                v_dram_pad,
+                make_tuple(make_pass_through_transform(seqlen_k_actual),
+                           make_unmerge_transform(
+                               make_tuple(number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
+                                          number<XorGroupSize>{}))),
+                make_tuple(sequence<0>{}, sequence<1>{}),
+                make_tuple(sequence<0>{}, sequence<1, 2>{}));
+
+            const auto v_dram_permuted = transform_tensor_view(
+                v_dram_unmerged,
+                make_tuple(make_xor_transform(make_tuple(
+                               seqlen_k_actual, number<FmhaPipeline::kQKHeaddim / XorGroupSize>{})),
+                           make_pass_through_transform(number<XorGroupSize>{})),
+                make_tuple(sequence<0, 1>{}, sequence<2>{}),
+                make_tuple(sequence<0, 1>{}, sequence<2>{}));
+
+            return transform_tensor_view(
+                v_dram_permuted,
+                make_tuple(make_pass_through_transform(seqlen_k_actual),
+                           make_merge_transform_v3_division_mod(
+                               make_tuple(number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
+                                          number<XorGroupSize>{}))),
+                make_tuple(sequence<0>{}, sequence<1, 2>{}),
+                make_tuple(sequence<0>{}, sequence<1>{}));
+        }();
+
+        auto q_dram_window = make_tile_window(
+            q_dram,
+            make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kSubQKHeaddim>{}),
+            {i_m0, 0});
+
+        auto k_dram_window = make_tile_window(
+            k_dram, make_tuple(number<FmhaPipeline::kN0>{}, number<FmhaPipeline::kK0>{}), {0, 0});
+
+        auto v_dram_window = make_tile_window(
+            v_dram, make_tuple(number<FmhaPipeline::kN1>{}, number<FmhaPipeline::kK1>{}), {0, 0});
+
+        // K/V double buffers, declared separately so the compiler knows they do not alias.
+        __shared__ char smem_ptrk0
+            [FmhaPipeline::Policy::template GetSmemSizeK<typename FmhaPipeline::Problem, true>()];
+        __shared__ char smem_ptrk1
+            [FmhaPipeline::Policy::template GetSmemSizeK<typename FmhaPipeline::Problem, true>()];
+        __shared__ char smem_ptrv0
+            [FmhaPipeline::Policy::template GetSmemSizeV<typename FmhaPipeline::Problem>()];
+        __shared__ char smem_ptrv1
+            [FmhaPipeline::Policy::template GetSmemSizeV<typename FmhaPipeline::Problem>()];
+
+        auto o_acc_tile = FmhaPipeline{}(q_dram_window,
+                                         k_dram_window,
+                                         v_dram_window,
+                                         static_cast<long_index_t>(kargs.stride_k),
+                                         static_cast<long_index_t>(kargs.stride_v),
+                                         lut_row,
+                                         valid_block_num_value,
+                                         seqlen_k_actual,
+                                         mask_obj,
+                                         kargs.scale_s,
+                                         block_indices,
+                                         smem_ptrk0,
+                                         smem_ptrk1,
+                                         smem_ptrv0,
+                                         smem_ptrv1,
+                                         kargs.pvthreshd,
+                                         kargs.pvthreshd_per_head_ptr);
+
+        store_output(o_acc_tile);
     }
 };
 

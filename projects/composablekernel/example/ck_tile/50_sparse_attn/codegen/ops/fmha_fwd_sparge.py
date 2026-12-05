@@ -45,12 +45,20 @@ FMHA_FWD_KERNEL_HEADER = """// SPDX-License-Identifier: MIT
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "sparse_attn_fwd.hpp"
 #include "pipeline/block_fmha_pipeline_qr_ks_vs_async_sparge.hpp"
+#include "pipeline/block_fmha_pipeline_qr_ks_vs_async_trload_sparge.hpp"
 #include "kernel/fmha_fwd_sparge_kernel.hpp"
 #include <hip/hip_runtime.h>
 #include <iostream>
 #include <vector>
 #include <cstddef>
 
+"""
+
+# qr_async_trload_sparge loads K/V straight into LDS, which only gfx950 supports.
+FMHA_FWD_KERNEL_TRLOAD_GUARD_BEGIN = """#if !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx950__)
+"""
+FMHA_FWD_KERNEL_TRLOAD_GUARD_END = """
+#endif // !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx950__)
 """
 
 FMHA_FWD_KERNEL_BODY = """
@@ -100,7 +108,7 @@ using fmha_pipeline_problem_{F_idx} = ck_tile::BlockFmhaPipelineProblem<
     {F_mode},
     fmha_variant_{F_idx},
     fmha_mask_{F_idx},
-    false,
+    {F_trload},
     fmha_trait_{F_idx}>;
 
 using fmha_pipeline_{F_idx} = {F_pipeline}<
@@ -115,7 +123,7 @@ using fmha_kernel_{F_idx} =
     ck_tile::FmhaFwdSpargeKernel<fmha_pipeline_{F_idx}, fmha_epilogue_{F_idx}>;
 
 using trait_{F_idx} = fmha_sparge_fwd_traits_<{F_hdim}, {F_dtype}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout},
-                        {F_pipeline_enum}, {F_logits_cpp}/*logits*/, fmha_mask_{F_idx}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_mode}, {F_bias}>;
+                        {F_pipeline_enum}, {F_logits_cpp}/*logits*/, fmha_mask_{F_idx}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_mode}, {F_bias}, {F_pvskip}>;
 
 // 1. Fused K+Q preprocess (block means + optional sim).
 static auto make_preprocess_callable_{F_idx}(const fmha_sparge_fwd_args& a,
@@ -427,7 +435,7 @@ FMHA_FWD_API_PER_HDIM_CASE = """        {F_if} (t.hdim_q <= {F_hdim} && t.hdim_v
 FMHA_FWD_API_INNER_DISPATCH = """            {F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && ({F_mask_check}) &&
                         (t.bias_type == {F_bias_check}) && (t.has_logits_soft_cap == {F_logits_cpp}) &&
                         ({F_scheck}) && ({F_seqtune}) && ({F_skcheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_constraint})) {{
-                using trait_ = fmha_sparge_fwd_traits_<{F_hdim}, {F_dtype}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits_cpp}/*logits*/, {F_mask}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_mode}, {F_bias}>;
+                using trait_ = fmha_sparge_fwd_traits_<{F_hdim}, {F_dtype}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits_cpp}/*logits*/, {F_mask}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_mode}, {F_bias}, {F_pvskip}>;
                 return fmha_sparge_fwd_<trait_>(s, a);
             }}
 """
@@ -489,9 +497,16 @@ class FmhaFwdApiTrait:
 
     @property
     def skcheck(self) -> str:
+        # K is padded to whole LUT blocks; a trload block is two bn0 tiles.
+        blk = self.bm0 if self.pipeline_tag.startswith("qr_async_trload_sparge") else self.bn0
         if self.skpad == "t":
-            return f"a.seqlen_k == 0 || a.seqlen_k % {self.bn0} != 0"
-        return f"a.seqlen_k != 0 && a.seqlen_k % {self.bn0} == 0"
+            return f"a.seqlen_k == 0 || a.seqlen_k % {blk} != 0"
+        return f"a.seqlen_k != 0 && a.seqlen_k % {blk} == 0"
+
+    @property
+    def pvskip(self) -> bool:
+        # *_npv instances have no stage-2 (pvthreshd) filter.
+        return not self.pipeline_tag.endswith("_npv")
 
     @property
     def dcheck(self) -> str:
@@ -599,6 +614,7 @@ class FmhaFwdApiPool:
                         F_mask=get_mask_map(self.mask_impl)[trait.mask],
                         F_mask_check=get_mask_check_map(self.mask_impl)[trait.mask],
                         F_bias=BIAS_MAP[trait.bias],
+                        F_pvskip=BOOL_MAP[trait.pvskip],
                         F_bias_check=BIAS_CHECK_MAP[trait.bias],
                         F_logits_cpp=BOOL_MAP[trait.logits],
                         F_mode=MODE_MAP[trait.mode],
@@ -679,7 +695,16 @@ class FmhaFwdKernel:
 
     @property
     def template(self) -> str:
-        return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_KERNEL_BODY.format(
+        trload = self.F_pipeline.tag.startswith("qr_async_trload_sparge")
+        body = self._body(trload)
+        if trload:
+            body = FMHA_FWD_KERNEL_TRLOAD_GUARD_BEGIN + body + FMHA_FWD_KERNEL_TRLOAD_GUARD_END
+        return FMHA_FWD_KERNEL_HEADER + body
+
+    def _body(self, trload: bool) -> str:
+        return FMHA_FWD_KERNEL_BODY.format(
+            F_trload=BOOL_MAP[trload],
+            F_pvskip=BOOL_MAP[not self.F_pipeline.tag.endswith("_npv")],
             F_idx=self.F_idx,
             F_hdim=self.F_hdim,
             F_dtype=FWD_DTYPE_MAP[self.F_dtype],
@@ -755,6 +780,65 @@ class FmhaFwdKernel:
 
 
 class KernelComponentFactory:
+    @staticmethod
+    def get_trload_tile() -> FmhaFwdTileSize:
+        # The qr_async_trload prefill tile. A 128-token LUT K-block is two bn0 = 64 tiles. Needs
+        # head dim 128 exactly (no head-dim padding) and CK_TILE_SPARGE_USE_TRLOAD (gfx950 only).
+        return FmhaFwdTileSize(
+            128,
+            64,
+            32,
+            128,
+            16,
+            128,
+            4,
+            1,
+            1,
+            4,
+            1,
+            1,
+            32,
+            32,
+            16,
+            32,
+            32,
+            16,
+            -1,
+            CppConstraint(
+                "CK_TILE_SPARGE_USE_TRLOAD && a.hdim_q == 128 && a.hdim_v == 128"
+            ),
+        )
+
+    @staticmethod
+    def get_trload_pipelines(dtype, mask_impl) -> List[FmhaFwdPipeline]:
+        # No bias and no logits soft cap; those stay on qr_async_sparge. The *_npv instances
+        # come first: they have no stage-2 filter, are faster, and only serve pvthreshd == 0.
+        no_pv = CppConstraint(
+            "a.hp.pvthreshd <= 0.0f && a.hp.pvthreshd_per_head_ptr == nullptr"
+        )
+        pipelines = []
+        if dtype in ["fp16", "bf16"]:
+            for tag, constraint in [
+                ("qr_async_trload_sparge_npv", no_pv),
+                ("qr_async_trload_sparge", CppConstraint()),
+            ]:
+                for mask in get_mask_map(mask_impl).keys():
+                    for skpad in ["f", "t"]:
+                        pipelines.append(
+                            FmhaFwdPipeline(
+                                tag,
+                                "row",
+                                "t",
+                                skpad,
+                                "f",
+                                "f",
+                                "f",
+                                mask,
+                                F_constraint=constraint,
+                            )
+                        )
+        return pipelines
+
     @staticmethod
     def get_hdim_tile_size_dict(dtype: str) -> Optional[dict]:
         if dtype == "fp16" or dtype == "bf16":
@@ -844,9 +928,19 @@ def get_fwd_blobs(
         if d is None:
             continue
         for ((hdim, hdim_v), tiles), mode in itertools.product(d.items(), MODE_MAP.keys()):
-            for tile, pipeline in itertools.product(
-                tiles, factory.get_pipelines(dtype, hdim, hdim_v, 0, mask_impl)
-            ):
+            # trload first: the dispatch takes the first match and falls back to qr_async_sparge.
+            combos = []
+            if hdim == 128 and mode == "batch":
+                combos += [
+                    (factory.get_trload_tile(), pipeline)
+                    for pipeline in factory.get_trload_pipelines(dtype, mask_impl)
+                ]
+            combos += list(
+                itertools.product(
+                    tiles, factory.get_pipelines(dtype, hdim, hdim_v, 0, mask_impl)
+                )
+            )
+            for tile, pipeline in combos:
                 k = FmhaFwdKernel(
                     F_idx=2,
                     F_hdim=hdim,
