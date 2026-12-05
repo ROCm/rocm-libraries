@@ -640,8 +640,10 @@ protected:
     /// in, and a different epsilon changes the result (the kernels read the supplied value).
     /// Then, without a launch, execute refuses every bound device pointer and the workspace when
     /// one is not 16-byte aligned, a negative or NaN epsilon and an infinite momentum; the plan
-    /// still runs after. @p family pins the plan to a kernel family (empty: the default pick);
-    /// a pinned family must plan with a workspace, so its alignment guard is reached.
+    /// still runs after; a refused execute writes neither the outputs nor the workspace.
+    /// @p family pins the plan to a kernel family (empty: the default pick); a pinned family
+    /// must plan with a workspace, so its alignment guard is reached, and a pinned two-launch
+    /// plan shows that a refused scalar launches neither half.
     void runtimeScalarsAndLaunchGuards(BnCase testCase, const std::string& family = {})
     {
         testCase.epsilon = 0.25;
@@ -716,6 +718,42 @@ protected:
             }
             return bytes;
         };
+        // A refused execute launches nothing: the outputs and the whole workspace allocation are
+        // filled with a sentinel byte first and must still hold only that byte afterwards (a
+        // zero-fill or an earlier step of a multi-launch plan would change them).
+        const size_t workspaceBytes
+            = static_cast<size_t>(std::max(workspaceSize, bakedWorkspaceSize)) + 256;
+        const auto expectRefused = [&](const std::unordered_map<int64_t, void*>& buffers,
+                                       void* ws,
+                                       const std::string& what) {
+            constexpr int SENTINEL = 0xA5;
+            ASSERT_EQ(hipMemset(aligned, SENTINEL, workspaceBytes), hipSuccess);
+            for(const auto& output : outputs)
+            {
+                const auto& tensor = gpuBundle.tensors.at(output.uid);
+                ASSERT_EQ(hipMemset(pack.at(output.uid),
+                                    SENTINEL,
+                                    tensor->elementSpace() * tensor->elementSize()),
+                          hipSuccess);
+            }
+            EXPECT_NE(execute(*built.graph, buffers, ws).code, ErrorCode::OK)
+                << testCase.name << ": " << what;
+            std::vector<unsigned char> wsBytes(workspaceBytes);
+            ASSERT_EQ(hipMemcpy(wsBytes.data(), aligned, workspaceBytes, hipMemcpyDeviceToHost),
+                      hipSuccess);
+            const auto untouched = [](const std::vector<unsigned char>& bytes) {
+                return std::all_of(bytes.begin(), bytes.end(), [](unsigned char byte) {
+                    return byte == SENTINEL;
+                });
+            };
+            EXPECT_TRUE(untouched(wsBytes))
+                << testCase.name << ": " << what << ": the refused execute wrote the workspace";
+            for(const auto& bytes : outputBytes())
+            {
+                EXPECT_TRUE(untouched(bytes))
+                    << testCase.name << ": " << what << ": the refused execute wrote an output";
+            }
+        };
 
         result = execute(*baked.graph, bakedPack, aligned);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -741,30 +779,27 @@ protected:
             }
             auto shifted = pack;
             shifted[uid] = static_cast<char*>(pointer) + 4;
-            EXPECT_NE(execute(*built.graph, shifted, aligned).code, ErrorCode::OK)
-                << testCase.name << ": tensor " << uid << " 4 bytes past alignment";
+            expectRefused(
+                shifted, aligned, "tensor " + std::to_string(uid) + " 4 bytes past alignment");
         }
         if(workspaceSize > 0)
         {
-            EXPECT_NE(execute(*built.graph, pack, static_cast<char*>(aligned) + 4).code,
-                      ErrorCode::OK)
-                << testCase.name << ": workspace 4 bytes past alignment";
+            expectRefused(
+                pack, static_cast<char*>(aligned) + 4, "workspace 4 bytes past alignment");
         }
         if(hasEpsilon)
         {
             for(const float bad : {-1e-5F, std::numeric_limits<float>::quiet_NaN()})
             {
                 epsilon = bad;
-                EXPECT_NE(execute(*built.graph, pack, aligned).code, ErrorCode::OK)
-                    << testCase.name << ": epsilon " << bad;
+                expectRefused(pack, aligned, "epsilon " + std::to_string(bad));
             }
             epsilon = 0.25F;
         }
         if(hasMomentum)
         {
             momentum = std::numeric_limits<float>::infinity();
-            EXPECT_NE(execute(*built.graph, pack, aligned).code, ErrorCode::OK)
-                << testCase.name << ": momentum " << momentum;
+            expectRefused(pack, aligned, "momentum " + std::to_string(momentum));
             momentum = 0.3F;
         }
         // The refusals changed nothing: the plan still runs and computes the same result.

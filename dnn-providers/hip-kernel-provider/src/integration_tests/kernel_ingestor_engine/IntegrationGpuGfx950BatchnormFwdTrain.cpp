@@ -274,7 +274,8 @@ TEST_F(IntegrationGpuGfx950BatchnormFwdTrainAot, RuntimeScalarsAndLaunchGuards)
                                            {4, 64, 14, 14},
                                            false,
                                            DataType::HALF,
-                                           DataType::HALF));
+                                           DataType::HALF),
+                                  "split");
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,

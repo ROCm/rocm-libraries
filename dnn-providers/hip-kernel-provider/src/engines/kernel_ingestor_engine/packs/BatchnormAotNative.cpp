@@ -1433,7 +1433,6 @@ public:
         };
         // Everything below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
-        // Exchange regions that are adjacent in the workspace are zeroed by one fill.
         // Every runtime scalar a step reads is resolved and checked before anything is enqueued,
         // so a refused value launches nothing.
         std::optional<float> epsilon;
@@ -1459,6 +1458,7 @@ public:
                 }
             }
         }
+        // Exchange regions that are adjacent in the workspace are zeroed by one fill.
         const auto spans = bn::memsetSpans(regions, bnPrepared.memsets());
         if(!spans)
         {
