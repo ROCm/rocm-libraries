@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "MIOPEN_ENGINE": [
       {
         "cases": [
           "l1_1d_i2048_n8c64_bf16_cf_relu",
@@ -179,7 +179,7 @@
         }
       }
     ],
-    "MIOPEN_ENGINE": [
+    "hipkernel:BatchnormInference": [
       {
         "cases": [
           "l1_1d_i2048_n8c64_bf16_cf_relu",
@@ -209,6 +209,12 @@
           "m2_2d_i56x56_n8c256_fp16_cl_relu",
           "m5_3d_i32x32x32_n2c32_bf16_cf_relu",
           "m5_3d_i32x32x32_n2c32_bf16_cl_relu",
+          "s1_1d_i64_n2c16_bf16_cf_relu_lo0p1",
+          "s1_1d_i64_n2c16_fp16_cf_relu_lo0p1",
+          "s1_2d_i16x16_n2c16_bf16_cf_relu_lo0p1",
+          "s1_2d_i16x16_n2c16_fp16_cf_relu_lo0p1",
+          "s1_3d_i8x8x8_n2c16_bf16_cf_relu_lo0p1",
+          "s1_3d_i8x8x8_n2c16_fp16_cf_relu_lo0p1",
           "s2_1d_i64_n1c16_bf16_cf_relu",
           "s2_1d_i64_n1c16_bf16_cl_clamp",
           "s2_1d_i64_n1c16_fp16_cf_clamp",

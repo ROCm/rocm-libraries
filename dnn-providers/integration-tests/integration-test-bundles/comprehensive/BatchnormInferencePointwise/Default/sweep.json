@@ -31875,7 +31875,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 543749621,
         "inputs": {
@@ -31909,8 +31909,7 @@
             "hi": 1.0,
             "seed": 33550849
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
@@ -32034,7 +32033,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1666616065,
         "inputs": {
@@ -32068,8 +32067,7 @@
             "hi": 1.0,
             "seed": 1178994886
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
@@ -32207,7 +32205,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1853918255,
         "inputs": {
@@ -32241,8 +32239,7 @@
             "hi": 1.0,
             "seed": 2087997451
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
@@ -32380,7 +32377,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 734554482,
         "inputs": {
@@ -32414,8 +32411,7 @@
             "hi": 1.0,
             "seed": 1700824244
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
@@ -32567,7 +32563,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1903641958,
         "inputs": {
@@ -32601,8 +32597,7 @@
             "hi": 1.0,
             "seed": 284056105
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     },
     {
@@ -32754,7 +32749,7 @@
           "S1",
           "F20"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1748117969,
         "inputs": {
@@ -32788,8 +32783,7 @@
             "hi": 1.0,
             "seed": 162270137
           }
-        },
-        "notes": "probe: F20 relu_lo0p1"
+        }
       }
     }
   ]
