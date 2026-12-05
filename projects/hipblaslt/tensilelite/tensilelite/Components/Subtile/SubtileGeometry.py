@@ -605,7 +605,13 @@ class MXScaleGRGeometry(MXScaleInputGeometry):
       return self
     instM    = self.scaleLayout.instM
     mt_mma   = kernel[f"MacroTile{tc}"] // instM
-    du_scale = kernel[f"_DepthU{tc}"] // self.instK
+    # Under LocalSplitU a group owns depthU/LSU of the loop's K, and the scales
+    # follow the data they scale, so the grid this covers is the group's slice
+    # rather than the whole loop.  Dual-period MXFP8 is the exception: one scale
+    # epoch feeds several data iterations there, so the epoch stays whole and
+    # TileInfo leaves its lsu at 1 to match.
+    lsu = 1 if kernel.get("_DualPeriodMXFP8") else int(kernel.get("LocalSplitU", 1))
+    du_scale = kernel[f"_DepthU{tc}"] // (self.instK * lsu)
     return replace(self, subtileShape=(mt_mma, du_scale))
 
   def emitGlobalReadOffset(self, ti: 'TileInfo', writer, kernel) -> 'Module':
