@@ -34,9 +34,10 @@ namespace
             SCOPED_TRACE(static_cast<int>(format));
             EXPECT_EQ(blockScaleBufferSize(256, 1, format, true, true),
                       blockSize(format) == 32 ? 256 : 512);
-            // The alternate layout still accepts K along columns.
+            // The alternate layout still accepts K along columns: one M or N element by the
+            // K blocks padded to 128 / block.
             EXPECT_EQ(blockScaleBufferSize(1, 256, format, false, false),
-                      blockSize(format) == 32 ? 32 : 128);
+                      blockSize(format) == 32 ? 8 : 16);
             EXPECT_DEBUG_DEATH(blockScaleBufferSize(1, 256, format, false, true),
                                "require K along the rows");
         }
@@ -88,6 +89,22 @@ namespace
         }
     }
 
+    // The generator gives a partial trailing K block its own scale, so the default layout
+    // counts ceil(K / block) K blocks and pads them to 128 / block, the gfx1250 swizzle's group,
+    // in either orientation. Rounding K down sized K = 17 along the columns at 0 bytes, and
+    // padding MN instead undersized the swizzle (16 bytes for the 64 it writes at M 16, K 17).
+    TEST(ScaleBufferSize, smoke_PartialKBlockHasItsOwnScale)
+    {
+        auto const format = hipblaslt_scaling_format::Block_32_UE8M0;
+        // K along the columns: MN by ceil(K / 32) K blocks padded to 4.
+        EXPECT_EQ(blockScaleBufferSize(16, 17, format, false, false), 64u);
+        EXPECT_EQ(blockScaleBufferSize(3, 33, format, false, false), 12u);
+        EXPECT_EQ(blockScaleBufferSize(64, 33, format, false, false), 256u);
+        // K along the rows: MN by ceil(K / 32) K blocks padded to 4.
+        EXPECT_EQ(blockScaleBufferSize(17, 16, format, true, false), 64u);
+        EXPECT_EQ(blockScaleBufferSize(129, 2, format, true, false), 16u);
+    }
+
     TEST(ScaleBufferSize, smoke_OtherFormatsKeepTheirExistingPadding)
     {
         for(auto format : {hipblaslt_scaling_format::Block_32_UE8M0,
@@ -96,7 +113,7 @@ namespace
         {
             SCOPED_TRACE(static_cast<int>(format));
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, false), 12);
-            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 16);
+            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 12);
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, true), 256);
         }
         for(auto format : {hipblaslt_scaling_format::Block_16_UE8M0,
@@ -105,7 +122,7 @@ namespace
         {
             SCOPED_TRACE(static_cast<int>(format));
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, false), 24);
-            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 64);
+            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 24);
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, true), 256);
         }
         {
