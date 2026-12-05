@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from dispatch.sdpa import SdpaRequest
+from rocke.numeric.philox_dropout import dropout_scale, philox_keep_mask
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window, sdpa_reference
 from .helpers import strided_view
 
@@ -116,10 +117,43 @@ def _descale(
     return values.reshape(batch, heads_kv)[:, np.arange(h_q) // (h_q // heads_kv)]
 
 
+def _dropout(req: SdpaRequest, tensors: Mapping) -> tuple[Any, Any]:
+    """``(mask, scale)`` of the request's dropout, or ``(None, None)``.
+
+    A seeded mask is drawn over the declared ``s_q`` x ``s_kv`` with ``b`` the
+    sequence and in-sequence positions (SEM-015), which is where this oracle
+    places a padded or ragged batch's rows; an explicit mask is indexed there
+    too, its batch and head dims of 1 broadcast.
+    """
+    drop = req.dropout
+    if drop is None:
+        return None, None
+    if drop.mask is not None:
+        if drop.scale is None:
+            raise ValueError("an explicit dropout mask needs its dropout scale")
+        mask = _dense_operand("dropout_mask", tensors["dropout_mask"], drop.mask)
+        scale = float(np.asarray(tensors["dropout_scale"]).reshape(-1)[0])
+        return np.asarray(mask, dtype=np.float64), scale
+    if drop.scale is not None:
+        raise ValueError("a dropout scale tensor goes with an explicit mask")
+    p = drop.probability
+    if not 0.0 < p < 1.0 or drop.seed is None or drop.offset is None:
+        raise ValueError(
+            f"dropout needs a probability in (0, 1), a seed and an offset, got p={p}"
+        )
+
+    def value(key: str) -> int:
+        return int(np.asarray(tensors[key]).reshape(-1)[0])
+
+    seed, offset = value("dropout_seed"), value("dropout_offset")
+    batch, h_q, s_q, _ = req.q.dims
+    mask = philox_keep_mask(batch, h_q, s_q, req.s_kv, p, seed, offset)
+    return mask, dropout_scale(p)
+
+
 # Features this oracle does not model yet, by SdpaRequest.features() name. hipDNN's
 # CPU reference implements them; a kernel test that needs one compares against it.
 UNSUPPORTED_FEATURES = (
-    "dropout",
     "paged",
     "block_mask",
     "sinks",
@@ -140,6 +174,8 @@ def sdpa_reference_from_request(
         s    += bias[broadcast(b, h_q, q, k)]       # unscaled, by query head
         s     = -inf where not keep(q, k)
         p     = softmax(s)                          # fully masked row -> p = 0
+        p    *= keep_philox(b, h, q, k) / (1 - p_drop)  # seeded dropout, or
+        p    *= mask[b|0, h|0, q, k] * dropout_scale     # explicit mask
         O     = (p . V) * descale_v
         stats = max + ln(sum_exp)                   # -inf on a fully masked row
 
@@ -153,22 +189,26 @@ def sdpa_reference_from_request(
     ``scale`` when ``req.scale_source == "tensor"``; ``bias``; ``seq_len_q`` /
     ``seq_len_kv``; ``descale_q`` / ``descale_k`` / ``descale_v``; and
     ``ragged_offset_q`` / ``ragged_offset_k`` / ``ragged_offset_v`` (V defaults to
-    K's) for ragged operands. A dense operand, ``seq_len_*`` and the descales
-    included, is either its logical array or a 1-D buffer read through the
+    K's) for ragged operands; ``dropout_seed`` / ``dropout_offset`` (ints or
+    one-element arrays) for seeded dropout, ``dropout_mask`` and
+    ``dropout_scale`` (a float or a one-element array) for an explicit mask;
+    stats stay pre-dropout. A dense operand, ``seq_len_*`` and the
+    descales included, is either its logical array or a 1-D buffer read through the
     request's strides; a ragged one is the packed buffer, and ragged K and V
     must hold the same lengths. Pass fp8 and bf16 data as float32 values.
 
     Per batch, the effective lengths come from ``seq_len_*`` when present, else
     from the ragged offsets, else the full extent; the diagonal offset uses the
     effective lengths. Returns float32 logical arrays: ``o`` ``(B, H_q, S_q, D_v)``,
-    ``stats`` ``(B, H_q, S_q, 1)``, and ``row_valid`` ``(B, S_q)``. Rows past a
-    batch's ``s_q`` hold 0 in ``o`` and ``-inf`` in ``stats``, as in hipDNN's
-    golden generator; kernels may leave them unwritten, so compare only
-    ``row_valid`` rows.
+    ``stats`` ``(B, H_q, S_q, 1)``, ``row_valid`` ``(B, S_q)``, and ``rng_dump``
+    ``(B, H_q, S_q, S_kv)`` (the keep mask, 1.0 or 0.0) when the request has
+    one. Rows past a batch's ``s_q`` hold 0 in ``o`` and ``-inf`` in
+    ``stats``, as in hipDNN's golden generator; kernels may leave them
+    unwritten, so compare only ``row_valid`` rows.
 
-    Raises ``NotImplementedError`` naming the feature for dropout, paged KV,
-    block masks, sinks, ALiBi, FP8 softmax/output scaling, and max/sum_exp
-    outputs, which this oracle does not model yet (hipDNN's CPU reference does).
+    Raises ``NotImplementedError`` naming the feature for paged KV, block masks,
+    sinks, ALiBi,
+    FP8 softmax/output scaling, and max/sum_exp outputs, which this oracle does not model yet (hipDNN's CPU reference does).
     """
     features = req.features()
     unsupported = [name for name in UNSUPPORTED_FEATURES if name in features]
@@ -236,6 +276,7 @@ def sdpa_reference_from_request(
     bias = None
     if req.bias is not None:
         bias = _dense_operand("bias", tensors["bias"], req.bias.tensor)
+    keep, keep_scale = _dropout(req, tensors)
 
     out, lse = sdpa_reference(
         np.asarray(q, dtype=np.float64) * descale_qk[:, :, None, None],
@@ -248,11 +289,16 @@ def sdpa_reference_from_request(
         top_left=req.diagonal == "top_left",
         seq_len_q=q_eff,
         seq_len_kv=kv_eff,
+        dropout_mask=keep,
+        dropout_scale=keep_scale,
     )
     out = out * descale_v[:, :, None, None]
     row_valid = np.arange(s_q)[None, :] < q_eff[:, None]
-    return {
+    result = {
         "o": out.astype(np.float32),
         "stats": lse[..., None].astype(np.float32),
         "row_valid": row_valid,
     }
+    if req.dropout is not None and req.dropout.rng_dump is not None:
+        result["rng_dump"] = keep.astype(np.float32)
+    return result

@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from kernels.common._attention_dropout import dropout_form
 from kernels.common._fmha_common import check_head_counts
 from rocke.core.ir import KernelDef
 from .attention_tiled_2d import (
@@ -157,6 +158,9 @@ def _fastkv_register_p_spec_error(spec: UnifiedAttention2DTiledSpec) -> str | No
         return "fastKV register-P experiment requires use_fast_paged_kv_desc"
     if not (spec.use_mfma_32x32 and spec.use_transposed_qk_32x32):
         return "fastKV register-P experiment requires transposed R4"
+    name = dropout_form(spec)
+    if name:
+        return f"fastKV register-P experiment does not support {name}"
     if spec.kv_storage_dtype is not None:
         return "fastKV register-P experiment does not support FP8 KV cache"
     return None

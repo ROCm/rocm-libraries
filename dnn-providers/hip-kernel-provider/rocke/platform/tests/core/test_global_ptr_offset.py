@@ -14,7 +14,8 @@ Covers the LLVM IR and HIP source of both engines (the same text at every LLVM
 flavor), the builder's, the verifier's and the lowerings' refusals (including a
 parameter whose ``addr_space`` override makes it a constant pointer), the device
 IR hipcc makes from the HIP source (no ``inbounds`` step; a ``global_ptr_add``
-control shows the check can see one), and, when a GPU is present, addresses
+control shows the check can see one), the element type of a ``global_ptr_add``
+result on the HIP route, and, when a GPU is present, addresses
 and loads through offset pointers -- one of them outside the allocation -- on
 the LLVM and the hipcc route.
 """
@@ -89,6 +90,22 @@ def test_hip_offsets_in_integer_arithmetic_and_casts_the_pointer_to_int64():
         r"float\* (gptr_\d+) = \(float\*\)\(\(uintptr_t\)X \+ \(uint64_t\)off\);", hip
     ), hip
     assert re.search(r"int64_t gaddr_\d+ = \(int64_t\)\(uintptr_t\)gptr_\d+;", hip), hip
+
+
+def test_hip_global_ptr_add_keeps_the_element_type():
+    # A load through the moved pointer indexes elements on the LLVM route; a
+    # char* result made the HIP route index bytes instead.
+    b = IRBuilder("gpa_hip")
+    x = b.param("X", PtrType(F32, "global"))
+    y = b.param("Y", PtrType(F32, "global"))
+    off = b.param("off", I64)
+    moved = b.global_ptr_add(x, off)
+    b.global_store(y, b.const_i32(0), b.global_load(moved, b.const_i32(1), F32))
+    b.ret()
+    hip = lower_hip_with_both_engines(b.kernel, "gfx942")
+    assert re.search(
+        r"float\* (\w+) = \(float\*\)\(\(const char\*\)X \+ \(int64_t\)off\);", hip
+    ), hip
 
 
 # --------------------------------------------------------------------------

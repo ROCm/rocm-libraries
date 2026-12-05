@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -41,6 +42,12 @@
  * the LSE form and any other the form without it; the candidate's own grid selects the
  * pairs.
  *
+ * A graph with dropout prepares the form rocKE builds with it, the same list with the
+ * dropout block last (after lse_ptr on gfx942), Philox's or the explicit mask's by the
+ * graph's form, on the grid and on gfx942's persistent grid alike; a graph without
+ * dropout refuses either list, and a dropout graph refuses the plain one and the other
+ * form's.
+ *
  * gfx950 only: every variant declares `persistent: false`, `varlen: false` and
  * `paged: false`. The five-argument form of a baked persistent body (the pointers and
  * scale, no shape) is covered only as a shape the pack must refuse.
@@ -61,6 +68,7 @@ namespace
 {
 
 using namespace attention_dense_graphs;
+using attention_dropout::DropoutForm;
 
 // ---------------------------------------------------------------------------
 // The ABI, as the Python declares it. pythonAbi() and pythonLseAbi() are
@@ -78,30 +86,37 @@ constexpr std::string_view PERSISTENT_PREFIX = "gfx942.dense.persistent.";
 
 constexpr std::string_view LSE_SUFFIX = ".lse";
 
-/// The gfx942 persistent work decodes rocKE declares a form for, each once.
+constexpr std::string_view DROPOUT_SUFFIX = ".dropout";
+
+/// The gfx942 persistent work decodes rocKE declares a form for, each once: the keys with
+/// nothing after the decode, as `.lse` and `.dropout` name its other forms.
 std::vector<std::string> persistentDecodes()
 {
     std::vector<std::string> decodes;
     for(const auto& signature : rockeKernelSignatures())
     {
         const std::string_view key = signature.key;
-        const bool persistent = key.substr(0, PERSISTENT_PREFIX.size()) == PERSISTENT_PREFIX;
-        const bool lse = key.size() >= LSE_SUFFIX.size()
-                         && key.substr(key.size() - LSE_SUFFIX.size()) == LSE_SUFFIX;
-        if(persistent && !lse)
+        if(key.substr(0, PERSISTENT_PREFIX.size()) != PERSISTENT_PREFIX)
         {
-            decodes.emplace_back(key.substr(PERSISTENT_PREFIX.size()));
+            continue;
+        }
+        const std::string_view decode = key.substr(PERSISTENT_PREFIX.size());
+        if(decode.find('.') == std::string_view::npos)
+        {
+            decodes.emplace_back(decode);
         }
     }
     return decodes;
 }
 
 /// The form the gfx942 persistent body takes on @p decode: the grid form's arguments, then
-/// a magic/shift pair per fast-division divisor of the decode, in its order; lse_ptr last for
-/// @p lse.
-std::vector<KernelArgument> persistentAbi(const std::string& decode, bool lse = false)
+/// a magic/shift pair per fast-division divisor of the decode, in its order; lse_ptr next for
+/// @p lse, and Philox's dropout block last for @p dropout.
+std::vector<KernelArgument>
+    persistentAbi(const std::string& decode, bool lse = false, bool dropout = false)
 {
     return rockeKernelSignature(std::string(PERSISTENT_PREFIX) + decode
+                                + (dropout ? std::string(DROPOUT_SUFFIX) : std::string())
                                 + (lse ? std::string(LSE_SUFFIX) : std::string()));
 }
 
@@ -165,12 +180,16 @@ KernelDefinition makeKernel(const AttentionDenseTestArch& arch,
 /// Runs @p arch's prepare() over a descriptor recording @p recorded, for the default graph
 /// (any graph the engine accepts would do) binding @p stats, and returns the message of
 /// whatever it throws. Empty means it returned a prepared dispatch, which no case expects.
+/// @p dropout gives the graph that dropout and the candidate the KMD field of its form, so
+/// only the recorded list can disagree.
 std::string prepareFailure(const AttentionDenseTestArch& arch,
                            const std::vector<KernelArgument>& recorded,
                            Stats stats = Stats::NONE,
-                           const std::string& persistDecode = "")
+                           const std::string& persistDecode = "",
+                           DropoutForm dropout = DropoutForm::NONE)
 {
-    const Graph graph(arch, stats == Stats::BOUND ? withStats(GraphSpec{}) : GraphSpec{});
+    const Graph graph(
+        arch, withDropout(stats == Stats::BOUND ? withStats(GraphSpec{}) : GraphSpec{}, dropout));
     const auto bound = graph.match();
     EXPECT_TRUE(bound.has_value()) << "graph_match declined the fixture graph, so prepare() "
                                       "never ran and no case below means anything";
@@ -179,7 +198,18 @@ std::string prepareFailure(const AttentionDenseTestArch& arch,
         return {};
     }
     return attention_dense_graphs::prepareFailure(
-        graph, *bound, makeKernel(arch, recorded, persistDecode));
+        graph, *bound, withDropoutForm(makeKernel(arch, recorded, persistDecode), dropout));
+}
+
+/// Asserts prepare() got past the signature comparison, and every other check, to the
+/// absent archive.
+void expectAccepted(const std::string& failure, const std::string& what)
+{
+    ASSERT_FALSE(failure.empty()) << what
+                                  << ": the archive named by the fixture does not "
+                                     "exist, so prepare() cannot have succeeded";
+    EXPECT_EQ(failure.find(MISMATCH_MARKER), std::string::npos) << what << ": " << failure;
+    EXPECT_NE(failure.find("does not exist"), std::string::npos) << what << ": " << failure;
 }
 
 /// Asserts @p arch's pack refuses @p recorded on signature grounds rather than on any of
@@ -188,9 +218,10 @@ void expectRefused(const AttentionDenseTestArch& arch,
                    const std::vector<KernelArgument>& recorded,
                    const char* what,
                    Stats stats = Stats::NONE,
-                   const std::string& persistDecode = "")
+                   const std::string& persistDecode = "",
+                   DropoutForm dropout = DropoutForm::NONE)
 {
-    const std::string failure = prepareFailure(arch, recorded, stats, persistDecode);
+    const std::string failure = prepareFailure(arch, recorded, stats, persistDecode, dropout);
     ASSERT_FALSE(failure.empty()) << what << ": prepare() did not fail at all";
     EXPECT_NE(failure.find(MISMATCH_MARKER), std::string::npos)
         << what << ", but the failure was: " << failure;
@@ -342,6 +373,53 @@ TEST_P(TestAttentionDenseSignature, RefusesEachExchangeOfTwoLikeSlots)
     }
 }
 
+// =============================================================================
+// Dropout: the graph's form selects the dropout block
+// =============================================================================
+
+namespace
+{
+
+constexpr std::array<DropoutForm, 2> DROPOUT_FORMS{DropoutForm::PHILOX, DropoutForm::MASK};
+
+const char* formName(DropoutForm form)
+{
+    return form == DropoutForm::MASK ? "mask" : "philox";
+}
+
+} // namespace
+
+TEST_P(TestAttentionDenseSignature, AcceptsEachDropoutFormsAbiForAGraphOfThatForm)
+{
+    for(const auto form : DROPOUT_FORMS)
+    {
+        expectAccepted(
+            prepareFailure(arch(), pythonDropoutAbi(arch(), form), Stats::NONE, "", form),
+            formName(form));
+    }
+}
+
+TEST_P(TestAttentionDenseSignature, RefusesAnAbiOfAnotherDropoutForm)
+{
+    for(const auto form : DROPOUT_FORMS)
+    {
+        SCOPED_TRACE(formName(form));
+        // A kernel without the block would draw no mask; one with the other form's block
+        // reads a seed pointer as the mask, or the reverse.
+        expectRefused(
+            arch(), pythonAbi(arch()), "a dropout graph launches its block", Stats::NONE, "", form);
+        const auto other = form == DropoutForm::MASK ? DropoutForm::PHILOX : DropoutForm::MASK;
+        expectRefused(arch(),
+                      pythonDropoutAbi(arch(), other),
+                      "the other form's block",
+                      Stats::NONE,
+                      "",
+                      form);
+        // The launch would stop before the block, and the kernel would read past it.
+        expectRefused(arch(), pythonDropoutAbi(arch(), form), "a plain graph launches no block");
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(,
                          TestAttentionDenseSignature,
                          ::testing::Values(&GFX942_ATTENTION_DENSE, &GFX950_ATTENTION_DENSE),
@@ -487,6 +565,51 @@ TEST(TestGfx942AttentionDenseSignature, RefusesAnLseFormWithASlotDroppedOrAdded)
     auto extra = pythonLseAbi(GFX942_ATTENTION_DENSE);
     extra.push_back(KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, ""});
     expectRefused(GFX942_ATTENTION_DENSE, extra, "lse_ptr is the last argument", Stats::BOUND);
+}
+
+// =============================================================================
+// gfx942: dropout with a stats output, and on the persistent grid
+// =============================================================================
+
+/// A stats graph with dropout prepares the block after lse_ptr; a persistent candidate the
+/// block after its decode's pairs (and lse_ptr).
+TEST(TestGfx942AttentionDenseSignature, AcceptsTheDropoutFormsWithLseAndOnThePersistentGrid)
+{
+    for(const auto form : DROPOUT_FORMS)
+    {
+        expectAccepted(prepareFailure(GFX942_ATTENTION_DENSE,
+                                      pythonDropoutAbi(GFX942_ATTENTION_DENSE, form, true),
+                                      Stats::BOUND,
+                                      "",
+                                      form),
+                       formName(form));
+        expectRefused(GFX942_ATTENTION_DENSE,
+                      pythonDropoutAbi(GFX942_ATTENTION_DENSE, form),
+                      "a stats graph launches lse_ptr before the block",
+                      Stats::BOUND,
+                      "",
+                      form);
+    }
+    ASSERT_FALSE(persistentDecodes().empty()) << "rocKE declares no persistent decode form";
+    for(const auto& decode : persistentDecodes())
+    {
+        for(const auto stats : {Stats::NONE, Stats::BOUND})
+        {
+            const bool lse = stats == Stats::BOUND;
+            expectAccepted(prepareFailure(GFX942_ATTENTION_DENSE,
+                                          persistentAbi(decode, lse, /*dropout=*/true),
+                                          stats,
+                                          decode,
+                                          DropoutForm::PHILOX),
+                           decode + (lse ? " lse" : ""));
+            expectRefused(GFX942_ATTENTION_DENSE,
+                          persistentAbi(decode, lse),
+                          "a persistent dropout kernel takes the block after its pairs",
+                          stats,
+                          decode,
+                          DropoutForm::PHILOX);
+        }
+    }
 }
 
 // =============================================================================

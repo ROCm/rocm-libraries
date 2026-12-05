@@ -40,6 +40,19 @@ from kernels.gfx950.attention_dense import (
 )
 
 from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
+from ._dense_dropout_gpu import (
+    assert_mask_bit_exact,
+    check_explicit_mask,
+    check_mask,
+    check_output_and_lse,
+    check_paged,
+    dropout_args,
+    explicit_mask,
+    identity_v,
+    keep_mask,
+    mask_args,
+    scores_inputs,
+)
 from ._dense_numeric_gpu import (
     Alias,
     assert_close,
@@ -2538,6 +2551,208 @@ class TestDenseRowIndependence:
             f"{len(changed)} (row, head) pairs that mask key {S - 1} changed, rows "
             f"{sorted(set(changed[:, 1].tolist()))}"
         )
+
+
+_VARLEN_Q, _VARLEN_KV = (256, 256), (128, 64)
+_VARLEN_HQ, _VARLEN_HKV, _VARLEN_D = 4, 2, 128
+# Declared extents, longer than every sequence.
+_VARLEN_MAX_SQ, _VARLEN_MAX_SK = 512, 192
+
+
+def _varlen_setup(seed, **dropout_flag):
+    """Spec, rng, packed q and k, and the cumulative-length arguments."""
+    q_off = [0, *np.cumsum(_VARLEN_Q).tolist()]
+    kv_off = [0, *np.cumsum(_VARLEN_KV).tolist()]
+    spec = Gfx950AttentionDenseSpec(
+        batch=2,
+        seqlen_q=_VARLEN_MAX_SQ,
+        seqlen_kv=_VARLEN_MAX_SK,
+        num_query_heads=_VARLEN_HQ,
+        num_kv_heads=_VARLEN_HKV,
+        head_size=_VARLEN_D,
+        dtype="bf16",
+        varlen=True,
+        **dropout_flag,
+    )
+    rng = np.random.default_rng(seed)
+    q, k = scores_inputs(
+        rng,
+        (q_off[-1], _VARLEN_HQ, _VARLEN_D),
+        (kv_off[-1], _VARLEN_HKV, _VARLEN_D),
+        "bf16",
+    )
+    cu = {
+        "cu_seqlens_q": DeviceArray(np.array(q_off, dtype=np.int32)),
+        "cu_seqlens_kv": DeviceArray(np.array(kv_off, dtype=np.int32)),
+    }
+    return spec, rng, q, k, cu, q_off, kv_off
+
+
+def _check_varlen_output(
+    spec, q, k, v, cu, offsets, drop, mask, drop_scale, value_scale
+):
+    """O of the packed launch against the packed reference; the reference
+    indexes masks by in-sequence position up to the longest sequence."""
+    d = _VARLEN_D
+    out = filled(q.shape, "bf16")
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k, v=v, out=out, scale=d**-0.5, **cu, **drop
+    )
+    ref, _ = dense_reference(
+        q,
+        k,
+        v,
+        d**-0.5,
+        q_offsets=offsets[0],
+        kv_offsets=offsets[1],
+        dropout=(mask[:, :, : max(_VARLEN_Q), : max(_VARLEN_KV)], drop_scale),
+    )
+    tol = attention_tolerance("bf16", value_scale=value_scale)
+    assert_close(out, ref, tol, spec.kernel_name())
+
+
+class TestDenseDropoutNumericGfx950:
+    """Dropout on the grid, persistent and
+    wide-DMA bodies, varlen and paged, against the oracle mask."""
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize(
+        "d,causal,form",
+        # Persistent D128 causal is the wide-DMA body.
+        [(128, False, "value"), (128, True, "device"), (64, True, "mixed")],
+        ids=["d128", "d128-causal", "d64-causal"],
+    )
+    def test_mask_bit_exact(self, persistent, d, causal, form):
+        spec = _spec("bf16", d, 4, 2, persistent, batch=2, sq=256, sk=d, causal=causal)
+        check_mask(run_attention_dense_torch, replace(spec, dropout=True), form=form)
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize(
+        "s,causal,p,form",
+        # 300: the ragged (partial-tile) path.
+        [(512, True, 0.1, "device"), (300, False, 0.5, "value")],
+        ids=["s512-causal", "s300"],
+    )
+    def test_output_and_lse(self, persistent, s, causal, p, form):
+        spec = _spec("bf16", 128, 8, 2, persistent, batch=2, sq=s, causal=causal)
+        spec = replace(spec, dropout=True, emit_lse=True)
+        check_output_and_lse(
+            run_attention_dense_torch,
+            spec,
+            form=form,
+            p=p,
+            tol=attention_tolerance("bf16"),
+        )
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    def test_varlen_mask_and_output(self):
+        """Packed sequences draw the mask at in-sequence positions over the
+        declared extents (the spec's seqlen_q / seqlen_kv), here longer than every
+        sequence. Lengths are tile multiples, as the packed body requires."""
+        q_lens, kv_lens, hq, hkv, d, p = _VARLEN_Q, _VARLEN_KV, 4, 2, 128, 0.5
+        spec, rng, q, k, cu, q_off, kv_off = _varlen_setup(3, dropout=True)
+        keep = keep_mask(2, hq, _VARLEN_MAX_SQ, _VARLEN_MAX_SK, p)
+        drop = dropout_args("mixed", p)
+        out = filled(q.shape, "bf16")
+        v = identity_v(None, hkv, d, "bf16", kv_lens=kv_lens)
+        run_attention_dense_torch(
+            spec=spec, q=q, k=k, v=v, out=out, scale=d**-0.5, **cu, **drop
+        )
+        expected = np.zeros(q.shape, bool)
+        for b, (sq, sk) in enumerate(zip(q_lens, kv_lens)):
+            visible = np.tril(np.ones((sq, sk), bool))
+            rows = keep[b, :, :sq, :sk] & visible
+            expected[q_off[b] : q_off[b + 1], :, :sk] = rows.transpose(1, 0, 2)
+        assert_mask_bit_exact(out, expected, spec.kernel_name())
+        v = operand(rng, (kv_off[-1], hkv, d), "bf16")
+        _check_varlen_output(
+            spec,
+            q,
+            k,
+            v,
+            cu,
+            (q_off, kv_off),
+            drop,
+            keep,
+            1.0 / (1.0 - p),
+            1.0 / (1.0 - p),
+        )
+
+
+class TestDenseDropoutMaskNumericGfx950:
+    """Explicit-mask dropout on the grid, persistent and wide-DMA bodies, the
+    ragged tail, varlen and paged, against the reference."""
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize(
+        "s,causal,kind,scale_form,broadcast",
+        [
+            (512, True, "binary", "value", (False, False)),
+            # 298: the ragged tile crossing Skv, Skv % 4 != 0.
+            (298, False, "real", "device", (True, True)),
+            (512, True, "real", "value", (False, True)),
+        ],
+        ids=["s512-causal-binary", "s298-real-bcast-bh", "s512-causal-bcast-h"],
+    )
+    def test_output_and_lse(self, persistent, s, causal, kind, scale_form, broadcast):
+        spec = _spec("bf16", 128, 8, 2, persistent, batch=2, sq=s, causal=causal)
+        spec = replace(spec, dropout_mask=True, emit_lse=True)
+        check_explicit_mask(
+            run_attention_dense_torch,
+            spec,
+            kind=kind,
+            scale_form=scale_form,
+            broadcast=broadcast,
+            tol=attention_tolerance("bf16"),
+        )
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    def test_varlen_output(self):
+        """Packed sequences index the mask at in-sequence positions over the
+        declared extents, here longer than every sequence."""
+        hq, hkv, d, drop_scale = _VARLEN_HQ, _VARLEN_HKV, _VARLEN_D, 1.5
+        spec, rng, q, k, cu, q_off, kv_off = _varlen_setup(5, dropout_mask=True)
+        v = operand(rng, (kv_off[-1], hkv, d), "bf16")
+        drop = mask_args(
+            explicit_mask(rng, (2, hq, _VARLEN_MAX_SQ, _VARLEN_MAX_SK), "real"),
+            drop_scale,
+            "device",
+        )
+        mask = values(drop["dropout_mask"])
+        factor = float(mask.max()) * drop_scale
+        _check_varlen_output(
+            spec, q, k, v, cu, (q_off, kv_off), drop, mask, drop_scale, factor
+        )
+
+
+@requires_gfx950_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "flag,form,explicit",
+    [("dropout", "mixed", False), ("dropout_mask", "value", True)],
+    ids=["philox", "mask"],
+)
+def test_dropout_paged_matches_contiguous(flag, form, explicit):
+    shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
+    paged = replace(shipped, **{flag: True})
+    contiguous = replace(paged, paged=False, block_size=0, num_kv_blocks=0)
+    check_paged(
+        run_attention_dense_torch,
+        paged,
+        contiguous,
+        form=form,
+        p=0.3,
+        tol=attention_tolerance("bf16"),
+        explicit=explicit,
+    )
 
 
 if __name__ == "__main__":

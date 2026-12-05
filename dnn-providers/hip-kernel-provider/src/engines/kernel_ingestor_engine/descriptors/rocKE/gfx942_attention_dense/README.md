@@ -22,8 +22,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   write the natural-log softmax normalizer through a trailing `lse_ptr`. A graph whose
   stats output is the packed FP32 [B, Hq, Sq, 1] tensor is served only by them, and every
   other graph only by the `emit_lse` 0 variants. The LSE cells are reduced on their own
-  timings, so they need not mirror the non-LSE cells. Max, Sum_exp, the dropout RNG dump
-  and any other stats layout or dtype are declined.
+  timings, so they need not mirror the non-LSE cells. Max, Sum_exp and any other stats
+  layout or dtype are declined.
+- Dropout (`dropout`, `dropout_mask`): the 36 kernels live in the satellite bundle
+  `../gfx942_attention_dense_dropout/` (same engine and KMD, KDP of its own); an `rng_dump`
+  is written by `../attention_dropout_dump/`.
 - Launch grids: the one-CTA-per-block grid at the `qb_minor` block order (every cell),
   `bt_hkv_minor` and `hq_minor_swz` where the reduction kept them, and at D128 without a
   window the persistent grid: 304 CTAs (`num_persistent`) striding over the work items in
@@ -74,7 +77,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   - Not implemented in the gfx942 kernel: sequence lengths no shipped tile divides (no
     partial-tile path), varlen, ragged (packed) tensors and paged K/V (other rocKE kernels
     serve them), bottom-right windows, non-causal bands (`right_bound` > 0), head sizes
-    other than 64 and 128, FP32 and FP8 data types, dropout, additive / ALiBi / block
+    other than 64 and 128, FP32 and FP8 data types, additive / ALiBi / block
     masks, scale tensors, and the Max and Sum_exp outputs. The shipped tiles are block_m
     64, 128, 256 and 512 with block_n 32, 64 and 128, per cell as listed in the selection.
   - Addressing limit: K/V under 2^31 bytes and Q/O under 2^31 elements (32-bit offsets).
@@ -85,7 +88,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 | File | In | Notes |
 |---|---|---|
 | `artifacts/gfx942_attention_dense.kdp.json` | DVC | the variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx942_attention_dense.kmd.json` | git | variant fields |
+| `gfx942_attention_dense.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: the satellite's) |
 | `gfx942_attention_dense.udd.json` | git | dispatch symbol |
 | `gfx942_attention_dense.ued.json` | git | engine, knobs `block_m`, `block_n`, `lds_row_pad`, `pv_priority`, `persistent`, `persist_decode`, `nonpersist_decode`, `lds_num_buffers`, `v_reg_prefetch`, `causal_diag_split`, `o_store_width`, `pv_loop_order`, `use_cfvst`, `use_exp2_fast`, `lds_k_group_pad` |
 | `gfx942_attention_dense.uhd.json` | git | native selector |

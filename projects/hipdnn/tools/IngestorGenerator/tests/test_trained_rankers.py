@@ -25,6 +25,7 @@ import yaml
 
 from codegen.config_loader import ConfigError, load_config
 from codegen.generator import build_ued, mint_ids
+from tests.helpers import is_satellite
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -246,11 +247,52 @@ def _binds_a_ranker(path: Path) -> bool:
     return bool((engine.get("heuristics") or {}).get("sort_kernel_catalog"))
 
 
-_SELECTIONS = [
+def _configs(*, satellites: bool) -> list[Path]:
+    return [
+        p
+        for p in sorted((_ROOT / "configs").glob("*.yaml"))
+        if not p.name.endswith(".engine.yaml")
+        and satellites
+        == is_satellite(yaml.safe_load(p.read_text()).get("authored_subpath"))
+    ]
+
+
+def _selections(*, satellites: bool) -> list[Path]:
+    return [p for p in _configs(satellites=satellites) if _binds_a_ranker(p)]
+
+
+# A satellite's rankers rank its home's catalog, so they are checked there, and
+# test_satellite_rankers_are_its_homes holds them equal to the home's.
+_SELECTIONS = _selections(satellites=False)
+_RANKER_KEYS = ("heuristic", "heuristics", "trained_catalog_sha256")
+
+
+def _ranker_block(path: Path) -> dict:
+    engine = yaml.safe_load(path.read_text())["engine"]
+    return {k: engine.get(k) for k in ("name", *_RANKER_KEYS)}
+
+
+# Either side binding a ranker selects the satellite, so dropping the binding from one
+# side fails the comparison instead of skipping it.
+_RANKED_ENGINES = {_ranker_block(p)["name"] for p in _SELECTIONS}
+_RANKED_SATELLITES = [
     p
-    for p in sorted((_ROOT / "configs").glob("*.yaml"))
-    if not p.name.endswith(".engine.yaml") and _binds_a_ranker(p)
+    for p in _configs(satellites=True)
+    if _binds_a_ranker(p) or _ranker_block(p)["name"] in _RANKED_ENGINES
 ]
+
+
+@pytest.mark.parametrize("satellite_path", _RANKED_SATELLITES, ids=lambda p: p.name)
+def test_satellite_rankers_are_its_homes(satellite_path):
+    """generate.py compares only a satellite's native fallback with its home's,
+    not a promoted ranker, so a stale ranker copy would ship unchecked."""
+    ranker = _ranker_block(satellite_path)
+    homes = [p for p in _SELECTIONS if _ranker_block(p)["name"] == ranker["name"]]
+    assert len(homes) == 1, f"{ranker['name']}: home configs {homes}"
+    assert ranker == _ranker_block(homes[0]), (
+        f"{satellite_path.name}: engine {_RANKER_KEYS} differ from {homes[0].name}'s; "
+        "copy the home's engine block and regenerate the satellite."
+    )
 
 
 @pytest.mark.parametrize("selection_path", _SELECTIONS, ids=lambda p: p.name)

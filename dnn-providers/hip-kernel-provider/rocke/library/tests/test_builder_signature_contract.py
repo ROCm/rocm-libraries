@@ -90,6 +90,8 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.attention_bwd.AttnBwdSpec": ("head_size",),
     "kernels.common.attention_bwd_aux.AttnBwdAuxSpec": ("head_size",),
     "kernels.common.attention_bwd_dq.AttnBwdDqSpec": ("head_size",),
+    # Every shape of the dropout dump is a runtime value.
+    "kernels.common.attention_dropout_dump.AttentionDropoutDumpSpec": (),
     # Dense backward split dQ kernel: the dense problem shape (batch is a
     # runtime kernarg); its dQ tuning rides in the defaulted ``dq`` field.
     "kernels.common.attention_dense_bwd_dq.AttentionDenseBwdDqSpec": (

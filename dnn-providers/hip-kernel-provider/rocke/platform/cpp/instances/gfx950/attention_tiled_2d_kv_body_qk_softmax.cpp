@@ -449,6 +449,14 @@ rocke_value_t* rocke_gfx950_attn2d_pack_p_a32(rocke_gfx950_attn2d_build_ctx_t* c
 static rocke_value_t*
     p_regs_f32_buf[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE * ROCKE_GFX950_ATTN2D_MAX_N_TILES];
 
+/* Dropout slot_key of the transposed 32x32 body: the key slot `slot` of S^T
+ * holds within its 32-key sub-tile is its MFMA C row. */
+static rocke_value_t* transposed_c_row_key(void* user, int slot)
+{
+    rocke_gfx950_attn2d_build_ctx_t* ctx = (rocke_gfx950_attn2d_build_ctx_t*)user;
+    return rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row(ctx->b, ctx->lane, slot);
+}
+
 /* Re-entrancy reset: clear the REGISTER_PV scratch before a new build. */
 void rocke_gfx950_attn2d_reset_softmax_scratch(void)
 {
@@ -867,6 +875,26 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                 }
             }
         }
+        {
+            /* After the row sum: l stays pre-dropout. S^T slot reg of sub-tile n
+             * holds key n * 32 + C row of reg. */
+            rocke_value_t** tiles[2] = {pt32_g0, pt32_g1};
+            rocke_value_t* tile_keys[2] = {tile_off, tile_off_g1};
+            rocke_dropout_slot_key_t slot_key = {transposed_c_row_key, ctx};
+            rocke_apply_tiled_dropout(b,
+                                      ctx->spec->dropout ? &ctx->drop : NULL,
+                                      ctx->spec->dropout_mask ? &ctx->dmask : NULL,
+                                      ctx->drop_rows[0],
+                                      ctx->dmask_rows[0],
+                                      tiles,
+                                      tile_keys,
+                                      n_groups,
+                                      QK_N_TILES,
+                                      16,
+                                      slot_key,
+                                      32,
+                                      ctx->seq_len);
+        }
         rocke_value_t* st_l_remote = rocke_b_warp_shuffle_xor(b, st_l_local, 32);
         rocke_value_t* st_l_sum = rocke_b_fadd(b, st_l_local, st_l_remote);
 
@@ -1147,6 +1175,24 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
             rocke_gfx950_attn2d_issue_k(ctx, safe_next_tile, nxt_buf);
         }
 
+        /* Explicit dropout mask values of this tile, dmask_m[n * REGS_PER_LANE
+         * + reg]: slot reg of N tile n holds key tile_off + n * 16 + lane_col
+         * of the slot's row. */
+        rocke_value_t* dmask_m[ROCKE_DROPOUT_MASK_MAX_VALS];
+        if(ctx->spec->dropout_mask)
+        {
+            if(!rocke_load_dropout_mask_slots(b,
+                                              ctx->dmask_rows,
+                                              REGS_PER_LANE,
+                                              QK_N_TILES,
+                                              tile_off,
+                                              lane_col,
+                                              16,
+                                              ctx->seq_len,
+                                              dmask_m))
+                return;
+        }
+
         /* mask / scale / softcap / alibi / qq-bias. */
         rocke_value_t* masked[ROCKE_GFX950_ATTN2D_MAX_N_TILES]
                              [ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE]; /* [n][reg] */
@@ -1242,6 +1288,10 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
             for(int n = 0; n < QK_N_TILES; ++n)
             {
                 rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p_sum = p;
+                /* The row sum stays pre-dropout. */
+                if(ctx->spec->dropout_mask)
+                    p = rocke_dropout_mask_mul(b, p, dmask_m[n * REGS_PER_LANE + reg]);
                 if(ctx->REGISTER_PV)
                     p_regs_f32_buf[reg * QK_N_TILES + n] = p;
                 if(!ctx->REGISTER_PV)
@@ -1265,7 +1315,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                         rocke_b_smem_store_vN(b, ctx->P_lds, idx, 2, p_d, 1);
                     }
                 }
-                sum_p = rocke_b_fadd(b, sum_p, p);
+                sum_p = rocke_b_fadd(b, sum_p, p_sum);
             }
             l_local[reg] = fh_warp_xor_reduce_sum(ctx, sum_p);
         }
@@ -1308,6 +1358,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
         pv_in.nxt_buf = ctx->nxt_buf_v;
         pv_in.safe_tile1 = safe_tile1;
         pv_in.safe_next_tile = safe_next_tile; /* deferred K prefetch */
+        pv_in.tile_off = tile_off;
         rocke_gfx950_attn2d_emit_pv_bucket(ctx, &pv_in);
     }
 

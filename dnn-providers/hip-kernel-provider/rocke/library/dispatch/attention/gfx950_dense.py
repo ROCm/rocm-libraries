@@ -31,7 +31,7 @@ from .candidate import (
     DENSE_PERSIST_ALGORITHM,
     make_dense_candidate,
 )
-from .common import AttentionRequest, normalize_band
+from .common import DROPOUT_FEATURES, AttentionRequest, normalize_band
 from .dense_rules import (
     dense_kv_segments,
     dense_paged_fields,
@@ -53,8 +53,18 @@ _DEFAULT_WAVES_PER_EU = 2
 _WINDOW_TILE = "bm128"
 _WINDOW_NUM_PERSISTENT = 2 * _DEFAULT_NUM_PERSISTENT
 _WINDOW_TILE_MAX_CTAS_PER_CU = 8
-_FEATURES = frozenset(
-    {"causal", "sliding_window", "full_attention", "band", "sinks", "lse"}
+_FEATURES = (
+    frozenset(
+        {
+            "causal",
+            "sliding_window",
+            "full_attention",
+            "band",
+            "sinks",
+            "lse",
+        }
+    )
+    | DROPOUT_FEATURES
 )
 
 
@@ -237,6 +247,9 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
         and not variant.persistent
         and not req.use_sinks
         and not req.emit_lse
+        # The KV split serves chunked prefill (inference); its spec refuses dropout.
+        and not req.dropout_p
+        and not req.dropout_mask
     ):
         # A short query chunk over a long KV prefix launches few CTAs: halve the
         # query tile, then split each work item's KV range so the grid covers the
@@ -301,6 +314,8 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
         nonpersist_decode=variant.nonpersist_decode,
         causal_bottom_right=moving_bottom_right,
         emit_lse=bool(req.emit_lse),
+        dropout=req.dropout_p > 0.0,
+        dropout_mask=req.dropout_mask,
         right_bound=right_bound,
         kv_segments=kv_segments,
         **dense_paged_fields(req),

@@ -35,8 +35,8 @@
  * dispatch, the [2^-64, 2^4] scale range included, are shared with the gfx942 twin
  * (AttentionDenseNative.cpp); what is gfx950's own is bound here: the block_m {128, 256}
  * tiles with their LDS budget, no sliding window, a head-count comparison because the
- * catalog lists each head configuration as its own entry, and the v1 (8-argument) and v2
- * (10-argument) launch contracts.
+ * catalog lists each head configuration as its own entry, the v1 (8-argument) and v2
+ * (10-argument) launch contracts, and the two dropout contracts beside v2.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -78,6 +78,13 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     // asks for one. Bound anyway, so a variant built with a window is never matched.
     arch.tokens.slidingWindow = "gfx950_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx950_attention_dense.scale_bits";
+    arch.tokens.dropout.form = "gfx950_attention_dense.dropout.form";
+    arch.tokens.dropout.probabilityBits = "gfx950_attention_dense.dropout.probability_bits";
+    arch.tokens.dropout.seed = "gfx950_attention_dense.dropout.seed.uid";
+    arch.tokens.dropout.offset = "gfx950_attention_dense.dropout.offset.uid";
+    arch.tokens.dropout.mask = "gfx950_attention_dense.dropout.mask.uid";
+    arch.tokens.dropout.scale = "gfx950_attention_dense.dropout.scale.uid";
+    arch.tokens.dropout.dump = "gfx950_attention_dense.dropout.dump.uid";
     arch.isSupportedTile = &isSupportedGfx950AttentionDenseTile;
     arch.geometry = &gfx950Geometry;
     // No catalog variant carries a non-zero sliding_window, so a windowed mask has no
@@ -89,6 +96,12 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
                             attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS};
     arch.legacyContract = {GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V1,
                            attention_dense::AttentionDenseAbi::BAKED_HEAD_COUNTS};
+    arch.dropoutContract = {GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1,
+                            attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS,
+                            attention_dropout::DropoutForm::PHILOX};
+    arch.dropoutMaskContract = {GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1,
+                                attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS,
+                                attention_dropout::DropoutForm::MASK};
     return arch;
 }
 
@@ -246,9 +259,10 @@ double scoreKernel(const MatchContext& context,
 
 MetadataValues gfx950AttentionDenseLaunchValues(const AttentionDenseBinding& binding,
                                                 const AttentionDenseProblem& problem,
-                                                int64_t blockM)
+                                                int64_t blockM,
+                                                const AttentionDenseDropoutLaunch& dropout)
 {
-    return attention_dense::launchValues(binding, problem, blockM, GFX950_ARCH);
+    return attention_dense::launchValues(binding, problem, blockM, GFX950_ARCH, {}, dropout);
 }
 
 Gfx950AttentionDenseLaunchInputs
@@ -272,7 +286,8 @@ namespace
 {
 
 /// This engine's dispatch handler for the current (v2) or the legacy (v1) contract,
-/// process-lifetime. Both share one module cache and loader.
+/// process-lifetime (the dropout contracts' plans go through the v2 handler). Both share one
+/// module cache and loader.
 const IKernelDispatchHandler<Handle>& gfx950AttentionDenseDispatchHandler(bool legacy)
 {
     static const compilation::KpackKernelLoader s_kpackLoader(
@@ -291,13 +306,19 @@ void registerGfx950AttentionDenseSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(GRAPH_MATCHER_SYMBOL), &gfx950AttentionDenseGraphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &kernelMatches);
     scope.add(std::string(SCORE_SYMBOL), &scoreKernel);
-    // The UDD's unversioned name dispatches the catalog, all of which takes v2.
+    // The UDD's unversioned name dispatches the catalog: v2, and a dropout contract for a
+    // dropout kernel.
     scope.add(std::string(DISPATCH_SYMBOL), &gfx950AttentionDenseDispatchHandler(/*legacy=*/false));
     scope.add(std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V2),
               &gfx950AttentionDenseDispatchHandler(/*legacy=*/false));
     // Kept so plans saved under v1 still load and launch their 8-argument code object.
     scope.add(std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V1),
               &gfx950AttentionDenseDispatchHandler(/*legacy=*/true));
+    // Dropout plans: saved by the v2 handler, so their names must resolve to it.
+    scope.add(std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1),
+              &gfx950AttentionDenseDispatchHandler(/*legacy=*/false));
+    scope.add(std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1),
+              &gfx950AttentionDenseDispatchHandler(/*legacy=*/false));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

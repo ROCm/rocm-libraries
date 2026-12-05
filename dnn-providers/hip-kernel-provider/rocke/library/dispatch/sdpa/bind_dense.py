@@ -49,6 +49,9 @@ from .bind_shared import (
     asked_band,
     band_text,
     declined_table,
+    dropout_launch_inputs,
+    dropout_dump_input,
+    dropout_dump_others,
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
@@ -95,6 +98,10 @@ SDPA_DENSE_FEATURES = frozenset(
         "window_br",
         "noncausal_window",
         "lse",
+        "dropout",
+        "dropout_mask",
+        "dropout_scale",
+        "rng_dump",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -119,7 +126,6 @@ _DECLINED = declined_table(
         "sinks",
         "padded",
         "ragged",
-        "dropout",
         "paged",
         "block_mask",
         "fp8",
@@ -338,9 +344,12 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     runs the first dense candidate that serves the request, at its default
     spec, on the current stream (Torch's, or HIP's null stream without
     torch), with the request's scale. Every array's element type must be the
-    one its request descriptor names. Raises ``ValueError`` with the admission
-    reason for a declined request. ``launch(stream=...)`` accepts only the
-    current stream; see :func:`~dispatch.sdpa.bind_shared.launch_stream`.
+    one its request descriptor names. A dropout request also takes
+    ``dropout_seed`` and ``dropout_offset``, or ``dropout_mask`` and
+    ``dropout_scale``, read at every launch (see
+    :func:`~dispatch.sdpa.bind_shared.dropout_launch_inputs`). Raises
+    ``ValueError`` with the admission reason for a declined request.
+    ``launch(stream=...)`` accepts only the current stream; see :func:`~dispatch.sdpa.bind_shared.launch_stream`.
     """
     served, reason = _dense_served(req)
     if not served:
@@ -349,17 +358,29 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     from dispatch.attention.bindings import bind_dense_attention_torch
 
     _, probe, spec = served[0]
+    dropout_launch_inputs(req, tensors)
+    rng_dump = dropout_dump_input(req, tensors)
+    if rng_dump is not None:
+        from kernels.common.attention_dropout_dump import check_dropout_dump
+
+        # The launch checks the dump against the kernel's arrays, which are
+        # BSHD workspaces for a copied operand: check the caller's here.
+        check_dropout_dump(rng_dump, others=dropout_dump_others(tensors))
     plan = _DensePlan(req, tensors)
+    kernel_tensors = plan.kernel_tensors()
+    if rng_dump is not None:
+        kernel_tensors["rng_dump"] = rng_dump
     binding = bind_dense_attention_torch(
-        probe, spec, plan.kernel_tensors(), scale=float(req.scale)
+        probe, spec, kernel_tensors, scale=float(req.scale)
     )
     device = tensors["q"].device
 
     def launch(*, stream: Any = None) -> None:
         """Pack, launch and unpack, all on the current stream."""
         launch_on = launch_stream(stream, device, "dense")
+        dropout = dropout_launch_inputs(req, tensors)
         plan.pack(launch_on)
-        binding.launch(stream=launch_on)
+        binding.launch(stream=launch_on, **dropout)
         plan.unpack(launch_on)
 
     return TorchBinding(launch=launch, grid=binding.grid, block=binding.block)

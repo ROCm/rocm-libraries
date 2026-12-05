@@ -533,12 +533,15 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAStatsTensorTheKernelDoesNotWri
     paddedBatch.strides = {int64_t{32} * 1024 + 64, 1024, 1, 1};
     TensorSpec virtualStats;
     virtualStats.isVirtual = true;
+    TensorSpec byValueStats;
+    byValueStats.passByValue = true;
     for(const auto& testCase : {Case{"BSHD-ordered strides", bshdOrdered},
                                 Case{"rank 3", rank3},
                                 Case{"kv heads", kvHeads},
                                 Case{"two columns", wideRow},
                                 Case{"padded batch stride", paddedBatch},
-                                Case{"virtual", virtualStats}})
+                                Case{"virtual", virtualStats},
+                                Case{"pass-by-value", byValueStats}})
     {
         SCOPED_TRACE(testCase.name);
         auto spec = statsGraph();
@@ -579,8 +582,7 @@ TEST(TestGfx942AttentionDenseGraphMatch, ServesPackedStatsWithUnitExtentAxesExem
     EXPECT_EQ(tryGetBoundInt(*bound, STATS_TOKEN), STATS_UID);
 }
 
-// Max, Sum_exp and the dropout RNG dump are outputs the kernel cannot write, with or
-// without the LSE beside them.
+// Max and Sum_exp are outputs the kernel cannot write, with or without the LSE beside them.
 TEST(TestGfx942AttentionDenseGraphMatch, DeclinesTheRowStatsOutputs)
 {
     for(const bool withStats : {true, false})
@@ -593,10 +595,6 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesTheRowStatsOutputs)
         auto sumExp = withStats ? statsGraph() : baseGraph();
         sumExp.sumExpUid = EXTRA_UID;
         EXPECT_EQ(loggedDecline(sumExp).cause, "stats_rowstats");
-
-        auto rngDump = withStats ? statsGraph() : baseGraph();
-        rngDump.rngDumpUid = EXTRA_UID;
-        EXPECT_EQ(loggedDecline(rngDump).cause, "stats_rowstats");
     }
 }
 
@@ -636,8 +634,8 @@ TEST(TestGfx942AttentionDenseGraphMatch, LeavesTheGfx950TwinDecliningEveryStatsO
         const auto decline = loggedDecline(GFX950_ATTENTION_DENSE, spec);
         EXPECT_EQ(decline.cause, "stats");
         EXPECT_EQ(decline.detail,
-                  ": softmax statistics outputs (stats, max, sum_exp, rng_dump or "
-                  "generate_stats) are not supported");
+                  ": softmax statistics outputs (stats, max, sum_exp or generate_stats) are "
+                  "not supported");
     }
 
     auto disabled = baseGraph();

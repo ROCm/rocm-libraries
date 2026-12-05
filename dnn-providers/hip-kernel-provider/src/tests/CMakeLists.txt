@@ -960,6 +960,40 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "<snake slug>, so its companion census would never register.")
     endif()
 
+    # Census for the dropout dump op, hipkernel:AttentionDropoutDump, which the dense and
+    # unified 2D attention engines launch for a graph's rng_dump: one kernel per arch shard.
+    set(_hkp_dropout_dump_arches "")
+    foreach(_arch IN ITEMS gfx942 gfx950)
+        hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:AttentionDropoutDump" ${_arch})
+        if(_hkp_ships)
+            list(APPEND _hkp_dropout_dump_arches ${_arch})
+        endif()
+    endforeach()
+    if(_hkp_dropout_dump_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_dropout_dump_arches}
+            SUITES TestAttentionDropoutDumpPacks
+            EXPECTED_CASES
+                LoadsExactlyTheEmittedPacks
+                LoadsExactlyTheEmittedKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheEmittedRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+                DeclaresItsConfiguredBehaviorNotes
+                DeclaresItsNumericalNotes
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:AttentionDropoutDump, so its "
+            "census is not registered.")
+    endif()
+
     # Census for the shape-generic AOT-instance pack, hipkernel:Gfx950ConvFwdAot.
     hkp_gfx950_conv_fwd_aot_available(_hkp_gfx950_conv_fwd_aot)
     if(_hkp_gfx950_conv_fwd_aot)

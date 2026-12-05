@@ -435,6 +435,11 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
             o.align_set = true;
             ctx->lse = rocke_b_param(b, "lse_ptr", ptr_f32, &o);
         }
+        /* Trailing dropout params and declared extents (Python: after lse_ptr). */
+        if(spec->dropout)
+            rocke_declare_dropout_params(b, "gfx942", true, &ctx->drop);
+        if(spec->dropout_mask)
+            rocke_declare_dropout_mask_params(b, &ctx->dmask);
     }
 
     /* ---- grid ids + wave decomposition (lines 1371-1388) ---- */

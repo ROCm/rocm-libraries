@@ -31,6 +31,7 @@ from dispatch.sdpa.bind_unified import (
 from tests.sdpa import cases as C
 from tests.sdpa import helpers as H
 from tests.sdpa.binding_harness import (
+    AliasArray,
     bind_tensors,
     created_stream,
     host_float64,
@@ -39,7 +40,14 @@ from tests.sdpa.binding_harness import (
     write_values,
 )
 from tests.sdpa.request_bridge import request_from_case
-from tests.sdpa.request_cases import bhsd, make_request, packed, ragged_offset
+from tests.sdpa.request_cases import (
+    bhsd,
+    explicit_dropout,
+    make_request,
+    packed,
+    ragged_offset,
+    seeded_dropout,
+)
 
 # The arch the requests are admitted for; the copies run on any GPU.
 ARCH = "gfx950"
@@ -479,3 +487,170 @@ def test_the_table_binds_k_and_v_both_in_place_and_copied():
         if seen == {True, False}:
             return
     pytest.fail(f"the case table binds K only with k_inplace in {seen}")
+
+
+# --- dropout: what reaches the kernel ------------------------------------------
+
+
+def _bind_dropout(monkeypatch, current, req, tensors):
+    """``sdpa_unified_bind`` with the current stream faked as ``current`` and
+    the kernel replaced by a recorder of its keyword arguments."""
+    from dispatch.attention import bindings
+    from dispatch.sdpa import bind_shared
+    from kernels.common import attention_unified
+
+    monkeypatch.setattr(
+        bindings, "validate_tuning_attention_tensors", lambda problem, t, **kw: 1
+    )
+    monkeypatch.setattr(bind_shared, "resolve_stream", lambda s, device=None: current)
+    calls = []
+    monkeypatch.setattr(
+        attention_unified, "run_unified_attention_torch", lambda **kw: calls.append(kw)
+    )
+    return sdpa_unified_bind(req, tensors), calls
+
+
+def _dropout_request(**dropout):
+    lens = packed((2, 1, 1, 1), "int32")
+    return make_request(
+        d=64,
+        s_q=8,
+        s_kv=12,
+        right_bound=0,
+        diagonal="bottom_right",
+        padding_mask=True,
+        seq_len_q=lens,
+        seq_len_kv=lens,
+        dropout=seeded_dropout(0.3, **dropout),
+    )
+
+
+def _dropout_tensors(req, **rng):
+    tensors = {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    tensors["seq_len_q"] = _ints([5, 8])
+    tensors["seq_len_kv"] = _ints([12, 3])
+    return tensors | rng
+
+
+def test_by_value_dropout_reaches_the_kernel_with_the_declared_extents(
+    monkeypatch, current_stream
+):
+    """The mask spans the declared s_q x s_kv, not the longest sequence, and
+    seed and offset are read again at every launch."""
+    req = _dropout_request(by_value=True, offset="int32")
+    tensors = _dropout_tensors(req, dropout_seed=2**40, dropout_offset=7)
+    binding, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    tensors["dropout_offset"] = 8
+    binding.launch()
+    assert [c["dropout_offset"] for c in calls] == [7, 8]
+    call = calls[0]
+    assert (call["dropout_seed"], call["dropout_p"]) == (2**40, 0.3)
+    problem = call["problem"]
+    assert problem.dropout
+    assert (problem.max_seqlen_q, problem.max_seqlen_k) == (8, 12)
+
+
+def test_device_dropout_seed_and_offset_reach_the_kernel_as_arrays(
+    monkeypatch, current_stream
+):
+    req = _dropout_request()
+    seed = _ints([3], np.int64)
+    offset = _ints([4], np.int64)
+    tensors = _dropout_tensors(req, dropout_seed=seed, dropout_offset=offset)
+    binding, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    assert calls[0]["dropout_seed"] is seed and calls[0]["dropout_offset"] is offset
+
+
+class _HostInts:
+    """Host-memory lengths, as hipDNN may pass them: the binder reads them on
+    the host, so they need not share the dump's device."""
+
+    def __init__(self, values):
+        self._values = np.asarray(values, np.int32)
+
+    def info(self):
+        return replace(_ints(self._values).info(), device=None)
+
+    def values(self):
+        return self._values
+
+
+def test_rng_dump_is_served_with_host_lengths(monkeypatch, current_stream):
+    from kernels.common import attention_dropout_dump
+
+    dumps = []
+    monkeypatch.setattr(
+        attention_dropout_dump,
+        "_dropout_dump_launcher",
+        lambda arch: lambda vals, config: dumps.append(vals),
+    )
+    req = _dropout_request(by_value=True)
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 12))))
+    rng_dump = DeviceArray(np.zeros((2, 4, 8, 12), np.float32))
+    tensors = _dropout_tensors(req, dropout_seed=1, dropout_offset=2, rng_dump=rng_dump)
+    tensors["seq_len_q"] = _HostInts([5, 8])
+    tensors["seq_len_kv"] = _HostInts([12, 3])
+    binding, _ = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    assert [d["rng_dump"] for d in dumps] == [rng_dump]
+
+
+@pytest.mark.parametrize(
+    "name", ["q", "k", "v", "o", "stats", "dropout_seed", "dropout_offset"]
+)
+def test_rng_dump_overlapping_a_callers_array_is_refused_at_bind(
+    monkeypatch, current_stream, name
+):
+    req = replace(_dropout_request(), stats=packed((2, 4, 8, 1), "fp32"))
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 12))))
+    tensors = _dropout_tensors(
+        req,
+        stats=DeviceArray(np.zeros((2, 4, 8, 1), np.float32)),
+        dropout_seed=DeviceArray(np.array([5], np.int64)),
+        dropout_offset=DeviceArray(np.array([6], np.int64)),
+    )
+    tensors["rng_dump"] = AliasArray(tensors[name], (2, 4, 8, 12))
+    with pytest.raises(ValueError, match=f"rng_dump overlaps {name}"):
+        _bind_dropout(monkeypatch, current_stream, req, tensors)
+
+
+def test_dropout_without_its_seed_is_refused_at_bind(monkeypatch, current_stream):
+    req = _dropout_request(by_value=True)
+    with pytest.raises(ValueError, match=r"dropout_seed: the request has dropout"):
+        _bind_dropout(
+            monkeypatch, current_stream, req, _dropout_tensors(req, dropout_offset=1)
+        )
+
+
+def test_no_dropout_launch_passes_no_dropout_arguments(monkeypatch, current_stream):
+    """Seed and offset given for a request without dropout are not read."""
+    req = replace(_dropout_request(), dropout=None)
+    tensors = _dropout_tensors(req, dropout_seed=1, dropout_offset=2)
+    binding, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    assert not {"dropout_seed", "dropout_offset", "dropout_p"} & set(calls[0])
+    assert not calls[0]["problem"].dropout
+
+
+def test_explicit_mask_and_scale_reach_the_kernel_at_every_launch(
+    monkeypatch, current_stream
+):
+    """The mask and scale are read per launch like seed and offset; no
+    probability reaches the kernel, and the problem keeps the declared extents
+    the mask is indexed over."""
+    req = replace(_dropout_request(), dropout=explicit_dropout((1, 4, 8, 12)))
+    mask = DeviceArray(np.ones((1, 4, 8, 12), np.float32))
+    tensors = _dropout_tensors(req, dropout_mask=mask, dropout_scale=1.5)
+    binding, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    binding.launch()
+    tensors["dropout_scale"] = 2.0
+    binding.launch()
+    assert [c["dropout_scale"] for c in calls] == [1.5, 2.0]
+    call = calls[0]
+    assert call["dropout_mask"] is mask
+    assert not {"dropout_seed", "dropout_offset", "dropout_p"} & set(call)
+    problem = call["problem"]
+    assert problem.dropout_mask and not problem.dropout
+    assert (problem.max_seqlen_q, problem.max_seqlen_k) == (8, 12)
