@@ -136,5 +136,34 @@ for value, fits in (
             s == 3 and "does not fit its type i32" in msg and p == 1,
             "%d %d %s" % (s, p, msg),
         )
+
+
+# jitkcLaunch reuses the check and geometry of the last args that passed only for the same integer values:
+# a changed integer is checked again (here it does not fit and is refused before any HIP call), and the
+# passing values (new pointers included) reach the runtime again.
+def launch_status(n, ptr):
+    for nm in (b"a", b"b", b"c"):
+        L.jitkcArgsSetPtr(args, nm, vp(ptr))
+    L.jitkcArgsSetInt(args, b"n", ctypes.c_int64(n))
+    d = vp()
+    return (
+        L.jitkcLaunch(art, args, None, ctypes.byref(d)),
+        (L.jitkcDiagMessage(d) or b"").decode(),
+    )
+
+
+first = launch_status(64, 0x1000)
+refused = launch_status(2**31 * 2, 0x1000)
+again = launch_status(64, 0x2000)
+check(
+    "launch: passing args reach the runtime",
+    first[0] == 9 and again[0] == 9,
+    "%s %s" % (first, again),
+)
+check(
+    "launch: a changed integer is checked again",
+    refused[0] == 3 and "does not fit its type i32" in refused[1],
+    str(refused),
+)
 print("%d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

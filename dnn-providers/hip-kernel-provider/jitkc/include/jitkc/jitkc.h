@@ -366,7 +366,9 @@ JITKC_API jitkcStatus_t jitkcArtifactPrepare(const jitkcArtifact_t* a,
 /* Launches the artifact on `stream` (a hipStream_t; NULL = the null stream) on the calling thread's current
  * device: checks the param facts and applicability for `args` (jitkcArtifactCheckArgs), packs the kernel
  * arguments, evaluates grid, workgroup and dynamic LDS, loads the module if this device has none yet, and
- * enqueues hipModuleLaunchKernel. It returns after the enqueue (no synchronization); `args` may be destroyed
+ * enqueues hipModuleLaunchKernel. Args whose names, kinds and integer values equal the last ones that passed
+ * on this artifact reuse that check and geometry (pointers and floats enter no expression), so a repeated
+ * launch only packs and enqueues. It returns after the enqueue (no synchronization); `args` may be destroyed
  * then. Capturable into a HIP graph once the artifact is prepared for the device. A HIP failure returns
  * JITKC_STATUS_RUNTIME_ERROR with the call and HIP's message. */
 JITKC_API jitkcStatus_t jitkcLaunch(const jitkcArtifact_t* a,

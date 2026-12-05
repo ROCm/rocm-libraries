@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -61,6 +62,15 @@ struct JitkcArtifact
     // guards it; the modules live in the process-wide cache).
     mutable std::mutex launchMutex;
     mutable std::vector<std::pair<int, void*>> functions;
+    // jitkcLaunch: the last args that passed the argument check, as the check reads them (each name
+    // and kind, and each integer's value: pointers and floats enter no expression), with the launch
+    // geometry they gave. Args equal to them skip the check and the geometry (checkedMutex).
+    mutable std::mutex checkedMutex;
+    mutable std::vector<std::pair<std::string, std::pair<int, int64_t>>> checkedArgs;
+    mutable bool checkedValid = false;
+    mutable std::array<uint32_t, 3> checkedGrid = {1, 1, 1};
+    mutable std::array<uint32_t, 3> checkedBlock = {1, 1, 1};
+    mutable uint32_t checkedLds = 0;
 };
 struct JitkcArgs
 {
@@ -2340,10 +2350,52 @@ jitkcStatus_t jitkcLaunch(const jitkcArtifact_t* art,
     }
     try
     {
-        if(const jitkcStatus_t s = jitkcArtifactCheckArgs(art, args, diag);
-           s != JITKC_STATUS_SUCCESS)
+        if(args == nullptr)
         {
-            return s;
+            return JITKC_STATUS_INVALID_ARGUMENT;
+        }
+        // What the argument check and the geometry read of these args: a launch with the same
+        // values as the last one that passed reuses its verdict and geometry.
+        std::vector<std::pair<std::string, std::pair<int, int64_t>>> checkKey;
+        checkKey.reserve(args->values.size());
+        for(const auto& [name, v] : args->values)
+        {
+            checkKey.emplace_back(
+                name,
+                std::make_pair(static_cast<int>(v.kind), v.kind == jitkcArgs_t::V::INT ? v.i : 0));
+        }
+        uint32_t grid[3];
+        uint32_t block[3];
+        uint32_t lds = 0;
+        bool known = false;
+        {
+            const std::lock_guard<std::mutex> lock(art->checkedMutex);
+            if(art->checkedValid && art->checkedArgs == checkKey)
+            {
+                std::ranges::copy(art->checkedGrid, grid);
+                std::ranges::copy(art->checkedBlock, block);
+                lds = art->checkedLds;
+                known = true;
+            }
+        }
+        if(!known)
+        {
+            if(const jitkcStatus_t s = jitkcArtifactCheckArgs(art, args, diag);
+               s != JITKC_STATUS_SUCCESS)
+            {
+                return s;
+            }
+            if(const jitkcStatus_t s = jitkcArtifactLaunchDims(art, args, grid, block, &lds, diag);
+               s != JITKC_STATUS_SUCCESS)
+            {
+                return s;
+            }
+            const std::lock_guard<std::mutex> lock(art->checkedMutex);
+            art->checkedArgs = std::move(checkKey);
+            std::copy(grid, grid + 3, art->checkedGrid.begin());
+            std::copy(block, block + 3, art->checkedBlock.begin());
+            art->checkedLds = lds;
+            art->checkedValid = true;
         }
         // Kernel arguments: a small buffer on the stack, a heap one past it. hipModuleLaunchKernel copies them
         // at the enqueue (and a graph capture records them by value).
@@ -2362,14 +2414,6 @@ jitkcStatus_t jitkcLaunch(const jitkcArtifact_t* art,
             buf = big.data();
         }
         if(const jitkcStatus_t s = jitkcArtifactPackKernargs(art, args, buf, size, &size, diag);
-           s != JITKC_STATUS_SUCCESS)
-        {
-            return s;
-        }
-        uint32_t grid[3];
-        uint32_t block[3];
-        uint32_t lds = 0;
-        if(const jitkcStatus_t s = jitkcArtifactLaunchDims(art, args, grid, block, &lds, diag);
            s != JITKC_STATUS_SUCCESS)
         {
             return s;
