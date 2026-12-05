@@ -385,7 +385,7 @@ int main(int argc, char** argv)
     for(const auto& e : std::filesystem::directory_iterator(root + "/selftest"))
     {
         const std::string p = e.path().string();
-        if(p.size() > 10 && p.substr(p.size() - 10) == ".jitkcd.json")
+        if(p.ends_with(".jitkcd.json"))
         {
             const std::string nm = e.path().stem().stem().string();
             if(only.empty() || std::ranges::find(only, nm) != only.end())
@@ -395,6 +395,14 @@ int main(int argc, char** argv)
         }
     }
     std::ranges::sort(descs);
+    // A run that finds no module test (or none of the names given) proves nothing: fail it.
+    if(descs.empty())
+    {
+        std::printf("FAILED on %s: no module self-test found under %s/selftest\n",
+                    target.c_str(),
+                    root.c_str());
+        return 1;
+    }
     for(const std::string& d : descs)
     {
         const int r = moduleTest(ctx, d, target);
