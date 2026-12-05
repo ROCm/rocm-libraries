@@ -2,121 +2,23 @@
   "version": 1,
   "cases": [
     {
-      "id": "1_3_224_fp16_nlc",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "half"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "half"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          }
-        ]
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference1dFp16.Correctness/4",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference1dFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference1dFp16.Correctness_4"
-      }
-    },
-    {
-      "id": "1_3_224_fp32_ncl",
+      "id": "s1_1d_i64_n2c16_fp32_cf",
       "values": {
         "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              1,
-              3,
-              224
+              2,
+              16,
+              64
             ],
             "strides": [
-              672,
-              224,
+              1024,
+              64,
               1
             ],
             "data_type": "float"
@@ -124,13 +26,13 @@
           {
             "uid": 1,
             "dims": [
-              1,
-              3,
-              224
+              2,
+              16,
+              64
             ],
             "strides": [
-              672,
-              224,
+              1024,
+              64,
               1
             ],
             "data_type": "float"
@@ -139,11 +41,11 @@
             "uid": 2,
             "dims": [
               1,
-              3,
+              16,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1
             ],
@@ -153,11 +55,11 @@
             "uid": 3,
             "dims": [
               1,
-              3,
+              16,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1
             ],
@@ -167,11 +69,11 @@
             "uid": 4,
             "dims": [
               1,
-              3,
+              16,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1
             ],
@@ -181,11 +83,11 @@
             "uid": 5,
             "dims": [
               1,
-              3,
+              16,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1
             ],
@@ -195,31 +97,217 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference1dFp32.Correctness/0",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference1dFp32",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference1dFp32.Correctness_0"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "G1"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 529575572,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1690462049
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1960163177
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 957170534
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 166410454
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1103045775
+          }
+        }
       }
     },
     {
-      "id": "1_3_14_14_bfp16_nchw",
+      "id": "s1_1d_i64_n2c16_fp16_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 71105326,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 745961387
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1850392725
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1608383513
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 971579844
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1980059875
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_1d_i64_n2c16_bf16_cf",
       "values": {
         "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              1,
-              3,
-              14,
-              14
+              2,
+              16,
+              64
             ],
             "strides": [
-              588,
-              196,
-              14,
+              1024,
+              64,
               1
             ],
             "data_type": "bfloat16"
@@ -227,15 +315,13 @@
           {
             "uid": 1,
             "dims": [
-              1,
-              3,
-              14,
-              14
+              2,
+              16,
+              64
             ],
             "strides": [
-              588,
-              196,
-              14,
+              1024,
+              64,
               1
             ],
             "data_type": "bfloat16"
@@ -244,13 +330,11 @@
             "uid": 2,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -260,13 +344,11 @@
             "uid": 3,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -276,13 +358,11 @@
             "uid": 4,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -292,13 +372,11 @@
             "uid": 5,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -308,48 +386,87 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference2dBfp16.Correctness/0",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference2dBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference2dBfp16.Correctness_0"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 590215117,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 774474161
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 110551311
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 46886161
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 256948820
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2079499759
+          }
+        }
       }
     },
     {
-      "id": "1_3_14_14_fp32_nhwc",
+      "id": "s1_1d_i64_n2c16_fp32_cl",
       "values": {
         "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              1,
-              3,
-              14,
-              14
+              2,
+              16,
+              64
             ],
             "strides": [
-              588,
+              1024,
               1,
-              42,
-              3
+              16
             ],
             "data_type": "float"
           },
           {
             "uid": 1,
             "dims": [
-              1,
-              3,
-              14,
-              14
+              2,
+              16,
+              64
             ],
             "strides": [
-              588,
+              1024,
               1,
-              42,
-              3
+              16
             ],
             "data_type": "float"
           },
@@ -357,13 +474,11 @@
             "uid": 2,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -373,13 +488,11 @@
             "uid": 3,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -389,13 +502,11 @@
             "uid": 4,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -405,13 +516,11 @@
             "uid": 5,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1
             ],
@@ -421,159 +530,73 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference2dFp32.Correctness/6",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference2dFp32",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference2dFp32.Correctness_6"
-      }
-    },
-    {
-      "id": "2_3_3_1_1_bfp16_ndhwc",
-      "values": {
-        "io_data_type": "bfloat16",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
-            ],
-            "data_type": "bfloat16"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1888884319,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1000025380
           },
-          {
-            "uid": 1,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
-            ],
-            "data_type": "bfloat16"
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 713118125
           },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 73681174
           },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1335238813
           },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 450280466
           }
-        ]
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference3dBfp16.Correctness/2",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference3dBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference3dBfp16.Correctness_2"
+        }
       }
     },
     {
-      "id": "2_3_3_1_1_fp16_ncdhw",
+      "id": "s1_1d_i64_n2c16_fp16_cl",
       "values": {
         "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              64
             ],
             "strides": [
-              9,
-              3,
+              1024,
               1,
-              1,
-              1
+              16
             ],
             "data_type": "half"
           },
@@ -581,17 +604,13 @@
             "uid": 1,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              64
             ],
             "strides": [
-              9,
-              3,
+              1024,
               1,
-              1,
-              1
+              16
             ],
             "data_type": "half"
           },
@@ -599,15 +618,11 @@
             "uid": 2,
             "dims": [
               1,
-              3,
-              1,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
-              1,
+              16,
               1,
               1
             ],
@@ -617,15 +632,11 @@
             "uid": 3,
             "dims": [
               1,
-              3,
-              1,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
-              1,
+              16,
               1,
               1
             ],
@@ -635,15 +646,11 @@
             "uid": 4,
             "dims": [
               1,
-              3,
-              1,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
-              1,
+              16,
               1,
               1
             ],
@@ -653,15 +660,11 @@
             "uid": 5,
             "dims": [
               1,
-              3,
-              1,
-              1,
+              16,
               1
             ],
             "strides": [
-              3,
-              1,
-              1,
+              16,
               1,
               1
             ],
@@ -671,132 +674,219 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference3dFp16.Correctness/0",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference3dFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference3dFp16.Correctness_0"
-      }
-    },
-    {
-      "id": "1_3_224_fp16_nlc_upcast",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "float"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "G2"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 237757311,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2134889662
           },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "half"
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1949926337
           },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 662866330
           },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1562777872
           },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 740789612
           }
-        ]
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference1dUpcastFp16: same case as bundle case 1_3_224_fp16_nlc with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference1dUpcastFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference1dUpcastFp16 (derived from 1_3_224_fp16_nlc)"
+        }
       }
     },
     {
-      "id": "1_3_14_14_bfp16_nchw_upcast",
+      "id": "s1_1d_i64_n2c16_bf16_cl",
       "values": {
         "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              1,
-              3,
-              14,
-              14
+              2,
+              16,
+              64
             ],
             "strides": [
-              588,
-              196,
-              14,
+              1024,
+              1,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1024881581,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 968967367
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 719958143
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1182076327
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 791845785
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1667025144
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp32_cf",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
               1
             ],
             "data_type": "float"
@@ -804,15 +894,327 @@
           {
             "uid": 1,
             "dims": [
-              1,
-              3,
-              14,
-              14
+              2,
+              16,
+              16,
+              16
             ],
             "strides": [
-              588,
-              196,
-              14,
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 558260754,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1681907081
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1925908845
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1444894342
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 342872364
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 325570112
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp16_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1986873738,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 39594424
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1983779461
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1521519539
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1919186388
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 585445095
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_bf16_cf",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
               1
             ],
             "data_type": "bfloat16"
@@ -821,12 +1223,12 @@
             "uid": 2,
             "dims": [
               1,
-              3,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1
@@ -837,12 +1239,12 @@
             "uid": 3,
             "dims": [
               1,
-              3,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1
@@ -853,12 +1255,12 @@
             "uid": 4,
             "dims": [
               1,
-              3,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1
@@ -869,12 +1271,12 @@
             "uid": 5,
             "dims": [
               1,
-              3,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1
@@ -885,34 +1287,76 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference2dUpcastBfp16: same case as bundle case 1_3_14_14_bfp16_nchw with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference2dUpcastBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference2dUpcastBfp16 (derived from 1_3_14_14_bfp16_nchw)"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "G3"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 351693165,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1266921263
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1674531666
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1455565782
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1483370126
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1405805249
+          }
+        }
       }
     },
     {
-      "id": "2_3_3_1_1_bfp16_ndhwc_upcast",
+      "id": "s1_2d_i16x16_n2c16_fp32_cl",
       "values": {
-        "io_data_type": "bfloat16",
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
+              4096,
               1,
-              3,
-              3,
-              3
+              256,
+              16
             ],
             "data_type": "float"
           },
@@ -920,17 +1364,328 @@
             "uid": 1,
             "dims": [
               2,
-              3,
-              3,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
               1,
               1
             ],
             "strides": [
-              9,
+              16,
               1,
-              3,
-              3,
-              3
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "G4"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1334627323,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1238619865
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1940487270
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 834762731
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 2020849756
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1363935094
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp16_cl",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 424073423,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1628816616
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1783643086
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 409570325
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 21455225
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 787470031
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_bf16_cl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
             ],
             "data_type": "bfloat16"
           },
@@ -938,13 +1693,173 @@
             "uid": 2,
             "dims": [
               1,
-              3,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 982289281,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 37927287
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1652874617
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1966817990
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 871013522
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1026165952
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_fp32_cf",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              512,
+              64,
+              8,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              512,
+              64,
+              8,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -956,13 +1871,13 @@
             "uid": 3,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -974,13 +1889,13 @@
             "uid": 4,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -992,13 +1907,13 @@
             "uid": 5,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -1010,51 +1925,94 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference3dUpcastBfp16: same case as bundle case 2_3_3_1_1_bfp16_ndhwc with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference3dUpcastBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference3dUpcastBfp16 (derived from 2_3_3_1_1_bfp16_ndhwc)"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1685424475,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 348458256
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1326814379
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1756816504
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 264085201
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2008120504
+          }
+        }
       }
     },
     {
-      "id": "2_3_3_1_1_fp16_ncdhw_upcast",
+      "id": "s1_3d_i8x8x8_n2c16_fp16_cf",
       "values": {
         "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              8,
+              8,
+              8
             ],
             "strides": [
-              9,
-              3,
-              1,
-              1,
+              8192,
+              512,
+              64,
+              8,
               1
             ],
-            "data_type": "float"
+            "data_type": "half"
           },
           {
             "uid": 1,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              8,
+              8,
+              8
             ],
             "strides": [
-              9,
-              3,
-              1,
-              1,
+              8192,
+              512,
+              64,
+              8,
               1
             ],
             "data_type": "half"
@@ -1063,13 +2021,13 @@
             "uid": 2,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -1081,13 +2039,13 @@
             "uid": 3,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -1099,13 +2057,13 @@
             "uid": 4,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -1117,13 +2075,13 @@
             "uid": 5,
             "dims": [
               1,
-              3,
+              16,
               1,
               1,
               1
             ],
             "strides": [
-              3,
+              16,
               1,
               1,
               1,
@@ -1135,12 +2093,1953 @@
       },
       "metadata": {
         "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormForwardInference3dUpcastFp16: same case as bundle case 2_3_3_1_1_fp16_ncdhw with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormForwardInference3dUpcastFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormForwardInference3dUpcastFp16 (derived from 2_3_3_1_1_fp16_ncdhw)"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "G5"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1592065744,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1862075764
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1296428384
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 299138008
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 770864088
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1648592226
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_bf16_cf",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              512,
+              64,
+              8,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              512,
+              64,
+              8,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 413041162,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 406027307
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2011903174
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 2110349213
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1488070718
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 451659326
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_fp32_cl",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1292354848,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1722555280
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 30940525
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1169199314
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1956585571
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1246820581
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_fp16_cl",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1526881967,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1467316843
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2139887136
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1589155044
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 418764340
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 114039323
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_bf16_cl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "G6"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1028855063,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1901749771
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1037322524
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 575173366
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 872044244
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 883267892
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_1d_i64_n2c16_fp16_yfp32_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              64,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F14"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 500396037,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 381319904
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1266192270
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1504194035
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 2141679112
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1500453042
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_1d_i64_n2c16_bf16_yfp32_cl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F14"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1601454436,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1651986051
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 657446334
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 818644211
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1005955879
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 761425005
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp16_yfp32_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F14",
+          "G11"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 91289371,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1334727597
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 644786982
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 728709415
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 121977065
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 465442369
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_bf16_yfp32_cl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F14"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 587951821,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 37969131
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1865538199
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1075652054
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 623560508
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1137475098
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_fp16_yfp32_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              512,
+              64,
+              8,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              512,
+              64,
+              8,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F14"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1872528772,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 113404023
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1925512108
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 540961783
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 754470423
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 760014528
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_bf16_yfp32_cl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F14"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1630087509,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 175710657
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1284280876
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 318915419
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1978407302
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1714579414
+          }
+        }
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp16_pfp16_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "half"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F15"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 500048042,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 558715066
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2036993328
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1423742714
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1267882120
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1941651316
+          }
+        },
+        "notes": "probe: F15 statistics in the io type"
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp32_cf_nprow",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4864,
+              304,
+              19,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4864,
+              304,
+              19,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "1",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F9"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 1827695248,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 525137393
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 3037122
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1805899087
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 2038119761
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 340781655
+          }
+        },
+        "notes": "probe: F9 non-packed strides (np_row)"
       }
     }
   ]

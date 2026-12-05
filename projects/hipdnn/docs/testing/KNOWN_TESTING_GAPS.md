@@ -1,6 +1,6 @@
 # Known Testing Gaps
 
-Owner: @ROCm/hipdnn-reviewers | Last Updated: 2026-10-22
+Owner: @ROCm/hipdnn-reviewers | Last Updated: 2026-11-29
 
 [Back to Testing](../TESTING.md)
 
@@ -14,6 +14,7 @@ Gaps in hipDNN testing that the hipDNN team owns. Planned work is in the Roadmap
 ## Test coverage
 
 - **Per-op integration coverage is uneven.** Convolution and normalization have shape sweeps; attention has few cases per tier. Per-op test plans and bundles are on the Roadmap.
+- **Batchnorm inference bundles leave five features out.** Inferred output shapes, pointer alignment below 16 bytes, NaN and Inf inputs, repeat-run determinism and epilogues other than ReLU have no bundle case ([plan §2 and §6](../../../../dnn-providers/integration-tests/docs/test-plans/batchnorm-inference.md#6-pass-criteria-and-reference-prerequisites)).
 - **TSAN covers core only.** Providers have no TSAN option ([Sanitizers](./TESTING_STRATEGY.md#sanitizers)).
 
 ## Performance
