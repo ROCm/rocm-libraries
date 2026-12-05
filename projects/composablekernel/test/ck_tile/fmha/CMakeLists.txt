@@ -227,8 +227,10 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     if(TARGET test_ck_tile_fmha_tdm_page_tracker)
         target_include_directories(test_ck_tile_fmha_tdm_page_tracker
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        # Keep the labels add_gtest_executable set (SMOKE_TEST): LABELS replaces the list.
+        get_test_property(test_ck_tile_fmha_tdm_page_tracker LABELS common_labels)
         set_tests_properties(test_ck_tile_fmha_tdm_page_tracker PROPERTIES
-            LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
         list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_tdm_page_tracker)
         # script/dependency-parser/smart_build_ci.sh force-builds the ninja
         # target `${TEST_NAME}` and runs `ctest -R ${TEST_NAME}` with an
@@ -243,8 +245,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     add_gtest_executable(test_ck_tile_fmha_qr_tdm_sched_paged_gate
         test_qr_tdm_sched_paged_gate.cpp)
     if(TARGET test_ck_tile_fmha_qr_tdm_sched_paged_gate)
+        get_test_property(test_ck_tile_fmha_qr_tdm_sched_paged_gate LABELS common_labels)
         set_tests_properties(test_ck_tile_fmha_qr_tdm_sched_paged_gate PROPERTIES
-            LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
         list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_qr_tdm_sched_paged_gate)
         add_dependencies(${TEST_NAME} test_ck_tile_fmha_qr_tdm_sched_paged_gate)
     endif()
@@ -412,6 +415,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
 
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_paged
         test_qr_tdm_sched_paged.cpp)
+    # Same edge as test_ck_tile_fmha_tdm_page_tracker above.
+    add_dependencies(${TEST_NAME} test_ck_tile_fmha_qr_tdm_sched_paged)
     target_compile_options(test_ck_tile_fmha_qr_tdm_sched_paged PRIVATE -Wno-float-equal)
 
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_softmax

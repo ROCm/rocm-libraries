@@ -2924,6 +2924,18 @@ class TestGfx125PagedKVTdmSchedGateCodegen(unittest.TestCase):
         self.assertEqual(branch_count, len(sched_kernels))
         self.assertEqual(gate_count, branch_count)
 
+        # The arguments carry the behaviour: is_gappy is only consulted in group
+        # mode, and the last one is the tile's kN0.
+        expected = Counter(
+            "fmha_fwd_pagedkv_tdm_sched_applicable(a.page_block_size, "
+            f"{'a.is_gappy' if kernel.F_mode == 'group' else 'false'}, "
+            f"{kernel.F_tile.F_bn0})"
+            for kernel in sched_kernels
+        )
+        self.assertEqual(sum(expected.values()), gate_count)
+        for call, count in expected.items():
+            self.assertEqual(api.count(call), count, call)
+
 
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
 class TestCompiledGfx125V128Dispatch(unittest.TestCase):
