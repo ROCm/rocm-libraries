@@ -20,7 +20,8 @@ are held to it plan by plan (see [Tests](#tests)).
 
 ## What a graph must look like
 
-- One batchnorm node of the engine's operation; compute type f32 or unset.
+- One batchnorm node of the engine's operation and nothing else; compute type f32 or
+  unset; no execute-time override shapes.
 - `X` packed channel-first (`NCHW`, `NCDHW`, `NCL`) or channel-last (`NHWC`,
   `NDHWC`, `NLC`) of rank 3, 4 or 5. Spatial extents fold into `(h, w)`: the
   leading ones into `h`, the last into `w`.
@@ -37,7 +38,9 @@ are held to it plan by plan (see [Tests](#tests)).
   either is absent both are recomputed from `X` by a statistics pre-pass. The
   backward node has no epsilon operand, so the pre-pass uses `1e-5`.
 - Every bound tensor is a distinct graph tensor (a kernel reads `X` more than
-  once, so no output may be `X`).
+  once, so no output may be `X`), not ragged, and declared 16-byte aligned (a
+  multiple of 16 bytes). At execute time every device pointer and the workspace
+  must be 16-byte aligned too, or the execute fails with `BAD_PARAM`.
 
 Refusals the engines state on purpose:
 
@@ -77,13 +80,15 @@ launch geometry for the problem.
 
 ## Workspace
 
-The plan lays out the workspace; each region starts at a 256-byte boundary:
+The plan lays out the workspace:
 
-- `stats_mean`, `stats_inv_variance`: f32 per channel. Only a backward plan
-  without saved statistics has them; the pre-pass writes them.
-- `scratch`: f32 partials of `split`, two-launch `nhwc` and `ro` plans.
+- `stats_mean`, `stats_inv_variance`: f32 per channel, packed at offsets 0 and
+  `4 * C`. Only a backward plan without saved statistics has them; the pre-pass
+  writes them.
+- `scratch`: f32 partials of `split`, two-launch `nhwc` and `ro` plans, at a
+  256-byte boundary.
 - `sync`, `err` (and `sync_stats`, `err_stats` for an `ro` pre-pass): the
-  read-once exchange counters and error flag.
+  read-once exchange counters and error flag, each at a 256-byte boundary.
 
 The exchange and error regions are the only regions the kernels read before
 they write them. The executor zero-fills them before the first launch. Adjacent
@@ -116,9 +121,9 @@ including helpers and geometry ranks): inference 39 / 39 / 23, forward training
 147 / 147 / 41, backward 262 / 262 / 73.
 
 Regenerate in this order after a catalog or adapter change:
-`enumerate_bn_aot_instances.py`, `make_bn_aot_config.py` + `generate.py
---stabilize-ids` (descriptor bundles; the KDPs go to the `artifacts/` DVC folder,
-remote `ingestor`), `make_bn_aot_test_vectors.py` (golden plan vectors), and
+`enumerate_bn_aot_instances.py`, then `make_bn_aot_config.py`, `generate.py` and
+`make_bn_aot_config.py --stabilize-ids` (descriptor bundles; the KDPs go to the
+`artifacts/` DVC folder, remote `ingestor`), `make_bn_aot_test_vectors.py` (golden plan vectors), and
 `make_bn_default_order.py` (after a default-order model change). Each tool's
 docstring gives the command line.
 

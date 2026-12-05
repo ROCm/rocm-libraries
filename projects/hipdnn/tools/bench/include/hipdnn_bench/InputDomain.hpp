@@ -37,11 +37,11 @@ inline bool undefinedOnNegatives(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 
 /// @brief The uids of the tensors an operation undefined on negative values reads in @p graph.
 ///
-/// Batch normalization reads statistics that are variances (or inverse standard deviations)
-/// and take a square root or reciprocal of them: the variance of the VarianceExt inference
-/// node, the inverse variance of the inference and backward nodes, and the previous running
-/// variance of the training node. A negative value there is outside the operation's domain
-/// (NaN), so the fill keeps them positive.
+/// Batch normalization reads statistics that are non-negative by definition: the variance of
+/// the VarianceExt inference node (which also feeds a square root, so a negative one gives
+/// NaN), the inverse standard deviation of the inference and backward nodes, and the previous
+/// running variance of the training node. The fill keeps them positive, so every input is one
+/// the operation can be given.
 ///
 /// The fill keeps those it writes positive. One it does not write -- a tensor the graph
 /// computes -- can be negative, so a NaN there may be the correct answer.

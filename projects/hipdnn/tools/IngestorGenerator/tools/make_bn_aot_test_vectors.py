@@ -4,8 +4,8 @@
 """Write the golden vectors the native batchnorm AOT engine tests compare with.
 
 One tool for every batchnorm engine (``hipkernel:Gfx950BatchnormInferAot``,
-``hipkernel:Gfx950BatchnormFwdTrainAot``, ``hipkernel:Gfx950BatchnormBwdAot``); ``--arch`` and
-``--op`` pick the engine. The native pack ports the launch plan of the rocKE adapter
+``hipkernel:Gfx950BatchnormFwdTrainAot``, ``hipkernel:Gfx950BatchnormBwdAot``); ``--op`` and the
+architecture the ``--instances`` lists name pick the engine. The native pack ports the launch plan of the rocKE adapter
 (``builders/common/batchnorm.py``, ``batchnorm_aot_plan``). This tool runs the adapter over
 an engine's shipped catalog (``configs/<arch>_batchnorm_<op>_aot_<dtype>.instances.json``) and a
 fixed, seeded set of problems, and writes, for the C++ tests:

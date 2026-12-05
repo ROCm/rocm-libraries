@@ -4,7 +4,8 @@
 # hip-kernel-provider hipkernel:Gfx950BatchnormInferAot external integration test categories.
 #
 # Pinned to hipkernel:Gfx950BatchnormInferAot via --test-engine. Selects the cross-provider
-# integration-test-bundles/*/BatchnormInference.../ bundles of batchnorm inference by
+# integration-test-bundles/*/BatchnormInference/, */BatchnormFwdInference/ and
+# */BatchnormInferenceAttributesVarianceExt/ bundles of batchnorm inference by
 # suite name (the operation directory), tier by tier. Engine pinning and support claims do the
 # rest: a claimed case the engine declines fails its lane, an unclaimed one it declines skips,
 # and an unclaimed one it accepts runs and is reported as unclaimed support. The fused
