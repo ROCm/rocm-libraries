@@ -1037,9 +1037,7 @@ ARG_ORDER = {
 
 #: Argument order of the fused no-saved-statistics backward kernel (``recompute_stats``): no
 #: ``Mean`` / ``InvStd``, the statistics epsilon after ``W``.
-ARG_ORDER_FUSED_STATS = (
-    ("X", "dY", "Scale", "dX", "dScale", "dBias") + _DIMS + ("eps",)
-)
+ARG_ORDER_FUSED_STATS = ("X", "dY", "Scale", "dX", "dScale", "dBias") + _DIMS + ("eps",)
 
 
 def arg_order(spec: BatchnormAotSpec) -> tuple[str, ...]:

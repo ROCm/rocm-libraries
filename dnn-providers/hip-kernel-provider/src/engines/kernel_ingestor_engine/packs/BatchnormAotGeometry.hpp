@@ -1095,8 +1095,7 @@ inline std::optional<Instance> reduceHelper(const Instance& instance)
 inline std::vector<Instance> statsHelpers(const Instance& instance, Op op)
 {
     if(op != Op::BWD || instance.mode != Mode::BWD || instance.helper != 0
-       || instance.role == Role::REDUCE || instance.regChunks != 0
-       || instance.recomputeStats != 0)
+       || instance.role == Role::REDUCE || instance.regChunks != 0 || instance.recomputeStats != 0)
     {
         return {};
     }
@@ -2089,11 +2088,10 @@ inline PlanResult instancePlan(const Instance& instance,
     const Values values
         = op == Op::INFER
               ? inferValues(problem)
-              : (op == Op::FWD_TRAIN
-                     ? fwdValues(problem)
-                     : (instance.recomputeStats != 0
-                            ? merged(bwdValues(problem), {real("eps", DEFAULT_EPS)})
-                            : bwdValues(problem)));
+              : (op == Op::FWD_TRAIN ? fwdValues(problem)
+                                     : (instance.recomputeStats != 0
+                                            ? merged(bwdValues(problem), {real("eps", DEFAULT_EPS)})
+                                            : bwdValues(problem)));
     const int64_t c = problem.c;
     Cursor cursor;
     std::vector<Step> statsSteps;

@@ -764,7 +764,8 @@ def test_backward_without_saved_statistics_is_the_recompute_plan(family):
 
 def test_fused_statistics_backward_is_one_launch_without_saved_statistics():
     """The fused kernels compute the statistics themselves: one launch, no workspace, the
-    pre-pass epsilon as an f32 literal; they refuse problems that carry saved statistics."""
+    pre-pass epsilon as an f32 literal; they refuse problems that carry saved statistics.
+    """
     problem = _problem("bwd", n=8, c=64, h=16, w=16, saved=False)
     seen = 0
     for spec in _bwd_specs():
@@ -810,7 +811,10 @@ def test_register_cached_backward_serves_saved_statistics_only():
             assert args["Mean"] == ("buf", "saved_mean")
         none, why = bn.batchnorm_aot_plan(spec, replace(small, saved=False))
         assert none is None
-        assert why in (bn.REASON_NO_STATISTICS_KERNEL, "channel does not fit the register cache")
+        assert why in (
+            bn.REASON_NO_STATISTICS_KERNEL,
+            "channel does not fit the register cache",
+        )
         big = replace(small, n=cap // (small.h * small.w) + 1)
         assert bn.batchnorm_aot_plan(spec, big)[0] is None
     assert seen
