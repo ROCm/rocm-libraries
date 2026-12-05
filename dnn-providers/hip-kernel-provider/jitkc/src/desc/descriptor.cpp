@@ -11,6 +11,7 @@
 #include <cctype>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 namespace jitkc::desc
 {
@@ -71,19 +72,28 @@ namespace
 {
 
 // Evaluates lets on demand over a base environment. Lets are acyclic in a parsed descriptor; the
-// depth bound keeps a corrupt metadata file from recursing without end.
+// depth bound keeps a corrupt metadata file from recursing without end. A let's value (or its
+// absence: it reads a name the environment lacks) depends only on the environment, so each let is
+// evaluated once per environment however many expressions (or other lets) read it. memo false: the
+// base's values change between reads (the knob-space walk binds its axes in place), so a let is
+// evaluated on every read.
 template <class Lookup>
-Expr::Env letEnv(Expr::Env base, Lookup lookup)
+Expr::Env letEnv(Expr::Env base, Lookup lookup, bool memo = true)
 {
     const auto depth = std::make_shared<int>(0);
+    const auto known = std::make_shared<std::unordered_map<std::string, std::optional<Val>>>();
     const auto self = std::make_shared<Expr::Env>();
     const std::weak_ptr<Expr::Env> weak
         = self; // the returned wrapper owns `self`: no reference cycle
-    *self = [base = std::move(base), lookup = std::move(lookup), depth, weak](
+    *self = [base = std::move(base), lookup = std::move(lookup), depth, known, memo, weak](
                 const std::string& n) -> std::optional<Val> {
         if(auto v = base(n))
         {
             return v;
+        }
+        if(const auto it = known->find(n); memo && it != known->end())
+        {
+            return it->second;
         }
         const Expr* e = lookup(n);
         const auto env = weak.lock();
@@ -95,6 +105,10 @@ Expr::Env letEnv(Expr::Env base, Lookup lookup)
         std::string err;
         auto v = e->eval(*env, err);
         --*depth;
+        if(memo)
+        {
+            known->emplace(n, v);
+        }
         return v;
     };
     return [self](const std::string& n) { return (*self)(n); };
@@ -102,23 +116,28 @@ Expr::Env letEnv(Expr::Env base, Lookup lookup)
 
 } // namespace
 
-Expr::Env Descriptor::withLets(Expr::Env base) const
+Expr::Env Descriptor::withLets(Expr::Env base, bool memo) const
 {
     if(lets.empty())
     {
         return base;
     }
-    const auto ls = std::make_shared<std::vector<LetDecl>>(lets);
-    return letEnv(std::move(base), [ls](const std::string& n) -> const Expr* {
-        for(const LetDecl& l : *ls)
-        {
-            if(l.name == n)
+    // The lets are read in place (no copy): the environment, like the base it wraps, must not outlive
+    // the descriptor.
+    const std::vector<LetDecl>* ls = &lets;
+    return letEnv(
+        std::move(base),
+        [ls](const std::string& n) -> const Expr* {
+            for(const LetDecl& l : *ls)
             {
-                return &l.expr;
+                if(l.name == n)
+                {
+                    return &l.expr;
+                }
             }
-        }
-        return nullptr;
-    });
+            return nullptr;
+        },
+        memo);
 }
 
 Expr::Env withLetTexts(

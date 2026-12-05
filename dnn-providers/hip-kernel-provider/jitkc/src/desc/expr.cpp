@@ -734,6 +734,9 @@ std::optional<Expr> Expr::parse(const std::string& text, std::string& err)
     Expr e;
     e._text = text;
     e._root = root;
+    auto names = std::make_shared<std::vector<std::string>>();
+    collect(*root, *names);
+    e._names = std::move(names);
     return e;
 }
 
@@ -749,11 +752,10 @@ bool Expr::mayHold(const Env& env, const std::function<bool(const std::string&)>
     return (pe.outcomes(*_root) & Partial::T) != 0;
 }
 
-std::vector<std::string> Expr::names() const
+const std::vector<std::string>& Expr::names() const
 {
-    std::vector<std::string> out;
-    collect(*_root, out);
-    return out;
+    static const std::vector<std::string> s_none;
+    return _names ? *_names : s_none;
 }
 
 } // namespace jitkc::desc

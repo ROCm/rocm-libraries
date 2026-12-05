@@ -382,6 +382,27 @@ std::optional<int64_t>
     return std::nullopt;
 }
 
+// Empty when the boolean expression e holds in env, else why not.
+std::string
+    checkExpr(const jitkc::desc::Expr& e, const jitkc::desc::Expr::Env& env, const char* what)
+{
+    std::string err;
+    auto v = e.eval(env, err);
+    if(!v)
+    {
+        return std::string(what) + " '" + e.text() + "': " + err;
+    }
+    if(!std::holds_alternative<bool>(*v))
+    {
+        return std::string(what) + " '" + e.text() + "' is not boolean";
+    }
+    if(!std::get<bool>(*v))
+    {
+        return std::string(what) + " does not hold: " + e.text();
+    }
+    return {};
+}
+
 std::string checkBool(const std::string& text, const jitkc::desc::Expr::Env& env, const char* what)
 {
     std::string err;
@@ -390,20 +411,7 @@ std::string checkBool(const std::string& text, const jitkc::desc::Expr::Env& env
     {
         return std::string(what) + " '" + text + "': " + err;
     }
-    auto v = e->eval(env, err);
-    if(!v)
-    {
-        return std::string(what) + " '" + text + "': " + err;
-    }
-    if(!std::holds_alternative<bool>(*v))
-    {
-        return std::string(what) + " '" + text + "' is not boolean";
-    }
-    if(!std::get<bool>(*v))
-    {
-        return std::string(what) + " does not hold: " + text;
-    }
-    return {};
+    return checkExpr(*e, env, what);
 }
 
 // Reads a descriptor or kernel file: regular files only (not /dev/zero, a FIFO or a directory)
@@ -1501,7 +1509,7 @@ jitkcStatus_t jitkcKernelCheckArgs(const jitkcKernel_t* k,
             {
                 return {};
             }
-            return checkBool(e.text(), env, what.c_str());
+            return checkExpr(e, env, what.c_str());
         };
         for(const auto& p : k->desc.params)
         {

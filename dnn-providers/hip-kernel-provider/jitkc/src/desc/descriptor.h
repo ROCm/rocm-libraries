@@ -147,8 +147,11 @@ struct Descriptor
     bool isRuntimeName(const std::string& n) const;
     // The names e reads, with each let replaced (transitively) by the names its definition reads.
     std::vector<std::string> baseNames(const Expr& e) const;
-    // base, extended with the lets: a let is evaluated on demand in terms of the same environment.
-    Expr::Env withLets(Expr::Env base) const;
+    // base, extended with the lets: a let is evaluated on demand in terms of the same environment
+    // (once). The environment reads the descriptor's lets in place: it must not outlive it. memo
+    // false, for a base whose values change between reads (the knob-space walk binds its axes in
+    // place): a let is evaluated on every read.
+    Expr::Env withLets(Expr::Env base, bool memo = true) const;
 };
 
 // base, extended with lets given as (name, expression text) pairs, as artifact metadata carries

@@ -180,8 +180,8 @@ public:
         for(size_t t = 0; t < nt; ++t)
         {
             const std::string& target = _w.targets[t];
-            _envs.push_back(
-                _d.withLets([this, target](const std::string& name) -> std::optional<Val> {
+            _envs.push_back(_d.withLets(
+                [this, target](const std::string& name) -> std::optional<Val> {
                     if(const auto it = _axisOf.find(name); it != _axisOf.end())
                     {
                         return _bound[it->second];
@@ -195,7 +195,8 @@ public:
                         return targetFact(target, name.substr(7));
                     }
                     return std::nullopt;
-                }));
+                },
+                /*memo=*/false));
             aliveT[t] = static_cast<char>((findTarget(target) != nullptr)
                                           && parseTargetFeatures(target).empty());
         }
