@@ -44,12 +44,15 @@ waves bound register demand for wide heads.
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
+from flydsl._mlir.dialects import llvm as _llvm
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, range_constexpr
+from flydsl.expr.rocdl import tdm_ops
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
 
 from flydsl.runtime.device import get_rocm_arch
+from kernels.attention_gfx1250_prefill.fmha_buffer_managers import _tdm_load_views
 from kernels.attention_rdna4.philox import Philox
 from kernels.common.kernels_common import LOG2E as _LOG2E
 
@@ -275,6 +278,7 @@ def build_flash_attn_func_module(
     has_dropout=False,
     v_mask=False,
     fp32_wmma=False,
+    wide_transport=False,
 ):
     """Build the gfx1250 Flash Attention launcher.
 
@@ -413,7 +417,11 @@ def build_flash_attn_func_module(
         HD_PAIR or MLA or HAS_SINK or BIAS_Q
     ), "an f32 build has no head-dim pairs, V head_dim of its own, sink or 16-bit bias"
     assert not F32_WMMA or (
-        F32 and not causal and not HAS_BIAS and not HAS_DROPOUT and not GENERIC_D
+        F32
+        and not causal
+        and not HAS_BIAS
+        and not HAS_DROPOUT
+        and not GENERIC_D
         and head_dim in (16, 32, 64, 128)
     )
     if F32:
@@ -424,7 +432,6 @@ def build_flash_attn_func_module(
     if WIDE_F32:
         assert GENERIC_D and V_MASK and not (HAS_BIAS or HAS_DROPOUT)
         assert BLOCK_M == 32 and BLOCK_N == 32 and DV_SPLIT == 8
-
 
     HEAD_DIM = head_dim
     # gfx1250 contracts 32 values: two interleaved v8 groups per lane.
@@ -447,8 +454,18 @@ def build_flash_attn_func_module(
     LDS_PAD = 4
     if F32 and 2 * BLOCK_N * (HEAD_DIM + LDS_PAD) * ELEM_BYTES > 65536:
         LDS_PAD = 0
-    K_STRIDE = HEAD_DIM + LDS_PAD
-    V_STRIDE = DV_TILE if WIDE_F32 else HEAD_DIM + LDS_PAD
+    if wide_transport and (
+        dtype_str != "bf16"
+        or HEAD_DIM != 256
+        or BLOCK_N != 32
+        or not causal
+        or has_bias
+        or has_sink
+        or has_dropout
+    ):
+        raise ValueError("wide transport requires a plain-input causal BF16 D256 tile")
+    K_STRIDE = HEAD_DIM + (8 if wide_transport else LDS_PAD)
+    V_STRIDE = DV_TILE if WIDE_F32 else HEAD_DIM + (16 if wide_transport else LDS_PAD)
 
     VEC_WIDTH = 16
     THREADS_PER_ROW_LOAD = HEAD_DIM // VEC_WIDTH
@@ -1365,6 +1382,45 @@ def build_flash_attn_func_module(
                     k_buf_base(0),
                     K_STRIDE,
                 )
+            elif const_expr(wide_transport):
+                k_slab = fx.Int64(fx.ptrtoint(k_elem_ptr)) + (
+                    row_kv * k_sb + kv_head_idx * k_sh
+                ) * fx.Int64(2)
+                tdm_ok = (
+                    (k_slab % fx.Int64(16) == fx.Int64(0))
+                    & (k_ss % fx.Int64(8) == fx.Int64(0))
+                    & (k_ss >= fx.Int64(HEAD_DIM))
+                    & (k_ss <= fx.Int64((1 << 30) - 1))
+                    & (hd_qk_rt == fx.Int64(HEAD_DIM))
+                    & (fx.Int64(kv_block_start) + fx.Int64(BLOCK_N) <= seq_kv_v)
+                )
+                if tdm_ok:
+                    ptr_ty = fx.PointerType.get(
+                        elem_dtype.ir_type, fx.AddressSpace.Global, alignment=16
+                    )
+                    slab_ptr = fx.inttoptr(ptr_ty, k_slab)
+                    if fx.Int32(wave_id) < fx.Int32(4):
+                        band = BLOCK_N // 4
+                        warp = fx.Int32(wave_id)
+                        for view in _tdm_load_views(
+                            ptr_x=slab_ptr,
+                            stride_seq=k_ss,
+                            stride_head=fx.Int64(0),
+                            head=fx.Int32(0),
+                            row0=fx.Int64(kv_block_start) + fx.Int64(warp * band),
+                            valid=fx.Int32(band),
+                            num_rows=band,
+                            hdim=HEAD_DIM,
+                            pad_elems=8,
+                            lds_base=fx.Int32(fx.ptrtoint(lds_kv))
+                            + warp * (band * K_STRIDE * 2),
+                            elem_dtype=elem_dtype,
+                            num_warps=1,
+                        ):
+                            fx.copy(*view)
+                        tdm_ops.tensor_wait(0)
+                else:
+                    coop_load_k(kv_block_start, 0)
             else:
                 coop_load_k(kv_block_start, 0)
             gpu.barrier()
@@ -1397,7 +1453,9 @@ def build_flash_attn_func_module(
                         value = fx.Float32(0.0)
                         if q_in_bounds & (key < seq_kv_v):
                             raw_bias = fx.ptr_load(
-                                bias_buf_ptr + bias_row + fx.Int32(key) * fx.Int32(bias_skv)
+                                bias_buf_ptr
+                                + bias_row
+                                + fx.Int32(key) * fx.Int32(bias_skv)
                             )
                             value = fx.Float32(raw_bias.to(fx.Float32))
                         bias_vals.append(value)
@@ -1619,6 +1677,32 @@ def build_flash_attn_func_module(
             # A operand: this lane's output column and the same interleaved
             # two eight-key groups as P, read from the row-major V tile.
             def _load_v_rowmajor(st_kv_base_val, pks_val, dc_val, v_base=v_base):
+                if const_expr(wide_transport):
+                    low_row = fx.Int64(st_kv_base_val + pks_val * PV_K_STEP)
+                    low_row += klane * fx.Int64(8) + lane16 % fx.Int64(8)
+                    col = (
+                        dv_col_base
+                        + fx.Int64(dc_val * D_CHUNK)
+                        + (lane16 // fx.Int64(8)) * fx.Int64(8)
+                    )
+                    base = fx.Int32(fx.ptrtoint(lds_kv))
+
+                    def part(row):
+                        address = base + fx.Int32(
+                            (v_base + row * V_STRIDE + col) * fx.Int64(2)
+                        )
+                        ptr = _llvm.IntToPtrOp(
+                            _llvm.PointerType.get(3), address.ir_value()
+                        ).result
+                        return Vec(
+                            fx.rocdl.ds_load_tr16_b128(
+                                Vec.make_type(8, elem_dtype), ptr
+                            )
+                        )
+
+                    return part(low_row).shuffle(
+                        part(low_row + fx.Int64(16)), list(range(16))
+                    )
                 d_pos = dv_col_base + fx.Int64(dc_val * D_CHUNK) + lane16
                 v_elems = []
                 for group in range_constexpr(2):

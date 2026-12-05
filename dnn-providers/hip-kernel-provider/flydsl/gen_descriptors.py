@@ -357,6 +357,7 @@ TUNING_FIELDS = {
     "vec_tail",
     "q_resident",
     "fp32_wmma",
+    "wide_transport",
     "query_tiles",
 }
 
@@ -392,7 +393,7 @@ KMD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sdpa_bwd_prep": {"vec_tail": -1},
     "sdpa_bwd_dkdv": {"gfx1250_long_causal_bshd": 0},
     "sdpa_bwd_dq": {"gfx1250_long_causal_bshd": 0},
-    "sdpa_gfx1250": {"fp32_wmma": 0},
+    "sdpa_gfx1250": {"fp32_wmma": 0, "wide_transport": 0},
     "sdpa_gfx1250_prefill": {"aligned_causal": 0, "single_kv_tile": 0, "carry_zero": 0},
 }
 

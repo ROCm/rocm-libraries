@@ -75,6 +75,11 @@
       "name": "fp32_wmma",
       "type": "int",
       "default_value": 0
+    },
+    {
+      "name": "wide_transport",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

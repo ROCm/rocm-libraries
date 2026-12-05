@@ -147,7 +147,9 @@ def _verify_wide_f32(blob: bytes, described: dict, where: str) -> None:
     # reintroduces the full V tile or allocates private scratch.
     expected_lds = 32 * (512 + 64) * 4
     if described["group_segment_fixed_size"] != expected_lds:
-        raise GeneratorError(f"{where}: wide FLOAT requires {expected_lds} bytes of LDS")
+        raise GeneratorError(
+            f"{where}: wide FLOAT requires {expected_lds} bytes of LDS"
+        )
     hkp = hkp_pack_module()
     metadata = hkp._metadata_document(hkp.amdgcn_object(blob, where), where)
     # describe() already verified this is a single-kernel ELF object.
@@ -187,6 +189,7 @@ def _build_one(
         v_mask=bool(knobs["v_mask"]),
         q_resident=bool(knobs["q_resident"]),
         fp32_wmma=bool(knobs.get("fp32_wmma", 0)),
+        wide_transport=bool(knobs.get("wide_transport", 0)),
     )
     if launch.dv_split != knobs["dv_split"]:
         raise GeneratorError(

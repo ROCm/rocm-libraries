@@ -7837,6 +7837,22 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
         and row.knobs["causal"]
         and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
     )
+    wide_transport = next(
+        row
+        for row in instances
+        if row.dtype == "bf16"
+        and row.knobs["head_dim_max"] == 256
+        and row.knobs["causal"]
+        and row.knobs["q_resident"]
+        and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
+    )
+    instances.append(
+        replace(
+            wide_transport,
+            priority=wide_transport.priority + 1,
+            knobs=wide_transport.knobs | {"wide_transport": 1},
+        )
+    )
     for width in SDPA_RDNA_F32_TIERS:
         for causal in SDPA_CAUSAL:
             for has_bias in SDPA_HAS_BIAS:
@@ -8009,6 +8025,24 @@ def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
         and row.knobs["query_tiles"] == 2
         and row.knobs["gqa_ratio"] in (1, 4)
         and not row.knobs["has_sink"]
+    )
+    causal_gqa8 = next(
+        row
+        for row in instances
+        if row.dtype == "bf16"
+        and row.knobs["head_dim"] == 128
+        and row.knobs["query_tiles"] == 2
+        and row.knobs["gqa_ratio"] == 8
+        and row.knobs["causal"]
+        and not row.knobs["has_sink"]
+    )
+    instances.extend(
+        replace(
+            causal_gqa8,
+            priority=causal_gqa8.priority + 2,
+            knobs=causal_gqa8.knobs | {"gqa_ratio": ratio, "carry_zero": 1},
+        )
+        for ratio in (8, 16)
     )
     _assert_unique(instances)
     return instances

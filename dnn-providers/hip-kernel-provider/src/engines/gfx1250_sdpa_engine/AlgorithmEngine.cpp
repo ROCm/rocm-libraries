@@ -372,10 +372,17 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
             prefer(split, other);
         }
 #ifdef HIPDNN_ENGINE_FLYDSL
-        if(available(prefill) != ids.end()
-           && (ingestor::shouldPreferDenseGfx1250Prefill(context)
-               || ingestor::shouldPreferCarryZeroGfx1250Prefill(
-                   context, ingestor::discoverDescriptorSets())))
+        if(available(fwd) != ids.end() && available(prefill) != ids.end()
+           && ingestor::shouldPreferWideTransportGfx1250(context,
+                                                         ingestor::discoverDescriptorSets()))
+        {
+            prefer(fwd, prefill);
+            prefer(fwd, aot);
+        }
+        else if(available(prefill) != ids.end()
+                && (ingestor::shouldPreferDenseGfx1250Prefill(context)
+                    || ingestor::shouldPreferCarryZeroGfx1250Prefill(
+                        context, ingestor::discoverDescriptorSets())))
         {
             prefer(prefill, fwd);
             prefer(prefill, aot);

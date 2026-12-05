@@ -154,8 +154,7 @@ bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& bin
                requireTensor(context, binding.stats), binding.packed(), sizeof(float));
 }
 
-// Exact measured BSHD tuples. S4096, B2, GQA8 and 8K without Stats
-// deliberately remain on the incumbent until independently qualified.
+// Exact measured BSHD tuples; other layouts and lengths retain the incumbent.
 bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
 {
     if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
@@ -170,13 +169,23 @@ bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBind
     const auto& v = requireTensor(context, binding.v);
     const auto& o = requireTensor(context, binding.o);
     const auto p = problemFor(q, k);
-    if(p.dataType != data_objects::DataType::BFLOAT16 || p.batch != 1 || p.numHeads != 32
-       || (p.numKvHeads != 8 && p.numKvHeads != 32) || p.seqLenQ != p.seqLenKv
+    if(p.dataType != data_objects::DataType::BFLOAT16 || p.batch != 1 || p.seqLenQ != p.seqLenKv
        || (binding.rightBound != 0 && binding.rightBound != UNBOUNDED))
     {
         return false;
     }
-    if(p.seqLenQ == 2048)
+    if(p.numHeads == 64 && p.seqLenQ == 32768 && binding.rightBound == 0)
+    {
+        if(p.numKvHeads != 4 && (p.numKvHeads != 8 || binding.stats == NO_STATS))
+        {
+            return false;
+        }
+    }
+    else if(p.numHeads != 32 || (p.numKvHeads != 8 && p.numKvHeads != 32))
+    {
+        return false;
+    }
+    else if(p.seqLenQ == 2048)
     {
         if(p.numKvHeads != 32 || binding.rightBound != UNBOUNDED)
         {
@@ -196,10 +205,10 @@ bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBind
                && strides.Get(HEAD_AXIS) == width && strides.Get(SEQ_AXIS) == heads * width
                && sequenceSpanFits(tensor, false, bytes);
     };
-    return packed(q, 32, 128, 2) && packed(k, p.numKvHeads, 128, 2)
-           && packed(v, p.numKvHeads, 128, 2) && packed(o, 32, 128, 2)
+    return packed(q, p.numHeads, 128, 2) && packed(k, p.numKvHeads, 128, 2)
+           && packed(v, p.numKvHeads, 128, 2) && packed(o, p.numHeads, 128, 2)
            && (binding.stats == NO_STATS
-               || packed(requireTensor(context, binding.stats), 32, 1, 4));
+               || packed(requireTensor(context, binding.stats), p.numHeads, 1, 4));
 }
 
 bool kernelMatches(const MatchContext& context,
@@ -257,7 +266,8 @@ bool kernelMatches(const MatchContext& context,
        || integerMetadata(kernel, HEAD_DIM_FIELD) != problem.headDim
        || integerMetadata(kernel, HEAD_DIM_V_FIELD) != problem.headDimV
        || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != problem.headDim
-       || integerMetadata(kernel, "gqa_ratio") != ratio || (ratio != 1 && ratio != 4 && ratio != 8)
+       || integerMetadata(kernel, "gqa_ratio") != ratio
+       || (ratio != 1 && ratio != 4 && ratio != 8 && ratio != 16)
        || integerMetadata(kernel, "block_threads") != BLOCK_THREADS || !tiles.has_value()
        || (*tiles != 1 && *tiles != 2) || !blockM.has_value() || *blockM != 128 * *tiles
        || integerMetadata(kernel, HAS_BIAS_FIELD) != 0
@@ -280,10 +290,11 @@ bool kernelMatches(const MatchContext& context,
     }
     const auto singleKvTile = integerMetadata(kernel, SINGLE_KV_TILE_FIELD).value_or(0);
     const auto carryZero = integerMetadata(kernel, CARRY_ZERO_FIELD).value_or(0);
-    if(carryZero != 0
-       && (carryZero != 1 || *alignedCausal != 0 || singleKvTile != 0 || *tiles != 2
-           || integerMetadata(kernel, BLOCK_N_FIELD) != 128
-           || !matchesCarryZeroGraph(context, binding)))
+    if((ratio == 16 && carryZero != 1)
+       || (carryZero != 0
+           && (carryZero != 1 || *alignedCausal != 0 || singleKvTile != 0 || *tiles != 2
+               || integerMetadata(kernel, BLOCK_N_FIELD) != 128
+               || !matchesCarryZeroGraph(context, binding))))
     {
         return false;
     }

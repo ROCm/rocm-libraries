@@ -99,6 +99,10 @@ void resetFlydslSdpaAiwModuleCache();
 /// @see packs/FlydslSdpaGfx1250Native.cpp
 void registerFlydslSdpaGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaGfx1250ModuleCache();
+/// Prefer general forward only when the qualified wide-transport object is installed.
+bool shouldPreferWideTransportGfx1250(
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
 
 /// @see packs/FlydslSdpaGfx1250PrefillNative.cpp
 void registerFlydslSdpaGfx1250PrefillSymbols(
