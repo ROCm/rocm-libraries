@@ -736,6 +736,21 @@ choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int 
     return {true, pairs >= 2048 && (experts <= 8 || inter >= 4096)};
 }
 
+// Resident grid of the a4w4 persistent layer kernel on the current device (CUs x workgroups per
+// CU): the grid the plan helper compares task counts with.
+inline int mx_moe_persistent_resident_grid()
+{
+    using K      = ck_tile::MoeFlatmmKind;
+    using F4     = ck_tile::pk_fp4_t;
+    using GateUp = typename MxMoeKernelTypes<K::kFFN_gemm1_gate_up_mx_quant, F4, F4, float>::Kernel;
+    using Down   = typename MxMoeKernelTypes<K::kFFN_gemm2, F4, F4, float>::Kernel;
+    using P      = ck_tile::MoeMxPersistentKernel<GateUp, Down>;
+    using SP     = ck_tile::FlatmmScalePointer<1, kScaleBlockK, ck_tile::e8m0_t>;
+    using Args   = ck_tile::MoeFlatmmHostArgs<SP, SP, ck_tile::FlatmmScalePointer<-1>>;
+    using PKargs = decltype(P::MakeKargs(std::declval<Args>(), std::declval<Args>(), nullptr));
+    return P::template MaxResidentWorkgroups<PKargs>();
+}
+
 struct MxMoeLayerResult
 {
     bool pass;                    // intermediate and output checks (true if not validated)

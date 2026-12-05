@@ -16,10 +16,11 @@ auto create_args(int argc, char* argv[])
                 "1024",
                 "N of the GEMM, a multiple of 256 (gemm1_gate_up: 2 x intermediate; gemm2: hidden)")
         .insert("K", "1024", "K of the GEMM (gemm1_gate_up: hidden; gemm2: intermediate)")
-        .insert(
-            "gemm_kind",
-            "gemm1_gate_up",
-            "gemm1_gate_up | gemm2 | gemm2_per_slot | layer (gate_up with MXFP4 output, then down)")
+        .insert("gemm_kind",
+                "gemm1_gate_up",
+                "gemm1_gate_up | gemm2 | gemm2_per_slot | layer (gate_up with MXFP4 output, then "
+                "down) | info "
+                "(CUs and the persistent kernel's resident grid)")
         .insert("combine",
                 "per_slot",
                 "layer only: per_slot | atomic | auto (combine and persistent picked by "
@@ -61,6 +62,16 @@ int main(int argc, char* argv[])
     {
         const std::string prec = arg_parser.get_str("mx_prec");
         const std::string kind = arg_parser.get_str("gemm_kind");
+        if(kind == "info")
+        {
+            hipDeviceProp_t prop;
+            int device = 0;
+            HIP_CHECK_ERROR(hipGetDevice(&device));
+            HIP_CHECK_ERROR(hipGetDeviceProperties(&prop, device));
+            std::cout << "cus " << prop.multiProcessorCount << "\nresident_grid "
+                      << mx_moe_persistent_resident_grid() << std::endl;
+            return 0;
+        }
         if(kind == "layer")
         {
             if(prec != "fp4xfp4")

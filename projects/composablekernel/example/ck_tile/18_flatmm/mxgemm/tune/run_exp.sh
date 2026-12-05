@@ -16,35 +16,41 @@
 #   --tag NAME    add NAME to the result directory   --fg         check/sweep in the foreground
 #
 # check and sweep run detached (setsid; an ssh drop does not stop them); the script prints how to
-# follow them. Results: $OUT_BASE/<date>_<commit>_<job>[_<tag>]/ with meta.txt.
-# Paths (environment overrides): SRC (git checkout of rocm-libraries; default: the first that
-# exists of /home/jefyang/moe_tmp/ck_moe_src, /root/ck_moe_src), BUILD
-# (/home/jefyang/moe_tmp/ck_moe_exp_build), OUT_BASE (/home/jefyang/moe_tmp/exp), BRANCH, ARCH, JOBS,
-# REF (reference sweep for score_plans.py --ref; default /home/jefyang/moe_tmp/packet_f19-17/reference_256cu).
+# follow them.
+#
+# Paths, all under /home/jefyang/moe_tmp/exp (environment overrides):
+#   SRC=.../exp/src       a checkout of rocm-libraries used only for this; it is moved to each pulled
+#                         commit. E.g. a worktree of an existing sparse clone:
+#                           git -C <clone> fetch origin users/jefyang/ck/moe_mxfp4_exp
+#                           git -C <clone> worktree add --no-checkout .../exp/src FETCH_HEAD
+#                           git -C .../exp/src sparse-checkout set --cone projects/composablekernel
+#                           git -C .../exp/src checkout --detach FETCH_HEAD
+#   BUILD=.../exp/build   its build
+#   OUT_BASE=.../exp/runs results: <date>_<commit>_<job>[_<tag>]/ with meta.txt
+# Also BRANCH, ARCH, JOBS, GRID, and REF (reference sweep for score_plans.py --ref; default
+# /home/jefyang/moe_tmp/packet_f19-17/reference_256cu, used if it exists).
 set -euo pipefail
-BASE=/home/jefyang/moe_tmp
+EXP=/home/jefyang/moe_tmp/exp
+SRC=${SRC:-$EXP/src}
+BUILD=${BUILD:-$EXP/build}
+OUT_BASE=${OUT_BASE:-$EXP/runs}
 BRANCH=${BRANCH:-users/jefyang/ck/moe_mxfp4_exp}
-BUILD=${BUILD:-$BASE/ck_moe_exp_build}
-OUT_BASE=${OUT_BASE:-$BASE/exp}
 ARCH=${ARCH:-gfx1250}
 JOBS=${JOBS:-32}
-REF=${REF:-$BASE/packet_f19-17/reference_256cu}
+REF=${REF:-/home/jefyang/moe_tmp/packet_f19-17/reference_256cu}
 REL=projects/composablekernel/example/ck_tile/18_flatmm/mxgemm/tune
-if [ -z "${SRC:-}" ]; then
-  for d in $BASE/ck_moe_src /root/ck_moe_src; do [ -d "$d/.git" ] && { SRC=$d; break; }; done
-fi
-[ -n "${SRC:-}" ] || { echo "no checkout found: set SRC, or clone with the packet's build.sh"; exit 1; }
-
+usage() { sed -n '2,/^set -euo/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; }
+[ -e "$SRC/.git" ] || { echo "$SRC is not a git checkout; see run_exp.sh --help (SRC)"; usage; exit 1; }
 pull=1 build=1 rebuild=0 gpu=auto tag="" fg=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-pull) pull=0 ;; --no-build) build=0 ;; --rebuild) rebuild=1 ;; --fg) fg=1 ;;
     --gpu) gpu=$2; shift ;; --tag) tag=$2; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
     *) break ;;
   esac; shift
 done
-job=${1:-}; [ -n "$job" ] && shift || { sed -n '2,26p' "$0"; exit 1; }
+job=${1:-}; [ -n "$job" ] && shift || { usage; exit 1; }
 
 # 1. Pull, then run the pulled copy of this script (it may have changed).
 if [ $pull = 1 ] && [ -z "${RUN_EXP_PULLED:-}" ]; then
@@ -89,12 +95,13 @@ built=$(cat "$BUILD/.built_commit" 2>/dev/null || echo unknown)
 # 3. Result directory and metadata.
 out=$OUT_BASE/$(date +%Y%m%d_%H%M%S)_${built}_$job${tag:+_$tag}
 mkdir -p "$out"
-# CUs of the first GPU agent (rocminfo lists the CPU agents first).
-cus=$( (rocminfo 2>/dev/null || true) | awk '/Device Type:/ {gpu = ($3 == "GPU")}
-                                            gpu && /Compute Unit:/ && !d {print $NF; d = 1}')
-cus=${cus:-0}
+# CUs and the persistent kernel's resident grid, from the binary (an occupancy query, no launch;
+# rocminfo is not reliable on every host).
+info=$( ( [ "$gpu" != auto ] && export HIP_VISIBLE_DEVICES=$gpu; timeout 60 "$EX" -gemm_kind=info ) 2>/dev/null || true)
+cus=$(awk '$1 == "cus" {print $2}' <<<"$info"); cus=${cus:-0}
+rgrid=$(awk '$1 == "resident_grid" {print $2}' <<<"$info"); rgrid=${rgrid:-0}
 { echo "commit $built"; echo "branch $BRANCH"; echo "date $(date -Is)"; echo "job $job $*"
-  echo "hip $(/opt/rocm/bin/hipconfig --version 2>/dev/null)"; echo "cus $cus"; } > "$out/meta.txt"
+  echo "hip $(/opt/rocm/bin/hipconfig --version 2>/dev/null)"; echo "cus $cus"; echo "resident_grid $rgrid"; } > "$out/meta.txt"
 TUNE=$SRC/$REL
 
 pick_gpu() {
@@ -118,8 +125,8 @@ case "$job" in
     HIP_VISIBLE_DEVICES=$g "$EX" -gemm_kind=layer "$@" 2>&1 | tee "$out/layer.log"
     ;;
   sweep)
-    # Resident grid of the persistent kernel: CUs x its workgroups per CU (3 on gfx1250; GRID overrides).
-    grid=${GRID:-$((cus * 3))}
+    grid=${GRID:-$rgrid}
+    [ "$grid" -gt 0 ] || { echo "could not read the resident grid ($EX -gemm_kind=info); set GRID"; exit 1; }
     export REFDIR=""; [ -d "$REF" ] && REFDIR=$REF
     run_detached "$out/run.out" bash -c '
       out=$1 tune=$2 grid=$3; shift 3

@@ -33,11 +33,17 @@ def load(path):
             if "busy" in note and f and f[0] in SHAPES:
                 print(f"warning: {' '.join(f[:2])} was timed while another process used the GPU pair")
             if len(f) == 6 and f[0] in SHAPES:
+                if "-" in f[2:]:
+                    PARTIAL.append(f"{f[0]} {f[1]}")  # a sweep of some plans only (--plans)
+                    continue
                 try:
                     d[(f[0], int(f[1]))] = [float(x) for x in f[2:]]
                 except ValueError:
                     print(f"skipped (missing time): {line.strip()}")
     return d
+
+
+PARTIAL = []
 
 
 def make_rule(grid, split=128, wave=8, e_ap=8, pairs_sp=2048, e_sp=8, i_sp=4096):
@@ -68,9 +74,11 @@ def main():
     a = ap.parse_args()
     fit = load(os.path.join(a.dir, "plan_sweep_fp4xfp4.log"))
     ho = load(os.path.join(a.dir, "plan_holdout_fp4xfp4.log"))
+    if PARTIAL:
+        print(f"{len(PARTIAL)} point(s) not scored: timed with some of the four plans only (--plans)")
     if not fit:
-        raise SystemExit("no sweep data found: the logs are written when sweep.py finishes; if it is still "
-                         "running, `tail sweep.out` shows its progress")
+        raise SystemExit("nothing to score: " + ("scoring needs all four plans timed" if PARTIAL else
+                         "no sweep log yet (the logs are written when sweep.py finishes)"))
     alld = {**fit, **ho}
 
     print("Fastest plan per point (and how much slower the runner-up is):")
