@@ -712,6 +712,122 @@ __device__ void iamax(const I tid, const I n, T* A, const I incA, S* sval, I* si
     S val1, val2;
     I idx1, idx2;
 
+    sidx[tid] = 1;
+    sval[tid] = 0;
+    if(n <= 0)
+        return;
+    // read into shared memory while doing initial step
+    // (each thread reduce as many elements as needed to cover the original array)
+
+    // start search with first entry in A[]
+    idx1 = 1;
+    val1 = aabs<S>(A[(idx1 - 1) * incA]);
+    for(I i = tid; i < n; i += MAX_THDS)
+    {
+        val2 = aabs<S>(A[i * incA]);
+        idx2 = i + 1; // add one to make it 1-based index
+        if(val1 < val2)
+        {
+            val1 = val2;
+            idx1 = idx2;
+        }
+    }
+
+    sval[tid] = val1;
+    sidx[tid] = idx1;
+    __syncthreads();
+
+    if(n <= 1)
+        return;
+
+        /** <========= Next do the reduction on the shared memory array =========>
+        (We halve the number of active threads at each step
+        reducing two elements in the shared array. **/
+
+#pragma unroll
+    for(I i = MAX_THDS / 2; i > warpSize; i /= 2)
+    {
+        if(tid < i)
+        {
+            val2 = sval[tid + i];
+            idx2 = sidx[tid + i];
+            if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+            {
+                sval[tid] = val1 = val2;
+                sidx[tid] = idx1 = idx2;
+            }
+        }
+        __syncthreads();
+    }
+
+    // from this point, as all the active threads will form a single wavefront
+    // and work in lock-step, there is no need for synchronizations and barriers
+    if(tid < warpSize)
+    {
+        if(warpSize >= 64 && MAX_THDS >= 128)
+        {
+            val2 = sval[tid + 64];
+            idx2 = sidx[tid + 64];
+            if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+            {
+                sval[tid] = val1 = val2;
+                sidx[tid] = idx1 = idx2;
+            }
+        }
+        val2 = sval[tid + 32];
+        idx2 = sidx[tid + 32];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 16];
+        idx2 = sidx[tid + 16];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 8];
+        idx2 = sidx[tid + 8];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 4];
+        idx2 = sidx[tid + 4];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 2];
+        idx2 = sidx[tid + 2];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 1];
+        idx2 = sidx[tid + 1];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+    }
+
+    // after the reduction, the maximum of the elements is in sval[0] and sidx[0]
+}
+
+template <int MAX_THDS, typename T, typename I, typename S>
+__device__ void iamax_org(const I tid, const I n, T* A, const I incA, S* sval, I* sidx)
+{
+    // local memory setup
+    S val1, val2;
+    I idx1, idx2;
+
     // read into shared memory while doing initial step
     // (each thread reduce as many elements as needed to cover the original array)
     val1 = 0;
@@ -892,6 +1008,122 @@ __device__ void imax1(const I tid, const I n, T* A, const I incA, S* sval)
     be shared arrays of size MAX_THDS. **/
 template <int MAX_THDS, typename T, typename I, typename S>
 __device__ void imax1(const I tid, const I n, T* A, const I incA, S* sval, I* sidx)
+{
+    sval[tid] = 0;
+    sidx[tid] = 1;
+    if(n <= 0)
+        return;
+
+    // local memory setup
+    S val1, val2;
+    I idx1, idx2;
+
+    // read into shared memory while doing initial step
+    // (each thread reduce as many elements as needed to cover the original array)
+
+    // start search with first entry
+    idx1 = 1;
+    val1 = rocblas_abs(A[(idx1 - 1) * incA]);
+    for(I i = tid; i < n; i += MAX_THDS)
+    {
+        val2 = rocblas_abs(A[i * incA]);
+        idx2 = i + 1; // add one to make it 1-based index
+        if(val1 < val2)
+        {
+            val1 = val2;
+            idx1 = idx2;
+        }
+    }
+    sval[tid] = val1;
+    sidx[tid] = idx1;
+    __syncthreads();
+
+    if(n <= 1)
+        return;
+
+        /** <========= Next do the reduction on the shared memory array =========>
+        (We halve the number of active threads at each step
+        reducing two elements in the shared array. **/
+
+#pragma unroll
+    for(I i = MAX_THDS / 2; i > warpSize; i /= 2)
+    {
+        if(tid < i)
+        {
+            val2 = sval[tid + i];
+            idx2 = sidx[tid + i];
+            if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+            {
+                sval[tid] = val1 = val2;
+                sidx[tid] = idx1 = idx2;
+            }
+        }
+        __syncthreads();
+    }
+
+    // from this point, as all the active threads will form a single wavefront
+    // and work in lock-step, there is no need for synchronizations and barriers
+    if(tid < warpSize)
+    {
+        if(warpSize >= 64 && MAX_THDS >= 128)
+        {
+            val2 = sval[tid + 64];
+            idx2 = sidx[tid + 64];
+            if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+            {
+                sval[tid] = val1 = val2;
+                sidx[tid] = idx1 = idx2;
+            }
+        }
+        val2 = sval[tid + 32];
+        idx2 = sidx[tid + 32];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 16];
+        idx2 = sidx[tid + 16];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 8];
+        idx2 = sidx[tid + 8];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 4];
+        idx2 = sidx[tid + 4];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 2];
+        idx2 = sidx[tid + 2];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+        val2 = sval[tid + 1];
+        idx2 = sidx[tid + 1];
+        if((val1 < val2) || (val1 == val2 && idx1 > idx2))
+        {
+            sval[tid] = val1 = val2;
+            sidx[tid] = idx1 = idx2;
+        }
+    }
+
+    // after the reduction, the maximum of the elements is in sval[0] and sidx[0]
+}
+
+template <int MAX_THDS, typename T, typename I, typename S>
+__device__ void imax1_org(const I tid, const I n, T* A, const I incA, S* sval, I* sidx)
 {
     // local memory setup
     S val1, val2;
