@@ -326,3 +326,22 @@ from .common.gemm_policy import (  # noqa: F401
     GemmPipelinePolicy,
     ValidationResult,
 )
+
+from .common.distributed_sdma import (  # noqa: F401
+    AllGatherGemmSpec,
+    CommSpec,
+    DistGemmSpec,
+    FoldEpilogueSpec,
+    GemmAllReduceSpec,
+    OrderedFoldSpec,
+    TransportSpec,
+    WindowLayout,
+    build_allgather_gemm,
+    build_dist_gemm,
+    build_gemm_allreduce,
+    build_ordered_fold,
+    build_transport,
+    make_window_layout,
+    select_allgather_gemm_spec,
+    select_gemm_allreduce_spec,
+)

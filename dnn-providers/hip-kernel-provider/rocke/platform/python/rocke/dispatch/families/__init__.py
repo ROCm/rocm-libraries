@@ -45,6 +45,20 @@ of a constraint that silently never matches.
 
 from __future__ import annotations
 
+from .distributed import (
+    DISTRIBUTED_REGISTRY,
+    CompiledPortfolio,
+    DistributedRequest,
+    PortfolioCache,
+    compile_portfolio,
+    dispatch_distributed,
+    dispatch_distributed_all,
+    distributed_candidates,
+    distributed_sweep_space,
+    optimize_distributed_graph,
+    registered_distributed_combos,
+    rewrite_allreduce_to_reducescatter,
+)
 from .moe import (
     MOE_REGISTRY,
     MoeRequest,
@@ -63,6 +77,18 @@ from .norm import (
 )
 
 __all__ = [
+    "DISTRIBUTED_REGISTRY",
+    "CompiledPortfolio",
+    "DistributedRequest",
+    "PortfolioCache",
+    "compile_portfolio",
+    "dispatch_distributed",
+    "dispatch_distributed_all",
+    "distributed_candidates",
+    "distributed_sweep_space",
+    "optimize_distributed_graph",
+    "registered_distributed_combos",
+    "rewrite_allreduce_to_reducescatter",
     "MOE_REGISTRY",
     "MoeRequest",
     "dispatch_moe",

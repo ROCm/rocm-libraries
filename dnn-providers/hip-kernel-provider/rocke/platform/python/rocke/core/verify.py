@@ -50,6 +50,13 @@ from .ir import (
     _buffer_op_bytes,
     _if_else_yields,
     _global_ptr_offset_op_error,
+    _FLAG_WAIT_PREDS,
+    _comm_put_op_error,
+    _comm_peer_ptr_op_error,
+    _comm_local_ptr_op_error,
+    _comm_quiet_op_error,
+    _comm_wait_signal_op_error,
+    _global_store_ordering_error,
     _global_ptr_to_i64_op_error,
     _int_add_wrap_error,
     _int_cmp_pred_error,
@@ -504,6 +511,42 @@ class _Verifier:
                 _FLAG_STORE_ORDERINGS if name == "memref.global_flag_store" else None
             )
             self._check_sync_attrs(op, orderings)
+            if name == "memref.global_flag_wait_eq" and "pred" in op.attrs:
+                if op.attrs["pred"] not in _FLAG_WAIT_PREDS:
+                    self.err(f"unknown flag wait predicate {op.attrs['pred']!r}", op)
+        elif name == "comm.put":
+            error = _comm_put_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.peer_ptr":
+            error = _comm_peer_ptr_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.local_ptr":
+            error = _comm_local_ptr_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.quiet":
+            error = _comm_quiet_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "comm.wait_signal":
+            error = _comm_wait_signal_op_error(op)
+            if error:
+                self.err(error, op)
+        elif name == "memref.global_store_typed":
+            if "ordering" in op.attrs:
+                val_ty = op.operands[2].type if len(op.operands) >= 3 else None
+                align_val = op.attrs.get("align", 1)
+                error = (
+                    _global_store_ordering_error(
+                        val_ty, align_val, op.attrs["ordering"]
+                    )
+                    if val_ty is not None
+                    else "memref.global_store_typed missing value operand"
+                )
+                if error:
+                    self.err(error, op)
         elif name == "tile.global_ptr_offset":
             error = _global_ptr_offset_op_error(op)
             if error:

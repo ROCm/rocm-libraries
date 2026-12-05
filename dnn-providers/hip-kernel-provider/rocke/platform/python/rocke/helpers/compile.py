@@ -72,7 +72,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..core.arch import (
     ArchTarget,
@@ -140,6 +140,7 @@ def compile_kernel(
     optimize_ir: bool = False,
     backend: Optional[str] = None,
     spec: Optional[object] = None,
+    device_bitcode: Sequence[bytes] = (),
 ) -> KernelArtifact:
     """Lower `kernel` to a `KernelArtifact` ready for HIP module load.
 
@@ -202,12 +203,20 @@ def compile_kernel(
         kernel, arch=_lower_arch, backend=backend, spec=spec
     )
     t2 = time.perf_counter()
-    hsaco, comgr_t = build_hsaco_from_llvm_ir(
-        llvm_text,
-        isa=isa,
-        options=options,
-        fresh_process=bool(kernel.attrs.get(COMGR_FRESH_PROCESS_ATTR)),
-    )
+    if device_bitcode:
+        hsaco, comgr_t = build_hsaco_from_llvm_modules(
+            (llvm_text,),
+            device_bitcode=device_bitcode,
+            isa=isa,
+            options=options,
+        )
+    else:
+        hsaco, comgr_t = build_hsaco_from_llvm_ir(
+            llvm_text,
+            isa=isa,
+            options=options,
+            fresh_process=bool(kernel.attrs.get(COMGR_FRESH_PROCESS_ATTR)),
+        )
     t3 = time.perf_counter()
 
     timings["ir_opt"] = (t_pass - t0) * 1000.0
@@ -331,6 +340,7 @@ def compile_module(
     capture_ir_text: bool = True,
     optimize_ir: bool = False,
     backend: Optional[str] = None,
+    device_bitcode: Sequence[bytes] = (),
 ) -> ModuleArtifact:
     """Lower every kernel of `module` and link them into one code object.
 
@@ -385,7 +395,10 @@ def compile_module(
     )
     t2 = time.perf_counter()
     hsaco, comgr_t = build_hsaco_from_llvm_modules(
-        llvm_texts, isa=isa, options=options[0]
+        llvm_texts,
+        device_bitcode=device_bitcode,
+        isa=isa,
+        options=options[0],
     )
     t3 = time.perf_counter()
 
