@@ -475,6 +475,104 @@ struct FmhaFwdSpargeQKQuantKernel
     }
 };
 
+struct SpargeScoreKargs
+{
+    const float* k_means; // [B, Hk, nk, hdim]
+    const float* q_means; // [B, Hq, nq, hdim]
+    float* scores_out;    // [B, Hq, nq, nk]
+
+    index_t batch;
+    index_t nhead_q;
+    index_t nhead_k;
+    index_t nhead_ratio_qk;
+    index_t num_q_blocks;
+    index_t num_k_blocks;
+    index_t hdim;
+    float scale;
+};
+
+// Block scores for the mask prediction: scores[b, h, qb, kb] = scale * dot(q_means[qb],
+// k_means[kb]). Batch mode only. One wave per 32 x 32 (Q-block, K-block) tile, on
+// v_mfma_f32_32x32x2f32. Doing this once up front replaces the per-Q-block recomputation in the
+// mask prediction, where every work group re-reads all of its head's K means.
+struct FmhaFwdSpargeScoreKernel
+{
+    static constexpr index_t kTile       = 32;
+    static constexpr index_t kBlockSize  = 64;
+    static constexpr index_t kBlockPerCu = 8;
+
+    CK_TILE_HOST static dim3 GridSize(const SpargeScoreKargs& kargs)
+    {
+        const index_t q_tiles = integer_divide_ceil(kargs.num_q_blocks, kTile);
+        const index_t k_tiles = integer_divide_ceil(kargs.num_k_blocks, kTile);
+        return dim3(static_cast<uint32_t>(kargs.batch * kargs.nhead_q * q_tiles * k_tiles));
+    }
+
+    CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
+
+    CK_TILE_DEVICE void operator()(SpargeScoreKargs kargs) const
+    {
+        using vec4_t  = float __attribute__((ext_vector_type(4)));
+        using vec16_t = float __attribute__((ext_vector_type(16)));
+
+        const index_t nq      = kargs.num_q_blocks;
+        const index_t nk      = kargs.num_k_blocks;
+        const index_t k_tiles = integer_divide_ceil(nk, kTile);
+        const index_t q_tiles = integer_divide_ceil(nq, kTile);
+
+        const index_t gid     = static_cast<index_t>(blockIdx.x);
+        const index_t k_tile  = __builtin_amdgcn_readfirstlane(gid % k_tiles);
+        const index_t q_tile  = __builtin_amdgcn_readfirstlane((gid / k_tiles) % q_tiles);
+        const index_t bh      = __builtin_amdgcn_readfirstlane(gid / (k_tiles * q_tiles));
+        const index_t head    = bh % kargs.nhead_q;
+        const index_t b       = bh / kargs.nhead_q;
+        const index_t kv_head = head / kargs.nhead_ratio_qk;
+
+        // v_mfma_f32_32x32x2f32: lane l carries A[l % 32][l / 32] and B[l / 32][l % 32]. A dot
+        // product does not care which channel sits in which k slot, so the low half of the wave
+        // walks channels [0, hdim / 2) and the high half [hdim / 2, hdim).
+        const index_t lane = static_cast<index_t>(threadIdx.x);
+        const index_t row  = lane % kTile;
+        const index_t half = lane / kTile;
+
+        // Rows past the end are clamped for the loads and dropped at the store.
+        const index_t q_row = min(q_tile * kTile + row, nq - 1);
+        const index_t k_row = min(k_tile * kTile + row, nk - 1);
+
+        const float* q_ptr =
+            kargs.q_means +
+            ((static_cast<long_index_t>(b) * kargs.nhead_q + head) * nq + q_row) * kargs.hdim +
+            half * (kargs.hdim / 2);
+        const float* k_ptr =
+            kargs.k_means +
+            ((static_cast<long_index_t>(b) * kargs.nhead_k + kv_head) * nk + k_row) * kargs.hdim +
+            half * (kargs.hdim / 2);
+
+        vec16_t acc{0.f};
+        for(index_t c = 0; c < kargs.hdim / 2; c += 4)
+        {
+            vec4_t qv, kv;
+            __builtin_memcpy(&qv, q_ptr + c, sizeof(vec4_t));
+            __builtin_memcpy(&kv, k_ptr + c, sizeof(vec4_t));
+            acc = __builtin_amdgcn_mfma_f32_32x32x2f32(qv[0], kv[0], acc, 0, 0, 0);
+            acc = __builtin_amdgcn_mfma_f32_32x32x2f32(qv[1], kv[1], acc, 0, 0, 0);
+            acc = __builtin_amdgcn_mfma_f32_32x32x2f32(qv[2], kv[2], acc, 0, 0, 0);
+            acc = __builtin_amdgcn_mfma_f32_32x32x2f32(qv[3], kv[3], acc, 0, 0, 0);
+        }
+
+        // Result register r of lane l is C[(r / 4) * 8 + (l / 32) * 4 + r % 4][l % 32].
+        float* out = kargs.scores_out + (static_cast<long_index_t>(b) * kargs.nhead_q + head) *
+                                            static_cast<long_index_t>(nq) * nk;
+        const index_t k_blk = k_tile * kTile + row;
+        for(index_t r = 0; r < 16; ++r)
+        {
+            const index_t q_blk = q_tile * kTile + (r / 4) * 8 + half * 4 + r % 4;
+            if(q_blk < nq && k_blk < nk)
+                out[static_cast<long_index_t>(q_blk) * nk + k_blk] = acc[r] * kargs.scale;
+        }
+    }
+};
+
 struct SpargeMaskPredictionKargs
 {
     const float* k_means;
@@ -516,6 +614,10 @@ struct SpargeMaskPredictionKargs
     const int32_t* mask_batch_offset_ptr = nullptr;
     index_t total_q_blocks               = 0;
     index_t total_k_blocks               = 0;
+
+    // Batch mode only: lut_out already holds the block scores (see FmhaFwdSpargeScoreKernel), so
+    // the mask prediction reads its row from there instead of recomputing it from the means.
+    bool scores_in_lut = false;
 };
 
 template <bool kIsGroupMode_ = false, index_t kMaxKBlocksPow2_ = 256, index_t kBlockSize_ = 256>
@@ -673,6 +775,7 @@ struct FmhaFwdSpargeMaskPredictionKernel
                        kargs.window_left,
                        kargs.window_right,
                        kargs.scale,
+                       kargs.scores_in_lut,
                        smem_raw);
         }
     }

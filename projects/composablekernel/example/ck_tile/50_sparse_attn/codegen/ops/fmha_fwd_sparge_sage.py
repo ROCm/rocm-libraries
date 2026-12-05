@@ -221,6 +221,27 @@ float fmha_sparge_sage_fwd_<sage_trait_>(const ck_tile::stream_config& s,
         mp_kargs.total_k_blocks       = a.total_k_blocks;
     }
 
+    // Block scores up front in one GEMM (written into the LUT buffer) instead of per Q-block in
+    // the mask prediction; pays off past 64 K-blocks. Batch mode only.
+    const bool use_score_kernel = !kIsGroup && num_k_blocks > 64;
+    mp_kargs.scores_in_lut      = use_score_kernel;
+
+    ck_tile::SpargeScoreKargs sc_kargs{};
+    sc_kargs.k_means        = d_k_means;
+    sc_kargs.q_means        = d_q_means;
+    sc_kargs.scores_out     = reinterpret_cast<float*>(d_lut);
+    sc_kargs.batch          = a.batch;
+    sc_kargs.nhead_q        = a.nhead_q;
+    sc_kargs.nhead_k        = a.nhead_k;
+    sc_kargs.nhead_ratio_qk = a.nhead_q / a.nhead_k;
+    sc_kargs.num_q_blocks   = num_q_blocks;
+    sc_kargs.num_k_blocks   = num_k_blocks;
+    sc_kargs.hdim           = a.hdim_q;
+    sc_kargs.scale          = a.scale_s;
+    using sc_ = ck_tile::FmhaFwdSpargeScoreKernel;
+    auto sc_callable = ck_tile::make_kernel<sc_::kBlockPerCu>(
+        sc_{}, sc_::GridSize(sc_kargs), sc_::BlockSize(), 0, sc_kargs);
+
     auto make_mp = [&](auto cap_const) {
         constexpr ck_tile::index_t kCap = decltype(cap_const)::value;
         using mk_ = mask_kernel_t<kCap>;
@@ -291,6 +312,14 @@ float fmha_sparge_sage_fwd_<sage_trait_>(const ck_tile::stream_config& s,
     auto dispatch_chain = [&](auto&& attn_callable, bool with_quant) -> float {
         auto run = [&](auto cap_const) -> float {
             auto mp_callable = make_mp(cap_const);
+            if(use_score_kernel)
+            {
+                if(with_quant)
+                    return ck_tile::launch_kernel(s, pp_callable, sc_callable, mp_callable,
+                                                  qq_callable, kq_callable, attn_callable);
+                return ck_tile::launch_kernel(s, pp_callable, sc_callable, mp_callable,
+                                              attn_callable);
+            }
             if(with_quant)
                 return ck_tile::launch_kernel(s, pp_callable, mp_callable,
                                               qq_callable, kq_callable, attn_callable);

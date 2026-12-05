@@ -196,7 +196,8 @@ static auto make_mask_prediction_callable_{F_idx}(const fmha_sparge_fwd_args& a,
                                                   int32_t* d_lut,
                                                   int32_t* d_vbn,
                                                   ck_tile::index_t num_q_blocks,
-                                                  ck_tile::index_t num_k_blocks)
+                                                  ck_tile::index_t num_k_blocks,
+                                                  bool scores_in_lut)
 {{
     constexpr bool is_group = trait_{F_idx}::kIsGroupMode;
     using mp_ = ck_tile::FmhaFwdSpargeMaskPredictionKernel<
@@ -242,10 +243,38 @@ static auto make_mask_prediction_callable_{F_idx}(const fmha_sparge_fwd_args& a,
         mp_kargs.total_q_blocks       = a.total_q_blocks;
         mp_kargs.total_k_blocks       = a.total_k_blocks;
     }}
+    mp_kargs.scores_in_lut = scores_in_lut;
 
     return ck_tile::make_kernel<mp_::kBlockPerCu>(
         mp_{{}}, mp_::GridSize(mp_kargs), mp_::BlockSize(),
         mp_::GetSmemSize(a.hdim_q, num_k_blocks), mp_kargs);
+}}
+
+// 2a. Block scores for the mask prediction, written into the LUT buffer (see use_score_kernel).
+static auto make_score_callable_{F_idx}(const fmha_sparge_fwd_args& a,
+                                        float* d_k_means,
+                                        float* d_q_means,
+                                        int32_t* d_lut,
+                                        ck_tile::index_t num_q_blocks,
+                                        ck_tile::index_t num_k_blocks)
+{{
+    using sc_ = ck_tile::FmhaFwdSpargeScoreKernel;
+
+    ck_tile::SpargeScoreKargs sc_kargs;
+    sc_kargs.k_means        = d_k_means;
+    sc_kargs.q_means        = d_q_means;
+    sc_kargs.scores_out     = reinterpret_cast<float*>(d_lut);
+    sc_kargs.batch          = a.batch;
+    sc_kargs.nhead_q        = a.nhead_q;
+    sc_kargs.nhead_k        = a.nhead_k;
+    sc_kargs.nhead_ratio_qk = a.nhead_q / a.nhead_k;
+    sc_kargs.num_q_blocks   = num_q_blocks;
+    sc_kargs.num_k_blocks   = num_k_blocks;
+    sc_kargs.hdim           = a.hdim_q;
+    sc_kargs.scale          = a.scale_s;
+
+    return ck_tile::make_kernel<sc_::kBlockPerCu>(
+        sc_{{}}, sc_::GridSize(sc_kargs), sc_::BlockSize(), 0, sc_kargs);
 }}
 
 // 3. Attention. Caller must set a.internal_lut_ptr / a.internal_vbn_ptr first.
@@ -309,11 +338,24 @@ float fmha_sparge_fwd_<trait_{F_idx}>(const ck_tile::stream_config& s, fmha_spar
 
     // Smallest kMaxKBlocksPow2 covering num_k_blocks (only the mask kernel is multi-variant):
     // 256 -> 32k tokens, 512 -> 64k, 1024 -> 128k (BLKK=128).
+    // The mask prediction can compute the block scores itself, but every Q-block work group then
+    // reads all of its head's K means. Past 64 K-blocks one GEMM up front is cheaper than that;
+    // below, the extra kernel launch costs more than it saves. Batch mode only.
+    const bool use_score_kernel = !is_group && num_k_blocks > 64;
+
     auto launch_with_cap = [&](auto cap_const) {{
         constexpr ck_tile::index_t kCap = decltype(cap_const)::value;
         auto mp_callable = make_mask_prediction_callable_{F_idx}<kCap>(
-            a, d_k_means, d_q_means, d_k_sim, d_q_sim, d_lut, d_vbn, num_q_blocks, num_k_blocks);
-        return ck_tile::launch_kernel(s, pp_callable, mp_callable, attn_callable);
+            a, d_k_means, d_q_means, d_k_sim, d_q_sim, d_lut, d_vbn, num_q_blocks, num_k_blocks,
+            use_score_kernel);
+        if(!use_score_kernel)
+            return ck_tile::launch_kernel(s, pp_callable, mp_callable, attn_callable);
+        return ck_tile::launch_kernel(
+            s,
+            pp_callable,
+            make_score_callable_{F_idx}(a, d_k_means, d_q_means, d_lut, num_q_blocks, num_k_blocks),
+            mp_callable,
+            attn_callable);
     }};
 
     float r = -1.0f;

@@ -1068,6 +1068,8 @@ struct BlockSpargeMaskPredictionPipeline
         index_t seqlen_q, seqlen_k, block_size;
         index_t window_left, window_right;
         float scale; // softmax scale for q/k mean scores
+        // lut_row holds this Q-block's scores (already scaled), written by the score kernel.
+        bool scores_in_lut = false;
     };
 
     CK_TILE_DEVICE void run_with_indices(const MaskRunArgs& args, void* smem) const
@@ -1123,6 +1125,15 @@ struct BlockSpargeMaskPredictionPipeline
         int32_t* n_target_smem  = scratch_i32 + kReduceScratchSlots;
         float* scratch_f32      = reinterpret_cast<float*>(scratch_i32);
 
+        if(args.scores_in_lut)
+        {
+            // The score kernel left this Q-block's scores in its LUT row; move them to LDS before
+            // the row is overwritten with the LUT at the end.
+            for(index_t k = tid; k < num_k_blocks; k += kBlockSize)
+                scores_smem[k] = bit_cast<float>(lut_row[k]);
+            block_sync_lds();
+        }
+        else
         {
             const float* q_src =
                 q_means + (static_cast<long_index_t>(b) * nhead_q + head) * num_q_blocks * hdim +
@@ -1151,6 +1162,7 @@ struct BlockSpargeMaskPredictionPipeline
 
         // score[k] = dot(q_mean, k_means[k]) * scale, reduced along hidden (N). OOB K-blocks read 0
         // (padded view) and are stamped kScoreOOB below, as are causal-excluded K-blocks.
+        if(!args.scores_in_lut)
         {
             const auto km_view = make_naive_tensor_view<address_space_enum::global>(
                 k_mean_base,
@@ -1467,6 +1479,7 @@ struct BlockSpargeMaskPredictionPipeline
                index_t window_left,
                index_t window_right,
                float scale,
+               bool scores_in_lut,
                void* smem) const
     {
         const index_t gid = get_block_id();
@@ -1516,6 +1529,7 @@ struct BlockSpargeMaskPredictionPipeline
         args.window_left       = window_left;
         args.window_right      = window_right;
         args.scale             = scale;
+        args.scores_in_lut     = scores_in_lut;
         run_with_indices(args, smem);
     }
 };
