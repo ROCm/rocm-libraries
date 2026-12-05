@@ -409,23 +409,21 @@ namespace
     // 0) so that the two sizes differ: an array that is null is an error only when
     // its size for the requested operation is not 0.
     //
-    // A call that is valid reaches the quick return, which still scales y by beta,
-    // so for those calls y is a real device buffer. Calls that are rejected never
-    // touch memory.
+    // The calls that are accepted reach the quick return (m or n is 0). beta is 1, so
+    // the quick return leaves y alone and y can stay a fake address, as can every
+    // other pointer. Calls that are rejected never touch memory either.
     TYPED_TEST_P(CsrmvBadArg, compute_x_size_follows_operation)
     {
         const rocsparse_int safe_rows = TestFixture::safe_size;
 
         // Not transposed: x has n = 0 entries, so a null x is accepted.
         {
-            rocsparse_ut::device_vector<TypeParam> d_y(static_cast<size_t>(safe_rows));
-            csrmv_compute_args<TypeParam>          args = this->valid_compute;
-            args.trans                                  = rocsparse_operation_none;
-            args.m                                      = safe_rows;
-            args.n                                      = 0;
-            args.nnz                                    = 0;
-            args.x                                      = nullptr;
-            args.y                                      = d_y;
+            csrmv_compute_args<TypeParam> args = this->valid_compute;
+            args.trans                         = rocsparse_operation_none;
+            args.m                             = safe_rows;
+            args.n                             = 0;
+            args.nnz                           = 0;
+            args.x                             = nullptr;
             ASSERT_EQ(args.call(), rocsparse_status_success)
                 << "x was required although it has n = 0 entries";
         }
@@ -447,6 +445,42 @@ namespace
         }
     }
 
+    // The mirror image of the x test: y has m entries, or n entries when the matrix is
+    // transposed. With m = 0 and n = safe_rows the two sizes are 0 and safe_rows. A
+    // swapped size, or one that ignores the operation, fails one of the two calls.
+    TYPED_TEST_P(CsrmvBadArg, compute_y_size_follows_operation)
+    {
+        const rocsparse_int safe_columns = TestFixture::safe_size;
+
+        // Not transposed: y has m = 0 entries, so a null y is accepted.
+        {
+            csrmv_compute_args<TypeParam> args = this->valid_compute;
+            args.trans                         = rocsparse_operation_none;
+            args.m                             = 0;
+            args.n                             = safe_columns;
+            args.nnz                           = 0;
+            args.y                             = nullptr;
+            ASSERT_EQ(args.call(), rocsparse_status_success)
+                << "y was required although it has m = 0 entries";
+        }
+
+        // Transposed: y has n = safe_columns entries, so a null y is rejected.
+        {
+            csrmv_compute_args<TypeParam> args = this->valid_compute;
+            args.trans                         = rocsparse_operation_transpose;
+            args.m                             = 0;
+            args.n                             = safe_columns;
+            args.nnz                           = 0;
+            args.y                             = nullptr;
+            bad_arg_ut::bad_arg_recorder recorder;
+            const rocsparse_status       status = args.call();
+            ASSERT_EQ(status, rocsparse_status_invalid_pointer)
+                << "returned " << rocsparse_get_status_name(status);
+            ASSERT_EQ(recorder.name(), "y");
+            ASSERT_EQ(recorder.index(), 13);
+        }
+    }
+
     REGISTER_TYPED_TEST_SUITE_P(CsrmvBadArg,
                                 analysis_invalid_argument,
                                 compute_invalid_argument,
@@ -454,7 +488,8 @@ namespace
                                 analysis_and_compute_reject_unsupported_matrix_type,
                                 analysis_and_compute_require_sorted_storage,
                                 analysis_and_compute_require_square_symmetric_or_triangular,
-                                compute_x_size_follows_operation);
+                                compute_x_size_follows_operation,
+                                compute_y_size_follows_operation);
 
     // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
     // so existing --gtest_filter=*pre_checkin* patterns still select them.

@@ -292,6 +292,8 @@ namespace
             {
                 auto args = this->valid_preprocess;
                 args.alg  = c.alg;
+                // The batch check comes first: a missing buffer must not change the status.
+                args.temp_buffer = nullptr;
                 // Created before the call so the library records which argument it rejects.
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();
@@ -302,6 +304,8 @@ namespace
             {
                 auto args = this->valid_compute;
                 args.alg  = c.alg;
+                // The batch check comes first: a missing buffer must not change the status.
+                args.temp_buffer = nullptr;
                 // Created before the call so the library records which argument it rejects.
                 bad_arg_ut::bad_arg_recorder recorder;
                 const rocsparse_status       status = args.call();

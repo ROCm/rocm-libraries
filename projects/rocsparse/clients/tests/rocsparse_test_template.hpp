@@ -56,19 +56,14 @@ namespace
                 {
                     call_t::template testing<P...>(arg);
                 }
+                else if(const std::string extra_name = std::string(name_ROUTINE) + "_extra";
+                        !strcmp(arg.function, extra_name.c_str()))
+                {
+                    call_t::testing_extra(arg);
+                }
                 else
                 {
-                    std::string s1(name_ROUTINE);
-                    s1 += "_extra";
-                    if(!strcmp(arg.function, s1.c_str()))
-                    {
-                        call_t::testing_extra(arg);
-                    }
-                    else
-                    {
-                        FAIL() << "Internal error: Test called with unknown function: "
-                               << arg.function;
-                    }
+                    FAIL() << "Internal error: Test called with unknown function: " << arg.function;
                 }
             }
         };
@@ -296,18 +291,17 @@ namespace
                 }
                 }
 
+                const std::string suffix = functors_t::name_suffix(arg);
+                if(suffix.size() > 0)
                 {
-                    const std::string suffix = functors_t::name_suffix(arg);
-                    if(suffix.size() > 0)
-                    {
-                        s << '_' << suffix;
-                    }
-
-                    if(from_file)
-                    {
-                        s << '_' << rocsparse_filename2string(arg.filename);
-                    }
+                    s << '_' << suffix;
                 }
+
+                if(from_file)
+                {
+                    s << '_' << rocsparse_filename2string(arg.filename);
+                }
+
                 return RocSPARSE_TestName<PROXY>{} << s.str();
             }
         };

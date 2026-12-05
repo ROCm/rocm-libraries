@@ -473,14 +473,21 @@ namespace
         T                         h_beta  = static_cast<T>(1);
 
         // Runs the buffer size phase: the library keeps the kind of product (A * B, D or both) in the info.
+        // The call must give `expected`, and blame no argument: if the priming call were rejected for
+        // another reason, the later phases would not test what they claim to. With neither alpha nor
+        // beta there is nothing to compute, so that call is rejected (invalid_pointer), after the info
+        // was set up. Fatal: call it through ASSERT_NO_FATAL_FAILURE.
         template <typename ARGS>
-        void prime(ARGS args)
+        void prime(ARGS args, rocsparse_status expected)
         {
             size_t buffer_size = 0;
             args.buffer_size   = &buffer_size;
-            // With neither alpha nor beta there is nothing to compute: the call is rejected,
-            // after the info was set up.
-            (void)args.call();
+            bad_arg_ut::bad_arg_recorder recorder;
+            const rocsparse_status       status = args.call();
+            ASSERT_EQ(status, expected)
+                << "the priming call returned " << rocsparse_get_status_name(status)
+                << ", expected " << rocsparse_get_status_name(expected);
+            ASSERT_EQ(recorder.name(), "") << "the priming call blamed an argument";
         }
 
         // Arguments that pass validation, one set per phase.
@@ -1409,7 +1416,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, nnz_neither_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_neither);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_neither, rocsparse_status_invalid_pointer));
         for(const auto& c : TestFixture::nnz_neither_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1428,7 +1436,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, symbolic_neither_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_neither);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_neither, rocsparse_status_invalid_pointer));
         for(const auto& c : TestFixture::symbolic_neither_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1447,7 +1456,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, numeric_neither_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_neither);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_neither, rocsparse_status_invalid_pointer));
         for(const auto& c : TestFixture::numeric_neither_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1483,7 +1493,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, nnz_product_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_product);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_product, rocsparse_status_success));
         for(const auto& c : TestFixture::nnz_product_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1502,7 +1513,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, symbolic_product_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_product);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_product, rocsparse_status_success));
         for(const auto& c : TestFixture::symbolic_product_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1521,7 +1533,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, numeric_product_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_product);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_product, rocsparse_status_success));
         for(const auto& c : TestFixture::numeric_product_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1557,7 +1570,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, nnz_addend_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_addend);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_addend, rocsparse_status_success));
         for(const auto& c : TestFixture::nnz_addend_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1576,7 +1590,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, symbolic_addend_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_addend);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_addend, rocsparse_status_success));
         for(const auto& c : TestFixture::symbolic_addend_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1595,7 +1610,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, numeric_addend_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_addend);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_addend, rocsparse_status_success));
         for(const auto& c : TestFixture::numeric_addend_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1631,7 +1647,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, nnz_both_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_both);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_both, rocsparse_status_success));
         for(const auto& c : TestFixture::nnz_both_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1650,7 +1667,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, symbolic_both_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_both);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_both, rocsparse_status_success));
         for(const auto& c : TestFixture::symbolic_both_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1669,7 +1687,8 @@ namespace
     TYPED_TEST_P(CsrgemmReuseBadArg, numeric_both_invalid_argument)
     {
         // The library keeps the kind of product in the info: it comes from the buffer size phase.
-        this->prime(this->valid_buffer_size_both);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_both, rocsparse_status_success));
         for(const auto& c : TestFixture::numeric_both_cases())
         {
             SCOPED_TRACE(::testing::Message() << "invalid argument: " << c.name);
@@ -1688,7 +1707,8 @@ namespace
     // Only the non-transposed matrices A and B are supported.
     TYPED_TEST_P(CsrgemmReuseBadArg, reject_transposed_operands)
     {
-        this->prime(this->valid_buffer_size_both);
+        ASSERT_NO_FATAL_FAILURE(
+            this->prime(this->valid_buffer_size_both, rocsparse_status_success));
         for(const rocsparse_operation op :
             {rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose})
         {

@@ -242,10 +242,44 @@ namespace
         ASSERT_EQ(this->valid_csr2hyb.call(), rocsparse_status_requires_sorted_storage);
     }
 
+    // The widths the user partition accepts run from 0 (the ELL part is empty and every nonzero goes
+    // to the COO part) to 2 * (nnz - 1) / m + 1, the largest width allowed for the matrix below, and
+    // the next width is rejected. These calls convert, so unlike the calls above they need a small
+    // matrix in device memory: the identity of size 2 (nnz = 2, so the largest width is 2).
+    TYPED_TEST_P(Csr2hybBadArg, user_ell_width_range)
+    {
+        const rocsparse_ut::device_vector<rocsparse_int> row_ptr(
+            std::vector<rocsparse_int>{0, 1, 2});
+        const rocsparse_ut::device_vector<rocsparse_int> col_ind(std::vector<rocsparse_int>{0, 1});
+
+        auto args           = this->valid_csr2hyb;
+        args.m              = 2;
+        args.n              = 2;
+        args.csr_val        = static_cast<const TypeParam*>(this->dev_zeros);
+        args.csr_row_ptr    = row_ptr;
+        args.csr_col_ind    = col_ind;
+        args.partition_type = rocsparse_hyb_partition_user;
+
+        for(const rocsparse_int width : {0, 2})
+        {
+            SCOPED_TRACE(::testing::Message() << "accepted user_ell_width " << width);
+            args.user_ell_width           = width;
+            const rocsparse_status status = args.call();
+            ASSERT_EQ(status, rocsparse_status_success)
+                << "returned " << rocsparse_get_status_name(status);
+        }
+
+        args.user_ell_width           = 3;
+        const rocsparse_status status = args.call();
+        ASSERT_EQ(status, rocsparse_status_invalid_value)
+            << "returned " << rocsparse_get_status_name(status);
+    }
+
     REGISTER_TYPED_TEST_SUITE_P(Csr2hybBadArg,
                                 csr2hyb_invalid_argument,
                                 reject_invalid_user_ell_width,
-                                require_sorted_storage);
+                                require_sorted_storage,
+                                user_ell_width_range);
 
     // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
     // so existing --gtest_filter=*pre_checkin* patterns still select them.

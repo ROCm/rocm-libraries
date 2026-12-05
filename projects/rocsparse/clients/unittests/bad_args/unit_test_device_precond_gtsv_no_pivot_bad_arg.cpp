@@ -277,10 +277,26 @@ namespace
         ASSERT_EQ(recorder.index(), 8);
     }
 
+    // The other side of the threshold: up to m == 1024 the systems are solved without the
+    // buffer, so a missing one is accepted. With n == 0 the call returns right after the
+    // validation, so no kernel runs and the arrays can be fake addresses.
+    TYPED_TEST_P(GtsvNoPivotBadArg, accept_missing_temp_buffer_up_to_1024)
+    {
+        auto args                     = this->valid_gtsv_no_pivot;
+        args.m                        = 1024;
+        args.n                        = 0;
+        args.ldb                      = 1024;
+        args.temp_buffer              = nullptr;
+        const rocsparse_status status = args.call();
+        ASSERT_EQ(status, rocsparse_status_success)
+            << "returned " << rocsparse_get_status_name(status);
+    }
+
     REGISTER_TYPED_TEST_SUITE_P(GtsvNoPivotBadArg,
                                 gtsv_no_pivot_buffer_size_invalid_argument,
                                 gtsv_no_pivot_invalid_argument,
-                                require_temp_buffer_above_1024);
+                                require_temp_buffer_above_1024,
+                                accept_missing_temp_buffer_up_to_1024);
 
     // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
     // so existing --gtest_filter=*pre_checkin* patterns still select them.

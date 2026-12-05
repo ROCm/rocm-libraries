@@ -399,12 +399,60 @@ namespace
         ASSERT_EQ(recorder.index(), 10);
     }
 
+    // The preprocessing does not use the buffer, whatever the algorithm, so a missing
+    // buffer is accepted. It does no work, so the arguments can be fake addresses.
+    TYPED_TEST_P(SddmmCsrBadArg, preprocess_accepts_missing_temp_buffer)
+    {
+        for(const rocsparse_sddmm_alg alg :
+            {rocsparse_sddmm_alg_default, rocsparse_sddmm_alg_dense})
+        {
+            SCOPED_TRACE(::testing::Message() << "algorithm " << static_cast<int>(alg));
+            auto args                     = this->valid_preprocess;
+            args.alg                      = alg;
+            args.temp_buffer              = nullptr;
+            const rocsparse_status status = args.call();
+            ASSERT_EQ(status, rocsparse_status_success)
+                << "returned " << rocsparse_get_status_name(status);
+        }
+    }
+
+    // The dense algorithm only needs its buffer to hold C, so with no nonzeros in C a
+    // missing buffer is accepted (see dense_algorithm_requires_temp_buffer for the other
+    // side). The call returns before reaching any kernel.
+    TYPED_TEST_P(SddmmCsrBadArg, compute_accepts_missing_temp_buffer_without_nonzeros)
+    {
+        rocsparse_local_spmat empty_mat{TestFixture::safe_size,
+                                        TestFixture::safe_size,
+                                        0,
+                                        fake_pointer(),
+                                        fake_pointer(),
+                                        fake_pointer(),
+                                        bad_arg_ut::index_type_of<typename TestFixture::I>(),
+                                        bad_arg_ut::index_type_of<typename TestFixture::J>(),
+                                        rocsparse_index_base_zero,
+                                        rocsparse_ut::dt_of<typename TestFixture::T>()};
+        for(const rocsparse_sddmm_alg alg :
+            {rocsparse_sddmm_alg_default, rocsparse_sddmm_alg_dense})
+        {
+            SCOPED_TRACE(::testing::Message() << "algorithm " << static_cast<int>(alg));
+            auto args                     = this->valid_compute;
+            args.mat_C                    = empty_mat;
+            args.alg                      = alg;
+            args.temp_buffer              = nullptr;
+            const rocsparse_status status = args.call();
+            ASSERT_EQ(status, rocsparse_status_success)
+                << "returned " << rocsparse_get_status_name(status);
+        }
+    }
+
     REGISTER_TYPED_TEST_SUITE_P(SddmmCsrBadArg,
                                 buffer_size_invalid_argument,
                                 preprocess_invalid_argument,
                                 compute_invalid_argument,
                                 reject_conjugate_transpose,
-                                dense_algorithm_requires_temp_buffer);
+                                dense_algorithm_requires_temp_buffer,
+                                preprocess_accepts_missing_temp_buffer,
+                                compute_accepts_missing_temp_buffer_without_nonzeros);
 
     // The pre_checkin prefix is kept from when these tests lived in rocsparse-test,
     // so existing --gtest_filter=*pre_checkin* patterns still select them.
