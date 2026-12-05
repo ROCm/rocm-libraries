@@ -48,7 +48,10 @@ Source of truth: `src/front/jkl_front.cpp` (`registerAll`, `jklGenerator`) and `
 ## Targets
 
 `src/desc/descriptor.cpp` (`TARGETS`); also returned by the C API `jitkcTargetFactsJson(target)`.
-A `:feature` suffix (`gfx90a:xnack-`) is ignored for the lookup.
+A `:feature` suffix (`gfx90a:xnack-`) is ignored for the table lookup (`target.name` is the processor), but not by
+code generation: the features reach the backend (module flags on LLVM 24, subtarget features on older LLVM) and
+change the code and the code object's e_flags (`gpu/cdna-common.md`, Target ID). A bare processor compiles for
+xnack "any".
 
 | Target | `wave_size` | `lds_bytes` | `has_wmma` | `has_mfma` | `is_rdna` | `is_cdna` | `gfx_major` | `wmma_layout` |
 |---|---|---|---|---|---|---|---|---|

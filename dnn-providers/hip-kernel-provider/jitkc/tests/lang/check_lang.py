@@ -201,6 +201,33 @@ check(
 )
 
 
+# --- target ID: the features reach the code object (e_flags xnack / sramecc fields), and a featured compile
+# prints nothing on stderr. e_flags: machine in bits 0-7, xnack in bits 8-9 and sramecc in bits 10-11 (1 any,
+# 2 off, 3 on).
+def e_flags(co):
+    return int.from_bytes(co[48:52], "little") if len(co) >= 52 else -1
+
+
+for t, mach, xnack, sramecc in (
+    ("gfx942", 0x4C, 1, 1),
+    ("gfx942:sramecc+:xnack-", 0x4C, 2, 3),
+    ("gfx90a", 0x3F, 1, 1),
+    ("gfx90a:sramecc+:xnack-", 0x3F, 2, 3),
+    ("gfx90a:xnack+", 0x3F, 3, 1),
+):
+    o = os.path.join(tmp, "tid-" + t.replace(":", "_"))
+    j, r = jitkc("compile", DESC, "--target", t, "--knob", "case=ok", "-o", o)
+    co = open(o + ".co", "rb").read() if os.path.exists(o + ".co") else b""
+    fl = e_flags(co)
+    check(
+        "target id: %s e_flags and a quiet stderr" % t,
+        j.get("ok") is True
+        and (fl & 0xFF, (fl >> 8) & 3, (fl >> 10) & 3) == (mach, xnack, sramecc)
+        and r.stderr == "",
+        (hex(fl), r.stderr[:200], j if j.get("ok") is not True else ""),
+    )
+
+
 # --- std.math.fma2: one v_pk_fma_f32 where the target has packed f32 (gfx90a, gfx942, gfx950), two f32 fmas
 # elsewhere
 for t, pk in (

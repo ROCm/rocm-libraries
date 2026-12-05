@@ -27,8 +27,10 @@ journal any finding the port produced (for example where it beat or lost to the 
 
 ## 2. Build and pin the oracle
 
-- HIP: `hipcc -O3 --offload-arch=gfx1151 --genco -save-temps orig.hip` (single kernel only; never build a large
-  library). FlyDSL or another DSL: use its compile entry point to produce the code object, or a frozen artifact.
+- Build both sides for the device's full target ID, as `rocminfo` reports it (`gfx942:sramecc+:xnack-`; on
+  gfx1151 the processor alone): HIP `hipcc -O3 --offload-arch=gfx942:sramecc+:xnack- --genco -save-temps orig.hip`
+  (single kernel only; never build a large library), jitkc `--target gfx942:sramecc+:xnack-`. A bare processor is
+  xnack "any", which changes the code (`gpu/cdna-common.md`, Target ID). FlyDSL or another DSL: use its compile entry point to produce the code object, or a frozen artifact.
 - Record the oracle's ISA summary: `python3 B/kb/tools/isa_stats.py orig-*.s --text`.
 - Time the oracle on the target shapes under `flock /tmp/jitkc-gpu.lock`; record with `perf_record.py`.
 - Capture reference outputs (or keep a CPU reference) for the correctness test.
@@ -63,7 +65,9 @@ escaping bodies without `jitkc.var`, `//` on device values. See pitfalls.md.
 1. Correctness against the oracle on every dtype and shape class (tails, padding, smallest shape).
 2. ISA parity on the inner loop: same matrix-op count per iteration, same load widths, comparable waits and
    barriers, no spills where the original has none: `isa_stats.py --diff orig.s port.s --text` (names differ;
-   compare the loop counters).
+   compare the loop counters). Both sides must be built for the full target ID: check the `.amdgcn_target` line
+   of each `.s` (or `llvm-readelf -h` of each object). An ISA comparison with a bare target on either side
+   compares code the device does not run.
 3. Time both interleaved under the lock. A gap with matching ISA points at launch geometry, traversal or
    data placement; a gap with different ISA points at the translation.
 

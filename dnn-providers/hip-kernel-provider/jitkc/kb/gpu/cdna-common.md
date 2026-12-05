@@ -5,6 +5,13 @@ clocks) are in `gpu/gfx942.md` and `gpu/gfx950.md`; counters and power in `gpu/c
 the per-target pages. Sources: AMD CDNA3/CDNA4 ISA references and internal optimization, kernel-trace and
 attention runbooks (internal prior art).
 
+## Target ID
+
+| Fact | Label |
+|---|---|
+| A compile for the bare processor (`gfx942`, `gfx90a`) is xnack "any" (e_flags `xnack, sramecc` rather than `xnack-, sramecc+`): the backend must assume a page fault can replay a memory clause, so it breaks every load clause in which a load's destination overlaps a later load's address with an `s_nop`. A device running xnack off never needs those breaks. One 16-bit 3-tap implicit-GEMM kernel had 153 such breaks for `gfx942` and none for `gfx942:sramecc+:xnack-`; the bare build issued 10-35% more TCP-to-TCC read requests at equal VMEM instruction counts, and the excess went away with the full target ID | VERIFIED(compiler: e_flags `0x54c` against `0xe4c`); counters and timing VERIFIED on MI325X, one kernel family |
+| Compile and compare for the device's full target ID (`rocminfo`, or `hipDeviceProp_t::gcnArchName`, e.g. `gfx942:sramecc+:xnack-`) on both sides of every comparison: jitkc `--target gfx942:sramecc+:xnack-`, hipcc `--offload-arch=gfx942:sramecc+:xnack-` (HIPRTC compiles for the device's ID). An ISA comparison with a bare target on either side compares code the device does not run. Check the e_flags of every object you time: `llvm-readelf -h` prints `xnack-, sramecc+` | VERIFIED(compiler) |
+
 ## MFMA latency and dependency hazards
 
 | Fact | Label |
