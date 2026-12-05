@@ -251,9 +251,6 @@ def tdmStoreWorkspaceBypassReason(state):
     slice, which is what the block stores for the copy.
   - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
     stage every element at an LDS offset fixed at code generation and store the tile once, after the last batch.
-  - A compute type of other than 4 bytes: the staging, the pad and the descriptors of the workspace block are built for
-    the 4-byte partials of a MultipleBuffer workspace. The block moves their bits without converting them, so an int32
-    workspace goes through it like an fp32 one.
   - Workspace vectors the staging cannot write whole (tdmStoreWorkspaceVectorBypassReason, asked once the widths are
     final).
 
@@ -261,6 +258,11 @@ def tdmStoreWorkspaceBypassReason(state):
   pass runs with GlobalSplitU 2 outside the persistent loop, where E, the gate residual and the AmaxD reduction are
   off, and turns a BiasSrc=D bias reduction off, so it writes none of them, and its workspace store is the one
   unmasked block of any other kernel (tdmStoreSinglePath). Only the final-D store keeps its masked edge blocks.
+
+  The compute type keeps no workspace on buffer_store either. The block moves the bits of the partials without
+  converting them, and its staging, pad and descriptors take their element size as those of D do: every compute type
+  TDMStoreInst admits has 4-byte (fp32, int32), 8-byte (fp64, complex float) or 16-byte (complex double) partials, and
+  a 16-byte element is two 8-byte data_size units. The PostGSU kernel reads the workspace in the compute type.
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
   tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
@@ -270,9 +272,6 @@ def tdmStoreWorkspaceBypassReason(state):
   """
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
-  pt = state["ProblemType"]
-  if int(pt["ComputeDataType"].numBytes()) != 4:
-    return "the workspace TDM block is built for 4-byte partials"
   if isPersistentDataParallel(state):
     return "a DataParallel kernel writes no workspace"
   if isPersistent(state):

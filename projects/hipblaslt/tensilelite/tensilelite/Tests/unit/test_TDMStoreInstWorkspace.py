@@ -26,8 +26,8 @@ from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_STORE_FLUSH_S
   tdmStoreWorkspaceVectorBypassReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
-from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _SIDE_EFFECTS, _code, _descriptorTile0, \
-  _emit_asm, _kernel, _state, _stores
+from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _SIDE_EFFECTS, _ZGEMM, _code, \
+  _descriptorTile0, _emit_asm, _fp64_params, _kernel, _state, _stores, emit_asm
 
 pytestmark = pytest.mark.unit
 # The module, not the Solution class of the same name the package exports.
@@ -73,7 +73,6 @@ def test_takes_the_streamk_parallel_reduction_copy(assignment, rap):
   assert tdmStoreWorkspaceBypassReason(state) is None
 
 
-_COMPUTE = "the workspace TDM block is built for 4-byte partials"
 _STREAMK_COPY = "the parallel-reduction copy of a StreamK kernel is a MultipleBuffer slice only with " \
   "GlobalSplitUAlgorithm MultipleBuffer and without AdaptiveGemmGSUA"
 _ATOMIC = "GlobalSplitUAlgorithm %s adds the GSU slices atomically, and the TDM has no atomic store"
@@ -81,7 +80,6 @@ _MBSK = "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back
 
 
 @pytest.mark.parametrize("overrides, reason", [
-  ({"DestDataType": DataType("d"), "ComputeDataType": DataType("d")}, _COMPUTE),
   ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0}, "a DataParallel kernel writes no workspace"),
   (dict(_STREAMK, GlobalSplitUAlgorithm="MultipleBufferSingleKernel"), _STREAMK_COPY),
   (dict(_STREAMK, AdaptiveGemmGSUA=1), _STREAMK_COPY),
@@ -109,9 +107,22 @@ def test_outputs_beyond_c_and_d_leave_the_workspace_to_the_block(effect):
   assert tdmStoreWorkspaceBypassReason(_inst(**{effect: True})) is None
 
 
-def test_a_4_byte_compute_type_leaves_the_workspace_to_the_block():
-  """The block moves the bits of the partials, so an int32 workspace goes through it like an fp32 one."""
-  assert tdmStoreWorkspaceBypassReason(_inst(DestDataType=DataType("i"), ComputeDataType=DataType("i"))) is None
+@pytest.mark.parametrize("ct", ["i", "d", "c", "z"])
+def test_every_admitted_compute_type_leaves_the_workspace_to_the_block(ct):
+  """The block moves the bits of the partials and takes their element size, so int32, fp64, complex float and complex
+  double workspaces go through it like an fp32 one."""
+  assert tdmStoreWorkspaceBypassReason(_inst(DestDataType=DataType(ct), ComputeDataType=DataType(ct))) is None
+
+
+def test_a_complex_double_workspace_goes_through_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """A complex double GEMM with GlobalSplitU=-1 MultipleBuffer writes 16-byte partials in its GSU>1 pass, two 8-byte
+  data_size units each, as for D: its workspace store, MB, is one TDM block in place of its cascade."""
+  sol, asm = emit_asm(gfx1250_iim, assembler, _fp64_params(TDMStoreInst=True, StoreVectorWidth=1, GlobalSplitU=-1,
+                                                           GlobalSplitUAlgorithm="MultipleBuffer", ProblemType=_ZGEMM))
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  workspace = _stores(asm)[("MB", "0")]
+  assert len(workspace["then"]) == 1 and workspace["tdm"] == workspace["then"], workspace
+  assert not workspace["nonEdge"] and not workspace["buffer"], workspace
 
 
 @pytest.mark.parametrize("svw", [1, 2, 4, 8, 16])
