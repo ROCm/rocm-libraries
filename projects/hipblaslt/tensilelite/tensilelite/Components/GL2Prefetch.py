@@ -478,10 +478,14 @@ class GL2PrefetchLoad(GL2Prefetch):
                 if isMX:
                     mod.add(SLShiftRightB32(dst=sgpr(kLimIdx), shiftHex=hex(kUnitShift), src=sgpr(kLimIdx),
                                             comment="TailFolding: last scale K group = (K-1) / MatrixInstK(%u)" % kernel["MatrixInstK"]))
-                if writer.tailFoldGsu(kernel):
-                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU
-                    assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
-                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=sgpr(gsuIterSgpr),
+                if writer.tailFoldGsu(kernel) or kStartSgprName is not None:
+                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU, or
+                    # the StreamK work unit's first k-tile (StreamKLocalStart, added to the base after this clamp)
+                    startSgpr = sgpr(kStartSgprName) if kStartSgprName is not None else None
+                    if startSgpr is None:
+                        assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
+                        startSgpr = sgpr(gsuIterSgpr)
+                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=startSgpr,
                                            comment="TailFolding: split start = start k-tile * DU" + (" / MatrixInstK" if isMX else "")))
                     mod.add(SSubI32(sgpr(kLimIdx), sgpr(kLimIdx), sgpr(kTmpIdx), comment="TailFolding: last K index from the split start"))
                     mod.add(SMaxI32(dst=sgpr(kLimIdx), src0=sgpr(kLimIdx), src1=0, comment="TailFolding: >= 0"))
