@@ -42,7 +42,8 @@ GEMM_BASELINE = 'gemm_baseline.csv'
 
 # Options of the bench entries that this script sets itself
 RUN_COUNT_OPTIONS = ('--hot_runs', '--cold_runs', '--min_bench_ms', '-v', '-o',
-                     '--flush_batch_count', '--flush_memory_size')
+                     '--flush_batch_count', '--flush_memory_size', '--plan_cache_file')
+PLAN_CACHE = 'plan_cache.bin'
 
 
 # ------------------------------------------------------------------------------------------
@@ -115,15 +116,30 @@ def output_name(name, arguments):
     return f'{binary}__{stem}.csv'
 
 
-def bench_command(executable, arguments, output, args):
-    command = [executable] + strip_options(arguments, RUN_COUNT_OPTIONS)
-    command += ['-v', 'OFF', '--hot_runs', str(args.hot_runs), '--cold_runs',
-                str(args.cold_runs), '--min_bench_ms', str(args.min_bench_ms), '-o', str(output)]
+def plan_cache_file(args):
+    """The plan cache file of the clients (--plan-cache-file), or None."""
+    if args.plan_cache_file == 'none':
+        return None
+    return Path(args.plan_cache_file or Path(args.output_dir) / PLAN_CACHE).resolve()
+
+
+def client_options(args, output):
+    """The options of a benchmark client for this script's output, timing, flushing and
+    plan cache options."""
+    options = ['-o', str(output), '--hot_runs', str(args.hot_runs), '--cold_runs',
+               str(args.cold_runs), '--min_bench_ms', str(args.min_bench_ms)]
     if args.flush_batch_count > 1:
-        command += ['--flush_batch_count', str(args.flush_batch_count)]
+        options += ['--flush_batch_count', str(args.flush_batch_count)]
     elif args.flush_mb > 0:
-        command += ['--flush_memory_size', str(int(args.flush_mb * 2**20))]
-    return command
+        options += ['--flush_memory_size', str(int(args.flush_mb * 2**20))]
+    if plan_cache_file(args):
+        options += ['--plan_cache_file', str(plan_cache_file(args))]
+    return options
+
+
+def bench_command(executable, arguments, output, args):
+    return ([executable] + strip_options(arguments, RUN_COUNT_OPTIONS) + ['-v', 'OFF']
+            + client_options(args, output))
 
 
 def bench_environment(args, prefix):
@@ -175,6 +191,7 @@ def run_record(args, arch):
             'hot_runs': args.hot_runs, 'cold_runs': args.cold_runs,
             'min_bench_ms': args.min_bench_ms, 'flush_batch_count': args.flush_batch_count,
             'flush_mb': args.flush_mb, 'freq': args.freq, 'freq_all': args.freq_all,
+            'plan_cache_file': str(plan_cache_file(args) or ''),
         },
         'environment': environment,
     }
@@ -604,6 +621,10 @@ def add_run_options(parser, clock_prefix='HIPTENSOR'):
                       help=f'report the clocks of each result ({clock_prefix}_BENCH_FREQ)')
     freq.add_argument('--freq-all', dest='freq_all', action='store_true',
                       help=f'report the engine clock of every XCD ({clock_prefix}_BENCH_FREQ_ALL)')
+    parser.add_argument('--plan-cache-file', dest='plan_cache_file',
+                        help='plan cache file of the contractions, which keeps the kernels '
+                             'selected by earlier runs (default: plan_cache.bin in the output '
+                             'directory; none: select every kernel again)')
     parser.add_argument('--gemm-timeout', dest='gemm_timeout', type=float, default=600,
                         help='seconds per GEMM run (default 600)')
 
