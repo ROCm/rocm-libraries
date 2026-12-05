@@ -1145,7 +1145,18 @@ int runGenerator(const std::vector<std::string>& args)
         }
         if(selected.operations.empty())
         {
-            std::cerr << "no declaration for operation '" << options.onlyOperation << "'\n";
+            // Either this build predates the declaration, or nothing declares the operation:
+            // say which operations are declared and where a new one goes.
+            std::cerr << "no declaration for operation '" << options.onlyOperation << "' in "
+                      << options.operationsDir << "; declared:";
+            for(const auto& entry : declarations.operations)
+            {
+                std::cerr << " " << entry.second.operation;
+            }
+            std::cerr << "\nan operation none of these declares needs an <operation>.opmeta.json "
+                         "there and a graph builder in GraphBuilderRegistry.hpp before an "
+                         "engine for it can be measured (projects/hipdnn/docs/"
+                         "AddingNewOperations.md, Corpus Generation)\n";
             return 1;
         }
     }
