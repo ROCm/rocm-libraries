@@ -827,6 +827,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # jitkc engine declares graph-capture support, so none gets a graph-capture lane.
     if(HIPKERNELPROVIDER_ENABLE_JITKC AND TARGET hipdnn_integration_tests)
         set(_jitkc_sdpa_static "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_flydsl_sdpa.toml")
+        set(_jitkc_lanes_registered 0)
         foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma flydsl_sdpa_cdna)
             set(_archs "${HKP_JITKC_AOT_ARCHS_${_name}}")
             if(NOT _archs)
@@ -895,9 +896,22 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                     ${_category_args}
                 )
+                math(EXPR _jitkc_lanes_registered "${_jitkc_lanes_registered} + 1")
             endforeach()
         endforeach()
-        message(STATUS "Created the jitkc external integration targets (one per engine and architecture)")
+        hkp_selected_arches(_jitkc_selected_arches _jitkc_selected_source)
+        set(_jitkc_has_supported_arch FALSE)
+        foreach(_arch IN LISTS _jitkc_selected_arches)
+            if(_arch IN_LIST JITKC_TARGETS)
+                set(_jitkc_has_supported_arch TRUE)
+            endif()
+        endforeach()
+        if(_jitkc_has_supported_arch AND _jitkc_lanes_registered EQUAL 0)
+            message(FATAL_ERROR
+                "HIPKERNELPROVIDER_ENABLE_JITKC is ON with hipdnn_integration_tests for "
+                "${_jitkc_selected_arches}, but no jitkc external integration lanes were registered")
+        endif()
+        message(STATUS "Created ${_jitkc_lanes_registered} jitkc external integration target(s) (one per engine and architecture)")
     endif()
 
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and

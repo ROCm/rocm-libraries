@@ -55,12 +55,14 @@ JitkcArgs makeJitkcArgs();
 std::string deviceJitkcTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 
 /// Empty when the UKD's knob vector serves @p problem on this device, else the reason.
-/// Never compiles. A knob vector whose unfused JIT compile failed earlier in this process
-/// is declined, except for an entry that runs prebuilt on this device: a failed compile
-/// never stops that entry from matching.
+/// Never compiles. When @p requiresJit is true (a fused graph) or the entry is not prebuilt
+/// for this device, declines if no jitkc-worker binary is available or a previous worker spawn
+/// failed, and for an unfused JIT entry declines if its unfused compile failed earlier in this
+/// process. An unfused prebuilt entry needs no worker and is never declined by compile failures.
 std::string checkJitkcMatch(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                             const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
-                            const jitkcArgs_t& problem);
+                            const jitkcArgs_t& problem,
+                            bool requiresJit = false);
 
 /// A loaded jitkc kernel: the code and the artifact that describes how to launch it.
 struct JitkcLoadedKernel

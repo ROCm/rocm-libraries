@@ -36,6 +36,11 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools")
+)
+import jitkc_ctypes  # noqa: E402
+
 import torch
 import torch.nn.functional as F
 
@@ -89,7 +94,7 @@ class Kernel:
         kv = json.dumps(knobs)
         r = subprocess.run(
             [
-                os.path.join(build, "jitkc"),
+                jitkc_ctypes.jitkc_path(build),
                 "compile",
                 desc,
                 "--target",

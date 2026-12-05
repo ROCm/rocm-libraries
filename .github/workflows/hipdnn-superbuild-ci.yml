@@ -269,10 +269,9 @@ jobs:
         run: |
           "$VENV_PYTHON" -m pip install --upgrade -r .github/requirements-hipdnn-superbuild-ci.txt
 
-      # HIPKERNELPROVIDER_ENABLE_JITKC stays at its default, OFF. jitkc's compile
-      # worker links LLVM's C API as a shared library (LLVM-C.dll on Windows), and
-      # the Windows ROCm SDK builds LLVM statically and ships none. This lane is
-      # the one that guards the OFF build; the Linux lane builds jitkc.
+      # jitkc links LLVM's C API as LLVM-C.dll, which the 10.x Windows SDK ships
+      # (lib/llvm/bin, in rocm-sdk-core, with its import library LLVM-C.lib in
+      # rocm-sdk-devel). The HIP MLOps ingestor job builds with jitkc OFF.
       - name: Configure superbuild
         run: |
           cmake --preset hipdnn-dev-all -GNinja \
@@ -289,6 +288,8 @@ jobs:
             -DHIPDNN_REQUIRE_UHD_GEN_TESTS=ON \
             -DHIPKERNELPROVIDER_GENERATE_SERIALIZE_HEADERS=ON \
             -DHIPDNN_ENABLE_SDPA=ON \
+            -DHIPKERNELPROVIDER_ENABLE_JITKC=ON \
+            -DHIPKERNELPROVIDER_JITKC_TESTS=ON \
             -DHIPKERNELPROVIDER_KPACK_PYTHON_DIR="$KPACK_PYTHON_DIR" \
             -DENABLE_CLANG_TIDY=OFF \
             -DFETCHCONTENT_SOURCE_DIR_NANOBIND="$THIRD_PARTY_DEPS_DIR/nanobind-2.12.0" \
@@ -299,6 +300,7 @@ jobs:
             -DHIPKERNELPROVIDER_MIN_PACKAGING_PROBES=1
 
       - name: Build
+        id: build
         run: cmake --build build
 
       # Packing is skipped with a STATUS message, so a resolution regression
@@ -312,11 +314,22 @@ jobs:
           test "${#kpacks[@]}" -gt 0 || { echo "no .kpack archives produced" >&2; exit 1; }
           printf '%s\n' "${kpacks[@]}"
 
+      # Guard against silently dropping jitkc integration lanes when jitkc is enabled:
+      # gfx1151 compiles rmsnorm, conv_fwd_dw_rowtile and conv_fwd_igemm_wmma (3 lanes).
+      - name: Check jitkc integration lanes are registered
+        run: |
+          set -euo pipefail
+          lanes=$(ctest --test-dir build -N -L '^full$' -R '^hip-kernel-provider-jitkc-' \
+            | grep -o 'hip-kernel-provider-jitkc-[a-z0-9-]*-external-integration' \
+            | sort -u || true)
+          echo "$lanes"
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 3 || { echo "expected 3 jitkc integration lanes for $GPU_TARGET" >&2; exit 1; }
+
       - name: Add ROCm bin to PATH
         run: echo "$ROCM_SDK_PATH/bin" >> "$GITHUB_PATH"
 
-      # See the Linux lane for why there are two ctest calls. Serial this step was 14-20 min
-      # on Windows.
+      # See the Linux lane for why there are two ctest calls and why jitkc's own tests run in
+      # a step of their own. Serial this step was 14-20 min on Windows.
       - name: Run tests
         env:
           # shared_ctest_optional_args_scope configures a nested CMake project whose
@@ -326,8 +339,20 @@ jobs:
         run: |
           rc=0
           ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -L '^full$' || rc=$?
-          ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -LE '^(quick|standard|comprehensive|ffm-quick|full)$' || rc=$?
+          ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -LE '^(quick|standard|comprehensive|ffm-quick|full|jitkc)$' || rc=$?
           exit $rc
+
+      # jitkc's CPU-only tests, as in the Linux lane; `slow` ones run nightly only. The runner
+      # has no GPU, so the `gpu` ones do not run.
+      - name: Run jitkc tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          exclude_slow=(-LE '^slow$')
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            exclude_slow=()
+          fi
+          ctest --test-dir build/dnn-providers/hip-kernel-provider --output-on-failure --no-tests=error --parallel 16 \
+            -L '^jitkc$' -L '^nogpu$' "${exclude_slow[@]}"
 
       - name: Patch ROCm SDK with superbuild outputs
         run: |
@@ -641,6 +666,17 @@ jobs:
           kpacks=(build/dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/.kpack/*.kpack)
           test "${#kpacks[@]}" -gt 0 || { echo "no .kpack archives produced" >&2; exit 1; }
           printf '%s\n' "${kpacks[@]}"
+
+      # Guard against silently dropping jitkc integration lanes when jitkc is enabled:
+      # gfx942 compiles rmsnorm, conv_fwd_dw_rowtile and flydsl_sdpa_cdna (3 lanes).
+      - name: Check jitkc integration lanes are registered
+        run: |
+          set -euo pipefail
+          lanes=$(ctest --test-dir build -N -L '^full$' -R '^hip-kernel-provider-jitkc-' \
+            | grep -o 'hip-kernel-provider-jitkc-[a-z0-9-]*-external-integration' \
+            | sort -u || true)
+          echo "$lanes"
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 3 || { echo "expected 3 jitkc integration lanes for $GPU_TARGET" >&2; exit 1; }
 
       # ctest runs in parallel: the suites are independent processes, and the ones that share
       # state are marked RUN_SERIAL / FIXTURES_* in CMake, which ctest honors. Serial this step

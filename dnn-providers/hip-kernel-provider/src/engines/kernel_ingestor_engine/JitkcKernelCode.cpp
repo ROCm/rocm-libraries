@@ -14,9 +14,14 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -119,6 +124,8 @@ struct Jit
     std::map<std::string, std::string> failed; // compile key -> diagnostic
     std::map<std::string, std::shared_ptr<const jitkcArtifact_t>> prebuilt;
     std::unordered_map<std::string, std::shared_ptr<const ArtifactFacts>> facts;
+    std::unordered_map<std::string, std::string> failedWorkers; // worker path -> spawn diagnostic
+    std::unordered_set<std::string> warnedMissingWorkers; // logged once per missing path
 
     Jit()
     {
@@ -136,6 +143,66 @@ Jit& jit()
 {
     static Jit s_jit;
     return s_jit;
+}
+/// Resolves the compile-worker path using the same rule as jitkc's client (JITKC_WORKER_PATH,
+/// else jitkc-worker[.exe] beside this module).
+std::filesystem::path resolveWorkerExecutablePath()
+{
+    std::filesystem::path envPath(hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH"));
+    if(!envPath.empty())
+    {
+        return envPath;
+    }
+    const std::filesystem::path dir
+        = hipdnn_data_sdk::utilities::getLoadedLibraryDirectoryForAddress(
+            reinterpret_cast<const void*>(&resolveWorkerExecutablePath));
+    if(dir.empty())
+    {
+        return {};
+    }
+    return dir / hipdnn_data_sdk::utilities::getExecutableName("jitkc-worker");
+}
+
+/// Empty when a compile worker is present and has not failed to start at that path, else the
+/// decline reason. Logs missing-worker warnings once per path.
+std::string workerUnavailableReason()
+{
+    const std::filesystem::path workerPath = resolveWorkerExecutablePath();
+    if(workerPath.empty())
+    {
+        return "jitkc: cannot locate the plugin directory to find the compile worker";
+    }
+    const std::string key = workerPath.string();
+    std::error_code ec;
+#ifdef _WIN32
+    const bool runnable = std::filesystem::is_regular_file(workerPath, ec) && !ec;
+#else
+    const bool runnable = std::filesystem::is_regular_file(workerPath, ec) && !ec
+                          && (::access(workerPath.c_str(), X_OK) == 0);
+#endif
+    if(!runnable)
+    {
+        auto& j = jit();
+        bool shouldLog = false;
+        {
+            const std::lock_guard<std::mutex> lock(j.mutex);
+            shouldLog = j.warnedMissingWorkers.insert(key).second;
+        }
+        if(shouldLog)
+        {
+            HIPDNN_PLUGIN_LOG_WARN("jitkc: compile worker not found at '"
+                                   << key << "'; JIT-requiring jitkc kernels will decline");
+        }
+        return "jitkc: compile worker unavailable (not found at '" + key + "')";
+    }
+    auto& j = jit();
+    const std::lock_guard<std::mutex> lock(j.mutex);
+    const auto it = j.failedWorkers.find(key);
+    if(it != j.failedWorkers.end())
+    {
+        return "jitkc: compile worker at '" + key + "' failed to start earlier: " + it->second;
+    }
+    return {};
 }
 
 /// The module cache behind prebuiltLoader().
@@ -519,6 +586,16 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
                                             "jitkc JIT for " + name + " on " + target + ": "
                                                 + message);
             }
+            if(failure == JITKC_FAILURE_SPAWN)
+            {
+                const std::string workerKey = resolveWorkerExecutablePath().string();
+                if(!workerKey.empty())
+                {
+                    auto& j = jit();
+                    const std::lock_guard<std::mutex> lock(j.mutex);
+                    j.failedWorkers.emplace(workerKey, message);
+                }
+            }
             throw decline(std::string(jitkcStatusString(s))
                           + (failure != JITKC_FAILURE_NONE
                                  ? std::string(" (") + jitkcFailureString(failure) + ")"
@@ -680,11 +757,13 @@ std::string computeJitkcCompileKey(const KernelDefinition& kernel,
 
 std::string checkJitkcMatch(const MatchContext& context,
                             const KernelDefinition& kernel,
-                            const jitkcArgs_t& problem)
+                            const jitkcArgs_t& problem,
+                            bool requiresJit)
 {
     const JitkcEntry entry = resolveEntry(kernel);
     const std::string target = deviceJitkcTarget(context);
-    if(!isPrebuiltEligible(entry, target))
+    const bool needsJit = requiresJit || !isPrebuiltEligible(entry, target);
+    if(!requiresJit && !isPrebuiltEligible(entry, target))
     {
         // A knob vector whose unfused JIT compile failed in this process is skipped: the
         // engine declines it instead of failing (and recompiling) at every plan build. A
@@ -712,6 +791,13 @@ std::string checkJitkcMatch(const MatchContext& context,
        != JITKC_STATUS_SUCCESS)
     {
         return takeDiag(diag);
+    }
+    if(needsJit)
+    {
+        if(const std::string unavailable = workerUnavailableReason(); !unavailable.empty())
+        {
+            return unavailable;
+        }
     }
     return {};
 }

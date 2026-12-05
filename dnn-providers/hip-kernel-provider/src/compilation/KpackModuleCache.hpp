@@ -443,7 +443,7 @@ public:
         const std::string key
             = makeKey(archivePath, tocKey, deviceArch, deviceOrdinal, expectedSha256);
         const std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _entries.find(key);
+        const auto it = _entries.find(key);
         if(it != _entries.end())
         {
             result.module = it->second;
