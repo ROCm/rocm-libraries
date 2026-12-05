@@ -51,6 +51,13 @@ attention runbooks (internal prior art).
 | A loader that stages through registers can permute on the LDS store instead (gfx942's wide K/V feed does) | SOURCED(internal runbook) |
 | `SQ_LDS_BANK_CONFLICT / SQ_ACTIVE_INST_LDS` is a rate per LDS-active cycle: removing LDS instructions can raise it while total conflict cycles fall. Judge an LDS change by conflict cycles and LDS instructions per MFMA, not by the rate | SOURCED(measured) |
 
+## Packed f32
+
+| Fact | Label |
+|---|---|
+| gfx90a, gfx942 and gfx950 have `v_pk_fma_f32`: two f32 fmas per lane in one VALU issue. `jitkc.fma` on `vec<f32,2>` operands (or `std.math.fma2`) always becomes it. Scalar f32 fmas become it only when LLVM's SLP vectorizer pairs them: it does for small isomorphic chains, and declined for most of a 3x3x3 direct-conv inner loop whose weights come from scalar loads (108 of 756 FMA instructions packed) | VERIFIED(compiler, gfx942 LLVM 24) |
+| Pair the accumulators explicitly: two output channels, or two output columns, that share one operand (`acc2 = math.fma2(x, jitkc.vec(w0, w1), acc2)`). In that direct conv every FMA became packed (432 `v_pk_fma_f32`, no scalar fma): VALU instructions -25%, +11 VGPRs. Targets without the instruction get two scalar fmas from the same code | VERIFIED(compiler, gfx942 LLVM 24); timing UNVERIFIED |
+
 ## Registers
 
 | Fact | Label |

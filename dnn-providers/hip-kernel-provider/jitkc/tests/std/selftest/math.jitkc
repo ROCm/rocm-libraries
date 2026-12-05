@@ -14,6 +14,7 @@
 #   slot 8  sigmoid    near 3e-07
 #   slot 9  silu       near 1e-06
 #   slots 16-19  max / min with NaN: "propagate" gives NaN, "number" the other operand
+#   slots 20-21  fma2 lanes 0 and 1 (operands with exact products: bits must match)
 kernel: std_test_math
 language: jkl
 code:
@@ -53,3 +54,6 @@ code:
   U:put(17, M.max(xin, nan, "number"), xin)
   U:put(18, isnan(M.min(nan, xin)), jitkc.const("i32", 1))
   U:put(19, M.min(xin, xin * 2.0, "number"), jitkc.min(xin, xin * 2.0))
+  local p2 = M.fma2(xin, jitkc.vec(xin, xin + 1.0), 2.0)
+  U:put(20, p2:extract(0), xin * xin + 2.0)
+  U:put(21, p2:extract(1), xin * (xin + 1.0) + 2.0)

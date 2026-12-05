@@ -10,6 +10,7 @@
 --   local t = math_.tanh(x)                  -- f32, <= 2 ulp on the self-test table
 --   local e = math_.erf(x)                   -- f32, <= 3e-7 absolute
 --   local g = math_.gelu(x [, "erf" | "tanh"]), math_.silu(x), math_.sigmoid(x)
+--   local acc2 = math_.fma2(a, b, acc2)      -- vec<f32,2> fma: v_pk_fma_f32 on gfx90a / gfx942 / gfx950
 --
 -- Contracts:
 --   exp2   "hw" (default): v_exp_f32, results below 2^-126 flush to 0, no denormal fixup (what every
@@ -26,11 +27,16 @@
 --          Recipes erfc, |err| < 1.2e-7); |x| > 4 gives +-1.
 --   gelu   "erf": x/2 (1 + erf(x / sqrt 2)) (PyTorch default); "tanh": x/2 (1 + tanh(sqrt(2/pi)(x + 0.044715 x^3)))
 --   silu   x * sigmoid(x); sigmoid = 1 / (1 + e^-x) with the IEEE division (ieee) or rcp ("hw").
+--   fma2   a * b + c on two f32 lanes, one rounding per lane (llvm.fma.v2f32). Each operand is an f32
+--          scalar or jkl number (used in both lanes) or a vec<f32,2>; the result is vec<f32,2>. gfx90a, gfx942 and gfx950
+--          issue it as one v_pk_fma_f32; other targets get two f32 fmas. Scalar fmas pair into
+--          v_pk_fma_f32 only when LLVM's SLP vectorizer chooses to: accumulate in pairs (two output
+--          channels or two columns that share an operand) to get the packed form (kb/gpu/cdna-common.md).
 -- Targets: all (v_exp / v_rcp / v_rsq exist on every target; llvm.maximum lowers everywhere).
 -- Do not use when: f64 is needed (f32 only), or bit-exact agreement with a libm is required.
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 2
 
 local types = jitkc.import("std.types")
 
@@ -118,6 +124,18 @@ function M.erf(x)
   local big = copysign(1.0 - erfc, x)
   local r = jitkc.select(ax:lt(0.5), ts, big)
   return jitkc.select(x:ne(x), x, r)
+end
+
+local function pair(v, what)
+  if type(v) == "number" then return jitkc.splat(jitkc.const("f32", v), 2) end
+  local t = v:type()
+  if t == "f32" then return jitkc.splat(v, 2) end
+  assert(t == "vec<f32,2>", "std.math.fma2: " .. what .. " must be f32 or vec<f32,2>, got " .. t)
+  return v
+end
+
+function M.fma2(a, b, c)
+  return jitkc.fma(pair(a, "a"), pair(b, "b"), pair(c, "c"))
 end
 
 function M.sigmoid(x, mode)

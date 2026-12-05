@@ -5,6 +5,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] math (2): `fma2(a, b, c)`: an f32 fma on two lanes (`vec<f32,2>`, scalars used in both lanes); one
+  `v_pk_fma_f32` on gfx90a / gfx942 / gfx950, two fmas elsewhere.
 - [patch] target: the module self-tests ran on hardware for the first time (gfx908, gfx90a, gfx942, gfx1201: 12 of
   12 pass); every module they import is VERIFIED(hw) there; the HW table's comment says which rows still await
   a run.

@@ -199,6 +199,29 @@ check(
     jk.get("key") and jk.get("key") == jc.get("key"),
     (jk, jc.get("key")),
 )
+
+
+# --- std.math.fma2: one v_pk_fma_f32 where the target has packed f32 (gfx90a, gfx942, gfx950), two f32 fmas
+# elsewhere
+for t, pk in (
+    ("gfx90a", True),
+    ("gfx942", True),
+    ("gfx950", True),
+    ("gfx1151", False),
+    ("gfx908", False),
+):
+    j, f = case("fma2", t, emit="isa")
+    isa_ops = [
+        l.split()[0] for l in f.get("s", "").splitlines() if l.strip().startswith("v_")
+    ]
+    n_pk = isa_ops.count("v_pk_fma_f32")
+    n_fma = sum(o.startswith(("v_fma_f32", "v_fmac_f32")) for o in isa_ops)
+    check(
+        "std.math.fma2: %s %s" % (t, "one v_pk_fma_f32" if pk else "two f32 fmas"),
+        j.get("ok") is True and ((n_pk, n_fma) == ((1, 0) if pk else (0, 2))),
+        (n_pk, n_fma, j if j.get("ok") is not True else ""),
+    )
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,

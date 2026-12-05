@@ -90,6 +90,8 @@ before cache hits; it is the main on-chip data-movement term, and on a power-cap
 | 3x3 stride 1, compute-bound | Winograd F(2,3) does 2.25x fewer multiplies (MIOpen's pick on gfx1151); not in jitkc yet |
 | 1x1 stride 1 NHWC | a plain GEMM over `N·H·W x C` |
 
+f32 VALU direct conv on CDNA: accumulate in `vec<f32,2>` pairs (`std.math.fma2`; `gpu/cdna-common.md`, Packed f32).
+
 Implicit GEMM costs ~15-20 extra VGPRs for coordinate math and reached ~60-65% of the GEMM efficiency on CDNA
 (internal runbook); do not push VGPRs below that floor.
 

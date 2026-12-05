@@ -70,6 +70,14 @@ code:
       return jitkc.alias({scope = {sb}, noalias = {sa}}, function() return A[128 + i] end)
     end}
     out[tid] = f(tid) + f(tid + 32) + f(tid + 64)
+  elseif c == "fma2" then
+    -- std.math.fma2: two f32 accumulators updated with one packed fma (a scalar operand used in both lanes)
+    local M = jitkc.import("std.math")
+    local a = idx[tid]:cast("f32")
+    local w = jitkc.vec(idx[tid + 64]:cast("f32"), idx[tid + 128]:cast("f32"))
+    local acc = M.fma2(a, w, jitkc.vec(out[tid], out[tid + 64]))
+    out[tid] = acc:extract(0)
+    out[tid + 64] = acc:extract(1)
   elseif c == "opcap" then
     -- a runaway jkl unroll: 2 ops per step (the constants are interned), 300k ops in all
     local x = tid
