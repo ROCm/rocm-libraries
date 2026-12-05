@@ -22,6 +22,8 @@ TestParameters:
 # Group 10: F8 MT128x128 on MIWaveGroup [1,4], aligned layout [B0][A][pad][B1] (A stays one block, B is split by
 # vIdx and rotated); non-MX only. VWB 1 + BR 1 is the rotated kernel, VWB 2 + BR 0 the coarse reference (the
 # other two combinations are rejected by design). MX / TDMSplit / tight layout / odd WaveTileB/VWB are rejected.
+# Group 11: F8 MT256x256 on [4,1], tight paired layout (A0+B0 >= 64K). HalfPLR 3 is required to fit the VGPRs (1 and 2 overflow
+# 1024 and are dropped by the assembler), VWB 4 / 8 = WaveTileB/VWB 4 / 2.
 
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -664,6 +666,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1,  1,  8, 2,  1, 4]  # MT128x128, MIWaveGroup [1,4], wave tile 128x32
         - DepthU: [256]
         - TDMInst: [3]
+        - TDMIterateMode: [-1]
         - HalfPLR: [0]
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]             # aligned [A0][B0][A1][B1] layout (needs PGR=2)
@@ -703,5 +706,70 @@ BenchmarkProblems:
           - Exact: [128, 256, 1, 1024]
           - Exact: [264, 136, 1, 544]     # M/N edge + tail loop
           - Exact: [128, 128, 1, 320]     # tail loop
+        - ActivationArgs:
+          - [Enum: none]
+  -
+    - # ProblemType, TN, F8 in / F32 out (no MX)
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  4, 16, 4, 1]  # MT256x256, MIWaveGroup [4,1], wave tile 64x256
+        - DepthU: [256]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]
+        - HalfPLR: [3]                          # MT256 needs HalfPLR 3 to fit 1024 VGPRs (1 and 2 overflow)
+        - TDMSplit: [False]
+        - LDSSegmentInterleave: [1]             # tight paired layout (A0+B0 >= 64K)
+        - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
+        - PrefetchGlobalRead: [2]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - LDSTrInst: [False]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - VectorWidthA: [4]                     # == WaveTileA (coarse A)
+        - VectorWidthB: [4, 8]                  # WaveTileB/VWB = 4, 2 (must be even)
+        - LocalReadVectorWidth: [-1]
+        - 1LDSBuffer: [0]
+        - SourceSwap: [True]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [False]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]     # two unroll iterations
+          - Exact: [264, 256, 1, 544]     # M edge + tail loop
+          - Exact: [256, 256, 1, 320]     # tail loop
         - ActivationArgs:
           - [Enum: none]
