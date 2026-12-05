@@ -28,9 +28,11 @@ void expectPrefillMatchesReference(const SdpaGraphSpec& spec)
     const GraphFixture graph(buildFlydslSdpaRdnaGraph(spec), packedArchDeviceProperties());
     const auto bound = matchesGraph(engine, graph.context());
     ASSERT_TRUE(bound.has_value());
+    const auto& schema = loadedSet(engine.engineName).schema;
     std::optional<KernelDefinition> selected;
-    for(const auto& kernel : stagedKernels(engine.engineName))
+    for(auto& kernel : stagedKernels(engine.engineName))
     {
+        fillStagedMetadataDefaults(kernel, schema);
         if(matchesKernel(engine, graph.context(), kernel, *bound)
            && (!selected.has_value() || kernel.priority > selected->priority))
         {
