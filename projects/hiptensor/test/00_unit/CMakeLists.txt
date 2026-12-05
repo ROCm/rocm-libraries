@@ -109,6 +109,10 @@ add_hiptensor_unit_test(tensor_descriptor_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/tensor_descriptor_test.cpp
     )
+add_hiptensor_unit_test(api_exception_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/api_exception_test.cpp
+    )
 add_hiptensor_unit_test(backend_seam_test DEVICE_SKIP_ONLY
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/backend_seam_test.cpp

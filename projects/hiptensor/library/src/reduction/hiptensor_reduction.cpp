@@ -31,6 +31,7 @@
 
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
 #include "handle.hpp"
@@ -168,6 +169,7 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                   void*                   workspace,
                                   uint64_t                workspaceSize,
                                   hipStream_t             stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -197,6 +199,10 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                            workspace,
                                            workspaceSize,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorReduce");
 }
 
 hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            handle,
