@@ -33,6 +33,8 @@ struct MoeFlatmmHostArgs : ScaleFlatmmHostArgs<ScaleM, ScaleN, 0>
     const ck_tile::index_t n_padded_zeros;
     const ck_tile::index_t k_padded_zeros;
     ExpertBias exp_bias;
+    // kFFN_gemm1_gate_up_mx_quant only: output e8m0 scales of the quantized intermediate.
+    void* e_scale_ptr = nullptr;
 
     CK_TILE_HOST MoeFlatmmHostArgs() noexcept = default;
 
@@ -137,6 +139,19 @@ enum class MoeFlatmmKind
     kFFN_gemm1_gate_up,
     kFFN_gemm2,
     kFFN_gemm1_split_k,
+    // gemm2 that stores each (token, slot) row to C[token * TopK + slot] with a plain store: no
+    // routing weight, no atomics. MoeTopkCombineKernel then sums each token's TopK rows with
+    // their weights in fp32. Exact and deterministic, and faster than the atomic gemm2 once
+    // there are enough tokens to hide the second launch.
+    kFFN_gemm2_per_slot,
+    // gemm1_gate_up whose output, SiLU(gate) * up, is quantized to MXFP4 in the epilogue: the
+    // packed fp4 values go to C[token * TopK + slot] (I / 2 bytes of each stride_C / 2-byte row,
+    // I = N / 2) and one
+    // e8m0 scale per 32 columns to e_scale_ptr, in sorted-row order and the gfx1250 MX scale
+    // layout [sorted rows / 32][I / 128][32][4]. That is the A operand and A scale layout of
+    // gemm2 / gemm2_per_slot on the gfx1250 MX path, so no separate quantization kernel is needed.
+    // Requires an fp32 epilogue output type (the LDS staging type).
+    kFFN_gemm1_gate_up_mx_quant,
 };
 
 namespace moe {
@@ -238,8 +253,14 @@ struct MoeFlatmmKernel
     static_assert(DsLayout::size() == DsDataType::size(),
                   "The size of DsLayout and DsDataType should be the same");
 
+    static constexpr MoeFlatmmKind Kind = kind;
     static constexpr bool IsInputGemm   = kind != MoeFlatmmKind::kFFN_gemm2;
-    static constexpr bool IsGateUp      = kind == MoeFlatmmKind::kFFN_gemm1_gate_up;
+    // A rows are (token, slot) rows, [NumTokens * TopK, K]: gemm2 and its per-slot variant.
+    static constexpr bool AGatherPerSlot =
+        kind == MoeFlatmmKind::kFFN_gemm2 || kind == MoeFlatmmKind::kFFN_gemm2_per_slot;
+    // gate_up output, quantized to MXFP4 in the epilogue (see kFFN_gemm1_gate_up_mx_quant).
+    static constexpr bool IsMxQuantOut  = kind == MoeFlatmmKind::kFFN_gemm1_gate_up_mx_quant;
+    static constexpr bool IsGateUp      = kind == MoeFlatmmKind::kFFN_gemm1_gate_up || IsMxQuantOut;
     static constexpr bool IsGemm1SplitK = kind == MoeFlatmmKind::kFFN_gemm1_split_k;
     static constexpr bool IsBShuffled   = true;
 
@@ -271,9 +292,21 @@ struct MoeFlatmmKernel
 #else
         false;
 #endif
-    static constexpr int MXFP4M_Pack = 2;
-    static constexpr int MXFP4N_Pack = 2;
-    static constexpr int MXFP4K_Pack = 2;
+    // gfx1250 MX path: MXFlatmmPipelineAGmemBGmemCRegV1 with scaled WMMA. A rows are gathered
+    // by token; A scales are read in sorted-row order like the gfx950 path. Both scale tensors
+    // use the gfx1250 MX layout [MN / 32, K / 128, 32, 4 x e8m0] (B scales per expert).
+    static constexpr bool MXF8F6F4WMMA =
+#ifdef __gfx125__
+        AQUANT_Pipeline && BMXFP4_Pipeline;
+#else
+        false;
+#endif
+    static constexpr int MXScaleBlockK = 32; // e8m0 scale granularity along K
+    static constexpr int MXScalePack   = 4;  // scales packed per int32
+    static constexpr int MXScaleRows   = 32; // rows per scale block, gfx1250 layout
+    static constexpr int MXFP4M_Pack   = 2;
+    static constexpr int MXFP4N_Pack   = 2;
+    static constexpr int MXFP4K_Pack   = 2;
 
     static constexpr int M_Pack = AQUANT_Pipeline ? MXFP4M_Pack : 1;
     static constexpr int N_Pack = BMXFP4_Pipeline ? MXFP4N_Pack : 1;
@@ -307,6 +340,7 @@ struct MoeFlatmmKernel
         ScaleM scale_m;
         ScaleN scale_n;
         ExpertBias exp_bias;
+        void* e_scale_ptr; // kFFN_gemm1_gate_up_mx_quant only
     };
 
     template <class ScaleM     = FlatmmScalePointer<-1>,
@@ -335,7 +369,8 @@ struct MoeFlatmmKernel
                                                                hostArgs.k_padded_zeros,
                                                                hostArgs.scale_m,
                                                                hostArgs.scale_n,
-                                                               hostArgs.exp_bias};
+                                                               hostArgs.exp_bias,
+                                                               hostArgs.e_scale_ptr};
     }
 
     [[nodiscard]] CK_TILE_HOST static const std::string GetName()
@@ -468,6 +503,37 @@ struct MoeFlatmmKernel
             {
                 std::cerr << "Persistent mode doesn't support Kbatch >1 !" << std::endl;
                 return false;
+            }
+        }
+        if constexpr(IsMxQuantOut)
+        {
+            if(kargs.e_scale_ptr == nullptr || (kargs.N / 2) % 128 != 0 || kargs.M % 32 != 0 ||
+               kargs.stride_C < kargs.N / 2 || kargs.stride_C % 8 != 0)
+            {
+                std::cerr << "gate_up_mx_quant needs e_scale_ptr, N / 2 % 128 == 0, M % 32 == 0 "
+                             "and a row stride (stride_C) >= N / 2, a multiple of 8!"
+                          << std::endl;
+                return false;
+            }
+        }
+        if constexpr(AQUANT_Pipeline && BMXFP4_Pipeline)
+        {
+            // gfx1250 (wave32) MX path; see MXF8F6F4WMMA.
+            if(ck_tile::is_wave32())
+            {
+                if(kargs.k_batch != 1)
+                {
+                    std::cerr << "The gfx1250 MX MoE path doesn't support Kbatch > 1!" << std::endl;
+                    return false;
+                }
+                if(kargs.K % (MXScaleBlockK * MXScalePack) != 0 || kargs.M % MXScaleRows != 0 ||
+                   kargs.N % MXScaleRows != 0)
+                {
+                    std::cerr << "The gfx1250 MX MoE path needs K % 128 == 0, M % 32 == 0 and "
+                                 "N % 32 == 0!"
+                              << std::endl;
+                    return false;
+                }
             }
         }
 
@@ -615,7 +681,7 @@ struct MoeFlatmmKernel
             {
                 return make_naive_tensor_view<address_space_enum::global>(
                     a_ptr,
-                    make_tuple(IsInputGemm ? kargs.NumTokens : kargs.NumTokens * kargs.TopK,
+                    make_tuple(AGatherPerSlot ? kargs.NumTokens * kargs.TopK : kargs.NumTokens,
                                splitk_batch_offset.splitted_k),
                     make_tuple(kargs.stride_A, 1),
                     number<FlatmmPipeline::GetVectorSizeA()>{},
@@ -626,7 +692,7 @@ struct MoeFlatmmKernel
                 return make_naive_tensor_view<address_space_enum::global>(
                     a_ptr,
                     make_tuple(splitk_batch_offset.splitted_k,
-                               IsInputGemm ? kargs.NumTokens : kargs.NumTokens * kargs.TopK),
+                               AGatherPerSlot ? kargs.NumTokens * kargs.TopK : kargs.NumTokens),
                     make_tuple(kargs.stride_A, 1),
                     number<FlatmmPipeline::GetVectorSizeA()>{},
                     number<1>{});
@@ -697,9 +763,32 @@ struct MoeFlatmmKernel
             }
         }();
 
+        // gfx1250 MX scale view: int32 at [mn / 32][k_pack][mn % 32] holds the four e8m0 scales
+        // of row mn for K columns [k_pack * 128, k_pack * 128 + 128). Rows are merged back so
+        // the view is (MN, K / 128).
+        [[maybe_unused]] auto make_mx_wmma_scale_view = [&](const void* ptr, index_t mn) {
+            const index_t mn_blocks = integer_divide_ceil(mn, MXScaleRows);
+            const index_t k_packs   = kargs.K / (MXScaleBlockK * MXScalePack);
+            const auto naive_desc   = make_naive_tensor_descriptor_packed(
+                make_tuple(mn_blocks, k_packs, number<MXScaleRows>{}));
+            const auto desc = transform_tensor_descriptor(
+                naive_desc,
+                make_tuple(make_merge_transform(make_tuple(mn_blocks, number<MXScaleRows>{})),
+                           make_pass_through_transform(k_packs)),
+                make_tuple(sequence<0, 2>{}, sequence<1>{}),
+                make_tuple(sequence<0>{}, sequence<1>{}));
+            return make_tensor_view<address_space_enum::global>(static_cast<const int32_t*>(ptr),
+                                                                desc);
+        };
+
         const auto& scale_a_tensor_view = [&]() {
             auto scale_m_desc = kargs.scale_m;
-            if constexpr(AQUANT_Pipeline)
+            if constexpr(MXF8F6F4WMMA)
+            {
+                // A scales in sorted-row order, one row per entry of the sorted token list.
+                return make_mx_wmma_scale_view(scale_m_desc.ptr, kargs.M);
+            }
+            else if constexpr(AQUANT_Pipeline)
             {
                 constexpr int AGranularityK = decltype(scale_m_desc)::GranularityK == 0
                                                   ? 1
@@ -741,7 +830,15 @@ struct MoeFlatmmKernel
             auto scale_n = kargs.scale_n;
             constexpr int BGranularityK =
                 decltype(scale_n)::GranularityK == 0 ? 1 : decltype(scale_n)::GranularityK;
-            if constexpr(AQUANT_Pipeline)
+            if constexpr(MXF8F6F4WMMA)
+            {
+                // Each expert holds N x K / 32 e8m0 scales.
+                return make_mx_wmma_scale_view(reinterpret_cast<const uint8_t*>(scale_n.ptr) +
+                                                   static_cast<long_index_t>(expert_id) * kargs.N *
+                                                       (kargs.K / MXScaleBlockK),
+                                               kargs.N);
+            }
+            else if constexpr(AQUANT_Pipeline)
             {
                 index_t scale_k =
                     BGranularityK == 0 ? 1 : (kargs.K + BGranularityK - 1) / BGranularityK;
@@ -831,11 +928,15 @@ struct MoeFlatmmKernel
         return make_tuple(a_pad_view, views.at(I1), c_pad_view, views.at(I3), views.at(I4));
     }
 
+    // k_begin (gfx1250 MX path only): the K slice starts at this K column; A, B and both scale
+    // windows start there. The views keep the full K, so their strides are unchanged.
     template <typename PadView>
     CK_TILE_DEVICE static auto MakeGemmTileWindows(const PadView& views,
                                                    [[maybe_unused]] const index_t coord_m,
-                                                   const index_t coord_n)
+                                                   const index_t coord_n,
+                                                   [[maybe_unused]] const index_t k_begin = 0)
     {
+        const index_t a_k0          = MXF8F6F4WMMA ? k_begin : 0;
         const auto& a_pad_view      = views.at(number<0>{});
         const auto& b_flat_pad_view = views.at(number<1>{});
         const auto& c_pad_view      = views.at(number<2>{});
@@ -846,7 +947,7 @@ struct MoeFlatmmKernel
                 return make_tile_window(a_pad_view,
                                         make_tuple(number<TilePartitioner::MPerBlock>{},
                                                    number<TilePartitioner::KPerBlock>{}),
-                                        {coord_m, 0}); // NOTE!
+                                        {coord_m, a_k0}); // NOTE!
             }
             else
             {
@@ -865,7 +966,7 @@ struct MoeFlatmmKernel
                                         number<FlatmmPipeline::flatKPerWarp>{}),
                              {static_cast<int>(coord_n / BlockGemmShape::WarpTile::at(I1) /
                                                (isNonInterleaveGateUp ? 1 : 2)),
-                              0});
+                              a_k0 * BlockGemmShape::WarpTile::at(I1)});
 
         const int output_N_offset = IsGateUp ? coord_n / 2 : coord_n;
 
@@ -876,17 +977,41 @@ struct MoeFlatmmKernel
              output_N_offset});
 
         constexpr int GranularityK = 32; // fixed config for MXF4_Pipeline
-        auto a_scale_block_window  = make_tile_window(
-            views.at(I3),
-            make_tuple(number<TilePartitioner::MPerBlock / M_Pack>{},
-                       number<TilePartitioner::KPerBlock / (GranularityK * K_Pack)>{}),
-            {coord_m / M_Pack, 0});
+        auto a_scale_block_window  = [&]() {
+            if constexpr(MXF8F6F4WMMA)
+            {
+                // The pipeline only takes the view and the origin from this window.
+                return make_tile_window(
+                    views.at(I3),
+                    make_tuple(
+                        number<TilePartitioner::MPerBlock>{},
+                        number<TilePartitioner::KPerBlock / (MXScaleBlockK * MXScalePack)>{}),
+                    {coord_m, a_k0 / (MXScaleBlockK * MXScalePack)});
+            }
+            else
+            {
+                return make_tile_window(
+                    views.at(I3),
+                    make_tuple(number<TilePartitioner::MPerBlock / M_Pack>{},
+                               number<TilePartitioner::KPerBlock / (GranularityK * K_Pack)>{}),
+                    {coord_m / M_Pack, 0});
+            }
+        }();
 
         constexpr int XDLPerLoadScaleB =
             BMXFP4_Pipeline ? 4 : 1; // GranularityK32 / XDL16x16x32_K8 = 4
 
         auto b_scale_block_window = [&]() {
-            if constexpr(MXF8F6F4MFMA)
+            if constexpr(MXF8F6F4WMMA)
+            {
+                return make_tile_window(
+                    views.at(I4),
+                    make_tuple(
+                        number<TilePartitioner::NPerBlock>{},
+                        number<TilePartitioner::KPerBlock / (MXScaleBlockK * MXScalePack)>{}),
+                    {coord_n, a_k0 / (MXScaleBlockK * MXScalePack)});
+            }
+            else if constexpr(MXF8F6F4MFMA)
             {
                 return make_tile_window(
                     views.at(I4),
@@ -936,8 +1061,109 @@ struct MoeFlatmmKernel
         } while(UsePersistentKernel && partition_idx < total_valid_tile_cnt);
     }
 
+    // kFFN_gemm1_gate_up_mx_quant: quantizes one shuffled chunk of the intermediate (fp32 in LDS,
+    // [MPerIterationShuffle rows, LDS columns]) to MXFP4 and stores it. Each thread holds 8
+    // consecutive values of a row, so a 32-column MX block lies on 4 adjacent lanes: they reduce
+    // the block's largest magnitude with two XOR shuffles. The e8m0 scale is
+    // 2^(floor(log2(amax)) - 2) (2 = largest exponent of fp4 e2m1), and the values are converted
+    // with round-to-nearest-even and saturation. Packed fp4 goes to the token-slot row; one lane
+    // per block writes the scale byte to the sorted row in the gfx1250 MX scale layout.
+    template <typename LdsWindow, typename Kargs>
+    CK_TILE_DEVICE static void store_mx_quant(const LdsWindow& out_lds_window,
+                                              const Kargs& kargs,
+                                              index_t sorted_row0,
+                                              index_t col0)
+    {
+#if defined(__gfx125__)
+        using EpiProblem                = typename EpiloguePipeline::Problem;
+        constexpr index_t Rows          = LdsWindow{}.get_window_lengths()[number<0>{}];
+        constexpr index_t Cols          = LdsWindow{}.get_window_lengths()[number<1>{}];
+        constexpr index_t QVec          = 8;  // fp4 values per conversion and per store
+        constexpr index_t BlockK        = 32; // MX block
+        constexpr index_t LanesPerBlock = BlockK / QVec;
+        using Pattern =
+            tile_distribution_encoding_pattern_2d<kBlockSize,
+                                                  Rows,
+                                                  Cols,
+                                                  QVec,
+                                                  tile_distribution_pattern::thread_raked,
+                                                  EpiProblem::kNumWaveGroups>;
+        static_assert(EpiProblem::kNumWaveGroups == 1 && Pattern::X1 == QVec && Pattern::X2 == 1 &&
+                          Pattern::X0 % LanesPerBlock == 0 && Cols % BlockK == 0,
+                      "MX quant store expects 8 consecutive values per thread");
+        static_assert(std::is_same_v<typename LdsWindow::DataType, float>,
+                      "kFFN_gemm1_gate_up_mx_quant needs an fp32 epilogue output type");
+        constexpr auto dstr = Pattern::make_2d_static_tile_distribution();
+        const auto values   = load_tile(make_tile_window(out_lds_window, dstr));
+        const auto idx      = dstr.calculate_index(); // [row, col] of this thread's first value
+
+        constexpr index_t token_id_offset = 24;
+        constexpr index_t token_id_mask   = (1 << token_id_offset) - 1;
+        const index_t inter               = kargs.N / 2;        // intermediate size
+        const index_t row_bytes           = kargs.stride_C / 2; // packed fp4, >= inter / 2
+        const index_t k_packs             = inter / (BlockK * 4);
+        const index_t col                 = col0 + idx[number<1>{}];
+        const index_t lane                = get_lane_id();
+        auto* data                        = static_cast<uint8_t*>(kargs.e_ptr);
+        auto* scales                      = static_cast<uint8_t*>(kargs.e_scale_ptr);
+
+        static_for<0, Pattern::Y2, 1>{}([&](auto y2) {
+            const index_t row = sorted_row0 + idx[number<0>{}] + y2;
+            fp32x8_t v;
+            float amax = 0.f;
+            static_for<0, QVec, 1>{}([&](auto j) {
+                v[j.value] = values.get_thread_buffer()[y2 * QVec + j];
+                amax       = max(amax, abs(v[j.value]));
+            });
+            amax = max(amax, warp_shuffle(amax, lane ^ 1));
+            amax = max(amax, warp_shuffle(amax, lane ^ 2));
+            // floor(log2(amax)) from the f32 exponent; 0 and subnormals give the smallest scale.
+            const int exp_amax    = static_cast<int>((bit_cast<uint32_t>(amax) >> 23) & 0xff) - 127;
+            const int shared      = max(-127, min(127, exp_amax - 2));
+            const float scale     = shared >= -126 ? bit_cast<float>(uint32_t(shared + 127) << 23)
+                                                   : bit_cast<float>(uint32_t(0x00400000)); // 2^-127
+            const uint32_t packed = __builtin_amdgcn_cvt_scalef32_pk8_fp4_f32(v, scale);
+
+            const index_t fused = kargs.p_sorted_token_ids[row];
+            const index_t token = fused & token_id_mask;
+            if(token < kargs.NumTokens)
+            {
+                const long_index_t slot_row =
+                    long_index_t(token) * kargs.TopK + (fused >> token_id_offset);
+                // Device-scope stores: once they complete they are visible device-wide, so
+                // MoeMxPersistentKernel publishes the intermediate without a cache writeback.
+                __scoped_atomic_store_n(
+                    reinterpret_cast<uint32_t*>(data + slot_row * row_bytes + col / 2),
+                    packed,
+                    __ATOMIC_RELAXED,
+                    __MEMORY_SCOPE_DEVICE);
+            }
+            if(lane % LanesPerBlock == 0)
+            {
+                const index_t kb = col / BlockK;
+                __scoped_atomic_store_n(scales + long_index_t(row / 32) * k_packs * 128 +
+                                            (kb / 4) * 128 + (row % 32) * 4 + kb % 4,
+                                        static_cast<uint8_t>(shared + 127),
+                                        __ATOMIC_RELAXED,
+                                        __MEMORY_SCOPE_DEVICE);
+            }
+        });
+#else
+        ignore = out_lds_window;
+        ignore = kargs;
+        ignore = sorted_row0;
+        ignore = col0;
+#endif
+    }
+
     template <class MoeFlatmmKernelArgs>
-    CK_TILE_DEVICE void operator()(MoeFlatmmKernelArgs kargs, index_t iM, index_t iN) const
+    // One output tile. k_begin / k_len (gfx1250 MX path only) restrict K to the slice
+    // [k_begin, k_begin + k_len), both multiples of KPerBlock; k_len < 0 means all of K.
+    CK_TILE_DEVICE void operator()(MoeFlatmmKernelArgs kargs,
+                                   index_t iM,
+                                   index_t iN,
+                                   [[maybe_unused]] index_t k_begin = 0,
+                                   [[maybe_unused]] index_t k_len   = -1) const
     {
 
         // const auto [iM, iN]   = TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(blockIdx.x);
@@ -962,7 +1188,7 @@ struct MoeFlatmmKernel
             const index_t fused_token =
                 kargs.p_sorted_token_ids[row_idx]; // topk-idx[31:24] + token_idx[23:0]
             index_t gather_token_id = fused_token & token_id_mask;
-            if constexpr(!IsInputGemm)
+            if constexpr(AGatherPerSlot)
             {
                 gather_token_id = gather_token_id * kargs.TopK + (fused_token >> token_id_offset);
             }
@@ -996,9 +1222,10 @@ struct MoeFlatmmKernel
             a_ptr, b_flat_ptr, e_ptr, exp_weight_ptr, expert_id, kargs, splitk_batch_offset);
         const auto& gemm_pad_views = MakeGemmPadViews(gemm_tensor_views_tuple);
 
-        auto gemm_tile_windows = MakeGemmTileWindows(gemm_pad_views, coord_m, coord_n);
+        auto gemm_tile_windows = MakeGemmTileWindows(gemm_pad_views, coord_m, coord_n, k_begin);
 
-        const index_t num_loop = TilePartitioner::GetLoopNum(splitk_batch_offset.splitted_k);
+        const index_t num_loop = TilePartitioner::GetLoopNum(
+            MXF8F6F4WMMA && k_len >= 0 ? k_len : splitk_batch_offset.splitted_k);
 
         // Run GEMM cooperatively by whole workgroup.
         const auto& a_block_window       = gemm_tile_windows.at(I0);
@@ -1047,6 +1274,14 @@ struct MoeFlatmmKernel
         }();
 
         auto& c_block_window = gemm_tile_windows.at(number<2>{});
+
+        if constexpr(MXF8F6F4WMMA)
+        {
+            // The MX pipeline fills LDS with async global->LDS loads. On gfx1250 those are
+            // counted by asynccnt, which block_sync_lds() does not wait on, so an A load still
+            // in flight could land on the epilogue's LDS staging. Drain them first.
+            block_sync_lds_direct_load<0>();
+        }
 
         // Run EpiloguePipeline
         {
@@ -1125,6 +1360,9 @@ struct MoeFlatmmKernel
             constexpr int DynamicTileOffsetFlag = 0;
 
             constexpr bool EnableBias = decltype(kargs.exp_bias)::GranularityMN != -1;
+            static_assert(!(EnableBias && kind == MoeFlatmmKind::kFFN_gemm2_per_slot),
+                          "kFFN_gemm2_per_slot would add the bias once per slot; add it in the "
+                          "combine instead");
 
             auto permute_tensor_view = [&](auto naive_view, auto is_needed_to_permute_N_PACK) {
                 if constexpr(!is_needed_to_permute_N_PACK)
@@ -1479,22 +1717,33 @@ struct MoeFlatmmKernel
 
                 block_sync_lds();
 
-                auto c_out_tensor =
-                    load_tile(make_tile_window(out_lds_window, dram_tile_distribution));
-                auto c_scatter_tile_window =
-                    make_tile_scatter_gather(c_block_window.get_bottom_tensor_view(),
-                                             c_block_window.get_window_lengths(),
-                                             c_block_window.get_window_origin(),
-                                             dram_tile_distribution,
-                                             c_scatter_offsets[mIter],
-                                             c_scatter_valids[mIter]);
-
-                if constexpr(!IsInputGemm ||
-                             decltype(c_block_window.get_bottom_tensor_view())::DstInMemOp ==
-                                 memory_operation_enum::atomic_add)
-                    c_scatter_tile_window.update(c_out_tensor);
+                if constexpr(IsMxQuantOut)
+                {
+                    constexpr index_t nIter = idx_y_start.at(number<1>{}) / NPerIterationShuffle;
+                    store_mx_quant(out_lds_window,
+                                   kargs,
+                                   coord_m + mIter * MPerIterationShuffle,
+                                   coord_n / 2 + nIter * LDS_NPerIterationShuffle);
+                }
                 else
-                    c_scatter_tile_window.store(c_out_tensor);
+                {
+                    auto c_out_tensor =
+                        load_tile(make_tile_window(out_lds_window, dram_tile_distribution));
+                    auto c_scatter_tile_window =
+                        make_tile_scatter_gather(c_block_window.get_bottom_tensor_view(),
+                                                 c_block_window.get_window_lengths(),
+                                                 c_block_window.get_window_origin(),
+                                                 dram_tile_distribution,
+                                                 c_scatter_offsets[mIter],
+                                                 c_scatter_valids[mIter]);
+
+                    if constexpr(!IsInputGemm ||
+                                 decltype(c_block_window.get_bottom_tensor_view())::DstInMemOp ==
+                                     memory_operation_enum::atomic_add)
+                        c_scatter_tile_window.update(c_out_tensor);
+                    else
+                        c_scatter_tile_window.store(c_out_tensor);
+                }
 
                 if constexpr(iAccess != num_access - 1)
                 {
