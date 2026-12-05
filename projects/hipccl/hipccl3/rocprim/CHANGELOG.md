@@ -8,6 +8,10 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * gfx1251 support.
 
+### Resolved issues
+
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
 ### Added
