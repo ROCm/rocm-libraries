@@ -12,6 +12,8 @@
     "scratch_bytes": 0,
     "sgpr": 18,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 5,
     "vgpr_spill": 0
    },
@@ -35,6 +37,8 @@
     "scratch_bytes": 0,
     "sgpr": 16,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 4,
     "vgpr_spill": 0
    },
@@ -58,6 +62,8 @@
     "scratch_bytes": 0,
     "sgpr": 20,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 5,
     "vgpr_spill": 0
    },
@@ -81,6 +87,8 @@
     "scratch_bytes": 0,
     "sgpr": 20,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 5,
     "vgpr_spill": 0
    },

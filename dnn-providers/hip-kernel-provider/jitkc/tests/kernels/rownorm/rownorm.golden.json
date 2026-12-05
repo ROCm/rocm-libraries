@@ -30,6 +30,8 @@
     "scratch_bytes": 0,
     "sgpr": 18,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 11,
     "vgpr_spill": 0
    },
@@ -76,6 +78,8 @@
     "scratch_bytes": 0,
     "sgpr": 14,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 11,
     "vgpr_spill": 0
    },
@@ -100,9 +104,9 @@
     {
      "branch": 1,
      "global.load.b64": 1,
-     "instructions": 17,
+     "instructions": 14,
      "s_waitcnt": 1,
-     "salu": 5,
+     "salu": 2,
      "valu": 9
     },
     {
@@ -122,6 +126,8 @@
     "scratch_bytes": 0,
     "sgpr": 21,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 18,
     "vgpr_spill": 0
    },
@@ -130,11 +136,11 @@
     "branch": 12,
     "global.load.b64": 3,
     "global.store.b64": 1,
-    "instructions": 210,
+    "instructions": 207,
     "lds.load.b32": 10,
     "lds.store.b32": 9,
     "s_waitcnt": 22,
-    "salu": 38,
+    "salu": 35,
     "scalar_load": 3,
     "valu": 103
    }
@@ -144,9 +150,9 @@
     {
      "branch": 1,
      "global.load.b64": 1,
-     "instructions": 17,
+     "instructions": 14,
      "s_waitcnt": 1,
-     "salu": 5,
+     "salu": 2,
      "valu": 9
     },
     {
@@ -166,6 +172,8 @@
     "scratch_bytes": 0,
     "sgpr": 21,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 18,
     "vgpr_spill": 0
    },
@@ -174,18 +182,18 @@
     "branch": 12,
     "global.load.b64": 3,
     "global.store.b64": 1,
-    "instructions": 206,
+    "instructions": 203,
     "lds.load.b32": 10,
     "lds.store.b32": 9,
     "s_waitcnt": 22,
-    "salu": 38,
+    "salu": 35,
     "scalar_load": 3,
     "valu": 99
    }
   }
  },
  "toolchain": {
-  "llvm_revision": "43215c73116c",
-  "sdk": "7.13.0a20260508"
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
  }
 }

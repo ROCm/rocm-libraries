@@ -12,6 +12,8 @@
     "scratch_bytes": 0,
     "sgpr": 24,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 57,
     "vgpr_spill": 0
    },
@@ -21,7 +23,7 @@
     "buffer.store.b16": 32,
     "global.load.b128": 1,
     "global.load.b16": 1,
-    "instructions": 761,
+    "instructions": 756,
     "s_waitcnt": 63,
     "salu": 199,
     "scalar_load": 4,
@@ -37,6 +39,8 @@
     "scratch_bytes": 0,
     "sgpr": 24,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 57,
     "vgpr_spill": 0
    },
@@ -46,7 +50,7 @@
     "buffer.store.b16": 32,
     "global.load.b128": 1,
     "global.load.b16": 1,
-    "instructions": 765,
+    "instructions": 757,
     "s_waitcnt": 62,
     "salu": 202,
     "scalar_load": 4,
@@ -62,6 +66,8 @@
     "scratch_bytes": 0,
     "sgpr": 28,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 57,
     "vgpr_spill": 0
    },
@@ -87,6 +93,8 @@
     "scratch_bytes": 0,
     "sgpr": 28,
     "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
     "vgpr": 57,
     "vgpr_spill": 0
    },
@@ -105,7 +113,7 @@
   }
  },
  "toolchain": {
-  "llvm_revision": "43215c73116c",
-  "sdk": "7.13.0a20260508"
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
  }
 }

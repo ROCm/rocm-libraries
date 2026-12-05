@@ -56,7 +56,7 @@
     {
      "branch": 1,
      "global.load.b64": 2,
-     "instructions": 39,
+     "instructions": 38,
      "s_waitcnt": 3,
      "salu": 2,
      "valu": 22
@@ -64,7 +64,7 @@
     {
      "branch": 1,
      "global.load.b64": 2,
-     "instructions": 39,
+     "instructions": 38,
      "s_waitcnt": 3,
      "salu": 2,
      "valu": 22
@@ -72,7 +72,7 @@
     {
      "branch": 1,
      "global.load.b64": 2,
-     "instructions": 39,
+     "instructions": 38,
      "s_waitcnt": 3,
      "salu": 2,
      "valu": 22
@@ -85,19 +85,21 @@
     "scratch_bytes": 0,
     "sgpr": 18,
     "sgpr_spill": 0,
-    "vgpr": 15,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 13,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 20,
     "global.load.b64": 18,
     "global.store.b16": 1,
-    "instructions": 614,
+    "instructions": 610,
     "s_waitcnt": 31,
-    "salu": 79,
+    "salu": 85,
     "scalar_load": 3,
-    "valu": 347,
-    "vopd_pairs": 5
+    "valu": 336,
+    "vopd_pairs": 1
    }
   },
   "gfx1151": {
@@ -153,7 +155,7 @@
     {
      "branch": 1,
      "global.load.b64": 2,
-     "instructions": 39,
+     "instructions": 38,
      "s_waitcnt": 3,
      "salu": 2,
      "valu": 22
@@ -161,7 +163,7 @@
     {
      "branch": 1,
      "global.load.b64": 2,
-     "instructions": 39,
+     "instructions": 38,
      "s_waitcnt": 3,
      "salu": 2,
      "valu": 22
@@ -169,7 +171,7 @@
     {
      "branch": 1,
      "global.load.b64": 2,
-     "instructions": 39,
+     "instructions": 38,
      "s_waitcnt": 3,
      "salu": 2,
      "valu": 22
@@ -180,21 +182,23 @@
     "lds_bytes": 0,
     "occupancy": 16,
     "scratch_bytes": 0,
-    "sgpr": 17,
+    "sgpr": 18,
     "sgpr_spill": 0,
-    "vgpr": 15,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 13,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 20,
     "global.load.b64": 18,
     "global.store.b16": 1,
-    "instructions": 617,
+    "instructions": 610,
     "s_waitcnt": 29,
-    "salu": 97,
+    "salu": 103,
     "scalar_load": 3,
-    "valu": 332,
-    "vopd_pairs": 4
+    "valu": 321,
+    "vopd_pairs": 2
    }
   },
   "gfx942": {
@@ -279,18 +283,20 @@
     "scratch_bytes": 0,
     "sgpr": 28,
     "sgpr_spill": 0,
-    "vgpr": 14,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 13,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 20,
     "global.load.b64": 18,
     "global.store.b16": 1,
-    "instructions": 443,
+    "instructions": 439,
     "s_waitcnt": 29,
-    "salu": 64,
+    "salu": 65,
     "scalar_load": 3,
-    "valu": 308
+    "valu": 303
    }
   },
   "gfx950": {
@@ -375,23 +381,25 @@
     "scratch_bytes": 0,
     "sgpr": 28,
     "sgpr_spill": 0,
-    "vgpr": 14,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 13,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 20,
     "global.load.b64": 18,
     "global.store.b16": 1,
-    "instructions": 443,
+    "instructions": 439,
     "s_waitcnt": 29,
-    "salu": 64,
+    "salu": 65,
     "scalar_load": 3,
-    "valu": 308
+    "valu": 303
    }
   }
  },
  "toolchain": {
-  "llvm_revision": "43215c73116c",
-  "sdk": "7.13.0a20260508"
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
  }
 }
