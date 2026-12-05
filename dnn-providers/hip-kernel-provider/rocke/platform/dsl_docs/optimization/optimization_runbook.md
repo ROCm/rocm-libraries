@@ -1963,7 +1963,7 @@ stay direct (§9.3, §17.4 register-PV regression analogue).
 | `lds_k_group_pad` | `AttentionDenseSpec` (dense prefill, gfx950 + gfx942) | 8 | Per-K-row-group LDS pad (bytes); must be a multiple of 8 (`smem_load_vN` stamps align 16 unconditionally). Sweepable via `--lds-k-group-pad` on the dense prefill benchmark. See `library/builders/gfx950/attention/prefill/README.md §Tuning` for the full sweep methodology and decision record. |
 | `LdsLayout` swizzle | `helpers/layouts.py` | — | XOR swizzle (zero LDS waste, higher ALU cost) vs padding swizzle (small LDS waste, lower ALU). Architecture-specific rule §6.4a |
 | `TransposeLdsReader` | `helpers/layouts.py` | — | Use `ds_read_tr16_b{64,128}` for transposed BF16/F16 loads |
-| `pad_m` / `pad_n` / `pad_k` | GEMM `TraitSpec` | False | `pad_m` / `pad_n` guard the C stores past M / N; `pad_k` masks the last K tile on the VGPR loader. `direct_to_lds` has no K mask and refuses `pad_k`. **K must be a multiple of `tile_k` unless `pad_k` is set on the VGPR loader** (or TDM loads the tiles): otherwise the kernel returns wrong results with no error |
+| `pad_m` / `pad_n` / `pad_k` | GEMM `TraitSpec` | False | `pad_m` / `pad_n` guard the C stores past M / N; `pad_k` masks the last K tile on the VGPR loader. Which runtime K a kernel accepts: [instances/gemm.md, Validation](../instances/gemm.md#validation) |
 | `Q_lds`, `K_lds`, `V_lds`, `P_lds` sizing | Attention 2D (implicit via shape) | — | The §17.4 case showed 16 KiB allocated for `P_lds` was the structural cost; `use_register_pv` removes it |
 
 Caveat: the transpose fragment length is **per-atom, not a constant**. The

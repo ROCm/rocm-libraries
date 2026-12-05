@@ -46,10 +46,9 @@ What is left out for now (called out explicitly):
     is what every preselected_fp16_rcr_compute entry uses for the
     standard variant)
 
-Padding: `pad_m` / `pad_n` guard the C stores past M / N. `pad_k` masks the
-last K tile on the VGPR loader; TDM clips at K by itself; direct-to-LDS has
-no K mask, so `is_valid_spec` refuses it with `pad_k`. Any other kernel reads
-the next row past a ragged K tail and returns wrong results with no error.
+Padding: `pad_m` / `pad_n` guard the C stores past M / N, and `pad_k` masks
+the last K tile on the VGPR loader. Which runtime K a kernel accepts is stated
+once, in ``dsl_docs/instances/gemm.md`` (Validation).
 """
 
 from __future__ import annotations
@@ -382,10 +381,7 @@ class UniversalGemmOutput:
 class UniversalGemmSpec(WarpTileBlockSizeMixin):
     """One universal GEMM instance: tile geometry, traits and data types.
 
-    The runtime K must be a multiple of ``tile_k`` unless ``pad_k`` is set on
-    the VGPR loader (``direct_to_lds=False``) or ``tdm`` loads the tiles, and a
-    multiple of ``tile_k * split_k`` with split-K: otherwise the kernel returns
-    wrong results and nothing refuses the launch.
+    Which runtime K it accepts: ``dsl_docs/instances/gemm.md`` (Validation).
     """
 
     name: str

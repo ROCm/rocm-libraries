@@ -162,10 +162,7 @@ typedef struct rocke_gemm_data_spec
 
 /* -------------------------------------------------------- UniversalGemmSpec *
  *
- * The runtime K must be a multiple of tile_k unless pad_k is set on the VGPR
- * loader (direct_to_lds false) or tdm loads the tiles, and a multiple of
- * tile_k * split_k with split-K: otherwise the kernel returns wrong results and
- * nothing refuses the launch. */
+ * Which runtime K it accepts: dsl_docs/instances/gemm.md (Validation). */
 typedef struct rocke_gemm_universal_spec
 {
     const char* name;
