@@ -593,25 +593,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
 #endif
         return columns;
     }
-    // A head a team, kAffine: touches the residual's rows of the tile from row0 on, a row a
-    // lane of the team, so they are in cache when the tile's end reads them.
-    CK_TILE_DEVICE static void TouchResidual(char* arena, index_t team, index_t row0)
-    {
-        const QrTdmGdpaRowNormArgs norm = NormArgsOf(arena, team);
-        if(norm.residual == nullptr || norm.residual_rows <= row0)
-            return;
-        using ODataType = typename Problem::ODataType;
-        const index_t row =
-            min(row0 + get_warp_id() * get_warp_size() + get_lane_id(), norm.residual_rows - 1);
-        const volatile char* const p = reinterpret_cast<const volatile char*>(
-            static_cast<const ODataType*>(norm.residual) +
-            static_cast<long_index_t>(row) * norm.residual_stride);
-        constexpr index_t kRowBytes = kN1 * static_cast<index_t>(sizeof(ODataType));
-        // (a 64-byte line each, and the row's last byte)
-        static_for<0, kRowBytes / 64, 1>{}([&](auto i) { ignore = p[i * 64]; });
-        ignore = p[kRowBytes - 1];
-    }
-
     // A head a team: the norms read and write this wave's rows of Q's region as O's rows, a
     // slice of kNormSliceN columns at a time (a tile's worth of registers would not fit beside
     // o_acc).
@@ -1329,11 +1310,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             const auto store_tile_o = [&](index_t i_q, bool next) {
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, i_q * kM0, true, next);
                 store_o(o_acc, i_q + first_q_tile, static_cast<void*>(o_stage), true);
-                if constexpr(Policy::kAffine)
-                {
-                    if(next)
-                        TouchResidual(arena, team, (i_q + 1) * kM0);
-                }
             };
             // the next tile's Q' (its rows landed): the layer norm, the QK gemm's registers
             // (the norms take the two buffers of row sums in turn: ExchangeRowSums)
@@ -1364,8 +1340,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 }
                 begin_tile();
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
-                if constexpr(Policy::kAffine)
-                    TouchResidual(arena, team, 0);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
                     const bool next = i_q + 1 < num_q_tiles;
@@ -1429,8 +1403,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 s_wait_tensorcnt_barrier<0>();
                 begin_tile();
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
-                if constexpr(Policy::kAffine)
-                    TouchResidual(arena, team, 0);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
                     const bool next = i_q + 1 < num_q_tiles;
