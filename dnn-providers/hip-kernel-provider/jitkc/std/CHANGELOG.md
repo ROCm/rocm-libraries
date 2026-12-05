@@ -10,6 +10,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   (`jitkc.require`); `has(ab, shape)` and `default_shape(ab, name)`. CDNA1 bf16 shapes `32x32x4` and `16x16x8`
   (gfx908, gfx90a; `vec<i16,2>` operands); bf16 defaults to `32x32x4` on gfx908. Atoms carry `math` (`ab`).
   gfx90a / gfx942 / gfx950 code objects are byte-identical.
+- [minor] mfma (2): xf32 atoms (gfx942): `atom{ab = "xf32", shape = "32x32x4" | "16x16x8"}`, `ab = "f32"`,
+  `math = "xf32"`, `round(v)` (nearest-even TF32, NaN quiet, inf kept).
 - [patch] sched: the `fence` header comment says what it does not do: instruction selection can still move pure
   instructions such as MFMAs across it. Comment only; no code object changes.
 - [patch] sched: `prio(n)` emits `s_setprio` with an i16 immediate (through `jitkc.setprio`); LLVM 24 rejected the
