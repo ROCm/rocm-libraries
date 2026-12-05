@@ -45,6 +45,8 @@ class TestTheHeader(unittest.TestCase):
             ('{"rocm": {}, "rkmon_build_settings": 1}', 1),
             ("kind: answers\n", 0),
             ('{"rocm": {}, "kind": "answers"}', 0),
+            ('{"kind": "answers", "rocm": {}}', 0),  # the key order does not matter
+            ('{"kind": "build_settings", "rocm": {}}', 1),
             ("", 0),
             ('{"a": 1}', 0),
         ):

@@ -24,7 +24,7 @@ from steps import PROG, echo, make_dirs, make_writable, remove, run  # noqa: E40
 
 def main(argv: list) -> int:
     if len(argv) < 2:
-        print(f"{PROG}: $1: unbound variable", file=sys.stderr, flush=True)
+        print("usage: quality_run.py N [--prepare-only]", file=sys.stderr, flush=True)
         return 1
     N, MODE = argv[1], (argv[2] if len(argv) > 2 else "")
     D = os.environ.get("RKMON_REVIEW_ROOT") or os.path.dirname(M)

@@ -19,8 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import pr_user  # noqa: E402
 import rkenv  # noqa: E402
-from steps import PROG, make_dirs, tail, words  # noqa: E402
+from steps import PROG, make_dirs, tail  # noqa: E402
 
+USAGE = "usage: run_suite.py WORKTREE plat|lib [OUTDIR]"
 PYTEST_ARGS = [
     "-q",
     "-p",
@@ -37,6 +38,9 @@ def main(argv: list) -> int:
     PY = f"{os.environ.get('RKMON_VENV', '')}/bin/python"
     W = argv[1] if len(argv) > 1 else ""
     KIND = argv[2] if len(argv) > 2 else ""
+    if not W or KIND not in ("plat", "lib"):
+        print(USAGE, file=sys.stderr, flush=True)
+        return 2
     OUT = (
         argv[3] if len(argv) > 3 else ""
     ) or f"{os.environ.get('RKMON_SCRATCH', '')}/{KIND}_{W}"
@@ -54,14 +58,14 @@ def main(argv: list) -> int:
             f"{D}/{W}/{K}/platform/tests",
             f"{D}/{W}/{K}/platform/python/rocke/tests",
         ]
-    else:
+    else:  # lib
         sys.stdout.flush()
         listed = subprocess.run(
             ["git", "-C", f"{D}/wtdev", "ls-files", f"{K}/library/tests"],
             stdout=subprocess.PIPE,
         ).stdout.decode("utf-8", "surrogateescape")
         tests = [x for x in listed.split("\n") if _is_test(x)]
-        files = words(" ".join(f"{D}/{W}/{x}" for x in tests))
+        files = [f"{D}/{W}/{x}" for x in tests]
         env["ROCKE_CPP_QUIET_FALLBACK"] = "1"
     with open("out.txt", "wb") as out:
         try:

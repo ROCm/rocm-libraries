@@ -33,7 +33,7 @@ def main() -> int:
     try:
         os.execv(rk, [rk, "review-driver", *sys.argv[1:]])
     except OSError as exc:  # as the shell's `exec` that cannot run its command
-        sys.stderr.write(f"{sys.argv[0]}: line 20: {rk}: {exc.strerror}\n")
+        sys.stderr.write(f"{sys.argv[0]}: {rk}: {exc.strerror}\n")
         return 126 if isinstance(exc, PermissionError) else 127
 
 

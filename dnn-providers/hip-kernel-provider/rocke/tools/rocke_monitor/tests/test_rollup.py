@@ -77,6 +77,51 @@ class TestCorrectRollups(unittest.TestCase):
         rest.assert_not_called()
         self.assertEqual(again[0]["ci_rollup"], "SUCCESS")
 
+    def test_a_check_that_changes_on_the_same_head_is_read_again(self):
+        """A corrected answer is kept while the head's check counts stay the same. A check re-run or added on the same
+        head changes them, and the head is read again: a later failure is not hidden by an earlier correction.
+        """
+
+        def pr(counts):
+            return [
+                {"n": 1, "head": "a" * 40, "ci_rollup": "FAILURE", "ci_counts": counts}
+            ]
+
+        cache, twin = {}, [run("bot", conclusion="cancelled"), run("bot")]
+        with mock.patch.object(gh, "rest", side_effect=[twin, []]):
+            out = snapshot.correct_rollups(
+                {"repo": "ROCm/r"}, pr("2 CANCELLED=1 SUCCESS=1"), cache
+            )
+        self.assertEqual(out[0]["ci_rollup"], "SUCCESS")
+        with mock.patch.object(gh, "rest") as rest:
+            out = snapshot.correct_rollups(
+                {"repo": "ROCm/r"}, pr("2 CANCELLED=1 SUCCESS=1"), cache
+            )
+        rest.assert_not_called()
+        self.assertEqual(out[0]["ci_rollup"], "SUCCESS")
+        failed = [*twin, run("test", conclusion="failure")]
+        with mock.patch.object(gh, "rest", side_effect=[failed, []]):
+            out = snapshot.correct_rollups(
+                {"repo": "ROCm/r"}, pr("3 CANCELLED=1 FAILURE=1 SUCCESS=1"), cache
+            )
+        self.assertEqual(out[0]["ci_rollup"], "FAILURE")
+
+    def test_the_check_counts_leave_out_the_states_with_none(self):
+        rollup = {
+            "state": "FAILURE",
+            "contexts": {
+                "totalCount": 6,
+                "checkRunCountsByState": [
+                    {"state": "SUCCESS", "count": 3},
+                    {"state": "QUEUED", "count": 0},
+                    {"state": "FAILURE", "count": 1},
+                ],
+                "statusContextCountsByState": [{"state": "SUCCESS", "count": 2}],
+            },
+        }
+        self.assertEqual(snapshot.ci_counts(rollup), "6 FAILURE=1 SUCCESS=2 SUCCESS=3")
+        self.assertEqual(snapshot.ci_counts(None), "")
+
     def test_a_read_error_keeps_githubs_answer(self):
         prs = [{"n": 1, "head": "a" * 40, "ci_rollup": "FAILURE"}]
         with mock.patch.object(gh, "rest", side_effect=gh.GhError("HTTP 502")):

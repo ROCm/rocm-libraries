@@ -5,6 +5,8 @@ the reviewer passes): build_native.py's step lines, logs and FAILED end, its RAM
 out.txt and its last two lines; kill_runner.py's lines; review_agent_run.py's staging and the review offload's modes;
 and worker/steps.py's shell-like helpers (tail, the conflict list, word splitting)."""
 
+import hashlib
+import json
 import os
 import pathlib
 import subprocess
@@ -156,11 +158,17 @@ class TestWorkerScripts(unittest.TestCase):
             "[ \"$3\" = 'ollama ps' ] && printf 'NAME\\nm:1 a\\nm:2 b\\n'\nexit 0\n",
         )
         tool(fake, "pkill", '#!/bin/sh\necho "pkill $*" >> "$LOG"\nexit 1\n')
+        tool(
+            fake,
+            "pgrep",
+            '#!/bin/sh\necho "pgrep $*" >> "$LOG"\n[ -n "$SERVERS" ] && echo "$SERVERS"\nexit 0\n',
+        )
         log = self.d / "log"
         p = self.run_tool(
             "kill_runner.py",
             PATH=f"{fake}:{os.environ['PATH']}",
             LOG=str(log),
+            SERVERS="594",
             RKMON_WORKER_MODEL="m:1",
             RKMON_WORKER_USER="op",
         )
@@ -170,7 +178,105 @@ class TestWorkerScripts(unittest.TestCase):
         )
         self.assertEqual(
             log.read_text(),
-            "op: ollama stop m:1\npkill -f ollama runner|llama-server\nop: ollama ps\n",
+            "op: ollama stop m:1\npgrep -u op -f ollama serve\n"
+            "pkill -P 594 -f ollama runner|llama-server\nop: ollama ps\n",
+        )
+        # a model name with shell characters is one argument; no server of the worker user's: nothing is killed
+        log.unlink()
+        self.run_tool(
+            "kill_runner.py",
+            PATH=f"{fake}:{os.environ['PATH']}",
+            LOG=str(log),
+            RKMON_WORKER_MODEL="m;x",
+            RKMON_WORKER_USER="op",
+        )
+        self.assertEqual(
+            log.read_text(),
+            "op: ollama stop 'm;x'\npgrep -u op -f ollama serve\nop: ollama ps\n",
+        )
+
+    def test_run_suite_refuses_an_unknown_kind(self):
+        p = self.run_tool("run_suite.py", "wt7m", "plats")
+        self.assertEqual(
+            (p.returncode, p.stderr),
+            (2, "usage: run_suite.py WORKTREE plat|lib [OUTDIR]\n"),
+        )
+        self.assertFalse((self.d / "scratch").exists())
+
+    def test_golden_all_checks_every_flavor_and_the_expected_failures(self):
+        root = self.d / "rocke"
+        tool(
+            root / "platform/tests/instances",
+            "rocke_ir_parity_harness.py",
+            "def cases():\n"
+            "    return [{'case_id': c} for c in 'abc']\n"
+            "def lower_case(c, fl):\n"
+            "    if c['case_id'] == 'b':\n"
+            "        raise ValueError('no lowering')\n"
+            "    return {'sha256': c['case_id'] * 64}, ''\n",
+        )
+        fail = {"b": {"type": "ValueError", "message": "no lowering"}}
+        golden = {
+            "flavors": {
+                "llvm20": {
+                    "cases": {"a": {"sha256": "a" * 64}, "c": {"sha256": "c" * 64}},
+                    "expected_failures": fail,
+                },
+                "llvm24": {
+                    "cases": {"a": {"sha256": "a" * 64}, "c": {"sha256": "x" * 64}},
+                    "expected_failures": {"gone": fail["b"]},
+                },
+            }
+        }
+        (root / "platform/tests/golden").mkdir(parents=True)
+        (root / "platform/tests/golden/rocke_representative_ir_sha256.json").write_text(
+            json.dumps(golden)
+        )
+        p = self.run_tool("golden_all.py", str(root))
+        self.assertEqual(
+            (p.returncode, p.stdout),
+            (
+                0,
+                "cases: 3\nllvm20: ok 3 drift 0 missing 0 stale 0\n"
+                "llvm24: ok 1 drift 2 missing 0 stale 1\n"
+                "   DRIFT b: ValueError: no lowering\n"
+                "   DRIFT c: got cccccccccccc exp xxxxxxxxxxxx\n",
+            ),
+            p.stderr,
+        )
+
+    def test_sweep2_reads_the_flavor_section_and_pins_the_emitters_to_it(self):
+        src = self.d / "src"
+        tool(
+            src,
+            "fam_emit.py",
+            "import os, sys\nprint(os.environ['ROCKE_LLVM_FLAVOR'], sys.argv[1])\n",
+        )
+        sha = hashlib.sha256(b"llvm22 0\n").hexdigest()
+        gold, fams, out = self.d / "g.json", self.d / "fams", self.d / "out.json"
+        gold.write_text(
+            json.dumps(
+                {
+                    "schema": 2,
+                    "ll": {
+                        "llvm20": {"fam": {"0": "x"}},
+                        "llvm22": {"fam": {"0": sha, "1": "y"}},
+                    },
+                }
+            )
+        )
+        fams.write_text(f"fam={src}\n")
+        p = self.run_tool(
+            "sweep2.py", str(self.d), str(gold), str(out), str(fams), "2", "llvm22"
+        )
+        self.assertEqual(
+            (p.returncode, p.stdout),
+            (0, "llvm22 configs 2 match 1 rc!=0 0\n"),
+            p.stderr,
+        )
+        self.assertEqual(
+            [v["match"] for v in json.loads(out.read_text())["fam"].values()],
+            [True, False],
         )
 
     def test_review_agent_run_stages_then_drafts_by_the_offload_mode(self):

@@ -175,7 +175,11 @@ def stage(N: str, D: str, T: str, WK: str, WS: str) -> int:
 
 def main(argv: list) -> int:
     if len(argv) < 2:
-        print(f"{PROG}: $1: unbound variable", file=sys.stderr, flush=True)
+        print(
+            "usage: draft_run.py N [--retry | --stage-only | --shadow BINDING HEAD]",
+            file=sys.stderr,
+            flush=True,
+        )
         return 1
     N, MODE = argv[1], (argv[2] if len(argv) > 2 else "")
     D = os.environ.get("RKMON_REVIEW_ROOT") or os.path.dirname(M)

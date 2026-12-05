@@ -179,7 +179,7 @@ def main() -> int:
             lock_f, "wb"
         )  # not inherited by any child (close-on-exec): a tick never holds it
     except OSError as exc:
-        sys.stderr.write(f"{PROG}: line 20: {lock_f}: {exc.strerror}\n")
+        sys.stderr.write(f"{PROG}: {lock_f}: {exc.strerror}\n")
         return 1
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -197,7 +197,7 @@ def main() -> int:
         with open(pid_f, "w", encoding=ENC) as f:
             f.write(f"{os.getpid()}\n")
     except OSError as exc:
-        sys.stderr.write(f"{PROG}: line 26: {pid_f}: {exc.strerror}\n")
+        sys.stderr.write(f"{PROG}: {pid_f}: {exc.strerror}\n")
     _pid_file = pid_f
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, on_signal)

@@ -25,7 +25,7 @@ query($q: String!, $cursor: String) {
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
       closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
       labels(first: 30) { nodes { name } }
-      commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 0) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
       latestOpinionatedReviews(first: 25) { nodes { author { login } state submittedAt commit { oid } } }
     } }
   }
@@ -154,6 +154,20 @@ def list_prs(cfg: dict) -> list[dict]:
     return _list_label(cfg, label_query(cfg, config.scope(cfg).searched()))
 
 
+def ci_counts(rollup: dict | None) -> str:
+    """A head's CI in counts: its checks and statuses, and how many are in each state (`total S=n ...`, the states
+    with none left out). It changes when a check is added, re-run or finishes, though the head and the rollup's state
+    stay the same."""
+    ctx = (rollup or {}).get("contexts") or {}
+    counts = [
+        f"{c['state']}={c['count']}"
+        for key in ("checkRunCountsByState", "statusContextCountsByState")
+        for c in ctx.get(key) or []
+        if c.get("count")
+    ]
+    return " ".join([str(ctx.get("totalCount", "")), *sorted(counts)])
+
+
 def corrected_rollup(runs: list[dict], statuses: list[dict]) -> str:
     """The head's CI state from its check runs and commit statuses, where a cancelled run whose check also has a passing
     run does not count (a duplicate a newer run replaced): FAILURE, PENDING or SUCCESS.
@@ -183,8 +197,9 @@ def corrected_rollup(runs: list[dict], statuses: list[dict]) -> str:
 def correct_rollups(cfg: dict, prs: list[dict], cache: dict) -> list[dict]:
     """GitHub's rollup says FAILURE when any check run was cancelled, also when a newer run of the same check passed
     (a bot's run cancelled at a push while its twin passed is no CI failure). For a FAILURE rollup, read the head's check runs and statuses and decide with
-    `corrected_rollup`; GitHub's own answer stays in ci_rollup_raw. Cached per head once final (not PENDING); a read
-    error keeps GitHub's answer."""
+    `corrected_rollup`; GitHub's own answer stays in ci_rollup_raw. Cached per head once final (not PENDING), and read
+    again when the head's check counts (`ci_counts`) change: a check re-run or added on the same head; a read error
+    keeps GitHub's answer."""
     listed = set()
     for p in prs:
         key = str(p["n"])
@@ -192,7 +207,11 @@ def correct_rollups(cfg: dict, prs: list[dict], cache: dict) -> list[dict]:
         if p.get("ci_rollup") != "FAILURE":
             continue
         c = cache.get(key) or {}
-        if c.get("head") == p["head"] and c.get("state") in ("SUCCESS", "FAILURE"):
+        if (
+            c.get("head") == p["head"]
+            and c.get("counts") == p.get("ci_counts")
+            and c.get("state") in ("SUCCESS", "FAILURE")
+        ):
             state = c["state"]
         else:
             try:
@@ -208,7 +227,11 @@ def correct_rollups(cfg: dict, prs: list[dict], cache: dict) -> list[dict]:
             except gh.GhError:
                 continue
             state = corrected_rollup(runs, statuses)
-            cache[key] = {"head": p["head"], "state": state}
+            cache[key] = {
+                "head": p["head"],
+                "counts": p.get("ci_counts"),
+                "state": state,
+            }
         if state != "FAILURE":
             p["ci_rollup_raw"] = "FAILURE"
             p["ci_rollup"] = state
@@ -351,6 +374,7 @@ def _list_label(cfg: dict, q: str) -> list[dict]:
                     "merge_state": node["mergeStateStatus"],
                     "review_decision": node["reviewDecision"],
                     "ci_rollup": rollup,
+                    "ci_counts": ci_counts(commit.get("statusCheckRollup")),
                     "reviews": reviews,
                     # When the head commit was made: the settle counts from it, not from the tick that first saw it.
                     "head_committed_at": commit.get("committedDate"),

@@ -1353,7 +1353,7 @@ ticket for the PR's author (with `features.ticket_creation.follow_up_tickets.ena
 
 - **With a local Ollama,** never restart the service on a wedged GPU: that can turn a soft hang into a fatal host
   crash (a Windows bugcheck). Stop the runner instead (`ollama stop`, or `kill_runner.py` as root, which kills only the
-  runner), and reboot cleanly if the GPU stays wedged.
+  runners of the worker user's own Ollama server), and reboot cleanly if the GPU stays wedged.
 - One local draft at a time unless the operator confirmed more
   (`model_bindings.worker.limits.max_parallel_requests`), always with an explicit `num_batch`; never Ollama's default
   batch at the full context.

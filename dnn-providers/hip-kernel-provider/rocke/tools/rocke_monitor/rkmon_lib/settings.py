@@ -16,7 +16,11 @@ from . import answers, file_types
 # The headers of a settings file of either kind, deploy or build (header_line): file_types.KINDS and
 # file_types.OLD_HEADERS.
 JSON_HEADER = re.compile(
-    r'\s*\{\s*"(' + "|".join(file_types.OLD_HEADERS) + r'|kind)"\s*:'
+    r'\s*\{\s*"(?:(?:'
+    + "|".join(file_types.OLD_HEADERS)
+    + r')"\s*:|kind"\s*:\s*"(?:'
+    + "|".join(file_types.KINDS)
+    + r')")'
 )
 YAML_HEADER = re.compile(
     r"((?:"
