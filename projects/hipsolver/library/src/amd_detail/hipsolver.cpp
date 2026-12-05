@@ -5358,16 +5358,25 @@ try
 
     if(work && lwork)
     {
-        if(!rwork && std::min(m, n) > 1)
-        {
-            rwork = work;
-            work  = rwork + std::min(m, n);
-        }
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // if not provided, rwork is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = !rwork && std::min(m, n) > 1
+                                 ? hipsolverRoundupWorkspace(sizeof(*rwork) * std::min(m, n))
+                                 : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        if(!rwork && std::min(m, n) > 1)
+        {
+            rwork = work;
+            work  = hipsolverOffsetBytes(work, size_prefix);
+        }
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -5430,16 +5439,25 @@ try
 
     if(work && lwork)
     {
-        if(!rwork && std::min(m, n) > 1)
-        {
-            rwork = work;
-            work  = rwork + std::min(m, n);
-        }
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // if not provided, rwork is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = !rwork && std::min(m, n) > 1
+                                 ? hipsolverRoundupWorkspace(sizeof(*rwork) * std::min(m, n))
+                                 : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        if(!rwork && std::min(m, n) > 1)
+        {
+            rwork = work;
+            work  = hipsolverOffsetBytes(work, size_prefix);
+        }
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -5502,16 +5520,25 @@ try
 
     if(work && lwork)
     {
-        if(!rwork && std::min(m, n) > 1)
-        {
-            rwork = (float*)work;
-            work  = (hipFloatComplex*)(rwork + std::min(m, n));
-        }
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // if not provided, rwork is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = !rwork && std::min(m, n) > 1
+                                 ? hipsolverRoundupWorkspace(sizeof(*rwork) * std::min(m, n))
+                                 : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        if(!rwork && std::min(m, n) > 1)
+        {
+            rwork = (float*)work;
+            work  = hipsolverOffsetBytes(work, size_prefix);
+        }
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -5574,16 +5601,25 @@ try
 
     if(work && lwork)
     {
-        if(!rwork && std::min(m, n) > 1)
-        {
-            rwork = (double*)work;
-            work  = (hipDoubleComplex*)(rwork + std::min(m, n));
-        }
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // if not provided, rwork is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = !rwork && std::min(m, n) > 1
+                                 ? hipsolverRoundupWorkspace(sizeof(*rwork) * std::min(m, n))
+                                 : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        if(!rwork && std::min(m, n) > 1)
+        {
+            rwork = (double*)work;
+            work  = hipsolverOffsetBytes(work, size_prefix);
+        }
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -7207,18 +7243,26 @@ try
     // prepare workspace
     if(work && lwork)
     {
-        nsv = (int*)work;
-        if(batch_count > 0)
-            work = (float*)(nsv + batch_count);
-
-        ifail = (int*)work;
-        if(std::min(m, n) * batch_count > 0)
-            work = (float*)(ifail + std::min(m, n) * batch_count);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // nsv and ifail are stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_nsv = 0, size_ifail = 0;
+        if(batch_count > 0)
+            size_nsv = hipsolverRoundupWorkspace(sizeof(int) * batch_count);
+        if(std::min(m, n) * batch_count > 0)
+            size_ifail = hipsolverRoundupWorkspace(sizeof(int) * std::min(m, n) * batch_count);
+        size_t size_prefix = size_nsv + size_ifail;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        nsv   = (int*)work;
+        ifail = (int*)hipsolverOffsetBytes(work, size_nsv);
+        work  = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -7321,18 +7365,26 @@ try
     // prepare workspace
     if(work && lwork)
     {
-        nsv = (int*)work;
-        if(batch_count > 0)
-            work = (double*)(nsv + batch_count);
-
-        ifail = (int*)work;
-        if(std::min(m, n) * batch_count > 0)
-            work = (double*)(ifail + std::min(m, n) * batch_count);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // nsv and ifail are stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_nsv = 0, size_ifail = 0;
+        if(batch_count > 0)
+            size_nsv = hipsolverRoundupWorkspace(sizeof(int) * batch_count);
+        if(std::min(m, n) * batch_count > 0)
+            size_ifail = hipsolverRoundupWorkspace(sizeof(int) * std::min(m, n) * batch_count);
+        size_t size_prefix = size_nsv + size_ifail;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        nsv   = (int*)work;
+        ifail = (int*)hipsolverOffsetBytes(work, size_nsv);
+        work  = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -7435,18 +7487,26 @@ try
     // prepare workspace
     if(work && lwork)
     {
-        nsv = (int*)work;
-        if(batch_count > 0)
-            work = (hipFloatComplex*)(nsv + batch_count);
-
-        ifail = (int*)work;
-        if(std::min(m, n) * batch_count > 0)
-            work = (hipFloatComplex*)(ifail + std::min(m, n) * batch_count);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // nsv and ifail are stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_nsv = 0, size_ifail = 0;
+        if(batch_count > 0)
+            size_nsv = hipsolverRoundupWorkspace(sizeof(int) * batch_count);
+        if(std::min(m, n) * batch_count > 0)
+            size_ifail = hipsolverRoundupWorkspace(sizeof(int) * std::min(m, n) * batch_count);
+        size_t size_prefix = size_nsv + size_ifail;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        nsv   = (int*)work;
+        ifail = (int*)hipsolverOffsetBytes(work, size_nsv);
+        work  = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -7549,18 +7609,26 @@ try
     // prepare workspace
     if(work && lwork)
     {
-        nsv = (int*)work;
-        if(batch_count > 0)
-            work = (hipDoubleComplex*)(nsv + batch_count);
-
-        ifail = (int*)work;
-        if(std::min(m, n) * batch_count > 0)
-            work = (hipDoubleComplex*)(ifail + std::min(m, n) * batch_count);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // nsv and ifail are stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_nsv = 0, size_ifail = 0;
+        if(batch_count > 0)
+            size_nsv = hipsolverRoundupWorkspace(sizeof(int) * batch_count);
+        if(std::min(m, n) * batch_count > 0)
+            size_ifail = hipsolverRoundupWorkspace(sizeof(int) * std::min(m, n) * batch_count);
+        size_t size_prefix = size_nsv + size_ifail;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        nsv   = (int*)work;
+        ifail = (int*)hipsolverOffsetBytes(work, size_nsv);
+        work  = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -11236,14 +11304,20 @@ try
 
     if(work && lwork)
     {
-        E = work;
-        if(n > 0)
-            work = E + n;
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -11292,14 +11366,20 @@ try
 
     if(work && lwork)
     {
-        E = work;
-        if(n > 0)
-            work = E + n;
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -11348,14 +11428,20 @@ try
 
     if(work && lwork)
     {
-        E = (float*)work;
-        if(n > 0)
-            work = (hipFloatComplex*)(E + n);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = (float*)work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -11404,14 +11490,20 @@ try
 
     if(work && lwork)
     {
-        E = (double*)work;
-        if(n > 0)
-            work = (hipDoubleComplex*)(E + n);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = (double*)work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -13123,14 +13215,20 @@ try
 
     if(work && lwork)
     {
-        E = work;
-        if(n > 0)
-            work = E + n;
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(float) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -13185,14 +13283,20 @@ try
 
     if(work && lwork)
     {
-        E = work;
-        if(n > 0)
-            work = E + n;
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(double) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -13247,14 +13351,20 @@ try
 
     if(work && lwork)
     {
-        E = (float*)work;
-        if(n > 0)
-            work = (hipFloatComplex*)(E + n);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_float_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = (float*)work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
@@ -13309,14 +13419,20 @@ try
 
     if(work && lwork)
     {
-        E = (double*)work;
-        if(n > 0)
-            work = (hipDoubleComplex*)(E + n);
-
         size_t sz = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                         ? lwork
                         : sizeof(rocblas_double_complex) * lwork;
-        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz));
+
+        // E is stored at the start of work;
+        // rocSOLVER gets the remaining space
+        size_t size_prefix = n > 0 ? hipsolverRoundupWorkspace(sizeof(*E) * n) : 0;
+        if(sz < size_prefix)
+            return HIPSOLVER_STATUS_INVALID_VALUE;
+
+        E    = (double*)work;
+        work = hipsolverOffsetBytes(work, size_prefix);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_workspace((rocblas_handle)handle, work, sz - size_prefix));
     }
     else
     {
