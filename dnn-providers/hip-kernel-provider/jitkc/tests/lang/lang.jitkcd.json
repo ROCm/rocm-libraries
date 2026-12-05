@@ -7,7 +7,7 @@
  "knobs": [{"name": "case", "type": "enum", "default": "ok",
             "values": ["ok", "lds_dup", "func_kernel_value", "func_ret", "func_hook", "func_inline", "sched_loop",
                        "note_dup", "note_bad", "lds_moved_a", "lds_moved_b", "uniform", "range", "hooks", "std_import",
-                       "alias_inline", "alias_noinline", "opcap", "floats", "fma2"]}],
+                       "alias_inline", "alias_noinline", "opcap", "floats", "fma2", "lds_shift4", "lds_shift8"]}],
  "fusion": {"epilogues": [{"name": "o", "param": "out", "coords": ["i"]}]},
  "launch": {"workgroup": ["64"], "grid": ["1"]}
 }

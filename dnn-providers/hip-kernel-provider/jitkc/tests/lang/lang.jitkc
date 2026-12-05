@@ -78,6 +78,15 @@ code:
     local acc = M.fma2(a, w, jitkc.vec(out[tid], out[tid + 64]))
     out[tid] = acc:extract(0)
     out[tid + 64] = acc:extract(1)
+  elseif c == "lds_shift4" or c == "lds_shift8" then
+    -- std.lds.read_shifted: a 2-dword 16-bit window at an odd element; the read width follows the alignment
+    local lds = jitkc.import("std.lds")
+    local L = jitkc.lds("f16", 1024)
+    L[tid] = tid:cast("f16")
+    jitkc.barrier("lds")
+    local w = lds.read_shifted(L, idx[tid] & 127, 2, 2, c == "lds_shift8" and 8 or 4)
+    out[tid] = w:extract(0):bitcast("f32")
+    out[tid + 64] = w:extract(1):bitcast("f32")
   elseif c == "opcap" then
     -- a runaway jkl unroll: 2 ops per step (the constants are interned), 300k ops in all
     local x = tid

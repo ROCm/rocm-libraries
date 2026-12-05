@@ -39,6 +39,9 @@
 --
 -- gfx950 transposing read: lds.read_tr16(ptr, idx) -> vec<T,4> (ds_read_b64_tr_b16; T f16 / bf16 from
 -- ptr's type); jitkc.require elsewhere.
+--
+-- Shifted window: lds.read_shifted(ptr, dword_base, nd, shift, align) -> vec<i32,nd>: nd dwords starting
+-- `shift` bytes into a dword (a 16-bit window at an odd element): one aligned load, then v_alignbyte.
 -- Copy plans: the tile is cut into `vec`-element chunks, chunk i = tid + n * threads goes to row
 -- i / (cols/vec), column (i % (cols/vec)) * vec. When the chunk count is not a multiple of
 -- `threads`, the last round carries `valid` (i1) and the caller must guard it (see :store, which
@@ -49,7 +52,7 @@
 -- source address instead, kb/gpu/gfx950.md).
 
 local M = {}
-M.VERSION = 4
+M.VERSION = 5
 
 local Layout = {}
 Layout.__index = Layout
@@ -133,6 +136,38 @@ function M.read_tr16(ptr, idx)
   for i = 5, #t do if t:sub(i, i) == "," then e = t:sub(5, i - 1); break end end
   if e ~= "f16" and e ~= "bf16" then error("std.lds.read_tr16: needs a ptr<f16|bf16,lds>, got " .. t) end
   return jitkc.intrinsic("llvm.amdgcn.ds.read.tr16.b64.v4" .. e, "vec<" .. e .. ",4>", ptr:at(idx))
+end
+
+-- ---- shifted window ------------------------------------------------------------------------
+
+-- read_shifted(ptr, dword_base, nd, shift, align): the nd dwords that start `shift` bytes (0-3: a jkl
+-- number or a device i32) past dword `dword_base` of the LDS array `ptr` (element type of 1, 2 or 4 bytes;
+-- dword_base counts 4-byte words from ptr). Returns vec<i32,nd> (i32 when nd is 1). One load of nd + 1
+-- dwords at `align` bytes (default 4), then one v_alignbyte per dword; shift 0 as a jkl number loads nd
+-- dwords and needs no alignbyte. The load instruction follows `align`: pass what the layout guarantees for
+-- dword_base (kb/gpu/cdna-common.md, LDS layout).
+local SHIFT_BYTES = {i8 = 1, i16 = 2, f16 = 2, bf16 = 2, i32 = 4, f32 = 4}
+
+function M.read_shifted(ptr, dword_base, nd, shift, align)
+  local t = ptr:type()
+  local e
+  for i = 5, #t do if t:sub(i, i) == "," then e = t:sub(5, i - 1); break end end
+  local per = 4 // (SHIFT_BYTES[e] or error("std.lds.read_shifted: needs an LDS array of 1-, 2- or 4-byte elements, got " .. t))
+  local function load(n)
+    local m = n * per
+    local v = ptr:load(dword_base * per, m == 1 and e or ("vec<" .. e .. "," .. m .. ">"), align or 4)
+    local want = n == 1 and "i32" or ("vec<i32," .. n .. ">")
+    if v:type() ~= want then v = v:bitcast(want) end
+    return v
+  end
+  if shift == 0 then return load(nd) end
+  local w = load(nd + 1)
+  local sh = type(shift) == "number" and jitkc.const("i32", shift) or shift
+  local function at(i) return jitkc.intrinsic("llvm.amdgcn.alignbyte", "i32", w:extract(i + 1), w:extract(i), sh) end
+  if nd == 1 then return at(0) end
+  local r = jitkc.splat(jitkc.const("i32", 0), nd)
+  for i = 0, nd - 1 do r = r:insert(i, at(i)) end
+  return r
 end
 
 -- ---- arena -----------------------------------------------------------------------------------

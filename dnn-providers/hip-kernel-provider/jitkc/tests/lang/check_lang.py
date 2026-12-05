@@ -222,6 +222,25 @@ for t, pk in (
         (n_pk, n_fma, j if j.get("ok") is not True else ""),
     )
 
+# --- std.lds.read_shifted: 3 dwords and 2 v_alignbyte; at 4-byte alignment ds_read2_b32 + ds_read_b32, at 8
+# ds_read_b64 + ds_read_b32 (the caller's alignment sets the width)
+for c, want in (
+    ("lds_shift4", {"ds_read2_b32": 1, "ds_read_b32": 1}),
+    ("lds_shift8", {"ds_read_b64": 1, "ds_read_b32": 1}),
+):
+    j, f = case(c, "gfx942", emit="isa")
+    ops = [
+        l.split()[0]
+        for l in f.get("s", "").splitlines()
+        if l.strip().startswith(("ds_read", "v_alignbyte"))
+    ]
+    got = {o: ops.count(o) for o in set(ops) if o.startswith("ds_read")}
+    check(
+        "std.lds.read_shifted: %s reads %s" % (c, ", ".join(sorted(want))),
+        j.get("ok") is True and got == want and ops.count("v_alignbyte_b32") == 2,
+        (ops, j if j.get("ok") is not True else ""),
+    )
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,

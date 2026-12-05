@@ -10,6 +10,8 @@
 #   slots 16-17 lds arena: two phases overlaying the same bytes, each written and read back
 #   slots 18-19 copy.plan "regs": a padded 8 x 64 f16 tile staged and read back; slot 19 (CDNA) "dma"
 #   slots 20-21 grid.xcd_remap is a permutation; grid.grouped tile ids are a permutation
+#   slots 22-25 lds.read_shifted: a 16-bit window at an odd element (shift 2, both dwords), at an even one
+#               (shift 0), and with a per-lane device shift
 kernel: std_test_layout
 language: jkl
 code:
@@ -28,6 +30,7 @@ code:
   local tileL = LT:alloc("f16")
   local LD = lds.layout{rows = 2, cols = 2 * WS}
   local dmaL = LD:alloc("f16")
+  local shL = jitkc.lds("f16", 2 * WS + 8)
 
   -- index
   local K = (x[0] & 7) + 2                       -- uniform device dims
@@ -93,3 +96,18 @@ code:
   jitkc.barrier()
   U:put(20, sp[tid]:ne(0), jitkc.const("i1", 1))
   U:put(21, sp[64 + tid]:ne(0), jitkc.const("i1", 1))
+
+  -- lds.read_shifted over f16 halves h(i) (finite bit patterns), read back as packed dwords
+  local function h(i) return (i * 40503 + 17) & 0x3BFF end
+  shL[tid] = h(tid):cast("i16"):bitcast("f16")
+  shL[tid + WS] = h(tid + WS):cast("i16"):bitcast("f16")
+  jitkc.if_(tid:lt(8), function() shL[tid + 2 * WS] = h(tid + 2 * WS):cast("i16"):bitcast("f16") end)
+  jitkc.barrier("lds")
+  local d0 = tid % (WS - 2)
+  local function pair(e) return h(e) | (h(e + 1) << 16) end
+  local w = lds.read_shifted(shL, d0, 2, 2)
+  U:put(22, w:extract(0), pair(2 * d0 + 1))
+  U:put(23, w:extract(1), pair(2 * d0 + 3))
+  U:put(24, lds.read_shifted(shL, d0, 2, 0, 4):extract(1), pair(2 * d0 + 2))
+  local sh = (tid & 1) * 2
+  U:put(25, lds.read_shifted(shL, d0, 2, sh):extract(0), pair(2 * d0 + (tid & 1)))
