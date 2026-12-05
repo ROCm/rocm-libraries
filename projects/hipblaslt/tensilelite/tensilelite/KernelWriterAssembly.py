@@ -23379,6 +23379,10 @@ class KernelWriterAssembly(KernelWriter):
 
     isGlc, isSlc, isNT, scope, th, nv = decodeNonTemporal(
         self.states.asmCaps, kernel["NonTemporal%s"%tc], _temporalHint(kernel, tc), _nonVolatile(kernel, tc))
+    # A Gate read narrower than StoreVectorWidth (edge branches) cannot cover a cache line per
+    # request, so `nt` would only evict a line before its next read.
+    if tc == 'Gate' and gwvw < kernel["StoreVectorWidth"]:
+      isNT = False
 
     soffset = 0
     if tc == 'E':
