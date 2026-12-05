@@ -30,7 +30,7 @@ ProblemType:
   GateResidualDataTypeList: []
   Gradient: false
   GroupedGemm: false
-  HighPrecisionAccumulate: true
+  HighPrecisionAccumulate: false
   Index0: 0
   Index01A: 0
   Index01B: 1
