@@ -221,10 +221,10 @@ def main(argv=None) -> int:
         records = read_rocke_catalog(op, arch)
         if excludes:
             listed = {r["label"] for r in records}
-            stale = sorted(set(excludes) - listed)
-            if stale:
+            unknown = sorted(set(excludes) - listed)
+            if unknown:
                 print(
-                    f"{excludes_path}: exclude(s) not in the {op} catalog: {stale}",
+                    f"{excludes_path}: exclude(s) not in the {op} catalog: {unknown}",
                     file=sys.stderr,
                 )
                 return 1

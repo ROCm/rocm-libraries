@@ -201,6 +201,29 @@ def test_check_mode_compares_every_operation(tmp_path, capsys):
     assert "unsupported" not in err
 
 
+def test_check_mode_keeps_a_stale_list_when_a_later_op_has_excludes(
+    tmp_path, monkeypatch, capsys
+):
+    # The later operation's lists are written with the same excludes, so only the earlier
+    # operation's list is stale.
+    bwd_label = next(r["label"] for r in tool.read_rocke_catalog("bwd", "gfx950"))
+    monkeypatch.setattr(
+        tool, "read_excludes", lambda p: {bwd_label: "test"} if "bwd" in str(p) else {}
+    )
+    out = tmp_path / "configs"
+    out.mkdir()
+    ops = ["--op", "infer", "--op", "bwd"]
+    assert tool.main(["--rocke-root", str(_ROCKE), *ops, "--output-dir", str(out)]) == 0
+    path = out / tool.INSTANCE_LIST.format(arch="gfx950", op="infer", dtype="fp16")
+    path.write_text(path.read_text().replace("block_size", "blocksize", 1))
+    rc = tool.main(
+        ["--rocke-root", str(_ROCKE), *ops, "--output-dir", str(out), "--check"]
+    )
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    assert path.name in err
+
+
 def test_a_failing_operation_leaves_every_list_unwritten(tmp_path, monkeypatch, capsys):
     out = tmp_path / "configs"
     out.mkdir()
