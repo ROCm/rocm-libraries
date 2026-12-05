@@ -80,6 +80,10 @@ ninja tile_example_gdpa_fwd        # the example (and the instances, tile_gdpa_f
 `-DGDPA_FWD_INSTANCE_FILTER=<fnmatch pattern>` restricts the generated instances
 (e.g. `*_bf16_group_*`; `|` between alternatives).
 
+`script/smoke_test_fwd.sh`, run from the CK root or the build directory, checks the example
+against its CPU reference over the q-loop, the K/V-resident kernel and every fused-norm
+combination; CI runs it on gfx1250 under `RUN_CK_TILE_GDPA_TESTS`.
+
 ## Usage
 
 ```
