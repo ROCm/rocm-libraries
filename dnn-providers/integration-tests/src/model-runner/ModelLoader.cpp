@@ -707,6 +707,17 @@ void readShapeGroups(Model& model,
         {
             throw std::runtime_error(groupWhere + ": another group has the same values");
         }
+        if(const YamlNode* tier = entry.find("min_tier"); tier != nullptr)
+        {
+            const std::string& name = tier->asScalar(groupWhere + ".min_tier");
+            const auto at = std::find(TIER_NAMES.begin(), TIER_NAMES.end(), name);
+            if(at == TIER_NAMES.end())
+            {
+                throw std::runtime_error(groupWhere + ": min_tier " + name
+                                         + " is not quick, standard, comprehensive or full");
+            }
+            group.minTier = static_cast<std::size_t>(at - TIER_NAMES.begin());
+        }
         model.shapeGroups.push_back(std::move(group));
     }
 }

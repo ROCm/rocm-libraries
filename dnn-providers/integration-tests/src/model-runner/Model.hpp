@@ -76,6 +76,8 @@ struct ShapeGroup
 {
     std::string id;
     std::vector<std::pair<int, int>> values;
+    // The first tier, as an index into TIER_NAMES, whose list can hold the group's cases.
+    std::size_t minTier = 0;
 };
 
 // Which cases a run keeps: the real-model ones (shape group cases and pins with real_model), the

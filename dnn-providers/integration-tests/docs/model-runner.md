@@ -38,6 +38,9 @@ These optional `model.yaml` keys are for the shapes generator:
 - `shape_groups: {file: <file>, pair_with: {<axis id>: [<value id>, ...], ...}}`: groups of fixed
   shape axis values in `<file>`, one `- {id: <id>, values: {<axis id>: <value id>, ...}}` per line.
   The shapes generator gives each group with each `pair_with` value, and with no other shape value.
+  An entry may carry `min_tier: <quick|standard|comprehensive|full>`: the group's cases are left
+  out of the tiers below it and come in from that tier on, so they are in every higher tier too.
+  Without it the group's cases come in at any tier whose cost limit admits them.
 
 ## Running
 

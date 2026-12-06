@@ -2717,6 +2717,96 @@ TEST(TestModelRunnerShapesGenerator, AllModeIsTheDefaultAndRealGivesOnlyGroupCas
     }
 }
 
+namespace
+{
+
+std::string groupsWithMinTier(const std::string& group, const std::string& minTier)
+{
+    std::string groups = GROUPS;
+    const std::string entry = "- {id: " + group + ",";
+    const std::size_t at = groups.find(entry);
+    EXPECT_NE(at, std::string::npos);
+    const std::size_t end = groups.find("}}\n", at);
+    groups.replace(end, 3, "}, min_tier: " + minTier + "}\n");
+    return groups;
+}
+
+std::vector<std::size_t> tiersOfGroup(const mr::Model& model, const ShapesRun& run, const char* id)
+{
+    std::vector<std::size_t> tiers;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        if(groupOf(model, run.cases[p]) == id)
+        {
+            tiers.push_back(run.tiers[p]);
+        }
+    }
+    return tiers;
+}
+
+} // namespace
+
+TEST(TestModelRunnerShapesGenerator, MinTierKeepsAGroupOutOfTheLowerTiers)
+{
+    const mr::Model plain = groupsModel(groupsModelText());
+    const mr::Case base = plain.baseCase();
+    const ShapesRun before = runShapes(plain, base, std::nullopt, mr::ShapesMode::Real);
+    const std::vector<std::size_t> plainTiers = tiersOfGroup(plain, before, "g-many");
+    ASSERT_FALSE(plainTiers.empty());
+    ASSERT_EQ(plainTiers.front(), 0u);
+
+    const mr::Model gated = groupsModel(groupsModelText(), groupsWithMinTier("g-many", "standard"));
+    ASSERT_EQ(gated.shapeGroups[0].minTier, 1u);
+    EXPECT_EQ(gated.shapeGroups[1].minTier, 0u);
+    const ShapesRun after = runShapes(gated, base, std::nullopt, mr::ShapesMode::Real);
+    const std::vector<std::size_t> gatedTiers = tiersOfGroup(gated, after, "g-many");
+    ASSERT_FALSE(gatedTiers.empty());
+    EXPECT_GE(gatedTiers.front(), 1u);
+    EXPECT_FALSE(tiersOfGroup(gated, after, "g-few").empty());
+    EXPECT_EQ(after.cases.size(), before.cases.size());
+
+    const mr::Model last = groupsModel(groupsModelText(), groupsWithMinTier("g-many", "full"));
+    const ShapesRun full = runShapes(last, base, std::nullopt, mr::ShapesMode::Real);
+    for(const std::size_t t : tiersOfGroup(last, full, "g-many"))
+    {
+        EXPECT_EQ(t, 3u);
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, GroupsWithoutMinTierListWhatTheyDidBefore)
+{
+    const mr::Model plain = groupsModel(groupsModelText());
+    const mr::Case base = plain.baseCase();
+    const mr::Model quick
+        = groupsModel(groupsModelText(),
+                      "- {id: g-many, values: {heads: many, layout: bshd}, min_tier: quick}\n"
+                      "- {id: g-few, values: {heads: few, layout: bhsd}, min_tier: quick}\n"
+                      "- {id: g-one, values: {heads: one, layout: bsdh}, min_tier: quick}\n");
+    for(const mr::ShapesMode mode :
+        {mr::ShapesMode::All, mr::ShapesMode::Real, mr::ShapesMode::Synthetic})
+    {
+        const ShapesRun expected = runShapes(plain, base, std::nullopt, mode);
+        const ShapesRun actual = runShapes(quick, base, std::nullopt, mode);
+        EXPECT_EQ(actual.cases, expected.cases);
+        EXPECT_EQ(actual.tiers, expected.tiers);
+        EXPECT_EQ(actual.phases, expected.phases);
+    }
+}
+
+TEST(TestModelRunnerShapes, UnknownMinTierIsRejected)
+{
+    const auto withTier = [](const std::string& tier) {
+        return errorOf([&] {
+            groupsModel(groupsModelText(),
+                        "- {id: g, values: {heads: one, layout: bsdh}, min_tier: " + tier + "}\n");
+        });
+    };
+    EXPECT_THAT(
+        withTier("nightly"),
+        HasSubstr("group g: min_tier nightly is not quick, standard, comprehensive or full"));
+    EXPECT_EQ(withTier("comprehensive"), "no error");
+}
+
 TEST(TestModelRunnerShapesGenerator, RealListDoesNotDependOnTheSeed)
 {
     const mr::Model model = groupsModel(groupsModelText());

@@ -901,6 +901,10 @@ private:
         for(; s.groupCursor < s.groupCases.size(); ++s.groupCursor)
         {
             GroupCase& item = s.groupCases[s.groupCursor];
+            if(_model.shapeGroups[item.group].minTier > t)
+            {
+                continue;
+            }
             Case c;
             bool grow = false;
             std::int64_t cost = 0;
@@ -928,6 +932,10 @@ private:
             std::size_t over = 0;
             for(const GroupCase& item : s.groupCases)
             {
+                if(_model.shapeGroups[item.group].minTier > t)
+                {
+                    continue;
+                }
                 items += item.items.size();
                 covered += item.step.ceiling > 0 ? item.items.size() : 0;
                 over += item.step.ceiling == 0 && item.step.minCost > _model.costLimits[t]
