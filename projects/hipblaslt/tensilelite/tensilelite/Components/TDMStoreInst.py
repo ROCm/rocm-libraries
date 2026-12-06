@@ -239,7 +239,7 @@ def tdmStoreWorkspaceBypassReason(state):
   workspace, and D still goes through the block: a workspace never makes TDMStoreInst reject a solution, a static
   GlobalSplitU > 1 MultipleBuffer one included. The cases and their technical reasons:
 
-  - No workspace: a GlobalSplitU=1 or DataParallel kernel writes none, so only D goes through the block.
+  - No workspace: a DataParallel kernel writes none, so only D goes through the block.
   - SingleBuffer and AtomicDest add the GSU slices atomically, and the TDM has no atomic store (its instructions are
     TENSOR_LOAD_TO_LDS, TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP).
   - MultipleBufferSingleKernel: the workgroup that reduces a tile reads its slots back right after the other workgroups
@@ -271,6 +271,10 @@ def tdmStoreWorkspaceBypassReason(state):
   and the occupancy guard weigh it for the whole kernel: where it does not fit, or lowers the workgroups the LDS lets a
   CU hold, the MB store keeps buffer_store too.
 
+  The static GlobalSplitU does not decide either. GlobalSplitU is not in the kernel name, and a GlobalSplitU=1 kernel
+  holds the GSU>1 pass of the GlobalSplitU=-1 kernel of its name, which a split-K setting reaches at run time, so it
+  takes the workspace as that kernel does and kernels of one name emit the same code.
+
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
   tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
   does not fit in LDS even unpadded, or lowers the workgroups the LDS lets a CU hold, which leaves D staged alone, so
@@ -287,8 +291,6 @@ def tdmStoreWorkspaceBypassReason(state):
              "GlobalSplitUAlgorithm MultipleBuffer and without AdaptiveGemmGSUA"
     if state["CompactLoopStore"]:
       return "a StreamK kernel with CompactLoopStore stores its partial tiles in a runtime loop"
-  elif state["GlobalSplitU"] != -1 and state["GlobalSplitU"] <= 1:
-    return "a GlobalSplitU=1 kernel writes no workspace"
   elif state["GlobalSplitUAlgorithm"] in ("SingleBuffer", "AtomicDest"):
     return "GlobalSplitUAlgorithm %s adds the GSU slices atomically, and the TDM has no atomic store" \
       % state["GlobalSplitUAlgorithm"]

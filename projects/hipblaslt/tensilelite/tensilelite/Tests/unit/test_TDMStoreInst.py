@@ -672,6 +672,11 @@ def _emit_asm(gfx1250_iim, assembler, mi=None, **overrides):
   return emit_asm(gfx1250_iim, assembler, _params(gfx1250_iim, mi, **overrides))
 
 
+# SingleBuffer adds the GSU>1 partials atomically and keeps them on buffer_store, so the TDM blocks and the staged tile
+# of its kernel are D's alone; a MultipleBuffer kernel, at any GlobalSplitU, also stages its workspace tile.
+_D_ONLY = {"GlobalSplitUAlgorithm": "SingleBuffer"}
+
+
 # The store blocks of a GlobalSplitU=1 kernel are labelled by write path: GSU1 stores D directly,
 # MB copies the GSU>1 partials to the workspace and OptNLL_MB is the store of the optimized NLL.
 _LABEL = re.compile(r"^label_GW_B(\d)_FD0_VW(\d+)_(\w+?)_(Then|NonEdge):")
@@ -735,8 +740,10 @@ _TDM_TDMINST = [(False, 3)] + [(True, tdmInst) for tdmInst in (0, 3)]
 def test_emitted_paths_of_the_switch(gp_gfx1250, gfx1250_iim, assembler, capsys, tdm, tdmInst, sourceSwap):
   """With the switch off every block of the store-width cascade keeps its buffer_store. With it on, each beta of the
   direct store is one TDM block of the store vector width in place of the NonEdge, EdgeN and EdgeM blocks, which
-  reads C from the staged tile, so no buffer_store of D is left; the GSU>1 copy of the partials keeps its cascade and
-  buffer_store. The block drains tensor_load_to_lds before it reuses the main-loop LDS only when A or B is a TDM load."""
+  reads C from the staged tile, so no buffer_store of D is left. The GSU>1 copy of the partials, which a GlobalSplitU=1
+  kernel holds like the GlobalSplitU=-1 kernel of its name, keeps its cascade and buffer_store with the switch off and
+  is one TDM block of the workspace with it on. The block drains tensor_load_to_lds before it reuses the main-loop LDS
+  only when A or B is a TDM load."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, TDMInst=tdmInst, SourceSwap=sourceSwap)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["StoreVectorWidth"] == 8
@@ -750,8 +757,12 @@ def test_emitted_paths_of_the_switch(gp_gfx1250, gfx1250_iim, assembler, capsys,
       assert sorted(direct["then"], reverse=True) == cascade and not direct["tdm"], (beta, direct)
       assert direct["nonEdge"] and not direct["nonEdgeTdm"] and direct["nonEdgeBuffer"], (beta, direct)
   partials = stores[("MB", "0")]
-  assert sorted(partials["then"], reverse=True) == cascade and partials["nonEdge"] and not partials["tdm"]
-  assert not partials["nonEdgeTdm"]
+  if tdm:
+    assert sol.get("_TDMStoreWorkspace") and partials["then"] == partials["tdm"] == [8], partials
+    assert not partials["nonEdge"] and not partials["stores"], partials
+  else:
+    assert sorted(partials["then"], reverse=True) == cascade and partials["nonEdge"] and not partials["tdm"]
+    assert not partials["nonEdgeTdm"]
   if tdm:
     block = _tdmBlock(asm, "1", 8)
     assert not re.search(r"^\s*buffer_load\S* [^\n]*s\[sgprSrdC:", block, re.M)
@@ -775,14 +786,15 @@ def test_optnll_store_goes_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assemb
 
 
 def test_turning_it_on_collapses_only_the_direct_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """In a kernel without MultipleBufferSingleKernel, TDMStoreInst replaces the store-width cascade of each beta of the
+  """In a kernel whose GSU>1 partials keep buffer_store (SingleBuffer adds them atomically), TDMStoreInst replaces the
+  store-width cascade of each beta of the
   direct store with one TDM block: the NonEdge, EdgeN and EdgeM blocks, their labels and the edge checks that branch
   to them go, and the block keeps the Then label of the store vector width, like the OptNLL store, so it never checks
   the alignment of the columns. Every other global-write label, and every branch to one, stays as in the
   switched-off kernel: the GSU>1 partials keep their cascade and the OptNLL store its block."""
   asms = {}
   for tdm in (False, True):
-    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, **_D_ONLY)
     assert sol.get("Valid"), capsys.readouterr().out
     asms[tdm] = asm
   assert _withoutDirectCascade(asms[True], 8) == _withoutDirectCascade(asms[False], 8)
@@ -942,7 +954,7 @@ def test_one_byte_d_stages_with_ds_store_b8_at_vw1(gp_gfx1250, gfx1250_iim, asse
   VGPR, where readInput's byte load puts it. bf8 and int8 D stage and read back their 1-byte elements the same way."""
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=tdm,
-                       StoreVectorWidth=1, ProblemType={"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8",
+                       StoreVectorWidth=1, **_D_ONLY, ProblemType={"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8",
                                                        "DestDataType": "F8", "ComputeDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
   assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"]
@@ -1151,8 +1163,8 @@ def test_e_kernel_tdm_blocks_keep_the_masked_side_effects(gp_gfx1250, gfx1250_ii
   and keeps the E stores of the switched-off block; an edge TDM block is that edge block, with its vector width, its masks
   and its C loads, so no element outside D reaches E or the epilogue."""
   tdm = 1
-  _, base = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=False, ProblemType=_AUX_E, **_AUX_E_SOLUTION)
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, ProblemType=_AUX_E, **_AUX_E_SOLUTION)
+  _, base = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=False, ProblemType=_AUX_E, **_AUX_E_SOLUTION, **_D_ONLY)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, ProblemType=_AUX_E, **_AUX_E_SOLUTION, **_D_ONLY)
   assert base and sol.get("Valid"), capsys.readouterr().out
   ref, blocks = _storeBlocks(base), _storeBlocks(asm)
   tdm = {k: v for k, v in blocks.items() if any(l.startswith("tensor_store_from_lds ") for l in v)}
@@ -1270,7 +1282,7 @@ def test_mt1_not_a_multiple_of_the_waves(gp_gfx1250, gfx1250_iim, assembler, cap
   tdm_store yamls."""
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 1, 3, 8, 1], TDMStoreInst=tdm,
-                       WorkGroup=[16, 16, 4], DepthU=128)
+                       WorkGroup=[16, 16, 4], DepthU=128, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   waves = sol["NumThreads"] // sol["WavefrontSize"]
   assert sol["MacroTile1"] % waves
@@ -1725,7 +1737,7 @@ def test_store_vector_width_1_stores_one_tdm_block(gp_gfx1250, gfx1250_iim, asse
   and keeps the rest of the global write. With bias and ScaleAlphaVec the vectors keep LDS offset 0."""
   kernels = {}
   for tdm in (False, True):
-    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, StoreVectorWidth=1,
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, StoreVectorWidth=1, **_D_ONLY,
                          **({"ProblemType": {"UseBias": 1, "UseScaleAlphaVec": 1}} if vectors else {}))
     assert sol.get("Valid"), capsys.readouterr().out
     assert sol["StoreVectorWidth"] == 1
@@ -1757,13 +1769,13 @@ def _descriptorTile0(lines):
   return tile0
 
 
-@pytest.mark.parametrize("policy", [{}, dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
+@pytest.mark.parametrize("policy", [dict(_D_ONLY), dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
 def test_pad_lays_out_the_staged_tile_at_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys, policy):
   """With the pad it derives a bf16 kernel stages D and reads C back at a pitch of MacroTile0 + pad elements: the
   thread's base and every wave's LDS address at that pitch, every element below 64 KiB at DS offset
   (column * pitch + row) * 2, every descriptor of D and C with tile0 the pitch and tensor_dim0 at most MT0, so that the
   pad rows lie outside the tensor, and the staged tile pitch x MacroTile1 x 2 bytes in LDS, for MT256x256 at
-  GlobalSplitU 1 and MT128x128 with data-parallel StreamK 3."""
+  GlobalSplitU 1, whose SingleBuffer partials keep buffer_store, and MT128x128 with data-parallel StreamK 3."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   pad = sol["_TDMStoreLdsPad"]
@@ -1809,7 +1821,7 @@ def test_pad_steps_the_compact_loop_store_by_the_padded_pitch(gp_gfx1250, gfx125
       if unpadded:
         patch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
       sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, ProblemType=_AUX_E,
-                           **dict(_AUX_E_SOLUTION, CompactLoopStore=True))
+                           **dict(_AUX_E_SOLUTION, CompactLoopStore=True, **_D_ONLY))
     assert sol.get("Valid") and sol["CompactLoopStore"], capsys.readouterr().out
     code = [_code(line) for line in asm.splitlines() if "next iteration's rows of the staged tile" in line]
     assert code, "no TDM block loops more than once"
@@ -1833,7 +1845,7 @@ def test_no_pad_keeps_the_unpadded_tile(gp_gfx1250, gfx1250_iim, assembler, caps
   solution = importlib.import_module("tensilelite.SolutionStructs.Solution")
   if not swap:
     monkeypatch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["_TDMStoreLdsPad"] == 0
   tile0 = _descriptorTile0(asm.splitlines())
@@ -1846,7 +1858,7 @@ def test_source_swap_0_derives_8_bytes_per_column(gp_gfx1250, gfx1250_iim, assem
   """The bf16 kernel without SourceSwap derives a pad of 4 elements, 8 bytes per column, which the solution keeps:
   every descriptor of D and C has tile0 MacroTile0 + 4 and clamps tensor_dim0 to MacroTile0, and the kernel name
   carries no pad token."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["_TDMStoreLdsPad"] == 4 and tdmStorePitch(sol) == sol["MacroTile0"] + 4
   tile0 = _descriptorTile0(asm.splitlines())
@@ -1865,7 +1877,7 @@ def test_vector_width_b_selects_the_derived_pad(gp_gfx1250, gfx1250_iim, assembl
   with SourceSwap it derives 0 at every VectorWidthB. Every descriptor of D and C has tile0 MacroTile0 + pad, and the
   kernel name carries no pad token."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, VectorWidthA=1, VectorWidthB=vwb,
-                       StoreVectorWidth=svw)
+                       StoreVectorWidth=svw, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["VectorWidthB"] == vwb and sol["StoreVectorWidth"] == svw and sol["_TDMStoreLdsPad"] == pad
   tile0 = _descriptorTile0(asm.splitlines())
@@ -2255,9 +2267,9 @@ def test_one_byte_d_has_no_size_terms(gp_gfx1250, gfx1250_iim, assembler, capsys
   the staged tile by bpe. bf16 D, the control, has each of them."""
   if dest == "fp8":
     sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=True,
-                         StoreVectorWidth=1, ProblemType=_FP8_D)
+                         StoreVectorWidth=1, ProblemType=_FP8_D, **_D_ONLY)
   else:
-    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   lines = asm.splitlines()
   # The TDM loads of A and B set data_size too, so only the lines that open each descriptor of the block are read.
