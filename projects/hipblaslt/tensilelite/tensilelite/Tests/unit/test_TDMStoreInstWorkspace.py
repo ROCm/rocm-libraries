@@ -85,7 +85,6 @@ _MBSK = "the MultipleBufferSingleKernel slots keep buffer_store, whose read-back
   (dict(_STREAMK, AdaptiveGemmGSUA=1), _STREAMK_COPY),
   (dict(_STREAMK, CompactLoopStore=True),
    "a StreamK kernel with CompactLoopStore stores its partial tiles in a runtime loop"),
-  ({"GlobalSplitU": 1}, "a GlobalSplitU=1 kernel writes no workspace"),
   ({"GlobalSplitUAlgorithm": "SingleBuffer"}, _ATOMIC % "SingleBuffer"),
   ({"GlobalSplitUAlgorithm": "AtomicDest"}, _ATOMIC % "AtomicDest"),
   ({"GlobalSplitUAlgorithm": "MultipleBufferSingleKernel"}, _MBSK),
@@ -172,6 +171,35 @@ def test_a_complex_double_workspace_goes_through_one_tdm_block(gp_gfx1250, gfx12
   workspace = _stores(asm)[("MB", "0")]
   assert len(workspace["then"]) == 1 and workspace["tdm"] == workspace["then"], workspace
   assert not workspace["nonEdge"] and not workspace["buffer"], workspace
+
+
+@pytest.mark.parametrize("gsu", [1, 2, -1])
+def test_the_static_gsu_does_not_decide_the_workspace(gsu):
+  """GlobalSplitU is not in the kernel name, so the workspace decision cannot depend on it: a MultipleBuffer kernel takes
+  the workspace at a static GlobalSplitU of 1 as at 2 or -1."""
+  assert tdmStoreWorkspaceBypassReason(_inst(GlobalSplitU=gsu)) is None
+
+
+# The random token some labels carry, which differs between two emissions of one kernel.
+_RANDOM_LABEL = re.compile(r"(label_\w*?)_[0-9A-Za-z]{16}(?=(_\d+)?(:|\s|$))")
+
+
+@pytest.mark.parametrize("config", ["bf16", "complex_double"])
+def test_kernels_of_one_name_emit_one_code_at_every_static_gsu(gp_gfx1250, gfx1250_iim, assembler, capsys, config):
+  """A GlobalSplitU=1 kernel and the GlobalSplitU=-1 kernel of the same configuration share a kernel name, since
+  GlobalSplitU is not in it, and both hold the GSU>1 pass. They emit the same assembly apart from the random tokens of
+  some labels, with the workspace store of that pass as one TDM block."""
+  def kernel(gsu):
+    if config == "bf16":
+      return _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=gsu, GlobalSplitUAlgorithm="MultipleBuffer")
+    return emit_asm(gfx1250_iim, assembler, _fp64_params(TDMStoreInst=True, StoreVectorWidth=1, GlobalSplitU=gsu,
+                                                         GlobalSplitUAlgorithm="MultipleBuffer", ProblemType=_ZGEMM))
+  (one, oneAsm), (dyn, dynAsm) = kernel(1), kernel(-1)
+  assert one.get("Valid") and dyn.get("Valid"), capsys.readouterr().out
+  assert one.get("_TDMStoreWorkspace") and dyn.get("_TDMStoreWorkspace")
+  assert _RANDOM_LABEL.sub(r"\1_RND", oneAsm) == _RANDOM_LABEL.sub(r"\1_RND", dynAsm)
+  workspace = _stores(oneAsm)[("MB", "0")]
+  assert len(workspace["then"]) == 1 and workspace["tdm"] == workspace["then"], workspace
 
 
 @pytest.mark.parametrize("svw", [1, 2, 4, 8, 16])
