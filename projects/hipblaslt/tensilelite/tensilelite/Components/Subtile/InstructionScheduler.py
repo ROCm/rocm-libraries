@@ -18,6 +18,10 @@ from rocisa.instruction import SWaitCnt, SBarrier, MFMAInstruction, MXMFMAInstru
     CommonInstruction, SMemLoadInstruction, SNop, VXorB32
 
 
+class SchedulingError(RuntimeError):
+    """Raised when a placement constraint cannot be satisfied."""
+
+
 class _SlotPlacer:
     """Generic slot placement engine for interleaving instructions between MFMAs.
 
@@ -252,7 +256,7 @@ class _SlotPlacer:
         insert m0 setup between them.
 
         endLimits maps moduleId -> maximum slot (inclusive).  When a module
-        has an entry, its slot is capped at that value.  Raises RuntimeError
+        has an entry, its slot is capped at that value.  Raises SchedulingError
         if the constraint cannot be satisfied (the caller guarantees the
         window exists via BALANCE_MIN_LEAD_MFMAS).
 
@@ -286,9 +290,9 @@ class _SlotPlacer:
                 if pos is None or (maxSlot is not None and pos > maxSlot):
                     pos = self._forceSlot(mid, limit, False, maxSlot=maxSlot)
                 if pos is None or (maxSlot is not None and pos > maxSlot):
-                    raise RuntimeError(
+                    raise SchedulingError(
                         f"balanced LR (module {mid}) cannot be placed within "
-                        f"maxMfmaRank (slot cap {maxSlot})")
+                        f"consumerMfmaRank slot cap {maxSlot}")
                 self.place(pos, item, reverse=False)
                 limit = pos + 1
                 idx += 1
@@ -2175,37 +2179,39 @@ def _scheduleHalfDisjointCell(
         if rounded < placer.totalSlots - spi:
             opened = rounded
     if reads:
-        # endLimits: cap the slot of any LR with a maxMfmaRank constraint.
-        # maxMfmaRank is the logical consumer rank (MFMA-interval units); the
-        # slot cap is (maxMfmaRank - minGapDsReadToWait) * spi - 1 so the
-        # paired WaitLROp fires before the consumer MFMA.
+        # endLimits: cap the slot of any LR with a consumerMfmaRank constraint.
+        # consumerMfmaRank is the logical consumer MFMA rank (interval units);
+        # the slot cap is (consumerMfmaRank - minGapDsReadToWait) * spi - 1 so
+        # the paired WaitLROp fires before the consumer MFMA.
         # Also cap by totalSlots - 1 - minGapDsReadToWait * spi to ensure the
         # paired WaitLROp can fit within this cell's range.  When the consumer
         # MFMA is in a later cell, the two formulas give the same effective cap
         # so the read issues early enough for its wait to stay in this cell.
         cap_for_wait = (len(mfmas) - 1) * spi - 1 - minGapDsReadToWait * spi
+        # endLimits keys must be list indices (not moduleId): placePath's
+        # endLimits.get(mid) matches the mid values in the reads list, which
+        # are list indices.  After module filtering, moduleId != list index.
         endLimits = {
-            em.moduleId: min(
-                (em.maxMfmaRank - minGapDsReadToWait) * spi - 1,
+            i: min(
+                (em.consumerMfmaRank - minGapDsReadToWait) * spi - 1,
                 cap_for_wait)
-            for em in emittedModules
-            if getattr(em, 'maxMfmaRank', None) is not None
+            for i, em in enumerate(emittedModules)
+            if getattr(em, 'consumerMfmaRank', None) is not None
         }
         if endLimits:
             # Constrained reads (those with an endLimits cap) must be placed
-            # first so they get priority for the tight constrained slot window
-            # before unconstrained reads fill those intervals.  Also hoist the
-            # item immediately following a constrained mid (the paired WaitLROp)
-            # so that it stays adjacent to the read it waits for.
-            constrained, rest, take_next = [], [], False
+            # first so they get priority for the tight constrained slot window.
+            # Also hoist any item whose before-link points to a constrained mid
+            # (the paired WaitLROp) so it travels with the constrained read.
+            # before-link values are moduleId (not list index), so collect
+            # constrained moduleIds separately for the before-link check.
+            constrained_moduleids = {emittedModules[i].moduleId for i in endLimits}
+            constrained, rest = [], []
             for item in reads:
                 mid = item[0]
-                if mid in endLimits:
+                before_link = getattr(emittedModules[mid], 'before', None)
+                if mid in endLimits or before_link in constrained_moduleids:
                     constrained.append(item)
-                    take_next = True
-                elif take_next:
-                    constrained.append(item)
-                    take_next = False
                 else:
                     rest.append(item)
             reads = constrained + rest
@@ -3007,6 +3013,9 @@ def _scheduleHalfDisjointHalf(
             end -= 1
         return end
 
+    has_balanced_lr_constraint = any(
+        getattr(modules[mid], 'consumerMfmaRank', None) is not None
+        for mid in range(len(modules)))
     eligible = [
         interval for interval in range(firstInterval, tailFrom(firstInterval))
         if interval not in seams and not shadowReads[interval] and not any(
@@ -3024,22 +3033,26 @@ def _scheduleHalfDisjointHalf(
                 max(floor, -(-opened // spi)) for floor in _crossCellReadFloors(
                     readPaths[c], mfmas, starts[c], ends[c], firstInterval,
                     scaleModules)]
-    # Hoist reads with a maxMfmaRank constraint to the front of each cell's
-    # read list so their placement limit stays below the cap.  The balanced
-    # path is [constrained_ds_read, paired_WaitLROp]; both items travel
-    # together.  All reads in cell 0 share the same floor value, so moving
-    # them does not change how groups (and therefore plan) are computed.
+    # Hoist reads with a consumerMfmaRank constraint to the front of each
+    # cell's read list so their placement limit stays below the cap.  The
+    # balanced path is [constrained_ds_read, paired_WaitLROp]; both items
+    # travel together (identified via before-link, not positional adjacency).
+    # All reads in cell 0 share the same floor value, so moving them does not
+    # change how groups (and therefore plan) are computed.
     for _c in range(len(cells)):
         _constrained = [
             i for i, (mid, _) in enumerate(readPaths[_c])
-            if getattr(modules[mid], 'maxMfmaRank', None) is not None]
+            if getattr(modules[mid], 'consumerMfmaRank', None) is not None]
         if not _constrained:
             continue
-        _to_move: set = set()
-        for _i in _constrained:
-            _to_move.add(_i)
-            if _i + 1 < len(readPaths[_c]):
-                _to_move.add(_i + 1)
+        _constrained_local_ids = {modules[readPaths[_c][_i][0]].moduleId
+                                   for _i in _constrained}
+        _to_move: set = set(_constrained)
+        for _j, (mid, _) in enumerate(readPaths[_c]):
+            if _j not in _to_move:
+                before_local = getattr(modules[mid], 'before', None)
+                if before_local in _constrained_local_ids:
+                    _to_move.add(_j)
         _pairs = sorted(_to_move)
         _front = [(readPaths[_c][i], floors[_c][i]) for i in _pairs]
         _rest = [(readPaths[_c][i], floors[_c][i]) for i in range(len(readPaths[_c]))
@@ -3047,6 +3060,16 @@ def _scheduleHalfDisjointHalf(
         _ordered = _front + _rest
         readPaths[_c] = [item for item, _ in _ordered]
         floors[_c] = [f for _, f in _ordered]
+
+    # When balanced LR constraints exist but no half-opening barrier is in
+    # syncItems, drop the first eligible interval from the memory plan.
+    # The former phantom barrier at slot 0 made interval 0 ineligible (a
+    # barrier excludes an interval); this replicates that gap-assignment
+    # behaviour without injecting a spurious instruction.  The C1
+    # half-opening barrier satisfies checkMainLoopLdsOverwrites.
+    if has_balanced_lr_constraint and not any(
+            _isBarrier(inst) for _, inst in syncItems):
+        eligible = eligible[1:]
 
     nearFence = {
         gap for fence in seams if crossCellReads
@@ -3065,40 +3088,23 @@ def _scheduleHalfDisjointHalf(
     plan = _halfMemoryPlan(eligible, groups, len(bundles),
                            evenLoads=crossCellReads)
 
-    # endLimits: cap the slot of any read with a maxMfmaRank constraint.
+    # endLimits: cap the slot of any read with a consumerMfmaRank constraint.
     # As in _scheduleHalfDisjointCell, also cap by the cell-0 window's last
     # slot minus the gap so the paired WaitLROp fits within that window.
     # When the consumer MFMA is in a later cell the window term is tighter and
     # keeps both the read and its wait inside cell 0.
     cell0_window_upper = (ends[0] - 1) * spi - 1
     cap_for_wait_half = cell0_window_upper - minGapDsReadToWait * spi
-    endLimits = {
-        mid: min(
-            (modules[mid].maxMfmaRank - minGapDsReadToWait) * spi - 1,
-            cap_for_wait_half)
-        for mid in range(len(modules))
-        if getattr(modules[mid], 'maxMfmaRank', None) is not None
-    }
-
-    # When balanced LR constraints exist but no half-opening barrier is in
-    # syncItems, force-place a phantom s_barrier at slot 0 (interval 0, after
-    # MFMA 0). After the prefix's wait_lr(lgkm0), this barrier fires for all
-    # wavefronts once they have drained their own LDS reads, allowing the
-    # subsequent buffer_loads to safely overwrite LDS.
-    # This replicates the barrier that deferBalancedCurrentCellWait used to
-    # insert, satisfying checkMainLoopLdsOverwrites.
-    # Using placer.place() (not placePath) keeps `opened` at its current value
-    # so the reads layout is not shifted — slot 0 is simply unavailable and
-    # placeReads starts at slot 1 for the first constrained read.
-    if endLimits and not any(_isBarrier(inst) for _, inst in syncItems):
-        _phantom_mid = len(modules)
-        _phantom_inst = SBarrier(comment="balanced LR fence")
-        cellOf[_phantom_mid] = 0
-        placer._firstPos.append(None)
-        placer._lastPos.append(None)
-        placer._prevInPath.append(-1)
-        placer._nextInPath.append(-1)
-        placer.place(0, (_phantom_mid, _phantom_inst))
+    if cap_for_wait_half < 0:
+        endLimits = {}
+    else:
+        endLimits = {
+            mid: min(
+                (modules[mid].consumerMfmaRank - minGapDsReadToWait) * spi - 1,
+                cap_for_wait_half)
+            for mid in range(len(modules))
+            if getattr(modules[mid], 'consumerMfmaRank', None) is not None
+        }
 
     def placeReads(c, targets):
         """One cell's read path from its floor on, inside its own cell
@@ -3129,9 +3135,9 @@ def _scheduleHalfDisjointHalf(
                 pos = placer._forceSlot(mid, max(limit, cellOpen[c]), False,
                                         maxSlot=maxSlot)
             if pos is None or (maxSlot is not None and pos > maxSlot):
-                raise RuntimeError(
+                raise SchedulingError(
                     f"balanced LR (module {mid}) cannot be placed within "
-                    f"maxMfmaRank (slot cap {maxSlot})")
+                    f"consumerMfmaRank slot cap {maxSlot}")
             placer.place(pos, (mid, inst))
             limit = pos + 1
         rules.earliestWaitCntPos = savedWait

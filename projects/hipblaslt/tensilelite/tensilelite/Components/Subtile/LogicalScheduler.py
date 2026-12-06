@@ -985,10 +985,12 @@ class EmittedModule:
     instructionMetadata: list = field(default_factory=list)
     before: Optional[int] = None   # moduleId that must complete before this module
     source: Optional[Emittable] = None
-    # When set, the instruction scheduler restricts this module's slot to
-    # slot < maxMfmaRank * spi.  Used to enforce that the balanced current-cell
-    # LR issues early enough for its paired drain to fire before the consumer MFMA.
-    maxMfmaRank: Optional[int] = None
+    # Consumer MFMA rank (MFMA-interval units) for the balanced current-cell LR.
+    # When set, the instruction scheduler derives slot cap
+    # (consumerMfmaRank - minGapDsReadToWait) * spi - 1 and restricts this
+    # module's placement to slot <= cap, ensuring the paired drain fires before
+    # the consumer MFMA.
+    consumerMfmaRank: Optional[int] = None
 
     @property
     def opType(self) -> str:
@@ -1131,7 +1133,7 @@ class LogicalScheduler:
         self._halfLoadHalf: Optional[Dict[Tuple[str, int], int]] = None
         # The balanced current-cell LRPlacement and its consumer MFMA rank.
         # Set by _balance_half_disjoint_reads; used by emit() to build a
-        # standalone regularPath with maxMfmaRank constraint.
+        # standalone regularPath with consumerMfmaRank constraint.
         self._balanced_lr_placement: Optional['LRPlacement'] = None
         self._balanced_lr_consumer_rank: Optional[int] = None
 
@@ -1338,7 +1340,7 @@ class LogicalScheduler:
         # Keep the balanced LR in partition 0's slot 0 so assign_vgpr_tiles
         # (Pass.VGPR_TILES) assigns its vgpr_tile_map.  emit() will skip it
         # from the preMfma chain and emit it as a standalone regularPath with
-        # a maxMfmaRank constraint instead.
+        # a consumerMfmaRank constraint instead.
         partitions[0][0].lrs.insert(0, balanced)
         self._balanced_lr_placement = balanced
         self._balanced_lr_consumer_rank = ts * nB
@@ -4029,7 +4031,7 @@ class LogicalScheduler:
                     # The balanced current-cell LR is kept in slot.lrs so
                     # assign_vgpr_tiles can populate its vgpr_tile_map, but it
                     # must NOT enter the preMfma chain.  It is emitted below as
-                    # a standalone regularPath with a maxMfmaRank constraint.
+                    # a standalone regularPath with a consumerMfmaRank constraint.
                     if lr is self._balanced_lr_placement:
                         continue
                     placements.append(lr)
@@ -4113,8 +4115,8 @@ class LogicalScheduler:
                         setBefore(curId, prevId)
 
                 # Change C: emit the balanced current-cell LR as a standalone
-                # 2-node regularPath.  The maxMfmaRank field encodes the
-                # consumer rank so the instruction scheduler can enforce the
+                # 2-node regularPath (lr → wait_lr).  consumerMfmaRank encodes
+                # the consumer rank so the instruction scheduler enforces the
                 # upper slot bound via endLimits (see _scheduleHalfDisjointCell).
                 # This path is not in the MFMA's before-chain, so
                 # extractPathsFromBeforeDeps classifies it as a regularPath;
@@ -4124,7 +4126,7 @@ class LogicalScheduler:
                 if (pi == 0 and si == 0
                         and self._balanced_lr_placement is not None):
                     balanced_lr_id = add(self._balanced_lr_placement)
-                    emitted[balanced_lr_id].maxMfmaRank = (
+                    emitted[balanced_lr_id].consumerMfmaRank = (
                         self._balanced_lr_consumer_rank)
                     paired_wait_id = add(WaitLROp())
                     emitted[paired_wait_id].before = balanced_lr_id
@@ -5694,6 +5696,11 @@ class LogicalScheduler:
         minGapDsReadToWait = (_MIN_MFMA_GAP_DS_READ_TO_WAIT_GFX1250
                               if isGfx1250
                               else _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT)
+        if self._balanced_lr_placement is not None:
+            assert BALANCE_MIN_LEAD_MFMAS >= minGapDsReadToWait + 2, (
+                f"balanced LR placement window requires BALANCE_MIN_LEAD_MFMAS >= "
+                f"minGapDsReadToWait + 2 = {minGapDsReadToWait + 2}, but "
+                f"BALANCE_MIN_LEAD_MFMAS={BALANCE_MIN_LEAD_MFMAS}")
 
         module = Module(label)
         self._regionLabels.add(label)
