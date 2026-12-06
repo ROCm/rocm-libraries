@@ -4,8 +4,32 @@
       {
         "cases": [
           "s1_1d_i64_n2c16_bf16_cf_clamp",
-          "s1_2d_i16x16_n2c16_fp16_cl_relu6",
           "s1_2d_i16x16_n2c16_fp32_cf_relu"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "s1_2d_i16x16_n2c16_fp16_cl_relu6"
         ],
         "support": {
           "gfx1030": [
@@ -65,6 +89,9 @@
             "linux"
           ],
           "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
             "linux"
           ],
           "gfx90a": [
