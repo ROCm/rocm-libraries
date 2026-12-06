@@ -178,7 +178,7 @@ pack-coverage engine adds its entry there on its branch.
   coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
   context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
   filter, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`) and rank
-  (`2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
+  (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
   less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS norms by
   rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`); batchnorm by
   rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
@@ -202,9 +202,28 @@ pack-coverage engine adds its entry there on its branch.
   and v2's filter cap of 32, which 11 is inside), so the declarations are their one definition.
   Larger real layers -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections,
   wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide
-  convolution -- come from archetypes only. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is an
-  archetype one row high. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no convolution
-  engine serves fp8 or int8.
+  convolution -- come from archetypes only. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no
+  convolution engine serves fp8 or int8.
+- A convolution problem is also drawn across the forms its graph can take beyond the geometry,
+  each weighted toward the form every engine serves so it splits a combination's budget rather
+  than multiplying it, and each with a `model_shape_defaults` entry so a shape file without the
+  column still loads:
+  - `spatial` `1d`: rank-3 `[N, C, W]` tensors, the 1-D graph hipDNN takes. The same layer one
+    row high (the form cuDNN and MIOpen take a 1-D convolution in) stays a `2d` problem.
+  - `padding` `asymmetric`: one more pad after, on each axis whose total stays at most "same"
+    (TensorFlow's SAME at stride 2 or with an even filter); at least one axis is asymmetric.
+  - `conv_mode` `CONVOLUTION`: the flipped filter.
+  - `compute` `half`: fp16 accumulate, fp16 operands only.
+  - `storage` `channel_slice` (the activations are channel slices of buffers twice as wide)
+    and `filter_other_layout` (the filter in the other layout from the activations).
+  - `conv_bias_activation` `fusion` `bias` and `scale_bias` (drawn with `mode` `NONE`) and
+    `scale_bias_activation` beside `bias_activation` and `activation` (scale and bias
+    per-channel), and `mode` `RELU6`, `LEAKY_RELU`, `GELU_APPROX_TANH_FWD`, `SOFTPLUS_FWD` and
+    `ABS` beside the six unparameterised activations.
+
+  MIOpen and the AOT engines decline asymmetric padding, `CONVOLUTION` and `half` compute, and
+  MIOpen's fused builder all but its two shapes and the ReLU family: a corpus they draw files
+  those combinations empty, as it does any combination the engine does not serve.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
   `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
   then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its

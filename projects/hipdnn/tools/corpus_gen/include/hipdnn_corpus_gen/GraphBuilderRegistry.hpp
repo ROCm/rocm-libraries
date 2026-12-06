@@ -806,6 +806,77 @@ inline std::string applySdpaBackwardForm(const ArgumentResolution& resolved,
     return applySdpaCommonForm(resolved, builder, form, options, operands);
 }
 
+/// The mode a convolution declares as `convMode`, a FlatBuffers ConvMode name; absent is
+/// CROSS_CORRELATION, what every framework means by a convolution. nullopt for UNSET or a name
+/// the schema does not have.
+inline std::optional<hipdnn_flatbuffers_sdk::data_objects::ConvMode>
+    convMode(const ArgumentResolution& resolved)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
+    auto mode = ConvMode::CROSS_CORRELATION;
+    if(!resolveEnum(
+           resolved, "convMode", hipdnn_flatbuffers_sdk::data_objects::EnumNamesConvMode(), mode)
+       || mode == ConvMode::UNSET)
+    {
+        return std::nullopt;
+    }
+    return mode;
+}
+
+/// A fused convolution's activation: a PointwiseMode name read like any pointwise node's, or
+/// one of the parameterised activations networks use, spelled as one name because the corpus
+/// draws them as one choice: RELU6 (RELU_FWD clipped to [0, 6], MobileNetV2) and LEAKY_RELU
+/// (RELU_FWD with a 0.1 slope below zero, YOLO).
+inline bool convActivation(const ArgumentResolution& resolved,
+                           hipdnn_flatbuffers_sdk::data_objects::PointwiseMode& mode,
+                           builders::PointwiseScalars& scalars,
+                           std::string& error)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+    const auto declared = enumName(resolved, "mode");
+    if(declared == "RELU6")
+    {
+        mode = PointwiseMode::RELU_FWD;
+        scalars.reluLowerClip = 0.0F;
+        scalars.reluUpperClip = 6.0F;
+        return true;
+    }
+    if(declared == "LEAKY_RELU")
+    {
+        mode = PointwiseMode::RELU_FWD;
+        scalars.reluLowerClipSlope = 0.1F;
+        return true;
+    }
+    return pointwiseModeAndScalars(resolved, mode, scalars, error);
+}
+
+/// The stages a fused convolution's `fusion` names, in graph order after the convolution.
+struct ConvFusionStages
+{
+    bool scale = false;
+    bool bias = false;
+    bool activation = false;
+};
+
+/// The stages @p fusion names; absent is bias_activation, the one shape there was before the
+/// others. nullopt for a name not listed here.
+inline std::optional<ConvFusionStages> convFusionStages(const std::string& fusion)
+{
+    static const std::map<std::string, ConvFusionStages> s_stages{
+        {"bias_activation", {false, true, true}},
+        {"activation", {false, false, true}},
+        {"bias", {false, true, false}},
+        {"scale_bias", {true, true, false}},
+        {"scale_bias_activation", {true, true, true}},
+    };
+    const auto found = s_stages.find(fusion.empty() ? "bias_activation" : fusion);
+    if(found == s_stages.end())
+    {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
 } // namespace detail
 
 /// One adapter: resolved arguments in, serialized graph out.
@@ -837,16 +908,17 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                          "yStrides, prePadding, postPadding, convStrides, convDilation, "
                          "dataType"};
              }
+             const auto mode = detail::convMode(resolved);
+             if(!mode.has_value())
+             {
+                 return {{},
+                         "convolutionForward: convMode must be CROSS_CORRELATION or CONVOLUTION"};
+             }
              return {builders::convolutionForward(
                          detail::tensorFrom(1, "x", *x, *xs, *type),
                          detail::tensorFrom(2, "w", *w, *ws, *type),
                          detail::tensorFrom(3, "y", *y, *ys, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
+                         builders::ConvGeometry{*pre, *post, *stride, *dil, *mode},
                          detail::graphTypesFrom(resolved, *type)),
                      ""};
          }},
@@ -870,36 +942,56 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              {
                  return {{}, "convolutionBiasActivation needs the convolutionForward arguments"};
              }
-             auto activation = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-             builders::PointwiseScalars unused;
-             std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, activation, unused, error))
+             const auto mode = detail::convMode(resolved);
+             if(!mode.has_value())
              {
-                 return {{}, error};
+                 return {{},
+                         "convolutionBiasActivation: convMode must be CROSS_CORRELATION or "
+                         "CONVOLUTION"};
              }
-             // `fusion` names the graph's shape: conv -> bias -> activation, or conv ->
-             // activation. Only the first reads the bias tensor.
-             std::optional<builders::TensorSpec> bias;
-             if(detail::enumName(resolved, "fusion") != "activation")
+             // `fusion` names the stages after the convolution (detail::convFusionStages);
+             // only the stages it names read their argument.
+             const auto stages = detail::convFusionStages(detail::enumName(resolved, "fusion"));
+             if(!stages.has_value())
              {
-                 bias = detail::tensorRole(resolved, 3, "bias", *type);
-                 if(!bias.has_value())
+                 return {{},
+                         "convolutionBiasActivation: fusion must be bias_activation, activation, "
+                         "bias, scale_bias or scale_bias_activation"};
+             }
+             builders::ConvEpilogue epilogue;
+             if(stages->activation)
+             {
+                 auto activation = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
+                 std::string error;
+                 if(!detail::convActivation(
+                        resolved, activation, epilogue.activationScalars, error))
+                 {
+                     return {{}, error};
+                 }
+                 epilogue.activation = activation;
+             }
+             if(stages->bias)
+             {
+                 epilogue.bias = detail::tensorRole(resolved, 3, "bias", *type);
+                 if(!epilogue.bias.has_value())
                  {
                      return {{}, "convolutionBiasActivation with a bias needs biasDims/Strides"};
+                 }
+             }
+             if(stages->scale)
+             {
+                 epilogue.scale = detail::tensorRole(resolved, 5, "scale", *type);
+                 if(!epilogue.scale.has_value())
+                 {
+                     return {{}, "convolutionBiasActivation with a scale needs scaleDims/Strides"};
                  }
              }
              return {builders::convolutionBiasActivation(
                          detail::tensorFrom(1, "x", *x, *xs, *type),
                          detail::tensorFrom(2, "w", *w, *ws, *type),
-                         bias,
                          detail::tensorFrom(4, "y", *y, *ys, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
-                         activation,
+                         builders::ConvGeometry{*pre, *post, *stride, *dil, *mode},
+                         epilogue,
                          detail::graphTypesFrom(resolved, *type)),
                      ""};
          }},
@@ -1016,16 +1108,18 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                          "dxDims/dxStrides, prePadding, postPadding, convStrides, "
                          "convDilation, dataType"};
              }
+             const auto mode = detail::convMode(resolved);
+             if(!mode.has_value())
+             {
+                 return {{},
+                         "convolutionBackwardData: convMode must be CROSS_CORRELATION or "
+                         "CONVOLUTION"};
+             }
              return {builders::convolutionBackwardData(
                          detail::tensorFrom(1, "dy", *dy, *dys, *type),
                          detail::tensorFrom(2, "w", *w, *ws, *type),
                          detail::tensorFrom(3, "dx", *dx, *dxs, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
+                         builders::ConvGeometry{*pre, *post, *stride, *dil, *mode},
                          detail::graphTypesFrom(resolved, *type)),
                      ""};
          }},
@@ -1052,16 +1146,18 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                          "dwDims/dwStrides, prePadding, postPadding, convStrides, "
                          "convDilation, dataType"};
              }
+             const auto mode = detail::convMode(resolved);
+             if(!mode.has_value())
+             {
+                 return {{},
+                         "convolutionBackwardWeights: convMode must be CROSS_CORRELATION or "
+                         "CONVOLUTION"};
+             }
              return {builders::convolutionBackwardWeights(
                          detail::tensorFrom(1, "x", *x, *xs, *type),
                          detail::tensorFrom(2, "dy", *dy, *dys, *type),
                          detail::tensorFrom(3, "dw", *dw, *dws, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
+                         builders::ConvGeometry{*pre, *post, *stride, *dil, *mode},
                          detail::graphTypesFrom(resolved, *type)),
                      ""};
          }},

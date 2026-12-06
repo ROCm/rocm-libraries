@@ -21,6 +21,7 @@
 #include <climits>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -183,26 +184,45 @@ TEST(TestCorpusRealism, TheAnchoredShapesAreTheRealisticOnes)
     // Ensures the realism comes from the archetype and neighbourhood draws, not luck.
     const auto metadata = shippedConvolution();
     ExplorationRequest request;
+    // Weighted values (asymmetric padding, a sliced layout, half compute) split one unweighted
+    // combination's budget (detail::firstPassTargets) rather than repeating it, so the draws
+    // are judged per unweighted combination, the unit the budget is set for: a weighted slice
+    // of a dozen draws takes a run of a few archetypes, too few to judge alone.
     request.pointsPerCombination = 200;
     request.seed = 14;
 
     const auto corpus = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING);
 
+    std::map<std::string, std::pair<size_t, size_t>> byUnweighted; // anchored, realistic
     for(const auto& combination : corpus.combinations)
     {
+        ProblemPoint unweighted;
+        for(const auto& [name, value] : combination.categorical)
+        {
+            const auto* parameter = metadata.find(name);
+            if(parameter == nullptr || parameter->weights.empty())
+            {
+                unweighted[name] = value;
+            }
+        }
         const auto anchored
             = static_cast<size_t>(combination.fromArchetypes + combination.fromNeighbourhood);
-        size_t realistic = 0;
+        auto& tally = byUnweighted[detail::describe(unweighted)];
         for(size_t i = 0; i < anchored && i < combination.problems.size(); ++i)
         {
-            realistic += looksLikeALayer(combination.problems[i]) ? 1 : 0;
+            ++tally.first;
+            tally.second += looksLikeALayer(combination.problems[i]) ? 1 : 0;
         }
-        if(anchored == 0)
+    }
+    for(const auto& [unweighted, tally] : byUnweighted)
+    {
+        if(tally.first == 0)
         {
             continue;
         }
-        EXPECT_GT(static_cast<double>(realistic) / static_cast<double>(anchored), 0.9)
-            << detail::describe(combination.categorical) << ": anchored draws are not realistic";
+        EXPECT_GT(static_cast<double>(tally.second) / static_cast<double>(tally.first), 0.9)
+            << unweighted << ": anchored draws are not realistic (" << tally.second << " of "
+            << tally.first << ")";
     }
 }
 

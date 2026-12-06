@@ -127,6 +127,18 @@ struct ConvGeometry
     fb::ConvMode mode = fb::ConvMode::CROSS_CORRELATION;
 };
 
+/// Mode-specific pointwise scalars, written only when set: a present value changes the
+/// operation (a relu_upper_clip of 0 makes ReLU a clamp to [0, 0]).
+struct PointwiseScalars
+{
+    flatbuffers::Optional<float> reluLowerClip = flatbuffers::nullopt;
+    flatbuffers::Optional<float> reluUpperClip = flatbuffers::nullopt;
+    flatbuffers::Optional<float> reluLowerClipSlope = flatbuffers::nullopt;
+    flatbuffers::Optional<float> swishBeta = flatbuffers::nullopt;
+    flatbuffers::Optional<float> eluAlpha = flatbuffers::nullopt;
+    flatbuffers::Optional<float> softplusBeta = flatbuffers::nullopt;
+};
+
 /// @brief Forward convolution.
 ///
 /// No group count: the frontend derives it as `x.dims[1] / w.dims[1]`, so a depthwise
@@ -160,29 +172,55 @@ inline GraphBytes convolutionForward(const TensorSpec& x,
     return detail::finish(builder, "conv_fwd", types, tensors, nodes);
 }
 
-/// @brief Convolution, optional bias add, activation: the fusion MIOpen runs as one plan.
+/// The pointwise chain a fused forward convolution ends with, in graph order: a MUL by
+/// @ref scale, an ADD of @ref bias, then @ref activation. Any of them may be absent, but not
+/// all three: a convolution with no epilogue is convolutionForward's graph.
+struct ConvEpilogue
+{
+    std::optional<TensorSpec> scale;
+    std::optional<TensorSpec> bias;
+    std::optional<fb::PointwiseMode> activation;
+    PointwiseScalars activationScalars;
+};
+
+/// @brief Convolution followed by its epilogue (@ref ConvEpilogue), as one graph.
 ///
-/// Three nodes with @p bias (conv -> ADD -> activation), two without. Intermediates are
-/// virtual fp32; conv and activation compute in fp32 and the bias add in the bias type, as
-/// MIOpen's ConvFwdBiasActiv builder requires.
+/// conv -> [MUL scale] -> [ADD bias] -> [activation], each stage reading the one before it and
+/// the last writing @p y. Intermediates are virtual fp32. The convolution computes in the
+/// graph's compute type, each binary node in its operand's type and the activation in fp32:
+/// with a FLOAT compute type, conv -> ADD -> activation is the graph MIOpen's
+/// ConvFwdBiasActiv builder accepts. Tensors are written x, w, conv_out, y, then each operand
+/// with the intermediate after it, so a bias-and-activation graph serializes as it did before
+/// the other stages existed. Empty bytes when @p epilogue has no stage.
 inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
                                             const TensorSpec& w,
-                                            const std::optional<TensorSpec>& bias,
                                             const TensorSpec& y,
                                             const ConvGeometry& geometry,
-                                            fb::PointwiseMode activation,
+                                            const ConvEpilogue& epilogue,
                                             const GraphTypes& types)
 {
     constexpr int64_t CONV_OUT_UID = 101;
     constexpr int64_t BIAS_OUT_UID = 102;
-    TensorSpec convOut = y;
-    convOut.uid = CONV_OUT_UID;
-    convOut.name = "conv_out";
-    convOut.dataType = fb::DataType::FLOAT;
-    convOut.isVirtual = true;
-    TensorSpec biasOut = convOut;
-    biasOut.uid = BIAS_OUT_UID;
-    biasOut.name = "bias_out";
+    constexpr int64_t SCALE_OUT_UID = 103;
+    const bool activation = epilogue.activation.has_value();
+    if(!epilogue.scale.has_value() && !epilogue.bias.has_value() && !activation)
+    {
+        return {};
+    }
+    const auto intermediate = [&y](int64_t uid, const char* name) {
+        TensorSpec spec = y;
+        spec.uid = uid;
+        spec.name = name;
+        spec.dataType = fb::DataType::FLOAT;
+        spec.isVirtual = true;
+        return spec;
+    };
+    // A stage with nothing after it writes y; every earlier output is virtual.
+    const bool scaleLast = !epilogue.bias.has_value() && !activation;
+    const bool biasLast = !activation;
+    const TensorSpec convOut = intermediate(CONV_OUT_UID, "conv_out");
+    const TensorSpec scaleOut = scaleLast ? y : intermediate(SCALE_OUT_UID, "scale_out");
+    const TensorSpec biasOut = biasLast ? y : intermediate(BIAS_OUT_UID, "bias_out");
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{
@@ -190,10 +228,21 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
         detail::addTensor(builder, w),
         detail::addTensor(builder, convOut),
         detail::addTensor(builder, y)};
-    if(bias.has_value())
+    if(epilogue.scale.has_value())
     {
-        tensors.push_back(detail::addTensor(builder, *bias));
-        tensors.push_back(detail::addTensor(builder, biasOut));
+        tensors.push_back(detail::addTensor(builder, *epilogue.scale));
+        if(!scaleLast)
+        {
+            tensors.push_back(detail::addTensor(builder, scaleOut));
+        }
+    }
+    if(epilogue.bias.has_value())
+    {
+        tensors.push_back(detail::addTensor(builder, *epilogue.bias));
+        if(!biasLast)
+        {
+            tensors.push_back(detail::addTensor(builder, biasOut));
+        }
     }
 
     std::vector<flatbuffers::Offset<fb::Node>> nodes;
@@ -208,41 +257,61 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
                                                                geometry.mode);
     nodes.push_back(fb::CreateNodeDirect(builder,
                                          "conv_fwd",
-                                         fb::DataType::FLOAT,
+                                         types.compute,
                                          fb::NodeAttributes::ConvolutionFwdAttributes,
                                          conv.Union()));
-    int64_t activationIn = convOut.uid;
-    if(bias.has_value())
+    int64_t next = convOut.uid;
+    const auto binary = [&](fb::PointwiseMode mode,
+                            const TensorSpec& operand,
+                            const TensorSpec& out,
+                            const char* name) {
+        const auto attributes = fb::CreatePointwiseAttributes(builder,
+                                                              mode,
+                                                              flatbuffers::nullopt,
+                                                              flatbuffers::nullopt,
+                                                              flatbuffers::nullopt,
+                                                              flatbuffers::nullopt, // axis
+                                                              next,
+                                                              operand.uid,
+                                                              flatbuffers::nullopt, // in_2
+                                                              out.uid);
+        nodes.push_back(fb::CreateNodeDirect(builder,
+                                             name,
+                                             operand.dataType,
+                                             fb::NodeAttributes::PointwiseAttributes,
+                                             attributes.Union()));
+        next = out.uid;
+    };
+    if(epilogue.scale.has_value())
     {
-        const auto add = fb::CreatePointwiseAttributes(builder,
-                                                       fb::PointwiseMode::ADD,
-                                                       flatbuffers::nullopt,
-                                                       flatbuffers::nullopt,
-                                                       flatbuffers::nullopt,
-                                                       flatbuffers::nullopt, // axis
-                                                       convOut.uid,
-                                                       bias->uid,
-                                                       flatbuffers::nullopt, // in_2
-                                                       biasOut.uid);
-        nodes.push_back(fb::CreateNodeDirect(
-            builder, "bias", bias->dataType, fb::NodeAttributes::PointwiseAttributes, add.Union()));
-        activationIn = biasOut.uid;
+        binary(fb::PointwiseMode::MUL, *epilogue.scale, scaleOut, "scale");
     }
-    const auto activate = fb::CreatePointwiseAttributes(builder,
-                                                        activation,
-                                                        flatbuffers::nullopt,
-                                                        flatbuffers::nullopt,
-                                                        flatbuffers::nullopt,
-                                                        flatbuffers::nullopt, // axis
-                                                        activationIn,
-                                                        flatbuffers::nullopt, // in_1
-                                                        flatbuffers::nullopt, // in_2
-                                                        y.uid);
-    nodes.push_back(fb::CreateNodeDirect(builder,
-                                         "activation",
-                                         fb::DataType::FLOAT,
-                                         fb::NodeAttributes::PointwiseAttributes,
-                                         activate.Union()));
+    if(epilogue.bias.has_value())
+    {
+        binary(fb::PointwiseMode::ADD, *epilogue.bias, biasOut, "bias");
+    }
+    if(activation)
+    {
+        const auto& scalars = epilogue.activationScalars;
+        const auto activate = fb::CreatePointwiseAttributes(builder,
+                                                            *epilogue.activation,
+                                                            scalars.reluLowerClip,
+                                                            scalars.reluUpperClip,
+                                                            scalars.reluLowerClipSlope,
+                                                            flatbuffers::nullopt, // axis
+                                                            next,
+                                                            flatbuffers::nullopt, // in_1
+                                                            flatbuffers::nullopt, // in_2
+                                                            y.uid,
+                                                            scalars.swishBeta,
+                                                            scalars.eluAlpha,
+                                                            scalars.softplusBeta);
+        nodes.push_back(fb::CreateNodeDirect(builder,
+                                             "activation",
+                                             fb::DataType::FLOAT,
+                                             fb::NodeAttributes::PointwiseAttributes,
+                                             activate.Union()));
+    }
     return detail::finish(builder, "conv_bias_activation", types, tensors, nodes);
 }
 
@@ -471,18 +540,6 @@ inline GraphBytes blockScaledMatmul(const TensorSpec& a,
         builder, "matmul", fb::DataType::FLOAT, fb::NodeAttributes::MatmulAttributes, mm.Union()));
     return detail::finish(builder, "block_scaled_matmul", types, tensors, nodes);
 }
-
-/// Mode-specific pointwise scalars, written only when set: a present value changes the
-/// operation (a relu_upper_clip of 0 makes ReLU a clamp to [0, 0]).
-struct PointwiseScalars
-{
-    flatbuffers::Optional<float> reluLowerClip = flatbuffers::nullopt;
-    flatbuffers::Optional<float> reluUpperClip = flatbuffers::nullopt;
-    flatbuffers::Optional<float> reluLowerClipSlope = flatbuffers::nullopt;
-    flatbuffers::Optional<float> swishBeta = flatbuffers::nullopt;
-    flatbuffers::Optional<float> eluAlpha = flatbuffers::nullopt;
-    flatbuffers::Optional<float> softplusBeta = flatbuffers::nullopt;
-};
 
 /// @brief Binary elementwise pointwise.
 ///
