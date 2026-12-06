@@ -864,6 +864,9 @@ class DirectConv16cSpec:
 # (and their C++ builders) keep in 32 bits must not exceed it.
 I32_MAX = (1 << 31) - 1
 
+# HIP's cap on the y and z grid axes.
+GRID_YZ_MAX = 65535
+
 
 def channel_totals_reason(p: "DirectConvProblem") -> Optional[str]:
     """Why ``p``'s channel totals (``groups * cpg``, ``groups * kpg``) do not
@@ -14515,6 +14518,11 @@ def is_valid_depthwise_spatial_spec(
         return False, f"groups={p.groups} == wave_size: no W positions per wave"
     if spec.block_h < 0:
         return False, f"block_h must be >= 0 (got {spec.block_h})"
+    # bz = image * row tiles + row tile (direct_launch_geometry): a small
+    # block_h on a large N * Ho would launch past the z cap.
+    grid_z = p.N * (ceil_div(p.Ho, spec.block_h) if spec.block_h else 1)
+    if grid_z > GRID_YZ_MAX:
+        return False, f"grid z {grid_z} > {GRID_YZ_MAX} (N * row tiles)"
     return True, "ok"
 
 
@@ -14732,7 +14740,12 @@ def build_direct_depthwise_spatial(
             ho_row_j = b.div(abs_row(p_flush_rv), c_stride_rv)
             store_ok = b.land(q_ok, should_flush)
             if BH:
-                # The last row tile may run past Ho.
+                # The row tile's stores: a window flushes only once its start
+                # p_flush_rv is >= 0 (flush_ge), so a window that began above
+                # y_base (a partial sum) is never stored; j_valid keeps
+                # p_flush_rv <= (BH - 1) * stride, the local row below BH, and
+                # masks the n_groups * KH - n_iters overshoot. The last row
+                # tile may still run past Ho.
                 store_ok = b.land(store_ok, b.cmp_lt(ho_row_j, params["p_Ho"]))
 
             acc_val = new_accs[P_FLUSH_j]  # STATIC index

@@ -306,6 +306,23 @@ _SPATIAL_SHAPES: List[_Shape] = [
     ),
 ]
 
+# Row tiles of DirectDepthwiseSpatialSpec: (shape, block_h). A tile past the
+# first starts its stream at y_base, so its first KH - 1 steps finish windows
+# that began above it and must not store; the last tile runs past Ho. Each
+# case leaves Ho % block_h != 0, and the strided ones have KH > stride.
+_SPATIAL_ROW_TILE_CASES: List[Tuple[_Shape, int]] = [
+    (
+        _Shape("sp_dw_k5s2_N2H37W37_g3", N=2, H=37, W=37, groups=3, cpg=1, KH=5, KW=5, PAD=2, stride=2),
+        4,
+    ),
+    (
+        _Shape("sp_dw_k7s2_N2H29W23_g9", N=2, H=29, W=23, groups=9, cpg=1, KH=7, KW=7, PAD=3, stride=2),
+        4,
+    ),
+    (_Shape("sp_dw_k3s2_N3H33W17_g8", N=3, H=33, W=17, groups=8, cpg=1, stride=2), 5),
+    (_Shape("sp_dw_k3_N3H30W30_g8", N=3, H=30, W=30, groups=8, cpg=1), 16),
+]  # fmt: skip
+
 
 # Shapes for DirectDepthwiseColSpec (cpg=kpg=1).  Geometry sweep, fp16 only --
 # the dtype axis is swept separately by _COL_DTYPE_SHAPES so a dtype failure
@@ -576,6 +593,7 @@ def _run_depthwise_one(
     shape: _Shape,
     dtype: str = "fp16",
     spatial: bool = False,
+    spatial_block_h: int = 0,
     tiled: "dict | None" = None,
     wave_size: "int | None" = None,
 ) -> Tuple[bool, str]:
@@ -583,7 +601,8 @@ def _run_depthwise_one(
 
     ``DirectDepthwiseSpec`` (one channel per lane) by default,
     ``DirectDepthwiseSpatialSpec`` (lanes split over channels and output
-    columns, groups <= wave_size) with ``spatial``, and the output-stationary
+    columns, groups <= wave_size) with ``spatial`` (row tiles of
+    ``spatial_block_h`` output rows when set), and the output-stationary
     ``DirectDepthwiseTiledSpec`` with the knobs ``tiled``. cpg = kpg = 1.
     ``wave_size`` defaults to the target's.
 
@@ -637,7 +656,10 @@ def _run_depthwise_one(
         build = build_direct_depthwise_tiled
     elif spatial:
         spec = DirectDepthwiseSpatialSpec(
-            problem=p, name=f"test_direct_sp_dw_{shape.id}", wave_size=wave_size
+            problem=p,
+            name=f"test_direct_sp_dw_{shape.id}",
+            wave_size=wave_size,
+            block_h=spatial_block_h,
         )
         ok, reason = is_valid_depthwise_spatial_spec(spec, arch=arch)
         if not ok:
@@ -922,6 +944,18 @@ class TestDirectConvCorrectness(unittest.TestCase):
         for s in _SPATIAL_SHAPES:
             with self.subTest(shape=s.id):
                 self._run_depthwise_spatial(s)
+
+    def test_depthwise_spatial_row_tiles(self):
+        for s, block_h in _SPATIAL_ROW_TILE_CASES:
+            with self.subTest(shape=s.id, block_h=block_h):
+                passed, reason = _run_depthwise_one(
+                    GPU_ARCH, s, spatial=True, spatial_block_h=block_h
+                )
+                if reason.startswith("skip"):
+                    self.skipTest(reason)
+                self.assertTrue(
+                    passed, f"FAIL {s.id} bh{block_h} on {GPU_ARCH}: {reason}"
+                )
 
     def test_depthwise_tiled(self):
         for s, knobs in _TILED_CASES:
