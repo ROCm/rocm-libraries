@@ -54,8 +54,9 @@ bool pinNamesEngine(const Pin& pin,
 // FNV-1a-64 over the model file bytes, continued over GENERATOR_VERSION as decimal text.
 std::uint64_t modelFingerprint(const std::string& modelBytes);
 
-// The bytes that the fingerprint covers: <dir>/model.yaml, then the shape group file when the
-// model names one.
+// The bytes that the fingerprint covers: <dir>/model.yaml, the shape group file when the model
+// names one, then model.graph-template.json and pins.yaml when they exist. Each file is preceded
+// by a "#file <name>" line and has every carriage return removed.
 std::string fingerprintBytes(const Model& model, const std::filesystem::path& dir);
 
 // Throws std::runtime_error when <dir>/fingerprint.txt does not hold the fingerprint of

@@ -16,7 +16,7 @@ so an edit to an installed file takes effect without a rebuild.
 |---|---|
 | `model.yaml` | Settings, their values, a usage label per value, rules, named bases, tensor shapes, tier counts |
 | `model.graph-template.json` | The graph, with `${case....}` placeholders that the runner fills |
-| `fingerprint.txt` | The hash of `model.yaml` and the generator version. The runner stops when it does not match |
+| `fingerprint.txt` | The hash of `model.yaml`, `pins.yaml`, `model.graph-template.json`, the shape group file and the generator version, with carriage returns removed. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
 | `pins.yaml` | Optional. Hand-written cases that a tier always runs |
 | `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
@@ -261,7 +261,7 @@ schema_exclusions:
   - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
 ```
 
-Then write the new fingerprint to `fingerprint.txt`.
+Then write the new fingerprint to `fingerprint.txt`. It covers the model, its pins, its graph template and its shape groups.
 
 ## CTest
 
@@ -290,7 +290,7 @@ The engine tests need `HIPDNN_ENABLE_SDPA=ON`. `ASM_SDPA_ENGINE` also needs the 
 `asm_kernel_kpack`. `hipkernel:Gfx942AttentionDense` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
 `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` and its DVC files.
 
-After you edit `model.yaml`, write the new fingerprint to `fingerprint.txt`. The runner prints
+After you edit `model.yaml`, `pins.yaml`, `model.graph-template.json` or the shape group file, write the new fingerprint to `fingerprint.txt`. The runner prints
 the expected value when they do not match.
 
 ## Pointwise

@@ -978,14 +978,95 @@ TEST(TestModelRunnerTiers, ModelByteChangeFailsUntilFingerprintIsUpdated)
         out << bytes;
     };
     write("model.yaml", text);
-    write("fingerprint.txt", mr::toHex16(mr::modelFingerprint(text)) + "\n");
+    auto currentFingerprint = [&]() {
+        return mr::toHex16(mr::modelFingerprint(mr::fingerprintBytes(mr::loadModel(dir), dir)));
+    };
+    write("fingerprint.txt", currentFingerprint() + "\n");
     const mr::Model model = mr::loadModel(dir);
     EXPECT_NO_THROW(mr::checkFingerprint(model, dir));
 
     write("model.yaml", text + "# edited\n");
     EXPECT_THROW(mr::checkFingerprint(mr::loadModel(dir), dir), std::runtime_error);
-    write("fingerprint.txt", mr::toHex16(mr::modelFingerprint(text + "# edited\n")));
+    write("fingerprint.txt", currentFingerprint());
     EXPECT_NO_THROW(mr::checkFingerprint(mr::loadModel(dir), dir));
+}
+
+TEST(TestModelRunnerTiers, FingerprintCoversThePinsAndTheGraphTemplate)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_fp_files");
+    const std::filesystem::path dir = scratch.path();
+    auto write = [&](const std::string& name, const std::string& bytes) {
+        std::ofstream out(dir / name, std::ios::binary | std::ios::trunc);
+        out << bytes;
+    };
+    auto record = [&]() {
+        write("fingerprint.txt",
+              mr::toHex16(mr::modelFingerprint(mr::fingerprintBytes(mr::loadModel(dir), dir)))
+                  + "\n");
+    };
+    write("model.yaml", modelText());
+    record();
+    EXPECT_NO_THROW(mr::checkFingerprint(mr::loadModel(dir), dir));
+
+    write("pins.yaml", "pins: []\n");
+    EXPECT_THROW(mr::checkFingerprint(mr::loadModel(dir), dir), std::runtime_error);
+    record();
+    EXPECT_NO_THROW(mr::checkFingerprint(mr::loadModel(dir), dir));
+    write("pins.yaml", "pins: [ ]\n");
+    EXPECT_THROW(mr::checkFingerprint(mr::loadModel(dir), dir), std::runtime_error);
+    record();
+
+    write("model.graph-template.json", "{\"a\": 1}\n");
+    EXPECT_THROW(mr::checkFingerprint(mr::loadModel(dir), dir), std::runtime_error);
+    record();
+    EXPECT_NO_THROW(mr::checkFingerprint(mr::loadModel(dir), dir));
+    write("model.graph-template.json", "{\"a\": 2}\n");
+    EXPECT_THROW(mr::checkFingerprint(mr::loadModel(dir), dir), std::runtime_error);
+}
+
+TEST(TestModelRunnerTiers, FingerprintIgnoresCarriageReturns)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_fp_crlf");
+    const std::filesystem::path root = scratch.path();
+    const std::filesystem::path lf = root / "lf";
+    const std::filesystem::path crlf = root / "crlf";
+    std::filesystem::create_directories(lf);
+    std::filesystem::create_directories(crlf);
+    auto crlfOf = [](const std::string& text) {
+        std::string out;
+        for(const char c : text)
+        {
+            if(c == '\n')
+            {
+                out += '\r';
+            }
+            out += c;
+        }
+        return out;
+    };
+    const std::string yaml = modelText();
+    const std::string pins = "pins: []\n# one\n# two\n";
+    const std::string tmpl = "{\n\"a\": 1\n}\n";
+    auto write = [](const std::filesystem::path& file, const std::string& bytes) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << bytes;
+    };
+    write(lf / "model.yaml", yaml);
+    write(lf / "pins.yaml", pins);
+    write(lf / "model.graph-template.json", tmpl);
+    write(crlf / "model.yaml", crlfOf(yaml));
+    write(crlf / "pins.yaml", crlfOf(pins));
+    write(crlf / "model.graph-template.json", crlfOf(tmpl));
+    ASSERT_NE(crlfOf(yaml), yaml);
+
+    const std::string lfBytes = mr::fingerprintBytes(mr::loadModel(lf), lf);
+    EXPECT_EQ(mr::fingerprintBytes(mr::loadModel(crlf), crlf), lfBytes);
+    EXPECT_EQ(lfBytes.find('\r'), std::string::npos);
+
+    write(crlf / "pins.yaml", crlfOf(pins) + "# edited\n");
+    EXPECT_NE(mr::fingerprintBytes(mr::loadModel(crlf), crlf), lfBytes);
 }
 
 TEST(TestModelRunnerInstalledModels, QuickTierOfEveryModelHasValidCasesWithShapes)
@@ -2520,9 +2601,10 @@ TEST(TestModelRunnerTiers, FingerprintCoversTheShapeGroupFile)
     };
     write("model.yaml", text);
     write("groups.yaml", GROUPS);
-    write("fingerprint.txt", mr::toHex16(mr::modelFingerprint(text + GROUPS)) + "\n");
     const mr::Model model = mr::loadModel(dir);
-    EXPECT_EQ(mr::fingerprintBytes(model, dir), text + GROUPS);
+    write("fingerprint.txt",
+          mr::toHex16(mr::modelFingerprint(mr::fingerprintBytes(model, dir))) + "\n");
+    EXPECT_NE(mr::fingerprintBytes(model, dir).find(GROUPS), std::string::npos);
     EXPECT_NO_THROW(mr::checkFingerprint(model, dir));
 
     write("groups.yaml", std::string(GROUPS) + "# edited\n");

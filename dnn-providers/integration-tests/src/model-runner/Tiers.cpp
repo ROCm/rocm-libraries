@@ -28,6 +28,20 @@ std::size_t tierIndex(std::string_view tier, const std::string& where)
     throw std::runtime_error(where + ": unknown tier '" + std::string(tier) + "'");
 }
 
+void appendFingerprintedFile(std::string& bytes,
+                             const std::filesystem::path& dir,
+                             const std::string& name)
+{
+    bytes += "#file " + name + "\n";
+    for(const char c : detail::readFileBytes(dir / name))
+    {
+        if(c != '\r')
+        {
+            bytes += c;
+        }
+    }
+}
+
 std::string trim(const std::string& text)
 {
     const std::size_t begin = text.find_first_not_of(" \t\r\n");
@@ -185,10 +199,18 @@ std::uint64_t modelFingerprint(const std::string& modelBytes)
 
 std::string fingerprintBytes(const Model& model, const std::filesystem::path& dir)
 {
-    std::string bytes = detail::readFileBytes(dir / "model.yaml");
+    std::string bytes;
+    appendFingerprintedFile(bytes, dir, "model.yaml");
     if(!model.shapeGroupsFile.empty())
     {
-        bytes += detail::readFileBytes(dir / model.shapeGroupsFile);
+        appendFingerprintedFile(bytes, dir, model.shapeGroupsFile);
+    }
+    for(const char* optional : {"model.graph-template.json", "pins.yaml"})
+    {
+        if(std::filesystem::exists(dir / optional))
+        {
+            appendFingerprintedFile(bytes, dir, optional);
+        }
     }
     return bytes;
 }
