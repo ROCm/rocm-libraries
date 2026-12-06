@@ -282,7 +282,7 @@ class RtFilterSpec:
     operand_dtype: str = "fp16"
     vec: int = 8
     filter_rows: int = 1
-    #: Read the filter of the dgrad this forward runs as (WIP, python only):
+    #: Read the filter of the dgrad this forward runs as (WIP):
     #: ``w`` is the original ``[C][3][3][K]`` filter of a dense stride-1 dgrad
     #: (C = this pass's reduction, K its outputs) and K1 flips the taps and
     #: swaps the channel axes on the fly, so the dgrad runs as the forward over
