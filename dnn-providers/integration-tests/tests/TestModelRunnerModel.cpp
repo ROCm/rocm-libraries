@@ -950,6 +950,39 @@ TEST(TestModelRunnerTiers, PinEnginesRejectsUnrecognizedShapeOrKey)
     EXPECT_THROW(parse("{E1: {gpus: [gfx942], bogus: [linux]}}"), std::runtime_error);
 }
 
+TEST(TestModelRunnerTiers, RealModelPinsAreKeptByRealAndDroppedBySynthetic)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const std::vector<mr::Pin> pins = mr::parsePins(model,
+                                                    R"(
+pins:
+  - {id: PLAIN, tier: quick, reason: r}
+  - {id: REAL, tier: quick, reason: r, real_model: true}
+  - {id: OFF, tier: quick, reason: r, real_model: false}
+)",
+                                                    "unit");
+    ASSERT_EQ(pins.size(), 3u);
+    EXPECT_FALSE(pins[0].realModel);
+    EXPECT_TRUE(pins[1].realModel);
+    EXPECT_FALSE(pins[2].realModel);
+    auto kept = [&](mr::ShapesMode mode) {
+        std::vector<mr::Pin> copy = pins;
+        mr::keepPinsFor(copy, mode);
+        std::vector<std::string> ids;
+        for(const mr::Pin& pin : copy)
+        {
+            ids.push_back(pin.id);
+        }
+        return ids;
+    };
+    EXPECT_EQ(kept(mr::ShapesMode::All), (std::vector<std::string>{"PLAIN", "REAL", "OFF"}));
+    EXPECT_EQ(kept(mr::ShapesMode::Real), (std::vector<std::string>{"REAL"}));
+    EXPECT_EQ(kept(mr::ShapesMode::Synthetic), (std::vector<std::string>{"PLAIN", "OFF"}));
+    EXPECT_THROW(
+        mr::parsePins(model, "pins: [{id: P, tier: quick, reason: r, real_model: maybe}]", "unit"),
+        std::runtime_error);
+}
+
 TEST(TestModelRunnerTiers, PinNamesEngineGatesOnGpuAndPlatformIndependently)
 {
     mr::Pin pin;
@@ -1419,11 +1452,12 @@ struct ShapesRun
 
 ShapesRun runShapes(const mr::Model& model,
                     const mr::Case& base,
-                    std::optional<std::uint64_t> seed = std::nullopt)
+                    std::optional<std::uint64_t> seed = std::nullopt,
+                    mr::ShapesMode shapes = mr::ShapesMode::All)
 {
     ShapesRun run;
     ::testing::internal::CaptureStderr();
-    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base, 3, seed);
+    const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base, 3, seed, shapes);
     mr::TierCursor cursor(model.tierCounts);
     mr::Case c;
     while(run.cases.size() < 1000)
@@ -2655,6 +2689,70 @@ TEST(TestModelRunnerShapesGenerator, GroupStepGivesEachGroupWithItsPairValuesAft
     EXPECT_LE(groupCases, 6);
     EXPECT_THAT(run.err,
                 HasSubstr("shape groups: 3 groups, items covered 11 of 11 (0 over the ceiling)\n"));
+}
+
+TEST(TestModelRunnerShapesGenerator, AllModeIsTheDefaultAndRealGivesOnlyGroupCases)
+{
+    const mr::Model model = groupsModel(groupsModelText());
+    const mr::Case base = model.baseCase();
+    const ShapesRun all = runShapes(model, base);
+    EXPECT_EQ(runShapes(model, base, std::nullopt, mr::ShapesMode::All).cases, all.cases);
+    EXPECT_EQ(runShapes(model, base, std::nullopt, mr::ShapesMode::All).phases, all.phases);
+
+    const ShapesRun real = runShapes(model, base, std::nullopt, mr::ShapesMode::Real);
+    ASSERT_FALSE(real.cases.empty());
+    const std::set<mr::Case> inAll(all.cases.begin(), all.cases.end());
+    for(std::size_t p = 0; p < real.cases.size(); ++p)
+    {
+        EXPECT_EQ(real.phases[p], "groups") << p;
+        EXPECT_NE(groupOf(model, real.cases[p]), "") << mr::caseValues(model, real.cases[p]);
+        EXPECT_EQ(inAll.count(real.cases[p]), 1u) << mr::caseValues(model, real.cases[p]);
+    }
+
+    const ShapesRun synthetic = runShapes(model, base, std::nullopt, mr::ShapesMode::Synthetic);
+    ASSERT_FALSE(synthetic.cases.empty());
+    for(std::size_t p = 0; p < synthetic.cases.size(); ++p)
+    {
+        EXPECT_NE(synthetic.phases[p], "groups") << p;
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, RealListDoesNotDependOnTheSeed)
+{
+    const mr::Model model = groupsModel(groupsModelText());
+    const mr::Case base = model.baseCase();
+    const ShapesRun first = runShapes(model, base, 1U, mr::ShapesMode::Real);
+    ASSERT_FALSE(first.cases.empty());
+    for(const std::uint64_t seed : {2U, 99U, 123456789U})
+    {
+        const ShapesRun other = runShapes(model, base, seed, mr::ShapesMode::Real);
+        EXPECT_EQ(other.cases, first.cases) << seed;
+        EXPECT_EQ(other.tiers, first.tiers) << seed;
+    }
+}
+
+TEST(TestModelRunnerShapesGenerator, RealModeGivesTheOtherGeneratorsNoCase)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const mr::Case base = model.baseCase();
+    for(const char* name : {mr::SETTINGS_STEPWISE_NEAR_BASE, "plan", "random"})
+    {
+        auto real = mr::makeGenerator(name, model, base, 3, std::nullopt, mr::ShapesMode::Real);
+        mr::Case c;
+        EXPECT_FALSE(real->next(c)) << name;
+        auto synthetic
+            = mr::makeGenerator(name, model, base, 3, std::nullopt, mr::ShapesMode::Synthetic);
+        auto plain = mr::makeGenerator(name, model, base);
+        mr::Case d;
+        for(int i = 0; i < 20; ++i)
+        {
+            ASSERT_TRUE(synthetic->next(c)) << name;
+            ASSERT_TRUE(plain->next(d)) << name;
+            EXPECT_EQ(c, d) << name << " " << i;
+        }
+    }
+    EXPECT_THROW(mr::makeGenerator("nope", model, base, 3, std::nullopt, mr::ShapesMode::Real),
+                 std::invalid_argument);
 }
 
 TEST(TestModelRunnerShapesGenerator, ShrinkKeepsTheGroupAndItsPairValues)

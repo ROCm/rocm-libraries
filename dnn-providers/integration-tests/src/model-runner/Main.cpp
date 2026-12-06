@@ -65,6 +65,7 @@ struct Options
     std::string listFile;
     mr::Selection selection;
     std::string generator;
+    mr::ShapesMode shapes = mr::ShapesMode::All;
     // Largest number of changes in a listed settings_stepwise_near_base case.
     int maxChanges = 3;
     std::set<std::uint64_t> checkpoints;
@@ -138,6 +139,10 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--generator")
         .help("case generator: settings_stepwise_near_base (default), shapes_at_base, plan or "
               "random; without --tier it runs the benchmark");
+    parser.add_argument("--shapes")
+        .help("with --tier: all (default) keeps every case; real keeps only the real-model cases "
+              "(shape group cases of shapes_at_base and pins with real_model: true; the other "
+              "generators give no case); synthetic drops them");
     parser.add_argument("--max-changes")
         .scan<'i', int>()
         .help("with settings_stepwise_near_base: most changes in a listed case, 3 or 4 (default "
@@ -201,6 +206,27 @@ std::optional<Options> parseOptions(int argc, char** argv)
     if(parser.is_used("--generator"))
     {
         options.generator = parser.get<std::string>("--generator");
+    }
+    if(parser.is_used("--shapes"))
+    {
+        const std::string& shapes = parser.get<std::string>("--shapes");
+        if(shapes == "all")
+        {
+            options.shapes = mr::ShapesMode::All;
+        }
+        else if(shapes == "real")
+        {
+            options.shapes = mr::ShapesMode::Real;
+        }
+        else if(shapes == "synthetic")
+        {
+            options.shapes = mr::ShapesMode::Synthetic;
+        }
+        else
+        {
+            std::cerr << "--shapes must be all, real or synthetic\n";
+            return std::nullopt;
+        }
     }
     if(parser.is_used("--engine"))
     {
@@ -282,6 +308,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
         }
     }
     options.fuzz = parser.get<bool>("--fuzz");
+    if(parser.is_used("--shapes") && (options.fuzz || options.tier.empty()))
+    {
+        std::cerr << "--shapes needs --tier and does not take --fuzz\n";
+        return std::nullopt;
+    }
     options.resume = parser.get<bool>("--resume");
     if(!options.probeName.empty() && (options.fuzz || options.list || options.tier.empty()))
     {
@@ -561,7 +592,7 @@ void forEachSelected(
     if(selection.start < generatedCount)
     {
         const std::unique_ptr<mr::CaseGenerator> generator = mr::makeGenerator(
-            options.generator, model, base, options.maxChanges, options.shapesSeed);
+            options.generator, model, base, options.maxChanges, options.shapesSeed, options.shapes);
         mr::forEachGenerated(
             *generator,
             options.generator,
@@ -992,8 +1023,8 @@ std::uint64_t silentTierStart(const Options& options,
             std::cerr.rdbuf(saved);
         }
     } silence;
-    const std::unique_ptr<mr::CaseGenerator> generator
-        = mr::makeGenerator(options.generator, model, base, options.maxChanges, options.shapesSeed);
+    const std::unique_ptr<mr::CaseGenerator> generator = mr::makeGenerator(
+        options.generator, model, base, options.maxChanges, options.shapesSeed, options.shapes);
     return mr::tierStart(*generator, model.tierCounts, tier);
 }
 
@@ -1011,6 +1042,7 @@ int run(const Options& options)
     const mr::Model loaded = mr::loadModel(dir);
     mr::checkFingerprint(loaded, dir);
     std::vector<mr::Pin> pins = mr::loadPins(loaded, dir);
+    mr::keepPinsFor(pins, options.shapes);
     const mr::EngineConfig config = loadEngineConfig(options, loaded);
     const mr::Case base = loaded.baseCase(config.base());
     const mr::Model model

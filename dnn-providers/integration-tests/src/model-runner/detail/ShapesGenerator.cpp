@@ -671,9 +671,10 @@ struct Span
 class ShapesGenerator final : public CaseGenerator
 {
 public:
-    ShapesGenerator(const Model& model, const Case& base, std::uint64_t seed)
+    ShapesGenerator(const Model& model, const Case& base, std::uint64_t seed, ShapesMode shapes)
         : _model(model)
         , _seed(seed)
+        , _shapes(shapes)
         , _cursor(model.tierCounts)
     {
         if(model.shapeAxes.empty() || !model.cost)
@@ -716,8 +717,9 @@ public:
             s.local = 0;
         }
         Span& s = *_spans[_span];
-        const bool placed
-            = nextValueCase(s, t, out) || nextGroupCase(s, t, out) || nextPairCase(s, t, out);
+        const bool placed = (_shapes != ShapesMode::Real && nextValueCase(s, t, out))
+                            || (_shapes != ShapesMode::Synthetic && nextGroupCase(s, t, out))
+                            || (_shapes != ShapesMode::Real && nextPairCase(s, t, out));
         if(!placed)
         {
             reportPairs(s, t);
@@ -756,7 +758,7 @@ public:
 
     bool walks() const override
     {
-        return true;
+        return _shapes != ShapesMode::Real;
     }
 
     // Draws until a case is valid, fits the full ceiling and has a key that the list does not
@@ -1008,6 +1010,10 @@ private:
 
     void reportPairs(const Span& s, std::size_t t) const
     {
+        if(_shapes == ShapesMode::Real)
+        {
+            return;
+        }
         std::uint64_t covered = 0;
         std::uint64_t valid = 0;
         std::uint64_t over = 0;
@@ -1035,6 +1041,7 @@ private:
 
     const Model& _model;
     std::uint64_t _seed;
+    ShapesMode _shapes;
     std::vector<std::unique_ptr<Span>> _spans;
     std::size_t _span = 0;
     TierCursor _cursor;
@@ -1052,9 +1059,9 @@ private:
 } // namespace
 
 std::unique_ptr<CaseGenerator>
-    makeShapesGenerator(const Model& model, const Case& base, std::uint64_t seed)
+    makeShapesGenerator(const Model& model, const Case& base, std::uint64_t seed, ShapesMode shapes)
 {
-    return std::make_unique<ShapesGenerator>(model, base, seed);
+    return std::make_unique<ShapesGenerator>(model, base, seed, shapes);
 }
 
 bool writeNeverFitReport(const std::filesystem::path& dir, const std::vector<std::string>& lines)

@@ -78,6 +78,15 @@ struct ShapeGroup
     std::vector<std::pair<int, int>> values;
 };
 
+// Which cases a run keeps: the real-model ones (shape group cases and pins with real_model), the
+// others, or both.
+enum class ShapesMode : std::uint8_t
+{
+    All,
+    Real,
+    Synthetic,
+};
+
 // One value index per axis. INACTIVE marks an axis that the case does not hold.
 using Case = std::vector<int>;
 inline constexpr int INACTIVE = -1;

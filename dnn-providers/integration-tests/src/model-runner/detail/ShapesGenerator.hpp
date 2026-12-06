@@ -16,9 +16,12 @@ namespace hipdnn_integration_tests::model_runner::detail
 {
 
 // The shapes_at_base generator. The seed breaks ties in the pair step and selects the walk.
-// Throws std::invalid_argument when the model has no shape_axes or no cost.
-std::unique_ptr<CaseGenerator>
-    makeShapesGenerator(const Model& model, const Case& base, std::uint64_t seed);
+// `shapes` Real runs only the group step and has no walk; Synthetic skips the group step. Throws
+// std::invalid_argument when the model has no shape_axes or no cost.
+std::unique_ptr<CaseGenerator> makeShapesGenerator(const Model& model,
+                                                   const Case& base,
+                                                   std::uint64_t seed,
+                                                   ShapesMode shapes);
 
 // Writes the lines to shapes-never-fit.txt in `dir` when there are lines. Returns false on a
 // write error.

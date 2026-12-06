@@ -18,7 +18,7 @@ so an edit to an installed file takes effect without a rebuild.
 | `model.graph-template.json` | The graph, with `${case....}` placeholders that the runner fills |
 | `fingerprint.txt` | The hash of `model.yaml`, `pins.yaml`, `model.graph-template.json`, the shape group file and the generator version, with carriage returns removed. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
-| `pins.yaml` | Optional. Hand-written cases that a tier always runs |
+| `pins.yaml` | Optional. Hand-written cases that a tier always runs. A pin that is an exact case of a real model carries `real_model: true` (default `false`); see `--shapes` |
 | `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
 
 `model.yaml` also holds `schema_exclusions`: the schema fields and enum values that the model
@@ -70,6 +70,19 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   model's values, not production coverage.
 - With `--generator shapes_at_base`, `--seed N` replaces the model's seed. The runner prints the
   seed and its source on a `shapes seed:` line.
+- `--shapes all|real|synthetic` selects the real-model cases of a `--tier` run. The default is
+  `all`: every case, as without the option. `real` keeps only the real-model cases: with
+  `shapes_at_base`, the shape group step alone (no value step, no pair step, no walk), and the
+  pins with `real_model: true`. `synthetic` skips the shape group step of `shapes_at_base` and
+  drops the pins with `real_model: true`. The other generators have no real-model cases: `real`
+  gives them no generated case (the run reports a `shortfall:`) and only the real pins run;
+  `synthetic` and `all` behave as without the option. The shape group step does not use the
+  seed, so the `real` list is the same for every `--seed`. The tiers keep their cost limits and
+  positions: `real` and `synthetic` lists end tiers early like any other shapes list. The steps
+  of `shapes_at_base` skip the keys that an earlier step gave, so a `real` or `synthetic` list is
+  not the `all` list cut down: a case that the group step skips in `all` (the value step gave it
+  first) is in the `real` list, and the pair step may pick other cases when the group step does
+  not run. `--shapes` needs `--tier` and does not take `--fuzz`.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.

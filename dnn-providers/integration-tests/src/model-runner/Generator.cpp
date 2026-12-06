@@ -1360,12 +1360,36 @@ std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint
     return std::make_unique<RandomGenerator>(model, seed);
 }
 
+namespace
+{
+
+class EmptyGenerator final : public CaseGenerator
+{
+public:
+    bool next(Case& /*out*/) override
+    {
+        return false;
+    }
+};
+
+} // namespace
+
 std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Model& model,
                                              const Case& base,
                                              int maxChanges,
-                                             std::optional<std::uint64_t> seed)
+                                             std::optional<std::uint64_t> seed,
+                                             ShapesMode shapes)
 {
+    if(name == SHAPES_AT_BASE)
+    {
+        return detail::makeShapesGenerator(model, base, seed.value_or(model.seed), shapes);
+    }
+    const bool known = name == "plan" || name == SETTINGS_STEPWISE_NEAR_BASE || name == "random";
+    if(known && shapes == ShapesMode::Real)
+    {
+        return std::make_unique<EmptyGenerator>();
+    }
     if(name == "plan")
     {
         const detail::CaseBuilder builder(model, base);
@@ -1374,10 +1398,6 @@ std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
     if(name == SETTINGS_STEPWISE_NEAR_BASE)
     {
         return makeSettingsStepwiseNearBaseGenerator(model, base, maxChanges);
-    }
-    if(name == SHAPES_AT_BASE)
-    {
-        return detail::makeShapesGenerator(model, base, seed.value_or(model.seed));
     }
     if(name == "random")
     {

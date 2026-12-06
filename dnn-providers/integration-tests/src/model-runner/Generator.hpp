@@ -106,12 +106,16 @@ std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint
 
 // The generator named settings_stepwise_near_base, shapes_at_base, plan or random. `maxChanges`
 // applies to settings_stepwise_near_base only. `seed` applies to shapes_at_base only. Without
-// `seed`, shapes_at_base uses the model's seed. Throws std::invalid_argument for another name.
+// `seed`, shapes_at_base uses the model's seed. `shapes` selects the steps of shapes_at_base: Real
+// runs only the shape group step, Synthetic skips it, All runs every step. The other generators
+// have no real-model cases: Real gives them no case, the others ignore `shapes`. Throws
+// std::invalid_argument for another name.
 std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Model& model,
                                              const Case& base,
                                              int maxChanges = 3,
-                                             std::optional<std::uint64_t> seed = std::nullopt);
+                                             std::optional<std::uint64_t> seed = std::nullopt,
+                                             ShapesMode shapes = ShapesMode::All);
 
 // The position where tier `tier` of `counts` starts when `generator` runs from position 0. Gives
 // counts[tier - 1] when the generator ends before the tier starts.

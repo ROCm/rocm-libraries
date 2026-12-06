@@ -144,6 +144,16 @@ std::vector<Pin> parsePins(const Model& model, const std::string& text, const st
         }
         pin.tier = tierIndex(entry.at("tier", pinWhere).asScalar(pinWhere + ".tier"), pinWhere);
         pin.reason = entry.at("reason", pinWhere).asScalar(pinWhere + ".reason");
+        if(const YamlNode* flag = entry.find("real_model"); flag != nullptr)
+        {
+            const std::string& value = flag->asScalar(pinWhere + ".real_model");
+            if(value != "true" && value != "false")
+            {
+                throw std::runtime_error(pinWhere + ": real_model must be true or false, got '"
+                                         + value + "'");
+            }
+            pin.realModel = value == "true";
+        }
         if(const YamlNode* engines = entry.find("engines"); engines != nullptr)
         {
             pin.engines = parsePinEngines(*engines, pinWhere + ".engines");
@@ -190,6 +200,19 @@ std::vector<Pin> loadPins(const Model& model, const std::filesystem::path& dir)
         return {};
     }
     return parsePins(model, detail::readFileBytes(file), file.string());
+}
+
+void keepPinsFor(std::vector<Pin>& pins, ShapesMode mode)
+{
+    if(mode == ShapesMode::All)
+    {
+        return;
+    }
+    const bool keepReal = mode == ShapesMode::Real;
+    pins.erase(std::remove_if(pins.begin(),
+                              pins.end(),
+                              [&](const Pin& pin) { return pin.realModel != keepReal; }),
+               pins.end());
 }
 
 std::uint64_t modelFingerprint(const std::string& modelBytes)

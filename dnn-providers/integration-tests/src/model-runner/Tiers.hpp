@@ -34,6 +34,8 @@ struct Pin
     std::string id;
     std::size_t tier = 0;
     std::string reason;
+    // True when the pin is an exact case of a real model.
+    bool realModel = false;
     // Engines that must accept the pin.
     std::vector<PinEngine> engines;
     Case values;
@@ -44,6 +46,10 @@ std::vector<Pin> loadPins(const Model& model, const std::filesystem::path& dir);
 
 // Parses pins.yaml text. `where` names the source in error messages.
 std::vector<Pin> parsePins(const Model& model, const std::string& text, const std::string& where);
+
+// Removes the pins that `mode` does not keep: Real keeps the pins with real_model, Synthetic
+// keeps the others, All keeps every pin.
+void keepPinsFor(std::vector<Pin>& pins, ShapesMode mode);
 
 // True when `pin` requires `engine` to accept its case on `gpu` and `platform`.
 bool pinNamesEngine(const Pin& pin,

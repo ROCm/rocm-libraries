@@ -34,7 +34,9 @@ repeating it.
 - **Pin** — a hand-written case in `models/<op>/pins.yaml` that a tier, and every tier above it,
   always runs regardless of what the generator produces. Its `engines:` list names the engines
   that must accept the case. An entry can restrict that requirement to specific GPUs and/or
-  platforms; an absent list means every GPU, or every platform.
+  platforms; an absent list means every GPU, or every platform. `real_model: true` marks a pin
+  that is an exact case of a real model; `--shapes real|synthetic` keeps or drops such pins
+  (see the [options](../../docs/model-runner.md)).
 - **Envelope** — `models/<op>/envelopes/<engine>.yaml`: the cases one engine claims to accept, per
   GPU and, with an optional `platforms:` list (absent means every platform), per platform.
   `--narrow` uses it to generate only cases inside the claim; for most envelopes it also
