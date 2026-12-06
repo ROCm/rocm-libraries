@@ -10,6 +10,7 @@
 #include "ck_tile/host/hip_check_error.hpp"
 #include "ck_tile/host/stream_config.hpp"
 #include <hip/hip_runtime.h>
+#include <algorithm>
 #include <type_traits>
 #include <cassert>
 #include <iostream>
@@ -658,10 +659,10 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     }
 }
 
-template <typename DataType_>
+template <typename DataType_, typename VType_>
 float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                                    const ck_tile::HostTensor<DataType_>& TK,
-                                   const ck_tile::HostTensor<ck_tile::fp8_t>& TVfp8,
+                                   const ck_tile::HostTensor<VType_>& TV,
                                    const ck_tile::HostTensor<float>& TVdescale,
                                    ck_tile::HostTensor<DataType_>& Y,
                                    int batch,
@@ -682,7 +683,8 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                                    float scale_s_user,
                                    float logits_soft_cap,
                                    const sparge_hyperparam_args& hp,
-                                   int block_size,
+                                   int q_block_size,
+                                   int k_block_size,
                                    bool attention_sink,
                                    const std::string& qscale,
                                    const std::string& data_type,
@@ -694,14 +696,47 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                                    std::vector<int32_t>* out_lut,
                                    std::vector<int32_t>* out_vbn)
 {
-    static_assert(std::is_same_v<DataType_, ck_tile::bf16_t>,
-                  "sparge_sage stage 3 supports bf16 input only");
     const bool is_group_mode = !seqstart_q_host.empty();
     const char* tag          = is_group_mode ? "[sparge_sage group]" : "[sparge_sage]";
 
-    if(hdim_q != 128 || hdim_v != 128 || block_size != 128)
+    // data_type must name the instance family these tensor types belong to.
+    const bool is_v_float = !std::is_same_v<VType_, ck_tile::fp8_t>;
+    const std::string expected_data_type =
+        is_v_float ? (std::is_same_v<DataType_, ck_tile::half_t> ? "i8fp16" : "i8bf16") : "";
+    const bool data_type_ok =
+        is_v_float ? (std::is_same_v<VType_, DataType_> && data_type == expected_data_type)
+                   : (std::is_same_v<DataType_, ck_tile::bf16_t> &&
+                      (data_type == "i8fp8bf16" || data_type == "fp8bf16"));
+    if(!data_type_ok)
     {
-        std::cerr << tag << " only hdim=block_size=128 supported.\n";
+        std::cerr << tag << " data_type=" << data_type
+                  << " does not match the Q/K and V tensor types (FP8 V needs bf16 Q/K and "
+                     "i8fp8bf16 | fp8bf16; float V needs V in the Q/K type and i8bf16 | i8fp16).\n";
+        return -1.0f;
+    }
+
+    if(hdim_q != 128 || hdim_v != 128)
+    {
+        std::cerr << tag << " only hdim=128 supported.\n";
+        return -1.0f;
+    }
+    // Routing geometry: K blocks of 64 tokens; Q blocks of 128 tokens (official SpargeAttn) or 256.
+    if(k_block_size != kSpargeSageKBlockSize ||
+       (q_block_size != kSpargeSageQTileSize && q_block_size != 2 * kSpargeSageQTileSize))
+    {
+        std::cerr << tag << " unsupported block sizes: q_block_size=" << q_block_size
+                  << " (supported: " << kSpargeSageQTileSize << ", " << 2 * kSpargeSageQTileSize
+                  << "), k_block_size=" << k_block_size << " (supported: " << kSpargeSageKBlockSize
+                  << ").\n";
+        return -1.0f;
+    }
+    if(q_block_size != kSpargeSageQTileSize && hp.simthreshold > 0.0f)
+    {
+        std::cerr << tag << " q_block_size=" << q_block_size
+                  << " requires the cosine-similarity gate off: the block means are merged from "
+                     "128-token means, the block self-similarity cannot be. Pass simthreshold <= "
+                     "0 (got "
+                  << hp.simthreshold << ").\n";
         return -1.0f;
     }
 
@@ -717,6 +752,32 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     {
         std::cerr << tag << " error: exactly one of hp.cdfthreshd / hp.topk must be > 0\n";
         return -1.0f;
+    }
+    if(is_group_mode)
+    {
+        // The packed block tables must count routing blocks of the requested sizes.
+        const size_t nb = static_cast<size_t>(batch);
+        bool tables_ok  = seqstart_q_host.size() == nb + 1 && seqstart_k_host.size() == nb + 1 &&
+                         seqstart_q_block_host.size() == nb + 1 &&
+                         seqstart_k_block_host.size() == nb + 1 &&
+                         mask_batch_offsets.size() == nb + 1;
+        for(size_t b = 0; tables_ok && b < nb; ++b)
+        {
+            const int qb =
+                (seqstart_q_host[b + 1] - seqstart_q_host[b] + q_block_size - 1) / q_block_size;
+            const int kb =
+                (seqstart_k_host[b + 1] - seqstart_k_host[b] + k_block_size - 1) / k_block_size;
+            tables_ok = seqstart_q_block_host[b + 1] - seqstart_q_block_host[b] == qb &&
+                        seqstart_k_block_host[b + 1] - seqstart_k_block_host[b] == kb &&
+                        mask_batch_offsets[b + 1] - mask_batch_offsets[b] == qb * kb;
+        }
+        if(!tables_ok)
+        {
+            std::cerr << tag << " block tables do not match q_block_size=" << q_block_size
+                      << " / k_block_size=" << k_block_size
+                      << " (expected ceil(seqlen / block_size) blocks per sequence).\n";
+            return -1.0f;
+        }
     }
     if(!is_group_mode && hp.simthreshold_per_head_ptr != nullptr && hp.simthreshold <= 0.0f)
     {
@@ -742,13 +803,13 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     (void)hipGetLastError();
     ck_tile::DeviceMem q_buf(TQ.get_element_space_size_in_bytes());
     ck_tile::DeviceMem k_buf(TK.get_element_space_size_in_bytes());
-    ck_tile::DeviceMem v_buf(TVfp8.get_element_space_size_in_bytes());
+    ck_tile::DeviceMem v_buf(TV.get_element_space_size_in_bytes());
     ck_tile::DeviceMem o_buf(Y.get_element_space_size_in_bytes());
     ck_tile::DeviceMem vdescale_buf(TVdescale.get_element_space_size_in_bytes());
     o_buf.SetZero();
     q_buf.ToDevice(TQ.data());
     k_buf.ToDevice(TK.data());
-    v_buf.ToDevice(TVfp8.data());
+    v_buf.ToDevice(TV.data());
     vdescale_buf.ToDevice(TVdescale.data());
 
     ck_tile::DeviceMem seqstart_q_buf(is_group_mode ? seqstart_q_host.size() * sizeof(int32_t) : 0);
@@ -806,7 +867,8 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                      bias,
                      logits_soft_cap);
     args.v_descale_ptr = vdescale_buf.GetDeviceBuffer();
-    args.pp_block_size = block_size;
+    args.q_block_size  = q_block_size;
+    args.k_block_size  = k_block_size;
     args.causal_type   = causal_type;
     // qscale -> per-token-group quant granularity. Pin the host literals below to
     // TileSageAttnTraits so a trait change can't silently desync the descale stride.
@@ -830,40 +892,34 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                 ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERTENSOR>::
                         kBlockScaleSizeK == 128,
             "host block_scale_size literals must match TileSageAttnTraits::kBlockScaleSizeQ/K");
-        // Guard the group workspace's scales-per-block (spb = pp_block_size / block_scale_size,
-        // see compute_sparge_sage_workspace_layout_group): block_scale_size must not exceed the
-        // (only supported) pp_block_size=128, else integer division collapses spb to 0 and the
-        // q/k_scale region is sized to zero. All literals above are <=128; assert it holds.
-        constexpr int kPpBlockSize = 128; // enforced by the hdim/block_size==128 check above
+        // Guard the workspace's Q scales-per-block (spb = q_block_size / block_scale_size_q, see
+        // compute_sparge_sage_workspace_layout_group): the Q scale group must fit the 128-token Q
+        // tile, else integer division collapses spb to 0. The K group is capped at k_block_size
+        // below, so it needs no such guard.
         static_assert(ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERWARP>::
-                                  kBlockScaleSizeQ <= kPpBlockSize &&
-                          ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERWARP>::
-                                  kBlockScaleSizeK <= kPpBlockSize &&
+                                  kBlockScaleSizeQ <= kSpargeSageQTileSize &&
                           ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERTHREAD>::
-                                  kBlockScaleSizeQ <= kPpBlockSize &&
-                          ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERTHREAD>::
-                                  kBlockScaleSizeK <= kPpBlockSize &&
+                                  kBlockScaleSizeQ <= kSpargeSageQTileSize &&
                           ck_tile::TileSageAttnTraits<false, false, false, false, QSE::BLOCKSCALE>::
-                                  kBlockScaleSizeQ <= kPpBlockSize &&
-                          ck_tile::TileSageAttnTraits<false, false, false, false, QSE::BLOCKSCALE>::
-                                  kBlockScaleSizeK <= kPpBlockSize &&
+                                  kBlockScaleSizeQ <= kSpargeSageQTileSize &&
                           ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERTENSOR>::
-                                  kBlockScaleSizeQ <= kPpBlockSize &&
-                          ck_tile::TileSageAttnTraits<false, false, false, false, QSE::PERTENSOR>::
-                                  kBlockScaleSizeK <= kPpBlockSize,
-                      "block_scale_size must be <= pp_block_size (=128) or workspace "
+                                  kBlockScaleSizeQ <= kSpargeSageQTileSize,
+                      "block_scale_size_q must be <= the Q tile (128) or workspace "
                       "scales-per-block (spb) collapses to 0");
     }
     // Q/K tokens-per-scale come from TileSageAttnTraits (the single source of truth shared with
     // sageattn and the sparge_sage kernels); the string -> enum switch is the only host mapping.
-    // PERTENSOR uses one global per-(b,h) scale but is sized at 128 so the workspace's ceil(S/128)
-    // scales still cover the single scale the global-absmax quant writes.
+    // The K group never spans two K routing blocks, so it is capped at k_block_size (BLOCKSCALE:
+    // one scale per 64-token K block, as in official SpargeAttn). PERTENSOR uses one global
+    // per-(b,h) scale but is sized like BLOCKSCALE so the workspace still covers the single scale
+    // the global-absmax quant writes.
     {
         using QSE                  = ck_tile::BlockSageAttentionQuantScaleEnum;
         const auto set_scale_sizes = [&](auto qse_const) {
             using Tr = ck_tile::TileSageAttnTraits<false, false, false, false, qse_const.value>;
             args.block_scale_size_q = Tr::kBlockScaleSizeQ;
-            args.block_scale_size_k = Tr::kBlockScaleSizeK;
+            args.block_scale_size_k =
+                std::min<ck_tile::index_t>(Tr::kBlockScaleSizeK, k_block_size);
         };
         if(qscale == "perthread")
             set_scale_sizes(std::integral_constant<QSE, QSE::PERTHREAD>{});
@@ -986,41 +1042,42 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     return ave_time;
 }
 
-#define INSTANTIATE_SPARGE_SAGE(T)                                                             \
-    template float sparge_sage_sparse_attention<T>(const ck_tile::HostTensor<T>&,              \
-                                                   const ck_tile::HostTensor<T>&,              \
-                                                   const ck_tile::HostTensor<ck_tile::fp8_t>&, \
-                                                   const ck_tile::HostTensor<float>&,          \
-                                                   ck_tile::HostTensor<T>&,                    \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   bool,                                       \
-                                                   bool,                                       \
-                                                   bool,                                       \
-                                                   int,                                        \
-                                                   int,                                        \
-                                                   const ck_tile::stream_config&,              \
-                                                   const std::string&,                         \
-                                                   const sparse_attn_bias_args&,               \
-                                                   float,                                      \
-                                                   float,                                      \
-                                                   const sparge_hyperparam_args&,              \
-                                                   int,                                        \
-                                                   bool,                                       \
-                                                   const std::string&,                         \
-                                                   const std::string&,                         \
-                                                   const std::vector<int32_t>&,                \
-                                                   const std::vector<int32_t>&,                \
-                                                   const std::vector<int32_t>&,                \
-                                                   const std::vector<int32_t>&,                \
-                                                   const std::vector<int32_t>&,                \
-                                                   std::vector<int32_t>*,                      \
-                                                   std::vector<int32_t>*)
+#define INSTANTIATE_SPARGE_SAGE(T, V)                                                    \
+    template float sparge_sage_sparse_attention<T, V>(const ck_tile::HostTensor<T>&,     \
+                                                      const ck_tile::HostTensor<T>&,     \
+                                                      const ck_tile::HostTensor<V>&,     \
+                                                      const ck_tile::HostTensor<float>&, \
+                                                      ck_tile::HostTensor<T>&,           \
+                                                      int,                               \
+                                                      int,                               \
+                                                      int,                               \
+                                                      int,                               \
+                                                      int,                               \
+                                                      int,                               \
+                                                      int,                               \
+                                                      bool,                              \
+                                                      bool,                              \
+                                                      bool,                              \
+                                                      int,                               \
+                                                      int,                               \
+                                                      const ck_tile::stream_config&,     \
+                                                      const std::string&,                \
+                                                      const sparse_attn_bias_args&,      \
+                                                      float,                             \
+                                                      float,                             \
+                                                      const sparge_hyperparam_args&,     \
+                                                      int,                               \
+                                                      int,                               \
+                                                      bool,                              \
+                                                      const std::string&,                \
+                                                      const std::string&,                \
+                                                      const std::vector<int32_t>&,       \
+                                                      const std::vector<int32_t>&,       \
+                                                      const std::vector<int32_t>&,       \
+                                                      const std::vector<int32_t>&,       \
+                                                      const std::vector<int32_t>&,       \
+                                                      std::vector<int32_t>*,             \
+                                                      std::vector<int32_t>*)
 
 #define INSTANTIATE_JENGA(T)                                                      \
     template float jenga_sparse_attention<T>(const ck_tile::HostTensor<T>&,       \
@@ -1119,7 +1176,10 @@ INSTANTIATE_VSA(ck_tile::half_t);
 INSTANTIATE_VSA(ck_tile::bf16_t);
 INSTANTIATE_SPARGE(ck_tile::half_t);
 INSTANTIATE_SPARGE(ck_tile::bf16_t);
-INSTANTIATE_SPARGE_SAGE(ck_tile::bf16_t);
+INSTANTIATE_SPARGE_SAGE(ck_tile::bf16_t, ck_tile::fp8_t);
+INSTANTIATE_SPARGE_SAGE(ck_tile::half_t, ck_tile::fp8_t);
+INSTANTIATE_SPARGE_SAGE(ck_tile::bf16_t, ck_tile::bf16_t);
+INSTANTIATE_SPARGE_SAGE(ck_tile::half_t, ck_tile::half_t);
 
 #undef INSTANTIATE_JENGA
 #undef INSTANTIATE_VSA

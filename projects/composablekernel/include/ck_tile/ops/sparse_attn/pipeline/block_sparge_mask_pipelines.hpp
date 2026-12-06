@@ -171,7 +171,8 @@ CK_TILE_HOST_DEVICE constexpr float sparge_quant_absmax_divisor()
 template <typename InputType_,
           index_t kBlockSize_                     = 256,
           BlockSageAttentionQuantScaleEnum QScale = BlockSageAttentionQuantScaleEnum::NO_SCALE,
-          typename QuantType_                     = int8_t>
+          typename QuantType_                     = int8_t,
+          index_t kTokenBlock_                    = 128>
 struct BlockSpargePreprocessPipeline
 {
     using InputType                      = remove_cvref_t<InputType_>;
@@ -193,8 +194,16 @@ struct BlockSpargePreprocessPipeline
 
     static constexpr index_t kBlockSize = kBlockSize_;
     static constexpr index_t kHdim      = 128;
-    static constexpr index_t kBlock     = 128;
+    // Tokens per preprocess block (the routing block of this side): 128, or 64 for the K side of
+    // sparge_sage.
+    static constexpr index_t kBlock     = kTokenBlock_;
     static constexpr float kNormEpsilon = 1e-8f; // sqrt argument floor
+    static_assert(kBlock == 64 || kBlock == 128, "preprocess token block must be 64 or 128");
+
+    // Tokens per quant scale on each side. A scale group never spans two blocks, so a group size
+    // above the block (BLOCKSCALE K = 128 with 64-token K blocks) becomes one scale per block.
+    static constexpr index_t kTokensPerScaleQ = min(kBlockScaleSizeQ, kBlock);
+    static constexpr index_t kTokensPerScaleK = min(kBlockScaleSizeK, kBlock);
 
     using ComputeDataType = float;
 
@@ -223,7 +232,8 @@ struct BlockSpargePreprocessPipeline
 
     using ReduceProblem = BlockReduce2dProblem<ComputeDataType, ComputeDataType, BlockShape>;
 
-    // X-tile distribution [M, N], reducing N. Mirrors the rmsnorm2d default policy encoding.
+    // X-tile distribution [M = hdim, N = token], reducing N. Mirrors the rmsnorm2d default policy
+    // encoding.
     CK_TILE_DEVICE static constexpr auto MakeXBlockTileDistribution()
     {
         using S = BlockShape;
@@ -238,6 +248,28 @@ struct BlockSpargePreprocessPipeline
                 sequence<0, 3, 0, 3>>{});
     }
 
+    // Distribution for the non-transposed [M = token, N = hidden] tiles (per-token reduce along
+    // hidden). Same thread layout as the X tile; identical to it when kBlock == kHdim.
+    CK_TILE_DEVICE static constexpr auto MakeTNBlockTileDistribution()
+    {
+        using S = BlockShape;
+        return make_static_tile_distribution(
+            tile_distribution_encoding<
+                sequence<>,
+                tuple<sequence<kBlock / (S::WarpPerBlock_M * S::ThreadPerWarp_M * S::Vector_M),
+                               S::WarpPerBlock_M,
+                               S::ThreadPerWarp_M,
+                               S::Vector_M>,
+                      sequence<kHdim / (S::WarpPerBlock_N * S::ThreadPerWarp_N * S::Vector_N),
+                               S::WarpPerBlock_N,
+                               S::ThreadPerWarp_N,
+                               S::Vector_N>>,
+                tuple<sequence<1, 2>, sequence<1, 2>>,
+                tuple<sequence<1, 1>, sequence<2, 2>>,
+                sequence<1, 1, 2, 2>,
+                sequence<0, 3, 0, 3>>{});
+    }
+
     // Load-optimized distribution for staging the [token(M), hidden(N)] block from global -> LDS.
     // The reduce distribution above keeps a whole token-row's channels inside one warp (needed for
     // the mean/sim reduce along the token axis), which forces a tiny vector width along the
@@ -246,15 +278,15 @@ struct BlockSpargePreprocessPipeline
     // 16B/128-bit loads). LDS holds the block row-major [token, hidden], so element (t,h) lands in
     // the same physical slot regardless of which distribution wrote it; the reduce passes re-read
     // from LDS through the reduce distribution unchanged, so this is a pure load-bandwidth change.
-    //   M = token : Repeat 8, Warp 4, Thread 4,  Vector 1  -> 128
-    //   N = hidden: Repeat 1, Warp 1, Thread 16, Vector 8  -> 128
+    //   M = token : Repeat kBlock/16, Warp 4, Thread 4, Vector 1 -> kBlock
+    //   N = hidden: Repeat 1, Warp 1, Thread 16, Vector 8        -> 128
     //   threads = Warp_M*Warp_N*Thread_M*Thread_N = 4*1*4*16 = 256 = kBlockSize
     CK_TILE_DEVICE static constexpr auto MakeLoadBlockTileDistribution()
     {
         return make_static_tile_distribution(
             tile_distribution_encoding<sequence<>,
-                                       tuple<sequence<8, 4, 4, 1>,   // M = token
-                                             sequence<1, 1, 16, 8>>, // N = hidden
+                                       tuple<sequence<kBlock / 16, 4, 4, 1>, // M = token
+                                             sequence<1, 1, 16, 8>>,         // N = hidden
                                        tuple<sequence<1, 2>, sequence<1, 2>>,
                                        tuple<sequence<1, 1>, sequence<2, 2>>,
                                        sequence<1, 1, 2, 2>,
@@ -274,15 +306,15 @@ struct BlockSpargePreprocessPipeline
         // Quantization (QScale != NO_SCALE); unused on the NO_SCALE path.
         QuantType* quant_out; // [block_size, hdim] quant out (token-major, hdim stride 1)
         float* scale_out;     // [block_size / tokens_per_scale] scales for this block
-        // Group size along tokens; must equal kBlockScaleSizeQ (Q side) or kBlockScaleSizeK (K
+        // Group size along tokens; must equal kTokensPerScaleQ (Q side) or kTokensPerScaleK (K
         // side) for this QScale -- asserted in quantize_block. PERWARP: Q=32, K=64.
         index_t tokens_per_scale;
         index_t quant_stride_seq; // token stride of quant_out in elements
     };
 
     // Stage the [token, hidden] block in LDS ONCE (coalesced non-transposed load); mean/quant/sim
-    // all re-read it from LDS rather than re-loading global. 128*128 bf16 = 32KB, under the 64KB
-    // budget alongside the ~1.5KB (km|inv_norm|reduce|absmax) scratch.
+    // all re-read it from LDS rather than re-loading global. At most 128*128 bf16 = 32KB, under the
+    // 64KB budget alongside the ~1.5KB (km|inv_norm|reduce|absmax) scratch.
     static constexpr index_t kStageBytes = static_cast<index_t>(kBlock * kHdim * sizeof(InputType));
 
     // Bytes for the shared cross-warp reduce scratch region (s_reduce). Sized from the reduce
@@ -349,15 +381,15 @@ struct BlockSpargePreprocessPipeline
 
         // Bind the runtime group size to the compile-time truth source (one instance serves both
         // sides, so tps is Q's or K's traits value). Mirrors sageattn's MakeKargs check.
-        assert(
-            (tps == kBlockScaleSizeQ || tps == kBlockScaleSizeK) &&
-            "tokens_per_scale must match TileSageAttnTraits::kBlockScaleSize{Q,K} for this QScale");
+        assert((tps == kTokensPerScaleQ || tps == kTokensPerScaleK) &&
+               "tokens_per_scale must match TileSageAttnTraits::kBlockScaleSize{Q,K} for this "
+               "QScale, capped at the token block");
 
         const auto stage_tn = MakeStageViewTN(p_stage);
         auto q_window       = make_tile_window(stage_tn,
                                          make_tuple(number<kBlock>{}, number<kHdim>{}),
                                                {0, 0},
-                                         MakeXBlockTileDistribution());
+                                         MakeTNBlockTileDistribution());
 
         auto absmax_func = ReduceOp::AbsMax{};
 
@@ -375,7 +407,7 @@ struct BlockSpargePreprocessPipeline
             auto km_q_window = make_tile_window(km_q_view,
                                                 make_tuple(number<kBlock>{}, number<kHdim>{}),
                                                 {0, 0},
-                                                MakeXBlockTileDistribution());
+                                                MakeTNBlockTileDistribution());
             return load_tile(km_q_window);
         }();
 
@@ -414,7 +446,7 @@ struct BlockSpargePreprocessPipeline
         block_sync_lds();
 
         // group absmax over tokens_per_scale consecutive tokens -> scale = absmax/divisor.
-        // num_scale = kBlock/tps is <= kBlock/4 = 32 < kBlockSize, so each low tid owns one group.
+        // num_scale = kBlock/tps is <= 128/4 = 32 < kBlockSize, so each low tid owns one group.
         const index_t num_scale = kBlock / tps;
         assert(num_scale <= kBlockSize && "one group per thread assumed for scale staging");
         float my_scale = 0.0f;
@@ -452,7 +484,7 @@ struct BlockSpargePreprocessPipeline
         auto quant_window = make_tile_window(quant_padded,
                                              make_tuple(number<kBlock>{}, number<kHdim>{}),
                                              {seq_start, 0},
-                                             MakeXBlockTileDistribution());
+                                             MakeTNBlockTileDistribution());
 
         auto out_tile =
             make_static_distributed_tensor<QuantType>(decltype(q_tile)::get_tile_distribution());
@@ -489,7 +521,7 @@ struct BlockSpargePreprocessPipeline
         const index_t tid = get_thread_id();
 
         assert(params.hdim == kHdim && params.block_size == kBlock &&
-               "sparge preprocess tile path requires hdim == block_size == 128");
+               "sparge preprocess tile path requires hdim == 128 and block_size == kTokenBlock");
         assert((params.km_ptr != nullptr) == kHasKM && "kHasKM must match km_ptr nullness");
 
         InputType* s_stage = reinterpret_cast<InputType*>(smem); // [kBlock*kHdim]
@@ -622,7 +654,7 @@ struct BlockSpargePreprocessPipeline
         auto xt_window      = make_tile_window(stage_tn,
                                           make_tuple(number<kBlock>{}, number<kHdim>{}),
                                                {0, 0},
-                                          MakeXBlockTileDistribution());
+                                          MakeTNBlockTileDistribution());
 
         // km broadcast for the non-transposed [token(M), hidden(N)] tile: view s_km[hdim] with
         // M-stride 0 so km_tn_tile[idx] is s_km[channel] under xt_tile's distribution.
@@ -635,7 +667,7 @@ struct BlockSpargePreprocessPipeline
         auto km_tn_window = make_tile_window(km_tn_view,
                                              make_tuple(number<kBlock>{}, number<kHdim>{}),
                                              {0, 0},
-                                             MakeXBlockTileDistribution());
+                                             MakeTNBlockTileDistribution());
 
         auto xt_tile    = load_tile(xt_window);
         auto km_tn_tile = load_tile(km_tn_window);
@@ -959,8 +991,9 @@ struct BlockSpargeQKQuantPipeline
 
 // Per Q-block: scores + softmax + sort-based selection -> delta-encoded LUT.
 // kMaxKBlocksPow2_ caps the K-block sort capacity (power of two; BLKK=128: 256->32k, 512->64k,
-// 1024->128k seqlen_k). The sort/scan/select loops stride over the array (e += kBlockSize), so it
-// may exceed kBlockSize but must then be a multiple of it so every element is covered.
+// 1024->128k seqlen_k; half of that with the 64-token K blocks of sparge_sage). The
+// sort/scan/select loops stride over the array (e += kBlockSize), so it may exceed kBlockSize but
+// must then be a multiple of it so every element is covered.
 template <index_t kMaxKBlocksPow2_ = 256, index_t kBlockSize_ = 256>
 struct BlockSpargeMaskPredictionPipeline
 {
@@ -1065,7 +1098,8 @@ struct BlockSpargeMaskPredictionPipeline
         float head_cdfthreshd, head_topk, head_simthreshold;
         index_t causal_type;
         bool attention_sink;
-        index_t seqlen_q, seqlen_k, block_size;
+        index_t seqlen_q, seqlen_k;
+        index_t block_size_q, block_size_k; // tokens per Q / K routing block
         index_t window_left, window_right;
         float scale; // softmax scale for q/k mean scores
         // lut_row holds this Q-block's scores (already scaled), written by the score kernel.
@@ -1096,7 +1130,8 @@ struct BlockSpargeMaskPredictionPipeline
         const bool attention_sink         = args.attention_sink;
         const index_t seqlen_q            = args.seqlen_q;
         const index_t seqlen_k            = args.seqlen_k;
-        const index_t block_size          = args.block_size;
+        const index_t block_size_q        = args.block_size_q;
+        const index_t block_size_k        = args.block_size_k;
         const index_t window_left         = args.window_left;
         const index_t window_right        = args.window_right;
 
@@ -1143,17 +1178,21 @@ struct BlockSpargeMaskPredictionPipeline
             block_sync_lds();
         }
 
-        // Causal bounds
-        const index_t q_start      = q_block * block_size;
+        // Causal bounds, in K blocks, for the tokens of this Q block. With block_size_q !=
+        // block_size_k a K block is kept when any of its tokens is visible to the last token of
+        // the Q block: k <= (last_q_token + delta) / block_size_k, which for the plain causal
+        // mask is the official k < (q + 1) * BLKQ / BLKK.
+        const index_t q_start      = q_block * block_size_q;
         const index_t causal_delta = (causal_type == 2) ? (seqlen_k - seqlen_q) : index_t{0};
         const index_t right_ext    = (causal_type && window_right >= 0) ? window_right : index_t{0};
         const index_t causal_max_k =
-            causal_type ? min(num_k_blocks - 1,
-                              (q_start + block_size - 1 + right_ext + causal_delta) / block_size)
-                        : (num_k_blocks - 1);
+            causal_type
+                ? min(num_k_blocks - 1,
+                      (q_start + block_size_q - 1 + right_ext + causal_delta) / block_size_k)
+                : (num_k_blocks - 1);
         const index_t causal_min_k =
             (causal_type && window_left >= 0)
-                ? max(index_t{0}, (q_start - window_left + causal_delta) / block_size)
+                ? max(index_t{0}, (q_start - window_left + causal_delta) / block_size_k)
                 : index_t{0};
 
         const float* k_mean_base =
@@ -1475,7 +1514,8 @@ struct BlockSpargeMaskPredictionPipeline
                bool attention_sink,
                index_t seqlen_q,
                index_t seqlen_k,
-               index_t block_size,
+               index_t block_size_q,
+               index_t block_size_k,
                index_t window_left,
                index_t window_right,
                float scale,
@@ -1525,7 +1565,8 @@ struct BlockSpargeMaskPredictionPipeline
         args.attention_sink    = attention_sink;
         args.seqlen_q          = seqlen_q;
         args.seqlen_k          = seqlen_k;
-        args.block_size        = block_size;
+        args.block_size_q      = block_size_q;
+        args.block_size_k      = block_size_k;
         args.window_left       = window_left;
         args.window_right      = window_right;
         args.scale             = scale;

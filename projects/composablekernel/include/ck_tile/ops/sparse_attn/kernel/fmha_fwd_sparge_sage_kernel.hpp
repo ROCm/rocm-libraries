@@ -20,6 +20,10 @@
 // (+ per-channel v_descale), traverses the LUT-selected K-blocks, applies SageAttention
 // descale-follow-LUT. Batch + group, causal / sliding-window mask, ALIBI / elementwise bias,
 // hdim128. Preprocess + mask-prediction kernels are instantiated separately in codegen.
+//
+// Routing geometry: the K routing block is the K tile (kN0 tokens, 64 in the shipped instances)
+// and the Q routing block is q_tiles_per_block Q tiles (kM0 = 128 tokens each), i.e. 128 or 256
+// tokens; the Q tiles of one routing block share its LUT row.
 
 namespace ck_tile {
 
@@ -149,6 +153,10 @@ struct FmhaFwdSpargeSageKernel
         const void* pvthreshd_per_head_ptr = nullptr;
 
         float logits_soft_cap = 0.0f; // 0 = disabled
+
+        // Q tiles (kM0 tokens) per Q routing block: 1 -> 128-token Q blocks, 2 -> 256. The LUT /
+        // valid-block-num tables and (group mode) seqstart_q_block_ptr count routing blocks.
+        index_t q_tiles_per_block = 1;
     };
 
     CK_TILE_HOST static Kargs MakeKargs(const void* q_ptr,
@@ -446,7 +454,8 @@ struct FmhaFwdSpargeSageKernel
                 return;
 
             // Packed scale-block start = (bstart*nhead + head*blocks_b) * scales_per_blk.
-            const index_t scales_per_blk_q = SagePipeline::kM0 / kargs.block_scale_size_q;
+            const index_t scales_per_blk_q =
+                SagePipeline::kM0 * kargs.q_tiles_per_block / kargs.block_scale_size_q;
             const index_t scales_per_blk_k = SagePipeline::kN0 / kargs.block_scale_size_k;
             const index_t q_bstart =
                 __builtin_amdgcn_readfirstlane(kargs.seqstart_q_block_ptr[i_batch]);
@@ -487,6 +496,11 @@ struct FmhaFwdSpargeSageKernel
                            static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_o +
                            batch_offset_o;
 
+        // Q routing block of this Q tile, and (batch mode) their count per sequence.
+        const index_t i_q_block    = i_tile_m / kargs.q_tiles_per_block;
+        const index_t num_q_blocks = integer_divide_ceil(
+            seqlen_q_actual, static_cast<index_t>(SagePipeline::kM0) * kargs.q_tiles_per_block);
+
         // LUT / VBN. Batch: rectangular. Group: batch-outer/head-mid packed (lut X_b = q_b*k_b via
         // mask_batch_offset_ptr, vbn X_b = q_b via seqstart_q_block_ptr); new_index = Xstart_b*Hq +
         // head*X_b + local.
@@ -502,15 +516,14 @@ struct FmhaFwdSpargeSageKernel
                 const index_t k_blocks_b = integer_divide_ceil(seqlen_k_actual, SagePipeline::kN0);
                 return base + lut_xstart_b * kargs.num_head_q +
                        static_cast<long_index_t>(i_nhead) * lut_x_b +
-                       static_cast<long_index_t>(i_tile_m) * k_blocks_b;
+                       static_cast<long_index_t>(i_q_block) * k_blocks_b;
             }
             else
             {
-                const index_t num_q_blocks = integer_divide_ceil(kargs.seqlen_q, SagePipeline::kM0);
                 const index_t num_k_blocks = integer_divide_ceil(kargs.seqlen_k, SagePipeline::kN0);
                 return base + ((static_cast<long_index_t>(i_batch) * kargs.num_head_q + i_nhead) *
                                    num_q_blocks +
-                               i_tile_m) *
+                               i_q_block) *
                                   num_k_blocks;
             }
         }();
@@ -525,14 +538,13 @@ struct FmhaFwdSpargeSageKernel
                     vbn_xstart_b;
                 return base[vbn_xstart_b * kargs.num_head_q +
                             static_cast<long_index_t>(i_nhead) * vbn_x_b +
-                            static_cast<long_index_t>(i_tile_m)];
+                            static_cast<long_index_t>(i_q_block)];
             }
             else
             {
-                const index_t num_q_blocks = integer_divide_ceil(kargs.seqlen_q, SagePipeline::kM0);
                 return base[(static_cast<long_index_t>(i_batch) * kargs.num_head_q + i_nhead) *
                                 num_q_blocks +
-                            i_tile_m];
+                            i_q_block];
             }
         }();
 

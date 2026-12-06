@@ -21,9 +21,11 @@ auto create_args(int argc, char* argv[])
         .insert("qscale",
                 "perwarp",
                 "sparge_sage quantization scale mode: perwarp|perblock|perthread|pertensor")
-        .insert("qkdtype",
-                "int8",
-                "sparge_sage Q/K quant dtype: int8 (i8fp8bf16) | fp8 (fp8bf16). V is always fp8.")
+        .insert("qkdtype", "int8", "sparge_sage Q/K quant dtype: int8 | fp8")
+        .insert("vdtype",
+                "fp8",
+                "sparge_sage V: fp8 (per-channel FP8, -prec=bf16) | float (V stays in -prec, "
+                "bf16 or fp16; needs -qkdtype=int8 -qscale=perwarp)")
         .insert("v", "1", "0:no validation, 1:validation")
         .insert("b", "1", "batch size")
         .insert("h", "4", "num of head, for q")
@@ -101,7 +103,13 @@ auto create_args(int argc, char* argv[])
         .insert("print_sparsity",
                 "0",
                 "sparge: 1 = read back actual sparsity; needed for accurate TFlops/GB/s")
-        .insert("block_size", "128", "block size for sparse attention (BLKQ=BLKK)")
+        .insert("block_size",
+                "128",
+                "block size for sparse attention (BLKQ=BLKK); jenga / vsa / sparge")
+        .insert("q_block_size",
+                "128",
+                "sparge_sage: Q routing block in tokens, 128 | 256 (256 needs -simthreshold=0)")
+        .insert("k_block_size", "64", "sparge_sage: K routing block in tokens, 64")
         .insert("vlayout", "r", "r for row-major(seqlen*hdim), c for col-major(hdim*seqlen)")
         .insert("mode", "0", "kernel mode. 0:batch, 1:group (jenga + vsa + sparge + sparge_sage)")
         .insert("json", "0", "1 to also emit a JSON-Lines summary (prefix 'JSON '). 0 to skip.")
@@ -148,6 +156,8 @@ auto run(const ck_tile::ArgParser& arg_parser)
     std::string bias_str           = arg_parser.get_str("bias");
     bool print_sparsity            = arg_parser.get_bool("print_sparsity");
     ck_tile::index_t block_size    = arg_parser.get_int("block_size");
+    ck_tile::index_t q_block_size  = arg_parser.get_int("q_block_size");
+    ck_tile::index_t k_block_size  = arg_parser.get_int("k_block_size");
     float scale_s                  = arg_parser.get_float("scale_s");
     float logits_soft_cap          = arg_parser.get_float("logits_soft_cap");
     bool i_perm                    = arg_parser.get_bool("iperm");
@@ -159,6 +169,7 @@ auto run(const ck_tile::ArgParser& arg_parser)
     std::string json_file          = arg_parser.get_str("jsonfile");
     std::string qscale             = arg_parser.get_str("qscale");
     std::string qkdtype            = arg_parser.get_str("qkdtype");
+    std::string vdtype             = arg_parser.get_str("vdtype");
 
     if(nhead_k < 0)
         nhead_k = nhead;
@@ -211,7 +222,10 @@ auto run(const ck_tile::ArgParser& arg_parser)
                                                scale_s,
                                                logits_soft_cap,
                                                qscale,
-                                               qkdtype);
+                                               qkdtype,
+                                               q_block_size,
+                                               k_block_size,
+                                               vdtype);
 }
 
 int main(int argc, char* argv[])

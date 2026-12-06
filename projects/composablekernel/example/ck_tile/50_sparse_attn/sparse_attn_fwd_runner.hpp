@@ -37,7 +37,9 @@ enum class sparse_attn_result
 
 // Q/K tokens-per-scale for a qscale mode, from TileSageAttnTraits (single source of truth shared
 // with the device kernels). Used by the host reference dequant to match the device granularity.
+// The K group is capped at the K routing block: a scale never spans two K blocks.
 inline void sparge_sage_scale_sizes(const std::string& qscale,
+                                    ck_tile::index_t k_block_size,
                                     ck_tile::index_t& gran_q,
                                     ck_tile::index_t& gran_k)
 {
@@ -45,7 +47,7 @@ inline void sparge_sage_scale_sizes(const std::string& qscale,
     const auto pick = [&](auto qse_const) {
         using Tr = ck_tile::TileSageAttnTraits<false, false, false, false, qse_const.value>;
         gran_q   = Tr::kBlockScaleSizeQ;
-        gran_k   = Tr::kBlockScaleSizeK;
+        gran_k   = std::min<ck_tile::index_t>(Tr::kBlockScaleSizeK, k_block_size);
     };
     if(qscale == "perthread")
         pick(std::integral_constant<QSE, QSE::PERTHREAD>{});
@@ -320,6 +322,24 @@ inline void host_prequant_v_fp8(const ck_tile::HostTensor<T>& v_in,
                 }
             }
     }
+}
+
+// Unquantized-V counterpart of host_prequant_v_fp8: the device reads v_in as is, so the reference
+// V (BHSD) is a plain copy.
+template <typename T>
+inline void host_copy_v_bhsd(const ck_tile::HostTensor<T>& v_in,
+                             ck_tile::HostTensor<T>& v_bhsd,
+                             ck_tile::index_t nhead_k,
+                             ck_tile::index_t hdim_v,
+                             bool i_perm)
+{
+    const auto num_outer = v_bhsd.get_lengths()[0];
+    const auto num_tok   = v_bhsd.get_lengths()[2];
+    for(std::size_t ob = 0; ob < num_outer; ++ob)
+        for(ck_tile::index_t h = 0; h < nhead_k; ++h)
+            for(std::size_t s = 0; s < num_tok; ++s)
+                for(ck_tile::index_t dv = 0; dv < hdim_v; ++dv)
+                    v_bhsd(ob, h, s, dv) = i_perm ? v_in(ob, h, s, dv) : v_in(ob, s, h, dv);
 }
 
 template <typename T>
@@ -946,6 +966,24 @@ inline ck_tile::HostTensor<uint8_t> device_lut_to_block_map_group(const std::vec
     return bm;
 }
 
+// Repeat each Q-block row of a [b, h, q_blocks, k_blocks] block map `factor` times and keep the
+// first num_q_tiles rows: the map the attention kernel effectively runs when one LUT row serves
+// `factor` consecutive Q tiles (sparge_sage with 256-token Q routing blocks on 128-token Q tiles).
+inline ck_tile::HostTensor<uint8_t> expand_q_blocks_to_tiles(const ck_tile::HostTensor<uint8_t>& m,
+                                                             ck_tile::index_t factor,
+                                                             ck_tile::index_t num_q_tiles)
+{
+    const auto lens           = m.get_lengths();
+    const ck_tile::index_t nb = lens[0], nh = lens[1], nkb = lens[3];
+    ck_tile::HostTensor<uint8_t> out({nb, nh, num_q_tiles, nkb});
+    for(ck_tile::index_t b = 0; b < nb; ++b)
+        for(ck_tile::index_t h = 0; h < nh; ++h)
+            for(ck_tile::index_t t = 0; t < num_q_tiles; ++t)
+                for(ck_tile::index_t k = 0; k < nkb; ++k)
+                    out(b, h, t, k) = m(b, h, t / factor, k);
+    return out;
+}
+
 // Selection soft-check: device vs host predicted block-mask agreement. Near-tie score flips
 // (float reduction-order, ALIBI, top-k ties) make exact match impossible, so this only HARD-FAILS
 // on gross divergence; otherwise it just reports the agreement rate.
@@ -1187,12 +1225,21 @@ sparse_attn_result sparse_attn_fwd_run(
     float scale_s_user           = 0.0f,      // 0 => default 1/sqrt(d)
     float logits_soft_cap_user   = 0.0f,      // 0 => disabled (Gemma-style: s = cap*tanh(s/cap))
     const std::string& qscale    = "perwarp", // sparge_sage quant scale mode
-    const std::string& qkdtype   = "int8")      // sparge_sage Q/K quant dtype: int8 | fp8
+    const std::string& qkdtype   = "int8",    // sparge_sage Q/K quant dtype: int8 | fp8
+    // sparge_sage routing blocks (tokens): Q 128 | 256, K 64. Other APIs use block_size.
+    ck_tile::index_t sage_q_block_size = kSpargeSageQTileSize,
+    ck_tile::index_t sage_k_block_size = kSpargeSageKBlockSize,
+    // sparge_sage V: "fp8" (per-channel FP8, bf16 input only) | "float" (V stays bf16 / fp16).
+    const std::string& vdtype = "fp8")
 {
     using T = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::QDataType;
     // dispatch traits.data_type for the sparge_sage Q/K quant dtype.
-    const std::string sage_data_type = (qkdtype == "fp8") ? "fp8bf16" : "i8fp8bf16";
-    const bool sage_qk_fp8           = (qkdtype == "fp8");
+    const bool sage_v_float = (vdtype == "float");
+    const std::string sage_data_type =
+        sage_v_float         ? (std::is_same_v<T, ck_tile::half_t> ? "i8fp16" : "i8bf16")
+        : (qkdtype == "fp8") ? "fp8bf16"
+                             : "i8fp8bf16";
+    const bool sage_qk_fp8 = (qkdtype == "fp8");
 
     if(block_size != 128 || hdim_q != 128 || hdim_v != 128)
     {
@@ -1217,6 +1264,8 @@ sparse_attn_result sparse_attn_fwd_run(
               << ", s=" << seqlen_q << "x" << seqlen_k << ", d=" << hdim_q << "(" << hdim_v << ")"
               << ", sparsity=" << sparsity << ", mask=" << mask_str << ", sink=" << attention_sink
               << ", perm=" << i_perm << "/" << o_perm << std::flush;
+    if(api == "sparge_sage")
+        std::cout << ", blk=" << sage_q_block_size << "x" << sage_k_block_size << std::flush;
 
     std::size_t flop = compute_sparse_attn_flop(
         batch, nhead, seqlen_q, seqlen_k, hdim_q, hdim_v, sparsity, mask_decoded);
@@ -2183,12 +2232,24 @@ sparse_attn_result sparse_attn_fwd_run(
     }
     else if(api == "sparge_sage" && mode == sparse_attn_mode::batch)
     {
-        if constexpr(!std::is_same_v<T, ck_tile::bf16_t>)
+        if(vdtype != "fp8" && vdtype != "float")
         {
-            std::cout << ", sparge_sage requires -prec=bf16" << std::flush << std::endl;
+            std::cerr << "error: -vdtype must be fp8 or float, got '" << vdtype << "'\n";
+            return sparse_attn_result::failure;
+        }
+        if(sage_v_float && (qkdtype != "int8" || qscale != "perwarp"))
+        {
+            std::cerr << "error: sparge_sage -vdtype=float supports -qkdtype=int8 -qscale=perwarp "
+                         "only\n";
+            return sparse_attn_result::failure;
+        }
+        if(!sage_v_float && !std::is_same_v<T, ck_tile::bf16_t>)
+        {
+            std::cout << ", sparge_sage with FP8 V requires -prec=bf16 (use -vdtype=float)"
+                      << std::flush << std::endl;
             return sparse_attn_result::skipped;
         }
-        else
+
         {
             if(qscale != "perwarp" && qscale != "perblock" && qscale != "perthread" &&
                qscale != "pertensor")
@@ -2196,6 +2257,25 @@ sparse_attn_result sparse_attn_fwd_run(
                 std::cerr << "error: -qscale must be perwarp|perblock|perthread|pertensor for "
                              "sparge_sage, got '"
                           << qscale << "'\n";
+                return sparse_attn_result::failure;
+            }
+            // Routing blocks bq x bk; qt is the 128-token Q tile the kernel and the Q quant work
+            // on (bq is one or two of them).
+            const ck_tile::index_t bq = sage_q_block_size;
+            const ck_tile::index_t bk = sage_k_block_size;
+            const ck_tile::index_t qt = kSpargeSageQTileSize;
+            if(bk != kSpargeSageKBlockSize || (bq != qt && bq != 2 * qt))
+            {
+                std::cerr << "error: sparge_sage supports -q_block_size=128|256 and "
+                             "-k_block_size=64, got "
+                          << bq << " / " << bk << "\n";
+                return sparse_attn_result::failure;
+            }
+            if(bq != qt && simthreshold > 0.0f)
+            {
+                std::cerr << "error: sparge_sage -q_block_size=" << bq
+                          << " requires the similarity gate off (-simthreshold=0), got "
+                          << simthreshold << "\n";
                 return sparse_attn_result::failure;
             }
             // Bias (float == SaccDataType) added to the descaled fp32 s_acc; elementwise tiles load
@@ -2256,45 +2336,51 @@ sparse_attn_result sparse_attn_fwd_run(
                 /*packed=*/false,
                 std::vector<int32_t>(static_cast<size_t>(batch), 0),
                 std::vector<int32_t>(static_cast<size_t>(batch), static_cast<int32_t>(seqlen_k)));
+            if(sage_v_float)
+                host_copy_v_bhsd<T>(v_host, v_dequant, nhead_k, hdim_v, i_perm);
 
             float ave = -1.0f;
             std::vector<int32_t> dev_lut, dev_vbn; // device's selected blocks (delta-encoded)
             try
             {
-                ave = sparge_sage_sparse_attention<T>(q_host,
-                                                      k_host,
-                                                      v_fp8,
-                                                      v_descale,
-                                                      output_host,
-                                                      batch,
-                                                      nhead,
-                                                      nhead_k,
-                                                      seqlen_q,
-                                                      seqlen_k,
-                                                      hdim_q,
-                                                      hdim_v,
-                                                      i_perm,
-                                                      o_perm,
-                                                      /*is_v_rowmajor=*/true,
-                                                      seqlen_q,
-                                                      seqlen_k,
-                                                      stream_config,
-                                                      mask_str,
-                                                      bs_sage.args,
-                                                      scale_s_user,
-                                                      logits_soft_cap_user,
-                                                      hp,
-                                                      block_size,
-                                                      attention_sink,
-                                                      qscale,
-                                                      sage_data_type,
-                                                      {},
-                                                      {},
-                                                      {},
-                                                      {},
-                                                      {},
-                                                      &dev_lut,
-                                                      &dev_vbn);
+                const auto run_attn = [&](const auto& v_dev) {
+                    return sparge_sage_sparse_attention(q_host,
+                                                        k_host,
+                                                        v_dev,
+                                                        v_descale,
+                                                        output_host,
+                                                        batch,
+                                                        nhead,
+                                                        nhead_k,
+                                                        seqlen_q,
+                                                        seqlen_k,
+                                                        hdim_q,
+                                                        hdim_v,
+                                                        i_perm,
+                                                        o_perm,
+                                                        /*is_v_rowmajor=*/true,
+                                                        seqlen_q,
+                                                        seqlen_k,
+                                                        stream_config,
+                                                        mask_str,
+                                                        bs_sage.args,
+                                                        scale_s_user,
+                                                        logits_soft_cap_user,
+                                                        hp,
+                                                        bq,
+                                                        bk,
+                                                        attention_sink,
+                                                        qscale,
+                                                        sage_data_type,
+                                                        {},
+                                                        {},
+                                                        {},
+                                                        {},
+                                                        {},
+                                                        &dev_lut,
+                                                        &dev_vbn);
+                };
+                ave = sage_v_float ? run_attn(v_host) : run_attn(v_fp8);
             }
             catch(const std::exception& e)
             {
@@ -2316,8 +2402,8 @@ sparse_attn_result sparse_attn_fwd_run(
                 auto k_ref = to_bhsd(k_host, i_perm);
                 // Reference the device's decoded LUT, not a host re-prediction: top-k diverges at
                 // near-tied block scores, which ALIBI amplifies.
-                const ck_tile::index_t nqb = (seqlen_q + block_size - 1) / block_size;
-                const ck_tile::index_t nkb = (seqlen_k + block_size - 1) / block_size;
+                const ck_tile::index_t nqb = (seqlen_q + bq - 1) / bq;
+                const ck_tile::index_t nkb = (seqlen_k + bk - 1) / bk;
                 auto device_mask =
                     device_lut_to_block_map(dev_lut, dev_vbn, batch, nhead, nqb, nkb);
                 // Selection soft-check: host predicts on bf16 q/k the same way the sparge path does
@@ -2336,18 +2422,22 @@ sparse_attn_result sparse_attn_fwd_run(
                                                                               seqlen_q,
                                                                               seqlen_k,
                                                                               hdim_q,
-                                                                              block_size,
-                                                                              block_size,
+                                                                              bq,
+                                                                              bk,
                                                                               sage_rp,
                                                                               sage_cp);
                 const bool sel_ok =
                     check_selection_agreement(device_mask, host_mask, "sparge_sage");
+                // The numeric reference runs per 128-token Q tile, as the kernel does (the pv-skip
+                // decision is per Q tile): give every tile the row of its routing block.
+                const auto attn_mask =
+                    expand_q_blocks_to_tiles(device_mask, bq / qt, (seqlen_q + qt - 1) / qt);
 
                 // Dequantize Q/K at this qscale's granularity (from TileSageAttnTraits; pertensor =
                 // whole (b,h)).
                 const bool qs_pertensor = (qscale == "pertensor");
                 ck_tile::index_t gran_q = 0, gran_k = 0;
-                sparge_sage_scale_sizes(qscale, gran_q, gran_k);
+                sparge_sage_scale_sizes(qscale, bk, gran_q, gran_k);
                 ck_tile::HostTensor<T> q_deq({batch, nhead, seqlen_q, hdim_q});
                 ck_tile::HostTensor<T> k_deq({batch, nhead_k, seqlen_k, hdim_q});
                 // smooth_k: subtract per-channel global K-mean before quant (K only; Q never).
@@ -2404,36 +2494,26 @@ sparse_attn_result sparse_attn_fwd_run(
                 }
                 else
                 {
-                    const ck_tile::index_t nbs_q =
-                        ((seqlen_q + block_size - 1) / block_size) * (block_size / gran_q);
-                    const ck_tile::index_t nbs_k =
-                        ((seqlen_k + block_size - 1) / block_size) * (block_size / gran_k);
+                    const ck_tile::index_t nbs_q = ((seqlen_q + qt - 1) / qt) * (qt / gran_q);
+                    const ck_tile::index_t nbs_k = ((seqlen_k + bk - 1) / bk) * (bk / gran_k);
                     ck_tile::HostTensor<float> q_sc({batch, nhead, nbs_q});
                     ck_tile::HostTensor<float> k_sc({batch, nhead_k, nbs_k});
-                    const ck_tile::index_t scales_per_blk_q = block_size / gran_q;
-                    const ck_tile::index_t scales_per_blk_k = block_size / gran_k;
+                    const ck_tile::index_t scales_per_blk_q = qt / gran_q;
+                    const ck_tile::index_t scales_per_blk_k = bk / gran_k;
                     if(sage_qk_fp8)
                     {
                         ck_tile::HostTensor<float> q_qf({batch, nhead, seqlen_q, hdim_q});
                         ck_tile::HostTensor<float> k_qf({batch, nhead_k, seqlen_k, hdim_q});
                         ck_tile::reference_sparge_rowwise_quant_fp8<T>(
-                            q_ref, batch, nhead, seqlen_q, hdim_q, block_size, gran_q, q_qf, q_sc);
-                        ck_tile::reference_sparge_rowwise_quant_fp8<T>(k_ref,
-                                                                       batch,
-                                                                       nhead_k,
-                                                                       seqlen_k,
-                                                                       hdim_q,
-                                                                       block_size,
-                                                                       gran_k,
-                                                                       k_qf,
-                                                                       k_sc,
-                                                                       &k_km);
+                            q_ref, batch, nhead, seqlen_q, hdim_q, qt, gran_q, q_qf, q_sc);
+                        ck_tile::reference_sparge_rowwise_quant_fp8<T>(
+                            k_ref, batch, nhead_k, seqlen_k, hdim_q, bk, gran_k, k_qf, k_sc, &k_km);
                         for(ck_tile::index_t b = 0; b < batch; ++b)
                             for(ck_tile::index_t h = 0; h < nhead; ++h)
                                 for(ck_tile::index_t s = 0; s < seqlen_q; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_q;
+                                    const ck_tile::index_t blk = s / qt;
+                                    const ck_tile::index_t g   = (s % qt) / gran_q;
                                     const float sc = q_sc(b, h, blk * scales_per_blk_q + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         q_deq(b, h, s, d) =
@@ -2443,8 +2523,8 @@ sparse_attn_result sparse_attn_fwd_run(
                             for(ck_tile::index_t h = 0; h < nhead_k; ++h)
                                 for(ck_tile::index_t s = 0; s < seqlen_k; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_k;
+                                    const ck_tile::index_t blk = s / bk;
+                                    const ck_tile::index_t g   = (s % bk) / gran_k;
                                     const float sc = k_sc(b, h, blk * scales_per_blk_k + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         k_deq(b, h, s, d) =
@@ -2456,23 +2536,15 @@ sparse_attn_result sparse_attn_fwd_run(
                         ck_tile::HostTensor<int8_t> q_i8({batch, nhead, seqlen_q, hdim_q});
                         ck_tile::HostTensor<int8_t> k_i8({batch, nhead_k, seqlen_k, hdim_q});
                         ck_tile::reference_sparge_rowwise_quant<T>(
-                            q_ref, batch, nhead, seqlen_q, hdim_q, block_size, gran_q, q_i8, q_sc);
-                        ck_tile::reference_sparge_rowwise_quant<T>(k_ref,
-                                                                   batch,
-                                                                   nhead_k,
-                                                                   seqlen_k,
-                                                                   hdim_q,
-                                                                   block_size,
-                                                                   gran_k,
-                                                                   k_i8,
-                                                                   k_sc,
-                                                                   &k_km);
+                            q_ref, batch, nhead, seqlen_q, hdim_q, qt, gran_q, q_i8, q_sc);
+                        ck_tile::reference_sparge_rowwise_quant<T>(
+                            k_ref, batch, nhead_k, seqlen_k, hdim_q, bk, gran_k, k_i8, k_sc, &k_km);
                         for(ck_tile::index_t b = 0; b < batch; ++b)
                             for(ck_tile::index_t h = 0; h < nhead; ++h)
                                 for(ck_tile::index_t s = 0; s < seqlen_q; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_q;
+                                    const ck_tile::index_t blk = s / qt;
+                                    const ck_tile::index_t g   = (s % qt) / gran_q;
                                     const float sc = q_sc(b, h, blk * scales_per_blk_q + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         q_deq(b, h, s, d) = ck_tile::type_convert<T>(
@@ -2482,8 +2554,8 @@ sparse_attn_result sparse_attn_fwd_run(
                             for(ck_tile::index_t h = 0; h < nhead_k; ++h)
                                 for(ck_tile::index_t s = 0; s < seqlen_k; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_k;
+                                    const ck_tile::index_t blk = s / bk;
+                                    const ck_tile::index_t g   = (s % bk) / gran_k;
                                     const float sc = k_sc(b, h, blk * scales_per_blk_k + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         k_deq(b, h, s, d) = ck_tile::type_convert<T>(
@@ -2510,10 +2582,10 @@ sparse_attn_result sparse_attn_fwd_run(
                         q_deq,
                         k_deq,
                         v_dequant,
-                        device_mask,
+                        attn_mask,
                         ref_out,
-                        block_size,
-                        block_size,
+                        qt,
+                        bk,
                         scale,
                         causal_type,
                         mask_decoded.left,
@@ -2523,7 +2595,7 @@ sparse_attn_result sparse_attn_fwd_run(
                         /*bias_rank=*/1,
                         scalar_pvthreshd,
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                        /*quant_p_fp8=*/true);
+                        /*quant_p_fp8=*/!sage_v_float);
                 }
                 else if(bi_sage.type == bias_enum::elementwise_bias)
                 {
@@ -2532,10 +2604,10 @@ sparse_attn_result sparse_attn_fwd_run(
                         q_deq,
                         k_deq,
                         v_dequant,
-                        device_mask,
+                        attn_mask,
                         ref_out,
-                        block_size,
-                        block_size,
+                        qt,
+                        bk,
                         scale,
                         causal_type,
                         mask_decoded.left,
@@ -2545,7 +2617,7 @@ sparse_attn_result sparse_attn_fwd_run(
                         bi_sage.rank_info,
                         scalar_pvthreshd,
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                        /*quant_p_fp8=*/true);
+                        /*quant_p_fp8=*/!sage_v_float);
                 }
                 else
                 {
@@ -2555,10 +2627,10 @@ sparse_attn_result sparse_attn_fwd_run(
                         q_deq,
                         k_deq,
                         v_dequant,
-                        device_mask,
+                        attn_mask,
                         ref_out,
-                        block_size,
-                        block_size,
+                        qt,
+                        bk,
                         scale,
                         causal_type,
                         mask_decoded.left,
@@ -2568,7 +2640,7 @@ sparse_attn_result sparse_attn_fwd_run(
                         /*bias_rank=*/0,
                         scalar_pvthreshd,
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                        /*quant_p_fp8=*/true);
+                        /*quant_p_fp8=*/!sage_v_float);
                 }
                 // int8 QK + fp8 V -> atol ~0.07; fp8 QK (3-bit mantissa) is coarser, relax to
                 // ~0.18.
@@ -2879,12 +2951,24 @@ sparse_attn_result sparse_attn_fwd_run(
     }
     else if(api == "sparge_sage" && mode == sparse_attn_mode::group)
     {
-        if constexpr(!std::is_same_v<T, ck_tile::bf16_t>)
+        if(vdtype != "fp8" && vdtype != "float")
         {
-            std::cout << ", sparge_sage requires -prec=bf16" << std::flush << std::endl;
+            std::cerr << "error: -vdtype must be fp8 or float, got '" << vdtype << "'\n";
+            return sparse_attn_result::failure;
+        }
+        if(sage_v_float && (qkdtype != "int8" || qscale != "perwarp"))
+        {
+            std::cerr << "error: sparge_sage -vdtype=float supports -qkdtype=int8 -qscale=perwarp "
+                         "only\n";
+            return sparse_attn_result::failure;
+        }
+        if(!sage_v_float && !std::is_same_v<T, ck_tile::bf16_t>)
+        {
+            std::cout << ", sparge_sage with FP8 V requires -prec=bf16 (use -vdtype=float)"
+                      << std::flush << std::endl;
             return sparse_attn_result::skipped;
         }
-        else
+
         {
             if(qscale != "perwarp" && qscale != "perblock" && qscale != "perthread" &&
                qscale != "pertensor")
@@ -2892,6 +2976,25 @@ sparse_attn_result sparse_attn_fwd_run(
                 std::cerr << "error: -qscale must be perwarp|perblock|perthread|pertensor for "
                              "sparge_sage, got '"
                           << qscale << "'\n";
+                return sparse_attn_result::failure;
+            }
+            // Routing blocks bq x bk; qt is the 128-token Q tile the kernel and the Q quant work
+            // on (bq is one or two of them).
+            const ck_tile::index_t bq = sage_q_block_size;
+            const ck_tile::index_t bk = sage_k_block_size;
+            const ck_tile::index_t qt = kSpargeSageQTileSize;
+            if(bk != kSpargeSageKBlockSize || (bq != qt && bq != 2 * qt))
+            {
+                std::cerr << "error: sparge_sage supports -q_block_size=128|256 and "
+                             "-k_block_size=64, got "
+                          << bq << " / " << bk << "\n";
+                return sparse_attn_result::failure;
+            }
+            if(bq != qt && simthreshold > 0.0f)
+            {
+                std::cerr << "error: sparge_sage -q_block_size=" << bq
+                          << " requires the similarity gate off (-simthreshold=0), got "
+                          << simthreshold << "\n";
                 return sparse_attn_result::failure;
             }
             bias_info bi_sage = bias_info::decode(bias_str);
@@ -2930,8 +3033,8 @@ sparse_attn_result sparse_attn_fwd_run(
                                       pvthreshd_per_head_csv))
                 return sparse_attn_result::failure;
 
-            const int32_t sq_min = std::max(int32_t{block_size}, seqlen_q / 2);
-            const int32_t sk_min = std::max(int32_t{block_size}, seqlen_k / 2);
+            const int32_t sq_min = std::max(int32_t{bq}, seqlen_q / 2);
+            const int32_t sk_min = std::max(int32_t{bk}, seqlen_k / 2);
             const int32_t sq_avg = (sq_min + seqlen_q) / 2;
             const int32_t sk_avg = (sk_min + seqlen_k) / 2;
             auto seqlen_qs = generate_seqlens_group(batch, sq_avg, sq_min, seqlen_q, seed + 300);
@@ -2969,14 +3072,16 @@ sparse_attn_result sparse_attn_fwd_run(
                 /*packed=*/true,
                 std::vector<int32_t>(seqstart_k_host.begin(), seqstart_k_host.begin() + batch),
                 seqlen_ks);
+            if(sage_v_float)
+                host_copy_v_bhsd<T>(v_packed, v_dequant, nhead_k, hdim_v, i_perm);
 
             // Bias as float. ALIBI: rank-1 [nhead] slopes shared across sub-batches. ELEMENTWISE:
             // dense [1,1,maxSq,maxSk] plane; each sub-batch validates its own [sq,sk] slice.
             auto bs_sage = setup_bias<float>(
                 bi_sage, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "sparge_sage");
 
-            const auto q_blocks_call         = seqlens_to_blocks(seqlen_qs, block_size);
-            const auto k_blocks_call         = seqlens_to_blocks(seqlen_ks, block_size);
+            const auto q_blocks_call         = seqlens_to_blocks(seqlen_qs, bq);
+            const auto k_blocks_call         = seqlens_to_blocks(seqlen_ks, bk);
             const auto seqstart_q_block_host = to_seqstarts(q_blocks_call);
             const auto seqstart_k_block_host = to_seqstarts(k_blocks_call);
             std::vector<int32_t> mask_batch_offsets(batch + 1, 0);
@@ -2988,40 +3093,44 @@ sparse_attn_result sparse_attn_fwd_run(
             std::vector<int32_t> dev_lut, dev_vbn; // device's selected blocks (delta-encoded)
             try
             {
-                ave = sparge_sage_sparse_attention<T>(q_packed,
-                                                      k_packed,
-                                                      v_fp8,
-                                                      v_descale,
-                                                      o_packed,
-                                                      batch,
-                                                      nhead,
-                                                      nhead_k,
-                                                      seqlen_q,
-                                                      seqlen_k,
-                                                      hdim_q,
-                                                      hdim_v,
-                                                      i_perm,
-                                                      o_perm,
-                                                      /*is_v_rowmajor=*/true,
-                                                      seqlen_q,
-                                                      seqlen_k,
-                                                      stream_config,
-                                                      mask_str,
-                                                      bs_sage.args,
-                                                      scale_s_user,
-                                                      logits_soft_cap_user,
-                                                      hp,
-                                                      block_size,
-                                                      attention_sink,
-                                                      qscale,
-                                                      sage_data_type,
-                                                      seqstart_q_host,
-                                                      seqstart_k_host,
-                                                      seqstart_q_block_host,
-                                                      seqstart_k_block_host,
-                                                      mask_batch_offsets,
-                                                      &dev_lut,
-                                                      &dev_vbn);
+                const auto run_attn = [&](const auto& v_dev) {
+                    return sparge_sage_sparse_attention(q_packed,
+                                                        k_packed,
+                                                        v_dev,
+                                                        v_descale,
+                                                        o_packed,
+                                                        batch,
+                                                        nhead,
+                                                        nhead_k,
+                                                        seqlen_q,
+                                                        seqlen_k,
+                                                        hdim_q,
+                                                        hdim_v,
+                                                        i_perm,
+                                                        o_perm,
+                                                        /*is_v_rowmajor=*/true,
+                                                        seqlen_q,
+                                                        seqlen_k,
+                                                        stream_config,
+                                                        mask_str,
+                                                        bs_sage.args,
+                                                        scale_s_user,
+                                                        logits_soft_cap_user,
+                                                        hp,
+                                                        bq,
+                                                        bk,
+                                                        attention_sink,
+                                                        qscale,
+                                                        sage_data_type,
+                                                        seqstart_q_host,
+                                                        seqstart_k_host,
+                                                        seqstart_q_block_host,
+                                                        seqstart_k_block_host,
+                                                        mask_batch_offsets,
+                                                        &dev_lut,
+                                                        &dev_vbn);
+                };
+                ave = sage_v_float ? run_attn(v_packed) : run_attn(v_fp8);
             }
             catch(const std::exception& e)
             {
@@ -3043,9 +3152,9 @@ sparse_attn_result sparse_attn_fwd_run(
                 // Per-qscale granularity (from TileSageAttnTraits; pertensor = whole sequence).
                 const bool qs_pertensor = (qscale == "pertensor");
                 ck_tile::index_t gran_q = 0, gran_k = 0;
-                sparge_sage_scale_sizes(qscale, gran_q, gran_k);
-                const ck_tile::index_t scales_per_blk_q = block_size / gran_q;
-                const ck_tile::index_t scales_per_blk_k = block_size / gran_k;
+                sparge_sage_scale_sizes(qscale, bk, gran_q, gran_k);
+                const ck_tile::index_t scales_per_blk_q = qt / gran_q;
+                const ck_tile::index_t scales_per_blk_k = bk / gran_k;
                 // Packed-LUT geometry for decoding the device selection per sub-batch: offsets are
                 // prefix sums of per-batch q_blocks*k_blocks (lut) and q_blocks (vbn).
                 std::vector<ck_tile::index_t> q_blocks_g(batch), k_blocks_g(batch),
@@ -3055,8 +3164,8 @@ sparse_attn_result sparse_attn_fwd_run(
                 {
                     q_block_off_g[b] = total_q_blocks_g;
                     lut_off_g[b]     = total_qk_blocks_g;
-                    q_blocks_g[b]    = (seqlen_qs[b] + block_size - 1) / block_size;
-                    k_blocks_g[b]    = (seqlen_ks[b] + block_size - 1) / block_size;
+                    q_blocks_g[b]    = (seqlen_qs[b] + bq - 1) / bq;
+                    k_blocks_g[b]    = (seqlen_ks[b] + bk - 1) / bk;
                     total_q_blocks_g += q_blocks_g[b];
                     total_qk_blocks_g += q_blocks_g[b] * k_blocks_g[b];
                 }
@@ -3099,14 +3208,17 @@ sparse_attn_result sparse_attn_fwd_run(
                                                                                     sq,
                                                                                     sk,
                                                                                     hdim_q,
-                                                                                    block_size,
-                                                                                    block_size,
+                                                                                    bq,
+                                                                                    bk,
                                                                                     sage_rp,
                                                                                     sage_cp);
                     const bool sel_ok_b  = check_selection_agreement(
                         device_mask_b,
                         host_mask_b,
                         std::string("sparge_sage group sub-batch ") + std::to_string(b));
+                    // Per-Q-tile map for the numeric reference (see the batch path).
+                    const auto attn_mask_b =
+                        expand_q_blocks_to_tiles(device_mask_b, bq / qt, (sq + qt - 1) / qt);
 
                     // Dequantize this sub-batch's Q/K at the qscale granularity. PERTENSOR uses one
                     // global scale per (seq,head).
@@ -3162,10 +3274,8 @@ sparse_attn_result sparse_attn_fwd_run(
                     }
                     else
                     {
-                        const ck_tile::index_t nbs_q =
-                            ((sq + block_size - 1) / block_size) * scales_per_blk_q;
-                        const ck_tile::index_t nbs_k =
-                            ((sk + block_size - 1) / block_size) * scales_per_blk_k;
+                        const ck_tile::index_t nbs_q = ((sq + qt - 1) / qt) * scales_per_blk_q;
+                        const ck_tile::index_t nbs_k = ((sk + bk - 1) / bk) * scales_per_blk_k;
                         ck_tile::HostTensor<float> q_sc({1, nhead, nbs_q});
                         ck_tile::HostTensor<float> k_sc({1, nhead_k, nbs_k});
                         if(sage_qk_fp8)
@@ -3173,22 +3283,14 @@ sparse_attn_result sparse_attn_fwd_run(
                             ck_tile::HostTensor<float> q_qf({1, nhead, sq, hdim_q});
                             ck_tile::HostTensor<float> k_qf({1, nhead_k, sk, hdim_q});
                             ck_tile::reference_sparge_rowwise_quant_fp8<T>(
-                                q_ref_b, 1, nhead, sq, hdim_q, block_size, gran_q, q_qf, q_sc);
-                            ck_tile::reference_sparge_rowwise_quant_fp8<T>(k_ref_b,
-                                                                           1,
-                                                                           nhead_k,
-                                                                           sk,
-                                                                           hdim_q,
-                                                                           block_size,
-                                                                           gran_k,
-                                                                           k_qf,
-                                                                           k_sc,
-                                                                           &k_km_b);
+                                q_ref_b, 1, nhead, sq, hdim_q, qt, gran_q, q_qf, q_sc);
+                            ck_tile::reference_sparge_rowwise_quant_fp8<T>(
+                                k_ref_b, 1, nhead_k, sk, hdim_q, bk, gran_k, k_qf, k_sc, &k_km_b);
                             for(ck_tile::index_t h = 0; h < nhead; ++h)
                                 for(int32_t s = 0; s < sq; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_q;
+                                    const ck_tile::index_t blk = s / qt;
+                                    const ck_tile::index_t g   = (s % qt) / gran_q;
                                     const float sc = q_sc(0, h, blk * scales_per_blk_q + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         q_deq(0, h, s, d) =
@@ -3197,8 +3299,8 @@ sparse_attn_result sparse_attn_fwd_run(
                             for(ck_tile::index_t h = 0; h < nhead_k; ++h)
                                 for(int32_t s = 0; s < sk; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_k;
+                                    const ck_tile::index_t blk = s / bk;
+                                    const ck_tile::index_t g   = (s % bk) / gran_k;
                                     const float sc = k_sc(0, h, blk * scales_per_blk_k + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         k_deq(0, h, s, d) =
@@ -3210,22 +3312,14 @@ sparse_attn_result sparse_attn_fwd_run(
                             ck_tile::HostTensor<int8_t> q_i8({1, nhead, sq, hdim_q});
                             ck_tile::HostTensor<int8_t> k_i8({1, nhead_k, sk, hdim_q});
                             ck_tile::reference_sparge_rowwise_quant<T>(
-                                q_ref_b, 1, nhead, sq, hdim_q, block_size, gran_q, q_i8, q_sc);
-                            ck_tile::reference_sparge_rowwise_quant<T>(k_ref_b,
-                                                                       1,
-                                                                       nhead_k,
-                                                                       sk,
-                                                                       hdim_q,
-                                                                       block_size,
-                                                                       gran_k,
-                                                                       k_i8,
-                                                                       k_sc,
-                                                                       &k_km_b);
+                                q_ref_b, 1, nhead, sq, hdim_q, qt, gran_q, q_i8, q_sc);
+                            ck_tile::reference_sparge_rowwise_quant<T>(
+                                k_ref_b, 1, nhead_k, sk, hdim_q, bk, gran_k, k_i8, k_sc, &k_km_b);
                             for(ck_tile::index_t h = 0; h < nhead; ++h)
                                 for(int32_t s = 0; s < sq; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_q;
+                                    const ck_tile::index_t blk = s / qt;
+                                    const ck_tile::index_t g   = (s % qt) / gran_q;
                                     const float sc = q_sc(0, h, blk * scales_per_blk_q + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         q_deq(0, h, s, d) = ck_tile::type_convert<T>(
@@ -3234,8 +3328,8 @@ sparse_attn_result sparse_attn_fwd_run(
                             for(ck_tile::index_t h = 0; h < nhead_k; ++h)
                                 for(int32_t s = 0; s < sk; ++s)
                                 {
-                                    const ck_tile::index_t blk = s / block_size;
-                                    const ck_tile::index_t g   = (s % block_size) / gran_k;
+                                    const ck_tile::index_t blk = s / bk;
+                                    const ck_tile::index_t g   = (s % bk) / gran_k;
                                     const float sc = k_sc(0, h, blk * scales_per_blk_k + g);
                                     for(ck_tile::index_t d = 0; d < hdim_q; ++d)
                                         k_deq(0, h, s, d) = ck_tile::type_convert<T>(
@@ -3266,10 +3360,10 @@ sparse_attn_result sparse_attn_fwd_run(
                             q_deq,
                             k_deq,
                             v_deq_b,
-                            device_mask_b,
+                            attn_mask_b,
                             ref_out,
-                            block_size,
-                            block_size,
+                            qt,
+                            bk,
                             scale,
                             causal_type,
                             mask_decoded.left,
@@ -3279,7 +3373,7 @@ sparse_attn_result sparse_attn_fwd_run(
                             /*bias_rank=*/1,
                             scalar_pvthreshd,
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                            /*quant_p_fp8=*/true);
+                            /*quant_p_fp8=*/!sage_v_float);
                     }
                     else if(bi_sage.type == bias_enum::elementwise_bias)
                     {
@@ -3290,10 +3384,10 @@ sparse_attn_result sparse_attn_fwd_run(
                             q_deq,
                             k_deq,
                             v_deq_b,
-                            device_mask_b,
+                            attn_mask_b,
                             ref_out,
-                            block_size,
-                            block_size,
+                            qt,
+                            bk,
                             scale,
                             causal_type,
                             mask_decoded.left,
@@ -3303,7 +3397,7 @@ sparse_attn_result sparse_attn_fwd_run(
                             bi_sage.rank_info,
                             scalar_pvthreshd,
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                            /*quant_p_fp8=*/true);
+                            /*quant_p_fp8=*/!sage_v_float);
                     }
                     else
                     {
@@ -3312,10 +3406,10 @@ sparse_attn_result sparse_attn_fwd_run(
                             q_deq,
                             k_deq,
                             v_deq_b,
-                            device_mask_b,
+                            attn_mask_b,
                             ref_out,
-                            block_size,
-                            block_size,
+                            qt,
+                            bk,
                             scale,
                             causal_type,
                             mask_decoded.left,
@@ -3325,7 +3419,7 @@ sparse_attn_result sparse_attn_fwd_run(
                             /*bias_rank=*/0,
                             scalar_pvthreshd,
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                            /*quant_p_fp8=*/true);
+                            /*quant_p_fp8=*/!sage_v_float);
                     }
                     const double g_rtol = sage_qk_fp8 ? 0.15 : 0.1;
                     const double g_atol = sage_qk_fp8 ? 0.18 : 0.07;

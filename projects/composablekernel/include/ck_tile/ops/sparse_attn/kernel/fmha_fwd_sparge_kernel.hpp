@@ -10,6 +10,7 @@
 #include "ck_tile/ops/sparse_attn/pipeline/block_fmha_pipeline_qr_ks_vs_async_sparge.hpp"
 #include "ck_tile/ops/sparse_attn/pipeline/block_sparge_mask_pipelines.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <string>
 #include <type_traits>
@@ -54,6 +55,11 @@ struct SpargePreprocessOneSideKargs
     const int32_t* seqlen_ptr         = nullptr;
     const int32_t* seqstart_block_ptr = nullptr;
     index_t total_blocks              = 0;
+    // Group mode: preprocess blocks per entry of seqstart_block_ptr / total_blocks. 2 when the
+    // block table counts 256-token Q routing blocks while this side still runs on 128-token
+    // blocks (sparge_sage with q_block_size = 256); each table entry then owns two consecutive
+    // slots in the means / sim / scale buffers, the second one unused for a short last block.
+    index_t pp_per_block = 1;
 
     // Quant outputs (sparge_sage): int8 buffer is dense [batch, nhead, seqlen, hdim] in batch mode
     // and mirrors the raw input token layout in group mode; scale_out is
@@ -99,12 +105,14 @@ template <typename InputType_,
           bool kIsGroupMode_                       = false,
           index_t kBlockSize_                      = 256,
           BlockSageAttentionQuantScaleEnum QScale_ = BlockSageAttentionQuantScaleEnum::NO_SCALE,
-          typename QuantType_                      = int8_t>
+          typename QuantType_                      = int8_t,
+          index_t kTokenBlock_                     = 128>
 struct FmhaFwdSpargePreprocessOneSideKernel
 {
     using InputType = remove_cvref_t<InputType_>;
     using QuantType = remove_cvref_t<QuantType_>;
-    using Pipeline  = BlockSpargePreprocessPipeline<InputType, kBlockSize_, QScale_, QuantType>;
+    using Pipeline =
+        BlockSpargePreprocessPipeline<InputType, kBlockSize_, QScale_, QuantType, kTokenBlock_>;
 
     static constexpr bool kIsGroupMode                       = kIsGroupMode_;
     static constexpr BlockSageAttentionQuantScaleEnum QScale = QScale_;
@@ -116,8 +124,9 @@ struct FmhaFwdSpargePreprocessOneSideKernel
     CK_TILE_HOST static dim3 GridSize(const SpargePreprocessOneSideKargs& kargs)
     {
         if constexpr(kIsGroupMode)
-            return dim3(
-                static_cast<uint32_t>(kargs.total_blocks), static_cast<uint32_t>(kargs.nhead), 1);
+            return dim3(static_cast<uint32_t>(kargs.total_blocks * kargs.pp_per_block),
+                        static_cast<uint32_t>(kargs.nhead),
+                        1);
         else
             return dim3(static_cast<uint32_t>(kargs.num_blocks),
                         static_cast<uint32_t>(kargs.nhead),
@@ -155,12 +164,15 @@ struct FmhaFwdSpargePreprocessOneSideKernel
 
         if constexpr(kIsGroupMode)
         {
-            const index_t g_block = __builtin_amdgcn_readfirstlane(gx);
+            // gx walks pp_per_block preprocess blocks per entry of the block table.
+            const index_t ppb     = kargs.pp_per_block;
+            const index_t g_block = __builtin_amdgcn_readfirstlane(gx / ppb);
+            const index_t g_sub   = __builtin_amdgcn_readfirstlane(gx - g_block * ppb);
             head_id               = __builtin_amdgcn_readfirstlane(gy);
             batch_id = sparge_block_to_batch(kargs.seqstart_block_ptr, kargs.batch, g_block);
             const index_t start_b =
                 __builtin_amdgcn_readfirstlane(kargs.seqstart_block_ptr[batch_id]);
-            block_id = g_block - start_b;
+            block_id = (g_block - start_b) * ppb + g_sub;
             // Batch-outer/head-mid packed: per-batch [H, X_b] (X_b = blocks of this batch),
             // concatenated across batch. packed_idx = Xstart_b*H + head*X_b + local.
             const index_t x_b =
@@ -173,8 +185,14 @@ struct FmhaFwdSpargePreprocessOneSideKernel
                     ? kargs.seqlen_ptr[batch_id]
                     : (kargs.seqstart_ptr[batch_id + 1] - kargs.seqstart_ptr[batch_id]));
 
-            const long_index_t packed_idx = static_cast<long_index_t>(start_b) * kargs.nhead +
-                                            static_cast<long_index_t>(head_id) * x_b + block_id;
+            // The second half of a short last table entry holds no tokens.
+            if(block_id * kargs.block_size >= seqlen_actual)
+                return;
+
+            const long_index_t packed_idx = (static_cast<long_index_t>(start_b) * kargs.nhead +
+                                             static_cast<long_index_t>(head_id) * x_b) *
+                                                ppb +
+                                            block_id;
             mean_out_off       = packed_idx * kargs.hdim;
             sim_out_off        = packed_idx;
             km_bh_off          = static_cast<long_index_t>(batch_id) * kargs.nhead + head_id;
@@ -276,12 +294,14 @@ template <typename InputType_,
           bool kIsGroupMode_                       = false,
           index_t kBlockSize_                      = 256,
           BlockSageAttentionQuantScaleEnum QScale_ = BlockSageAttentionQuantScaleEnum::NO_SCALE,
-          typename QuantType_                      = int8_t>
+          typename QuantType_                      = int8_t,
+          index_t kTokenBlock_                     = 128>
 struct FmhaFwdSpargePreprocessKKernel : FmhaFwdSpargePreprocessOneSideKernel<InputType_,
                                                                              kIsGroupMode_,
                                                                              kBlockSize_,
                                                                              QScale_,
-                                                                             QuantType_>
+                                                                             QuantType_,
+                                                                             kTokenBlock_>
 {
 };
 
@@ -289,41 +309,54 @@ template <typename InputType_,
           bool kIsGroupMode_                       = false,
           index_t kBlockSize_                      = 256,
           BlockSageAttentionQuantScaleEnum QScale_ = BlockSageAttentionQuantScaleEnum::NO_SCALE,
-          typename QuantType_                      = int8_t>
+          typename QuantType_                      = int8_t,
+          index_t kTokenBlock_                     = 128>
 struct FmhaFwdSpargePreprocessQKernel : FmhaFwdSpargePreprocessOneSideKernel<InputType_,
                                                                              kIsGroupMode_,
                                                                              kBlockSize_,
                                                                              QScale_,
-                                                                             QuantType_>
+                                                                             QuantType_,
+                                                                             kTokenBlock_>
 {
 };
 
 // Fused K+Q preprocess: one launch dispatches both data-independent sides via run_side, saving a
 // kernel launch (dominant cost at short seqlen). Outputs land at identical offsets.
+// kKTokenBlock_ / kQTokenBlock_: tokens per preprocess block on each side (128/128 for sparge,
+// 64/128 for sparge_sage).
 template <typename InputType_,
           bool kIsGroupMode_                       = false,
           index_t kBlockSize_                      = 256,
           BlockSageAttentionQuantScaleEnum QScale_ = BlockSageAttentionQuantScaleEnum::NO_SCALE,
-          typename QuantType_                      = int8_t>
+          typename QuantType_                      = int8_t,
+          index_t kKTokenBlock_                    = 128,
+          index_t kQTokenBlock_                    = 128>
 struct FmhaFwdSpargePreprocessFusedKernel
 {
-    using Side = FmhaFwdSpargePreprocessOneSideKernel<InputType_,
-                                                      kIsGroupMode_,
-                                                      kBlockSize_,
-                                                      QScale_,
-                                                      QuantType_>;
+    using KSide = FmhaFwdSpargePreprocessOneSideKernel<InputType_,
+                                                       kIsGroupMode_,
+                                                       kBlockSize_,
+                                                       QScale_,
+                                                       QuantType_,
+                                                       kKTokenBlock_>;
+    using QSide = FmhaFwdSpargePreprocessOneSideKernel<InputType_,
+                                                       kIsGroupMode_,
+                                                       kBlockSize_,
+                                                       QScale_,
+                                                       QuantType_,
+                                                       kQTokenBlock_>;
 
     static constexpr bool kIsGroupMode   = kIsGroupMode_;
-    static constexpr index_t kBlockSize  = Side::kBlockSize;
-    static constexpr index_t kBlockPerCu = Side::kBlockPerCu;
+    static constexpr index_t kBlockSize  = KSide::kBlockSize;
+    static constexpr index_t kBlockPerCu = KSide::kBlockPerCu;
 
     CK_TILE_HOST_DEVICE static index_t k_xblocks(const SpargePreprocessFusedKargs& kargs)
     {
-        return kIsGroupMode_ ? kargs.k.total_blocks : kargs.k.num_blocks;
+        return kIsGroupMode_ ? kargs.k.total_blocks * kargs.k.pp_per_block : kargs.k.num_blocks;
     }
     CK_TILE_HOST_DEVICE static index_t q_xblocks(const SpargePreprocessFusedKargs& kargs)
     {
-        return kIsGroupMode_ ? kargs.q.total_blocks : kargs.q.num_blocks;
+        return kIsGroupMode_ ? kargs.q.total_blocks * kargs.q.pp_per_block : kargs.q.num_blocks;
     }
 
     CK_TILE_HOST static dim3 GridSize(const SpargePreprocessFusedKargs& kargs)
@@ -339,7 +372,10 @@ struct FmhaFwdSpargePreprocessFusedKernel
 
     CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
 
-    CK_TILE_HOST static std::size_t GetSmemSize(index_t hdim) { return Side::GetSmemSize(hdim); }
+    CK_TILE_HOST static std::size_t GetSmemSize(index_t hdim)
+    {
+        return std::max(KSide::GetSmemSize(hdim), QSide::GetSmemSize(hdim));
+    }
 
     CK_TILE_DEVICE void operator()(SpargePreprocessFusedKargs kargs) const
     {
@@ -352,13 +388,13 @@ struct FmhaFwdSpargePreprocessFusedKernel
         {
             if(gy >= kargs.k.nhead)
                 return; // GQA: K side has fewer heads than grid y.
-            Side::run_side(kargs.k, gx, gy, gz, smem_raw);
+            KSide::run_side(kargs.k, gx, gy, gz, smem_raw);
         }
         else
         {
             if(gy >= kargs.q.nhead)
                 return;
-            Side::run_side(kargs.q, gx - k_x, gy, gz, smem_raw);
+            QSide::run_side(kargs.q, gx - k_x, gy, gz, smem_raw);
         }
     }
 };
@@ -472,6 +508,102 @@ struct FmhaFwdSpargeQKQuantKernel
             Pipeline{}(slice, quant_out, scale_out, pp, smem_raw, bool_constant<true>{});
         else
             Pipeline{}(slice, quant_out, scale_out, pp, smem_raw, bool_constant<false>{});
+    }
+};
+
+// Merge the 128-token Q block means into 256-token routing-block means (sparge_sage with
+// q_block_size = 256): out[r] = (c0 * in[2r] + c1 * in[2r + 1]) / (c0 + c1), with c0 / c1 the token
+// counts of the two halves (c1 == 0 for a short last block, which then just copies in[2r]).
+// Batch: in [B, H, num_pp_blocks, D], out [B, H, num_blocks, D]. Group: both packed
+// batch-outer/head-mid by seqstart_block_ptr, the input with two slots per table entry (see
+// SpargePreprocessOneSideKargs::pp_per_block).
+struct SpargeMeanMergeKargs
+{
+    const float* means_in;
+    float* means_out;
+
+    index_t batch;
+    index_t nhead;
+    index_t seqlen; // batch mode: per-sequence length
+    index_t hdim;
+    index_t pp_block_size; // tokens per input block
+    index_t num_pp_blocks; // batch mode: input blocks per sequence
+    index_t num_blocks;    // batch mode: output blocks per sequence
+
+    // Group / varlen mode (batch leaves all nullptr / 0).
+    const int32_t* seqstart_ptr       = nullptr;
+    const int32_t* seqlen_ptr         = nullptr;
+    const int32_t* seqstart_block_ptr = nullptr;
+    index_t total_blocks              = 0;
+};
+
+template <bool kIsGroupMode_ = false>
+struct FmhaFwdSpargeMeanMergeKernel
+{
+    static constexpr bool kIsGroupMode   = kIsGroupMode_;
+    static constexpr index_t kBlockSize  = 64;
+    static constexpr index_t kBlockPerCu = 8;
+
+    CK_TILE_HOST static dim3 GridSize(const SpargeMeanMergeKargs& kargs)
+    {
+        if constexpr(kIsGroupMode)
+            return dim3(
+                static_cast<uint32_t>(kargs.total_blocks), static_cast<uint32_t>(kargs.nhead), 1);
+        else
+            return dim3(static_cast<uint32_t>(kargs.num_blocks),
+                        static_cast<uint32_t>(kargs.nhead),
+                        static_cast<uint32_t>(kargs.batch));
+    }
+
+    CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
+
+    CK_TILE_DEVICE void operator()(SpargeMeanMergeKargs kargs) const
+    {
+        const index_t head = static_cast<index_t>(blockIdx.y);
+        index_t block_id;
+        index_t seqlen;
+        const float* in;
+        float* out;
+        if constexpr(kIsGroupMode)
+        {
+            const index_t g_block = static_cast<index_t>(blockIdx.x);
+            const index_t b = sparge_block_to_batch(kargs.seqstart_block_ptr, kargs.batch, g_block);
+            const index_t start_b = __builtin_amdgcn_readfirstlane(kargs.seqstart_block_ptr[b]);
+            const index_t x_b =
+                __builtin_amdgcn_readfirstlane(kargs.seqstart_block_ptr[b + 1] - start_b);
+            block_id = g_block - start_b;
+            seqlen   = __builtin_amdgcn_readfirstlane(
+                kargs.seqlen_ptr != nullptr ? kargs.seqlen_ptr[b]
+                                            : (kargs.seqstart_ptr[b + 1] - kargs.seqstart_ptr[b]));
+            const long_index_t packed = static_cast<long_index_t>(start_b) * kargs.nhead +
+                                        static_cast<long_index_t>(head) * x_b;
+            in  = kargs.means_in + (packed * 2 + 2 * block_id) * kargs.hdim;
+            out = kargs.means_out + (packed + block_id) * kargs.hdim;
+        }
+        else
+        {
+            block_id              = static_cast<index_t>(blockIdx.x);
+            seqlen                = kargs.seqlen;
+            const long_index_t bh = static_cast<long_index_t>(blockIdx.z) * kargs.nhead + head;
+            in  = kargs.means_in + (bh * kargs.num_pp_blocks + 2 * block_id) * kargs.hdim;
+            out = kargs.means_out + (bh * kargs.num_blocks + block_id) * kargs.hdim;
+        }
+
+        // Token counts of the two halves; the first is never empty.
+        const index_t tok0 = 2 * block_id * kargs.pp_block_size;
+        const index_t c0   = min(kargs.pp_block_size, seqlen - tok0);
+        const index_t c1 =
+            max(index_t{0}, min(kargs.pp_block_size, seqlen - tok0 - kargs.pp_block_size));
+        const float w0 = static_cast<float>(c0) / static_cast<float>(c0 + c1);
+        const float w1 = static_cast<float>(c1) / static_cast<float>(c0 + c1);
+
+        for(index_t d = static_cast<index_t>(threadIdx.x); d < kargs.hdim; d += kBlockSize)
+        {
+            float v = in[d] * w0;
+            if(c1 > 0)
+                v += in[kargs.hdim + d] * w1;
+            out[d] = v;
+        }
     }
 };
 
@@ -600,7 +732,8 @@ struct SpargeMaskPredictionKargs
     bool attention_sink;
     index_t seqlen_q;
     index_t seqlen_k;
-    index_t block_size;
+    index_t block_size_q; // tokens per Q routing block
+    index_t block_size_k; // tokens per K routing block
     index_t window_left;
     index_t window_right;
 
@@ -670,9 +803,9 @@ struct FmhaFwdSpargeMaskPredictionKernel
                 kargs.seqlen_k_ptr ? kargs.seqlen_k_ptr[b]
                                    : (kargs.seqstart_k_ptr[b + 1] - kargs.seqstart_k_ptr[b]));
             const index_t num_q_blocks_b =
-                ck_tile::integer_divide_ceil(seqlen_q_b, kargs.block_size);
+                ck_tile::integer_divide_ceil(seqlen_q_b, kargs.block_size_q);
             const index_t num_k_blocks_b =
-                ck_tile::integer_divide_ceil(seqlen_k_b, kargs.block_size);
+                ck_tile::integer_divide_ceil(seqlen_k_b, kargs.block_size_k);
 
             // Batch-outer/head-mid packed: per-batch [H, X_b], new_index = Xstart_b*H + head*X_b +
             // local. q_means/q_sim/vbn: H=nhead_q, X_b=num_q_blocks_b; k_means/k_sim: H=nhead_k,
@@ -741,7 +874,8 @@ struct FmhaFwdSpargeMaskPredictionKernel
             args.attention_sink    = kargs.attention_sink;
             args.seqlen_q          = seqlen_q_b;
             args.seqlen_k          = seqlen_k_b;
-            args.block_size        = kargs.block_size;
+            args.block_size_q      = kargs.block_size_q;
+            args.block_size_k      = kargs.block_size_k;
             args.window_left       = kargs.window_left;
             args.window_right      = kargs.window_right;
             args.scale             = kargs.scale;
@@ -771,7 +905,8 @@ struct FmhaFwdSpargeMaskPredictionKernel
                        kargs.attention_sink,
                        kargs.seqlen_q,
                        kargs.seqlen_k,
-                       kargs.block_size,
+                       kargs.block_size_q,
+                       kargs.block_size_k,
                        kargs.window_left,
                        kargs.window_right,
                        kargs.scale,

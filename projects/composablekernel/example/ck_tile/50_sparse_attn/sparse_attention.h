@@ -130,15 +130,18 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                               std::vector<int32_t>* out_lut = nullptr,
                               std::vector<int32_t>* out_vbn = nullptr);
 
-// sparge_sage (quantized sparge): bf16 Q/K (device-quantized in the fused preprocess),
-// caller-provided FP8 V + per-channel v_descale. Returns GPU time in ms (negative on error).
-template <typename DataType_>
+// sparge_sage (quantized sparge): Q/K are quantized on the device in the fused preprocess. V is
+// either caller-provided per-channel FP8 with its v_descale (VType_ = fp8_t; bf16 Q/K, data_type
+// "i8fp8bf16" / "fp8bf16"), or left unquantized in the Q/K type (VType_ = DataType_, bf16 or
+// fp16; data_type "i8bf16" / "i8fp16", qscale "perwarp"; TVdescale is ignored).
+// Returns GPU time in ms (negative on error).
+template <typename DataType_, typename VType_ = ck_tile::fp8_t>
 float sparge_sage_sparse_attention(
-    const ck_tile::HostTensor<DataType_>& TQ,         // bf16 [B,H,S,D]
-    const ck_tile::HostTensor<DataType_>& TK,         // bf16 [B,Hk,Sk,D]
-    const ck_tile::HostTensor<ck_tile::fp8_t>& TVfp8, // [B,Hk,Sk,Dv]
-    const ck_tile::HostTensor<float>& TVdescale,      // [B,Hk,Dv]
-    ck_tile::HostTensor<DataType_>& Y,                // bf16 [B,H,S,Dv]
+    const ck_tile::HostTensor<DataType_>& TQ,    // [B,H,S,D]
+    const ck_tile::HostTensor<DataType_>& TK,    // [B,Hk,Sk,D]
+    const ck_tile::HostTensor<VType_>& TV,       // [B,Hk,Sk,Dv]
+    const ck_tile::HostTensor<float>& TVdescale, // [B,Hk,Dv]
+    ck_tile::HostTensor<DataType_>& Y,           // [B,H,S,Dv]
     int batch,
     int nhead,
     int nhead_k,
@@ -159,10 +162,14 @@ float sparge_sage_sparse_attention(
     float scale_s                     = 0.0f,
     float logits_soft_cap             = 0.0f,
     const sparge_hyperparam_args& hp  = {},
-    int block_size                    = 128,
-    bool attention_sink               = false,
-    const std::string& qscale         = "perwarp",
-    const std::string& data_type      = "i8fp8bf16",
+    // Routing block sizes in tokens. Q: 128 (official SpargeAttn) or 256 (needs
+    // hp.simthreshold <= 0). K: 64. In group mode the block tables below must count blocks of
+    // these sizes: ceil(seqlen_q[b] / q_block_size), ceil(seqlen_k[b] / k_block_size).
+    int q_block_size             = 128,
+    int k_block_size             = 64,
+    bool attention_sink          = false,
+    const std::string& qscale    = "perwarp",
+    const std::string& data_type = "i8fp8bf16",
     // Group / varlen mode: caller-precomputed prefix-sum + block
     // tables (non-empty seqstart_q_host -> packed Q/K/V/O).
     const std::vector<int32_t>& seqstart_q_host       = {},

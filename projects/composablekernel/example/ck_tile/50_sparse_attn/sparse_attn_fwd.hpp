@@ -108,6 +108,34 @@ struct SpargeSageFp8Bf16
     using ODataType           = ck_tile::bf16_t;
 };
 
+// sparge_sage with INT8 Q/K and V/P left in the input float type (no V quantization), as the
+// official SpargeAttn does on its fp16-PV kernels and the XPU operator always does.
+struct SpargeSageI8Bf16
+{
+    using InputDataType       = ck_tile::bf16_t;
+    using QDataType           = ck_tile::int8_t;
+    using KDataType           = ck_tile::int8_t;
+    using VDataType           = ck_tile::bf16_t;
+    using SaccDataType        = float;
+    using SMPLComputeDataType = float;
+    using PDataType           = ck_tile::bf16_t;
+    using OaccDataType        = float;
+    using ODataType           = ck_tile::bf16_t;
+};
+
+struct SpargeSageI8Fp16
+{
+    using InputDataType       = ck_tile::half_t;
+    using QDataType           = ck_tile::int8_t;
+    using KDataType           = ck_tile::int8_t;
+    using VDataType           = ck_tile::half_t;
+    using SaccDataType        = float;
+    using SMPLComputeDataType = float;
+    using PDataType           = ck_tile::half_t;
+    using OaccDataType        = float;
+    using ODataType           = ck_tile::half_t;
+};
+
 enum class sparse_attn_mode
 {
     batch = 0,
@@ -831,6 +859,16 @@ float fmha_vsa_fwd_(const ck_tile::stream_config&, fmha_vsa_fwd_args);
 // bias, all four qscale granularities, INT8 or FP8 Q/K (i8fp8bf16 / fp8bf16), hdim128. Reuses the
 // sparge fused preprocess + mask prediction, then runs the quantized sage attention pipeline.
 // V is host-quantized FP8 with per-channel v_descale.
+//
+// Routing geometry follows the official SpargeAttn sage2 kernels: K blocks of 64 tokens, Q blocks
+// of 128 tokens (or 256, the Intel XPU operator's geometry). The attention kernel works on
+// 128-token Q tiles and 64-token K tiles, so the Q preprocess (means + quant) always runs on
+// 128-token blocks; with q_block_size = 256 the pairs of 128-token means are merged into the
+// 256-token means the mask prediction scores, and two Q tiles share one LUT row.
+inline constexpr ck_tile::index_t kSpargeSageQTileSize     = 128;  // Q tile / Q preprocess block
+inline constexpr ck_tile::index_t kSpargeSageKBlockSize    = 64;   // K tile == K routing block
+inline constexpr ck_tile::index_t kSpargeSageMaxSortBlocks = 1024; // mask-prediction K capacity
+
 struct fmha_sparge_sage_fwd_args
 {
     const void* q_ptr; // original fp16/bf16 (for preprocess)
@@ -865,7 +903,10 @@ struct fmha_sparge_sage_fwd_args
     ck_tile::index_t batch_stride_v;
     ck_tile::index_t batch_stride_o;
 
-    ck_tile::index_t pp_block_size = 128;
+    // Routing block sizes in tokens. q_block_size: 128 or 256 (256 requires the cosine-similarity
+    // gate off, hp.simthreshold <= 0). k_block_size: 64.
+    ck_tile::index_t q_block_size = kSpargeSageQTileSize;
+    ck_tile::index_t k_block_size = kSpargeSageKBlockSize;
 
     // Causal / generic mask (no-mask: window_size_left=-1, window_size_right=-1, mask_type=0).
     ck_tile::index_t causal_type       = 0; // 0:no, 1:top-left, 2:bottom-right
@@ -883,7 +924,8 @@ struct fmha_sparge_sage_fwd_args
     ck_tile::index_t nhead_stride_v_descale = 0;
     ck_tile::index_t batch_stride_v_descale = 0;
 
-    // PERWARP tokens-per-scale (Q=32, K=64); set by codegen from Problem.
+    // Tokens per Q / K quant scale: TileSageAttnTraits::kBlockScaleSize{Q,K} of the qscale mode,
+    // the K one capped at k_block_size (a scale never spans two K blocks). PERWARP: Q=32, K=64.
     ck_tile::index_t block_scale_size_q = 32;
     ck_tile::index_t block_scale_size_k = 64;
 
@@ -904,7 +946,8 @@ struct fmha_sparge_sage_fwd_args
     sparge_hyperparam_args hp{};
 
     // Group / varlen mode (batch leaves all nullptr / 0). seqstart token tables + packed block
-    // tables; total_*_blocks size the packed means/LUT/VBN/int8/scale workspaces.
+    // tables; total_*_blocks size the packed means/LUT/VBN/int8/scale workspaces. The block tables
+    // count routing blocks: ceil(seqlen_q[b] / q_block_size) and ceil(seqlen_k[b] / k_block_size).
     const void* seqstart_q_ptr        = nullptr;
     const void* seqstart_k_ptr        = nullptr;
     const void* seqlen_q_ptr          = nullptr;
@@ -920,10 +963,14 @@ struct fmha_sparge_sage_fwd_args
 };
 
 // sparge_sage workspace adds quant Q/K + per-warp scales after the sparge region:
-// [k_means | q_means | k_sim | q_sim | lut | vbn | q_quant | k_quant | q_scale | k_scale].
+// [k_means | q_means | k_sim | q_sim | lut | vbn | q_pp_means | q_quant | k_quant | q_scale |
+//  k_scale]. Block counts in the base region are routing blocks (q_block_size / k_block_size).
 struct sparge_sage_workspace_layout
 {
-    sparge_workspace_layout base; // k_means .. vbn (sim disabled here; offsets reused)
+    sparge_workspace_layout base; // k_means .. vbn (km unused here)
+    // Q means of the 128-token preprocess blocks. Aliases base.q_means for q_block_size == 128;
+    // a separate region (merged into base.q_means before mask prediction) for 256.
+    std::size_t q_pp_means_off, q_pp_means_bytes;
     std::size_t q_quant_off, q_quant_bytes;
     std::size_t k_quant_off, k_quant_bytes;
     std::size_t q_scale_off, q_scale_bytes;
@@ -932,31 +979,67 @@ struct sparge_sage_workspace_layout
     std::size_t total_bytes;
 };
 
+// Q preprocess blocks (128 tokens) per Q routing block: 1 or 2.
+inline ck_tile::index_t sparge_sage_q_tiles_per_block(const fmha_sparge_sage_fwd_args& a)
+{
+    return a.q_block_size / kSpargeSageQTileSize;
+}
+
+// Base region [k_means | q_means | k_sim | q_sim | lut | vbn] from element counts: nk / nq are
+// the K / Q block rows over all (batch, head), nqk the LUT entries.
+inline sparge_workspace_layout
+sparge_sage_base_layout(std::size_t nk, std::size_t nq, std::size_t nqk, std::size_t hdim, bool sim)
+{
+    sparge_workspace_layout L{};
+    std::size_t off = 0;
+    L.km_off        = off;
+    L.km_bytes      = 0;
+    L.k_means_off   = off;
+    L.k_means_bytes = nk * hdim * sizeof(float);
+    off += L.k_means_bytes;
+    L.q_means_off   = off;
+    L.q_means_bytes = nq * hdim * sizeof(float);
+    off += L.q_means_bytes;
+    L.k_sim_off   = off;
+    L.k_sim_bytes = sim ? nk * sizeof(float) : 0;
+    off += L.k_sim_bytes;
+    L.q_sim_off   = off;
+    L.q_sim_bytes = sim ? nq * sizeof(float) : 0;
+    off += L.q_sim_bytes;
+    L.lut_off   = off;
+    L.lut_bytes = nqk * sizeof(int32_t);
+    off += L.lut_bytes;
+    L.vbn_off   = off;
+    L.vbn_bytes = nq * sizeof(int32_t);
+    off += L.vbn_bytes;
+    L.total_bytes = off;
+    return L;
+}
+
 inline sparge_sage_workspace_layout
 compute_sparge_sage_workspace_layout(const fmha_sparge_sage_fwd_args& a)
 {
-    // Build a sparge args proxy to reuse the base layout (sim disabled, smooth_k off).
-    fmha_sparge_fwd_args proxy{};
-    proxy.batch           = a.batch;
-    proxy.nhead_q         = a.nhead_q;
-    proxy.nhead_k         = a.nhead_k;
-    proxy.hdim_q          = a.hdim_q;
-    proxy.seqlen_q        = a.seqlen_q;
-    proxy.seqlen_k        = a.seqlen_k;
-    proxy.pp_block_size   = a.pp_block_size;
-    proxy.hp.simthreshold = a.hp.simthreshold; // size sim buffers when sim selection is on
-    proxy.hp.smooth_k     = false;
-
-    sparge_sage_workspace_layout L{};
-    L.base          = compute_sparge_workspace_layout(proxy);
-    std::size_t off = L.base.total_bytes;
-
     const auto B  = static_cast<std::size_t>(a.batch);
     const auto Hq = static_cast<std::size_t>(a.nhead_q);
     const auto Hk = static_cast<std::size_t>(a.nhead_k);
     const auto D  = static_cast<std::size_t>(a.hdim_q);
     const auto Sq = static_cast<std::size_t>(a.seqlen_q);
     const auto Sk = static_cast<std::size_t>(a.seqlen_k);
+    const auto Nk = (Sk + static_cast<std::size_t>(a.k_block_size) - 1) / a.k_block_size;
+    const auto Nq = (Sq + static_cast<std::size_t>(a.q_block_size) - 1) / a.q_block_size;
+    const auto Nqpp =
+        (Sq + static_cast<std::size_t>(kSpargeSageQTileSize) - 1) / kSpargeSageQTileSize;
+    const bool sim   = (a.hp.simthreshold > 0.0f); // size sim buffers when sim selection is on
+    const bool merge = sparge_sage_q_tiles_per_block(a) > 1;
+
+    sparge_sage_workspace_layout L{};
+    L.base          = sparge_sage_base_layout(B * Hk * Nk, B * Hq * Nq, B * Hq * Nq * Nk, D, sim);
+    std::size_t off = L.base.total_bytes;
+
+    L.q_pp_means_off   = merge ? off : L.base.q_means_off;
+    L.q_pp_means_bytes = B * Hq * Nqpp * D * sizeof(float);
+    if(merge)
+        off += L.q_pp_means_bytes;
 
     L.num_block_scale_q =
         (Sq + static_cast<std::size_t>(a.block_scale_size_q) - 1) / a.block_scale_size_q;
@@ -979,31 +1062,18 @@ compute_sparge_sage_workspace_layout(const fmha_sparge_sage_fwd_args& a)
     return L;
 }
 
-// Group-mode sparge_sage workspace. The base (means/LUT/VBN) reuses the sparge group layout;
-// the quant region packs:
+// Group-mode sparge_sage workspace. The base (means/LUT/VBN) is packed batch-outer/head-mid by
+// routing block like the sparge group layout; the rest packs:
+//   q_pp_means: [Hq, total_q_blocks * tiles_per_block, D] (q_block_size == 256 only)
 //   q_quant : [Hq, total_q_tokens, D] quant (mirrors packed [1,Hq,total_q,D] input)
 //   k_quant : [Hk, total_k_tokens, D] quant
-//   q_scale: [Hq, total_q_blocks * (block_size/block_scale_size_q)] float  (block-packed)
-//   k_scale: [Hk, total_k_blocks * (block_size/block_scale_size_k)] float
+//   q_scale: [Hq, total_q_blocks * (q_block_size/block_scale_size_q)] float  (block-packed)
+//   k_scale: [Hk, total_k_blocks * (k_block_size/block_scale_size_k)] float
 // q/k_scale are packed batch-outer/head-mid by block (matching means/LUT), so the attention
 // kernel reads a contiguous per-(batch,head) scale run indexed by row / abs-pos / tps.
 inline sparge_sage_workspace_layout
 compute_sparge_sage_workspace_layout_group(const fmha_sparge_sage_fwd_args& a)
 {
-    fmha_sparge_fwd_args proxy{};
-    proxy.batch           = a.batch;
-    proxy.nhead_q         = a.nhead_q;
-    proxy.nhead_k         = a.nhead_k;
-    proxy.hdim_q          = a.hdim_q;
-    proxy.pp_block_size   = a.pp_block_size;
-    proxy.hp.simthreshold = a.hp.simthreshold; // size sim buffers when sim selection is on
-    proxy.hp.smooth_k     = false;
-
-    sparge_sage_workspace_layout L{};
-    L.base = compute_sparge_workspace_layout_group(
-        proxy, a.total_q_blocks, a.total_k_blocks, a.total_qk_blocks);
-    std::size_t off = L.base.total_bytes;
-
     const auto Hq    = static_cast<std::size_t>(a.nhead_q);
     const auto Hk    = static_cast<std::size_t>(a.nhead_k);
     const auto D     = static_cast<std::size_t>(a.hdim_q);
@@ -1011,8 +1081,21 @@ compute_sparge_sage_workspace_layout_group(const fmha_sparge_sage_fwd_args& a)
     const auto Tkt   = static_cast<std::size_t>(a.total_k_tokens);
     const auto Tqb   = static_cast<std::size_t>(a.total_q_blocks);
     const auto Tkb   = static_cast<std::size_t>(a.total_k_blocks);
-    const auto spb_q = static_cast<std::size_t>(a.pp_block_size / a.block_scale_size_q);
-    const auto spb_k = static_cast<std::size_t>(a.pp_block_size / a.block_scale_size_k);
+    const auto Tqk   = static_cast<std::size_t>(a.total_qk_blocks);
+    const auto tpb   = static_cast<std::size_t>(sparge_sage_q_tiles_per_block(a));
+    const auto spb_q = static_cast<std::size_t>(a.q_block_size / a.block_scale_size_q);
+    const auto spb_k = static_cast<std::size_t>(a.k_block_size / a.block_scale_size_k);
+    const bool sim   = (a.hp.simthreshold > 0.0f); // size sim buffers when sim selection is on
+    const bool merge = tpb > 1;
+
+    sparge_sage_workspace_layout L{};
+    L.base          = sparge_sage_base_layout(Hk * Tkb, Hq * Tqb, Hq * Tqk, D, sim);
+    std::size_t off = L.base.total_bytes;
+
+    L.q_pp_means_off   = merge ? off : L.base.q_means_off;
+    L.q_pp_means_bytes = Hq * Tqb * tpb * D * sizeof(float);
+    if(merge)
+        off += L.q_pp_means_bytes;
 
     L.num_block_scale_q = spb_q; // unused in group attention path (block-packed); kept for parity
     L.num_block_scale_k = spb_k;
@@ -1039,7 +1122,8 @@ template <ck_tile::index_t HDim_,
           bool kHasMask_                            = false,
           bool kIsGroupMode_                        = false,
           ck_tile::BlockAttentionBiasEnum BiasEnum_ = ck_tile::BlockAttentionBiasEnum::NO_BIAS,
-          bool kQKFp8_                              = false>
+          bool kQKFp8_                              = false,
+          bool kVFloat_                             = false>
 struct fmha_sparge_sage_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim = HDim_;
@@ -1050,13 +1134,15 @@ struct fmha_sparge_sage_fwd_traits_
     static constexpr auto BiasEnum         = BiasEnum_;
     // false: INT8 Q/K (i8fp8bf16). true: FP8 Q/K (fp8bf16).
     static constexpr bool kQKFp8 = kQKFp8_;
+    // false: per-channel FP8 V. true: V stays in InputDataType (i8bf16 / i8fp16).
+    static constexpr bool kVFloat = kVFloat_;
 };
 
 struct fmha_sparge_sage_fwd_traits
 {
     int hdim_q;
     int hdim_v;
-    std::string data_type; // "i8fp8bf16" or "fp8bf16"
+    std::string data_type; // "i8fp8bf16", "fp8bf16", "i8bf16" or "i8fp16"
     std::string qscale;    // "perwarp"
     bool is_group_mode = false;
     bool has_mask      = false;

@@ -41,7 +41,9 @@ To speed up compile time we instantiate the kernels into separate `.cpp` files s
 ```
         -api    sparse attention API: jenga (default) / vsa / sparge / sparge_sage
      -qscale    sparge_sage quant scale mode: perwarp|perblock|perthread|pertensor (default:perwarp)
-    -qkdtype    sparge_sage Q/K quant dtype: int8 (i8fp8bf16) | fp8 (fp8bf16); V always fp8 (default:int8)
+    -qkdtype    sparge_sage Q/K quant dtype: int8 | fp8 (default:int8)
+     -vdtype    sparge_sage V: fp8 (per-channel FP8, -prec=bf16) | float (V stays in -prec, bf16 or
+                fp16; needs -qkdtype=int8 -qscale=perwarp) (default:fp8)
           -v    0:no validation, 1:validation (default:1)
        -mode    kernel mode. 0:batch, 1:group (jenga + vsa + sparge + sparge_sage) (default:0)
           -b    batch size (default:1)
@@ -72,7 +74,10 @@ To speed up compile time we instantiate the kernels into separate `.cpp` files s
 -{sparsity,sim,pvthreshd}_per_head
                 sparge & sparge_sage (batch & group): comma-separated per-Q-head value, length=nhead_q
                 (-sparsity_per_head is routed to topk or cdf field by -sparge_mode)
- -block_size    block size BLKQ=BLKK (default:128)
+ -block_size    block size BLKQ=BLKK for jenga / vsa / sparge (default:128)
+-q_block_size   sparge_sage: Q routing block in tokens, 128 | 256 (default:128)
+                256 needs the similarity gate off (-simthreshold=0)
+-k_block_size   sparge_sage: K routing block in tokens, 64 (default:64)
        -prec    fp16/bf16 (default:fp16)
     -scale_s    softmax scale factor; 0 ⇒ default 1/sqrt(d) (default:0)
                 Override for fixed-scale eval / RoPE-aware models.
@@ -178,6 +183,7 @@ Flags:
 * `-prec=bf16` — required; the I/O dtype is bf16 (quant dtypes are `i8fp8bf16` / `fp8bf16`).
 * `-qscale=perwarp|perblock|perthread|pertensor` — quantization scale granularity.
 * `-qkdtype=int8|fp8` — Q/K quant dtype (default `int8`; pass `fp8` for FP8 Q/K).
+* `-q_block_size=128|256`, `-k_block_size=64` — routing geometry. The default 128 x 64 is the official SpargeAttn `spas_sage2` geometry (`BLKQ=128`, `BLKK=64`); 256 x 64 is the Intel XPU operator's. K blocks are scored, selected and quantized (one K scale per 64 tokens for `perwarp` / `perblock`) on 64-token blocks. Q is always preprocessed on 128-token blocks; with `-q_block_size=256` the two 128-token means of a block are merged (token-count weighted) into its 256-token mean and the two 128-row Q tiles share one LUT row. The cosine self-similarity of a 256-token block cannot be merged that way, so `-q_block_size=256` requires `-simthreshold=0` and is rejected otherwise. The mask-prediction sort holds 1024 K blocks, so `seqlen_k` is limited to 65536 tokens.
 * Inherits sparge's selection and feature flags: `-sparsity` / `-sparge_mode`, `-mode=1` (group), `-mask=t/b[:l,r]` (causal / SWA), `-bias=e:0/1/2` (elementwise), `-bias=a[:1]` (ALIBI, needs `-mask`), GQA (`-h_k`), `-sink=1`, `-simthreshold`, `-pvthreshd`, `-logits_soft_cap`, `-perhead_test` / per-head CSV, `-print_sparsity=1`.
 
 Examples:

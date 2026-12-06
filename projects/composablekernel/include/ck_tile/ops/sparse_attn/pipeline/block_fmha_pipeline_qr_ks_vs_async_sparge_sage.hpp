@@ -28,14 +28,12 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
     using PDataType           = remove_cvref_t<typename Problem::PDataType>;
     static_assert(std::is_same_v<PDataType, VDataType>,
                   "SpargeSage pipeline requires PDataType == VDataType for the PV gemm");
-    static_assert(std::is_same_v<QDataType, half_t> || std::is_same_v<QDataType, bf16_t> ||
-                      std::is_same_v<PDataType, fp8_t>,
-                  "SpargeSage pipeline requires PDataType = fp8_t when Q/K are quantized "
-                  "(or half/bf16 Q for the unquantized SageAttn path)");
-    static_assert(std::is_same_v<QDataType, half_t> || std::is_same_v<QDataType, bf16_t> ||
-                      std::is_same_v<VDataType, fp8_t>,
-                  "SpargeSage pipeline requires VDataType = fp8_t when Q/K are quantized "
-                  "(or half/bf16 Q for the unquantized SageAttn path)");
+    // V (and with it P) is either per-channel FP8 or left in the input float type; Q/K
+    // quantization does not depend on it.
+    static constexpr bool kIsVQuant = std::is_same_v<VDataType, fp8_t>;
+    static_assert(kIsVQuant || std::is_same_v<VDataType, half_t> ||
+                      std::is_same_v<VDataType, bf16_t>,
+                  "SpargeSage pipeline requires VDataType fp8_t, half_t or bf16_t");
     using OaccDataType     = remove_cvref_t<typename Problem::OaccDataType>;
     using ODataType        = remove_cvref_t<typename Problem::ODataType>;
     using AttentionVariant = remove_cvref_t<typename Problem::AttentionVariant>;
@@ -68,6 +66,12 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
     static constexpr bool kPadHeadDimQ = true;
     static constexpr bool kPadHeadDimV = true;
     static constexpr auto QScaleEnum   = Problem::QScaleEnum;
+
+    // Tokens per K descale. The K tile (kN0) is also the K routing block and the block the
+    // preprocess quantizes, and a scale group never spans two blocks, so a trait group size above
+    // kN0 (BLOCKSCALE: 128) becomes one scale per K tile.
+    static constexpr index_t kBlockScaleSizeK = min(Problem::kBlockScaleSizeK, kN0);
+    static_assert(kN0 % kBlockScaleSizeK == 0);
 
     static constexpr index_t kAlignmentQ = Policy::template GetAlignmentQ<Problem>();
     static constexpr index_t kAlignmentK = Policy::template GetAlignmentK<Problem>();
@@ -384,7 +388,7 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
             {
                 // descale-follow-LUT: index by the real absolute position of this LUT-selected
                 // block
-                const index_t kv_idx = k_abs_pos / Problem::kBlockScaleSizeK;
+                const index_t kv_idx = k_abs_pos / kBlockScaleSizeK;
                 k_descale            = k_descale_ptr[kv_idx];
             }
             else if constexpr(QScaleEnum == BlockSageAttentionQuantScaleEnum::PERTENSOR)
@@ -393,19 +397,18 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
                 k_descale = k_descale_ptr[0];
             }
             constexpr index_t kNumKScalesPW =
-                QScaleEnum == BlockSageAttentionQuantScaleEnum::PERWARP
-                    ? kN0 / Problem::kBlockScaleSizeK
-                    : 1;
+                QScaleEnum == BlockSageAttentionQuantScaleEnum::PERWARP ? kN0 / kBlockScaleSizeK
+                                                                        : 1;
             constexpr index_t kNumKScalesPT =
                 QScaleEnum == BlockSageAttentionQuantScaleEnum::PERTHREAD
-                    ? kN0 / Problem::kBlockScaleSizeK / 2
+                    ? kN0 / kBlockScaleSizeK / 2
                     : 1;
             float k_scales_perwarp[kNumKScalesPW > 0 ? kNumKScalesPW : 1] = {};
             if constexpr(QScaleEnum == BlockSageAttentionQuantScaleEnum::PERWARP)
             {
                 // descale-follow-LUT: index by the real absolute position of this LUT-selected
                 // block
-                const index_t kv_idx = k_abs_pos / Problem::kBlockScaleSizeK;
+                const index_t kv_idx = k_abs_pos / kBlockScaleSizeK;
 #pragma unroll
                 for(index_t i = 0; i < kNumKScalesPW; i++)
                     k_scales_perwarp[i] = k_descale_ptr[kv_idx + i];
@@ -416,7 +419,7 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
                 // descale-follow-LUT: index by the real absolute position of this LUT-selected
                 // block
                 const index_t k_global_start    = k_abs_pos;
-                const index_t k_scale_start_idx = k_global_start / Problem::kBlockScaleSizeK;
+                const index_t k_scale_start_idx = k_global_start / kBlockScaleSizeK;
 #pragma unroll
                 for(index_t i = 0; i < kNumKScalesPT; i++)
                     k_scales_reg[i] = k_descale_ptr[k_scale_start_idx + 2 * i + sub_warp_idx];
@@ -492,15 +495,15 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
             {
                 // PERTHREAD (kBlockScaleSizeK=16): SwizzleB+TransposedC MFMA 32x32x16 gives each
                 // thread 16 consecutive K elements, so col_offset>>4 maps to the K scale index.
-                static_assert(Problem::kBlockScaleSizeK == 16,
-                              "PERTHREAD: kBlockScaleSizeK must be 16");
+                static_assert(kBlockScaleSizeK == 16, "PERTHREAD: kBlockScaleSizeK must be 16");
 
                 using BlockGemm0 = remove_cvref_t<decltype(gemm_0)>;
                 constexpr auto WarpGemmCfg =
                     BlockGemm0::Policy::template GetWarpGemmMWarpNWarp<Problem>();
                 using WarpGemm0Type = remove_cvref_t<decltype(WarpGemmCfg.template at<0>())>;
+                // Swizzle factor 4 with FP8 V, 2 with fp16 / bf16 V (see the policy's QK gemm).
                 using ExpectedWarpGemmI8 =
-                    WarpGemmMfmaI8I8I32M32N32K32SwizzleBTransposedCDistribution<4>;
+                    WarpGemmMfmaI8I8I32M32N32K32SwizzleBTransposedCDistribution<kIsVQuant ? 4 : 2>;
                 using ExpectedWarpGemmFp8 =
                     WarpGemmMfmaFp8Fp8F32M32N32K32SwizzleBTransposedCDistribution<4>;
                 static_assert(
@@ -530,12 +533,14 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
             {
                 // PERWARP (kBlockScaleSizeK=64): SwizzleB+TransposedC interleaves thread_i and
                 // thread_(i+32) over K, so every 32 idx1 steps span 64 K elements (col_offset>>5).
+                static_assert(kBlockScaleSizeK == 64, "PERWARP: kBlockScaleSizeK must be 64");
                 using BlockGemm0 = remove_cvref_t<decltype(gemm_0)>;
                 constexpr auto WarpGemmCfg =
                     BlockGemm0::Policy::template GetWarpGemmMWarpNWarp<Problem>();
                 using WarpGemm0Type = remove_cvref_t<decltype(WarpGemmCfg.template at<0>())>;
+                // Swizzle factor 4 with FP8 V, 2 with fp16 / bf16 V (see the policy's QK gemm).
                 using ExpectedWarpGemmI8 =
-                    WarpGemmMfmaI8I8I32M32N32K32SwizzleBTransposedCDistribution<4>;
+                    WarpGemmMfmaI8I8I32M32N32K32SwizzleBTransposedCDistribution<kIsVQuant ? 4 : 2>;
                 using ExpectedWarpGemmFp8 =
                     WarpGemmMfmaFp8Fp8F32M32N32K32SwizzleBTransposedCDistribution<4>;
                 static_assert(
@@ -728,10 +733,11 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
                 // shift.
                 auto validated_m = get_validated_m(m[i_idx]);
                 auto row_max     = scale_s * validated_m;
-                if constexpr(QScaleEnum == BlockSageAttentionQuantScaleEnum::BLOCKSCALE ||
-                             QScaleEnum == BlockSageAttentionQuantScaleEnum::PERWARP ||
-                             QScaleEnum == BlockSageAttentionQuantScaleEnum::PERTHREAD ||
-                             QScaleEnum == BlockSageAttentionQuantScaleEnum::PERTENSOR)
+                if constexpr(kIsVQuant &&
+                             (QScaleEnum == BlockSageAttentionQuantScaleEnum::BLOCKSCALE ||
+                              QScaleEnum == BlockSageAttentionQuantScaleEnum::PERWARP ||
+                              QScaleEnum == BlockSageAttentionQuantScaleEnum::PERTHREAD ||
+                              QScaleEnum == BlockSageAttentionQuantScaleEnum::PERTENSOR))
                 {
 #if CK_TILE_USE_OCP_FP8
                     validated_m -= OCP_FP8_SHIFT;
@@ -841,10 +847,8 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
                 if constexpr(k1_loops >= 2 &&
                              LdsSeq.at(number<0>{}) == LdsSeq.at(number<k0_loops + k1_loops - 2>{}))
                     __builtin_amdgcn_s_barrier();
-                async_load_tile_raw(k_lds_store(LdsSeq.at(number<0>{})),
-                                    k_dram_window,
-                                    number<-1>{},
-                                    k_oob_ck);
+                async_load_tile_raw(
+                    k_lds_store(LdsSeq.at(number<0>{})), k_dram_window, number<-1>{}, k_oob_ck);
                 move_tile_window(k_dram_window, {0, kK0});
             }
             // tail
@@ -862,10 +866,12 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
         } while(i_total_loops < num_total_loop);
 
         // Per-channel v_descale (quantized modes), after the loop and before normalization.
-        if constexpr(Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::BLOCKSCALE ||
-                     Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::PERWARP ||
-                     Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::PERTHREAD ||
-                     Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::PERTENSOR)
+        if constexpr(kIsVQuant &&
+                     (Problem::QScaleEnum ==
+                          ck_tile::BlockSageAttentionQuantScaleEnum::BLOCKSCALE ||
+                      Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::PERWARP ||
+                      Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::PERTHREAD ||
+                      Problem::QScaleEnum == ck_tile::BlockSageAttentionQuantScaleEnum::PERTENSOR))
         {
             // Barrier so the last gemm_1's V LDS reads finish before reusing K/V LDS space.
             block_sync_lds();

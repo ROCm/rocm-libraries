@@ -41,10 +41,19 @@ COMMON_ARGS='-v=1 -warmup=0 -repeat=1'
 #   SL       : long-seqlen used by validated cases (smoke: 2048; full: 4096)
 #   QSCALES  : sage qscale modes (smoke: perwarp; full: all four)
 #   VARIANTS : APIs to test (default all); tokens: jenga vsa sparge sparge_sage
+#   SAGE_QBLKS : sage Q routing block sizes to sweep (K block is always 64)
 PERMS="${PERMS:-1}"
 SL="${SL:-2048}"
 QSCALES="${QSCALES:-perwarp}"
 VARIANTS="${VARIANTS:-jenga vsa sparge sparge_sage}"
+SAGE_QBLKS="${SAGE_QBLKS:-128 256}"
+
+# sage_geom <q_block_size> : routing-geometry flags. 256-token Q blocks need the similarity gate
+# off (their means are merged from 128-token means); 128 keeps the default gate.
+sage_geom() {
+    if [ "$1" = 256 ] ; then echo "-q_block_size=256 -k_block_size=64 -simthreshold=0"
+    else echo "-q_block_size=$1 -k_block_size=64" ; fi
+}
 
 # want <token> : true if the variant is in the selected set.
 want() { case " $VARIANTS " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -235,23 +244,32 @@ done
 # ============================================================================
 # SpargeAttention-Sage (quantized) tests
 # sparge block selection + SageAttention quantization (INT8/FP8 QK + per-channel
-# FP8 V). bf16 ONLY (-prec=fp16 is rejected by the wrapper). Requires gfx950/MI350.
+# FP8 V). bf16 ONLY here; fp16 input needs -vdtype=float (see below). Requires gfx950/MI350.
 # ============================================================================
 echo ""
 echo "=== SpargeAttention-Sage (quantized) ==="
+for qblk in $SAGE_QBLKS ; do
+geom="$(sage_geom $qblk)"
 for qkdtype in int8 fp8 ; do
 for qscale in $QSCALES ; do
 for perm in $PERMS ; do
     # no mask
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
     # Top-left causal
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
     # GQA
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=1 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=1 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
     # Elementwise bias rank=1
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
     # ALIBI (requires causal mask)
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    # Top-k selection with the similarity gate off (the gate selects every block on random data),
+    # ragged lengths: a short last K block, and a last Q block of one 128-token tile.
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=2 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -mask=t -sink=1 -iperm=$perm -operm=$perm
+    # CDF selection with the gate off, sliding window
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -b=1 -h=4 -d=128 -s=2048 -sparsity=0.5 -mask=t:700,0 -iperm=$perm -operm=$perm
+done
 done
 done
 done
@@ -262,15 +280,46 @@ done
 # ============================================================================
 echo ""
 echo "=== Sparge-Sage group ==="
+for qblk in $SAGE_QBLKS ; do
+geom="$(sage_geom $qblk)"
 for qkdtype in int8 fp8 ; do
 for qscale in perwarp pertensor ; do
 for perm in $PERMS ; do
     # no mask
-    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
     # Top-left causal
-    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
     # GQA
-    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale -b=2 -h=8 -h_k=2 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=8 -h_k=2 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
+    # Top-k selection with the similarity gate off, ragged per-sequence lengths
+    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=3 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=3 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+done
+done
+done
+done
+
+# ============================================================================
+# Sparge-Sage with unquantized V (-vdtype=float): INT8 Q/K, V stays bf16 / fp16.
+# PERWARP only; batch + group. Requires gfx950/MI350.
+# ============================================================================
+echo ""
+echo "=== Sparge-Sage, float V ==="
+for qblk in $SAGE_QBLKS ; do
+geom="$(sage_geom $qblk)"
+for prec in bf16 fp16 ; do
+for perm in $PERMS ; do
+    sage_fv="-api=sparge_sage -prec=$prec -qkdtype=int8 -qscale=perwarp -vdtype=float $geom"
+    run_exe $COMMON_ARGS $sage_fv -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=1 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -mode=1 -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -mode=1 -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -mode=1 -simthreshold=0 -sparge_mode=topk -b=3 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
 done
 done
 done

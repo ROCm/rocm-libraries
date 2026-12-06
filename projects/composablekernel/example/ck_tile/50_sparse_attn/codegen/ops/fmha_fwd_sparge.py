@@ -228,7 +228,8 @@ static auto make_mask_prediction_callable_{F_idx}(const fmha_sparge_fwd_args& a,
     mp_kargs.attention_sink      = a.attention_sink;
     mp_kargs.seqlen_q            = a.seqlen_q;
     mp_kargs.seqlen_k            = a.seqlen_k;
-    mp_kargs.block_size          = a.pp_block_size;
+    mp_kargs.block_size_q        = a.pp_block_size;
+    mp_kargs.block_size_k        = a.pp_block_size;
     mp_kargs.window_left         = a.window_size_left;
     mp_kargs.window_right        = a.window_size_right;
     if constexpr(is_group)
