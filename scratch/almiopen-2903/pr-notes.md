@@ -50,7 +50,7 @@ the quick tier (part of question 5: D3).
 4. **Golden references and DVC.** §5 selects G1–G15; no golden data exists yet. Who generates it, on which reference, and is it stored through DVC like the other golden data?
 5. **Tier categorization.** Is the split across quick, standard, comprehensive and full right now that quick holds 12 cases and standard every core cell (D3)?
 6. **Matrix cases.** Which tensors, shapes, strides and ranks must the matrix cover beyond §2 and §3?
-7. **Support claims.** Claims exist for eight Linux architectures from run 47539328771 plus gfx1030 local. Windows, gfx1100 and gfx1150 have none. The new case ids of this round (identity, aligned, regression, M8–M14, H12/H13, X5/X6, midvar) are claimed on gfx1030 only. Which architectures need complete claims: those TheRock tests on a pull request (gfx942, gfx950, Windows gfx1101), or every target of the support matrix? Should X3/X5 skip on GPUs that share system memory (finding 4)?
+7. **Support claims.** Claims exist for eight Linux architectures from runs 47539328771 and 47647378401 plus gfx1030 local. Windows, gfx1100 and gfx1150 have none. The new case ids of this round are claimed on gfx1030, gfx90a, gfx942, gfx950, gfx1101, gfx1151 and gfx1201, with gaps where a CI job stopped early (§4). Which architectures need complete claims: those TheRock tests on a pull request (gfx942, gfx950, Windows gfx1101), or every target of the support matrix? Should X3/X5 skip on GPUs that share system memory (finding 4)?
 8. **Coverage in CI.** PR CI runs quick and standard: 258 cases per architecture and engine. Comprehensive (701) runs in the nightly; full (364) has no lane. Is that enough, and should full get a lane?
 9. **Dynamic tolerance.** Should batchnorm inference move to `calculateBatchnormInferenceTolerance` instead of the static tolerance and the fp16 override?
 
@@ -68,6 +68,7 @@ the quick tier (part of question 5: D3).
 | Rebased full-level run | [Run 47539328771](https://github.com/ROCm/rocm-libraries/actions/runs/47539328771) on `6c4dd9d4666` (after #16796), every support-matrix family; `MIOPEN_ENGINE` and `hipkernel:BatchnormInference`. |
 | Captured-sweep baseline | [rockrel run 44450853090](https://github.com/ROCm/rockrel/actions/runs/44450853090) (TheRock nightly gfx94X, 2026-11-19, quick–comprehensive): 265 of 267 captured cases below full ran; HIP_MLOPS passed 265; MIOpen passed 159, skipped 106; no failure. |
 | Local, this round | gfx1030 Linux, all four levels, both engines, on the round-1 bundles: 0 failures; claims harvested and enforced on quick + standard (no claim failure, nothing of ours unclaimed). Plan §4.5. |
+| Round-1 full-level run | [Run 47647378401](https://github.com/ROCm/rocm-libraries/actions/runs/47647378401) on `e3205ac0347`, same inputs as 47539328771: one batchnorm failure (X6 on gfx1201, finding 5), no fp16 one-step failure, no claim failure; 2,018 claim cells harvested. §8. |
 
 ### Findings (from the pre-round-1 case set, 1,195 cases)
 
@@ -79,7 +80,9 @@ the quick tier (part of question 5: D3).
 - **Finding 2: 64-bit indexing.** MIOpen runs both X3 cases and matches the CPU reference (gfx90a, gfx942, gfx950, gfx1101). `HIP_MLOPS_ENGINE` accepted X3 then failed to finalize (`engine -247`); `hipkernel:BatchnormInference` declines X3 on every architecture.
 - **Finding 3: CI cannot run `full` for these providers.** Hip kernel provider jobs hit the 30-minute limit in later suites (flydsl SDPA); MIOpen jobs aborted in a convolution test (memory access fault in conv X3). Batchnorm cases had run or mostly run by then.
 - **Finding 4: X3 on gfx1151.** The MIOpen test process was killed twice on `x3_2d_i46341x46341_n1c1_bf16_cf`; gfx1151 shares system memory, so `minimum_vram_mb` does not skip it. X5 has the same exposure.
-- Windows in run 47539328771 ran no tests: the hipBLASLt client build failed on develop (`matmul_gtest.cpp`, undeclared `RUN_TEST_ON_THREADS_STREAMS`). Linux gfx1150's runner was disabled.
+- Windows in runs 47539328771 and 47647378401 ran no tests: the hipBLASLt client build failed (`matmul_gtest.cpp`, undeclared `RUN_TEST_ON_THREADS_STREAMS`). Linux gfx1150's runner was disabled.
+- **Finding 5 (run 47647378401): X6 fails on gfx1201, both engines.** `full` `x6_2d_i4501x4501_n1c2_fp32_cf` (40.5 M elements, rocRAND device fill, CPU reference). The diff reports 0 mismatched and a max abs diff of 0 while the validator fails: `TensorDiff` (`hipdnn_test_sdk/utilities/TensorDiff.hpp`) compares `absDiff > threshold`, which is false for NaN, so a NaN in the expected or the device output fails the validator but shows no mismatch. Identical on both engines, passes on gfx90a, gfx942, gfx950, gfx1101, gfx1151 and gfx1030, so the device fill or the reference path on gfx1201 is the suspect, not an engine. Next: rerun on a gfx1201 host with `HIPDNN_TEST_HOST_INPUT_FILL=1`, as the report suggests, and count NaN in the expected and the actual output. The case is not weakened or skipped.
+- Finding 1 is resolved by round 1: run 47647378401 passed every fp16 `large`, `tinyvar`, m3 and m6 case on gfx90a, gfx942 and gfx950.
 
 Per-level results of run 46904271717 (pre-#16796):
 
@@ -122,7 +125,10 @@ After round 1: 1,323 cases (quick 12, standard 246, comprehensive 701, full 364)
 | `hipkernel:BatchnormInference`: move the int-range stride check into applicability | hip kernel provider | `checkedNarrowToInt` throws in `compile()`. |
 | VarianceExt plan: epsilon contract (1e-3, 1e-12, runtime epsilon ≠ 1.0) | VarianceExt plan | Review 4.5(a). |
 | A CI lane for `full` | TheRock / CI owners | Needs a longer job limit or a per-op filter (finding 3). |
-| Claim harvest of the round-1 case ids on gfx90a, gfx942, gfx950, gfx110X, gfx115X, gfx120X, Windows | this ticket, after a dispatched run | Owner: amsha-amd; date: after round-1 CI run (needs approval to dispatch). |
+| Claim harvest of the round-1 case ids: remaining gaps | this ticket | Done from run 47647378401 (2,018 cells). Still partial: MIOpen quick/standard on gfx90a, gfx942, gfx950 (shard 1 aborted in conv X3) and gfx1151 (both shards aborted); hip kernel on gfx1201 (shards 1–2 hung in unit tests) and gfx950 (shard 3 lost); Windows (build failure). A standard-level rerun would fill most of these. |
+| X6 on gfx1201 (finding 5) | this ticket, then harness or rocRAND owner | Repro with `HIPDNN_TEST_HOST_INPUT_FILL=1` on gfx1201; locate the NaN (input fill, CPU reference or engine). |
+| `TensorDiff` reports 0 mismatches when an element is NaN | hipdnn test_sdk | `absDiff > threshold` is false for NaN; count NaN as a mismatch so the report agrees with the validator (finding 5). |
+| Conv X3 memory access fault in `naive_conv_ab_nonpacked_fwd` (MIOpen) | MIOpen / conv owners | Aborts MIOpen shard 1 on every arch, so the batchnorm cases after it in that shard never run. |
 | X3 / X5 on shared-memory GPUs (gfx1151) | harness `checkVramRequirement` | Host memory guard, or skip on APUs. |
 | Migrate `generate_conv_fwd_bundles.py` and the SDPA generators to `bundle_generator_common.py` | integration-tests | DUP-1/2; one PR per generator, byte-identical output. |
 | Golden data G1–G15 (`generate_batchnorm_inference_golden.py`) | this ticket | Plan §5. |
@@ -142,16 +148,17 @@ JIRA ID : ALMIOPEN-2903
 
 ## Risk Assessment
 
-Risk 1. Test data, docs, offline scripts and two engine-TOML tolerance rows; no product code. Every captured case id in the two Default directories is replaced. Claims: eight Linux architectures from run 47539328771 plus gfx1030 for the ids that existed then; the ids added in review round 1 are claimed on gfx1030 only until the next harvest. An unclaimed case that an engine declines skips; a case that runs and computes wrongly still fails. `BatchnormFwdInference/` is unchanged.
+Risk 1. Test data, docs, offline scripts and two engine-TOML tolerance rows; no product code. Every captured case id in the two Default directories is replaced. Claims: eight Linux architectures from runs 47539328771 and 47647378401 plus gfx1030 local; the ids added in review round 1 are claimed on gfx1030, gfx90a, gfx942, gfx950, gfx1101, gfx1151 and gfx1201, partly where a CI job stopped early. An unclaimed case that an engine declines skips; a case that runs and computes wrongly still fails. `BatchnormFwdInference/` is unchanged.
 
 ## ASIC Coverage
 
-All four levels ran locally on gfx1030 (Linux) with both engines. TheRock CI ran quick and standard on gfx942, gfx950 and Windows gfx1101 (runs 46628708933, 46628927238) and all four levels on gfx90a, gfx942, gfx950, gfx1101, gfx1151, gfx1200 and gfx1201 (run 47539328771), before review round 1. `full` has no CI lane; the nightly runs `comprehensive`.
+All four levels ran locally on gfx1030 (Linux) with both engines. TheRock CI ran quick and standard on gfx942, gfx950 and Windows gfx1101 (runs 46628708933, 46628927238) and all four levels on gfx90a, gfx942, gfx950, gfx1101, gfx1151, gfx1200 and gfx1201 (run 47539328771), before review round 1. On the round-1 case set, all four levels on gfx90a, gfx942, gfx950, gfx1101, gfx1151 and gfx1201 (run 47647378401): one failure, X6 on gfx1201 (below). Windows built nothing to test in either run (hipBLASLt client build failure). `full` has no CI lane; the nightly runs `comprehensive`.
 
 ## Testing Summary
 
 * Integration bundles, round-1 case set, gfx1030, `MIOPEN_ENGINE` and `hipkernel:BatchnormInference`: 0 failures. Every case except X3 and X5 (which skip on 16 GB cards through `minimum_vram_mb`) runs on at least one engine exactly when its purpose is `claim` or `regression`: 1,004 on both, 209 on the hip kernel engine only (upcast, `identity`, `relu_lo0p1`), 2 on MIOpen only (`relu_slope0`), 104 probes on neither.
 * Claims: harvested from that run with `scripts/harvest_support_claims.py --format json`, claim and regression cases only, and enforced on a second run of quick and standard: no claim failure, no BatchnormInference case unclaimed.
+* TheRock multi-arch CI, run 47647378401, all four levels: results equal the gfx1030 run on every complete job (plus X5, which runs on cards above 16 GB); the earlier fp16 one-step failures on gfx90a, gfx942 and gfx950 are gone; no claim failure. One failure: `full` `x6_2d_i4501x4501_n1c2_fp32_cf` on gfx1201, both engines, with a NaN in the expected or device output (the diff shows 0 mismatches because it does not count NaN); under investigation. 2,018 claim cells harvested from the run.
 * Generator: deterministic; `--dry-run` changes nothing; it fails on an orphan plan item, an undeclared item, an illegal non-probe case, a fill that never reaches its upper clip, or a default fp16 output that can reach 2.
 * `test_generate_batchnorm_inference_bundles.py` (CTest `hipdnn_batchnorm_inference_bundle_generator_python_tests`): 24 tests, including agreement of the plan's tables with the module.
 * `verify_support_claims.py integration-test-bundles`, run by hand: the pre-commit hooks exclude `integration-test-bundles/`, so they do not check the sidecars.
@@ -168,7 +175,7 @@ All four levels ran locally on gfx1030 (Linux) with both engines. TheRock CI ran
 * [x] `verify_support_claims.py integration-test-bundles` - Status: Passed
 * [x] Generator `--dry-run` - Status: Passed (0 files would change)
 * [x] Pre-commit hooks on the changed non-bundle files - Status: Passed
-* [ ] TheRock multi-arch CI on the round-1 case set - Status: Pending (dispatch needs approval)
+* [x] TheRock multi-arch CI on the round-1 case set, all levels - [run 47647378401](https://github.com/ROCm/rocm-libraries/actions/runs/47647378401) - Status: 1 batchnorm failure (X6, gfx1201); other job failures are conv X3, SDPA timeouts and the Windows build, none in batchnorm
 
 ## Technical Changes
 
@@ -185,7 +192,7 @@ Quick 55 → 12 (D3: standard holds every core cell); fp16 fills bounded below 2
 
 ## Follow-up work
 
-Golden data for G1–G15; claims for the round-1 ids on the other architectures; GPU-reference rank check and grid-stride fix; `full` CI lane; retire `BatchnormFwdInference/` once the golden cases pass. The open questions are in the first comment below.
+Golden data for G1–G15; X6 on gfx1201; the remaining claim gaps (MIOpen quick/standard where shard 1 aborted, Windows); GPU-reference rank check and grid-stride fix; `full` CI lane; retire `BatchnormFwdInference/` once the golden cases pass. The open questions are in the first comment below.
 
 ## Interaction with other open PRs
 
@@ -224,10 +231,49 @@ Every run of this PR's bundles, with its baseline, claims, failures and observat
 
 - Commit: the round-1 head of `users/amsha-amd/almiopen-2903-bn-inference-plan` (case set `e7ce996bdb4`).
 - Inputs (same as run 47539328771): `linux_amdgpu_families=gfx94X,gfx950,gfx90a,gfx110X,gfx1150,gfx1151,gfx120X`, `windows_amdgpu_families=gfx110X,gfx1151,gfx103X`, `pr_labels=test:miopenprovider,test:hipkernelprovider,test_filter:full`.
-- Run id: [47647378401](https://github.com/ROCm/rocm-libraries/actions/runs/47647378401), on `e3205ac0347`.
+- Run id: [47647378401](https://github.com/ROCm/rocm-libraries/actions/runs/47647378401), on `e3205ac0347`. Runners: gfx1101 (gfx110X), gfx1201 (gfx120X), gfx942 (gfx94X).
 - Baseline: run 47539328771 (pre-round-1 case set): three fp16 one-step failures on gfx90a, gfx942, gfx950 (finding 1); X3 killed on gfx1151 (finding 4); hip kernel jobs time out in later suites; MIOpen jobs abort in conv X3.
 - Expect: no fp16 one-step failures (bounded fills plus the TOML override); new ids unclaimed on every arch except gfx1030, so they report `unclaimed_support`; probes skip on both engines; X3 and X5 may be killed on gfx1151.
-- Results, claims harvested, failures, observations: pending.
+- Status: completed, failure. No batchnorm inference failure except X6 on gfx120X (below); every job failure is outside our suites.
+
+Batchnorm inference results (passed / skipped / failed; `MIOPEN_ENGINE` and `hipkernel:BatchnormInference` streams only; the hip kernel job also runs our bundles under other hip kernel engines, which decline them):
+
+| Arch (runner) | Engine | quick (12) | standard (246) | comprehensive (701) | full (364) |
+|---|---|---|---|---|---|
+| gfx1101 | MIOpen | 11 / 1 / 0 | 160 / 86 / 0 | 527 / 174 / 0 | 312 / 52 / 0 |
+| gfx1101 | hip kernel | 12 / 0 / 0 | 194 / 52 / 0 | 647 / 54 / 0 | 362 / 2 / 0 |
+| gfx1151 | MIOpen | not reached | not reached | 527 / 174 / 0 | 312 / 52 / 0 |
+| gfx1151 | hip kernel | 12 / 0 / 0 | 194 / 52 / 0 | 647 / 54 / 0 | 362 / 2 / 0 |
+| gfx1201 | MIOpen | 11 / 1 / 0 | 160 / 86 / 0 | 527 / 174 / 0 | 307 / 56 / **1** |
+| gfx1201 | hip kernel | 11 / 0 / 0 (partial) | 98 / 26 / 0 (partial) | 322 / 28 / 0 (partial) | 179 / 2 / **1** (partial) |
+| gfx90a, gfx942, gfx950 | MIOpen | 6 / 0 / 0 (partial) | 82 / 42 / 0 (partial) | 527 / 174 / 0 | 312 / 52 / 0 |
+| gfx90a, gfx942 | hip kernel | 12 / 0 / 0 | 194 / 52 / 0 | 647 / 54 / 0 | 362 / 2 / 0 |
+| gfx950 | hip kernel | 11 / 0 / 0 (partial) | 145 / 40 / 0 (partial) | 486 / 40 / 0 (partial) | 272 / 1 / 0 (partial) |
+
+- Every complete row equals the gfx1030 local run except full: X5 now runs (cards above 16 GB), so hip kernel 362 / 2 (X3 declined) and MIOpen 312 / 52.
+- **fp16 one-step failures (finding 1): gone.** All fp16 `large`, `tinyvar`, m3 and m6 cases passed on gfx90a, gfx942 and gfx950, both engines.
+- **Failure: X6 on gfx1201, both engines** (finding 5): `full_BatchnormInference_Default.x6_2d_i4501x4501_n1c2_fp32_cf`. The report reads "Mismatched: 0, Max abs diff: 0" yet the validator fails; NaN on either side makes `TensorDiff` count nothing, so the expected or the device output holds NaN. X6 passed on every other arch, both engines. It is the only batchnorm case with a rocRAND device fill and runs on the CPU reference (GPU reference grid declines it).
+- Probes: none ran on either engine. X3: MIOpen ran both X3 cases; hip kernel declines X3.
+- Missing coverage, all from jobs that stopped before or during our suites:
+  - MIOpen shard 1 on gfx90a, gfx942, gfx950, gfx1151 and both gfx1151 shards: memory access fault in `full_ConvolutionFwd_Default.x3_2d_i46341x46341_n1c1k1_f1x1_*` (`naive_conv_ab_nonpacked_fwd`), finding 3. On gfx1151 this was the conv X3, not our X3 (finding 4 did not recur).
+  - gfx1201 hip kernel shards 1 and 2: timed out inside `hip_kernel_provider_tests` (`TestKernel.LaunchesVectorAdd`, `TestHandleDeviceResolver...`), before any bundle suite.
+  - gfx950 hip kernel shard 3: no log (the API returns BlobNotFound; the Test step has no conclusion).
+  - Every other hip kernel shard timed out at 30 minutes in SDPA suites, after our suites finished (finding 3).
+- Other failures, not ours: bf16 convolution cases on gfx1101 and gfx1151 MIOpen (`l10`, `l40`, `r136`, `x2`, `x4`, `ConvolutionFwdPointwise l19`); `TestGpuFlydslSdpaRdnaDispatch.ReadsNothingPastExactBuffersForATrailingEmptySequence` on gfx1201.
+- Windows: no tests. `math-libs (gfx1151)` failed building the hipBLASLt client (`matmul_gtest.cpp:1573`, undeclared `RUN_TEST_ON_THREADS_STREAMS`), as in run 47539328771. gfx1150: runner disabled.
+- Support claims: `claim_failures` and `failed_in_use` empty in every summary. Unclaimed support in our directories was only the round-1 ids (M8–M14, H12/H13, X5/X6, tinyvar, clamp) plus gfx1201 cells that run 47539328771 had put on gfx1200 runners.
+- Claims harvested: `harvest_support_claims.py --format json` over the 36 job logs, then `write_claims3.py` (our four directories, claim and regression cases only): **2,018 cells**, 0 probe cells. Three logs had no support block (gfx950 hip kernel shard 3, gfx1201 hip kernel shards 1 and 2).
+
+| Arch | MIOPEN_ENGINE cells | hipkernel:BatchnormInference cells |
+|---|---|---|
+| gfx1101 | 66 | 95 |
+| gfx1151 | — (not reached) | 95 |
+| gfx1201 | 532 | 251 |
+| gfx90a | 237 | 98 |
+| gfx942 | 237 | 98 |
+| gfx950 | 237 | 72 |
+
+- Sidecar totals after the harvest: quick 103 + 38, standard 982 + 1,267, comprehensive 5,307 + 2,225, full 823 + 3,211 (`BatchnormInference/Default` + `BatchnormInferencePointwise/Default`; Alignment and Residual hold probes only). `verify_support_claims.py` passed; generator `--dry-run` 0 changes; 24 generator tests passed.
 
 ### Round 1 local run (gfx1030 Linux, 2026-12-06)
 
