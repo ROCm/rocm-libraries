@@ -122,12 +122,12 @@ replace the bundles' support claims (§8); pins can also claim support for named
 **ledger** as a fallback (§9). Tolerances (§10) decide how much numerical
 error is allowed, and **fuzzing** (§11) would add randomly generated cases on top.
 
-In the prototype, the graph template is an ordinary hipDNN graph file with blanks. A blank is a
-whole string such as `"${case.Q.dims}"`, filled in for each case. It can name a setting's value, or
-a tensor's size, strides, type, or id. If a case has no such tensor (say, no bias), a blank using
-its size, strides, type, or `ref` is removed, and one using its id becomes `null`. A blank can list
-tensors, and the first one present wins. A case can also carry its own fill values. Appendix B shows
-an example.
+The graph template would be an ordinary hipDNN graph file with blanks. A blank would be a whole
+string such as `"${case.Q.dims}"`, filled in for each case. It could name a setting's value, or a
+tensor's size, strides, type, or id. If a case has no such tensor (say, no bias), a blank using its
+size, strides, type, or `ref` would be removed, and one using its id would become `null`. A blank
+could list tensors, and the first one present would win. A case could also carry its own fill
+values. Appendix B shows an example.
 
 ## 5. Models, Axes, and Pins
 
@@ -138,9 +138,9 @@ A **model** would be a small set of files under `models/<op>/`:
 - `model.graph-template.json`: the operation's graph in hipDNN's serialized-graph JSON format, with
   placeholders the generator fills in; a filled template is an ordinary binary hipDNN graph.
 - A fingerprint the runner checks: a hash of the model, its pins, its graph template, and the
-  generator version, with line endings made the same, kept in a committed file. If it does not
-  match, the run stops before any case. CI also checks a digest of each model's quick-tier case
-  list, to catch generator changes.
+  generator version, with line endings made the same, kept in a committed `fingerprint.txt` file. If
+  it does not match, the run stops before any case. CI also checks a digest of each model's
+  quick-tier case list, to catch generator changes.
 - `pins.yaml` (optional): the model's pins.
 
 Initial scope would likely cover a handful of operations to prove the approach — SDPA forward and
@@ -189,11 +189,11 @@ candidate list itself is unchanged). In that sense, every generator is already a
 reproducible fuzzer over the model's combinations; fuzzing (§11) extends the same idea into data
 values and boundaries a generator does not otherwise reach.
 
-A generator would use its own random-number code, not a compiler's. It would never let a C++ hash
-set or map (`std::unordered_set`, `std::unordered_map`) set the case order, since their order
-differs between systems. A case's key would come from its settings sorted by setting name. The same
-model, version, and seed give the same list on Linux and Windows; changing shared logic needs a new
-version.
+A generator would use its own code to make random numbers and turn them into choices, not a
+compiler's. It would never let a C++ hash set or map (`std::unordered_set`, `std::unordered_map`)
+set the case order, since their order differs between systems. A case's key would come from its
+settings sorted by setting name. The same model, version, and seed give the same list on Linux and
+Windows; changing shared logic needs a new version.
 
 A case's data is seeded from its key and a data seed, with each tensor's seed derived in a fixed
 order. Input values may differ between operating systems and between host and device fills (the
@@ -299,8 +299,8 @@ another would write `NaN` or infinity into a few elements.
 
 - A fuzz run has no end: each case comes from the seed and its position, so it can start anywhere
   instantly.
-- A progress file updated after each case lets a run resume, and resuming refuses if the seed, data
-  settings, engine or model have changed.
+- A progress file updated after each case lets a run resume; it refuses if the seed, data settings,
+  or engine changed, or the fingerprint (§5) differs.
 - An option also puts `NaN` or infinity into one-element inputs such as a scale, and a separate data
   seed changes only input values, not the case (tier runs too).
 - Each case's output line gives what is needed to rerun it alone.
@@ -383,7 +383,7 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 | Cases that must be refused | 21 such SDPA backward cases | Out of scope by design (§3); kept as fixed pins instead |
 | Per-case tolerance class | Chosen offline per case | A flat default to start, plus the shared convolution-forward formula; a per-case class at grading time is proposed as a later step |
 | Grading against stored "golden" reference data | 114 cases | Not planned: stays in the existing standalone golden-data test program (§13.1) |
-| Bundle template extras (`tensor_patches`, `aliases`, `start_offsets`, `rng_dump` checks) | Used by SDPA bundles | Not supported in the prototype; they stay in bundles until ported |
+| Bundle template extras (`tensor_patches`, `aliases`, `start_offsets`, `rng_dump` checks) | Used by SDPA bundles | Out of scope; they stay in bundles |
 | Input value ranges beyond the default | 906 special-range SDPA backward cases | Only the default fill to start; per-case fill is proposed as a later step |
 | Support claims, including by operating system | Full per-OS detail | One envelope per engine, rules tagged by GPU, to start; operating-system detail comes later |
 | Operation coverage | Every bundle folder, roughly 29 operations | A handful of operations to prove the approach first, expanding afterward |
@@ -712,8 +712,7 @@ type come from the case; `ref` is dropped if the offset tensor is absent.
 
 A pin is a case a tier always runs. It lists only the values that differ from the plain base, and
 why it exists. A pin can also list `engines` that must accept it, on the GPUs given; if one
-declines, the run fails. The second pin has an `engines` list added to show the format; the real
-file has none yet.
+declines, the run fails. The second pin shows an `engines` list.
 
 ```yaml
 pins:
@@ -735,7 +734,7 @@ pins:
 
 An envelope file names one engine and its GPUs. Each rule says why it exists. `forbid` lists
 combinations the engine cannot run, `only` the allowed values, and `gpus` limits a rule to those
-GPUs. The last rule, `limit`, is from SDPA backward; forward envelopes have none yet.
+GPUs. The last rule, `limit`, is from SDPA backward.
 
 ```yaml
 engine: ASM_SDPA_ENGINE
@@ -798,8 +797,7 @@ cut short.
 
 This is the file the change above is merged into. It lists, for each engine and GPU, the case keys
 claimed as supported. It is a fallback, needed only if the envelope and pins cannot capture a
-support claim. The prototype's ledgers are empty; this shows one after the two keys above are
-added.
+support claim. Here it is after the two keys above are added.
 
 ```json
 {
@@ -818,7 +816,6 @@ added.
 
 The engine settings file is the TOML file named by `--test-config`. The runner reads two sections
 bundles do not: a base and `[[defect_skips]]` (§8). `base = "bshd"` names the base from B.1.
-Example from the prototype's docs.
 
 ```toml
 [model_runner.sdpa_fwd]
