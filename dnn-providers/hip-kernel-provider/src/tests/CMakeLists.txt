@@ -233,7 +233,10 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # would only invite a census case to start depending on one.
     target_compile_definitions(hip_kernel_provider_census_tests PRIVATE
         HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR="${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}"
-        HIPKERNELPROVIDER_TEST_SET_UNIT_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}")
+        HIPKERNELPROVIDER_TEST_SET_UNIT_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}"
+        # The ModelBinding and engine-predictor census suites write each engine's selector
+        # document here, beside the ASM SDPA engine's, and name it in their failure message.
+        HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
 
     # The kpack adapter's tests. Gated with the sources they exercise, and kept together
     # here -- including the dispatch ones, which sit under engines/ -- so they sit between
@@ -473,6 +476,17 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
         )
+        # The knob-tuple sweep is its own suite so its entries can sit in a slower tier than the
+        # rest of the census (HKP_PACK_test_categories_external.yaml). That file keys the
+        # comprehensive tier on the suite name's KnobTuples suffix, so a rename moves it to quick.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna}
+            SUITES TestFlydslSdpaCdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave)
         hkp_register_census_tests(
@@ -487,6 +501,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ServesHeadDim256OnFourWaves
                 DeclaresItsNumericalNotes
         )
+        # Comprehensive tier by the KnobTuples suffix, as above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave}
+            SUITES TestFlydslSdpaCdnaDualwaveKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode)
         hkp_register_census_tests(
@@ -499,6 +522,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 EveryKernelDeclaresItsFamilysSignature
                 DeclaresItsNumericalNotes
+        )
+        # Comprehensive tier by the KnobTuples suffix, as the sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode}
+            SUITES TestFlydslSdpaCdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna)
@@ -514,6 +546,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortySevenSlotSignature
         )
+        # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna}
+            SUITES TestFlydslSdpaRdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw)
         hkp_register_census_tests(
@@ -525,6 +566,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
                 EveryKernelDeclaresTheFiftySlotSignature
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw}
+            SUITES TestFlydslSdpaAiwKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)
@@ -704,9 +753,18 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresTheFortyFourSlotSignature
                 DeclaresItsNumericalNotes
         )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna_decode}
+            SUITES TestFlydslSdpaRdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
-    # The trained models of every FlyDSL engine, over every architecture a FlyDSL op ships
-    # for: one suite, because each case checks whichever FlyDSL engines the shard holds.
+    # The trained rankers (L2) of every FlyDSL engine, over every architecture a FlyDSL op
+    # ships for: one suite, because each case checks whichever FlyDSL engines the shard
+    # holds. Their engine predictors (L1) are TestShippedEnginePredictors' below.
     # HKP_REQUIRE_DVC_DESCRIPTORS is set on the file with the rocKE ModelBinding files below.
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         set(_hkp_flydsl_model_arches "")
@@ -723,9 +781,36 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 SUITES TestFlydslModelBinding
                 EXPECTED_CASES
                     EveryBoundL2KernelRankerLoads
-                    EveryBoundL1EnginePredictorLoadsAndMatchesThisBuild
             )
         endif()
+    endif()
+
+    # Every engine-prediction (L1) model the product shard ships, for every kernel-ingestor
+    # engine whatever its family: each must load, pass the runtime's acceptance and record
+    # the selector revision this build computes, or GenericEngine refuses it at runtime with
+    # one log line and ranks the engine without an estimate; a forward SDPA one must also
+    # estimate its representative graphs in TFLOPS. One entry per architecture whose product
+    # shard ships an engine binding an L1 for it, since each shard binds its own models; a
+    # shard that binds none has nothing to refuse (nor one the packer stages no shard for),
+    # and engines this build does not pack are named, not checked. The ASM SDPA engine's L1s
+    # are not descriptor sets: TestAsmSdpaEngine checks theirs.
+    hkp_product_engine_prediction_arches(_hkp_engine_prediction_arches)
+    if(_hkp_engine_prediction_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_engine_prediction_arches}
+            SUITES TestShippedEnginePredictors
+            EXPECTED_CASES
+                EveryEnginePredictorThisShardShipsMatchesThisBuild
+                EveryServedEnginePredictorLoadsAndMatchesThisBuild
+                EveryServedEnginePredictorPassesTheRuntimeAcceptance
+                EveryServedSdpaForwardPredictorEstimatesItsRepresentativeGraphs
+        )
+    else()
+        message(STATUS
+            "hkp: no architecture's product shard ships an engine-prediction (L1) model, "
+            "so TestShippedEnginePredictors is not registered.")
     endif()
 
     # The cases every generated Test<Engine>Packs suite below registers, shared by the
@@ -804,6 +889,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvDgradAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestFlydslModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestShippedEnginePredictors.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestModelBindingSupport.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestEnginePredictorCensus.cpp"
         PROPERTIES COMPILE_DEFINITIONS
             "HKP_REQUIRE_DVC_DESCRIPTORS=$<BOOL:${HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS}>")
     set(_hkp_catalog_tiles_cases_gfx950_dense EveryShippedKernelsTileIsOneTheEngineLaunches)
@@ -1064,31 +1151,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "hkp: this configuration does not ship hipkernel:Gfx1250ConvDgradAot for "
             "gfx1250, so its census is not registered.")
     endif()
-
-    # Every engine-prediction (L1) model the product shard ships, whatever its engine, must
-    # load, pass the runtime's acceptance and record the selector revision this build
-    # computes: GenericEngine otherwise refuses it at runtime with one log line and ranks the
-    # engine without an estimate. One entry per architecture whose product shard ships an
-    # engine binding an L1 for it, since each shard binds its own models; a shard that ships
-    # none (or ships nothing, as the packer's skipped architectures do) gets no entry.
-    hkp_product_engine_prediction_arches(_hkp_engine_prediction_arches)
-    if(_hkp_engine_prediction_arches)
-        hkp_register_census_tests(
-            TARGET hip_kernel_provider_census_tests
-            PACK_NAME product
-            ARCHES ${_hkp_engine_prediction_arches}
-            SUITES TestShippedEnginePredictors
-            EXPECTED_CASES
-                EveryServedEnginePredictorLoadsAndMatchesThisBuild
-                EveryServedEnginePredictorPassesTheRuntimeAcceptance
-                EveryServedSdpaForwardPredictorEstimatesItsRepresentativeGraphs
-        )
-    else()
-        message(STATUS
-            "hkp: no architecture's product shard ships an engine-prediction (L1) model, "
-            "so TestShippedEnginePredictors is not registered.")
-    endif()
-
 endif()
 
 clang_tidy_check(hip_kernel_provider_tests)
