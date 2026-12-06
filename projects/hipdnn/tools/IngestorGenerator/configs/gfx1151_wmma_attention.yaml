@@ -69,9 +69,9 @@ engine:
       gfx1100:
       - f5b8bde5-04ef-470e-b784-fbbdd37b4ee5
       gfx1101:
-      - 79609fd5-2f3a-4b32-ba10-ce1fa1a24270
+      - 57797cdb-cce0-4fba-857f-76331f247c1e
       gfx1201:
-      - efe595ea-52e2-46e8-976c-8fe669c3a726
+      - b7cc2c20-bb72-4feb-a002-c4d046f0a71e
 
 kmd_fields:
 - name: dtype
