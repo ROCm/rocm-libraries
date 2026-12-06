@@ -8573,7 +8573,7 @@ static rocblaslt_status
     const std::vector<RocRollerSelectedTile>& ranked
         = rankedAlready != nullptr ? *rankedAlready : rankedStorage;
     // ON asks HasCapability(HasBlockScaling32). rocRoller's architecture files
-    // list that for gfx950 and gfx1250, not gfx942. gfx1250 never routes, and
+    // list that for gfx950 and gfx1250, not gfx942. gfx1250 and gfx1251 never route, and
     // the OFF build does not link the architecture library.
     if((isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType))
        && std::string(handle->properties.gcnArchName).find("gfx950") == std::string::npos)
