@@ -137,7 +137,10 @@ A **model** would be a small set of files under `models/<op>/`:
   tensor shapes, and how many cases each tier holds.
 - `model.graph-template.json`: the operation's graph in hipDNN's serialized-graph JSON format, with
   placeholders the generator fills in; a filled template is an ordinary binary hipDNN graph.
-- A fingerprint the runner checks, so a stale generator never silently runs the wrong case list.
+- A fingerprint the runner checks: a hash of the model, its pins, its graph template, and the
+  generator version, with line endings made the same, kept in a committed file. If it does not
+  match, the run stops before any case. CI also checks a digest of each model's quick-tier case
+  list, to catch generator changes.
 - `pins.yaml` (optional): the model's pins.
 
 Initial scope would likely cover a handful of operations to prove the approach — SDPA forward and
@@ -185,6 +188,16 @@ kind, or a new selection of which cases land inside the other kinds' fixed-size 
 candidate list itself is unchanged). In that sense, every generator is already a deterministic,
 reproducible fuzzer over the model's combinations; fuzzing (§11) extends the same idea into data
 values and boundaries a generator does not otherwise reach.
+
+A generator would use its own random-number code, not a compiler's. It would never let a C++ hash
+set or map (`std::unordered_set`, `std::unordered_map`) set the case order, since their order
+differs between systems. A case's key would come from its settings sorted by setting name. The same
+model, version, and seed give the same list on Linux and Windows; changing shared logic needs a new
+version.
+
+A case's data is seeded from its key and a data seed, with each tensor's seed derived in a fixed
+order. Input values may differ between operating systems and between host and device fills (the
+library's shared fill). Each run stays consistent.
 
 ## 7. Tiers and Streaming Execution
 
@@ -444,8 +457,10 @@ describes no shipped code and is not part of the design; it can be read, or skip
 - **CI time.** A gfx942 timing campaign found the settings generator fits every CI budget, but the
   shapes generator (SDPA backward) overruns the standard and comprehensive budgets; gfx950 timing
   is still pending (§15). Tier counts will need to be adjusted (§7).
-- **Reproducibility.** A case list depends on a generator version; forgetting to update it after a
-  change could silently alter the list tests run against. A sturdier fingerprint check is proposed.
+- **Reproducibility.** A case list depends on the model (with its seed), pins, template, and
+  generator version. The fingerprint (§5) and a CI digest of each model's quick-tier list would
+  catch accidental changes. The list is expected to match on Linux and Windows (§6), checked on
+  Windows before the proposal is done; input values may differ (§6).
 - **Dependent tooling.** Several tools read bundle files directly today and would each need an
   equivalent before bundles could be retired (§14).
 - **Tolerance calibration.** The SDPA backward per-element formula (§10) needs real GPU measurement,
