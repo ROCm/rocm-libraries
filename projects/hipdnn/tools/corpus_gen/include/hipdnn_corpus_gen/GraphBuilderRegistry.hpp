@@ -489,7 +489,7 @@ constexpr float SDPA_FORM_DROPOUT_PROBABILITY = 0.1F;
 /// `<role>DataType`, or nullopt with @p error set when one is undeclared.
 ///
 /// The element type is required, not defaulted to the graph's: an operand's type is part of what
-/// it is (INT32 lengths, an INT64 seed, FLOAT sink logits).
+/// it is (INT32 lengths, an INT64 seed, sink logits in their declared type).
 inline std::optional<builders::TensorSpec> sdpaOperand(const ArgumentResolution& resolved,
                                                        const std::string& builder,
                                                        const std::string& form,
