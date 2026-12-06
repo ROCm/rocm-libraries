@@ -219,11 +219,8 @@ struct FmhaFwdSpargeSageKernel
         kargs.hdim_v              = hdim_v;
         kargs.num_head_q          = num_head_q;
         kargs.nhead_ratio_qk      = nhead_ratio_qk;
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-        kargs.scale_s = static_cast<float>(scale_s * ck_tile::log2e_v<>);
-#else
-        kargs.scale_s = scale_s;
-#endif
+        // The sage pipeline always evaluates the softmax as exp2(scale_s * s).
+        kargs.scale_s                = static_cast<float>(scale_s * ck_tile::log2e_v<>);
         kargs.stride_q               = stride_q;
         kargs.stride_k               = stride_k;
         kargs.stride_v               = stride_v;
@@ -281,6 +278,8 @@ struct FmhaFwdSpargeSageKernel
                                              index_t nhead_stride_q_descale,
                                              index_t nhead_stride_k_descale,
                                              index_t nhead_stride_v_descale,
+                                             index_t batch_stride_q_descale,
+                                             index_t batch_stride_k_descale,
                                              index_t batch_stride_v_descale,
                                              index_t block_scale_size_q,
                                              index_t block_scale_size_k,
@@ -331,8 +330,8 @@ struct FmhaFwdSpargeSageKernel
                                 nhead_stride_q_descale,
                                 nhead_stride_k_descale,
                                 nhead_stride_v_descale,
-                                /*batch_stride_q_descale*/ 0,
-                                /*batch_stride_k_descale*/ 0,
+                                batch_stride_q_descale,
+                                batch_stride_k_descale,
                                 batch_stride_v_descale,
                                 block_scale_size_q,
                                 block_scale_size_k,
@@ -703,7 +702,7 @@ struct FmhaFwdSpargeSageKernel
                 return AttnMask{seqlen_q_actual, seqlen_k_actual};
         }();
         // ALIBI: pipeline adds slope_eff*pos to the descaled s_acc, then softmax multiplies by
-        // kargs.scale_s (= scale*log2e under FAST_EXP2) inside exp2. To reproduce the reference
+        // kargs.scale_s (= scale*log2e) inside exp2. To reproduce the reference
         // exp(scale*s + slope*pos), set slope_eff = slope*log2e / scale_s = slope / scale.
         // Slope addressing matches sparge: stride_bias=0 -> slope[i_nhead]; else slope[b*stride+h].
         auto position_encoding = [&]() {
@@ -716,13 +715,18 @@ struct FmhaFwdSpargeSageKernel
                 const float scale_eff =
                     kargs.scale_s != 0.0f ? (ck_tile::log2e_v<float> / kargs.scale_s) : 0.0f;
                 slope = static_cast<SaccDataType>(static_cast<float>(slope) * scale_eff);
-                return ck_tile::make_alibi_from_lr_mask<SaccDataType, true>(
-                    slope,
-                    kHasMask ? kargs.window_size_left : -1,
-                    kHasMask ? kargs.window_size_right : 0,
-                    seqlen_q_actual,
-                    seqlen_k_actual,
-                    kHasMask ? kargs.mask_type : GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
+                // Same convention as fmha_fwd: without a mask ALiBi is anchored bottom-right.
+                if constexpr(kHasMask)
+                    return ck_tile::make_alibi_from_lr_mask<SaccDataType, true>(
+                        slope,
+                        kargs.window_size_left,
+                        kargs.window_size_right,
+                        seqlen_q_actual,
+                        seqlen_k_actual,
+                        kargs.mask_type);
+                else
+                    return ck_tile::Alibi<SaccDataType, true>{
+                        slope, seqlen_q_actual, seqlen_k_actual, AlibiMode::FROM_BOTTOM_RIGHT};
             }
             else
             {

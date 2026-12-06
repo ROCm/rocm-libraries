@@ -30,9 +30,9 @@ function print_log_header(){
 	/opt/rocm/bin/amdclang++ --version | grep -e 'InstalledDir' >> $1;
 }
 
-#run verification tests (full matrix: both perms, long seqlen, all sage qscales)
-time PERMS="0 1" SL=4096 QSCALES="perwarp perblock perthread pertensor" \
-    example/ck_tile/50_sparse_attn/script/smoke_test_sparse_attn.sh
+#run verification tests. The script's defaults are sized for CI; see its header for the knobs
+#of the full matrix (both perms, long seqlen, both precisions, all sage qscales).
+time example/ck_tile/50_sparse_attn/script/smoke_test_sparse_attn.sh
 
 #run performance benchmarks
 export sparse_attn_fwd_log="perf_sparse_attn_fwd_$GPU_arch.log"

@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "ck_tile/core.hpp"
@@ -15,7 +17,7 @@
 
 namespace ck_tile {
 
-template <typename T, typename MaskT, typename BiasT = T, typename AccT = float>
+template <typename T, typename MaskT, typename AccT = float, typename BiasT = T>
 void reference_blocked_attention(
     const HostTensor<T>& q,
     const HostTensor<T>& k,
@@ -37,7 +39,12 @@ void reference_blocked_attention(
     AccT pvthreshd                               = AccT{0},
     const std::vector<float>* pvthreshd_per_head = nullptr,
     // sage path: round-trip each softmax prob through fp8_t before PV, mirroring the device P->fp8.
-    bool quant_p_fp8 = false)
+    bool quant_p_fp8 = false,
+    // Granularity of the pv-skip decision: rows that decide together and K tokens dropped
+    // together. 0 means the routing block (BLKQ / BLKK). A kernel whose tile is smaller than
+    // the routing block decides per tile, e.g. 128 x 64 for the qr_async_trload_sparge tile.
+    index_t pv_skip_q_rows = 0,
+    index_t pv_skip_k_cols = 0)
 {
     auto q_lengths   = q.get_lengths();
     index_t batch    = q_lengths[0];
@@ -55,7 +62,10 @@ void reference_blocked_attention(
     index_t num_q_blocks = (seqlen_q + BLKQ - 1) / BLKQ;
     index_t num_k_blocks = (seqlen_k + BLKK - 1) / BLKK;
 
-    const index_t qk_head_ratio = (nhead_k > 0) ? (nhead_q / nhead_k) : index_t{1};
+    if(nhead_k <= 0 || nhead_q % nhead_k != 0)
+        throw std::invalid_argument(
+            "reference_blocked_attention: nhead_q must be a multiple of nhead_k");
+    const index_t qk_head_ratio = nhead_q / nhead_k;
 
     // Masking mirrors the device FMHA exactly (same make_generic_attention_mask_from_lr_window +
     // IsOutOfBound predicate). causal_type: 0 = no mask, 1 = top-left, 2 = bottom-right.
@@ -108,160 +118,168 @@ void reference_blocked_attention(
                     continue;
                 }
 
-                // Replay the device running-max skip over the selected blocks (ascending). Per
-                // Q-row keep run_max of the raw-QK block-peak; skip a block when every row's peak
-                // is > pvthreshd below run_max. Skipped blocks leave run_max unchanged.
-                if(pv_skip_enabled)
+                // Selected K ranges in ascending order. With pv-skip a block is split into the
+                // ranges the kernel decides on.
+                const index_t k_step =
+                    (pv_skip_enabled && pv_skip_k_cols > 0) ? pv_skip_k_cols : BLKK;
+                std::vector<std::pair<index_t, index_t>> selected_ranges;
+                for(auto kb : relevant_k_indices)
                 {
-                    const index_t n_rows = q_end - q_start;
-                    std::vector<AccT> run_max(static_cast<size_t>(n_rows),
-                                              -std::numeric_limits<AccT>::infinity());
-                    std::vector<index_t> active_k_indices;
-                    active_k_indices.reserve(relevant_k_indices.size());
-                    for(auto kb : relevant_k_indices)
-                    {
-                        index_t k_start = kb * BLKK;
-                        if(k_start >= seqlen_k)
-                            continue;
-                        index_t k_end = std::min<index_t>(k_start + BLKK, seqlen_k);
+                    const index_t k_start = kb * BLKK;
+                    if(k_start >= seqlen_k)
+                        continue;
+                    const index_t k_end = std::min<index_t>(k_start + BLKK, seqlen_k);
+                    for(index_t s0 = k_start; s0 < k_end; s0 += k_step)
+                        selected_ranges.emplace_back(s0, std::min<index_t>(s0 + k_step, k_end));
+                }
+                const index_t q_step =
+                    (pv_skip_enabled && pv_skip_q_rows > 0) ? pv_skip_q_rows : BLKQ;
 
-                        std::vector<AccT> m_local(static_cast<size_t>(n_rows),
+                for(index_t g_start = q_start; g_start < q_end; g_start += q_step)
+                {
+                    const index_t g_end = std::min<index_t>(g_start + q_step, q_end);
+                    auto k_ranges       = selected_ranges;
+
+                    // Replay the device running-max skip over the selected ranges (ascending). Per
+                    // Q-row keep run_max of the raw-QK peak; skip a range when every row's peak in
+                    // it is > pvthreshd below run_max. Skipped ranges leave run_max unchanged.
+                    if(pv_skip_enabled)
+                    {
+                        const index_t n_rows = g_end - g_start;
+                        std::vector<AccT> run_max(static_cast<size_t>(n_rows),
                                                   -std::numeric_limits<AccT>::infinity());
-                        for(index_t sq = q_start; sq < q_end; ++sq)
+                        std::vector<std::pair<index_t, index_t>> active_ranges;
+                        active_ranges.reserve(k_ranges.size());
+                        for(const auto& [k_start, k_end] : k_ranges)
                         {
-                            AccT row_peak = -std::numeric_limits<AccT>::infinity();
+                            std::vector<AccT> m_local(static_cast<size_t>(n_rows),
+                                                      -std::numeric_limits<AccT>::infinity());
+                            for(index_t sq = g_start; sq < g_end; ++sq)
+                            {
+                                AccT row_peak = -std::numeric_limits<AccT>::infinity();
+                                for(index_t sk = k_start; sk < k_end; ++sk)
+                                {
+                                    if(has_mask && mask.IsOutOfBound(sq, sk))
+                                        continue;
+                                    AccT raw = AccT{0};
+                                    for(index_t d = 0; d < hdim; ++d)
+                                        raw += type_convert<AccT>(q(b, h, sq, d)) *
+                                               type_convert<AccT>(k(b, hk, sk, d));
+                                    // device adds bias (in raw-QK units == bias/scale) before the
+                                    // peak.
+                                    if(has_bias)
+                                        raw += type_convert<AccT>((*bias)(bias_b, bias_h, sq, sk)) /
+                                               scale;
+                                    row_peak = std::max(row_peak, raw);
+                                }
+                                m_local[static_cast<size_t>(sq - g_start)] = row_peak;
+                            }
+
+                            AccT block_max_diff = -std::numeric_limits<AccT>::infinity();
+                            for(index_t r = 0; r < n_rows; ++r)
+                            {
+                                const AccT ml  = m_local[static_cast<size_t>(r)];
+                                const AccT mn  = std::max(run_max[static_cast<size_t>(r)], ml);
+                                block_max_diff = std::max(block_max_diff, ml - mn);
+                            }
+                            const bool skip = (block_max_diff < -pvthreshd_eff);
+                            if(skip)
+                                continue; // run_max unchanged
+                            for(index_t r = 0; r < n_rows; ++r)
+                                run_max[static_cast<size_t>(r)] =
+                                    std::max(run_max[static_cast<size_t>(r)],
+                                             m_local[static_cast<size_t>(r)]);
+                            active_ranges.emplace_back(k_start, k_end);
+                        }
+                        k_ranges.swap(active_ranges);
+                        if(k_ranges.empty())
+                            continue;
+                    }
+
+                    for(index_t sq = g_start; sq < g_end; ++sq)
+                    {
+                        std::vector<AccT> scores;
+                        AccT max_score = -std::numeric_limits<AccT>::infinity();
+
+                        for(const auto& [k_start, k_end] : k_ranges)
+                        {
                             for(index_t sk = k_start; sk < k_end; ++sk)
                             {
                                 if(has_mask && mask.IsOutOfBound(sq, sk))
+                                {
+                                    scores.push_back(-std::numeric_limits<AccT>::infinity());
                                     continue;
-                                AccT raw = AccT{0};
+                                }
+                                AccT score = AccT{0};
                                 for(index_t d = 0; d < hdim; ++d)
-                                    raw += type_convert<AccT>(q(b, h, sq, d)) *
-                                           type_convert<AccT>(k(b, hk, sk, d));
-                                // device adds bias (in raw-QK units == bias/scale) before the peak.
+                                {
+                                    score += type_convert<AccT>(q(b, h, sq, d)) *
+                                             type_convert<AccT>(k(b, hk, sk, d));
+                                }
+                                // fmha order: scale -> soft-cap -> +bias (cap and bias both
+                                // optional).
+                                score = has_soft_cap
+                                            ? logits_soft_cap * std::tanh(score * scale * inv_cap)
+                                            : score * scale;
                                 if(has_bias)
-                                    raw +=
-                                        type_convert<AccT>((*bias)(bias_b, bias_h, sq, sk)) / scale;
-                                row_peak = std::max(row_peak, raw);
+                                {
+                                    score += type_convert<AccT>((*bias)(bias_b, bias_h, sq, sk));
+                                }
+                                scores.push_back(score);
+                                max_score = std::max(max_score, score);
                             }
-                            m_local[static_cast<size_t>(sq - q_start)] = row_peak;
                         }
 
-                        AccT block_max_diff = -std::numeric_limits<AccT>::infinity();
-                        for(index_t r = 0; r < n_rows; ++r)
-                        {
-                            const AccT ml  = m_local[static_cast<size_t>(r)];
-                            const AccT mn  = std::max(run_max[static_cast<size_t>(r)], ml);
-                            block_max_diff = std::max(block_max_diff, ml - mn);
-                        }
-                        const bool skip = (block_max_diff < -pvthreshd_eff);
-                        if(skip)
-                            continue; // run_max unchanged
-                        for(index_t r = 0; r < n_rows; ++r)
-                            run_max[static_cast<size_t>(r)] = std::max(
-                                run_max[static_cast<size_t>(r)], m_local[static_cast<size_t>(r)]);
-                        active_k_indices.push_back(kb);
-                    }
-                    relevant_k_indices.swap(active_k_indices);
-                    if(relevant_k_indices.empty())
-                        continue;
-                }
+                        const bool all_masked =
+                            (max_score == -std::numeric_limits<AccT>::infinity());
 
-                for(index_t sq = q_start; sq < q_end; ++sq)
-                {
-                    std::vector<AccT> scores;
-                    AccT max_score = -std::numeric_limits<AccT>::infinity();
-
-                    for(auto kb : relevant_k_indices)
-                    {
-                        index_t k_start = kb * BLKK;
-                        if(k_start >= seqlen_k)
-                        {
-                            continue;
-                        }
-                        index_t k_end = std::min<index_t>(k_start + BLKK, seqlen_k);
-
-                        for(index_t sk = k_start; sk < k_end; ++sk)
-                        {
-                            if(has_mask && mask.IsOutOfBound(sq, sk))
-                            {
-                                scores.push_back(-std::numeric_limits<AccT>::infinity());
-                                continue;
-                            }
-                            AccT score = AccT{0};
-                            for(index_t d = 0; d < hdim; ++d)
-                            {
-                                score += type_convert<AccT>(q(b, h, sq, d)) *
-                                         type_convert<AccT>(k(b, hk, sk, d));
-                            }
-                            // fmha order: scale -> soft-cap -> +bias (cap and bias both optional).
-                            score = has_soft_cap
-                                        ? logits_soft_cap * std::tanh(score * scale * inv_cap)
-                                        : score * scale;
-                            if(has_bias)
-                            {
-                                score += type_convert<AccT>((*bias)(bias_b, bias_h, sq, sk));
-                            }
-                            scores.push_back(score);
-                            max_score = std::max(max_score, score);
-                        }
-                    }
-
-                    const bool all_masked = (max_score == -std::numeric_limits<AccT>::infinity());
-
-                    // Keep P unnormalized; divide PV by p_denom at the end (device flow never
-                    // normalizes P before PV, so fp8-P slots in cleanly).
-                    AccT sum_exp = 0.0f;
-                    if(!all_masked)
-                    {
-                        for(auto& s : scores)
-                        {
-                            s = std::exp(s - max_score);
-                            sum_exp += s;
-                        }
-                    }
-                    AccT p_denom = sum_exp;
-                    if(quant_p_fp8 && !all_masked)
-                    {
-                        // p_shift lifts P into fp8 range before the cast; a power of two, it
-                        // cancels in the final /p_denom and only sets the underflow floor.
-#if CK_TILE_USE_OCP_FP8
-                        constexpr AccT p_shift = AccT{256}; // 2^8
-#else
-                        constexpr AccT p_shift = AccT{128}; // 2^7
-#endif
-                        for(auto& s : scores)
-                        {
-                            s = type_convert<AccT>(type_convert<fp8_t>(s * p_shift));
-                        }
-                        p_denom = p_shift * sum_exp;
-                    }
-
-                    for(index_t dv = 0; dv < hdim_v; ++dv)
-                    {
-                        AccT out_val = 0.0f;
+                        // Keep P unnormalized; divide PV by p_denom at the end (device flow never
+                        // normalizes P before PV, so fp8-P slots in cleanly).
+                        AccT sum_exp = 0.0f;
                         if(!all_masked)
                         {
-                            size_t score_idx = 0;
-                            for(auto kb : relevant_k_indices)
+                            for(auto& s : scores)
                             {
-                                index_t k_start = kb * BLKK;
-                                if(k_start >= seqlen_k)
-                                {
-                                    continue;
-                                }
-                                index_t k_end = std::min<index_t>(k_start + BLKK, seqlen_k);
-
-                                for(index_t sk = k_start; sk < k_end; ++sk)
-                                {
-                                    out_val +=
-                                        scores[score_idx] * type_convert<AccT>(v(b, hk, sk, dv));
-                                    score_idx++;
-                                }
+                                s = std::exp(s - max_score);
+                                sum_exp += s;
                             }
-                            out_val /= p_denom;
                         }
-                        output(b, h, sq, dv) = type_convert<T>(out_val);
+                        AccT p_denom = sum_exp;
+                        if(quant_p_fp8 && !all_masked)
+                        {
+                            // p_shift lifts P into fp8 range before the cast; a power of two, it
+                            // cancels in the final /p_denom and only sets the underflow floor.
+#if CK_TILE_USE_OCP_FP8
+                            constexpr AccT p_shift = AccT{256}; // 2^8
+#else
+                            constexpr AccT p_shift = AccT{128}; // 2^7
+#endif
+                            for(auto& s : scores)
+                            {
+                                s = type_convert<AccT>(type_convert<fp8_t>(s * p_shift));
+                            }
+                            p_denom = p_shift * sum_exp;
+                        }
+
+                        for(index_t dv = 0; dv < hdim_v; ++dv)
+                        {
+                            AccT out_val = 0.0f;
+                            if(!all_masked)
+                            {
+                                size_t score_idx = 0;
+                                for(const auto& [k_start, k_end] : k_ranges)
+                                {
+                                    for(index_t sk = k_start; sk < k_end; ++sk)
+                                    {
+                                        out_val += scores[score_idx] *
+                                                   type_convert<AccT>(v(b, hk, sk, dv));
+                                        score_idx++;
+                                    }
+                                }
+                                out_val /= p_denom;
+                            }
+                            output(b, h, sq, dv) = type_convert<T>(out_val);
+                        }
                     }
                 }
             }

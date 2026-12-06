@@ -85,11 +85,12 @@ To speed up compile time we instantiate the kernels into separate `.cpp` files s
                 Pre-softmax: s = cap * tanh(s * scale / cap).
        -bias    n or 0, no bias (default:n)
                 e(lementwise) or 1, elementwise bias 1*1*sq*sk. e:1, 1*h*sq*sk. e:2, b*h*sq*sk
-                a(libi) or 2, alibi 1*h slope (needs causal mask). a:1, b*h
+                a(libi) or 2, alibi 1*h slope (needs a causal mask except for sparge_sage). a:1, b*h
                 (jenga / vsa / sparge / sparge_sage; batch + group)
       -iperm    permute input. 1: b*h*s*d, 0: b*s*h*d (default:1)
       -operm    permute output (default:1)
        -seed    random seed (default:42)
+       -data    Q/K contents: uniform | clustered (default:uniform)
      -warmup    warmup iterations (default:5)
      -repeat    benchmark iterations (default:20)
       -kname    1: print kernel name (default:0)
@@ -127,7 +128,7 @@ Attention bias is supported by all four APIs (`jenga` / `vsa` / `sparge` / `spar
 `-bias=e[:rank]` adds an elementwise bias to the score matrix `S = Q·K^T·scale + bias` before softmax. Rank controls broadcast: `e:0` is `[1,1,sq,sk]` shared across batch and head, `e:1` is `[1,h,sq,sk]` shared across batch only, `e:2` is `[b,h,sq,sk]` per-batch with no broadcast. For sparge, bias is added at the **attention pass only** — sparge's mask-prediction step picks K-blocks based on `dot(q_means, k_means)` alone, independent of bias.
 
 ### alibi
-ALiBi (Attention Linear Bias) is supported via `-bias=a[:rank]` for all four APIs (`jenga` / `vsa` / `sparge` / `sparge_sage`). Slopes are computed via the standard `get_alibi_slopes(nhead)` formula and require a causal mask (`-mask=t/b`). `a:0` uses `[1,h]` slopes shared across batch; `a:1` uses `[b,h]` per-batch slopes.
+ALiBi (Attention Linear Bias) is supported via `-bias=a[:rank]` for all four APIs (`jenga` / `vsa` / `sparge` / `sparge_sage`). Slopes are computed via the standard `get_alibi_slopes(nhead)` formula. `jenga` / `vsa` / `sparge` require a causal mask (`-mask=t/b`); `sparge_sage` also runs without one and then anchors the bias bottom-right, as `01_fmha` does. `a:0` uses `[1,h]` slopes shared across batch; `a:1` uses `[b,h]` per-batch slopes.
 
 ### scale_s and logits soft cap
 `-scale_s=X` overrides the default `1/sqrt(d)` softmax scale (RoPE-aware models, fixed-scale eval, ablations). `-logits_soft_cap=C` enables Gemma-2/3 style soft cap `s = C * tanh(s * scale / C)` pre-softmax, required by the Gemma family. Supported by all four APIs (in `sparge_sage` the cap is applied on the descaled QK with the same tanh, before masking), and may be combined with bias (order `scale -> soft-cap -> +bias`, same as `01_fmha`).
@@ -165,7 +166,7 @@ The `-smooth_k` flag (default `1`, matches upstream SpargeAttn `smooth_k=True`; 
 * **sparge_sage quantization** — the per-`(batch, kv_head, channel)` global K mean (`km = k.mean` over seqlen) is subtracted from K **before** INT8/FP8 quantization (`round((k - km)/scale)`), reducing K's quantization error. Q is never centered. The attention pipeline is unchanged: the implied `-q@km^T` is a per-row constant absorbed by softmax. `km` is host-computed once and fed to both the device quant kernels and the reference, keeping faithful-dequant validation tight. With `-smooth_k=0`, `km_ptr` is null and both device and reference quantize raw K.
 
 ### sparge & sparge_sage — P·V skip threshold (Stage 2)
-`-pvthreshd` matches upstream SpargeAttn `pv_threshold` (positive, in raw QK logit units before the softmax scale, default `50`). Per-iteration P·V is dropped when `(block_local_max - block_global_max) < -pvthreshd`. On gfx950 the no-bias `sparge` kernels (`qr_async_trload_sparge`) take this decision per warp and per half K block, the other kernels and the host reference per whole Q block and K block, so with `-pvthreshd > 0` the two can keep different blocks. Paper-typical range `[1, 5]`; `0` disables Stage 2. Supported by both `sparge` and `sparge_sage`, with or without bias (the block-peak is taken after bias is added, so the predicate is valid for NO_BIAS and ALIBI/ELEMENTWISE alike; soft-cap disables pv-skip). In `sparge_sage` the skip keeps all V/descale-follow-LUT bookkeeping unconditional, so the per-block k/v descale stays aligned with the non-skip path. Note: on uniform-random inputs the block-wide skip rarely fires (every K-block has at least one peaking Q-row).
+`-pvthreshd` matches upstream SpargeAttn `pv_threshold` (positive, in raw QK logit units before the softmax scale, default `50`). Per-iteration P·V is dropped when `(block_local_max - block_global_max) < -pvthreshd`. The decision is taken per kernel tile: the gfx950 no-bias `sparge` kernels (`qr_async_trload_sparge`) decide per warp (32 Q rows) and per 64-token K tile, `sparge_sage` per 128-row Q tile (also with 256-token Q blocks) and K block, the other kernels per Q block and K block. The host reference replays the granularity of the kernel it validates. Paper-typical range `[1, 5]`; `0` disables Stage 2. Supported by both `sparge` and `sparge_sage`, with or without bias (the block-peak is taken after bias is added, so the predicate is valid for NO_BIAS and ALIBI/ELEMENTWISE alike; soft-cap disables pv-skip). In `sparge_sage` the skip keeps all V/descale-follow-LUT bookkeeping unconditional, so the per-block k/v descale stays aligned with the non-skip path. Note: on uniform-random inputs the skip does not fire (every K block has a Q row peaking in it); `-data=clustered` generates Q/K on which both `-pvthreshd` (e.g. `12`) and `-simthreshold` (e.g. `0.5`) take block-dependent decisions.
 
 ### sparge & sparge_sage — per-head hyperparameters
 At the C++ API level, `sparge_hyperparam_args` carries one device pointer per Q-head (length `nhead_q`, float) for `cdfthreshd` / `topk` / `simthreshold` / `pvthreshd`. `nullptr` falls back to the scalar. Both `sparge` and `sparge_sage` support this in **batch and group** mode (per-head is head-indexed, length `nhead_q`, independent of the group varlen packing). From the CLI, `-perhead_test=1` synthesizes a deterministic per-head pattern (requires `-h >= 2`), and `-{sparsity,sim,pvthreshd}_per_head=v0,v1,...` supplies per-head values explicitly (length must equal `nhead_q`). `-sparsity_per_head` is converted to `1 - sparsity[h]` and routed to either the `topk` or the `cdfthreshd` field according to `-sparge_mode`; the other field stays at 0. Per-field precedence: explicit CSV > `-perhead_test` > scalar.
@@ -184,7 +185,7 @@ Flags:
 * `-qscale=perwarp|perblock|perthread|pertensor` — quantization scale granularity.
 * `-qkdtype=int8|fp8` — Q/K quant dtype (default `int8`; pass `fp8` for FP8 Q/K).
 * `-q_block_size=128|256`, `-k_block_size=64` — routing geometry. The default 128 x 64 is the official SpargeAttn `spas_sage2` geometry (`BLKQ=128`, `BLKK=64`); 256 x 64 is the Intel XPU operator's. K blocks are scored, selected and quantized (one K scale per 64 tokens for `perwarp` / `perblock`) on 64-token blocks. Q is always preprocessed on 128-token blocks; with `-q_block_size=256` the two 128-token means of a block are merged (token-count weighted) into its 256-token mean and the two 128-row Q tiles share one LUT row. The cosine self-similarity of a 256-token block cannot be merged that way, so `-q_block_size=256` requires `-simthreshold=0` and is rejected otherwise. The mask-prediction sort holds 1024 K blocks, so `seqlen_k` is limited to 65536 tokens.
-* Inherits sparge's selection and feature flags: `-sparsity` / `-sparge_mode`, `-mode=1` (group), `-mask=t/b[:l,r]` (causal / SWA), `-bias=e:0/1/2` (elementwise), `-bias=a[:1]` (ALIBI, needs `-mask`), GQA (`-h_k`), `-sink=1`, `-simthreshold`, `-pvthreshd`, `-logits_soft_cap`, `-perhead_test` / per-head CSV, `-print_sparsity=1`.
+* Inherits sparge's selection and feature flags: `-sparsity` / `-sparge_mode`, `-mode=1` (group), `-mask=t/b[:l,r]` (causal / SWA), `-bias=e:0/1/2` (elementwise), `-bias=a[:1]` (ALIBI; without `-mask` it is anchored bottom-right as in `01_fmha`), GQA (`-h_k`), `-sink=1`, `-simthreshold`, `-pvthreshd`, `-logits_soft_cap`, `-perhead_test` / per-head CSV, `-print_sparsity=1`.
 
 Examples:
 ```
@@ -208,4 +209,5 @@ Reported TFlops is `attention FLOP / total kernel time`. For sparge, total time 
 
 ## scripts
 * `script/benchmark_sparse_attn.sh` — benchmark all variants (incl. quantized `sparge_sage`) in bf16, BHSD layout, across sequence lengths and sparsity levels against the dense `tile_example_fmha_fwd` baseline. The sage variants run on gfx950 only.
-* `script/smoke_test_sparse_attn.sh` — correctness tests for all variants (incl. `sparge_sage` across `qkdtype`×`qscale`) under various masks.
+* `script/smoke_test_sparse_attn.sh` — correctness tests for all variants under various masks. The defaults are a subset sized for CI (seqlen 1024, bf16, one layout, `sparge_sage` INT8 per-warp, plus a short fp16 / FP8 sanity pass); the knobs for the full matrix (`PERMS`, `SL`, `PRECS`, `QSCALES`, `SAGE_QKDTYPES`, `SAGE_GROUP_QSCALES`) are listed at the top of the script.
+* `script/run_full_test.sh` — what CI runs: the smoke test with its defaults, then the benchmark.

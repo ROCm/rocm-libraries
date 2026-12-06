@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <stdexcept>
 #include <vector>
 
 #include "ck_tile/core.hpp"
@@ -400,6 +401,9 @@ HostTensor<uint8_t> reference_sparge_mask_prediction(const HostTensor<T>& q_bhsd
 
     // GQA K-head for a given Q-head. k_means/k_sim are [batch, nhead_k, ...]; index them directly
     // through this mapping instead of materializing a full [batch, nhead, ...] expanded copy.
+    if(nhead_k <= 0 || nhead % nhead_k != 0)
+        throw std::invalid_argument(
+            "reference_sparge_mask_prediction: nhead must be a multiple of nhead_k");
     const index_t qk_head_ratio = nhead / nhead_k;
     auto k_head                 = [qk_head_ratio](index_t h) { return h / qk_head_ratio; };
 
@@ -430,6 +434,10 @@ HostTensor<uint8_t> reference_sparge_mask_prediction(const HostTensor<T>& q_bhsd
             {
                 index_t last_q  = qi * block_size_q + block_size_q - 1;
                 index_t first_q = qi * block_size_q;
+                // Integer division truncates toward zero on purpose: with a bottom-right mask and
+                // seqlen_k < seqlen_q the leading Q blocks see no K token and the numerator is
+                // negative. They keep K block 0 (as the device does) and the kernel masks its
+                // tokens, which gives the same all-masked rows as an empty selection.
                 index_t causal_max_kj =
                     causal_type ? std::min(num_k_blocks - 1,
                                            (last_q + right_ext + causal_delta) / block_size_k)

@@ -23,6 +23,12 @@
 #define CK_TILE_SPARGE_USE_TRLOAD 0
 #endif
 
+// pv-skip granularity of the qr_async_trload_sparge instances, from get_trload_tile() in the
+// sparge codegen: each warp decides for its own Q rows (bm0 / rm0 = 128 / 4) and per K tile
+// (bn0 = 64, half a 128-token routing block).
+inline constexpr int kSpargeTrloadWarpQRows = 32;
+inline constexpr int kSpargeTrloadKTileSize = 64;
+
 namespace ck_tile {
 inline bool is_load_tr_supported() { return is_gfx95_supported(); }
 } // namespace ck_tile

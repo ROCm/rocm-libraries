@@ -672,13 +672,18 @@ struct FmhaFwdVSAKernel
 #if CK_TILE_FMHA_FWD_FAST_EXP2
                 slope = slope * ck_tile::log2e_v<SaccDataType>;
 #endif
-                return ck_tile::make_alibi_from_lr_mask<SaccDataType, true>(
-                    slope,
-                    kHasMask ? kargs.window_size_left : -1,
-                    kHasMask ? kargs.window_size_right : 0,
-                    seqlen_q_actual,
-                    seqlen_k_actual,
-                    kHasMask ? kargs.mask_type : GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
+                // Same convention as fmha_fwd: without a mask ALiBi is anchored bottom-right.
+                if constexpr(kHasMask)
+                    return ck_tile::make_alibi_from_lr_mask<SaccDataType, true>(
+                        slope,
+                        kargs.window_size_left,
+                        kargs.window_size_right,
+                        seqlen_q_actual,
+                        seqlen_k_actual,
+                        kargs.mask_type);
+                else
+                    return ck_tile::Alibi<SaccDataType, true>{
+                        slope, seqlen_q_actual, seqlen_k_actual, AlibiMode::FROM_BOTTOM_RIGHT};
             }
             else
             {

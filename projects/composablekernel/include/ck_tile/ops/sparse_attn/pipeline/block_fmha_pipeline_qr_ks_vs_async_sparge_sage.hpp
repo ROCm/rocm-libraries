@@ -346,7 +346,11 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
         const bool stage2_enabled  = (pvthreshd_eff > 0.0f) && (logits_soft_cap <= 0.0f);
         const float skip_threshold = -pvthreshd_eff;
 
-        auto compute_skip_flag = [&](const auto& m_local_t, const auto& m_ij_t) -> bool {
+        // Rows of the Q tile past the end of the sequence read zeros; they must not take part in
+        // the pv-skip decision (a zero row always sits at its running maximum). The mask carries
+        // the unpadded seqlen_q.
+        const index_t pv_seqlen_q = mask.GetYTotal();
+        auto compute_skip_flag    = [&](const auto& m_local_t, const auto& m_ij_t) -> bool {
             if(!stage2_enabled)
                 return false;
             float lane_max_diff    = -ck_tile::numeric<float>::infinity();
@@ -355,7 +359,11 @@ struct BlockFmhaPipelineQRKSVSAsyncSpargeSage
                 constexpr auto i_idx = make_tuple(idx0);
                 const float diff =
                     static_cast<float>(m_local_t[i_idx]) - static_cast<float>(m_ij_t[i_idx]);
-                if(diff > lane_max_diff)
+                const auto tile_idx =
+                    get_x_indices_from_distributed_indices(m_ij_t.get_tile_distribution(), i_idx);
+                const bool valid_row =
+                    q_origin.at(number<0>{}) + tile_idx.at(number<0>{}) < pv_seqlen_q;
+                if(valid_row && diff > lane_max_diff)
                     lane_max_diff = diff;
             });
             for(index_t o = get_warp_size() / 2; o > 0; o /= 2) // intra-warp max

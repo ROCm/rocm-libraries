@@ -461,14 +461,16 @@ bool validate_vs_blocked_ref(const ck_tile::HostTensor<T>& q_host,
                              bool print_result                            = true,
                              float logits_soft_cap                        = 0.0f,
                              float pvthreshd                              = 0.0f,
-                             const std::vector<float>* pvthreshd_per_head = nullptr)
+                             const std::vector<float>* pvthreshd_per_head = nullptr,
+                             ck_tile::index_t pv_skip_q_rows              = 0,
+                             ck_tile::index_t pv_skip_k_cols              = 0)
 {
     auto q_ref   = to_bhsd(q_host, i_perm);
     auto k_ref   = to_bhsd(k_host, i_perm);
     auto v_ref   = to_bhsd(v_host, i_perm);
     auto gpu_out = to_bhsd(output_host, o_perm);
     ck_tile::HostTensor<T> ref_out({batch, nhead, seqlen_q, hdim_v});
-    ck_tile::reference_blocked_attention<T, uint8_t, T>(
+    ck_tile::reference_blocked_attention<T, uint8_t>(
         q_ref,
         k_ref,
         v_ref,
@@ -484,7 +486,10 @@ bool validate_vs_blocked_ref(const ck_tile::HostTensor<T>& q_host,
         /*bias=*/static_cast<const ck_tile::HostTensor<T>*>(nullptr),
         /*bias_rank=*/0,
         pvthreshd,
-        pvthreshd_per_head);
+        pvthreshd_per_head,
+        /*quant_p_fp8=*/false,
+        pv_skip_q_rows,
+        pv_skip_k_cols);
     auto [rtol, atol] = get_error_tolerance<DataTypeConfig>();
     return validate_tensors(gpu_out, ref_out, rtol, atol, label, print_result);
 }
@@ -535,22 +540,22 @@ bool validate_vs_blocked_ref_with_bias(const ck_tile::HostTensor<T>& q_host,
     auto v_ref   = to_bhsd(v_host, i_perm);
     auto gpu_out = to_bhsd(output_host, o_perm);
     ck_tile::HostTensor<T> ref_out({batch, nhead, seqlen_q, hdim_v});
-    ck_tile::reference_blocked_attention<T, uint8_t, BiasT>(q_ref,
-                                                            k_ref,
-                                                            v_ref,
-                                                            block_mask,
-                                                            ref_out,
-                                                            block_size,
-                                                            block_size,
-                                                            scale,
-                                                            causal_type,
-                                                            window_left,
-                                                            window_right,
-                                                            logits_soft_cap,
-                                                            &bias,
-                                                            bias_rank,
-                                                            pvthreshd,
-                                                            pvthreshd_per_head);
+    ck_tile::reference_blocked_attention<T, uint8_t, float, BiasT>(q_ref,
+                                                                   k_ref,
+                                                                   v_ref,
+                                                                   block_mask,
+                                                                   ref_out,
+                                                                   block_size,
+                                                                   block_size,
+                                                                   scale,
+                                                                   causal_type,
+                                                                   window_left,
+                                                                   window_right,
+                                                                   logits_soft_cap,
+                                                                   &bias,
+                                                                   bias_rank,
+                                                                   pvthreshd,
+                                                                   pvthreshd_per_head);
     auto [rtol, atol] = get_error_tolerance<DataTypeConfig>();
     return validate_tensors(gpu_out, ref_out, rtol, atol, label, print_result);
 }
@@ -572,9 +577,7 @@ inline BiasSetup<BiasT> setup_bias(const bias_info& bi,
                                    ck_tile::index_t nhead,
                                    ck_tile::index_t seqlen_q,
                                    ck_tile::index_t seqlen_k,
-                                   int causal_type,
-                                   uint32_t seed,
-                                   const char* api_label)
+                                   uint32_t seed)
 {
     BiasSetup<BiasT> s;
     if(bi.type == bias_enum::no_bias)
@@ -596,12 +599,6 @@ inline BiasSetup<BiasT> setup_bias(const bias_info& bi,
         return s;
     }
 
-    if(causal_type == 0)
-    {
-        std::cerr << "[" << api_label << "] alibi requires a causal mask (-mask=t/b).\n";
-        s.args.type = -1;
-        return s;
-    }
     const auto base_slopes       = ck_tile::get_alibi_slopes<float>(nhead);
     const ck_tile::index_t outer = (bi.rank_info == 0 ? 1 : batch);
     s.alibi_slopes_host.reserve(static_cast<size_t>(outer) * nhead);
@@ -640,8 +637,8 @@ slice_elementwise_bias_to_b1(const ck_tile::HostTensor<BiasT>& full_bias,
 }
 
 // Build the [1,h,sq,sk] dense bias replicating ck_tile::Alibi<RowMajor=true> for all mask modes.
-// Mode mirrors make_alibi_from_lr_mask: is_causal (left<0 && right==0) -> VERTICAL; else
-// causal_type.
+// Without a mask the anchor is bottom-right (as in the kernels); with one the mode mirrors
+// make_alibi_from_lr_mask: is_causal (left<0 && right==0) -> VERTICAL; else causal_type.
 template <typename BiasT>
 inline ck_tile::HostTensor<BiasT> alibi_to_dense(const std::vector<float>& slopes_host,
                                                  ck_tile::index_t nhead,
@@ -651,9 +648,13 @@ inline ck_tile::HostTensor<BiasT> alibi_to_dense(const std::vector<float>& slope
                                                  int window_right,
                                                  int causal_type)
 {
+    // Same convention as the kernels (and fmha_fwd): without a mask ALiBi is anchored
+    // bottom-right; a plain causal mask is VERTICAL; a window follows the mask anchor.
+    const bool no_mask   = (causal_type == 0 && window_left < 0 && window_right < 0);
     const bool is_causal = (window_left < 0 && window_right == 0);
-    const int mode       = is_causal ? 0 : causal_type; // 0=VERTICAL,1=top-left,2=bottom-right
-    const ck_tile::long_index_t srd =                   // shift_right_down: bottom-right only
+    // 0=VERTICAL,1=top-left,2=bottom-right
+    const int mode                  = no_mask ? 2 : (is_causal ? 0 : causal_type);
+    const ck_tile::long_index_t srd = // shift_right_down: bottom-right only
         (mode == 2) ? std::max<ck_tile::long_index_t>(seqlen_k - seqlen_q, 0) : 0;
     const ck_tile::long_index_t slu = // shift_left_up: bottom-right only
         (mode == 2) ? std::max<ck_tile::long_index_t>(seqlen_q - seqlen_k, 0) : 0;
@@ -675,6 +676,63 @@ inline ck_tile::HostTensor<BiasT> alibi_to_dense(const std::vector<float>& slope
         }
     }
     return dense;
+}
+
+// "clustered" Q/K for the sparge filters. On uniform noise every K block has about the same peak
+// logit and every block has a self-similarity near 0, so pvthreshd never drops anything and
+// simthreshold treats all blocks alike. Here Q rows either share a direction (self-similar,
+// strongly attending) or stay noise: per 256 rows all of them, none of them, or a random choice
+// per 32 rows, so that Q routing blocks, Q tiles and warps each see both kinds. K tokens come in
+// 64-token runs that are aligned or anti-aligned with that direction. The aligned Q rows see a
+// raw-QK gap of about 32 between the two kinds of K run; the noise rows see none. q/k are
+// [b, h, s, d] (i_perm) or [b, s, h, d].
+template <typename T>
+void add_cluster_pattern(ck_tile::HostTensor<T>& q,
+                         ck_tile::HostTensor<T>& k,
+                         bool i_perm,
+                         uint32_t seed)
+{
+    std::mt19937 rng(seed);
+    const auto hdim = static_cast<ck_tile::index_t>(q.get_lengths()[3]);
+    std::vector<float> dir(static_cast<size_t>(hdim));
+    for(auto& x : dir)
+        x = ((rng() & 1u) ? 1.0f : -1.0f) / std::sqrt(static_cast<float>(hdim));
+
+    auto add = [&](ck_tile::HostTensor<T>& t,
+                   ck_tile::index_t run,
+                   ck_tile::index_t super_run,
+                   float gain_on,
+                   float gain_off) {
+        const auto lens  = t.get_lengths();
+        const auto nb    = static_cast<ck_tile::index_t>(lens[0]);
+        const auto nhead = static_cast<ck_tile::index_t>(i_perm ? lens[1] : lens[2]);
+        const auto slen  = static_cast<ck_tile::index_t>(i_perm ? lens[2] : lens[1]);
+        for(ck_tile::index_t b = 0; b < nb; ++b)
+        {
+            uint32_t kind = 0; // of the current super run: 0 on, 1 off, 2 per run
+            for(ck_tile::index_t s0 = 0; s0 < slen; s0 += run)
+            {
+                // The first super run is "on" so that later runs have a maximum to fall below.
+                if(s0 % super_run == 0)
+                    kind = (s0 == 0) ? 0u : static_cast<uint32_t>(rng() % 3u);
+                const bool on    = (kind == 0) || (kind == 2 && (rng() & 1u));
+                const float gain = on ? gain_on : gain_off;
+                if(gain == 0.0f)
+                    continue;
+                const auto s1 = std::min<ck_tile::index_t>(s0 + run, slen);
+                for(ck_tile::index_t s = s0; s < s1; ++s)
+                    for(ck_tile::index_t h = 0; h < nhead; ++h)
+                        for(ck_tile::index_t d = 0; d < hdim; ++d)
+                        {
+                            auto& x = i_perm ? t(b, h, s, d) : t(b, s, h, d);
+                            x       = ck_tile::type_convert<T>(ck_tile::type_convert<float>(x) +
+                                                         gain * dir[static_cast<size_t>(d)]);
+                        }
+            }
+        }
+    };
+    add(q, 32, 256, 4.0f, 0.0f);
+    add(k, 64, 64, 4.0f, -4.0f);
 }
 
 inline ck_tile::HostTensor<uint8_t> generate_random_block_mask(ck_tile::index_t batch,
@@ -1272,9 +1330,19 @@ sparse_attn_result sparse_attn_fwd_run(
     ck_tile::index_t sage_q_block_size = kSpargeSageQTileSize,
     ck_tile::index_t sage_k_block_size = kSpargeSageKBlockSize,
     // sparge_sage V: "fp8" (per-channel FP8, bf16 input only) | "float" (V stays bf16 / fp16).
-    const std::string& vdtype = "fp8")
+    const std::string& vdtype = "fp8",
+    // Q/K contents: "uniform" noise, or "clustered" (see add_cluster_pattern) so that the sparge
+    // pvthreshd / simthreshold filters have something to act on.
+    const std::string& data_pattern = "uniform")
 {
     using T = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::QDataType;
+    if(data_pattern != "uniform" && data_pattern != "clustered")
+    {
+        std::cerr << "error: -data must be 'uniform' or 'clustered', got '" << data_pattern
+                  << "'\n";
+        return sparse_attn_result::failure;
+    }
+    const bool clustered = (data_pattern == "clustered");
     // dispatch traits.data_type for the sparge_sage Q/K quant dtype.
     const bool sage_v_float = (vdtype == "float");
     const std::string sage_data_type =
@@ -1302,6 +1370,14 @@ sparse_attn_result sparse_attn_fwd_run(
     else if(mask_decoded.type == mask_enum::mask_bottom_right)
         causal_type = 2;
 
+    // jenga / vsa / sparge have no ALiBi instance without a mask; sparge_sage does.
+    if(api != "sparge_sage" && bias_info::decode(bias_str).type == bias_enum::alibi &&
+       mask_decoded.type == mask_enum::no_mask)
+    {
+        std::cerr << "error: -api=" << api << " -bias=a needs a causal mask (-mask=t/b)\n";
+        return sparse_attn_result::failure;
+    }
+
     std::cout << "[" << api << "] b=" << batch << ", h=" << nhead << "(" << nhead_k << ")"
               << ", s=" << seqlen_q << "x" << seqlen_k << ", d=" << hdim_q << "(" << hdim_v << ")"
               << ", sparsity=" << sparsity << ", mask=" << mask_str << ", sink=" << attention_sink
@@ -1324,6 +1400,8 @@ sparse_attn_result sparse_attn_fwd_run(
     ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed}(q_host);
     ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 1}(k_host);
     ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 2}(v_host);
+    if(clustered)
+        add_cluster_pattern(q_host, k_host, i_perm, seed + 700);
 
     bool pass      = true;
     float ave_time = -1.0f;
@@ -1342,8 +1420,7 @@ sparse_attn_result sparse_attn_fwd_run(
 
         using BiasT  = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::BiasDataType;
         bias_info bi = bias_info::decode(bias_str);
-        auto bs      = setup_bias<BiasT>(
-            bi, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "jenga");
+        auto bs      = setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, seed + 500);
         if(bs.args.type < 0)
             return sparse_attn_result::failure;
 
@@ -1500,6 +1577,8 @@ sparse_attn_result sparse_attn_fwd_run(
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed}(q_packed);
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 1}(k_packed);
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 2}(v_packed);
+        if(clustered)
+            add_cluster_pattern(q_packed, k_packed, i_perm, seed + 700);
 
         std::vector<int32_t> mask_batch_offsets;
         auto mask_packed = generate_random_block_mask_group(
@@ -1512,8 +1591,7 @@ sparse_attn_result sparse_attn_fwd_run(
 
         using BiasT  = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::BiasDataType;
         bias_info bi = bias_info::decode(bias_str);
-        auto bs      = setup_bias<BiasT>(
-            bi, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "jenga group");
+        auto bs      = setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, seed + 500);
         if(bs.args.type < 0)
             return sparse_attn_result::failure;
 
@@ -1683,8 +1761,7 @@ sparse_attn_result sparse_attn_fwd_run(
 
         using BiasT  = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::BiasDataType;
         bias_info bi = bias_info::decode(bias_str);
-        auto bs =
-            setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "vsa");
+        auto bs      = setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, seed + 500);
         if(bs.args.type < 0)
             return sparse_attn_result::failure;
 
@@ -1840,6 +1917,8 @@ sparse_attn_result sparse_attn_fwd_run(
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed}(q_packed);
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 1}(k_packed);
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 2}(v_packed);
+        if(clustered)
+            add_cluster_pattern(q_packed, k_packed, i_perm, seed + 700);
 
         std::vector<int32_t> mask_batch_offsets;
         auto mask_packed = generate_random_block_mask_group(
@@ -1865,8 +1944,7 @@ sparse_attn_result sparse_attn_fwd_run(
 
         using BiasT  = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::BiasDataType;
         bias_info bi = bias_info::decode(bias_str);
-        auto bs      = setup_bias<BiasT>(
-            bi, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "vsa group");
+        auto bs      = setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, seed + 500);
         if(bs.args.type < 0)
             return sparse_attn_result::failure;
 
@@ -2043,8 +2121,7 @@ sparse_attn_result sparse_attn_fwd_run(
 
         using BiasT  = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::BiasDataType;
         bias_info bi = bias_info::decode(bias_str);
-        auto bs      = setup_bias<BiasT>(
-            bi, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "sparge");
+        auto bs      = setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, seed + 500);
         if(bs.args.type < 0)
             return sparse_attn_result::failure;
         sparse_attn_bias_args& bias_args = bs.args;
@@ -2250,6 +2327,8 @@ sparse_attn_result sparse_attn_fwd_run(
             }
             else
             {
+                const bool sparge_trload =
+                    CK_TILE_SPARGE_USE_TRLOAD && logits_soft_cap_user <= 0.0f;
                 pass = validate_vs_blocked_ref<T, DataTypeConfig>(
                     q_host,
                     k_host,
@@ -2271,7 +2350,11 @@ sparse_attn_result sparse_attn_fwd_run(
                     /*print_result=*/false,
                     logits_soft_cap_user,
                     scalar_pvthreshd,
-                    ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd);
+                    ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
+                    // The batch, no-bias, no-soft-cap dispatch is the trload instance when it is
+                    // enabled; it decides pv-skip per warp and per K tile, not per routing block.
+                    sparge_trload ? ck_tile::index_t{kSpargeTrloadWarpQRows} : ck_tile::index_t{0},
+                    sparge_trload ? ck_tile::index_t{kSpargeTrloadKTileSize} : ck_tile::index_t{0});
             }
             pass = pass && sel_ok;
             std::cout << ", valid:" << (pass ? "y" : "n") << std::flush << std::endl;
@@ -2328,14 +2411,7 @@ sparse_attn_result sparse_attn_fwd_run(
             // Bias (float == SaccDataType) added to the descaled fp32 s_acc; elementwise tiles load
             // into the gemm0 C distribution so the int8-MFMA layout aligns by construction.
             bias_info bi_sage = bias_info::decode(bias_str);
-            if(bi_sage.type == bias_enum::alibi && causal_type == 0)
-            {
-                std::cout << ", sparge_sage: alibi requires a causal mask (-mask=t/b)" << std::flush
-                          << std::endl;
-                return sparse_attn_result::skipped;
-            }
-            auto bs_sage = setup_bias<float>(
-                bi_sage, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "sparge_sage");
+            auto bs_sage = setup_bias<float>(bi_sage, batch, nhead, seqlen_q, seqlen_k, seed + 500);
             if(bs_sage.args.type < 0)
                 return sparse_attn_result::failure;
             if(sparge_mode != "topk" && sparge_mode != "cdf")
@@ -2635,7 +2711,7 @@ sparse_attn_result sparse_attn_fwd_run(
                                                              mask_decoded.left,
                                                              mask_decoded.right,
                                                              causal_type);
-                    ck_tile::reference_blocked_attention<T, uint8_t, BiasT>(
+                    ck_tile::reference_blocked_attention<T, uint8_t, float, BiasT>(
                         q_deq,
                         k_deq,
                         v_dequant,
@@ -2652,12 +2728,14 @@ sparse_attn_result sparse_attn_fwd_run(
                         /*bias_rank=*/1,
                         scalar_pvthreshd,
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                        /*quant_p_fp8=*/!sage_v_float);
+                        /*quant_p_fp8=*/!sage_v_float,
+                        // pv-skip is decided per Q tile, also with 256-token routing blocks.
+                        /*pv_skip_q_rows=*/kSpargeSageQTileSize);
                 }
                 else if(bi_sage.type == bias_enum::elementwise_bias)
                 {
                     using BiasT = float;
-                    ck_tile::reference_blocked_attention<T, uint8_t, BiasT>(
+                    ck_tile::reference_blocked_attention<T, uint8_t, float, BiasT>(
                         q_deq,
                         k_deq,
                         v_dequant,
@@ -2674,13 +2752,15 @@ sparse_attn_result sparse_attn_fwd_run(
                         bi_sage.rank_info,
                         scalar_pvthreshd,
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                        /*quant_p_fp8=*/!sage_v_float);
+                        /*quant_p_fp8=*/!sage_v_float,
+                        // pv-skip is decided per Q tile, also with 256-token routing blocks.
+                        /*pv_skip_q_rows=*/kSpargeSageQTileSize);
                 }
                 else
                 {
                     // NO_BIAS: model the device Stage-2 pv-skip (only wired for NO_BIAS); host diff
                     // on dequantized QK matches the device m_local on the descaled QK.
-                    ck_tile::reference_blocked_attention<T, uint8_t, T>(
+                    ck_tile::reference_blocked_attention<T, uint8_t>(
                         q_deq,
                         k_deq,
                         v_dequant,
@@ -2697,7 +2777,9 @@ sparse_attn_result sparse_attn_fwd_run(
                         /*bias_rank=*/0,
                         scalar_pvthreshd,
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                        /*quant_p_fp8=*/!sage_v_float);
+                        /*quant_p_fp8=*/!sage_v_float,
+                        // pv-skip is decided per Q tile, also with 256-token routing blocks.
+                        /*pv_skip_q_rows=*/kSpargeSageQTileSize);
                 }
                 const auto [q_rtol, q_atol] =
                     sparge_sage_error_tolerance<DataTypeConfig>(sage_v_float);
@@ -2780,13 +2862,14 @@ sparse_attn_result sparse_attn_fwd_run(
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed}(q_packed);
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 1}(k_packed);
         ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 2}(v_packed);
+        if(clustered)
+            add_cluster_pattern(q_packed, k_packed, i_perm, seed + 700);
 
         // ELEMENTWISE is sized [B,h_or_1,max_sq,max_sk]; per-batch slabs use the [0:sq_b,0:sk_b]
         // sub-region. ALIBI slopes are [1*nhead]/[b*nhead], independent of seqlens.
         using BiasT  = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::BiasDataType;
         bias_info bi = bias_info::decode(bias_str);
-        auto bs      = setup_bias<BiasT>(
-            bi, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "sparge group");
+        auto bs      = setup_bias<BiasT>(bi, batch, nhead, seqlen_q, seqlen_k, seed + 500);
         if(bs.args.type < 0)
             return sparse_attn_result::failure;
 
@@ -3054,12 +3137,6 @@ sparse_attn_result sparse_attn_fwd_run(
                 return sparse_attn_result::failure;
             }
             bias_info bi_sage = bias_info::decode(bias_str);
-            if(bi_sage.type == bias_enum::alibi && causal_type == 0)
-            {
-                std::cout << ", sparge_sage: alibi requires a causal mask (-mask=t/b)" << std::flush
-                          << std::endl;
-                return sparse_attn_result::skipped;
-            }
             if(sparge_mode != "topk" && sparge_mode != "cdf")
             {
                 std::cerr << "error: -sparge_mode must be 'topk' or 'cdf', got '" << sparge_mode
@@ -3116,6 +3193,8 @@ sparse_attn_result sparse_attn_fwd_run(
             ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed}(q_packed);
             ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 1}(k_packed);
             ck_tile::FillUniformDistribution<T>{-0.5f, 0.5f, seed + 2}(v_packed);
+            if(clustered)
+                add_cluster_pattern(q_packed, k_packed, i_perm, seed + 700);
 
             // Host V prequant, packed varlen. v_fp8 follows i_perm; v_dequant BHSD (ref slices it).
             ck_tile::HostTensor<ck_tile::fp8_t> v_fp8 =
@@ -3139,8 +3218,7 @@ sparse_attn_result sparse_attn_fwd_run(
 
             // Bias as float. ALIBI: rank-1 [nhead] slopes shared across sub-batches. ELEMENTWISE:
             // dense [1,1,maxSq,maxSk] plane; each sub-batch validates its own [sq,sk] slice.
-            auto bs_sage = setup_bias<float>(
-                bi_sage, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "sparge_sage");
+            auto bs_sage = setup_bias<float>(bi_sage, batch, nhead, seqlen_q, seqlen_k, seed + 500);
 
             const auto q_blocks_call         = seqlens_to_blocks(seqlen_qs, bq);
             const auto k_blocks_call         = seqlens_to_blocks(seqlen_ks, bk);
@@ -3430,7 +3508,7 @@ sparse_attn_result sparse_attn_fwd_run(
                                                                  mask_decoded.left,
                                                                  mask_decoded.right,
                                                                  causal_type);
-                        ck_tile::reference_blocked_attention<T, uint8_t, BiasT>(
+                        ck_tile::reference_blocked_attention<T, uint8_t, float, BiasT>(
                             q_deq,
                             k_deq,
                             v_deq_b,
@@ -3447,14 +3525,16 @@ sparse_attn_result sparse_attn_fwd_run(
                             /*bias_rank=*/1,
                             scalar_pvthreshd,
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                            /*quant_p_fp8=*/!sage_v_float);
+                            /*quant_p_fp8=*/!sage_v_float,
+                            // pv-skip is decided per Q tile, also with 256-token routing blocks.
+                            /*pv_skip_q_rows=*/kSpargeSageQTileSize);
                     }
                     else if(bi_sage.type == bias_enum::elementwise_bias)
                     {
                         using BiasT = float;
                         auto bias_b = slice_elementwise_bias_to_b1<BiasT>(
                             *bs_sage.elementwise_host, bi_sage.rank_info, b, nhead, sq, sk);
-                        ck_tile::reference_blocked_attention<T, uint8_t, BiasT>(
+                        ck_tile::reference_blocked_attention<T, uint8_t, float, BiasT>(
                             q_deq,
                             k_deq,
                             v_deq_b,
@@ -3471,12 +3551,14 @@ sparse_attn_result sparse_attn_fwd_run(
                             bi_sage.rank_info,
                             scalar_pvthreshd,
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                            /*quant_p_fp8=*/!sage_v_float);
+                            /*quant_p_fp8=*/!sage_v_float,
+                            // pv-skip is decided per Q tile, also with 256-token routing blocks.
+                            /*pv_skip_q_rows=*/kSpargeSageQTileSize);
                     }
                     else
                     {
                         // NO_BIAS: model the device Stage-2 pv-skip (scalar + per-head pvthreshd).
-                        ck_tile::reference_blocked_attention<T, uint8_t, T>(
+                        ck_tile::reference_blocked_attention<T, uint8_t>(
                             q_deq,
                             k_deq,
                             v_deq_b,
@@ -3493,7 +3575,9 @@ sparse_attn_result sparse_attn_fwd_run(
                             /*bias_rank=*/0,
                             scalar_pvthreshd,
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
-                            /*quant_p_fp8=*/!sage_v_float);
+                            /*quant_p_fp8=*/!sage_v_float,
+                            // pv-skip is decided per Q tile, also with 256-token routing blocks.
+                            /*pv_skip_q_rows=*/kSpargeSageQTileSize);
                     }
                     const auto [g_rtol, g_atol] =
                         sparge_sage_error_tolerance<DataTypeConfig>(sage_v_float);

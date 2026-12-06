@@ -36,15 +36,25 @@ KNOWN_FAILS_FILE=${KNOWN_FAILS_FILE:-"$SCRIPT_DIR/sparse_attn_fwd_known_fails_$G
 
 COMMON_ARGS='-v=1 -warmup=0 -repeat=1'
 
-# Smoke defaults to a fast subset; run_full_test.sh overrides these for the full matrix.
-#   PERMS    : iperm/operm directions to sweep (smoke: 1; full: "0 1")
-#   SL       : long-seqlen used by validated cases (smoke: 2048; full: 4096)
-#   QSCALES  : sage qscale modes (smoke: perwarp; full: all four)
+# Every run validates against a single-threaded CPU reference whose cost grows with seqlen^2, so
+# the defaults are a subset sized for CI (about 150 runs at seqlen 1024). The full matrix is
+#   PERMS="0 1" SL=4096 PRECS="fp16 bf16" QSCALES="perwarp perblock perthread pertensor" \
+#   SAGE_QKDTYPES="int8 fp8" SAGE_GROUP_QSCALES="perwarp pertensor"
+# and takes hours when run serially.
+#   PERMS    : iperm/operm directions to sweep (default: 1)
+#   SL       : seqlen of the validated cases (default: 1024)
+#   PRECS    : precisions swept by every case (default: bf16; fp16 then gets a short sanity pass)
+#   QSCALES  : sage qscale modes, batch (default: perwarp)
+#   SAGE_GROUP_QSCALES : sage qscale modes, group (default: perwarp)
+#   SAGE_QKDTYPES : sage Q/K quant dtypes (default: int8; fp8 then gets a short sanity pass)
 #   VARIANTS : APIs to test (default all); tokens: jenga vsa sparge sparge_sage
 #   SAGE_QBLKS : sage Q routing block sizes to sweep (K block is always 64)
 PERMS="${PERMS:-1}"
-SL="${SL:-2048}"
+SL="${SL:-1024}"
+PRECS="${PRECS:-bf16}"
 QSCALES="${QSCALES:-perwarp}"
+SAGE_GROUP_QSCALES="${SAGE_GROUP_QSCALES:-perwarp}"
+SAGE_QKDTYPES="${SAGE_QKDTYPES:-int8}"
 # sparge_sage needs gfx950 (transpose-load plus FP8/INT8 MFMA), so it is off by default elsewhere.
 case "$GPU_arch" in
     gfx950*) DEFAULT_VARIANTS="jenga vsa sparge sparge_sage" ;;
@@ -90,17 +100,16 @@ echo ""
 # ============================================================================
 echo ""
 echo "=== Jenga Sparse Attention ==="
-for prec in "fp16" "bf16" ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
-    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=1 -h=4 -d=128 -s=1024  -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=2 -h=4 -d=128 -s=2048  -sparsity=0.3 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=2 -h=4 -d=128 -s=$SL  -sparsity=0.3 -iperm=$perm -operm=$perm
     # GQA
-    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=1 -h=8 -h_k=2 -d=128 -s=2048 -sparsity=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=1 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
     # jenga batch ignores -mask; use sparge/vsa for masked workloads.
     # Elementwise bias (rank 0/1, batch + mask=0 only).
-    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=jenga -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
 done
 done
 
@@ -109,7 +118,7 @@ done
 # ============================================================================
 echo ""
 echo "=== Jenga group ==="
-for prec in "fp16" "bf16" ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
     run_exe $COMMON_ARGS -api=jenga -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS -api=jenga -mode=1 -prec=$prec -b=4 -h=4 -d=128 -s=1024 -sparsity=0.3 -iperm=$perm -operm=$perm
@@ -127,11 +136,10 @@ done
 # ============================================================================
 echo ""
 echo "=== VSA Sparse Attention ==="
-for prec in "fp16" "bf16" ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=1 -h=4 -d=128 -s=1024  -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048  -sparsity=0.3 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL  -sparsity=0.3 -iperm=$perm -operm=$perm
     # Top-left causal
     run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
     # Bottom-right causal
@@ -143,15 +151,15 @@ for perm in $PERMS ; do
     run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=g:128,32 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=xt:256 -iperm=$perm -operm=$perm
     # bias: elementwise rank 0/1 + alibi rank 0/1 (batch only).
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a   -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a:1 -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a   -mask=b -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a   -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a:1 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a   -mask=b -iperm=$perm -operm=$perm
     # elementwise rank=2 (full b*h*sq*sk, no broadcast).
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:2 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:2 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:2 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:2 -mask=t -iperm=$perm -operm=$perm
 done
 done
 
@@ -160,22 +168,22 @@ done
 # ============================================================================
 echo ""
 echo "=== VSA group ==="
-for prec in "fp16" "bf16" ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
     # mask=0 (regression guard for the NoMask dispatch fix)
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -mask=0 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -mask=b -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=b -iperm=$perm -operm=$perm
     # GQA
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=8 -h_k=2 -d=128 -s=2048 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
     # group + alibi (rank 0/1, requires causal mask).
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a   -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a:1 -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a   -mask=b -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a   -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a:1 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a   -mask=b -iperm=$perm -operm=$perm
     # group + elementwise rank 0/1/2.
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:2 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=vsa -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:2 -iperm=$perm -operm=$perm
 done
 done
 
@@ -184,7 +192,7 @@ done
 # ============================================================================
 echo ""
 echo "=== SpargeAttention ==="
-for prec in "fp16" "bf16" ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
     # CDF mode, no mask
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
@@ -200,25 +208,31 @@ for perm in $PERMS ; do
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -sink=1 -iperm=$perm -operm=$perm
     # CDF mode, passed explicitly (it is also the default -sparge_mode)
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -sparge_mode=cdf -iperm=$perm -operm=$perm
-    # Stage 2 P*V skip threshold
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -pvthreshd=3 -iperm=$perm -operm=$perm
+    # Stage 2 P*V skip threshold. Clustered Q/K: on uniform noise no block is ever skipped.
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.3 -pvthreshd=12 -data=clustered -mask=t -iperm=$perm -operm=$perm
+    # ragged length: the rows past the end of the last Q tile must not take part in the decision
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=1000 -sparsity=0.3 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.3 -pvthreshd=12 -data=clustered -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=1024 -sparsity=0.3 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
     # K smoothing off
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -smooth_k=0 -iperm=$perm -operm=$perm
     # Sim threshold (K-sim/Q-sim union)
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -simthreshold=0.5 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -simthreshold=0.5 -data=clustered -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -simthreshold=0.5 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
     # Print sparsity (FLOP/byte rescale path)
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -print_sparsity=1 -iperm=$perm -operm=$perm
     # bias: elementwise rank 0/1 (batch only)
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -mask=t -iperm=$perm -operm=$perm
     # bias: alibi rank 0/1 (requires causal mask)
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a   -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a:1 -mask=t -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a   -mask=b -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a   -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a:1 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a   -mask=b -iperm=$perm -operm=$perm
     # elementwise rank=2 (full b*h*sq*sk, no broadcast).
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:2 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:2 -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:2 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:2 -mask=t -iperm=$perm -operm=$perm
 done
 done
 
@@ -227,7 +241,7 @@ done
 # ============================================================================
 echo ""
 echo "=== Sparge group ==="
-for prec in "fp16" "bf16" ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
     # CDF mode, no mask
     run_exe $COMMON_ARGS -api=sparge -mode=1 -prec=$prec -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
@@ -255,7 +269,7 @@ echo ""
 echo "=== SpargeAttention-Sage (quantized) ==="
 for qblk in $SAGE_QBLKS ; do
 geom="$(sage_geom $qblk)"
-for qkdtype in int8 fp8 ; do
+for qkdtype in $SAGE_QKDTYPES ; do
 for qscale in $QSCALES ; do
 for perm in $PERMS ; do
     # no mask
@@ -265,15 +279,18 @@ for perm in $PERMS ; do
     # GQA
     run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=1 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
     # Elementwise bias rank=1
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
-    # ALIBI (requires causal mask)
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    # ALIBI, with and without a causal mask
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a -iperm=$perm -operm=$perm
     # Top-k selection with the similarity gate off (the gate selects every block on random data),
     # ragged lengths: a short last K block, and a last Q block of one 128-token tile.
     run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=2 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -mask=t -sink=1 -iperm=$perm -operm=$perm
     # CDF selection with the gate off, sliding window
-    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -b=1 -h=4 -d=128 -s=2048 -sparsity=0.5 -mask=t:700,0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t:700,0 -iperm=$perm -operm=$perm
+    # Stage 2 P*V skip threshold on clustered Q/K (decided per 128-row Q tile)
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=$SL -sparsity=0.3 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
 done
 done
 done
@@ -287,8 +304,8 @@ echo ""
 echo "=== Sparge-Sage group ==="
 for qblk in $SAGE_QBLKS ; do
 geom="$(sage_geom $qblk)"
-for qkdtype in int8 fp8 ; do
-for qscale in perwarp pertensor ; do
+for qkdtype in $SAGE_QKDTYPES ; do
+for qscale in $SAGE_GROUP_QSCALES ; do
 for perm in $PERMS ; do
     # no mask
     run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=$qkdtype -qscale=$qscale $geom -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
@@ -312,16 +329,19 @@ echo ""
 echo "=== Sparge-Sage, float V ==="
 for qblk in $SAGE_QBLKS ; do
 geom="$(sage_geom $qblk)"
-for prec in bf16 fp16 ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
     sage_fv="-api=sparge_sage -prec=$prec -qkdtype=int8 -qscale=perwarp -vdtype=float $geom"
     run_exe $COMMON_ARGS $sage_fv -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -b=1 -h=8 -h_k=2 -d=128 -s=$SL -sparsity=0.5 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
-    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=2048 -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=e:1 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a -mask=t -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -b=2 -h=4 -d=128 -s=$SL -sparsity=0.5 -bias=a -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.0 -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -simthreshold=0 -sparge_mode=topk -b=1 -h=4 -d=128 -s=$SL -sparsity=0.3 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
+    run_exe $COMMON_ARGS $sage_fv -mode=1 -simthreshold=0 -sparge_mode=topk -b=2 -h=4 -d=128 -s=1024 -sparsity=0.3 -pvthreshd=12 -data=clustered -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -mode=1 -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -mode=1 -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -mask=t -iperm=$perm -operm=$perm
     run_exe $COMMON_ARGS $sage_fv -mode=1 -simthreshold=0 -sparge_mode=topk -b=3 -h=4 -d=128 -s=1600 -s_k=1500 -sparsity=0.5 -iperm=$perm -operm=$perm
@@ -333,7 +353,7 @@ done
 # Logits soft cap (Gemma-style; NO_BIAS only). batch + group, all 3 APIs.
 # ============================================================================
 echo "=== Logits soft cap ==="
-for prec in fp16 bf16 ; do
+for prec in $PRECS ; do
 for perm in $PERMS ; do
     # Batch mode + cap=8 (Gemma-2 / Gemma-3 style)
     run_exe $COMMON_ARGS -api=jenga  -prec=$prec -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5 -mask=0          -logits_soft_cap=8.0 -iperm=$perm -operm=$perm
@@ -345,6 +365,28 @@ for perm in $PERMS ; do
     run_exe $COMMON_ARGS -api=sparge -mode=1 -prec=$prec -b=4 -h=4 -d=128 -s=1024 -sparsity=0.5 -mask=t  -logits_soft_cap=8.0 -iperm=$perm -operm=$perm
 done
 done
+
+# ============================================================================
+# Sanity pass for the precision / quant dtype the sweeps above left out.
+# ============================================================================
+case " $PRECS " in *" fp16 "*) ;; *)
+    echo "=== fp16 sanity ==="
+    run_exe $COMMON_ARGS -api=jenga  -prec=fp16 -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5
+    run_exe $COMMON_ARGS -api=vsa    -prec=fp16 -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t
+    run_exe $COMMON_ARGS -api=sparge -prec=fp16 -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t
+    run_exe $COMMON_ARGS -api=sparge -prec=fp16 -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -pvthreshd=12 -data=clustered
+    run_exe $COMMON_ARGS -api=sparge -mode=1 -prec=fp16 -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=fp16 -qkdtype=int8 -qscale=perwarp -vdtype=float $(sage_geom 128) -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=fp16 -qkdtype=int8 -qscale=perwarp -vdtype=float $(sage_geom 256) -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t
+    ;;
+esac
+case " $SAGE_QKDTYPES " in *" fp8 "*) ;; *)
+    echo "=== sage fp8 Q/K sanity ==="
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=fp8 -qscale=perwarp $(sage_geom 128) -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5
+    run_exe $COMMON_ARGS -api=sparge_sage -prec=bf16 -qkdtype=fp8 -qscale=perwarp $(sage_geom 256) -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t
+    run_exe $COMMON_ARGS -api=sparge_sage -mode=1 -prec=bf16 -qkdtype=fp8 -qscale=perwarp $(sage_geom 128) -b=2 -h=4 -d=128 -s=1024 -sparsity=0.5
+    ;;
+esac
 
 echo ""
 echo "============================================================"

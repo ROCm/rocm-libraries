@@ -90,12 +90,13 @@ auto create_args(int argc, char* argv[])
                 "",
                 "sparge/sparge_sage: per-Q-head pvthreshd (nhead_q floats). Overrides "
                 "-pvthreshd / -perhead_test.")
-        .insert("bias",
-                "n",
-                "n or 0, no bias\n"
-                "e(lementwise) or 1, elementwise bias 1*1*sq*sk. e:1, 1*h*sq*sk. e:2, b*h*sq*sk\n"
-                "a(libi) or 2, alibi 1*h slope (needs causal mask). a:1, b*h\n"
-                "(jenga / vsa / sparge / sparge_sage; batch + group)")
+        .insert(
+            "bias",
+            "n",
+            "n or 0, no bias\n"
+            "e(lementwise) or 1, elementwise bias 1*1*sq*sk. e:1, 1*h*sq*sk. e:2, b*h*sq*sk\n"
+            "a(libi) or 2, alibi 1*h slope (needs a causal mask except for sparge_sage). a:1, b*h\n"
+            "(jenga / vsa / sparge / sparge_sage; batch + group)")
         .insert("smooth_k",
                 "1",
                 "center K by per-channel mean (selection pool/sim + sage K-quant). 0 disables. "
@@ -121,6 +122,10 @@ auto create_args(int argc, char* argv[])
         .insert("iperm", "1", "permute input, 1: b*h*s*d, 0: b*s*h*d")
         .insert("operm", "1", "permute output")
         .insert("seed", "42", "random seed")
+        .insert("data",
+                "uniform",
+                "Q/K contents: uniform | clustered (structured so that sparge pvthreshd / "
+                "simthreshold take effect)")
         .insert("warmup", "5", "warmup iterations")
         .insert("repeat", "20", "benchmark iterations")
         .insert("timer", "gpu", "timer type: gpu or cpu")
@@ -232,7 +237,8 @@ auto run(const ck_tile::ArgParser& arg_parser)
                                                qkdtype,
                                                q_block_size,
                                                k_block_size,
-                                               vdtype);
+                                               vdtype,
+                                               arg_parser.get_str("data"));
 }
 
 int main(int argc, char* argv[])

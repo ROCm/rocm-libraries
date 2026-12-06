@@ -295,7 +295,11 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
 #endif
         const float skip_threshold = kSaccPreScaled ? -pvthreshd_eff * scale_s : -pvthreshd_eff;
 
-        auto compute_skip_flag = [&](const auto& m_local_t, const auto& m_ij_t) -> bool {
+        // Rows of the Q tile past the end of the sequence read zeros; they must not take part in
+        // the pv-skip decision (a zero row always sits at its running maximum). The mask carries
+        // the unpadded seqlen_q.
+        const index_t pv_seqlen_q = mask.GetYTotal();
+        auto compute_skip_flag    = [&](const auto& m_local_t, const auto& m_ij_t) -> bool {
             if(!stage2_enabled)
                 return false;
             // Keep the block if any row's local max is within pvthreshd of its running max.
@@ -305,7 +309,11 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
                 constexpr auto i_idx = make_tuple(idx0);
                 const float diff =
                     static_cast<float>(m_local_t[i_idx]) - static_cast<float>(m_ij_t[i_idx]);
-                lane_keep |= (diff >= skip_threshold);
+                const auto tile_idx =
+                    get_x_indices_from_distributed_indices(m_ij_t.get_tile_distribution(), i_idx);
+                const bool valid_row =
+                    q_origin.at(number<0>{}) + tile_idx.at(number<0>{}) < pv_seqlen_q;
+                lane_keep |= valid_row && (diff >= skip_threshold);
             });
             // Warp-wide OR through a ballot (SGPR only). A ds_bpermute max-reduction here, next
             // to the LDS fence below, pushes this kernel past the VGPR budget and makes the

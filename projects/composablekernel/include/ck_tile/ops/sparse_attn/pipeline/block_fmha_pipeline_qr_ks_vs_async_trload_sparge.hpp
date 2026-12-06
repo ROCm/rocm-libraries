@@ -340,6 +340,10 @@ struct BlockFmhaPipelineQRKSVSAsyncTrloadSparge
                 : pvthreshd;
         [[maybe_unused]] const bool stage2_enabled  = pvthreshd_eff > 0.0f;
         [[maybe_unused]] const float skip_threshold = -pvthreshd_eff;
+        // Rows of the Q tile past the end of the sequence read zeros; they must not take part in
+        // the pv-skip decision (a zero row always sits at its running maximum). The mask carries
+        // the unpadded seqlen_q.
+        [[maybe_unused]] const index_t pv_seqlen_q = mask.GetYTotal();
 
         static const auto get_validated_m = [](SMPLComputeDataType raw_m) {
             if constexpr(FmhaMask::IsMasking)
@@ -847,7 +851,10 @@ struct BlockFmhaPipelineQRKSVSAsyncTrloadSparge
                         constexpr auto i_idx = make_tuple(idx0);
                         const float diff =
                             static_cast<float>(m_local[i_idx]) - static_cast<float>(m_exact[i_idx]);
-                        lane_keep |= (diff >= skip_threshold);
+                        const auto tile_idx = get_x_indices_from_distributed_indices(
+                            m.get_tile_distribution(), i_idx);
+                        const bool valid_row = q_origin.at(I0) + tile_idx.at(I0) < pv_seqlen_q;
+                        lane_keep |= valid_row && (diff >= skip_threshold);
                     });
                     skip_tile = __builtin_amdgcn_ballot_w64(lane_keep) == 0;
                 }

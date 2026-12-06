@@ -61,7 +61,8 @@ sparse_attn_result run(const std::string& api,
                        bool smooth_k                  = true,
                        float logits_soft_cap          = 0.0f,
                        const std::string& qscale      = "perwarp",
-                       const std::string& qkdtype     = "int8")
+                       const std::string& qkdtype     = "int8",
+                       const std::string& data        = "uniform")
 {
     if(nhead_k < 0)
         nhead_k = nhead;
@@ -100,7 +101,11 @@ sparse_attn_result run(const std::string& api,
         0.0f, // scale_s_user
         logits_soft_cap,
         qscale,
-        qkdtype);
+        qkdtype,
+        kSpargeSageQTileSize,
+        kSpargeSageKBlockSize,
+        "fp8", // vdtype
+        data);
 }
 
 // ---------------------------------------------------------------------------
@@ -193,8 +198,11 @@ TEST_P(Sparge, DataTypeConfig)
     CHECK_RESULT(result);
 }
 
-// Sparge extra knobs (batch, no-mask): pv-skip threshold, K smoothing off, sim threshold.
-class SpargeKnobs : public TestWithParam<std::tuple<float, bool, float>>
+// Sparge extra knobs (batch, no-mask): pv-skip threshold, K smoothing off, sim threshold. The
+// pv-skip and sim-threshold cases run on "clustered" inputs: on uniform noise no K block falls
+// pvthreshd below the running maximum and every block has the same (near 0) self-similarity, so
+// neither filter would take a decision that differs between blocks.
+class SpargeKnobs : public TestWithParam<std::tuple<float, bool, float, std::string>>
 {
 };
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SpargeKnobs);
@@ -202,14 +210,15 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SpargeKnobs);
 INSTANTIATE_TEST_SUITE_P(TestCkTileSparseAttn,
                          SpargeKnobs,
                          // pvthreshd, smooth_k, simthreshold
-                         Values(std::tuple{3.0f, true, 0.0f},
-                                std::tuple{0.0f, false, 0.0f},
-                                std::tuple{0.0f, true, 0.5f}));
+                         Values(std::tuple{12.0f, true, 0.0f, "clustered"},
+                                std::tuple{0.0f, false, 0.0f, "uniform"},
+                                std::tuple{0.0f, true, 0.5f, "clustered"},
+                                std::tuple{12.0f, true, 0.5f, "clustered"}));
 
 TEST_P(SpargeKnobs, DataTypeConfig)
 {
-    auto [pvthreshd, smooth_k, simthreshold] = GetParam();
-    auto result                              = run<DataTypeConfig>("sparge",
+    auto [pvthreshd, smooth_k, simthreshold, data] = GetParam();
+    auto result                                    = run<DataTypeConfig>("sparge",
                                       1,
                                       4,
                                       -1,
@@ -223,7 +232,11 @@ TEST_P(SpargeKnobs, DataTypeConfig)
                                       simthreshold,
                                       pvthreshd,
                                       "topk",
-                                      smooth_k);
+                                      smooth_k,
+                                      0.0f,
+                                      "perwarp",
+                                      "int8",
+                                      data);
     CHECK_RESULT(result);
 }
 

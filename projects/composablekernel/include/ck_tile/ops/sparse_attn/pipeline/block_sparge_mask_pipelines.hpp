@@ -1207,7 +1207,9 @@ struct BlockSpargeMaskPredictionPipeline
         // Causal bounds, in K blocks, for the tokens of this Q block. With block_size_q !=
         // block_size_k a K block is kept when any of its tokens is visible to the last token of
         // the Q block: k <= (last_q_token + delta) / block_size_k, which for the plain causal
-        // mask is the official k < (q + 1) * BLKQ / BLKK.
+        // mask is the official k < (q + 1) * BLKQ / BLKK. The division truncates toward zero: a
+        // Q block that sees no K token (bottom-right mask, seqlen_k < seqlen_q) keeps K block 0,
+        // whose tokens the attention kernel then masks.
         const index_t q_start      = q_block * block_size_q;
         const index_t causal_delta = (causal_type == 2) ? (seqlen_k - seqlen_q) : index_t{0};
         const index_t right_ext    = (causal_type && window_right >= 0) ? window_right : index_t{0};

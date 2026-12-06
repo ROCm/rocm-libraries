@@ -431,9 +431,12 @@ float fmha_sparge_sage_fwd_<sage_trait_>(const ck_tile::stream_config& s,
         const ck_tile::index_t quant_nhead_stride_q = a.total_q_tokens * a.hdim_q;
         const ck_tile::index_t quant_nhead_stride_k = a.total_k_tokens * a.hdim_q;
 
-        // PERTENSOR: per-(b,h) scalar scale (nhead stride 1); other modes use block-packed (stride 0).
+        // PERTENSOR: one scale per (b,h), batch-major [batch, nhead]. Other modes are block-packed
+        // and addressed through the seqstart block tables (strides 0).
         const ck_tile::index_t pt_nhead_stride_q_descale = kIsPerTensor ? 1 : 0;
         const ck_tile::index_t pt_nhead_stride_k_descale = kIsPerTensor ? 1 : 0;
+        const ck_tile::index_t pt_batch_stride_q_descale = kIsPerTensor ? a.nhead_q : 0;
+        const ck_tile::index_t pt_batch_stride_k_descale = kIsPerTensor ? a.nhead_k : 0;
 
         auto attn_kargs = sage_kernel::MakeKargsGroup(
             d_q_quant, d_k_quant, a.v_ptr, a.o_ptr, d_lut, d_vbn,
@@ -444,6 +447,8 @@ float fmha_sparge_sage_fwd_<sage_trait_>(const ck_tile::stream_config& s,
             /*nhead_stride_q_descale*/ pt_nhead_stride_q_descale,
             /*nhead_stride_k_descale*/ pt_nhead_stride_k_descale,
             /*nhead_stride_v_descale*/ a.nhead_stride_v_descale,
+            /*batch_stride_q_descale*/ pt_batch_stride_q_descale,
+            /*batch_stride_k_descale*/ pt_batch_stride_k_descale,
             /*batch_stride_v_descale*/ a.batch_stride_v_descale,
             a.block_scale_size_q, a.block_scale_size_k,
             static_cast<const int32_t*>(a.seqstart_q_ptr),
@@ -456,12 +461,6 @@ float fmha_sparge_sage_fwd_<sage_trait_>(const ck_tile::stream_config& s,
             a.batch,
             a.window_size_left, a.window_size_right, a.mask_type,
             a.bias_ptr, a.stride_bias, a.nhead_stride_bias, a.batch_stride_bias);
-        // PERTENSOR group scale is per-(b,h) batch-major [batch, nhead]; override packed defaults.
-        if constexpr(kIsPerTensor)
-        {
-            attn_kargs.batch_stride_q_descale = a.nhead_q;
-            attn_kargs.batch_stride_k_descale = a.nhead_k;
-        }
         // Stage-2 pv-skip. Group per-head ptr is gated off by the runner (scalar-only MVP).
         attn_kargs.pvthreshd              = a.hp.pvthreshd;
         attn_kargs.pvthreshd_per_head_ptr = a.hp.pvthreshd_per_head_ptr;
