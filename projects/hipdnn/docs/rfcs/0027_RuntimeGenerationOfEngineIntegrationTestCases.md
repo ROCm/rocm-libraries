@@ -277,16 +277,16 @@ A run that proposes claims writes `ledger-delta.json`. It names the engine and G
 
 A **tolerance** is how much numerical error a test allows before it calls a result wrong.
 
-This proposal's tolerance is a per-element formula computed from each case's real reference
-output, not fixed or chosen offline ahead of time: for convolution forward, the generated-cases
-mode reuses bundles' existing per-output formula (computed from the problem's real input values);
-for operations with gradient outputs, starting with SDPA backward, the target formula is
+This proposal's tolerance is a per-element formula computed from each case's real reference output,
+not fixed or chosen offline ahead of time: for convolution forward, the generated-cases mode reuses
+bundles' existing per-output formula (PR #15481; computed from the problem's real input values); for
+operations with gradient outputs, starting with SDPA backward, the target formula is
 `2·eps·|ref_i| + λ·eps·max|ref_g|`, with a small floor for near-zero outputs, where `λ` is one
 constant per gradient (query, key, value) and data type. Each engine keeps its own factors in its
 settings file, with optional per-GPU overrides, calibrated by a dedicated GPU measurement campaign
 (early, simulation-only values are in §15) before the formula can be relied on; until calibrated,
-and for every other operation, generated cases keep a flat default tolerance per data type (1e-2
-for 16-bit, 1e-5 for 32-bit).
+and for every other operation, generated cases keep a flat default tolerance per data type (1e-2 for
+16-bit, 1e-5 for 32-bit).
 
 ## 11. Fuzzing
 
@@ -343,12 +343,12 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 
 | Feature | Stored cases (today) | Generated cases |
 |---|---|---|
-| Disk space | Grows with every case: 159 MB now, ~1.6 GB for 500,000 attention cases | Fixed: 131 KB for five operations, at any case count |
+| Disk space | Grows with every case: 159 MB now, ~1.6 GB for 500,000 attention cases | Fixed: 130 KB for four operations, at any case count |
 | Adding cases | Produce, review and commit new files | Edit the model or change a seed |
 | How many cases run | Fixed by the stored files; changing it takes days | Any number, chosen at run time |
 | Coverage of setting combinations | About half of attention-backward setting pairs | Every pair, within 1,290 cases |
 | Engines that support only part of an operation | One shared list; only 15% of attention cases run on any engine | Cases built inside what each engine supports: the narrowest went from 27 to 1,085 quick-tier cases |
-| Shapes | Fixed when the file was made | Every pair of shape values, plus the head layouts and sizes real models use (attention backward today; other operations planned) |
+| Shapes | Fixed when the file was made | Every pair of shape values, plus the head layouts and sizes real models use (attention backward first; other operations planned) |
 | Fuzzing (random inputs and settings) | None | Random and NaN/infinity data, reproducible, resumable after a crash |
 | Catching regressions | Only on the stored cases | A wrong answer or refusal anywhere an engine claims support fails |
 | New settings in hipDNN | More files | A model update |
@@ -368,12 +368,12 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 |---|---|
 | Test tiers | Quick, standard, comprehensive and full (bundles by folder; generated cases by fixed case counts) |
 | Engine support claims | Recorded per engine and GPU and checked on every run (per operating system: bundles today, generated cases planned) |
-| Tolerances | Chosen per case, including formulas that scale with the data (generated cases: convolution forward today, others planned, §10) |
+| Tolerances | Chosen per case, including formulas that scale with the data (generated cases: convolution forward first, others planned, §10) |
 | Cases an engine must refuse | Kept as fixed cases (generated cases: existing bundle cases ported as pins, planned) |
-| Exact shapes from real models | Covered (generated cases: real head layouts today; exact shapes as generated pins planned) |
+| Exact shapes from real models | Covered (generated cases: real head layouts first; exact shapes as generated pins planned) |
 | Unusual input values | Covered by fixed cases (generated cases: per-case fills planned) |
 | Windows and per-OS support | Recorded per OS (generated cases: planned) |
-| CI | Runs as CTest targets (generated cases: a separate test program today; a run mode of `hipdnn_integration_tests` proposed) |
+| CI | Runs as CTest targets (generated cases: a run mode of `hipdnn_integration_tests` is proposed) |
 
 ### 13.2 Capability status
 
@@ -404,8 +404,8 @@ follow-up (§18).
 *Early, separate experiments explored these ideas before this proposal was written. This section
 describes no shipped code and is not part of the design; it can be read, or skipped, on its own.*
 
-- Five experimental models (SDPA forward and backward, pointwise, convolution forward) totaled
-  about 131 KB regardless of case count — unlike the multi-megabyte bundle folders in §2.1.
+- Four experimental models (SDPA forward and backward, pointwise, convolution forward) totaled
+  about 130 KB regardless of case count — unlike the multi-megabyte bundle folders in §2.1.
 - A pairwise SDPA forward case list, once engine declines were counted, reached about 27,249 cases
   in practice, from roughly 251 base combinations.
 - On one engine (FlyDSL SDPA, gfx950), 4,078 bundle-style cases found zero wrong answers, while an
@@ -413,7 +413,7 @@ describes no shipped code and is not part of the design; it can be read, or skip
   feature the bundle-style cases never reached either — illustrating §2.3.
 - A settings-focused generator listed 500,000 cases in about 5 seconds, using 37–58 MB regardless
   of count, supporting the streaming design in §7.
-- Of the five models, two needed no dedicated generator code, and the two SDPA models shared one
+- Of the four models, two needed no dedicated generator code, and the two SDPA models shared one
   286-line generator file, supporting the low marginal cost claimed in §6.
 - A trial SDPA forward model carried 31 hand-written pins.
 - Narrowing one engine's quick-tier list to its envelope raised its accepted count from 27 to
@@ -491,8 +491,8 @@ describes no shipped code and is not part of the design; it can be read, or skip
 - **Bundle**: a file on disk holding one test case, read by `hipdnn_integration_tests` today.
 - **Model**: a file (plus a few companions) describing an operation for the generated-cases mode,
   replacing a whole folder of bundles.
-- **Generator**: code that turns a model into a stream of cases at run time. Three kinds exist
-  today (settings-focused, shapes-focused, and random, §6); a balanced kind is still planned.
+- **Generator**: code that turns a model into a stream of cases at run time. Three kinds are
+  proposed (settings-focused, shapes-focused, and random, §6); a balanced kind is planned.
 - **Seed**: a number that fixes a generator's randomness, so the same seed always reproduces the
   same cases, and a new seed gives new cases with no new files.
 - **Axis**: one setting in a model (for example, data type); a **value** is one choice for an axis.
@@ -526,8 +526,8 @@ describes no shipped code and is not part of the design; it can be read, or skip
   Match Descriptor](0018_UniversalMatchDescriptor.md), [RFC 0020: Universal Engine
   Descriptor](0020_UniversalEngineDescriptor.md) — the descriptor system considered as an
   alternative generator driver (§16).
-- [PR #16835](https://github.com/ROCm/rocm-libraries/pull/16835) — dynamic tolerance for
-  convolution backward outputs, referenced in §10.
+- [PR #15481](https://github.com/ROCm/rocm-libraries/pull/15481) — dynamic tolerance for
+  convolution forward outputs, the formula §10 reuses.
 
 ## Appendix A: Proposed Agent-Assisted Workflows
 
