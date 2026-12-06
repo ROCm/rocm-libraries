@@ -133,8 +133,10 @@ namespace hiptensor
             PackKernel const* byName(std::string const& name) const;
 
             // Loads the kernel's code object on the current device (once per device) and returns
-            // its function.
-            hiptensorStatus_t function(PackKernel const& kernel, hipFunction_t& out) const;
+            // its function. On failure, `reason` describes the cause (left untouched for a HIP
+            // runtime error, which carries no further explanation).
+            hiptensorStatus_t
+                function(PackKernel const& kernel, hipFunction_t& out, std::string& reason) const;
 
         private:
             std::string                        mPath;

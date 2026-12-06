@@ -390,6 +390,11 @@ namespace hiptensor
                     markJitMode(candidates, pref);
                     if(status != HIPTENSOR_STATUS_SUCCESS)
                     {
+                        if(reason.empty())
+                        {
+                            reason = "candidate enumeration failed ("
+                                     + std::string(hiptensorGetErrorString(status)) + ")";
+                        }
                         return status;
                     }
                     auto const sel = rankCandidates(problem, *pack, candidates, useModel());
@@ -555,9 +560,14 @@ namespace hiptensor
                     }
                     logSelection(
                         problem, candidates, sel, chosen, source, note, context.workspaceSizeLimit);
-                    if(auto status = loadFunctions(candidates[chosen].program);
+                    if(auto status = loadFunctions(candidates[chosen].program, reason);
                        status != HIPTENSOR_STATUS_SUCCESS)
                     {
+                        if(reason.empty())
+                        {
+                            reason = "the selected candidate's kernels could not be loaded ("
+                                     + std::string(hiptensorGetErrorString(status)) + ")";
+                        }
                         return status;
                     }
 #ifdef HIPTENSOR_ENABLE_ROCKE_JIT

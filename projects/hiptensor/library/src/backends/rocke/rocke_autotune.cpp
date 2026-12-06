@@ -146,7 +146,8 @@ namespace hiptensor
             reps = std::max(1, reps);
             for(auto i : indices)
             {
-                if(auto status = loadFunctions(candidates[i].program);
+                std::string reason;
+                if(auto status = loadFunctions(candidates[i].program, reason);
                    status != HIPTENSOR_STATUS_SUCCESS)
                 {
                     return status;
