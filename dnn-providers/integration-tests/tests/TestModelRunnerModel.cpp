@@ -1429,6 +1429,118 @@ bool deadIn(const mr::Model& model, const std::string& axis, const std::string& 
 
 } // namespace
 
+TEST(TestModelRunnerInstalledModels, SdpaBwdJoinsItsDataTypesInEveryTier)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto dtypeIo = static_cast<std::size_t>(model.axisIndex("dtype_io"));
+    const auto biasDtype = static_cast<std::size_t>(model.axisIndex("bias_dtype"));
+    for(std::size_t t = 0; t < mr::TIER_NAMES.size(); ++t)
+    {
+        const mr::Model tierModel = mr::modelForTier(model, t);
+        EXPECT_EQ(tierModel.settingOfAxis[dtypeIo], tierModel.settingOfAxis[biasDtype])
+            << mr::TIER_NAMES[t];
+    }
+}
+
+TEST(TestModelRunnerInstalledModels, SdpaBwdQuickGivesEveryDataTypeCombinationItsFeatures)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto axisOf
+        = [&](const char* id) { return static_cast<std::size_t>(model.axisIndex(id)); };
+    const std::size_t dtypeIo = axisOf("dtype_io");
+    const std::size_t biasDtype = axisOf("bias_dtype");
+    const std::size_t sizeClass = axisOf("size_class");
+    const std::size_t bias = axisOf("bias");
+    const int biasAbsent = valueOf(model, "bias", "absent");
+    const int biasPresent = valueOf(model, "bias", "present");
+
+    // The common values of the other axes that a case with, and a case without, a bias can hold.
+    using AxisValueId = std::pair<std::size_t, int>;
+    std::set<AxisValueId> withBias;
+    std::set<AxisValueId> withoutBias;
+    for(std::size_t a = 0; a < model.axes.size(); ++a)
+    {
+        if(a == dtypeIo || a == biasDtype || a == sizeClass)
+        {
+            continue;
+        }
+        const mr::Axis& axis = model.axes[a];
+        for(std::size_t v = 0; v < axis.values.size(); ++v)
+        {
+            if(axis.values[v].usage != mr::Usage::Common || axis.values[v].shapesOnly)
+            {
+                continue;
+            }
+            const AxisValueId held{a, static_cast<int>(v)};
+            const bool needsBias
+                = axis.parent == static_cast<int>(bias) || held == AxisValueId{bias, biasPresent};
+            if(held != AxisValueId{bias, biasAbsent})
+            {
+                withBias.insert(held);
+            }
+            if(!needsBias)
+            {
+                withoutBias.insert(held);
+            }
+        }
+    }
+
+    // A combination is its data type and its bias data type, INACTIVE without a bias.
+    std::map<std::pair<int, int>, std::set<AxisValueId>> reach;
+    for(const mr::Case& c : settingsCases(model, std::nullopt, model.tierCounts[0]))
+    {
+        std::set<AxisValueId>& held = reach[{c[dtypeIo], c[biasDtype]}];
+        for(std::size_t a = 0; a < c.size(); ++a)
+        {
+            if(c[a] != mr::INACTIVE)
+            {
+                held.insert({a, c[a]});
+            }
+        }
+    }
+
+    for(const char* io : {"fp16", "bf16"})
+    {
+        for(const char* biasType : {"-", "fp32", "fp16", "bf16"})
+        {
+            SCOPED_TRACE(std::string(io) + " " + biasType);
+            const bool hasBias = std::string(biasType) != "-";
+            const auto found
+                = reach.find({valueOf(model, "dtype_io", io),
+                              hasBias ? valueOf(model, "bias_dtype", biasType) : mr::INACTIVE});
+            ASSERT_NE(found, reach.end());
+            const std::set<AxisValueId>& possible = hasBias ? withBias : withoutBias;
+            std::size_t reached = 0;
+            for(const AxisValueId& value : found->second)
+            {
+                reached += possible.count(value);
+            }
+            EXPECT_GE(reached * 100, possible.size() * 70) << reached << " of " << possible.size();
+        }
+    }
+}
+
+TEST(TestModelRunnerInstalledModels, SdpaBwdShapesListHasNoBiasAndAllDataTypes)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto dtypeIo = static_cast<std::size_t>(model.axisIndex("dtype_io"));
+    const auto bias = static_cast<std::size_t>(model.axisIndex("bias"));
+    const int biasAbsent = valueOf(model, "bias", "absent");
+    auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, model.baseCase());
+    std::set<int> dataTypes;
+    mr::Case c;
+    for(std::uint64_t i = 0; i < model.tierCounts[1]; ++i)
+    {
+        ASSERT_TRUE(generator->next(c));
+        EXPECT_EQ(c[bias], biasAbsent) << mr::caseValues(model, c);
+        dataTypes.insert(c[dtypeIo]);
+    }
+    EXPECT_EQ(dataTypes,
+              (std::set<int>{valueOf(model, "dtype_io", "fp32"),
+                             valueOf(model, "dtype_io", "fp16"),
+                             valueOf(model, "dtype_io", "bf16")}));
+}
+
 TEST(TestModelRunnerShapes, ReadsShapeKeysAndRejectsBadOnes)
 {
     const mr::Model model = mr::parseModel(shapeModelText(), "unit");

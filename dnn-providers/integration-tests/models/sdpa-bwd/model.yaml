@@ -396,10 +396,10 @@ size_classes:
 # The shapes generator changes only these axes. It takes the data types and the causal mask one
 # at a time.
 shape_axes:
-  [dtype_io, sequence_lengths, per_seq_len_q, per_seq_len_kv, batch_size, q_heads, k_head_sharing,
-   v_head_sharing, k_heads_vs_v_heads, head_dim_qk, head_dim_v, seq_q, seq_kv, seq_q_vs_seq_kv,
-   size_class, dim_order_q, dim_order_k, dim_order_v, dim_order_o, dim_order_do, gradient_dim_order,
-   strides_q, strides_k, strides_v, strides_o, strides_do, causal_mask]
+  [dtype_io, bias_dtype, sequence_lengths, per_seq_len_q, per_seq_len_kv, batch_size, q_heads,
+   k_head_sharing, v_head_sharing, k_heads_vs_v_heads, head_dim_qk, head_dim_v, seq_q, seq_kv,
+   seq_q_vs_seq_kv, size_class, dim_order_q, dim_order_k, dim_order_v, dim_order_o, dim_order_do,
+   gradient_dim_order, strides_q, strides_k, strides_v, strides_o, strides_do, causal_mask]
 shape_contexts: [dtype_io, causal_mask]
 # Real head layouts from shape_groups.yaml. The shapes generator puts each layout with each value
 # listed here, and with no other shape value.
@@ -412,6 +412,10 @@ shape_groups:
 cost:
   expression: "B * H_q * S_q * S_kv * (D_qk + D_v)"
   limits: {quick: 1140711424, standard: 8585740800, comprehensive: 41399264920, full: 549755813888}
+
+# The data types and the bias data type form one setting in every tier.
+groups:
+  - {id: dtype_combination, axes: [dtype_io, bias_dtype]}
 
 rules:
   - id: D-REL-SEQ
