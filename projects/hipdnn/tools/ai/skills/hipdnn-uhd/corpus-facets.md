@@ -93,7 +93,9 @@ declared constraints tie an unweighted parameter's values to others' (a value th
 values of another parameter admit), equal shares would leave some combination with almost no
 rows; that parameter is kept as the first pass left it, the run says so on stderr (`the
 declared constraints tie the values of ...`), and every combination keeps its place in the
-cut. A declaration that weights
+cut. The one kept is the parameter the constraints confine most whose release lets the others
+reach equal shares: on SDPA `sink_dtype`, whose `fp16` and `bf16` only the sink forms hold, so
+every SDPA run prints that line for it and the forms stay even. A declaration that weights
 nothing is cut in proportion to what its first pass holds. The SDPA files weight `layout`,
 `scale`, `window` and `value_head_dim`, and `sdpa_fwd` also `dtype`, keeping the common
 configuration (BSHD, `1/sqrt(head_dim)`, no window, V as wide as Q) at about half of each facet
