@@ -18,11 +18,8 @@ using ::testing::TestWithParam;
 using ::testing::Values;
 using ::testing::ValuesIn;
 
-// Random seed used for initializing input tensors. 0 for non-deterministic seed
+// Random seed used for initializing input tensors (passed through as is, so runs are repeatable).
 CK_TILE_DECLARE_ENV_VAR(CK_TILE_TEST_SEED, uint64_t, 123456)
-
-// Whether to run the long test matrix (mirrors smoke_test_sparse_attn.sh)
-CK_TILE_DECLARE_ENV_VAR_BOOL(CK_TILE_SPARSE_ATTN_LONG_TESTS)
 
 #define CHECK_RESULT(result)                                            \
     do                                                                  \
@@ -42,11 +39,6 @@ const ck_tile::stream_config stream_config{
     false,   // flush_cache_
     1,       // rotating_count_
 };
-
-auto EnableTestIf(bool condition)
-{
-    return ValuesIn(condition ? std::vector<bool>{true} : std::vector<bool>{});
-}
 
 // Thin wrapper over sparse_attn_fwd_run that pins the many rarely-varied knobs to sane defaults,
 // exposing only the parameters the test groups below sweep. d/block are fixed at 128 (the only

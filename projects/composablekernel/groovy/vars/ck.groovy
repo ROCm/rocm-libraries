@@ -767,6 +767,9 @@ def runSparseAttnStages(List archs, String compiler) {
                 runOnHealthyNode(nodeLabel) {
                     deleteDir()
                     runSparseAttnTests(arch, compiler)
+                    dir("projects/composablekernel") {
+                        archiveArtifacts artifacts: "perf_sparse_attn_fwd_*.log, bench_out/*.jsonl", allowEmptyArchive: true
+                    }
                     cleanWs()
                 }
             }

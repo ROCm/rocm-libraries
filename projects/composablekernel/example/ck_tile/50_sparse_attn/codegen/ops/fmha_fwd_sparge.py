@@ -152,7 +152,10 @@ static auto make_preprocess_callable_{F_idx}(const fmha_sparge_fwd_args& a,
     pp_kargs.k.head_stride  = a.nhead_stride_k;
     pp_kargs.k.seq_stride   = a.stride_k;
     pp_kargs.k.simthreshold = a.hp.simthreshold;
-    pp_kargs.k.km_ptr       = nullptr;
+    // smooth_k centres K for the self-similarity gate (cosine similarity is not shift-invariant).
+    // The same shift on the block means moves every score of a Q row by a constant, which leaves
+    // the softmax / top-k selection unchanged.
+    pp_kargs.k.km_ptr       = reinterpret_cast<const float*>(a.km_ptr);
 
     pp_kargs.q.data         = a.q_ptr;
     pp_kargs.q.means        = d_q_means;
@@ -296,12 +299,13 @@ float fmha_sparge_fwd_<trait_{F_idx}>(const ck_tile::stream_config& s, fmha_spar
         std::cout << ", " << "{F_kernel_name}" << std::flush;
 
     constexpr bool is_group = trait_{F_idx}::kIsGroupMode;
-    const ck_tile::index_t num_k_blocks = (a.seqlen_k + a.pp_block_size - 1) / a.pp_block_size;
+    // Group mode: a.seqlen_k is the packed total, the sort capacity follows the longest sequence.
+    const ck_tile::index_t num_k_blocks = (is_group && a.max_k_blocks > 0)
+        ? a.max_k_blocks
+        : (a.seqlen_k + a.pp_block_size - 1) / a.pp_block_size;
     const ck_tile::index_t num_q_blocks = (a.seqlen_q + a.pp_block_size - 1) / a.pp_block_size;
 
     const bool sim_enabled = (a.hp.simthreshold > 0.0f);
-    // smooth_k is a no-op: the constant km shift cancels in softmax max-subtract. Kept for API compat.
-    (void)a.hp.smooth_k;
     const auto ws_layout   = is_group
         ? compute_sparge_workspace_layout_group(a, a.total_q_blocks, a.total_k_blocks, a.total_qk_blocks)
         : compute_sparge_workspace_layout(a);
@@ -322,6 +326,16 @@ float fmha_sparge_fwd_<trait_{F_idx}>(const ck_tile::stream_config& s, fmha_spar
     {{
         workspace = reinterpret_cast<char*>(a.workspace_ptr);
     }}
+    // Frees the internally allocated workspace on every exit, including a throwing launch.
+    struct workspace_guard
+    {{
+        char* ptr;
+        ~workspace_guard()
+        {{
+            if(ptr != nullptr)
+                (void)hipFree(ptr);
+        }}
+    }} ws_guard{{own_workspace ? workspace : nullptr}};
 
     float*   d_k_means = reinterpret_cast<float*>(workspace + ws_layout.k_means_off);
     float*   d_q_means = reinterpret_cast<float*>(workspace + ws_layout.q_means_off);
@@ -370,7 +384,6 @@ float fmha_sparge_fwd_<trait_{F_idx}>(const ck_tile::stream_config& s, fmha_spar
     {{
         std::cerr << "[sparge] seqlen_k too large: num_k_blocks=" << num_k_blocks
                   << " exceeds max sort capacity 1024 (131072 tokens @ block_size=128)\\n";
-        if(own_workspace) (void)hipFree(workspace);
         return -1.0f;
     }}
     (void)sim_enabled;
@@ -402,11 +415,6 @@ float fmha_sparge_fwd_<trait_{F_idx}>(const ck_tile::stream_config& s, fmha_spar
                 ? 1.0f - static_cast<float>(total_selected) / static_cast<float>(total_possible)
                 : 0.0f;
         }}
-    }}
-
-    if(own_workspace)
-    {{
-        (void)hipFree(workspace);
     }}
 
     return r;
@@ -542,6 +550,9 @@ class FmhaFwdApiTrait:
     def skcheck(self) -> str:
         # K is padded to whole LUT blocks; a trload block is two bn0 tiles.
         blk = self.bm0 if self.pipeline_tag.startswith("qr_async_trload_sparge") else self.bn0
+        if self.mode == "group":
+            # a.seqlen_k is the packed total in group mode, so only the K-padding instance is safe.
+            return "true/*group mode skpad always true*/" if self.skpad == "t" else "false/*group mode needs skpad*/"
         if self.skpad == "t":
             return f"a.seqlen_k == 0 || a.seqlen_k % {blk} != 0"
         return f"a.seqlen_k != 0 && a.seqlen_k % {blk} == 0"

@@ -529,6 +529,12 @@ struct fmha_sparge_fwd_args
 
     // Preprocess block size (BLKK = BLKQ); attention uses its own compile-time tile.
     ck_tile::index_t pp_block_size = 0;
+    // Group mode: K blocks of the longest sequence (selects the mask-prediction sort capacity).
+    // 0 falls back to ceil(seqlen_k / pp_block_size).
+    ck_tile::index_t max_k_blocks = 0;
+    // smooth_k: per-channel global K mean km[B, Hk, D] (fp32) that centres K for the block
+    // self-similarity gate. nullptr = no centring.
+    const void* km_ptr = nullptr;
 
     ck_tile::index_t causal_type = 0;
     bool attention_sink          = false;

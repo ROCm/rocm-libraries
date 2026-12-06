@@ -14,6 +14,10 @@
 // CPU reference for sparge's mask-prediction stage.
 namespace ck_tile {
 
+// Same INT8 rounding as the device quant passes (sparge_quant_round in
+// block_sparge_mask_pipelines.hpp): nearest, halves away from zero.
+inline float reference_sparge_quant_round(float r) { return r >= 0.0f ? r + 0.5f : r - 0.5f; }
+
 template <typename T>
 HostTensor<float> compute_block_means(const HostTensor<T>& data_bhsd,
                                       index_t batch,
@@ -171,7 +175,8 @@ void reference_sparge_rowwise_quant(const HostTensor<T>& data_bhsd,
                         {
                             float v = type_convert<float>(data_bhsd(b, h, s, d)) - kmv(b, h, d);
                             float r = (scale > 0.0f) ? (v / scale) : 0.0f;
-                            int8_out(b, h, s, d) = type_convert<int8_t>(saturates<int8_t>{}(r));
+                            int8_out(b, h, s, d) = type_convert<int8_t>(
+                                saturates<int8_t>{}(reference_sparge_quant_round(r)));
                         }
                     }
                 }
@@ -269,7 +274,8 @@ void reference_sparge_global_quant(const HostTensor<T>& data_bhsd,
                 for(index_t d = 0; d < hdim; ++d)
                 {
                     float v = type_convert<float>(data_bhsd(b, h, s, d)) - kmv(b, h, d);
-                    int8_out(b, h, s, d) = type_convert<int8_t>(saturates<int8_t>{}(v / scale));
+                    int8_out(b, h, s, d) = type_convert<int8_t>(
+                        saturates<int8_t>{}(reference_sparge_quant_round(v / scale)));
                 }
         }
 }

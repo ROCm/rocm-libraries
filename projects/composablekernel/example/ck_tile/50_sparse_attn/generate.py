@@ -98,7 +98,7 @@ if __name__ == "__main__":
         default="fwd_jenga",
         required=False,
         help="supply API(s) to generate (default: fwd_jenga). separated by comma.\n"
-        "  fwd_jenga / fwd_vsa / fwd_sparge",
+        "  fwd_jenga / fwd_vsa / fwd_sparge / fwd_sparge_sage",
     )
     parser.add_argument(
         "-o",
@@ -130,13 +130,8 @@ if __name__ == "__main__":
         "--receipt",
         default=0,
         required=False,
-        help="codegen receipt (sparse_attn build uses 600). Recognized values:\n"
-        "  0   : default coverage\n"
-        "  2/3 : Flash attention integration subset\n"
-        "  4   : PyTorch integration subset (jenga / vsa only)\n"
-        "  100 : Aiter mha_fwd subset (jenga / vsa only)\n"
-        "  200 : Aiter mha_varlen_fwd subset (group mode for all 3 APIs)\n"
-        "  600 : Aiter C++ API integration subset (used by CMake)",
+        help="accepted for command-line compatibility with 01_fmha; every value generates the\n"
+        "full instance set (the sparse_attn build passes 600).",
     )
 
     parser.add_argument(

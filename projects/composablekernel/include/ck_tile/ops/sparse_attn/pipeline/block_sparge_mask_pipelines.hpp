@@ -15,6 +15,13 @@
 
 namespace ck_tile {
 
+// INT8 quantization rounding: nearest, halves away from zero (the int8 cast alone truncates).
+// Shared with the host reference so both quantize bit-identically.
+CK_TILE_HOST_DEVICE constexpr float sparge_quant_round(float r)
+{
+    return r >= 0.0f ? r + 0.5f : r - 0.5f;
+}
+
 // Block reduction: intra-warp shuffle, cross-warp via scratch[0..numWarps); result in scratch[0].
 template <index_t BlockSize, typename T, typename Op>
 CK_TILE_DEVICE T block_reduce_smem(T val, T* scratch, index_t tid, Op op, T identity)
@@ -503,7 +510,7 @@ struct BlockSpargePreprocessPipeline
                 if constexpr(std::is_same_v<QuantType, fp8_t>)
                     q8 = type_convert<fp8_t>(r);
                 else
-                    q8 = type_convert<int8_t>(saturates<int8_t>{}(r));
+                    q8 = type_convert<int8_t>(saturates<int8_t>{}(sparge_quant_round(r)));
             }
             out_tile(idx) = q8;
         });
@@ -615,7 +622,19 @@ struct BlockSpargePreprocessPipeline
         auto centered = make_static_distributed_tensor<ComputeDataType>(
             decltype(x_tile)::get_tile_distribution());
         sweep_tile(x_tile, [&](auto idx) {
-            centered(idx) = type_convert<ComputeDataType>(x_tile[idx]) - km_tile[idx];
+            if constexpr(kHasKM)
+            {
+                // Zero-padded tail tokens must not contribute -km to the block sum.
+                const auto tile_idx =
+                    get_x_indices_from_distributed_indices(x_tile.get_tile_distribution(), idx);
+                const index_t n = tile_idx.at(number<1>{}); // token (N)
+                centered(idx) =
+                    (n < count) ? type_convert<ComputeDataType>(x_tile[idx]) - km_tile[idx] : 0.0f;
+            }
+            else
+            {
+                centered(idx) = type_convert<ComputeDataType>(x_tile[idx]);
+            }
         });
 
         BlockReduce2D<decltype(centered)> row_mean{centered,
@@ -893,7 +912,13 @@ struct BlockSpargeQKQuantPipeline
             sweep_tile(x_tile, [&](auto idx) {
                 float v = type_convert<ComputeDataType>(x_tile[idx]);
                 if constexpr(kHasKM)
-                    v -= km_t_tile[idx];
+                {
+                    // Zero-padded tail tokens would otherwise enter the absmax as |0 - km|.
+                    const auto tile_idx =
+                        get_x_indices_from_distributed_indices(x_tile.get_tile_distribution(), idx);
+                    const index_t n = tile_idx.at(number<1>{}); // token (N)
+                    v               = (seq_start + n < params.seqlen) ? v - km_t_tile[idx] : 0.0f;
+                }
                 abs_tile(idx) = v;
             });
             BlockReduce2D<decltype(abs_tile)> row_absmax{
@@ -977,7 +1002,8 @@ struct BlockSpargeQKQuantPipeline
                 if constexpr(std::is_same_v<QuantType, fp8_t>)
                     out_tile(idx) = type_convert<fp8_t>(r);
                 else
-                    out_tile(idx) = type_convert<int8_t>(saturates<int8_t>{}(r));
+                    out_tile(idx) =
+                        type_convert<int8_t>(saturates<int8_t>{}(sparge_quant_round(r)));
             });
             store_tile(out_window, out_tile);
             if(seq_start + kBlock < params.seqlen)
@@ -1322,12 +1348,15 @@ struct BlockSpargeMaskPredictionPipeline
         auto do_select   = [&](auto N_const) {
             constexpr index_t N_pow2 = decltype(N_const)::value;
 
+            // Pad slots must sort after every real block. CDF keys are exp scores in (0, 1], so -1
+            // is enough; TopK sorts the raw scores, which can be far below -1.
+            const float pad_key = topk_mode ? -INFINITY : -1.0f;
             for(index_t e = tid; e < N_pow2; e += kBlockSize)
             {
                 const bool valid = e < num_k_blocks;
-                float p          = valid ? scores_smem[e] : -1.0f;
+                float p          = valid ? scores_smem[e] : pad_key;
                 if(!(p == p))
-                    p = -1.0f;
+                    p = topk_mode ? kScoreOOB : -1.0f;
                 sort_keys_smem[e] = p;
                 sort_vals_smem[e] = valid ? static_cast<int32_t>(e) : int32_t{-1};
             }

@@ -16,7 +16,12 @@ SEARCH_DIR="${1:-.}"
 : "${SPARSE_EXE:=$(find "$SEARCH_DIR" -name tile_example_sparse_attn_fwd -type f 2>/dev/null | head -n1)}"
 : "${DENSE_EXE:=$(find "$SEARCH_DIR" -name tile_example_fmha_fwd -type f 2>/dev/null | head -n1)}"
 : "${OUTDIR:=./bench_out}"
-: "${VARIANTS:=jenga vsa sparge sage_int8 sage_fp8}"
+# The sage variants need gfx950, so they are off by default elsewhere.
+: "${GPU_arch:=$(rocminfo | grep -E 'Name:\s+gfx' | head -n1 | awk '{print $2}')}"
+case "$GPU_arch" in
+    gfx950*) : "${VARIANTS:=jenga vsa sparge sage_int8 sage_fp8}" ;;
+    *)       : "${VARIANTS:=jenga vsa sparge}" ;;
+esac
 
 # want <token> : true if the variant is in the selected set.
 want() { case " $VARIANTS " in *" $1 "*) return 0;; *) return 1;; esac; }

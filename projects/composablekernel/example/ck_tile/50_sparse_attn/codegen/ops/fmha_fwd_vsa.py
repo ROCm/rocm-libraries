@@ -273,7 +273,8 @@ class FmhaFwdApiTrait:
         if self.mask in ("no", "s_no"):
             return "true" if self.skpad == "t" else "false/*VSA NoMask → skpad-on*/"
         if self.mode == "group":
-            return "true/*group mode skpad always true*/"
+            # a.seqlen_k is the packed total in group mode, so only the K-padding instance is safe.
+            return "true/*group mode skpad always true*/" if self.skpad == "t" else "false/*group mode needs skpad*/"
         if self.skpad == "t":
             return f"a.seqlen_k == 0 || a.seqlen_k % {self.bn0} != 0"
         return f"a.seqlen_k != 0 && a.seqlen_k % {self.bn0} == 0"

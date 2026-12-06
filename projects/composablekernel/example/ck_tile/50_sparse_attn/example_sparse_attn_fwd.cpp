@@ -164,12 +164,19 @@ auto run(const ck_tile::ArgParser& arg_parser)
     bool o_perm                    = arg_parser.get_bool("operm");
     bool is_v_rowmajor             = (arg_parser.get_str("vlayout") == "r");
     uint32_t seed                  = arg_parser.get_uint32("seed");
-    sparse_attn_mode mode          = static_cast<sparse_attn_mode>(arg_parser.get_uint32("mode"));
-    bool json_out                  = arg_parser.get_bool("json");
-    std::string json_file          = arg_parser.get_str("jsonfile");
-    std::string qscale             = arg_parser.get_str("qscale");
-    std::string qkdtype            = arg_parser.get_str("qkdtype");
-    std::string vdtype             = arg_parser.get_str("vdtype");
+    const uint32_t mode_arg        = arg_parser.get_uint32("mode");
+    if(arg_parser.get_str("mode") != "0" && arg_parser.get_str("mode") != "1")
+    {
+        std::cerr << "error: -mode must be 0 (batch) or 1 (group), got '"
+                  << arg_parser.get_str("mode") << "'\n";
+        return sparse_attn_result::failure;
+    }
+    sparse_attn_mode mode = static_cast<sparse_attn_mode>(mode_arg);
+    bool json_out         = arg_parser.get_bool("json");
+    std::string json_file = arg_parser.get_str("jsonfile");
+    std::string qscale    = arg_parser.get_str("qscale");
+    std::string qkdtype   = arg_parser.get_str("qkdtype");
+    std::string vdtype    = arg_parser.get_str("vdtype");
 
     if(nhead_k < 0)
         nhead_k = nhead;

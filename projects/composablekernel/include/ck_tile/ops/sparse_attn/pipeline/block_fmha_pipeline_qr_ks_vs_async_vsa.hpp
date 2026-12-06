@@ -234,16 +234,15 @@ struct BlockFmhaPipelineQRKSVSAsyncVSA
         const auto q_origin       = q_dram_window.get_window_origin();
         const auto num_total_loop = kv_blocks;
 
-        if constexpr(FmhaMask::IsMasking || kPadSeqLenK)
+        // Unconditional: a caller LUT row with no valid block must return zeros on every instance
+        // (the do-while below would otherwise run once on a stale LUT entry).
+        if(num_total_loop <= 0)
         {
-            if(num_total_loop <= 0)
-            {
-                // rocm-6.1: fully-masked tile must fence(0) or downstream compute is corrupted.
-                buffer_load_fence(0);
-                return o_acc;
-            }
-            __builtin_amdgcn_sched_barrier(0);
+            // rocm-6.1: fully-masked tile must fence(0) or downstream compute is corrupted.
+            buffer_load_fence(0);
+            return o_acc;
         }
+        __builtin_amdgcn_sched_barrier(0);
 
         auto k_dram_block_window =
             make_tile_window(k_dram_block_window_tmp.get_bottom_tensor_view(),
@@ -352,11 +351,8 @@ struct BlockFmhaPipelineQRKSVSAsyncVSA
             }
             __builtin_amdgcn_sched_barrier(1);
 
-            if constexpr(BiasEnum != BlockAttentionBiasEnum::NO_BIAS)
-            {
-                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
-            }
-            else if constexpr(kHasLogitsSoftCap)
+            // Soft cap first (it folds scale_s), then the bias is added on top of the capped logit.
+            if constexpr(kHasLogitsSoftCap)
             {
                 // Gemma soft cap: variant params have already folded sm_scale (and log2e if
                 // FAST_EXP2).
@@ -368,6 +364,10 @@ struct BlockFmhaPipelineQRKSVSAsyncVSA
                                                                    block_indices.qo_head_idx,
                                                                    block_indices.kv_head_idx);
                 }
+            }
+            else if constexpr(BiasEnum != BlockAttentionBiasEnum::NO_BIAS)
+            {
+                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
             }
             else
             {

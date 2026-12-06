@@ -392,11 +392,8 @@ struct BlockFmhaPipelineQRKSVSAsyncJenga
             // Two scaling regimes (mirrors upstream FMHA):
             //   NO_BIAS    : leave s_acc raw; exp2 below folds scale_s.
             //   BIAS/ALIBI : apply scale_s here so bias/alibi sums in correct units.
-            if constexpr(BiasEnum != BlockAttentionBiasEnum::NO_BIAS)
-            {
-                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
-            }
-            else if constexpr(kHasLogitsSoftCap)
+            // Soft cap first (it folds scale_s), then the bias is added on top of the capped logit.
+            if constexpr(kHasLogitsSoftCap)
             {
                 // Gemma soft cap: s = soft_cap * tanh(s * sm_scale / soft_cap).
                 // variant_params already folded sm_scale (and log2e if FAST_EXP2).
@@ -408,6 +405,10 @@ struct BlockFmhaPipelineQRKSVSAsyncJenga
                                                                    block_indices.qo_head_idx,
                                                                    block_indices.kv_head_idx);
                 }
+            }
+            else if constexpr(BiasEnum != BlockAttentionBiasEnum::NO_BIAS)
+            {
+                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
             }
             else
             {
@@ -636,14 +637,8 @@ struct BlockFmhaPipelineQRKSVSAsyncJenga
 
         sweep_tile_span(o_spans[number<0>{}], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
-            const auto tmp       = [&]() {
-                if constexpr(FmhaMask::IsMasking)
-                {
-                    return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
-                }
-                else
-                    return 1 / l[i_idx];
-            }();
+            // A Q tile whose block map selects no K block leaves l == 0 with or without a mask.
+            const auto tmp = l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
             sweep_tile_span(o_spans[number<1>{}], [&](auto idx1) {
                 constexpr auto i_j_idx = make_tuple(idx0, idx1);
                 o_acc(i_j_idx) *= tmp;

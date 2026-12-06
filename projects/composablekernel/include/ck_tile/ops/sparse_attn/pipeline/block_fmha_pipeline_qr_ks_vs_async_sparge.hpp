@@ -285,8 +285,15 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
             pvthreshd_per_head
                 ? reinterpret_cast<const float*>(pvthreshd_per_head)[block_indices.qo_head_idx]
                 : pvthreshd;
-        const bool stage2_enabled  = (pvthreshd_eff > 0.0f) && !kHasLogitsSoftCap;
-        const float skip_threshold = -pvthreshd_eff;
+        const bool stage2_enabled = (pvthreshd_eff > 0.0f) && !kHasLogitsSoftCap;
+        // pvthreshd is in raw-QK units. With a bias (or without FAST_EXP2) s_acc is multiplied by
+        // scale_s before the block peak is taken, so the threshold is scaled to match.
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+        constexpr bool kSaccPreScaled = (BiasEnum != BlockAttentionBiasEnum::NO_BIAS);
+#else
+        constexpr bool kSaccPreScaled = true;
+#endif
+        const float skip_threshold = kSaccPreScaled ? -pvthreshd_eff * scale_s : -pvthreshd_eff;
 
         auto compute_skip_flag = [&](const auto& m_local_t, const auto& m_ij_t) -> bool {
             if(!stage2_enabled)
@@ -378,11 +385,8 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
             // Two scaling regimes (matches upstream FMHA):
             //   NO_BIAS    : leave s_acc raw; exp2 below folds scale_s.
             //   BIAS/ALIBI : apply scale_s here so bias/alibi sums in correct units.
-            if constexpr(BiasEnum != BlockAttentionBiasEnum::NO_BIAS)
-            {
-                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
-            }
-            else if constexpr(kHasLogitsSoftCap)
+            // Soft cap first (it folds scale_s), then the bias is added on top of the capped logit.
+            if constexpr(kHasLogitsSoftCap)
             {
                 // Gemma soft cap: s = soft_cap*tanh(s*sm_scale/soft_cap). variant_params already
                 // folded sm_scale (and log2e under FAST_EXP2), so no standalone scale_s here.
@@ -394,6 +398,10 @@ struct BlockFmhaPipelineQRKSVSAsyncSparge
                                                                    block_indices.qo_head_idx,
                                                                    block_indices.kv_head_idx);
                 }
+            }
+            else if constexpr(BiasEnum != BlockAttentionBiasEnum::NO_BIAS)
+            {
+                tile_elementwise_inout([&scale_s](auto& x) { x = x * scale_s; }, s_acc);
             }
             else
             {

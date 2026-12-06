@@ -727,7 +727,8 @@ pipeline {
                     }
                 }
             }
-        
+        }
+
         stage("Run CK_TILE_SPARSE_ATTN Tests")
         {
             when {
@@ -737,11 +738,22 @@ pipeline {
             steps{
                 script {
                     loadCk()
-                    ck.runSparseAttnStages(["gfx90a", "gfx942", "gfx950"], params.BUILD_COMPILER)
+                    // Same hazard as the dispatcher stage: ck@develop may predate runSparseAttnStages.
+                    try {
+                        ck.runSparseAttnStages(["gfx90a", "gfx942", "gfx950"], params.BUILD_COMPILER)
+                    } catch (NoSuchMethodError e) {
+                        if (!"${e.message}".contains("runSparseAttnStages")) {
+                            throw e
+                        }
+                        echo "SPARSE_ATTN tests SKIPPED: the loaded ck.groovy does not define " +
+                             "runSparseAttnStages. Re-run with USE_CURRENT_BRANCH_FOR_CK_GROOVY=true."
+                        currentBuild.result = 'UNSTABLE'
+                    }
                 }
             }
         }
-		    stage("Build CK and run Tests")
+
+		stage("Build CK and run Tests")
         {
             when {
                 beforeAgent true

@@ -45,7 +45,12 @@ COMMON_ARGS='-v=1 -warmup=0 -repeat=1'
 PERMS="${PERMS:-1}"
 SL="${SL:-2048}"
 QSCALES="${QSCALES:-perwarp}"
-VARIANTS="${VARIANTS:-jenga vsa sparge sparge_sage}"
+# sparge_sage needs gfx950 (transpose-load plus FP8/INT8 MFMA), so it is off by default elsewhere.
+case "$GPU_arch" in
+    gfx950*) DEFAULT_VARIANTS="jenga vsa sparge sparge_sage" ;;
+    *)       DEFAULT_VARIANTS="jenga vsa sparge" ;;
+esac
+VARIANTS="${VARIANTS:-$DEFAULT_VARIANTS}"
 SAGE_QBLKS="${SAGE_QBLKS:-128 256}"
 
 # sage_geom <q_block_size> : routing-geometry flags. 256-token Q blocks need the similarity gate
@@ -193,7 +198,7 @@ for perm in $PERMS ; do
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=xt:256 -iperm=$perm -operm=$perm
     # Attention sink
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.5 -mask=t -sink=1 -iperm=$perm -operm=$perm
-    # CDF mode (-sparge_mode=cdf; topk is the default mode)
+    # CDF mode, passed explicitly (it is also the default -sparge_mode)
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -sparge_mode=cdf -iperm=$perm -operm=$perm
     # Stage 2 P*V skip threshold
     run_exe $COMMON_ARGS -api=sparge -prec=$prec -b=1 -h=4 -d=128 -s=$SL -sparsity=0.6 -pvthreshd=3 -iperm=$perm -operm=$perm

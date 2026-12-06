@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <type_traits>
 #include <cassert>
+#include <initializer_list>
 #include <iostream>
 
 namespace {
@@ -143,6 +144,90 @@ void fill_common_args(ArgsT& args,
     args.logits_soft_cap   = logits_soft_cap;
 }
 
+// Per-channel global K mean km[batch, nhead_k, hdim] (fp32 accumulation in the element order of
+// the host reference's compute_global_k_mean). Group mode averages each packed sequence.
+template <typename DataType_>
+std::vector<float> compute_k_mean(const ck_tile::HostTensor<DataType_>& TK,
+                                  int batch,
+                                  int nhead_k,
+                                  int seqlen_k,
+                                  int hdim_q,
+                                  const StrideInfo& st,
+                                  bool is_group_mode,
+                                  const std::vector<int32_t>& seqstart_k_host)
+{
+    std::vector<float> km_host(static_cast<size_t>(batch) * nhead_k * hdim_q, 0.0f);
+    const auto* k_data = TK.data();
+    for(int b = 0; b < batch; ++b)
+    {
+        const int sk = is_group_mode ? (seqstart_k_host[b + 1] - seqstart_k_host[b]) : seqlen_k;
+        const int64_t b_base = is_group_mode
+                                   ? (static_cast<int64_t>(seqstart_k_host[b]) * st.stride_k)
+                                   : (static_cast<int64_t>(b) * st.batch_stride_k);
+        for(int h = 0; h < nhead_k; ++h)
+            for(int d = 0; d < hdim_q; ++d)
+            {
+                float sum = 0.0f;
+                for(int s = 0; s < sk; ++s)
+                {
+                    const int64_t off = b_base + static_cast<int64_t>(h) * st.nhead_stride_k +
+                                        static_cast<int64_t>(s) * st.stride_k + d;
+                    sum += ck_tile::type_convert<float>(k_data[off]);
+                }
+                km_host[(static_cast<size_t>(b) * nhead_k + h) * hdim_q + d] =
+                    sk > 0 ? sum / static_cast<float>(sk) : 0.0f;
+            }
+    }
+    return km_host;
+}
+
+// Runtime argument checks shared by the four entry points (asserts vanish in release builds).
+bool check_heads(const char* tag, int nhead, int nhead_k)
+{
+    if(nhead_k > 0 && nhead > 0 && nhead % nhead_k == 0)
+        return true;
+    std::cerr << tag << " error: nhead=" << nhead
+              << " must be a positive multiple of nhead_k=" << nhead_k << ".\n";
+    return false;
+}
+
+bool check_bias(const char* tag, const sparse_attn_bias_args& bias)
+{
+    if(bias.type < 0 || bias.type > 2)
+    {
+        std::cerr << tag << " invalid bias.type=" << bias.type
+                  << " (expected 0=no, 1=elementwise, 2=alibi).\n";
+        return false;
+    }
+    if(bias.type != 0 && bias.ptr == nullptr)
+    {
+        std::cerr << tag << " error: bias.type=" << bias.type << " but bias.ptr==nullptr.\n";
+        return false;
+    }
+    return true;
+}
+
+// Group mode: every table holds batch + 1 non-decreasing entries starting at 0.
+bool check_group_tables(const char* tag,
+                        int batch,
+                        std::initializer_list<const std::vector<int32_t>*> tables)
+{
+    for(const auto* t : tables)
+    {
+        bool ok = batch > 0 && t->size() == static_cast<size_t>(batch) + 1 && t->front() == 0;
+        for(size_t i = 1; ok && i < t->size(); ++i)
+            ok = (*t)[i] >= (*t)[i - 1];
+        if(!ok)
+        {
+            std::cerr << tag << " error: group mode needs batch + 1 = " << batch + 1
+                      << " non-decreasing entries starting at 0 in every seqstart / block-offset "
+                         "table.\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 } // anonymous namespace
 
 template <typename DataType_>
@@ -182,6 +267,15 @@ float jenga_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
 
     const std::string data_type = std::is_same_v<DataType_, ck_tile::bf16_t> ? "bf16" : "fp16";
 
+    if(!check_heads(tag, nhead, nhead_k) || !check_bias(tag, bias))
+        return -1.0f;
+    if(is_group_mode &&
+       !check_group_tables(
+           tag,
+           batch,
+           {&seqstart_q_host, &seqstart_k_host, &seqstart_q_block_host, &mask_batch_offsets}))
+        return -1.0f;
+
     const int32_t total_q = is_group_mode ? seqstart_q_host.back() : seqlen_q;
     const int32_t total_k = is_group_mode ? seqstart_k_host.back() : seqlen_k;
     if(max_seqlen_q == 0)
@@ -190,11 +284,6 @@ float jenga_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
         max_seqlen_k = total_k;
     (void)max_seqlen_k;
 
-    if(bias.type < 0 || bias.type > 2)
-    {
-        std::cerr << tag << " invalid bias.type=" << bias.type << " (expected 0/1/2)\n";
-        return -1.0f;
-    }
     const float scale_s =
         (scale_s_user != 0.0f) ? scale_s_user : 1.0f / ck_tile::sqrt(static_cast<float>(hdim_q));
     mask_info mask = mask_info::decode(mask_str, total_q, total_k);
@@ -234,7 +323,6 @@ float jenga_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     fmha_traits.is_group_mode = is_group_mode;
 
     fmha_jenga_fwd_args args;
-    assert(nhead % nhead_k == 0);
     fill_common_args(args,
                      q_buf,
                      k_buf,
@@ -265,9 +353,11 @@ float jenga_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     float ave_time = fmha_jenga_fwd(fmha_traits, args, stream_config);
     if(ave_time < 0)
     {
+        // Leave the caller's Y untouched: nothing was computed.
         std::cerr << tag << " ERROR: dispatch failed (returned " << ave_time
                   << "). mask_type=" << static_cast<int>(fmha_traits.mask_type)
                   << ", data_type=" << fmha_traits.data_type << std::endl;
+        return ave_time;
     }
 
     HIP_CHECK_ERROR(hipStreamSynchronize(stream_config.stream_id_));
@@ -313,6 +403,15 @@ float vsa_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
 
     const std::string data_type = std::is_same_v<DataType_, ck_tile::bf16_t> ? "bf16" : "fp16";
 
+    if(!check_heads(tag, nhead, nhead_k) || !check_bias(tag, bias))
+        return -1.0f;
+    if(is_group_mode &&
+       !check_group_tables(
+           tag,
+           batch,
+           {&seqstart_q_host, &seqstart_k_host, &seqstart_q_block_host, &mask_batch_offsets}))
+        return -1.0f;
+
     const int32_t total_q = is_group_mode ? seqstart_q_host.back() : seqlen_q;
     const int32_t total_k = is_group_mode ? seqstart_k_host.back() : seqlen_k;
     if(max_seqlen_q == 0)
@@ -320,12 +419,6 @@ float vsa_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     if(max_seqlen_k == 0)
         max_seqlen_k = total_k;
     (void)max_seqlen_k;
-
-    if(bias.type < 0 || bias.type > 2)
-    {
-        std::cerr << tag << " invalid bias.type=" << bias.type << " (expected 0/1/2)\n";
-        return -1.0f;
-    }
 
     const float scale_s =
         (scale_s_user != 0.0f) ? scale_s_user : 1.0f / ck_tile::sqrt(static_cast<float>(hdim_q));
@@ -368,7 +461,6 @@ float vsa_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     fmha_traits.is_group_mode = is_group_mode;
 
     fmha_vsa_fwd_args args;
-    assert(nhead % nhead_k == 0);
     fill_common_args(args,
                      q_buf,
                      k_buf,
@@ -400,9 +492,11 @@ float vsa_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     float ave_time = fmha_vsa_fwd(fmha_traits, args, stream_config);
     if(ave_time < 0)
     {
+        // Leave the caller's Y untouched: nothing was computed.
         std::cerr << tag << " ERROR: dispatch failed (returned " << ave_time
                   << "). mask_type=" << static_cast<int>(fmha_traits.mask_type)
                   << ", data_type=" << fmha_traits.data_type << std::endl;
+        return ave_time;
     }
 
     HIP_CHECK_ERROR(hipStreamSynchronize(stream_config.stream_id_));
@@ -457,19 +551,16 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
         return -1.0f;
     }
 
-    assert(nhead % nhead_k == 0);
-
-    if(bias.type < 0 || bias.type > 2)
-    {
-        std::cerr << tag << " invalid bias.type=" << bias.type
-                  << " (expected 0=no, 1=elementwise, 2=alibi).\n";
+    if(!check_heads(tag, nhead, nhead_k) || !check_bias(tag, bias))
         return -1.0f;
-    }
-    if(!is_group_mode && bias.type != 0 && bias.ptr == nullptr)
-    {
-        std::cerr << tag << " error: bias.type=" << bias.type << " but bias.ptr==nullptr.\n";
+    if(is_group_mode && !check_group_tables(tag,
+                                            batch,
+                                            {&seqstart_q_host,
+                                             &seqstart_k_host,
+                                             &seqstart_q_block_host,
+                                             &seqstart_k_block_host,
+                                             &mask_batch_offsets}))
         return -1.0f;
-    }
     if((hp.cdfthreshd > 0.0f) == (hp.topk > 0.0f))
     {
         std::cerr << tag << " error: exactly one of hp.cdfthreshd / hp.topk must be > 0\n";
@@ -483,6 +574,7 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     }
     // Mask-prediction sort-buffer cap: codegen emits kMaxKBlocksPow2 variants up to 1024 blocks;
     // beyond that no variant exists, so reject here.
+    int max_k_blocks = 0;
     {
         constexpr int kMaxKBlocks = 1024;
         if(is_group_mode)
@@ -491,6 +583,7 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
             {
                 const int seqlen_k_b     = seqstart_k_host[b + 1] - seqstart_k_host[b];
                 const int num_k_blocks_b = (seqlen_k_b + block_size - 1) / block_size;
+                max_k_blocks             = std::max(max_k_blocks, num_k_blocks_b);
                 if(num_k_blocks_b > kMaxKBlocks)
                 {
                     std::cerr << tag << " error: seqlen_k[" << b << "]=" << seqlen_k_b
@@ -598,7 +691,18 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                      scale_s,
                      bias,
                      logits_soft_cap);
-    args.pp_block_size  = block_size;
+    args.pp_block_size = block_size;
+    args.max_k_blocks  = max_k_blocks;
+    // smooth_k only matters to the K self-similarity gate here, so skip the host pass without it.
+    ck_tile::DeviceMem km_buf;
+    if(hp.smooth_k && hp.simthreshold > 0.0f)
+    {
+        const auto km_host = compute_k_mean(
+            TK, batch, nhead_k, seqlen_k, hdim_q, st, is_group_mode, seqstart_k_host);
+        km_buf.Realloc(km_host.size() * sizeof(float));
+        km_buf.ToDevice(km_host.data());
+        args.km_ptr = km_buf.GetDeviceBuffer();
+    }
     args.causal_type    = causal_type;
     args.attention_sink = attention_sink;
     args.hp             = hp;
@@ -622,14 +726,17 @@ float sparge_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
                       args, args.total_q_blocks, args.total_k_blocks, args.total_qk_blocks)
                 : compute_sparge_workspace_layout(args);
         ck_tile::DeviceMem workspace(ws.total_bytes);
+        workspace.SetZero();
         args.workspace_ptr = workspace.GetDeviceBuffer();
 
         float ave_time = fmha_sparge_fwd(fmha_traits, args, stream_config);
         if(ave_time < 0)
         {
+            // Leave the caller's Y / out_lut / out_vbn untouched: nothing was computed.
             std::cerr << tag << " ERROR: dispatch failed (returned " << ave_time
                       << "). mask_type=" << static_cast<int>(fmha_traits.mask_type)
                       << ", data_type=" << fmha_traits.data_type << std::endl;
+            return ave_time;
         }
 
         HIP_CHECK_ERROR(hipStreamSynchronize(stream_config.stream_id_));
@@ -740,12 +847,11 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
         return -1.0f;
     }
 
-    assert(nhead % nhead_k == 0);
-
-    if(bias.type < 0 || bias.type > 2)
+    if(!check_heads(tag, nhead, nhead_k) || !check_bias(tag, bias))
+        return -1.0f;
+    if(!is_v_rowmajor)
     {
-        std::cerr << tag << " invalid bias.type=" << bias.type
-                  << " (expected 0=no, 1=elementwise, 2=alibi).\n";
+        std::cerr << tag << " only row-major V is supported.\n";
         return -1.0f;
     }
     if((hp.cdfthreshd > 0.0f) == (hp.topk > 0.0f))
@@ -757,10 +863,13 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     {
         // The packed block tables must count routing blocks of the requested sizes.
         const size_t nb = static_cast<size_t>(batch);
-        bool tables_ok  = seqstart_q_host.size() == nb + 1 && seqstart_k_host.size() == nb + 1 &&
-                         seqstart_q_block_host.size() == nb + 1 &&
-                         seqstart_k_block_host.size() == nb + 1 &&
-                         mask_batch_offsets.size() == nb + 1;
+        bool tables_ok  = check_group_tables(tag,
+                                            batch,
+                                             {&seqstart_q_host,
+                                              &seqstart_k_host,
+                                              &seqstart_q_block_host,
+                                              &seqstart_k_block_host,
+                                              &mask_batch_offsets});
         for(size_t b = 0; tables_ok && b < nb; ++b)
         {
             const int qb =
@@ -789,13 +898,27 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     int32_t total_q_tokens = is_group_mode ? seqstart_q_host.back() : seqlen_q;
     int32_t total_k_tokens = is_group_mode ? seqstart_k_host.back() : seqlen_k;
 
-    if(max_seqlen_q == 0)
-        max_seqlen_q = total_q_tokens;
-    if(max_seqlen_k == 0)
-        max_seqlen_k = total_k_tokens;
+    // Group mode sizes the grid, the sort capacity and the mask LDS from the longest sequence, read
+    // off the seqstart tables so a caller-supplied seqlen / max_seqlen cannot undersize them.
+    if(is_group_mode)
+    {
+        seqlen_q = 0;
+        seqlen_k = 0;
+        for(int b = 0; b < batch; ++b)
+        {
+            seqlen_q = std::max(seqlen_q, seqstart_q_host[b + 1] - seqstart_q_host[b]);
+            seqlen_k = std::max(seqlen_k, seqstart_k_host[b + 1] - seqstart_k_host[b]);
+        }
+    }
+    (void)max_seqlen_q;
     (void)max_seqlen_k;
 
-    mask_info mask               = mask_info::decode(mask_str, total_q_tokens, total_k_tokens);
+    mask_info mask = mask_info::decode(mask_str, total_q_tokens, total_k_tokens);
+    if(mask.type == mask_enum::window_generic)
+    {
+        std::cerr << tag << " generic window masks (g:l,r) are not supported; use t / b.\n";
+        return -1.0f;
+    }
     ck_tile::index_t causal_type = get_causal_type(mask.type);
     const float scale_s =
         (scale_s_user != 0.0f) ? scale_s_user : 1.0f / ck_tile::sqrt(static_cast<float>(hdim_q));
@@ -952,42 +1075,17 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
         args.total_k_tokens = total_k_tokens;
     }
 
-    // smooth_k: host-compute per-channel global K-mean km = k.mean(dim=-2) per (b, head_k,
-    // channel), fed to BOTH device and reference K quant. Q is never centered; fp32 accumulation in
-    // the same element order as the host reference's compute_global_k_mean. Disabled -> km_ptr
-    // nullptr.
+    // smooth_k: per-channel global K-mean km = k.mean(dim=-2) per (b, head_k, channel), fed to
+    // BOTH device and reference K quant. Q is never centered. Disabled -> km_ptr nullptr.
     ck_tile::DeviceMem km_buf;
+    args.km_ptr = nullptr;
     if(hp.smooth_k)
     {
-        std::vector<float> km_host(static_cast<size_t>(batch) * nhead_k * hdim_q, 0.0f);
-        const auto* k_data = TK.data();
-        for(int b = 0; b < batch; ++b)
-        {
-            const int sk = is_group_mode ? (seqstart_k_host[b + 1] - seqstart_k_host[b]) : seqlen_k;
-            const int64_t b_tok_off = is_group_mode ? static_cast<int64_t>(seqstart_k_host[b]) : 0;
-            const int64_t b_base    = is_group_mode ? (b_tok_off * st.stride_k)
-                                                    : (static_cast<int64_t>(b) * st.batch_stride_k);
-            for(int h = 0; h < nhead_k; ++h)
-                for(int d = 0; d < hdim_q; ++d)
-                {
-                    float sum = 0.0f;
-                    for(int s = 0; s < sk; ++s)
-                    {
-                        const int64_t off = b_base + static_cast<int64_t>(h) * st.nhead_stride_k +
-                                            static_cast<int64_t>(s) * st.stride_k + d;
-                        sum += ck_tile::type_convert<float>(k_data[off]);
-                    }
-                    km_host[(static_cast<size_t>(b) * nhead_k + h) * hdim_q + d] =
-                        sum / static_cast<float>(sk);
-                }
-        }
+        const auto km_host = compute_k_mean(
+            TK, batch, nhead_k, seqlen_k, hdim_q, st, is_group_mode, seqstart_k_host);
         km_buf.Realloc(km_host.size() * sizeof(float));
         km_buf.ToDevice(km_host.data());
         args.km_ptr = km_buf.GetDeviceBuffer();
-    }
-    else
-    {
-        args.km_ptr = nullptr;
     }
 
     const auto ws = is_group_mode ? compute_sparge_sage_workspace_layout_group(args)
@@ -1011,9 +1109,11 @@ float sparge_sage_sparse_attention(const ck_tile::HostTensor<DataType_>& TQ,
     float ave_time = fmha_sparge_sage_fwd(traits, args, stream_config);
     if(ave_time < 0)
     {
+        // Leave the caller's Y / out_lut / out_vbn untouched: nothing was computed.
         std::cerr << tag << " ERROR: dispatch failed (returned " << ave_time
                   << "). mask_type=" << static_cast<int>(traits.has_mask)
                   << ", data_type=" << traits.data_type << std::endl;
+        return ave_time;
     }
 
     HIP_CHECK_ERROR(hipStreamSynchronize(stream_config.stream_id_));

@@ -184,6 +184,13 @@ inline bool setup_sparge_per_head(sparge_hyperparam_args& hp,
     const bool use_cdf  = fill_field(out.h_cdf, csv_cdf, scalar_cdf, /*clamp=*/true);
     const bool use_topk = fill_field(out.h_topk, csv_topk, scalar_topk, /*clamp=*/true);
     const bool use_sim  = fill_field(out.h_sim, csv_sim, scalar_sim, /*clamp=*/true);
+    if(use_sim && scalar_sim <= 0.0f)
+    {
+        // The device drops the sim buffers when the scalar gate is off, the host reference would
+        // still apply the per-head values.
+        std::cerr << "error: per-head simthreshold needs the scalar -simthreshold > 0\n";
+        return false;
+    }
     const bool use_pv =
         fill_field(out.h_pvthreshd, csv_pvthreshd, scalar_pvthreshd, /*clamp=*/false);
     upload(use_cdf, out.h_cdf, out.buf_cdf, hp.cdfthreshd_per_head_ptr);
@@ -249,13 +256,15 @@ template <typename DataTypeConfig>
 auto get_error_tolerance()
 {
     using T = typename FmhaSparseFwdTypeConfig<DataTypeConfig>::QDataType;
-    // fp16 atol=2.5e-1 covers worst-case alibi drift (slope*k); bf16 ceiling 3e-1.
-    double rtol = 2e-2;
-    double atol = 2.5e-1;
+    // Outputs are O(0.05) on the U(-0.5, 0.5) test inputs, so atol has to stay well below that
+    // for a zero or wrongly masked result to fail. Measured worst case over the smoke matrix:
+    // 2.4e-4 (fp16), 2.0e-3 (bf16); the bounds leave about 4x headroom.
+    double rtol = 1e-2;
+    double atol = 1e-3;
     if constexpr(std::is_same_v<T, ck_tile::bf16_t>)
     {
-        atol = 3.5e-1;
-        rtol = 2e-1;
+        atol = 8e-3;
+        rtol = 2e-2;
     }
     return ck_tile::make_tuple(rtol, atol);
 }
@@ -342,6 +351,18 @@ inline void host_copy_v_bhsd(const ck_tile::HostTensor<T>& v_in,
                     v_bhsd(ob, h, s, dv) = i_perm ? v_in(ob, h, s, dv) : v_in(ob, s, h, dv);
 }
 
+// sparge_sage is validated against a host reference that replays the same Q/K (and V) quantization,
+// so the residual is arithmetic noise, not quantization error. Float V matches the float-path
+// bounds; FP8 V adds the P / V FP8 rounding inside the PV gemm (measured worst case over the smoke
+// matrix 1.3e-2).
+template <typename DataTypeConfig>
+auto sparge_sage_error_tolerance(bool v_float)
+{
+    if(v_float)
+        return get_error_tolerance<DataTypeConfig>();
+    return ck_tile::make_tuple(double{5e-2}, double{4e-2});
+}
+
 template <typename T>
 bool validate_tensors(const ck_tile::HostTensor<T>& gpu_bhsd,
                       const ck_tile::HostTensor<T>& ref_bhsd,
@@ -356,10 +377,31 @@ bool validate_tensors(const ck_tile::HostTensor<T>& gpu_bhsd,
     constexpr size_t kMaxMismatchPrint = 5;
     std::vector<std::string> mismatch_msgs;
 
+    if(gpu_bhsd.mData.size() != ref_bhsd.mData.size())
+    {
+        if(print_result)
+            std::cout << ", valid:n" << std::flush << std::endl;
+        std::cout << label << ": size mismatch, gpu=" << gpu_bhsd.mData.size()
+                  << " ref=" << ref_bhsd.mData.size() << std::endl;
+        return false;
+    }
+
     for(size_t i = 0; i < gpu_bhsd.mData.size(); ++i)
     {
-        float gpu_val  = to_float_for_compare(gpu_bhsd.mData[i]);
-        float ref_val  = to_float_for_compare(ref_bhsd.mData[i]);
+        float gpu_val = to_float_for_compare(gpu_bhsd.mData[i]);
+        float ref_val = to_float_for_compare(ref_bhsd.mData[i]);
+        // NaN / Inf compare false against any threshold, so count them explicitly.
+        if(!std::isfinite(gpu_val) || !std::isfinite(ref_val))
+        {
+            num_errors++;
+            if(mismatch_msgs.size() < kMaxMismatchPrint)
+            {
+                std::ostringstream oss;
+                oss << "  Non-finite at " << i << ": GPU=" << gpu_val << ", Ref=" << ref_val;
+                mismatch_msgs.push_back(oss.str());
+            }
+            continue;
+        }
         float diff     = std::abs(gpu_val - ref_val);
         float rel_diff = (std::abs(ref_val) > 1e-6f) ? diff / std::abs(ref_val) : diff;
 
@@ -1338,8 +1380,9 @@ sparse_attn_result sparse_attn_fwd_run(
 
         if(ave_time < 0)
         {
-            std::cout << ", not supported yet" << std::flush << std::endl;
-            return sparse_attn_result::skipped;
+            // The wrapper already reported why; unsupported setups are skipped above.
+            std::cout << ", FAILED: kernel wrapper returned an error" << std::flush << std::endl;
+            return sparse_attn_result::failure;
         }
         if(stream_config.time_kernel_)
             print_perf(static_cast<double>(ave_time), flop, num_byte);
@@ -1374,14 +1417,14 @@ sparse_attn_result sparse_attn_fwd_run(
             }
             else if(bi.type == bias_enum::alibi)
             {
-                auto alibi_dense = alibi_to_dense<BiasT>(bs.alibi_slopes_host,
+                auto alibi_dense = alibi_to_dense<float>(bs.alibi_slopes_host,
                                                          nhead,
                                                          seqlen_q,
                                                          seqlen_k,
                                                          mask_decoded.left,
                                                          mask_decoded.right,
                                                          causal_type);
-                pass             = validate_vs_blocked_ref_with_bias<T, BiasT, DataTypeConfig>(
+                pass             = validate_vs_blocked_ref_with_bias<T, float, DataTypeConfig>(
                     q_host,
                     k_host,
                     v_host,
@@ -1510,8 +1553,9 @@ sparse_attn_result sparse_attn_fwd_run(
         }
         if(ave_time < 0)
         {
-            std::cout << ", not supported yet" << std::flush << std::endl;
-            return sparse_attn_result::skipped;
+            // The wrapper already reported why; unsupported setups are skipped above.
+            std::cout << ", FAILED: kernel wrapper returned an error" << std::flush << std::endl;
+            return sparse_attn_result::failure;
         }
         std::cout << ", sq:" << format_int_vec(seqlen_qs) << ", sk:" << format_int_vec(seqlen_ks)
                   << std::flush;
@@ -1571,14 +1615,14 @@ sparse_attn_result sparse_attn_fwd_run(
                 }
                 else if(bi.type == bias_enum::alibi)
                 {
-                    auto alibi_dense = alibi_to_dense<BiasT>(bs.alibi_slopes_host,
+                    auto alibi_dense = alibi_to_dense<float>(bs.alibi_slopes_host,
                                                              nhead,
                                                              sq,
                                                              sk,
                                                              mask_decoded.left,
                                                              mask_decoded.right,
                                                              causal_type);
-                    sub_pass         = validate_vs_blocked_ref_with_bias<T, BiasT, DataTypeConfig>(
+                    sub_pass         = validate_vs_blocked_ref_with_bias<T, float, DataTypeConfig>(
                         q_b,
                         k_b,
                         v_b,
@@ -1678,8 +1722,9 @@ sparse_attn_result sparse_attn_fwd_run(
 
         if(ave_time < 0)
         {
-            std::cout << ", not supported yet" << std::flush << std::endl;
-            return sparse_attn_result::skipped;
+            // The wrapper already reported why; unsupported setups are skipped above.
+            std::cout << ", FAILED: kernel wrapper returned an error" << std::flush << std::endl;
+            return sparse_attn_result::failure;
         }
         if(stream_config.time_kernel_)
             print_perf(static_cast<double>(ave_time), flop, num_byte);
@@ -1713,14 +1758,14 @@ sparse_attn_result sparse_attn_fwd_run(
             }
             else if(bi.type == bias_enum::alibi)
             {
-                auto alibi_dense = alibi_to_dense<BiasT>(bs.alibi_slopes_host,
+                auto alibi_dense = alibi_to_dense<float>(bs.alibi_slopes_host,
                                                          nhead,
                                                          seqlen_q,
                                                          seqlen_k,
                                                          mask_decoded.left,
                                                          mask_decoded.right,
                                                          causal_type);
-                pass             = validate_vs_blocked_ref_with_bias<T, BiasT, DataTypeConfig>(
+                pass             = validate_vs_blocked_ref_with_bias<T, float, DataTypeConfig>(
                     q_host,
                     k_host,
                     v_host,
@@ -1862,8 +1907,9 @@ sparse_attn_result sparse_attn_fwd_run(
         }
         if(ave_time < 0)
         {
-            std::cout << ", not supported yet" << std::flush << std::endl;
-            return sparse_attn_result::skipped;
+            // The wrapper already reported why; unsupported setups are skipped above.
+            std::cout << ", FAILED: kernel wrapper returned an error" << std::flush << std::endl;
+            return sparse_attn_result::failure;
         }
         std::cout << ", sq:" << format_int_vec(seqlen_qs) << ", sk:" << format_int_vec(seqlen_ks)
                   << std::flush;
@@ -1921,14 +1967,14 @@ sparse_attn_result sparse_attn_fwd_run(
                 }
                 else if(bi.type == bias_enum::alibi)
                 {
-                    auto alibi_dense = alibi_to_dense<BiasT>(bs.alibi_slopes_host,
+                    auto alibi_dense = alibi_to_dense<float>(bs.alibi_slopes_host,
                                                              nhead,
                                                              sq,
                                                              sk,
                                                              mask_decoded.left,
                                                              mask_decoded.right,
                                                              causal_type);
-                    sub_pass         = validate_vs_blocked_ref_with_bias<T, BiasT, DataTypeConfig>(
+                    sub_pass         = validate_vs_blocked_ref_with_bias<T, float, DataTypeConfig>(
                         q_b,
                         k_b,
                         v_b,
@@ -2073,8 +2119,9 @@ sparse_attn_result sparse_attn_fwd_run(
 
         if(ave_time < 0)
         {
-            std::cout << ", not supported yet" << std::flush << std::endl;
-            return sparse_attn_result::skipped;
+            // The wrapper already reported why; unsupported setups are skipped above.
+            std::cout << ", FAILED: kernel wrapper returned an error" << std::flush << std::endl;
+            return sparse_attn_result::failure;
         }
         {
             const bool have_actual          = (actual_sparsity >= 0.0f);
@@ -2289,6 +2336,14 @@ sparse_attn_result sparse_attn_fwd_run(
             }
             auto bs_sage = setup_bias<float>(
                 bi_sage, batch, nhead, seqlen_q, seqlen_k, causal_type, seed + 500, "sparge_sage");
+            if(bs_sage.args.type < 0)
+                return sparse_attn_result::failure;
+            if(sparge_mode != "topk" && sparge_mode != "cdf")
+            {
+                std::cerr << "error: -sparge_mode must be 'topk' or 'cdf', got '" << sparge_mode
+                          << "'\n";
+                return sparse_attn_result::failure;
+            }
 
             const bool mode_is_topk      = (sparge_mode == "topk");
             const float scalar_topk      = mode_is_topk ? (1.0f - sparsity) : 0.0f;
@@ -2389,8 +2444,10 @@ sparse_attn_result sparse_attn_fwd_run(
             }
             if(ave < 0)
             {
-                std::cout << ", not supported yet" << std::flush << std::endl;
-                return sparse_attn_result::skipped;
+                // The wrapper already reported why; unsupported setups are skipped above.
+                std::cout << ", FAILED: kernel wrapper returned an error" << std::flush
+                          << std::endl;
+                return sparse_attn_result::failure;
             }
             ave_time = ave;
             if(stream_config.time_kernel_)
@@ -2642,17 +2699,15 @@ sparse_attn_result sparse_attn_fwd_run(
                         ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
                         /*quant_p_fp8=*/!sage_v_float);
                 }
-                // int8 QK + fp8 V -> atol ~0.07; fp8 QK (3-bit mantissa) is coarser, relax to
-                // ~0.18.
-                const double q_rtol = sage_qk_fp8 ? 0.15 : 0.1;
-                const double q_atol = sage_qk_fp8 ? 0.18 : 0.07;
-                pass                = validate_tensors(gpu_out,
+                const auto [q_rtol, q_atol] =
+                    sparge_sage_error_tolerance<DataTypeConfig>(sage_v_float);
+                pass = validate_tensors(gpu_out,
                                         ref_out,
                                         q_rtol,
                                         q_atol,
                                         "sparge_sage vs dequant ref",
                                         /*print_result=*/false);
-                pass                = pass && sel_ok;
+                pass = pass && sel_ok;
                 std::cout << ", valid:" << (pass ? "y" : "n") << std::flush << std::endl;
             }
         }
@@ -2780,8 +2835,9 @@ sparse_attn_result sparse_attn_fwd_run(
         }
         if(ave_time < 0)
         {
-            std::cout << ", not supported yet" << std::flush << std::endl;
-            return sparse_attn_result::skipped;
+            // The wrapper already reported why; unsupported setups are skipped above.
+            std::cout << ", FAILED: kernel wrapper returned an error" << std::flush << std::endl;
+            return sparse_attn_result::failure;
         }
         std::cout << ", sq:" << format_int_vec(seqlen_qs) << ", sk:" << format_int_vec(seqlen_ks)
                   << std::flush;
@@ -3004,6 +3060,12 @@ sparse_attn_result sparse_attn_fwd_run(
                           << std::endl;
                 return sparse_attn_result::skipped;
             }
+            if(sparge_mode != "topk" && sparge_mode != "cdf")
+            {
+                std::cerr << "error: -sparge_mode must be 'topk' or 'cdf', got '" << sparge_mode
+                          << "'\n";
+                return sparse_attn_result::failure;
+            }
 
             const bool mode_is_topk      = (sparge_mode == "topk");
             const float scalar_topk      = mode_is_topk ? (1.0f - sparsity) : 0.0f;
@@ -3139,12 +3201,24 @@ sparse_attn_result sparse_attn_fwd_run(
             }
             if(ave < 0)
             {
-                std::cout << ", not supported yet" << std::flush << std::endl;
-                return sparse_attn_result::skipped;
+                // The wrapper already reported why; unsupported setups are skipped above.
+                std::cout << ", FAILED: kernel wrapper returned an error" << std::flush
+                          << std::endl;
+                return sparse_attn_result::failure;
             }
             ave_time = ave;
             std::cout << ", sq:" << format_int_vec(seqlen_qs)
                       << ", sk:" << format_int_vec(seqlen_ks) << std::flush;
+            const std::size_t sage_flop_g = compute_sparse_attn_flop_group(
+                nhead, seqlen_qs, seqlen_ks, hdim_q, hdim_v, sparsity, mask_str);
+            const std::size_t sage_num_byte_g = compute_sparse_attn_num_byte_group<T>(
+                nhead, nhead_k, seqlen_qs, seqlen_ks, hdim_q, hdim_v, sparsity);
+            if(stream_config.time_kernel_)
+                print_perf(static_cast<double>(ave_time), sage_flop_g, sage_num_byte_g);
+            json_seqlen_qs = seqlen_qs;
+            json_seqlen_ks = seqlen_ks;
+            json_flop      = sage_flop_g;
+            json_num_byte  = sage_num_byte_g;
 
             if(do_validation)
             {
@@ -3421,15 +3495,16 @@ sparse_attn_result sparse_attn_fwd_run(
                             ph.h_pvthreshd.empty() ? nullptr : &ph.h_pvthreshd,
                             /*quant_p_fp8=*/!sage_v_float);
                     }
-                    const double g_rtol = sage_qk_fp8 ? 0.15 : 0.1;
-                    const double g_atol = sage_qk_fp8 ? 0.18 : 0.07;
-                    bool sub_pass       = validate_tensors(gpu_out_b,
+                    const auto [g_rtol, g_atol] =
+                        sparge_sage_error_tolerance<DataTypeConfig>(sage_v_float);
+                    bool sub_pass = validate_tensors(gpu_out_b,
                                                      ref_out,
                                                      g_rtol,
                                                      g_atol,
                                                      std::string("sparge_sage group sub-batch ") +
-                                                         std::to_string(b));
-                    pass                = pass && sub_pass && sel_ok_b;
+                                                         std::to_string(b),
+                                                     /*print_result=*/false);
+                    pass          = pass && sub_pass && sel_ok_b;
                 }
                 std::cout << ", valid:" << (pass ? "y" : "n") << std::flush << std::endl;
             }
