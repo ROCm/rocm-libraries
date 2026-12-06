@@ -3716,9 +3716,12 @@ class TestIntegration:
             pap_idx = asm.index("Subtile PAP test hook")
             nll_idx = asm.rfind("NLL_C", 0, pap_idx)
             assert nll_idx != -1
+            # Step 6 (Option B) removes zeroed GR waits from NLL entirely;
+            # PAP is injected after the last WaitLROp/barrier instead.
             wait_gr_idx = asm.rfind("Wait GR", nll_idx, pap_idx)
+            assert wait_gr_idx == -1, "GR wait should be absent from NLL after Option B removal"
             barrier_idx = asm.rfind("Barrier", nll_idx, pap_idx)
-            assert nll_idx < wait_gr_idx < barrier_idx < pap_idx
+            assert nll_idx < barrier_idx < pap_idx
             mfma_idx = asm.find("MFMA C[", pap_idx)
             assert mfma_idx != -1
             assert pap_idx < mfma_idx
