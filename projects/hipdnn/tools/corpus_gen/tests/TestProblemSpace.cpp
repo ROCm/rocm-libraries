@@ -2520,20 +2520,20 @@ private:
 
     bool ask(size_t index, const ProblemPoint& point)
     {
-        thread_local Owner owner;
+        thread_local Owner s_owner;
         if(std::this_thread::get_id() == _caller)
         {
             fault("oracle " + std::to_string(index) + " called on the calling thread");
         }
-        else if(owner.routes == nullptr)
+        else if(s_owner.routes == nullptr)
         {
-            owner.routes = this;
-            owner.index = index;
+            s_owner.routes = this;
+            s_owner.index = index;
             arrive(index);
         }
-        else if(owner.routes != this || owner.index != index)
+        else if(s_owner.routes != this || s_owner.index != index)
         {
-            fault("one thread called oracles " + std::to_string(owner.index) + " and "
+            fault("one thread called oracles " + std::to_string(s_owner.index) + " and "
                   + std::to_string(index));
         }
         return _serves(point);
@@ -2667,7 +2667,7 @@ TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
     ASSERT_GE(alone.problems().size(), 1500U) << "the growth the threads share did not run";
     for(const size_t threads : {3U, 8U})
     {
-        RoutedOracles routed(threads, serves);
+        const RoutedOracles routed(threads, serves);
         const auto spread = exploreProblemSpace(metadata, request, routed.oracles, held);
         EXPECT_TRUE(spread == alone) << threads << " threads: " << spread.problems().size()
                                      << " problems against " << alone.problems().size();

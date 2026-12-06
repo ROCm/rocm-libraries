@@ -997,7 +997,7 @@ std::function<void(const hipdnn_corpus_gen::SearchProgress&)>
 {
     static constexpr std::chrono::minutes INTERVAL{1};
     // Shared by the copies the searches' requests take, so every stage keeps the one pace.
-    auto due = std::make_shared<std::chrono::steady_clock::time_point>(start + INTERVAL);
+    const auto due = std::make_shared<std::chrono::steady_clock::time_point>(start + INTERVAL);
     return [operation, start, due](const hipdnn_corpus_gen::SearchProgress& progress) {
         const auto now = std::chrono::steady_clock::now();
         if(now < *due)
@@ -1027,6 +1027,53 @@ std::function<void(const hipdnn_corpus_gen::SearchProgress&)>
         // One write, so the line is never split by another.
         std::cerr << line.str();
     };
+}
+
+/// Leaves the engines a run does not ask out of the plugins' load. A plugin answers one engine's
+/// applicability by evaluating every engine it registered, so the engines of @p engines that
+/// @p asked does not name go into HIPDNN_DISABLE_ENGINES (after the caller's own entries) and
+/// the plugins are reloaded: eager unloading releases them now that no handle holds them; lazy
+/// is the default. @p handle is then one made after the reload. False, having said why, when
+/// the reload fails or an asked engine is not registered after it.
+bool loadOnlyAskedEngines(hipdnnHandle_t& handle,
+                          const std::vector<std::pair<int64_t, std::string>>& engines,
+                          const std::vector<std::string>& asked)
+{
+    std::vector<std::string> loadedNames;
+    loadedNames.reserve(engines.size());
+    for(const auto& engine : engines)
+    {
+        loadedNames.push_back(engine.second);
+    }
+    const auto callerDisabled = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DISABLE_ENGINES", "");
+    const auto disabled = hipdnn_corpus_gen::disabledEngines(loadedNames, asked, callerDisabled);
+    if(disabled == callerDisabled)
+    {
+        return true;
+    }
+    hipdnnDestroy(handle);
+    handle = nullptr;
+    hipdnn_data_sdk::utilities::setEnv("HIPDNN_DISABLE_ENGINES", disabled.c_str());
+    if(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER) != HIPDNN_STATUS_SUCCESS
+       || hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_LAZY) != HIPDNN_STATUS_SUCCESS
+       || hipdnnCreate(&handle) != HIPDNN_STATUS_SUCCESS)
+    {
+        std::cerr << "Failed to reload the engine plugins with only the asked engines\n";
+        return false;
+    }
+    const auto reloaded = loadedEngines(handle);
+    for(const auto& name : asked)
+    {
+        if(std::none_of(
+               reloaded.begin(), reloaded.end(), [&](const auto& e) { return e.second == name; }))
+        {
+            std::cerr << "Engine '" << name
+                      << "' is not registered once the plugins are reloaded; is it "
+                         "listed in HIPDNN_DISABLE_ENGINES?\n";
+            return false;
+        }
+    }
+    return true;
 }
 
 /// Adds a hipDNN handle per search thread past the first to @p handles, @p threads in all with
@@ -1651,51 +1698,14 @@ int runGenerator(const std::vector<std::string>& args)
             options.alsoEngineIds.push_back(also->first);
         }
 
-        // A plugin answers one engine's applicability by evaluating every engine it
-        // registered, so leave the engines this run does not ask out of the load: name them
-        // in HIPDNN_DISABLE_ENGINES (keeping the caller's own entries) and reload the plugins.
-        // Eager unloading releases them now that no handle holds them; lazy is the default.
-        // A probe ranks every loaded engine, so it keeps them all.
-        std::vector<std::string> loadedNames;
-        loadedNames.reserve(engines.size());
-        for(const auto& engine : engines)
-        {
-            loadedNames.push_back(engine.second);
-        }
+        // Ask only the named engines. A probe ranks every loaded engine, so it keeps them all.
         std::vector<std::string> askedNames{resolvedEngine};
         askedNames.insert(
             askedNames.end(), options.alsoEngineNames.begin(), options.alsoEngineNames.end());
-        const auto callerDisabled
-            = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DISABLE_ENGINES", "");
-        const auto disabled
-            = hipdnn_corpus_gen::disabledEngines(loadedNames, askedNames, callerDisabled);
-        if(options.probe.empty() && disabled != callerDisabled)
+        if(options.probe.empty() && !loadOnlyAskedEngines(handle, engines, askedNames))
         {
-            hipdnnDestroy(handle);
-            handle = nullptr;
-            hipdnn_data_sdk::utilities::setEnv("HIPDNN_DISABLE_ENGINES", disabled.c_str());
-            if(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER) != HIPDNN_STATUS_SUCCESS
-               || hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_LAZY) != HIPDNN_STATUS_SUCCESS
-               || hipdnnCreate(&handle) != HIPDNN_STATUS_SUCCESS)
-            {
-                std::cerr << "Failed to reload the engine plugins with only the asked engines\n";
-                release();
-                return 1;
-            }
-            const auto reloaded = loadedEngines(handle);
-            for(const auto& name : askedNames)
-            {
-                if(std::none_of(reloaded.begin(), reloaded.end(), [&](const auto& e) {
-                       return e.second == name;
-                   }))
-                {
-                    std::cerr << "Engine '" << name
-                              << "' is not registered once the plugins are reloaded; is it "
-                                 "listed in HIPDNN_DISABLE_ENGINES?\n";
-                    release();
-                    return 1;
-                }
-            }
+            release();
+            return 1;
         }
     }
     else if(!options.alsoEngineNames.empty())
