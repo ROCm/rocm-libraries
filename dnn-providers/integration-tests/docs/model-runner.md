@@ -71,8 +71,10 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   start at the full tier's count. Run them with `--tier full --start S --count N`. The seed
   selects the walk and breaks ties in the pair step. The walk is robustness fuzzing over the
   model's values, not production coverage.
-- With `--generator shapes_at_base`, `--seed N` replaces the model's seed. The runner prints the
-  seed and its source on a `shapes seed:` line.
+- With `--generator settings_stepwise_near_base` (the default) or `shapes_at_base`, `--seed N`
+  replaces the model's seed. In `settings_stepwise_near_base` the seed breaks ties in the pair
+  step, so another seed gives another list that covers the same pairs. The runner prints the
+  seed and its source on a `settings seed:` or `shapes seed:` line.
 - `--shapes all|real|synthetic` selects the real-model cases of a `--tier` run. The default is
   `all`: every case, as without the option. `real` keeps only the real-model cases: with
   `shapes_at_base`, the shape group step alone (no value step, no pair step, no walk), and the

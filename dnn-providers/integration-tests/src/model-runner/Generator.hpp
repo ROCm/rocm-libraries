@@ -97,19 +97,22 @@ inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
 // settings. Rows with fewer changes come first, in a fixed scrambled order. Each listed row comes
 // out at every shape tier. The list skips the rows of the earlier steps. A shape tier case that
 // breaks a rule is left out. A group that applies only in some tiers makes its axes one setting in
-// those tiers and separate settings in the other tiers.
-std::unique_ptr<CaseGenerator>
-    makeSettingsStepwiseNearBaseGenerator(const Model& model, const Case& base, int maxChanges = 3);
+// those tiers and separate settings in the other tiers. The seed breaks ties between setting values
+// with equal numbers of open pairs, and between the open partners of the chosen value.
+std::unique_ptr<CaseGenerator> makeSettingsStepwiseNearBaseGenerator(const Model& model,
+                                                                     const Case& base,
+                                                                     int maxChanges,
+                                                                     std::uint64_t seed);
 
 // Random sampling with rule rejection. Case i depends only on (seed, i).
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed);
 
 // The generator named settings_stepwise_near_base, shapes_at_base, plan or random. `maxChanges`
-// applies to settings_stepwise_near_base only. `seed` applies to shapes_at_base only. Without
-// `seed`, shapes_at_base uses the model's seed. `shapes` selects the steps of shapes_at_base: Real
-// runs only the shape group step, Synthetic skips it, All runs every step. The other generators
-// have no real-model cases: Real gives them no case, the others ignore `shapes`. Throws
-// std::invalid_argument for another name.
+// applies to settings_stepwise_near_base only. `seed` applies to settings_stepwise_near_base
+// and shapes_at_base. Without `seed`, they use the model's seed. `shapes` selects the steps of
+// shapes_at_base: Real runs only the shape group step, Synthetic skips it, All runs every step.
+// The other generators have no real-model cases: Real gives them no case, the others ignore
+// `shapes`. Throws std::invalid_argument for another name.
 std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
                                              const Model& model,
                                              const Case& base,

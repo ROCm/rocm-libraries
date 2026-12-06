@@ -53,7 +53,8 @@ repeating it.
 - **Generator** — the algorithm that turns a position `i` into a case, chosen with
   `--generator <name>`. Four are available:
   - `settings_stepwise_near_base` (the default) — grows outward from the base, one tier at a time,
-    changing a bounded number of settings per case (`--max-changes 3|4`, default 3).
+    changing a bounded number of settings per case (`--max-changes 3|4`, default 3). A seed
+    breaks ties in its pair step: the model's seed, or `--seed N` on a tier run.
   - `shapes_at_base` — keeps every non-shape axis at the base and varies only the shape axes,
     under the tier's cost cap. The model needs `shape_axes` and a `cost:` block in `model.yaml`;
     of the shipped models, only `sdpa_bwd` has one. No tier holds its seeded walk: walk positions
@@ -66,7 +67,8 @@ repeating it.
   generators (`plan`, `settings_stepwise_near_base`, `shapes_at_base` and `random` all use it),
   so a tier/plan/stepwise/random run of the same model always produces the same cases. Fuzzing's
   `--seed` is a different, caller-chosen seed with its own semantics — see [Fuzzing](#fuzzing).
-  On a `shapes_at_base` tier run, `--seed N` replaces the model's seed and changes the cases.
+  On a `settings_stepwise_near_base` or `shapes_at_base` tier run, `--seed N` replaces the model's
+  seed and changes the cases.
 
 ## Quick start
 

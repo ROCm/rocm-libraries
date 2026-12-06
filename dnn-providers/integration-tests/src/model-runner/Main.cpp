@@ -75,8 +75,8 @@ struct Options
     bool ledgerDelta = false;
     bool fuzz = false;
     std::uint64_t seed = 0;
-    // The --seed of a shapes_at_base tier run.
-    std::optional<std::uint64_t> shapesSeed;
+    // The --seed of a tier run.
+    std::optional<std::uint64_t> tierSeed;
     std::string statePath;
     bool resume = false;
     mr::ShardSpec split;
@@ -112,8 +112,8 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--tier").help("quick, standard, comprehensive or full");
     parser.add_argument("--fuzz").flag().help("run fuzz cases: case i comes from (model, seed, i)");
     parser.add_argument("--seed").scan<'u', std::uint64_t>().help(
-        "fuzz seed; with --tier and --generator shapes_at_base, the shapes seed (default: the "
-        "model's seed)");
+        "fuzz seed; with --tier and --generator settings_stepwise_near_base or shapes_at_base, "
+        "the seed of the generator (default: the model's seed)");
     parser.add_argument("--data-mode")
         .default_value(std::string("normal"))
         .help("fuzz input data: normal or nan-inf");
@@ -326,14 +326,16 @@ std::optional<Options> parseOptions(int argc, char** argv)
         std::cerr << "--narrow needs --tier and --engine and does not take --fuzz or --list\n";
         return std::nullopt;
     }
-    const bool shapesSeed = parser.is_used("--seed") && !options.fuzz && !options.tier.empty()
-                            && options.generator == mr::SHAPES_AT_BASE;
-    if(shapesSeed)
+    const bool tierSeed
+        = parser.is_used("--seed") && !options.fuzz && !options.tier.empty()
+          && (options.generator.empty() || options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE
+              || options.generator == mr::SHAPES_AT_BASE);
+    if(tierSeed)
     {
-        options.shapesSeed = parser.get<std::uint64_t>("--seed");
+        options.tierSeed = parser.get<std::uint64_t>("--seed");
     }
     const bool fuzzOnlyUsed
-        = (parser.is_used("--seed") && !shapesSeed) || parser.is_used("--data-mode")
+        = (parser.is_used("--seed") && !tierSeed) || parser.is_used("--data-mode")
           || parser.is_used("--nan-inf-one-element") || parser.is_used("--state") || options.resume
           || parser.is_used("--split");
     if(!options.fuzz)
@@ -342,7 +344,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
         {
             std::cerr << "--seed, --data-mode, --nan-inf-one-element, --state, --resume and "
                          "--split need --fuzz; --seed also works with --tier and --generator "
-                         "shapes_at_base\n";
+                         "settings_stepwise_near_base or shapes_at_base\n";
             return std::nullopt;
         }
     }
@@ -464,7 +466,8 @@ int runBenchmark(const Options& options)
     }
     else if(options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE)
     {
-        generator = mr::makeSettingsStepwiseNearBaseGenerator(model, base, options.maxChanges);
+        generator = mr::makeSettingsStepwiseNearBaseGenerator(
+            model, base, options.maxChanges, model.seed);
     }
     else
     {
@@ -592,7 +595,7 @@ void forEachSelected(
     if(selection.start < generatedCount)
     {
         const std::unique_ptr<mr::CaseGenerator> generator = mr::makeGenerator(
-            options.generator, model, base, options.maxChanges, options.shapesSeed, options.shapes);
+            options.generator, model, base, options.maxChanges, options.tierSeed, options.shapes);
         mr::forEachGenerated(
             *generator,
             options.generator,
@@ -1024,7 +1027,7 @@ std::uint64_t silentTierStart(const Options& options,
         }
     } silence;
     const std::unique_ptr<mr::CaseGenerator> generator = mr::makeGenerator(
-        options.generator, model, base, options.maxChanges, options.shapesSeed, options.shapes);
+        options.generator, model, base, options.maxChanges, options.tierSeed, options.shapes);
     return mr::tierStart(*generator, model.tierCounts, tier);
 }
 
@@ -1047,10 +1050,12 @@ int run(const Options& options)
     const mr::Case base = loaded.baseCase(config.base());
     const mr::Model model
         = options.narrow ? narrowedModel(options, loaded, dir, base, pins) : loaded;
-    if(options.generator == mr::SHAPES_AT_BASE)
+    if(options.generator == mr::SHAPES_AT_BASE
+       || options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE)
     {
-        std::cerr << "shapes seed: " << options.shapesSeed.value_or(model.seed) << " ("
-                  << (options.shapesSeed ? "command line" : "model") << ")\n";
+        std::cerr << (options.generator == mr::SHAPES_AT_BASE ? "shapes seed: " : "settings seed: ")
+                  << options.tierSeed.value_or(model.seed) << " ("
+                  << (options.tierSeed ? "command line" : "model") << ")\n";
     }
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();

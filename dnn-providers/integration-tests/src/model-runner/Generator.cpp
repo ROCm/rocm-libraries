@@ -423,6 +423,7 @@ public:
     PocGenerator(const Model& model,
                  const Case& base,
                  int maxChanges,
+                 std::uint64_t seed,
                  std::size_t firstTier = 0,
                  std::size_t lastTier = TIER_NAMES.size() - 1)
         : _m(model)
@@ -430,6 +431,7 @@ public:
         , _builder(model, _base)
         , _noLocks(model.axes.size(), false)
         , _lastTier(lastTier)
+        , _seed(seed)
     {
         if(maxChanges < 1)
         {
@@ -861,19 +863,29 @@ private:
         }
     }
 
-    bool firstOpenPartner(std::size_t s, std::size_t u, std::size_t& t, std::size_t& w) const
+    bool seededOpenPartner(std::size_t s, std::size_t u, std::size_t& t, std::size_t& w) const
     {
-        for(t = 0; t < _values.size(); ++t)
+        bool found = false;
+        std::uint64_t bestKey = 0;
+        for(std::size_t p = 0; p < _values.size(); ++p)
         {
-            for(w = 0; t != s && w < _values[t].size(); ++w)
+            for(std::size_t q = 0; p != s && q < _values[p].size(); ++q)
             {
-                if(target(s, toInt(u), t, toInt(w)))
+                if(!target(s, toInt(u), p, toInt(q)))
                 {
-                    return true;
+                    continue;
+                }
+                const std::uint64_t key = splitMix64(_seed ^ pairIndex(s, toInt(u), p, toInt(q)));
+                if(!found || key < bestKey)
+                {
+                    found = true;
+                    bestKey = key;
+                    t = p;
+                    w = q;
                 }
             }
         }
-        return false;
+        return found;
     }
 
     std::vector<Assignment> pairAssignments(const SettingValue& a, const SettingValue& b) const
@@ -885,7 +897,8 @@ private:
     }
 
     // Seeds each row with the setting value that has the most open partners in the round, then its
-    // first open partner. Then it extends the row while the row stays within the change cap.
+    // open partner with the smallest seeded key. Then it extends the row while the row stays
+    // within the change cap.
     bool nextLowChangeRow(Case& row)
     {
         const Usage limit = TIER_USAGE[_tier];
@@ -894,13 +907,21 @@ private:
             std::size_t s = 0;
             std::size_t u = 0;
             std::uint32_t most = 0;
+            std::uint64_t bestKey = 0;
             for(std::size_t a = 0; a < _values.size(); ++a)
             {
                 for(std::size_t b = 0; b < _values[a].size(); ++b)
                 {
-                    if(_partners[feature(a, b)] > most)
+                    const std::uint32_t partners = _partners[feature(a, b)];
+                    if(partners < most || partners == 0)
                     {
-                        most = _partners[feature(a, b)];
+                        continue;
+                    }
+                    const std::uint64_t key = splitMix64(_seed ^ feature(a, b));
+                    if(partners > most || key < bestKey)
+                    {
+                        most = partners;
+                        bestKey = key;
                         s = a;
                         u = b;
                     }
@@ -916,7 +937,7 @@ private:
             }
             std::size_t t = 0;
             std::size_t w = 0;
-            if(!firstOpenPartner(s, u, t, w))
+            if(!seededOpenPartner(s, u, t, w))
             {
                 _partners[feature(s, u)] = 0;
                 continue;
@@ -1240,6 +1261,7 @@ private:
     std::vector<PocRow> _rows;
     std::size_t _tier = 0;
     std::size_t _lastTier;
+    std::uint64_t _seed;
     Step _step = Step::LowChange;
     std::size_t _block = 0;
     std::uint64_t _local = 0;
@@ -1264,14 +1286,15 @@ public:
     TieredPocGenerator(std::vector<std::unique_ptr<Model>> models,
                        const std::vector<std::size_t>& lastTiers,
                        const Case& base,
-                       int maxChanges)
+                       int maxChanges,
+                       std::uint64_t seed)
         : _models(std::move(models))
     {
         std::size_t first = 0;
         for(std::size_t i = 0; i < _models.size(); ++i)
         {
-            _parts.push_back(
-                std::make_unique<PocGenerator>(*_models[i], base, maxChanges, first, lastTiers[i]));
+            _parts.push_back(std::make_unique<PocGenerator>(
+                *_models[i], base, maxChanges, seed, first, lastTiers[i]));
             first = lastTiers[i] + 1;
         }
     }
@@ -1330,8 +1353,10 @@ std::unique_ptr<CaseGenerator>
     return std::make_unique<PlanGenerator>(model, base, pairs);
 }
 
-std::unique_ptr<CaseGenerator>
-    makeSettingsStepwiseNearBaseGenerator(const Model& model, const Case& base, int maxChanges)
+std::unique_ptr<CaseGenerator> makeSettingsStepwiseNearBaseGenerator(const Model& model,
+                                                                     const Case& base,
+                                                                     int maxChanges,
+                                                                     std::uint64_t seed)
 {
     std::vector<std::unique_ptr<Model>> models;
     std::vector<std::size_t> lastTiers;
@@ -1350,9 +1375,10 @@ std::unique_ptr<CaseGenerator>
     }
     if(!tiered)
     {
-        return std::make_unique<PocGenerator>(model, base, maxChanges);
+        return std::make_unique<PocGenerator>(model, base, maxChanges, seed);
     }
-    return std::make_unique<TieredPocGenerator>(std::move(models), lastTiers, base, maxChanges);
+    return std::make_unique<TieredPocGenerator>(
+        std::move(models), lastTiers, base, maxChanges, seed);
 }
 
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed)
@@ -1397,7 +1423,8 @@ std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
     }
     if(name == SETTINGS_STEPWISE_NEAR_BASE)
     {
-        return makeSettingsStepwiseNearBaseGenerator(model, base, maxChanges);
+        return makeSettingsStepwiseNearBaseGenerator(
+            model, base, maxChanges, seed.value_or(model.seed));
     }
     if(name == "random")
     {

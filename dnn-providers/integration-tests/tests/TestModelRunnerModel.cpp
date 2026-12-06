@@ -107,7 +107,7 @@ bindings:
   rows: "S * H"
 tiers: )MODEL"
            + tiers + R"MODEL(
-generation: {seed: 7, generator_version: 4}
+generation: {seed: 7, generator_version: 5}
 )MODEL";
 }
 
@@ -487,7 +487,8 @@ struct PocItem
 
 std::vector<PocItem> pocStream(const mr::Model& model, int maxChanges)
 {
-    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(), maxChanges);
+    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(
+        model, model.baseCase(), maxChanges, model.seed);
     std::vector<PocItem> out;
     mr::Case c;
     while(generator->next(c))
@@ -722,7 +723,8 @@ TEST(TestModelRunnerPoc, FirstRowStartsFromTheValueWithTheMostOpenPairs)
     // row starts from size_class=small and its first partner, the base data types. The row keeps
     // mask=absent, because a change of mask would change which axes are held.
     const mr::Model model = mr::parseModel(modelText(), "unit");
-    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(), 3);
+    auto generator
+        = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(), 3, model.seed);
     mr::Case c;
     ASSERT_TRUE(generator->next(c));
     const int mask = model.axisIndex("mask");
@@ -732,6 +734,230 @@ TEST(TestModelRunnerPoc, FirstRowStartsFromTheValueWithTheMostOpenPairs)
     EXPECT_EQ(c[static_cast<std::size_t>(mask)], 0) << mr::caseValues(model, c);
     EXPECT_EQ(c[static_cast<std::size_t>(maskKind)], mr::INACTIVE) << mr::caseValues(model, c);
     EXPECT_EQ(c[static_cast<std::size_t>(model.sizeClassAxis)], 0) << mr::caseValues(model, c);
+}
+
+namespace
+{
+
+std::vector<mr::Case> settingsCases(const mr::Model& model,
+                                    std::optional<std::uint64_t> seed,
+                                    std::size_t limit = 100000)
+{
+    auto generator
+        = mr::makeGenerator(mr::SETTINGS_STEPWISE_NEAR_BASE, model, model.baseCase(), 3, seed);
+    std::vector<mr::Case> out;
+    mr::Case c;
+    while(out.size() < limit && generator->next(c))
+    {
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::size_t coveredValuePairs(const std::vector<mr::Case>& cases)
+{
+    std::set<std::array<int, 4>> pairs;
+    for(const mr::Case& c : cases)
+    {
+        for(std::size_t a = 0; a < c.size(); ++a)
+        {
+            for(std::size_t b = a + 1; b < c.size(); ++b)
+            {
+                if(c[a] != mr::INACTIVE && c[b] != mr::INACTIVE)
+                {
+                    pairs.insert({static_cast<int>(a), c[a], static_cast<int>(b), c[b]});
+                }
+            }
+        }
+    }
+    return pairs.size();
+}
+
+// The cases of the tiers, without the list after the full tier.
+std::vector<mr::Case> tierCases(const mr::Model& model, std::optional<std::uint64_t> seed)
+{
+    auto generator
+        = mr::makeGenerator(mr::SETTINGS_STEPWISE_NEAR_BASE, model, model.baseCase(), 3, seed);
+    std::vector<mr::Case> out;
+    mr::Case c;
+    while(generator->next(c) && std::string(generator->phase()) != "listing")
+    {
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(TestModelRunnerPoc, TheSameSeedGivesTheSameListAndAnotherSeedChangesTheQuickTier)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_fwd"));
+    const std::size_t quick = static_cast<std::size_t>(model.tierCounts[0]);
+    const std::vector<mr::Case> one = settingsCases(model, 1U, quick);
+    ASSERT_EQ(one.size(), quick);
+    EXPECT_EQ(one, settingsCases(model, 1U, quick));
+    const std::vector<mr::Case> two = settingsCases(model, 2U, quick);
+    ASSERT_EQ(two.size(), quick);
+    EXPECT_NE(one, two);
+}
+
+TEST(TestModelRunnerPoc, EverySeedCoversTheSamePairsAsSeedZero)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const std::vector<mr::Case> zero = tierCases(model, 0U);
+    const std::size_t pairs = coveredValuePairs(zero);
+    EXPECT_GT(pairs, 40u);
+    bool anyDiffers = false;
+    for(const std::uint64_t seed : {1U, 2U, 3U, 11U, 12345U})
+    {
+        SCOPED_TRACE(seed);
+        const std::vector<mr::Case> cases = tierCases(model, seed);
+        EXPECT_EQ(coveredValuePairs(cases), pairs);
+        anyDiffers = anyDiffers || cases != zero;
+    }
+    EXPECT_TRUE(anyDiffers);
+}
+
+TEST(TestModelRunnerPoc, ATierRunHoldsThePositionsOfOneLongListForTheSameSeed)
+{
+    std::string text = modelText();
+    const std::string group = "{id: dtypes, axes: [dtype, dtype_out]}";
+    text.replace(
+        text.find(group), group.size(), "{id: dtypes, tiers: [quick], axes: [dtype, dtype_out]}");
+    const mr::Model model = mr::parseModel(text, "unit");
+    ASSERT_NE(mr::modelForTier(model, 0).settingAxes, mr::modelForTier(model, 1).settingAxes);
+    for(const std::uint64_t seed : {0U, 5U})
+    {
+        SCOPED_TRACE(seed);
+        const std::vector<mr::Case> longList = settingsCases(model, seed);
+        for(const std::size_t tier : {1U, 2U, 3U})
+        {
+            SCOPED_TRACE(mr::TIER_NAMES[tier]);
+            auto counter = mr::makeGenerator(
+                mr::SETTINGS_STEPWISE_NEAR_BASE, model, model.baseCase(), 3, seed);
+            const std::uint64_t start = mr::tierStart(*counter, model.tierCounts, tier);
+            ASSERT_GT(start, 0u);
+            const auto generator = mr::makeGenerator(
+                mr::SETTINGS_STEPWISE_NEAR_BASE, model, model.baseCase(), 3, seed);
+            std::vector<mr::Case> run;
+            std::ostringstream err;
+            mr::forEachGenerated(*generator,
+                                 "unit",
+                                 model.tierCounts,
+                                 tier,
+                                 mr::tierRange(model.tierCounts, mr::TIER_NAMES[tier], true, start),
+                                 {},
+                                 err,
+                                 [&](std::uint64_t, const mr::Case& c) {
+                                     run.push_back(c);
+                                     return true;
+                                 });
+            ASSERT_FALSE(run.empty());
+            ASSERT_LE(start + run.size(), longList.size());
+            for(std::size_t j = 0; j < run.size(); ++j)
+            {
+                EXPECT_EQ(run[j], longList[start + j]) << start << " " << j;
+            }
+        }
+    }
+}
+
+TEST(TestModelRunnerPoc, TheDefaultSeedIsTheModelSeedAndAnExplicitSeedReplacesIt)
+{
+    const mr::Model seven = mr::parseModel(modelText(), "unit");
+    ASSERT_EQ(seven.seed, 7u);
+    std::string text = modelText();
+    text.replace(text.find("{seed: 7,"), 9, "{seed: 8,");
+    const mr::Model eight = mr::parseModel(text, "unit");
+    ASSERT_EQ(eight.seed, 8u);
+    EXPECT_EQ(tierCases(seven, std::nullopt), tierCases(seven, 7U));
+    EXPECT_EQ(tierCases(seven, 8U), tierCases(eight, std::nullopt));
+    EXPECT_NE(tierCases(seven, std::nullopt), tierCases(eight, std::nullopt));
+}
+
+namespace
+{
+
+std::string twoSettingModelText()
+{
+    return R"MODEL(
+operation: Unit
+axes:
+  - id: a
+    base: a1
+    values: [{id: a1, usage: common}, {id: a2, usage: common}, {id: a3, usage: common}]
+  - id: b
+    base: b1
+    values: [{id: b1, usage: common}, {id: b2, usage: common}, {id: b3, usage: common}]
+tiers: {quick: 9, standard: 9, comprehensive: 9, full: 9}
+generation: {seed: 0, generator_version: 5}
+)MODEL";
+}
+
+std::vector<mr::Case> firstRowPerSeed(const mr::Model& model, std::uint64_t seeds)
+{
+    std::vector<mr::Case> rows;
+    for(std::uint64_t seed = 0; seed < seeds; ++seed)
+    {
+        const std::vector<mr::Case> cases = settingsCases(model, seed, 1);
+        EXPECT_EQ(cases.size(), 1u);
+        rows.push_back(cases.front());
+    }
+    return rows;
+}
+
+std::string tieredModelText()
+{
+    std::string text = modelText();
+    const std::string group = "{id: dtypes, axes: [dtype, dtype_out]}";
+    text.replace(
+        text.find(group), group.size(), "{id: dtypes, tiers: [quick], axes: [dtype, dtype_out]}");
+    return text;
+}
+
+} // namespace
+
+TEST(TestModelRunnerPoc, TheValueWithTheMostOpenPartnersIsChosenBySeedAmongEqualValues)
+{
+    const mr::Model model = mr::parseModel(twoSettingModelText(), "unit");
+    std::set<int> firstSettingValues;
+    for(const mr::Case& row : firstRowPerSeed(model, 40))
+    {
+        firstSettingValues.insert(row[0]);
+    }
+    EXPECT_GT(firstSettingValues.size(), 1u);
+}
+
+TEST(TestModelRunnerPoc, TheOpenPartnerOfTheChosenValueIsChosenBySeedAmongEqualPartners)
+{
+    const mr::Model model = mr::parseModel(twoSettingModelText(), "unit");
+    bool bothAwayFromFirstFound = false;
+    for(const mr::Case& row : firstRowPerSeed(model, 40))
+    {
+        bothAwayFromFirstFound = bothAwayFromFirstFound || (row[0] != 0 && row[1] != 0);
+    }
+    EXPECT_TRUE(bothAwayFromFirstFound);
+}
+
+TEST(TestModelRunnerPoc, LaterTiersOfATieredModelUseTheRunsSeed)
+{
+    const mr::Model model = mr::parseModel(tieredModelText(), "unit");
+    ASSERT_NE(mr::modelForTier(model, 0).settingAxes, mr::modelForTier(model, 1).settingAxes);
+    ASSERT_NE(model.seed, 5u);
+    const std::uint64_t start = model.tierCounts[0];
+    const std::vector<mr::Case> cases = settingsCases(model, 5U, start + 6);
+    ASSERT_EQ(cases.size(), start + 6);
+    const std::vector<mr::Case> expected = {
+        {2, 0, 0, -1, 1, 0, 0},
+        {0, 0, 1, 1, 1, 0, 0},
+        {2, 1, 1, 1, 1, 0, 0},
+        {2, 0, 0, -1, 0, 1, 0},
+        {1, 0, 1, 1, 1, 1, 0},
+        {2, 0, 1, 0, 1, 0, 0},
+    };
+    EXPECT_EQ(
+        std::vector<mr::Case>(cases.begin() + static_cast<std::ptrdiff_t>(start), cases.end()),
+        expected);
 }
 
 TEST(TestModelRunnerPoc, QuickOnlyGroupIsOneSettingInQuickAndSeparateSettingsLater)

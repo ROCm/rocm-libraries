@@ -174,7 +174,8 @@ std::vector<mr::Case>
 
 std::vector<mr::Case> allPocCases(const mr::Model& model)
 {
-    auto generator = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase());
+    auto generator
+        = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(), 3, model.seed);
     std::vector<mr::Case> out;
     mr::Case c;
     while(generator->next(c))
