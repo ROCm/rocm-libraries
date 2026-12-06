@@ -3150,6 +3150,47 @@ TEST(TestModelRunnerShapesGenerator, NarrowLimitKeepsEveryShapesCaseUnderIt)
     }
 }
 
+TEST(TestModelRunnerShapesGenerator, InstalledSdpaBwdCostIsScoresTimesSummedHeadSizes)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    EXPECT_EQ(model.costLimits,
+              (std::array<std::uint64_t, 4>{
+                  1140711424ULL, 8585740800ULL, 41399264920ULL, 549755813888ULL}));
+    mr::Case c = model.baseCase();
+    const auto set = [&](const char* axis, const char* value) {
+        const int v = valueOf(model, axis, value);
+        ASSERT_GE(v, 0) << axis << "=" << value;
+        c[static_cast<std::size_t>(model.axisIndex(axis))] = v;
+    };
+    set("batch_size", "b3");
+    set("q_heads", "h7");
+    set("seq_q", "many");
+    set("seq_kv", "many");
+    set("seq_q_vs_seq_kv", "shorter");
+    set("size_class", "s1024");
+    set("head_dim_qk", "d192");
+    set("head_dim_v", "d64");
+    EXPECT_EQ(mr::caseCost(model, c), std::int64_t{3} * 7 * 512 * 1024 * (192 + 64));
+}
+
+TEST(TestModelRunnerShapesGenerator, InstalledSdpaBwdQuickCasesFitTheQuickCostLimit)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const ShapesRun run = runShapes(model, model.baseCase());
+    std::size_t quick = 0;
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        if(run.tiers[p] == 0)
+        {
+            ++quick;
+            EXPECT_LE(static_cast<std::uint64_t>(mr::caseCost(model, run.cases[p])),
+                      model.costLimits[0])
+                << mr::caseValues(model, run.cases[p]);
+        }
+    }
+    EXPECT_GT(quick, 0u);
+}
+
 TEST(TestModelRunnerShapesGenerator, NarrowRuleThatKillsAGroupValueSkipsTheGroup)
 {
     const mr::Model model = groupsModel(groupsModelText());

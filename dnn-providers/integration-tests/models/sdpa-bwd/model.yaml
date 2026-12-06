@@ -407,10 +407,11 @@ shape_groups:
   file: shape_groups.yaml
   pair_with: {causal_mask: [absent, present], dtype_io: [bf16, fp16, fp32], size_class: [s1024, s8192]}
 
-# The cost of one case is the number of attention scores. Each tier has a largest cost.
+# The cost of one case is the number of attention scores times the summed head sizes. Each tier
+# has a largest cost.
 cost:
-  expression: "B * H_q * S_q * S_kv"
-  limits: {quick: 65536, standard: 81920000, comprehensive: 335544320, full: 536870912}
+  expression: "B * H_q * S_q * S_kv * (D_qk + D_v)"
+  limits: {quick: 1140711424, standard: 8585740800, comprehensive: 41399264920, full: 549755813888}
 
 rules:
   - id: D-REL-SEQ
