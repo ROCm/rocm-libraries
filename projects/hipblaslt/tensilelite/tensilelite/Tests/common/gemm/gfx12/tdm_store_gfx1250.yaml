@@ -955,3 +955,35 @@ BenchmarkProblems:
           - Exact: [255, 64, 2, 4096, 264, 264, 4096, 4096]
           - Exact: [256, 64, 1, 512]
           - Exact: [255, 64, 2, 512, 264, 264, 512, 512]
+  ########################################
+  # complex double at GlobalSplitU=-1 MultipleBuffer: the GSU>1 pass writes 16-byte partials, two
+  # 8-byte data_size units each, through the workspace TDM block, one TDM block in place of its
+  # cascade. The VALU kernel of one wave of the complex double group above; the K=1024 sizes on at
+  # most four tiles run GSU > 1.
+  ########################################
+  - - {OperationType: GEMM, DataType: z, DestDataType: z, ComputeDataType: z, TransposeA: false,
+      TransposeB: false, UseBeta: true, Batched: true}
+    - BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - ThreadTile:
+        - [2, 2]
+      - WorkGroup:
+        - [8, 4, 1]
+      - DepthU: [16]
+      - StaggerU: [0]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [-1]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
+      - GlobalReadVectorWidthA: [1]
+      - GlobalReadVectorWidthB: [1]
+      - 1LDSBuffer: [0]
+      - WorkGroupMapping: [1]
+      - WavefrontSize: [32]
+      - TDMStoreInst: [true]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [31, 15, 1, 1024]
+        - Exact: [16, 8, 2, 1024, 24, 24, 24, 1024]
