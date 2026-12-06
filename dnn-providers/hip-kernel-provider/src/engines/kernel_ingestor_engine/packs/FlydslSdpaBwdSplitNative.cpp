@@ -1323,9 +1323,7 @@ bool matchesQualifiedD256(const MatchContext& context,
     const bool isDq = schedule == D256Schedule::Dq;
     // These rectangles improve the split fallback only; they do not change hosted ranking.
     const bool bottomRight = isDq && gqa && heads == 32 && sq == 1024 && sk == 131072;
-    const bool topLeftRectangle = isDq && gqa
-                                  && ((heads == 32 && sq == 4097 && sk == 16385)
-                                      || (heads == 24 && sq == 6144 && sk == 24576));
+    const bool topLeftRectangle = isDq && gqa && heads == 24 && sq == 6144 && sk == 24576;
     const bool narrow
         = gqa && ((heads == 16 && (sq == 12288 || sq == 16385)) || (heads == 24 && sq == 16384));
     const bool square

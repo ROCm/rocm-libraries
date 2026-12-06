@@ -1127,7 +1127,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, WideD256DqRequiresTheMeasuredPackedContract)
     EXPECT_FALSE(matches(grouped));
     grouped.seqQ = 4097;
     grouped.seqKv = 16385;
-    EXPECT_TRUE(matches(grouped));
+    EXPECT_FALSE(matches(grouped));
     auto secondRectangle = grouped;
     secondRectangle.heads = 24;
     secondRectangle.seqQ = 6144;
