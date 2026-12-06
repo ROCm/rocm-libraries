@@ -24,9 +24,11 @@ _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 # The groups of a static GlobalSplitU MultipleBuffer kernel whose workspace keeps buffer_store, which TDMStoreInst takes
 # for the final-D store of its GSU == 1 path and of its PostGSU kernel.
 _WORKSPACE_ON_BUFFER_STORE_GROUPS = {("tdm_store_gfx1250.yaml", 22)}
-# The groups whose GSU>1 pass writes a workspace of another compute type than fp32, which the TDM block takes: every
-# kernel stores its workspace, MB, as one TDM block.
-_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23), ("tdm_store_gfx1250.yaml", 24), ("tdm_store_gfx1250.yaml", 25)}
+# The groups whose GSU>1 pass writes a workspace the TDM block takes beyond the fp32 MultipleBuffer kernel: int32,
+# complex float and complex double partials and the MB store of AdaptiveGemmGSUA. Every kernel that takes it stores
+# its workspace, MB, as one TDM block.
+_WORKSPACE_TDM_GROUPS = {("tdm_store_gfx1250.yaml", 23), ("tdm_store_gfx1250.yaml", 24), ("tdm_store_gfx1250.yaml", 25),
+                         ("tdm_store_gfx1250.yaml", 26)}
 # The groups of an AdaptiveGemmGSUA kernel, whose GSU>1 pass also holds the MBSK store: its slots keep buffer_store,
 # to SrdTD.
 _GSUA_GROUPS = {("tdm_store_gfx1250.yaml", 25)}
