@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "efe595ea-52e2-46e8-976c-8fe669c3a726",
-  "name": "hipkernel:Gfx1151WmmaAttention (gfx1201, 247 contribution(s))",
+  "id": "b7cc2c20-bb72-4feb-a002-c4d046f0a71e",
+  "name": "hipkernel:Gfx1151WmmaAttention (gfx1201, 297 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$gfx1151_wmma_attention.bias",
@@ -968,7 +968,7 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/39855c40ccce1009419b8431743b7f1fae7c595ce0f152bcce02079e911a35ef",
-    "codegen_revision": "generic-codegen-v1/18c8ff02bbee96821ababd2ac85357d89bbd20c67d0c397176df67ecc94ab779",
+    "codegen_revision": "generic-codegen-v1/6258eb0b253a4630d762e9d86b8005e0845bb0a4a9d61b927b5400cc64afaf25",
     "feature_semantics_revision": 1
   },
   "objective": "max",
@@ -979,6 +979,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "72efe4a310d1ff99ed5ce4f41368604d9f259ecfaaef8b053cb4830f9c39482d"
+    "hash": "11a1c4493478c5e4c91614f6dd30d800c46acbba4c04a4ca7a9dfcc03f318785"
   }
 }
