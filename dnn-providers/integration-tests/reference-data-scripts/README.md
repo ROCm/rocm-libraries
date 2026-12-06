@@ -427,8 +427,9 @@ Writes the batchnorm inference sweeps from the batchnorm inference test plan
 
 | File | Holds |
 |---|---|
-| `batchnorm_inference_plan.py` | axes, legality, shape catalog (S, L, M, H, X), level ceilings, activations, reference signatures, value domains, purpose rule, golden cases, trade-off register |
+| `batchnorm_inference_plan.py` | axes, legality, shape catalog (S, L, M, H, X), level ceilings, epilogues, reference signatures, value recipes and fill checks, purpose rule, regression pins, golden cases, trade-off register |
 | `generate_batchnorm_inference_bundles.py` | level rules, graph templates, sweep writer, report |
+| `bundle_generator_common.py` | helpers a per-op generator can share: placeholders, tensor templates, seeds, fill recipes, strides, case identity, sidecar text |
 
 From the `rocm-libraries/` repo root:
 
@@ -438,18 +439,20 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_batchnorm
   --report
 ```
 
-- It writes `{quick,standard,comprehensive,full}/BatchnormInference/Default` and
-  `{quick,standard,comprehensive,full}/BatchnormInferencePointwise/Default`,
-  each with `graph.template.json`, `sweep.json` and `support.json`. Nothing else
-  under the bundle directory changes.
+- It writes `BatchnormInference/Default`, `BatchnormInference/Alignment`,
+  `BatchnormInferencePointwise/Default` and `BatchnormInferencePointwise/Residual`
+  in each level that holds a case of them, each with `graph.template.json`,
+  `sweep.json` and `support.json`. Nothing else under the bundle directory changes.
 - It stops with exit code 2, writing nothing, when a plan item has no case or a
   case names a plan item the plan does not declare. It stops with an error when a
-  case breaks a frontend rule, exceeds its level ceiling or has a signature no
-  reference registers.
+  case breaks a frontend rule (a probe may break one the harness can reach),
+  exceeds its level ceiling, has a signature no reference registers (probes
+  excepted), or has a fill that never reaches its upper clip or lets a default
+  fp16 output reach 2.
 - It never creates a claim. A `support.json` keeps the claims of the case ids the
   generator writes whose `metadata.purpose` is not `probe`, and drops every other
   claim. Claims are harvested from a run with `scripts/harvest_support_claims.py`;
-  harvest the cases whose `metadata.purpose` is `claim` only.
+  harvest the cases whose `metadata.purpose` is `claim` or `regression` only.
 - `--report` prints the counts by level and topology, by purpose and size class,
   the largest case of each level, the cases the generator merged, the golden
   cases and the trade-off register.
@@ -459,9 +462,11 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_batchnorm
 `tests/test_generate_batchnorm_inference_bundles.py` (CTest
 `hipdnn_batchnorm_inference_bundle_generator_python_tests`, pytest) fails when
 the checked-in sweeps or sidecars differ from the generator output. It also checks
-determinism, the legality, reference signature and level ceiling of every case,
-the two-way traceability of `metadata.plan_items`, the case ids, and that no
-sidecar claims a probe.
+determinism, the legality, reference signature, level ceiling and fill of every
+case, the two-way traceability of `metadata.plan_items`, the case ids, the
+probe reasons, the order of the #16803 regression pair, the aligned cases'
+offsets, that the plan's count, model-shape, golden and register tables match
+the module, and that no sidecar claims a probe.
 
 ## `generate_conv_fwd_bundles.py`
 

@@ -661,6 +661,19 @@
             "linux"
           ]
         }
+      },
+      {
+        "cases": [
+          "m1_2d_i112x112_n8c64_bf16_yfp32_cl_relu",
+          "m1_2d_i112x112_n8c64_fp16_yfp32_cf_relu",
+          "m2_2d_i56x56_n8c256_bf16_yfp32_cl_relu",
+          "m2_2d_i56x56_n8c256_fp16_yfp32_cf_relu"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ]
+        }
       }
     ]
   },

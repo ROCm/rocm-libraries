@@ -5,9 +5,11 @@
 
 They check that the checked-in BatchnormInference and BatchnormInferencePointwise
 sweeps are what the generator writes, that the generator is deterministic, that
-every written case is legal, has a reference signature and fits its level, that
-plan items and cases map both ways, that case ids are unique and well formed,
-and that no sidecar claims a probe or a case id the sweep does not hold."""
+every written case is legal (or a probe of a rule a bundle can reach), has a
+reference signature unless it is a probe, fits its level and has a sound fill, that
+plan items and cases map both ways, that case ids are unique and well formed, that
+the tables of the plan document match the module, and that no sidecar claims a
+probe or a case id the sweep does not hold."""
 
 from __future__ import annotations
 
@@ -84,14 +86,18 @@ def test_checked_in_bundles_are_generated(files):
     assert on_disk == set(files), f"stale files: {sorted(on_disk - set(files))}"
 
 
-def test_every_level_and_topology_is_written(files):
+def test_every_topology_with_cases_is_written(result, files):
     dirs = {rel.parent for rel in files}
     expected = {
-        Path(level) / op / name
-        for level in P.LEVELS
-        for op, name in P.BUNDLE_DIR.values()
+        Path(level) / Path(*P.BUNDLE_DIR[item.case["topo"]])
+        for level, item in _items(result)
     }
     assert dirs == expected
+    for level in P.LEVELS:
+        for topo in ("plain", "fused"):
+            assert Path(level) / Path(*P.BUNDLE_DIR[topo]) in dirs, f"{level}/{topo}"
+    for topo in P.TOPOLOGIES:
+        assert any(i.case["topo"] == topo for _, i in _items(result)), topo
 
 
 # --------------------------------------------------------------------------
@@ -100,13 +106,80 @@ def test_every_level_and_topology_is_written(files):
 
 
 def test_every_case_is_legal(result):
+    """Only a probe may break a rule, and only one that the frontend does not check
+    when the harness deserialises the bundle (section 3)."""
     for level, item in _items(result):
-        assert P.legal(item.case) is None, f"{level}/{item.id}"
+        reason = P.legal(item.case)
+        if reason:
+            assert reason in P.BUNDLE_REACHABLE_RULES, f"{level}/{item.id}: {reason}"
+            assert P.purpose(item.case) == "probe", f"{level}/{item.id}"
 
 
-def test_every_case_has_a_reference_signature(result):
+def test_every_claimed_case_has_a_reference_signature(result):
     for level, item in _items(result):
-        assert P.signature(item.case) in P.SIGNATURES, f"{level}/{item.id}"
+        if P.purpose(item.case) != "probe":
+            assert P.signature(item.case) in P.SIGNATURES, f"{level}/{item.id}"
+
+
+def test_every_fill_is_sound(result):
+    """Every upper clip is reached and every default-fill fp16 output stays below
+    the magnitude where one fp16 step exceeds the tolerance (section 5)."""
+    for level, item in _items(result):
+        assert P.fill_problem(item.case) is None, f"{level}/{item.id}"
+
+
+def test_probe_reasons_name_plan_items_of_the_case(result):
+    for level, item in _items(result):
+        items = set(item.plan_items())
+        for reason in P.probe_reasons(item.case):
+            feature = reason.split()[0]
+            assert feature in items, f"{level}/{item.id}: {reason}"
+
+
+def test_quick_is_within_the_reviewed_size(result):
+    assert len(result["quick"]) <= 27
+
+
+def test_standard_holds_every_core_cell(result):
+    """The PR gate (quick + standard) holds every rank x layout x data type cell,
+    plain and fused (the quick-tier deviation, section 4.1)."""
+    have = {
+        (i.case["topo"], i.case["rank"], i.case["xl"], i.case["xt"])
+        for level in ("quick", "standard")
+        for i in result[level]
+        if i.case["ids"][0] == "S1"
+        and i.case["yt"] == i.case["xt"]
+        and i.case["pt"] == "float"
+        and i.case["np"] is None
+        and i.case["vals"] == "default"
+        and i.case["act"] in (None, "relu")
+        and i.case["align"] is None
+        and i.case["stats_rank"] == "full"
+    }
+    for topo in ("plain", "fused"):
+        for r in P.RANKS:
+            for lay, dt in P.PAIRS:
+                assert (topo, r, lay, dt) in have, (topo, r, lay, dt)
+
+
+def test_regression_pair_runs_in_order(files):
+    """#16803 needs the clamp case immediately before the lower-clip-only case."""
+    rel = Path("standard") / Path(*P.BUNDLE_DIR["fused"]) / G.SWEEP_MANIFEST_NAME
+    ids = [e["id"] for e in json.loads(files[rel])["cases"]]
+    i = ids.index("s5_2d_i16x16_n2c13_fp32_cf_clamp")
+    assert ids[i + 1] == "s5_2d_i16x16_n2c13_fp32_cf_relu_lo0p1"
+
+
+def test_aligned_cases_offset_by_their_declared_alignment(files):
+    for rel, cases in _sweeps(files):
+        if rel.parent.name != P.BUNDLE_DIR["aligned"][1]:
+            continue
+        for e in cases:
+            meta, align = e["metadata"], e["values"]["alignment"]
+            assert meta["format_version"] == 2, e["id"]
+            for entry in meta["start_offsets"]:
+                assert 1 <= entry["start_offset"] <= 255, e["id"]
+                assert entry["start_offset"] % align[str(entry["uid"])] == 0, e["id"]
 
 
 def test_every_case_has_a_known_value_regime(result):
@@ -177,6 +250,69 @@ def test_every_golden_item_names_one_case(result):
                 assert p not in golden, f"{p} names {golden[p]} and {item.id}"
                 golden[p] = item.id
     assert set(golden) == {p for p in P.PLAN_ITEMS if p.startswith("G")}
+
+
+# --------------------------------------------------------------------------
+# The plan document
+# --------------------------------------------------------------------------
+
+PLAN_DOC = SCRIPTS.parent / "docs" / "test-plans" / "batchnorm-inference.md"
+DOC_LEVEL = {
+    "quick": "quick",
+    "PR": "standard",
+    "nightly": "comprehensive",
+    "full": "full",
+}
+
+
+def _doc_rows(first_cell):
+    """Cells of the plan's table rows whose first cell matches ``first_cell``."""
+    rows = []
+    for line in PLAN_DOC.read_text(encoding="utf-8").splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if re.fullmatch(first_cell, cells[0]):
+                rows.append(cells)
+    return rows
+
+
+def _num(cell):
+    return int(cell.strip("*").replace(",", ""))
+
+
+def test_doc_case_counts_match_the_generator(result):
+    rows = {r[0]: r for r in _doc_rows("|".join(DOC_LEVEL)) if len(r) == 10}
+    assert set(rows) == set(DOC_LEVEL)
+    total = 0
+    for name, level in DOC_LEVEL.items():
+        items = result[level]
+        total += len(items)
+        topo = [sum(i.case["topo"] == t for i in items) for t in P.TOPOLOGIES]
+        purpose = [
+            sum(P.purpose(i.case) == p for i in items)
+            for p in ("claim", "probe", "regression")
+        ]
+        want = topo + [len(items), total] + purpose
+        assert [_num(c) for c in rows[name][1:]] == want, name
+
+
+def test_doc_model_shapes_match_the_module():
+    rows = {r[0]: r for r in _doc_rows(r"M\d+")}
+    assert set(rows) == set(P.M_SHAPES)
+    for mid, (n, c, sp, source) in P.M_SHAPES.items():
+        assert rows[mid][1] == source, mid
+        assert rows[mid][2].startswith(f"{n}, {c}, "), mid
+
+
+def test_doc_golden_levels_match_the_module():
+    rows = {r[0]: r for r in _doc_rows(r"G\d+")}
+    for gid, (level, c) in P.golden_cases().items():
+        assert DOC_LEVEL[rows[gid][-1]] == level, gid
+
+
+def test_doc_register_matches_the_module():
+    rows = {r[0]: r[1] for r in _doc_rows(r"T\d+")}
+    assert rows == P.TRADEOFFS
 
 
 # --------------------------------------------------------------------------

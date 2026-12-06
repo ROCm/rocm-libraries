@@ -98,11 +98,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -239,11 +240,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -380,11 +382,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -521,11 +525,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -674,11 +680,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -827,11 +834,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -980,11 +988,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -1133,11 +1143,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -1298,11 +1310,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -1463,11 +1476,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -1628,11 +1642,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -1793,11 +1809,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L1",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -1934,12 +1952,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2076,12 +2095,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2218,12 +2238,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2360,12 +2382,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2514,12 +2538,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2668,12 +2693,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2822,12 +2848,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -2976,12 +3004,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -3142,12 +3172,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -3308,12 +3339,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -3474,12 +3506,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -3640,12 +3674,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L4",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -3782,12 +3818,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -3924,12 +3961,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4066,12 +4104,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4208,12 +4248,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4362,12 +4404,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4516,12 +4559,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4670,12 +4714,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4824,12 +4870,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -4990,12 +5038,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -5156,12 +5205,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -5322,12 +5372,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -5488,12 +5540,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L5",
           "F3",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -5630,12 +5684,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -5772,12 +5827,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -5914,12 +5970,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -6056,12 +6114,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -6210,12 +6270,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -6364,12 +6425,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -6518,12 +6580,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -6672,12 +6736,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -6838,12 +6904,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -7004,12 +7071,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -7170,12 +7238,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -7336,12 +7406,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "L6",
           "F4",
+          "F7",
+          "F13",
           "F14"
         ],
         "purpose": "claim",
@@ -7490,11 +7562,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M1"
+          "M1",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -7508,14 +7581,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 2145566028
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1943113118
           },
           "4": {
@@ -7643,11 +7716,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M1"
+          "M1",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -7796,11 +7870,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M1"
+          "M1",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -7814,14 +7890,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 1894754269
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1200730749
           },
           "4": {
@@ -7949,11 +8025,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M1"
+          "M1",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -8102,7 +8180,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -8255,11 +8333,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M2"
+          "M2",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -8408,11 +8487,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M2"
+          "M2",
+          "F7"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -8561,11 +8641,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M2"
+          "M2",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -8714,7 +8796,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -8867,11 +8949,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M3"
+          "M3",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -8885,14 +8968,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 774966632
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1259960150
           },
           "4": {
@@ -9020,11 +9103,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M3"
+          "M3",
+          "F7"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -9173,11 +9257,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M3"
+          "M3",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -9191,14 +9277,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 737210630
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1093727127
           },
           "4": {
@@ -9326,11 +9412,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M4"
+          "M4",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -9344,14 +9431,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 1328109635
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 869836435
           },
           "4": {
@@ -9479,11 +9566,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M4"
+          "M4",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -9632,11 +9720,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M4"
+          "M4",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -9650,14 +9740,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 856474093
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1772942395
           },
           "4": {
@@ -9785,11 +9875,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M4"
+          "M4",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -9950,7 +10042,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -10115,11 +10207,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M5"
+          "M5",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -10280,11 +10373,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M5"
+          "M5",
+          "F7"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -10445,11 +10539,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M5"
+          "M5",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -10610,7 +10706,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -10775,11 +10871,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M6"
+          "M6",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -10793,14 +10890,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 772912769
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1135892885
           },
           "4": {
@@ -10940,11 +11037,12 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M6"
+          "M6",
+          "F7"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -11105,11 +11203,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
-          "M6"
+          "M6",
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "M",
@@ -11123,14 +11223,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 62319524
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1150036461
           },
           "4": {
@@ -11147,6 +11247,504 @@
           }
         },
         "notes": "I3D batchnorm"
+      }
+    },
+    {
+      "id": "m13_3d_i8x112x112_n1c16_fp32_cf",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              8,
+              112,
+              112
+            ],
+            "strides": [
+              1605632,
+              100352,
+              12544,
+              112,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              8,
+              112,
+              112
+            ],
+            "strides": [
+              1605632,
+              100352,
+              12544,
+              112,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "M13"
+        ],
+        "purpose": "claim",
+        "size_class": "M",
+        "seed": 1949371137,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 724088957
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1974149096
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1617880909
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 964691831
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1887184540
+          }
+        },
+        "notes": "C3D and I3D stem batchnorm at batch 1"
+      }
+    },
+    {
+      "id": "m13_3d_i8x112x112_n1c16_fp16_cl",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              8,
+              112,
+              112
+            ],
+            "strides": [
+              1605632,
+              1,
+              200704,
+              1792,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              8,
+              112,
+              112
+            ],
+            "strides": [
+              1605632,
+              1,
+              200704,
+              1792,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "M13",
+          "F7",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "M",
+        "seed": 56074681,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1978302091
+          },
+          "2": {
+            "kind": "free",
+            "lo": -0.5,
+            "hi": 0.5,
+            "seed": 2075409260
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.25,
+            "seed": 258452898
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 214894607
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 199840933
+          }
+        },
+        "notes": "C3D and I3D stem batchnorm at batch 1"
+      }
+    },
+    {
+      "id": "m13_3d_i8x112x112_n1c16_bf16_cf",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              8,
+              112,
+              112
+            ],
+            "strides": [
+              1605632,
+              100352,
+              12544,
+              112,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              8,
+              112,
+              112
+            ],
+            "strides": [
+              1605632,
+              100352,
+              12544,
+              112,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "M13",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "M",
+        "seed": 677918556,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1781587682
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1325117843
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 102498341
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1995865422
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1148411458
+          }
+        },
+        "notes": "C3D and I3D stem batchnorm at batch 1"
       }
     },
     {
@@ -11258,7 +11856,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -11411,12 +12009,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X1",
-          "F2"
+          "F2",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -11430,14 +12029,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 1234325667
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1186781409
           },
           "4": {
@@ -11564,12 +12163,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X1",
-          "F2"
+          "F2",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -11717,7 +12317,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -11871,13 +12471,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X2",
           "F2",
-          "F7"
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -11891,14 +12492,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 1329578354
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1388041459
           },
           "4": {
@@ -12025,13 +12626,14 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X2",
           "F2",
-          "F7"
+          "F7",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -12167,7 +12769,7 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
@@ -12308,12 +12910,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X4",
-          "F4"
+          "F4",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -12327,14 +12930,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 288373402
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 2035817161
           },
           "4": {
@@ -12449,12 +13052,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X4",
-          "F4"
+          "F4",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -12602,12 +13206,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X3",
-          "F11"
+          "F11",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -12621,14 +13226,14 @@
           },
           "2": {
             "kind": "free",
-            "lo": -1.0,
-            "hi": 1.0,
+            "lo": -0.5,
+            "hi": 0.5,
             "seed": 244703469
           },
           "3": {
             "kind": "free",
             "lo": 0.5,
-            "hi": 1.5,
+            "hi": 1.25,
             "seed": 1226693082
           },
           "4": {
@@ -12645,6 +13250,161 @@
           }
         },
         "minimum_vram_mb": 16385
+      }
+    },
+    {
+      "id": "x5_2d_i4000x4000_n3c45_fp16_cf",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              3,
+              45,
+              4000,
+              4000
+            ],
+            "strides": [
+              720000000,
+              16000000,
+              4000,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              3,
+              45,
+              4000,
+              4000
+            ],
+            "strides": [
+              720000000,
+              16000000,
+              4000,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "X5",
+          "F11",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "X",
+        "seed": 5277829,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2111259902
+          },
+          "2": {
+            "kind": "free",
+            "lo": -0.5,
+            "hi": 0.5,
+            "seed": 838335284
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.25,
+            "seed": 415615801
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 711360519
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 423543149
+          }
+        },
+        "minimum_vram_mb": 16480
       }
     },
     {
@@ -12756,12 +13516,13 @@
       "metadata": {
         "format_version": 1,
         "generator": "generate_batchnorm_inference_bundles.py",
-        "generator_version": "1",
+        "generator_version": "2",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "BatchnormInference",
         "plan_items": [
           "X3",
-          "F11"
+          "F11",
+          "F13"
         ],
         "purpose": "claim",
         "size_class": "X",
@@ -12799,6 +13560,314 @@
           }
         },
         "minimum_vram_mb": 16385
+      }
+    },
+    {
+      "id": "x5_2d_i4000x4000_n3c45_bf16_cf",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              3,
+              45,
+              4000,
+              4000
+            ],
+            "strides": [
+              720000000,
+              16000000,
+              4000,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              3,
+              45,
+              4000,
+              4000
+            ],
+            "strides": [
+              720000000,
+              16000000,
+              4000,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              45,
+              1,
+              1
+            ],
+            "strides": [
+              45,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "X5",
+          "F11",
+          "F13"
+        ],
+        "purpose": "claim",
+        "size_class": "X",
+        "seed": 833940058,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 8409824
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1480371385
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1038861310
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1712296
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 62022966
+          }
+        },
+        "minimum_vram_mb": 16480
+      }
+    },
+    {
+      "id": "x6_2d_i4501x4501_n1c2_fp32_cf",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              2,
+              4501,
+              4501
+            ],
+            "strides": [
+              40518002,
+              20259001,
+              4501,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              2,
+              4501,
+              4501
+            ],
+            "strides": [
+              40518002,
+              20259001,
+              4501,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              2,
+              1,
+              1
+            ],
+            "strides": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              2,
+              1,
+              1
+            ],
+            "strides": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              2,
+              1,
+              1
+            ],
+            "strides": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              2,
+              1,
+              1
+            ],
+            "strides": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "X6",
+          "F4"
+        ],
+        "purpose": "claim",
+        "size_class": "X",
+        "seed": 1201230944,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2007185687
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1758270825
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1546413299
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 236581317
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 132449498
+          }
+        }
       }
     }
   ]

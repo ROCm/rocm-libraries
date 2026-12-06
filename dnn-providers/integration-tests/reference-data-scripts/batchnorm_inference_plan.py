@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Declarations of the batchnorm inference test plan.
 
-Axes, legality, the shape catalog (S, L, M, H, X), ceilings, ReLU variants,
+Axes, legality, the shape catalog (S, L, M, H, X), ceilings, epilogues,
 value recipes and case purposes of ``docs/test-plans/batchnorm-inference.md``.
 The bundle generator (``generate_batchnorm_inference_bundles.py``) reads this
 module, as a future exhaustive tool will (section 7); nothing here writes files.
@@ -14,9 +14,9 @@ rank 2 in the plan (``[N, C]``) is ``rank == 0`` here and rank 6 is ``rank == 4`
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
+from collections import namedtuple
+
+import bundle_generator_common as common
 
 LEVELS = ("quick", "standard", "comprehensive", "full")  # bundle directory names
 
@@ -24,6 +24,7 @@ RANKS = (1, 2, 3)  # core spatial ranks; 0 and 4 are probes (F1)
 LAYOUTS = ("cf", "cl")  # channels-first, channels-last
 CORE_DTYPES = ("float", "half", "bfloat16")
 HALF_DTYPES = ("half", "bfloat16")
+# The level rules rotate over these by index, so their order is part of the case set.
 PAIRS = tuple((lay, dt) for lay in LAYOUTS for dt in CORE_DTYPES)
 UPAIRS = tuple((lay, dt) for lay in LAYOUTS for dt in HALF_DTYPES)
 
@@ -49,37 +50,44 @@ SIGNATURES = (
     ("bfloat16", "bfloat16", "bfloat16", "bfloat16", "bfloat16"),
 )
 
-TOPOLOGIES = ("plain", "relu")
+# plain: batchnorm. fused: batchnorm -> one pointwise node. residual: batchnorm -> add
+# -> relu_fwd. aligned: the plain graph with tensors placed past an aligned address.
+TOPOLOGIES = ("plain", "fused", "residual", "aligned")
 BUNDLE_DIR = {
     "plain": ("BatchnormInference", "Default"),
-    "relu": ("BatchnormInferencePointwise", "Default"),
+    "fused": ("BatchnormInferencePointwise", "Default"),
+    "residual": ("BatchnormInferencePointwise", "Residual"),
+    "aligned": ("BatchnormInference", "Alignment"),
 }
 
-# relu_fwd fields (lower clip, lower clip slope, upper clip). 0.1 and 0.01 are written
-# as their float32 values, as the captured bundles stored them.
+# Epilogues of the fused graph: pointwise mode, relu_fwd fields (lower clip, lower clip
+# slope, upper clip) and role. 0.1 and 0.01 are written as their float32 values, as the
+# captured bundles stored them. Roles: "rotate", the claimed ReLU variants the level rules
+# rotate through; "pinned", a claim at fixed placements; "edge", a ReLU variant at the
+# probe placements; "declined", an epilogue no engine runs (a probe).
+Act = namedtuple("Act", "op lo slope hi role")
 F32_0P1 = 0.10000000149011612
 F32_0P01 = 0.009999999776482582
 ACTS = {
-    "relu": (None, None, None),
-    "relu_lo0": (0.0, None, None),
-    "relu6": (None, None, 6.0),
-    "clamp": (F32_0P1, None, 0.5),
-    "relu_slope0": (None, 0.0, None),
-    "relu_lo0p1": (F32_0P1, None, None),
-    "leaky": (None, F32_0P01, None),
+    "relu": Act("relu_fwd", None, None, None, "rotate"),
+    "relu_lo0": Act("relu_fwd", 0.0, None, None, "rotate"),
+    "relu6": Act("relu_fwd", None, None, 6.0, "rotate"),
+    "clamp": Act("relu_fwd", F32_0P1, None, 0.5, "rotate"),
+    "relu_slope0": Act("relu_fwd", None, 0.0, None, "pinned"),
+    "relu_lo0p1": Act("relu_fwd", F32_0P1, None, None, "edge"),
+    "leaky": Act("relu_fwd", None, F32_0P01, None, "declined"),
+    "identity": Act("identity", None, None, None, "pinned"),
+    "sigmoid": Act("sigmoid_fwd", None, None, None, "declined"),
+    "tanh": Act("tanh_fwd", None, None, None, "declined"),
+    "swish": Act("swish_fwd", None, None, None, "declined"),
+    "gelu_tanh": Act("gelu_approx_tanh_fwd", None, None, None, "declined"),
 }
-CLAIM_ACTS = (
-    "relu",
-    "relu_lo0",
-    "relu6",
-    "clamp",
-)  # the generator rotates them by position
-CLIPS = ("relu_lo0", "relu6", "clamp")  # F20 claimed clips
-PROBE_ACTS = (
-    "relu_lo0p1",
-    "leaky",
-)  # F20 variants at the probe placements (section 4.2)
-DECLINED_ACTS = ("leaky",)  # F20 variants no engine runs
+CLAIM_ACTS = tuple(a for a, v in ACTS.items() if v.role == "rotate")
+CLIPS = tuple(a for a in CLAIM_ACTS if (ACTS[a].lo, ACTS[a].hi) != (None, None))
+RELU_ACTS = tuple(a for a, v in ACTS.items() if v.op == "relu_fwd")
+PROBE_ACTS = tuple(a for a in RELU_ACTS if ACTS[a].role in ("edge", "declined"))
+DECLINED_ACTS = tuple(a for a, v in ACTS.items() if v.role == "declined")
+EPILOGUES = tuple(a for a, v in ACTS.items() if v.op != "relu_fwd")
 
 # Elements of x per case, by level (section 3). None: no ceiling.
 CEILINGS = {
@@ -92,11 +100,31 @@ CEILINGS = {
 # F9 non-packed strides: padding added to one dim's extent before the next-slower
 # stride is computed. np_row pads the fastest dim (rows of channels-first, the
 # channel vector of channels-last); np_chan pads the outermost spatial dim, which
-# pads the channel stride of channels-first and the batch stride of channels-last.
+# pads the channel stride of channels-first and the batch stride of channels-last;
+# np_batch pads C, so a channels-first x is a channel slice of a wider tensor.
+# np_overlap gives x the strides 2 and 3 on its two fastest dims, so elements
+# overlap; it applies to x only, as an overlapping output has no defined result.
 NONPACKED = ("np_row", "np_chan")
-NP_PAD = {"np_row": 3, "np_chan": 1}
+NP_PAD = {"np_row": 3, "np_chan": 1, "np_batch": 16}
+X_ONLY_NP = ("np_overlap",)
 
-VALUE_REGIMES = ("default", "constant", "zero_scale", "tinyvar", "large", "cancel")
+# Statistic and affine shapes other than [1, C, 1...] (F12, F24): rank 2 for all four,
+# for scale and bias only, or for mean and inv_variance only; per activation is
+# [1, C, spatial...] for all four, which the frontend rejects (R6).
+STATS_RANKS = ("full", "2", "2a", "2s", "act")
+STATS_TOKEN = {"2": "stat2d", "2a": "aff2d", "2s": "mv2d", "act": "statact"}
+AFFINE_ROLES = ("scale", "bias")
+STAT_ONLY_ROLES = ("mean", "inv_variance")
+
+VALUE_REGIMES = (
+    "default",
+    "constant",
+    "zero_scale",
+    "tinyvar",
+    "large",
+    "cancel",
+    "midvar",
+)
 VALUE_TOKEN = {
     "default": "",
     "constant": "const",
@@ -104,6 +132,7 @@ VALUE_TOKEN = {
     "tinyvar": "tinyvar",
     "large": "large",
     "cancel": "cancel",
+    "midvar": "midvar",
 }
 
 DEFAULTS = dict(
@@ -111,13 +140,17 @@ DEFAULTS = dict(
     xl="cf",  # x layout
     yl=None,  # y layout; None: same as x (F8 otherwise)
     xt="float",  # x and io type
-    yt=None,  # y type (F14 upcast); None: same as x
+    yt=None,  # y type (F14); None: same as x
     pt="float",  # statistic and affine type (F15)
+    pt_roles="all",  # tensors that take pt: "all", "affine" (scale, bias) or "stats"
     comp="float",  # batchnorm node compute type (F16)
     inter_t="float",  # fused virtual y type (F21)
-    np=None,  # F9 non-packed kind, on x and y
-    stats_rank="full",  # "full", or "2" for [1, C] statistics (F12)
-    act=None,  # ReLU variant of the fused graph
+    yv=True,  # fused y virtual; False makes it a graph output too (F23)
+    np=None,  # F9 non-packed kind, on x and y (x only for X_ONLY_NP)
+    np_stats=False,  # F9: mean and inv_variance at stride 2
+    stats_rank="full",  # F12 and F24, one of STATS_RANKS
+    align=None,  # F10: declared alignment and start offset of x and y, in bytes
+    act=None,  # epilogue of the fused and residual graphs
     vals="default",  # F17 value regime
 )
 
@@ -135,14 +168,23 @@ def finalize(c):
         c["yl"] = c["xl"]
     if c["yt"] is None:
         c["yt"] = c["xt"]
-    if c["topo"] == "relu" and c["act"] is None:
+    if c["align"] is not None and c["topo"] == "plain":
+        c["topo"] = "aligned"
+    if c["topo"] in ("fused", "residual") and c["act"] is None:
         c["act"] = "relu"
-    if c["topo"] == "plain":
+    if c["topo"] in ("plain", "aligned"):
         c["act"] = None
         c["inter_t"] = "float"
+        c["yv"] = True
+    if c["pt"] == "float":
+        c["pt_roles"] = "all"
     if c["rank"] == 0:
         c["xl"] = c["yl"] = "cf"  # [N, C] has one layout
     return c
+
+
+def is_fused(c):
+    return c["topo"] in ("fused", "residual")
 
 
 # --------------------------------------------------------------------------
@@ -154,37 +196,60 @@ def x_dims(c):
     return [c["n"], c["c"], *c["sp"]]
 
 
-def stat_dims(c):
-    if c["stats_rank"] == "2":
+def stat_dims(c, role):
+    sr = c["stats_rank"]
+    if sr == "act":
+        return [1, c["c"], *c["sp"]]
+    if (
+        sr == "2"
+        or (sr == "2a" and role in AFFINE_ROLES)
+        or (sr == "2s" and role in STAT_ONLY_ROLES)
+    ):
         return [1, c["c"]]
     return [1, c["c"]] + [1] * c["rank"]
 
 
 def strides(dims, layout, np=None):
     """Strides of ``dims`` (N, C, spatial...) channels-first ('cf') or channels-last
-    ('cl'), packed unless ``np`` names a padding of section 2.2 (F9)."""
+    ('cl'), packed unless ``np`` names a stride kind of section 2.2 (F9)."""
     r = len(dims) - 2
-    spatial = list(range(r + 1, 1, -1))  # fastest first
-    order = spatial + [1, 0] if layout == "cf" else [1] + spatial + [0]
+    if np == "np_overlap":
+        st = common.strides(dims, layout)
+        spatial = list(range(r + 1, 1, -1))
+        order = spatial + [1, 0] if layout == "cf" else [1] + spatial + [0]
+        st[order[0]], st[order[1]] = 2, 3
+        span = 1 + (dims[order[0]] - 1) * 2 + (dims[order[1]] - 1) * 3
+        for dim in order[2:]:
+            st[dim] = span
+            span *= dims[dim]
+        return st
     pad = [0] * len(dims)
     if np == "np_row":
-        pad[order[0]] = NP_PAD[np]
+        pad[r + 1 if layout == "cf" else 1] = NP_PAD[np]
     elif np == "np_chan" and r:
         pad[2] = NP_PAD[np]
-    st = [0] * len(dims)
-    acc = 1
-    for dim in order:
-        st[dim] = acc
-        acc *= dims[dim] + pad[dim]
+    elif np == "np_batch":
+        pad[1] = NP_PAD[np]
+    return common.strides(dims, layout, pad)
+
+
+def stat_strides(c, role):
+    st = strides(stat_dims(c, role), "cf")
+    if c["np_stats"] and role in STAT_ONLY_ROLES:
+        st = [s * 2 for s in st]
     return st
 
 
-def stat_strides(c):
-    return strides(stat_dims(c), "cf")
+def role_type(c, role):
+    """Data type of a statistic or affine tensor."""
+    if c["pt_roles"] == "affine" and role not in AFFINE_ROLES:
+        return "float"
+    if c["pt_roles"] == "stats" and role not in STAT_ONLY_ROLES:
+        return "float"
+    return c["pt"]
 
 
-def numel(dims):
-    return math.prod(dims)
+numel = common.numel
 
 
 def elements(c):
@@ -194,8 +259,9 @@ def elements(c):
 def tensor_bytes(c):
     """Bytes of x and y as allocated (padded strides included)."""
     xd = x_dims(c)
+    ynp = None if c["np"] in X_ONLY_NP else c["np"]
     span = 1 + sum((d - 1) * s for d, s in zip(xd, strides(xd, c["xl"], c["np"])))
-    yspan = 1 + sum((d - 1) * s for d, s in zip(xd, strides(xd, c["yl"], c["np"])))
+    yspan = 1 + sum((d - 1) * s for d, s in zip(xd, strides(xd, c["yl"], ynp)))
     return span * BYTES[c["xt"]] + yspan * BYTES[c["yt"]]
 
 
@@ -208,22 +274,32 @@ def fits(c, level):
 # Legality (BatchnormInferenceNode::pre_validate_node)
 # --------------------------------------------------------------------------
 
+# Rules the frontend's validate() enforces but a serialized bundle never meets: the
+# harness deserializes the graph without validating it (section 2.6), so a probe that
+# breaks one of these reaches the engines, which must decline it.
+BUNDLE_REACHABLE_RULES = ("R6 per-activation statistic shape",)
+
 
 def legal(c):
     """None if the frontend accepts the graph, else the rule it breaks (section 2.7)."""
     xd = x_dims(c)
     if len(xd) < 2:
         return "R2 x has fewer than 2 dims"
-    sd = stat_dims(c)
-    if len(sd) < 2:
-        return "R3 statistic with fewer than 2 dims"
-    if sd[0] != 1 or sd[1] != c["c"] or any(d != 1 for d in sd[2:]):
-        return "R4-R6 statistic shape"
+    for role in AFFINE_ROLES + STAT_ONLY_ROLES:
+        sd = stat_dims(c, role)
+        if len(sd) < 2:
+            return "R3 statistic with fewer than 2 dims"
+        if sd[0] != 1 or sd[1] != c["c"]:
+            return "R4-R5 statistic shape"
+        if any(d != 1 for d in sd[2:]):
+            return "R6 per-activation statistic shape"
     if min(xd) < 1:
         return "empty dim"
-    if c["topo"] == "relu" and c["act"] not in ACTS:
-        return f"unknown ReLU variant {c['act']}"
-    if c["topo"] == "plain" and c["act"] is not None:
+    if is_fused(c) and c["act"] not in ACTS:
+        return f"unknown epilogue {c['act']}"
+    if c["topo"] == "residual" and ACTS[c["act"]].op != "relu_fwd":
+        return "the residual graph ends in relu_fwd"
+    if not is_fused(c) and c["act"] is not None:
         return "activation on the plain graph"
     for t in (c["xt"], c["yt"], c["pt"], c["comp"], c["inter_t"]):
         if t not in CORE_DTYPES:
@@ -232,39 +308,111 @@ def legal(c):
 
 
 def signature(c):
-    return (c["xt"], c["pt"], c["pt"], c["yt"], c["comp"])
+    return (
+        c["xt"],
+        role_type(c, "scale"),
+        role_type(c, "mean"),
+        c["yt"],
+        c["comp"],
+    )
 
 
 # --------------------------------------------------------------------------
-# Purpose (section 4.2)
+# Plan axes (section 2). One row per feature a case can carry beyond its shape:
+# (feature, applies to the case, probe reason or None). The generator derives the
+# case's plan items from the rows that apply and its probe reasons from their
+# reasons; a case with any reason is a probe.
 # --------------------------------------------------------------------------
+
+
+def _act_feature(c):
+    return "F20" if ACTS[c["act"]].op == "relu_fwd" else "F22"
+
+
+AXES = (
+    (
+        "F1",
+        lambda c: c["rank"] not in RANKS,
+        lambda c: "F1 rank 2" if c["rank"] == 0 else "F1 rank 6",
+    ),
+    ("F7", lambda c: "cl" in (c["xl"], c["yl"]), None),
+    ("F8", lambda c: c["xl"] != c["yl"], lambda c: "F8 mixed layouts"),
+    (
+        "F9",
+        lambda c: bool(c["np"]) or c["np_stats"],
+        lambda c: "F9 non-packed strides ("
+        + ", ".join(
+            ([c["np"]] if c["np"] else []) + (["np_stats"] if c["np_stats"] else [])
+        )
+        + ")",
+    ),
+    (
+        "F10",
+        lambda c: c["align"] is not None,
+        lambda c: f"F10 declared alignment {c['align']} below 16",
+    ),
+    (
+        "F12",
+        lambda c: c["stats_rank"] in ("2", "2a", "2s"),
+        lambda c: "F12 statistic rank below x rank",
+    ),
+    ("F13", lambda c: c["xt"] != "float", None),
+    (
+        "F14",
+        lambda c: c["yt"] != c["xt"],
+        lambda c: None if c["yt"] == "float" else "F14 downcast or cross-type output",
+    ),
+    ("F15", lambda c: c["pt"] != "float", lambda c: "F15 statistics in the io type"),
+    ("F16", lambda c: c["comp"] != "float", lambda c: "F16 node compute type"),
+    ("F17", lambda c: c["vals"] != "default", None),
+    (
+        "F20",
+        lambda c: is_fused(c) and _act_feature(c) == "F20",
+        lambda c: f"F20 {c['act']}" if ACTS[c["act"]].role == "declined" else None,
+    ),
+    (
+        "F21",
+        lambda c: is_fused(c) and c["inter_t"] != "float",
+        lambda c: "F21 io-type intermediate",
+    ),
+    (
+        "F22",
+        lambda c: c["topo"] == "residual" or (is_fused(c) and _act_feature(c) == "F22"),
+        lambda c: (
+            "F22 residual add"
+            if c["topo"] == "residual"
+            else (f"F22 {c['act']}" if ACTS[c["act"]].role == "declined" else None)
+        ),
+    ),
+    (
+        "F23",
+        lambda c: is_fused(c) and not c["yv"],
+        lambda c: "F23 batchnorm output also a graph output",
+    ),
+    (
+        "F24",
+        lambda c: c["stats_rank"] == "act",
+        lambda c: "F24 per-activation statistics",
+    ),
+)
+
+
+def axis_items(c):
+    return {f for f, applies, _ in AXES if applies(c)}
 
 
 def probe_reasons(c):
     why = []
-    if c["rank"] not in RANKS:
-        why.append("F1 rank 2" if c["rank"] == 0 else "F1 rank 6")
-    if c["xl"] != c["yl"]:
-        why.append("F8 mixed layouts")
-    if c["np"]:
-        why.append(f"F9 non-packed strides ({c['np']})")
-    if c["stats_rank"] != "full":
-        why.append("F12 statistic rank below x rank")
-    if c["pt"] != "float":
-        why.append("F15 statistics in the io type")
-    if c["comp"] != "float":
-        why.append("F16 node compute type")
-    if c["act"] in DECLINED_ACTS:
-        why.append(f"F20 {c['act']}")
-    if c["topo"] == "relu" and c["inter_t"] != "float":
-        why.append("F21 io-type intermediate")
+    for _, applies, reason in AXES:
+        if applies(c) and reason is not None:
+            text = reason(c)
+            if text:
+                why.append(text)
     return why
 
 
 def purpose(c):
-    if probe_reasons(c):
-        return "probe"
-    return "regression" if c.get("regression") else "claim"
+    return common.purpose(probe_reasons(c), c.get("regression"))
 
 
 # --------------------------------------------------------------------------
@@ -278,6 +426,32 @@ HARNESS_DEFAULT = dict(
     mean=("free", -0.1, 0.1),
     inv_variance=("free", 0.5, 1.5),
 )
+INPUT_ROLES = tuple(HARNESS_DEFAULT)
+STAT_ROLES = tuple(sorted(r for r in INPUT_ROLES if r != "x"))
+RESIDUAL = ("free", -1.0, 1.0)
+
+# An fp16 output keeps |y| below 2: one fp16 step is then inside the static fp16
+# tolerance (atol = rtol = 5e-4) wherever it rounds, so an engine that evaluates the
+# formula in another order cannot fail on a rounding tie (section 6).
+FP16_BOUND = 2.0
+FP16_DEFAULT = dict(
+    HARNESS_DEFAULT,
+    bias=("free", -0.5, 0.5),
+    inv_variance=("free", 0.5, 1.25),
+)
+# An upper clip must be reached: x spans [-16, 16], so |y| reaches 25. With an fp16
+# output the parameters are fixed so that y = 0.5 x + 0.25 is exact in fp16.
+CLIP_REACH = dict(HARNESS_DEFAULT, x=("free", -16.0, 16.0))
+CLIP_REACH_FP16 = dict(
+    x=("free", -16.0, 16.0),
+    scale=("fixed", 0.5),
+    bias=("fixed", 0.25),
+    mean=("fixed", 0.0),
+    inv_variance=("fixed", 1.0),
+)
+# A fused case with C 1 or 3 draws one or three channels of parameters, which can clip
+# every output; scale 1 and bias 0 keep about half the outputs live.
+FEW_CHANNELS = (1, 3)
 
 
 def large_bound(t):
@@ -287,10 +461,26 @@ def large_bound(t):
     return float(f"{a:.2e}")
 
 
+def upper_clip(c):
+    return ACTS[c["act"]].hi if is_fused(c) else None
+
+
+def exact_recipe(c):
+    return c["vals"] == "default" and upper_clip(c) is not None and c["yt"] == "half"
+
+
 def value_recipes(c):
-    rec = dict(HARNESS_DEFAULT)
     v = c["vals"]
-    if v == "constant":
+    if v == "default":
+        if upper_clip(c) is not None:
+            rec = dict(CLIP_REACH_FP16 if c["yt"] == "half" else CLIP_REACH)
+        elif c["yt"] == "half":
+            rec = dict(FP16_DEFAULT)
+        else:
+            rec = dict(HARNESS_DEFAULT)
+        if is_fused(c) and c["c"] in FEW_CHANNELS and not exact_recipe(c):
+            rec.update(scale=("fixed", 1.0), bias=("fixed", 0.0))
+    elif v == "constant":
         rec = dict(
             x=("fixed", 1.5),
             scale=("fixed", 0.5),
@@ -298,17 +488,52 @@ def value_recipes(c):
             mean=("fixed", 0.5),
             inv_variance=("fixed", 2.0),
         )  # y = 0.5 * (1.5 - 0.5) * 2 + 0.25 = 1.25, exact in every type
-    elif v == "zero_scale":
-        rec["scale"] = ("fixed", 0.0)
-    elif v == "tinyvar":
-        rec["inv_variance"] = ("free", 100.0, 1000.0)
-    elif v == "large":
-        a = min(large_bound(c["xt"]), large_bound(c["yt"]))
-        rec["x"] = ("free", -a, a)
-    elif v == "cancel":
-        rec["x"] = ("free", 0.99, 1.01)
-        rec["mean"] = ("fixed", 1.0)
+    else:
+        rec = dict(HARNESS_DEFAULT)
+        if v == "zero_scale":
+            rec["scale"] = ("fixed", 0.0)
+        elif v == "tinyvar":
+            rec["inv_variance"] = ("free", 100.0, 1000.0)
+        elif v == "large":
+            a = min(large_bound(c["xt"]), large_bound(c["yt"]))
+            rec["x"] = ("free", -a, a)
+        elif v == "cancel":
+            rec["x"] = ("free", 0.99, 1.01)
+            rec["mean"] = ("fixed", 1.0)
+        elif v == "midvar":
+            rec["x"] = ("free", -4.0, 4.0)
+            rec["inv_variance"] = ("free", 2.0, 30.0)
+    if c["topo"] == "residual":
+        rec["res"] = RESIDUAL
     return rec
+
+
+def _hi(spec):
+    return abs(spec[1]) if spec[0] == "fixed" else max(abs(spec[1]), abs(spec[2]))
+
+
+def output_bound(c):
+    """Largest |y| the recipes allow, before the epilogue."""
+    rec = value_recipes(c)
+    bound = _hi(rec["scale"]) * (_hi(rec["x"]) + _hi(rec["mean"])) * _hi(
+        rec["inv_variance"]
+    ) + _hi(rec["bias"])
+    return bound + (_hi(rec["res"]) if "res" in rec else 0.0)
+
+
+def fill_problem(c):
+    """None, or why the case's fill cannot test what it claims (section 2.4)."""
+    hi = upper_clip(c)
+    if hi is not None and output_bound(c) <= hi:
+        return f"the fill never reaches the upper clip {hi}"
+    if (
+        c["vals"] == "default"
+        and c["yt"] == "half"
+        and not exact_recipe(c)
+        and output_bound(c) >= FP16_BOUND
+    ):
+        return f"an fp16 output reaches {output_bound(c):.3g} (bound {FP16_BOUND})"
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -320,13 +545,11 @@ LABELS = ("ids", "size", "regression", "src")
 
 def canon(c):
     """Stable key of the graph and its data: everything except the labels."""
-    return json.dumps(
-        {k: v for k, v in sorted(c.items()) if k not in LABELS}, sort_keys=True
-    )
+    return common.canon(c, LABELS)
 
 
 def short_hash(c):
-    return hashlib.sha1(canon(c).encode()).hexdigest()[:6]
+    return common.short_hash(canon(c))
 
 
 # --------------------------------------------------------------------------
@@ -360,13 +583,18 @@ def _spatial(change, rank, default):
     return (change,) * rank
 
 
+def _change(change, rank):
+    """N, C and spatial of a one-change shape at the S defaults."""
+    n = change.get("n", S_BASE["n"])
+    c = change.get("c", S_BASE["c"])
+    return n, c, _spatial(change.get("sp"), rank, S_DEFAULT_SP[rank])
+
+
 def shape_S(sid, rank, add=(), **kw):
     _, change, ranks = S_SHAPES[sid]
     if rank in RANKS and rank not in ranks:
         raise ValueError(f"{sid} has no rank {rank}")
-    n = change.get("n", S_BASE["n"])
-    c = change.get("c", S_BASE["c"])
-    sp = _spatial(change.get("sp"), rank, S_DEFAULT_SP[rank])
+    n, c, sp = _change(change, rank)
     ids = [sid] + ([] if S_FEATURES[sid] == "core" else [S_FEATURES[sid]])
     return new("S", ids + list(add), rank, n, c, sp, **kw)
 
@@ -404,7 +632,16 @@ M_SHAPES = {
     "M5": (2, 32, (32, 32, 32), "3D U-Net batchnorm"),
     "M6": (2, 64, (8, 56, 56), "I3D batchnorm"),
     "M7": (8, 256, (128,), "Conformer convolution-module batchnorm (1D)"),
+    "M8": (1, 16, (112, 112), "batch-1 image plane (detection and segmentation)"),
+    "M9": (1, 64, (56, 56), "ResNet-50 stage-1 batchnorm at batch 1"),
+    "M10": (1, 64, (112, 112), "ResNet-50 stem batchnorm at batch 1"),
+    "M11": (2, 96, (56, 56), "MobileNetV2 depthwise-block batchnorm at batch 2"),
+    "M12": (1, 16, (512, 512), "segmentation-size plane"),
+    "M13": (1, 16, (8, 112, 112), "C3D and I3D stem batchnorm at batch 1"),
+    "M14": (4, 64, (1024,), "long 1D sequence"),
 }
+# The layer sizes the level rules cross with every pair; M8 to M14 sit at fixed places.
+M_LAYERS = ("M1", "M2", "M3", "M4", "M5", "M6", "M7")
 
 
 def shape_M(mid, **kw):
@@ -425,14 +662,14 @@ H_SHAPES = {
     "H9": ("F2", dict(n=3)),
     "H10": ("F2", dict(n=64)),
     "H11": ("F3", dict(c=2048, sp=1)),
+    "H12": ("F4", dict(sp={1: (14,), 2: (7, 2), 3: (3, 2, 1)})),
+    "H13": ("F3", dict(c=18)),
 }
 
 
 def shape_H(hid, rank, **kw):
     feat, change = H_SHAPES[hid]
-    n = change.get("n", S_BASE["n"])
-    c = change.get("c", S_BASE["c"])
-    sp = _spatial(change.get("sp"), rank, S_DEFAULT_SP[rank])
+    n, c, sp = _change(change, rank)
     return new("H", [hid, feat], rank, n, c, sp, **kw)
 
 
@@ -441,6 +678,8 @@ X_SHAPES = {
     "X2": (32, 256, (56, 56), "F2", dict(xl="cl")),
     "X3": (1, 1, (46341, 46341), "F11", {}),
     "X4": (1, 16, (1048576,), "F4", {}),
+    "X5": (3, 45, (4000, 4000), "F11", {}),
+    "X6": (1, 2, (4501, 4501), "F4", {}),
 }
 
 
@@ -460,6 +699,18 @@ def rank_probe(rank, **kw):
 
 
 # --------------------------------------------------------------------------
+# Escaped bugs (section 4.2): a case that reproduces one is a regression case.
+# --------------------------------------------------------------------------
+
+REGRESSIONS = {
+    "slope0": "#14363: an explicit relu_lower_clip_slope of 0 must run as plain ReLU",
+    "clip_cache": "#16803: MIOpen's fused batchnorm invoker cache ignores the clip "
+    "values, so a lower-clip-only ReLU run after a clamp of the same graph reuses the "
+    "clamp's clips",
+}
+
+
+# --------------------------------------------------------------------------
 # Golden baseline (section 5): id -> (level, case builder). Each is also a
 # claim case of its level; the generator merges the G id into that case.
 # --------------------------------------------------------------------------
@@ -472,18 +723,18 @@ def golden_cases():
         "G2": ("quick", s("S1", 1, xl="cl", xt="half")),
         "G3": ("quick", s("S1", 2, xl="cf", xt="bfloat16")),
         "G4": ("quick", s("S1", 2, xl="cl", xt="float")),
-        "G5": ("quick", s("S1", 3, xl="cf", xt="half")),
-        "G6": ("quick", s("S1", 3, xl="cl", xt="bfloat16")),
-        "G7": ("quick", s("S1", 2, topo="relu", xl="cf", xt="float")),
-        "G8": ("quick", s("S1", 2, topo="relu", act="relu6", xl="cl", xt="half")),
-        "G9": ("quick", s("S1", 1, topo="relu", act="clamp", xl="cf", xt="bfloat16")),
+        "G5": ("standard", s("S1", 3, xl="cf", xt="half")),
+        "G6": ("standard", s("S1", 3, xl="cl", xt="bfloat16")),
+        "G7": ("quick", s("S1", 2, topo="fused", xl="cf", xt="float")),
+        "G8": ("quick", s("S1", 2, topo="fused", act="relu6", xl="cl", xt="half")),
+        "G9": ("quick", s("S1", 1, topo="fused", act="clamp", xl="cf", xt="bfloat16")),
         "G10": (
             "standard",
-            s("S1", 2, topo="relu", act="relu_slope0", xl="cf", xt="float"),
+            s("S1", 2, topo="fused", act="relu_slope0", xl="cf", xt="float"),
         ),
         "G11": ("quick", s("S1", 2, xl="cf", xt="half", yt="float")),
         "G12": ("standard", s("S9", 2, xl="cl", xt="bfloat16")),
-        "G13": ("comprehensive", s("S1", 2, xl="cf", xt="half", vals="tinyvar")),
+        "G13": ("standard", s("S1", 2, xl="cf", xt="half", vals="tinyvar")),
         "G14": ("comprehensive", s("S1", 2, xl="cl", xt="bfloat16", vals="large")),
         "G15": ("standard", shape_M("M7", xl="cf", xt="half")),
     }
@@ -492,25 +743,51 @@ def golden_cases():
 # --------------------------------------------------------------------------
 # Trade-off register (section 4.3). The level rules do not build these products,
 # so nothing is trimmed after ids are assigned; the register is printed by --report.
+# Each text is the plan's "Product not run" cell, which a unit test compares.
 # --------------------------------------------------------------------------
 
 TRADEOFFS = {
-    "T1": "Every claimed ReLU variant x every S and M shape x every pair",
-    "T2": "Upcast x every S shape before nightly",
-    "T3": "F15 and F16 x every S shape",
-    "T4": "F8 and F9 x every S shape",
-    "T5": "Leaky x every S, L and M shape",
-    "T6": "H x every pair in 1D and 3D",
-    "T7": "Any 3-way product beyond variant x layout x data type",
-    "T8": "A separate BatchnormFwdInference sweep",
-    "T9": "F22 epilogues other than relu_fwd",
-    "T10": "The captured full-tier clip products of BatchnormInferencePointwise",
+    "T1": "Every claimed ReLU variant × every S and M shape × every pair",
+    "T2": "Upcast × every S shape before nightly",
+    "T3": "F15 and F16 × every S shape",
+    "T4": "F8 and F9 × every S shape",
+    "T5": "Leaky × every S, L and M shape",
+    "T6": "H × every pair in 1D and 3D",
+    "T7": "Any 3-way product beyond variant × layout × data type",
+    "T8": "A separate `BatchnormFwdInference` sweep",
+    "T9": "Every F22 epilogue × every S shape × every pair",
+    "T10": "The captured full-tier clip products of `full/BatchnormInferencePointwise` (135 cases)",
     "T11": "F17 value regimes at L and M",
 }
 
-# Every plan item a case may name; the generator fails on a declared item with no case.
+# Every plan item a case may name; the generator fails on a declared item with no case
+# and on a case naming an undeclared item.
 FEATURES = tuple(
-    f"F{i}" for i in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 20, 21)
+    f"F{i}"
+    for i in (
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        20,
+        21,
+        22,
+        23,
+        24,
+    )
 )
 PLAN_ITEMS = (
     tuple(S_SHAPES)

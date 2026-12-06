@@ -3,6 +3,19 @@
     "MIOPEN_ENGINE": [
       {
         "cases": [
+          "m13_3d_i8x112x112_n1c16_bf16_cf",
+          "m13_3d_i8x112x112_n1c16_fp16_cl",
+          "m13_3d_i8x112x112_n1c16_fp32_cf",
+          "x6_2d_i4501x4501_n1c2_fp32_cf"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
           "m1_2d_i112x112_n8c64_bf16_cf",
           "m1_2d_i112x112_n8c64_bf16_cl",
           "m2_2d_i56x56_n8c256_bf16_cf",
@@ -272,6 +285,19 @@
             "linux"
           ],
           "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "m13_3d_i8x112x112_n1c16_bf16_cf",
+          "m13_3d_i8x112x112_n1c16_fp16_cl",
+          "m13_3d_i8x112x112_n1c16_fp32_cf",
+          "x6_2d_i4501x4501_n1c2_fp32_cf"
+        ],
+        "support": {
+          "gfx1030": [
             "linux"
           ]
         }
