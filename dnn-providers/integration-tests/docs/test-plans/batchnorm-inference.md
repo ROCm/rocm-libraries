@@ -114,7 +114,7 @@ the sweep cannot express it yet).
 | F7 | Layout | channels-first and channels-last for each rank: NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | ready | Q |
 | F8 | Mixed layouts | x channels-first with y channels-last (the statistic tensors have no layout) | ready | PR |
 | F9 | Non-packed strides | on x and y: `np_row` pads the fastest dim by 3 (the rows of channels-first, the channel vector of channels-last); `np_chan` pads the outermost spatial dim by 1 (the channel stride of channels-first, the batch stride of channels-last) | ready (stride-based) | Q |
-| F10 | Alignment | declared alignment below 16 tested by placement, as in the convolution plan (F17 there) | **not run**: I3 | — |
+| F10 | Alignment | declared alignment below 16 tested by placement, as in the convolution plan (F17 there) | ready: `start_offsets` with a per-tensor `alignment` (format_version 2, [file formats](../file-formats.md#tensors-that-start-past-an-aligned-address--start_offsets)); no case yet | — |
 | F11 | 64-bit indexing | x with more than 2³¹ elements (X3) | ready (CPU reference; confirmed on MIOpen in CI, §9.1) | F |
 | F12 | Statistic rank below x rank | `[1, C]` statistics and affine tensors with a rank-4 x. Legal: the frontend checks `dims[0]`, `dims[1]` and the later dims, not the rank. | to confirm (§6) | PR |
 
@@ -204,7 +204,7 @@ them.
 | full | none | L, M, X |
 
 The classes are C in {1, 3, 13, 15–65, 96, 256, 2048}, spatial in {1, 7, 15, 17, 55, 56, 112,
-2048} and N in {1, 2, 3, 8, 32, 64}. The boundaries are N = 1, one element per channel, tiny
+2048} and N in {1, 2, 3, 4, 8, 32, 64}. The boundaries are N = 1, one element per channel, tiny
 variance, rank 2 and rank 6; the hazards are C either side of 16, 32 and 64, odd spatial extents
 and non-packed strides.
 
@@ -237,7 +237,7 @@ Defaults: N 2, C 16; spatial 64 (1D), 16×16 (2D), 8×8×8 (3D).
 | 3D | 4 | 32 | 8×28² |
 
 L1 has the base size. L4 and L5 set C to 3 and 13; L6 sets odd spatial (2047, 55², 7×27²). Size:
-about 0.1–1.6M elements per case.
+about 0.05–1.6M elements per case.
 
 ### 3.3 Model (M)
 
@@ -289,8 +289,8 @@ widths, odd spatial extents, and batch sizes that real models use.
 |---|---|
 | Core cover | Quick holds every core cell on S1 for `plain` and for `relu` with plain ReLU (36 cells). At least one engine must execute each cell in quick (RFC 0022 §8.1). |
 | One feature at a time | Each S and L shape changes one feature from the defaults, so a failure points at that feature. |
-| Size grows with level | Each level has a size ceiling (§3). PR proves a feature works; nightly proves it still works at medium size. |
-| Pair cover | The level rules loop over rank, layout and data type and rotate the other values by position (`PAIRS[(i + offset) % 6]` over the six layout × data type pairs, `UPAIRS[…]` over the four upcast pairs, `ACTS[k % 4]`). By the end of nightly every S shape has every pair of its rank, every upcast pair, and every claimed ReLU variant. |
+| Size grows with level | Each level has a size ceiling (§3). PR proves a feature works; nightly retests layout, data type, channel count, spatial extent, upcast and the ReLU variants at L and M, and the other features at S (T2–T4, T11). |
+| Pair cover | The level rules loop over rank, layout and data type and rotate the other values by position (`PAIRS[(i + offset) % 6]` over the six layout × data type pairs, `UPAIRS[…]` over the four upcast pairs, `CLAIM_ACTS[…]` over the four claimed ReLU variants). By the end of nightly every S shape has every pair of its rank, every upcast pair, and every claimed ReLU variant. |
 | Full | Complete products only where two features plausibly interact: ReLU variant × L × every pair, M × every pair. §4.3 lists what is deliberately not run. |
 | Probes | Every unsupported feature and awkward combination has a probe (§4.2). Every level from quick to nightly holds rejection probes. |
 | Regressions | None pinned yet. |
@@ -367,7 +367,7 @@ the same pull request.
 | Purpose | Expected outcome | Claims |
 |---|---|---|
 | `claim` | A claiming engine accepts and is correct. | `--write-support-claims` records them. |
-| `probe` | A typed rejection, or a correct accept. | Excluded from claims; the harvest filter is not yet in the repository (I2, as for the convolution plan). |
+| `probe` | A decline, which the harness reports as a skip, or a correct accept. A probe has no verdict until an engine accepts it. | Excluded from claims: the generator drops any claim of a probe from `support.json`. The harvester has no purpose filter yet (I2, as for the convolution plan). |
 | `regression` | Same as the original bug case. | Same as the original case. |
 | `expected_rejection` | — | None: every rejection for this op is a frontend rule (§2.7, D1). |
 
@@ -388,13 +388,14 @@ into `metadata.notes`:
 source and confirmed by the gfx1030 run (§4.5), is an input to the claim harvest only:
 
 - The batchnorm engine of the hip kernel provider is `hipkernel:BatchnormInference`, the kernel ingestor's engine that replaced `HIP_MLOPS_ENGINE` (#16796) and runs the same kernels.
-- Both engines require packed tensors with one layout, fp32 statistics and affine tensors, and fp32 intermediates, and both decline leaky. MIOpen runs a lower-clip-only ReLU as CLAMP elsewhere since #16513, but declines it after a batchnorm until ROCm/rocm-libraries#16803 is fixed (`REJECT_IF_WORKAROUND_ISSUE_16803`: the fused batchnorm invoker cache ignores the clip values). `hipkernel:BatchnormInference` runs it as `CLAMP(lower_clip, FLT_MAX)` since #17043 (`Utils.cpp`), so the `relu_lo0p1` cases are claims.
-- MIOpen also requires x and y in the same type (no upcast), and statistic and affine tensors of the same rank as x (`getDerivedShape`), so it declines F12. Its rank ≥ 3 and `N × spatial > 1` checks (`validateSpatialDimensions`) run for training only, so the rank-2 probes (F1) decide what it does with `[N, C]`.
-- On a slope of exactly 0, MIOpen treats it as no leaky ramp (`MiopenUtils.hpp`); `hipkernel:BatchnormInference` declines any graph whose slope is set (`BatchnormApplicabilityChecks.cpp`).
+- Both engines require packed tensors with one layout, fp32 statistics and affine tensors, fp32 intermediates, and mean and inv_variance of the full derived shape `[1, C, 1, …]` (`getDerivedShape`), so both decline F12; both decline leaky. MIOpen runs a lower-clip-only ReLU as CLAMP elsewhere since #16513, but declines it after a batchnorm until ROCm/rocm-libraries#16803 is fixed (`REJECT_IF_WORKAROUND_ISSUE_16803`: the fused batchnorm invoker cache ignores the clip values). `hipkernel:BatchnormInference` runs it as `CLAMP(lower_clip, FLT_MAX)` since #17043 (`Utils.cpp`), so the `relu_lo0p1` cases are claims.
+- MIOpen also requires x and y in the same type (no upcast), every tensor of the same rank as x, and ranks 3 to 5 in every graph (`validateDimensionCount`), so it declines F1 and F12 whatever the probes hold. Its `N × spatial > 1` check (`validateSpatialDimensions`) runs for training only.
+- On a slope of exactly 0, MIOpen treats it as no leaky ramp (`MiopenUtils.hpp`); `hipkernel:BatchnormInference` declines any graph whose slope is set (`checkNormalizationActivationModeSupported`, `ApplicabilityChecks.cpp`). The same function accepts an IDENTITY epilogue, which no topology here holds (T9).
 
 Those limits show up as skips and harvested claims, not as plan edits. In the captured sweeps,
-`MIOPEN_ENGINE` claims exactly the cases that are neither upcast nor leaky, and `HIP_MLOPS_ENGINE`
-every case that is not leaky, including the 1D layouts and `1 × 256 × 1 × 1`.
+`MIOPEN_ENGINE` claimed exactly the cases that were neither upcast, leaky nor `relu_lo0p1`, and
+`HIP_MLOPS_ENGINE` every case that was neither leaky nor `relu_lo0p1`, including the 1D layouts and
+`1 × 256 × 1 × 1`.
 
 ### 4.3 Products deliberately not run
 
@@ -408,11 +409,12 @@ every case that is not leaky, including the 1D layouts and `1 × 256 × 1 × 1`.
 | T6 | H × every pair in 1D and 3D | 88 | Hazards act on N, C and the spatial extent; layout and data type multiply runs, not hazard coverage. | 2D × every pair; 1D and 3D × 2 pairs (nightly). | A hazard is found that depends on rank. |
 | T7 | Any 3-way product beyond variant × layout × data type | not counted | Pairwise cover catches most interaction faults at a fraction of the cases. | Pairwise (§4.1). | A 3-way fault is found. Add that triple. |
 | T8 | A separate `BatchnormFwdInference` sweep | 11 sweep cases and 6 single-graph bundles today | Same graph as `BatchnormInference/Default` under different uids. | The golden cases of §5, on the generated sweep. | Reviewers want a twin directory. |
-| T9 | F22 epilogues other than `relu_fwd` | not counted | The graph template holds a `relu_fwd` node; both engines fuse only the ReLU family after batchnorm. | `plain` covers the batchnorm itself. | An engine fuses another epilogue: add a topology and its template. |
+| T9 | F22 epilogues other than `relu_fwd` | not counted | The graph template holds a `relu_fwd` node. MIOpen fuses only the ReLU family after batchnorm; `hipkernel:BatchnormInference` also accepts IDENTITY. | `plain` covers the batchnorm itself. | An engine fuses another epilogue: add a topology and its template. |
 | T10 | Today's full-tier clip products in `full/BatchnormInferencePointwise` (135 cases) | retired | They mostly repeat one check. | Pair cover by nightly and variant × L in full. | A clip regression escapes nightly. |
+| T11 | F17 value regimes at L and M | not counted | Values act element by element; a larger tensor adds nothing a value regime at S misses. | Every regime at S × rank × data type (PR, nightly). | A value defect depends on size. |
 
-Trims run after case ids are assigned, so a trim renames no case, and no trim removes the last
-probe of a feature from any level.
+The register records products the level rules never build; no step removes a case after ids are
+assigned. The case counts in the table are estimates, except T6.
 
 **Deviations from RFC 0022.**
 
@@ -427,7 +429,7 @@ probe of a feature from any level.
 |---|---|
 | Elements per case | quick ≤ 16K; PR ≤ 262K (M7); nightly ≤ 6.4M (M1, M2); full ≤ 25.7M (X1, X2), plus X3 at 2.1G |
 | Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes, so X shapes must find a GPU reference. |
-| Compile | Paid once per unique shape on a cold cache: `hipkernel:BatchnormInference` takes about 1.7 s per new shape on gfx1030 (§4.5). The other architectures are not timed yet (I9). |
+| Compile | Paid once per distinct graph (shape, layout, data types, topology) on a cold cache by `hipkernel:BatchnormInference`; measured per level on gfx1030 only (§4.5). The other architectures are not timed yet (I9). |
 | Device memory | X3's x and y are about 8.6 GB in fp16. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does; X3 asks for 16,385 MB, so it skips on 16 GB cards. On gfx1151, whose GPU shares system memory, the guard does not skip X3, and the test process was killed while running it (§9.1, finding 4). |
 
 ### 4.5 Measured run
@@ -452,8 +454,9 @@ Seconds are the gtest total for the level's two directories.
   (#17043).
 - X3 (both data types) skips on this card: it sets `minimum_vram_mb` 16,385 and the device reports
   16,368 MB. It runs only on cards with more memory; MIOpen ran it in CI (§9.1).
-- The hip kernel engine compiles per shape: about 1.7 s per new shape cold, against milliseconds
-  warm. A warm rerun of quick and PR takes under 10 s for both engines together.
+- The hip kernel engine compiles once per distinct graph, so a cold level costs seconds and a warm
+  one milliseconds per case. A warm rerun of quick and PR takes under 10 s for both engines
+  together.
 - The claims of all four levels were harvested from this run for gfx1030 Linux (2,062 cells, claim
   cases only) and enforced on a second run of quick and PR: no claim failure, nothing unclaimed.
   The claims of the captured sweeps spanned gfx90a, gfx942, gfx950, gfx1030, gfx1100, gfx1101,
@@ -461,8 +464,8 @@ Seconds are the gtest total for the level's two directories.
 
 The captured sweeps this plan replaces are green: TheRock's nightly test run on gfx94X of
 2026-11-19 ([rockrel run 44450853090](https://github.com/ROCm/rockrel/actions/runs/44450853090),
-quick through comprehensive) ran their 276 cases below full. `HIP_MLOPS_ENGINE` passed 276;
-`MIOPEN_ENGINE` passed 168 and skipped 108, each a case it does not claim. No case failed, no claim
+quick through comprehensive) ran 265 of their 267 cases below full. `HIP_MLOPS_ENGINE` passed 265;
+`MIOPEN_ENGINE` passed 159 and skipped 106, each a case it does not claim. No case failed, no claim
 broke, and no case reported `unclaimed_support`. Their 195 full cases have no measured run.
 
 ### 4.6 Captured cases retired
@@ -545,10 +548,10 @@ Fifteen cases, inside the 6–20 range of RFC 0022 §12.2.
 | Item | Rule |
 |---|---|
 | Verification | `auto`; a case with no oracle fails as unverifiable. |
-| Tolerance | `ToleranceResolver` uses `tol::batchnorm::getToleranceInference<T>()` in `hipdnn_test_sdk/utilities/TestTolerances.hpp`: fp32 2e-4, fp16 5e-4, bf16 8e-3. For the fused graph the maximum across nodes applies. A dynamic inference tolerance exists (`DynamicTolerancesBatchNorm.hpp`, `calculateBatchnormInferenceTolerance`) but the harness does not use it; [Tolerances](../tolerances.md) describes the harness's dynamic tolerance, which covers convolution forward only. The large-magnitude cases of F17 may exceed the static fp16 value; calibrate from observed error on the golden cases, put overrides in the engine TOML, and never loosen a tolerance to make a case pass. Whether to use the dynamic inference tolerance instead is to be decided in review. |
+| Tolerance | `ToleranceResolver` uses `tol::batchnorm::getToleranceInference<T>()` in `hipdnn_test_sdk/utilities/TestTolerances.hpp`: fp32 2e-4, fp16 5e-4, bf16 8e-3. For the fused graph the maximum across nodes applies. A dynamic inference tolerance exists (`DynamicTolerancesBatchNorm.hpp`, `calculateBatchnormInferenceTolerance`) but the harness does not use it; [Tolerances](../tolerances.md) describes the harness's dynamic tolerance, which covers convolution forward only. The F17 regimes with large outputs (tiny variance in fp16, G13; large magnitude in bf16, G14) may exceed the static value; calibrate from observed error on the golden cases, put overrides in the engine TOML, and never loosen a tolerance to make a case pass. Whether to use the dynamic inference tolerance instead is to be decided in review. |
 | Support claims | Enforced. See [support-claim-enforcement.md](../support-claim-enforcement.md). Claims harvested per engine and arch; probes never claimed. |
 | Quick gate | All 36 core cells executed and matched on at least one engine. |
-| Traceability | Generator `--report` enforces two-way traceability. |
+| Traceability | The generator checks two-way traceability on every run and exits 2 on a failure; `test_generate_batchnorm_inference_bundles.py` checks it in CTest. |
 
 Gaps and fixes. The generator emits these cases now; they are unclaimed until the work lands. The
 ids are those of RFC 0022 §15.
@@ -563,7 +566,7 @@ ids are those of RFC 0022 §15.
 | F16 fp16 and bf16 compute | Only the CPU reference registers these signatures. | Add them to the GPU registry, or accept the CPU cost. | I6 |
 | F17 values | The fill recipes `free` and `fixed` are enough for every regime listed. | — | I4 |
 | F18 NaN / Inf | The fill recipes cannot place special values, and the default comparison treats NaN as a mismatch. | I4, plus `allclose_matching_infinities` on those cases. | I4 |
-| F10 alignment | The harness passes allocator pointers aligned to at least 256 bytes. | Exact-alignment and offset placement. | I3 |
+| F10 alignment | No case places a tensor past an aligned address. The harness can: `start_offsets` (1 to 255 bytes past a 256-byte boundary) with a smaller declared `alignment` on the tensor. | Add F10 cases with `start_offsets`. | I3 |
 | F19, §2.6 | Bundles run one execution. | Repeat-and-compare on bundles. Until then, C++ tests. | I5 |
 | Generator | Closed: `generate_batchnorm_inference_bundles.py` writes every level. | — | I1 |
 | Golden | No golden generator for the sweep; `generate_batchnorm_reference.py` writes one golden graph, and the existing helper's variance conversion is lossy for fp16 and bf16 statistics with large inv_variance (§5). | `generate_batchnorm_inference_golden.py`. | I7 |
@@ -598,8 +601,8 @@ rules, levels, purpose, trade-off register, oracles, golden tests and review che
 - **Inventory.** §2 comes from the graph API sources listed at the top of this plan: each field of the batchnorm and pointwise attributes and each frontend validation rule is a feature (RFC 0022 §6). The reference signature registries set the data type axes. Existing bundles and engine support do not decide what is listed.
 - **Defaults.** The S and L defaults make every dimension that can exceed 1 exceed 1 (§3).
 - **Construction.** The level rules build each level from loops over rank, layout and data type and from positional rotation of the other values (§4.1). There is no all-pairs construction or selection seed. Levels are built in order, and a graph that a lower level or an earlier rule already holds is not written again.
-- **Sizing.** Element ceilings bound each shape; the op's cost is per element, and compile time per unique shape is measured on gfx1030 only (§4.5).
-- **Trims.** T3, T4 and T5 rest on what the engines decline today; the others follow from the op being elementwise (§4.3).
+- **Sizing.** Element ceilings bound each shape; the op's cost is per element, and compile time is measured per level on gfx1030 only (§4.5).
+- **Register.** T3, T4 and T5 rest on what the engines decline today; the others follow from the op being elementwise (§4.3). Its case counts are estimates, except T6.
 - **Oracles.** Each feature was checked against both reference registries before it was listed (§6).
 - **Golden.** §5 selects cases by the criteria of RFC 0022 §12.2; none exists yet.
 
@@ -608,7 +611,7 @@ Review checklist (RFC 0022 §13.3):
 - [x] Each feature traces to a schema field or validation rule.
 - [x] Each tensor has dtype, layout, stride, kind and alignment axes; legality declared.
 - [x] No degenerate default.
-- [x] Each case has a purpose; quick executes each core cell; nightly retests each feature at L. Checked on gfx1030 (§4.5).
+- [x] Each case has a purpose; quick executes each core cell; nightly retests the size-sensitive features at L and M, and the rest at S (T2–T4, T11). Checked on gfx1030 (§4.5).
 - [x] Each unrun product is in the register; each level has rejection probes.
 - [x] Each oracle gap listed with its fix.
 - [ ] Counts fit budgets after timing.
@@ -627,7 +630,7 @@ The findings below come from these runs and baselines.
 | Test jobs | `Test <family> / Test miopenprovider` (2 shards) and `Test <family> / Test hipkernelprovider` (4 shards), each running `ctest -L ^standard$ -LE ex_gpu` on `hipdnn_integration_tests`, which runs the quick and standard levels. |
 | Engines | `MIOPEN_ENGINE` (MIOpen provider, `build/bin/miopen_plugin`) and `HIP_MLOPS_ENGINE` (hip kernel provider, `build/bin/hip_kernel_provider`). These CI runs predate #16796, which replaced `HIP_MLOPS_ENGINE` with `hipkernel:BatchnormInference`; the local reference ran the new engine. |
 | Code baseline | `origin/develop` at `94a668bfbfd`: the 462 captured cases of §4.6. |
-| CI baseline | [Run 45343234841](https://github.com/ROCm/rocm-libraries/actions/runs/45343234841) on commit `80255e5dda1` (Linux gfx94X, gfx950): the captured cases plus the first 5 plan cases. |
+| CI baseline | [Run 45343234841](https://github.com/ROCm/rocm-libraries/actions/runs/45343234841) on commit `80255e5dda1` (Linux gfx94X, gfx950): 225 cases (quick 30, standard 195). |
 | Full-level run | [Run 46904271717](https://github.com/ROCm/rocm-libraries/actions/runs/46904271717) on commit `82213bd0f8b` (dispatch; Linux gfx94X, gfx950, Windows gfx110X), `pr_labels=test:miopenprovider,test:hipkernelprovider,test_filter:full`, reusing the build of run 46665136062. `ctest -L ^full$` runs all four levels. |
 | Rebased full-level run | [Run 47539328771](https://github.com/ROCm/rocm-libraries/actions/runs/47539328771) on commit `6c4dd9d4666` (dispatch, after #16796), the same labels, on every family of the support matrix: Linux gfx94X, gfx950, gfx90a, gfx110X, gfx1150, gfx1151, gfx120X and Windows gfx110X, gfx1151, gfx103X. Runs `MIOPEN_ENGINE` and `hipkernel:BatchnormInference`. |
 | Local reference | gfx1030 Linux, all four levels, both engines (§4.5). |
@@ -636,20 +639,21 @@ The findings below come from these runs and baselines.
 
 Coverage per level, develop (the captured cases this plan retires, §4.6) against this plan.
 "All > 1" counts cases whose N, C and spatial dimensions all exceed 1. "Cells" counts the layout
-and data type cells of §4.1.
+and data type cells of §4.1. "Value regimes" counts the F17 regimes a level holds, the default
+included. "Activations" counts ReLU variants.
 
 | Level | Cases | Shapes | C values | Cells | Ranks | All > 1 | Upcast | Activations | Statistic dtypes | Value regimes | Probes | Plan items |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| quick, develop | 27 | 4 | 2 | 8 | 3–5 | 0 | 10 | 5 | 1 | 0 | 0 | 0 |
-| quick, plan | 55 | 3 | 1 | 18 | 3–5 | 55 | 6 | 6 | 2 | 3 | 3 | 19 |
-| standard, develop | 195 | 13 | 5 | 18 | 3–5 | 23 | 79 | 4 | 1 | 0 | 0 | 0 |
-| standard, plan | 149 | 41 | 12 | 22 | 2–6 | 126 | 24 | 7 | 3 | 4 | 25 | 39 |
-| comprehensive, develop | 45 | 6 | 4 | 11 | 3–5 | 12 | 17 | 4 | 1 | 0 | 0 | 0 |
-| comprehensive, plan | 637 | 79 | 15 | 18 | 3–5 | 408 | 93 | 6 | 3 | 9 | 43 | 45 |
-| full, develop | 195 | 7 | 5 | 18 | 3–5 | 165 | 78 | 5 | 1 | 0 | 0 | 0 |
-| full, plan | 354 | 22 | 9 | 18 | 3–5 | 349 | 48 | 4 | 1 | 3 | 0 | 21 |
-| all levels, develop | 462 | 18 | 7 | 18 | 3–5 | 200 | 184 | 5 | 1 | 0 | 0 | 0 |
-| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 9 | 71 | 52 |
+| quick, develop | 27 | 4 | 2 | 8 | 3–5 | 0 | 10 | 5 | 1 | 1 | 0 | 0 |
+| quick, plan | 55 | 3 | 1 | 18 | 3–5 | 55 | 6 | 6 | 2 | 1 | 3 | 19 |
+| standard, develop | 195 | 13 | 5 | 18 | 3–5 | 23 | 79 | 4 | 1 | 1 | 0 | 0 |
+| standard, plan | 149 | 41 | 12 | 22 | 2–6 | 126 | 24 | 7 | 3 | 3 | 25 | 39 |
+| comprehensive, develop | 45 | 6 | 4 | 11 | 3–5 | 12 | 17 | 4 | 1 | 1 | 0 | 0 |
+| comprehensive, plan | 637 | 79 | 15 | 18 | 3–5 | 408 | 93 | 6 | 3 | 4 | 43 | 45 |
+| full, develop | 195 | 7 | 5 | 18 | 3–5 | 165 | 78 | 5 | 1 | 1 | 0 | 0 |
+| full, plan | 354 | 22 | 9 | 18 | 3–5 | 349 | 48 | 4 | 1 | 1 | 0 | 21 |
+| all levels, develop | 462 | 18 | 7 | 18 | 3–5 | 200 | 184 | 6 | 1 | 1 | 0 | 0 |
+| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 6 | 71 | 69 |
 
 Quick holds the S defaults only, so it has few shapes by design; shape breadth starts at
 standard. Standard has fewer cases than develop because develop repeated the same upcast
