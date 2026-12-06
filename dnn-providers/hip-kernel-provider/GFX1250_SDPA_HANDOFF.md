@@ -1,5 +1,106 @@
 # gfx1250 SDPA remote handoff
 
+## Combined GPU3 qualification
+
+Paths in this section are relative to `~/gpu3-cutover/gfx1250-sdpa-tuning/results/sdpa-opportunity-gpu3/` unless noted.
+
+| Phase | Source | Decision |
+|---|---|---|
+| FP32 D128 backward | `7653029fbc` | Use the measured FlyDSL WMMA pair for packed B64/H8 S512 D128 when hosted AOTriton is unavailable. Keep hosted first when enabled. |
+| BF16 D256 dQ | `cc8898fbf4`, `f8a6e4f271` | Reuse the four-wave M32/N16 two-shard object on four additional measured causal GQA contracts. Prep, dK/dV, workspace and hosted preference are unchanged. |
+| K32 compiler gap | No product change | The bundled-toolchain IR scheduling experiments did not reproduce the November clang object. Keep the incumbent; do not disable the AMDGPU trackers globally. |
+| TDM cluster multicast | No product change | Cluster launch and masked TDM compiled and ran, but the 2×1 and 4×1 arms did not deliver a repeatable ≥5% win. |
+| FP8/MXFP8 prefill | No product change | The donor cannot implement the hipDNN scale/amax contract as-is. See [FP8 and MXFP8 prefill review](GFX1250_FLASH_ATTENTION_HANDOFF.md#fp8-and-mxfp8-prefill-review). |
+| FP16 D203 direct tail | `a12b6e4ad9` | Add the exact packed H16/Hkv4 Q2048/K579 row in the hosted direct-tail catalog. |
+| Paged forward, training pairs and RFC 0021 | `434f264eac` | Extend the native paged matcher and concrete FlyDSL backward catalog. Save and restore ordered split-backward slots with one shared workspace. |
+
+### Targeted evidence
+
+**FP32 D128 (`b25f0a6b870e5d45`).** Mean stage times from `phase1-profile.nOP2mn/` (µs, separate profiler runs; do not sum these to estimate unprofiled replay):
+
+| Route | Prep | dK/dV | dQ |
+|---|---:|---:|---:|
+| Generic FlyDSL | 35.1 | 12,162 | 11,006 |
+| Hosted AOTriton | 89.2 | 2,246 | 1,320 |
+| Earlier WMMA | 35.5 | 3,962 | 807 |
+| Qualified WMMA producer + N16 dQ | 35.6 | 3,127 | 809 |
+
+Interleaved replay (`phase1-vector.Uv11Jj/`, seeds 2/4): qualified FlyDSL 3.958/3.967 ms (1.056/1.062× stock); hosted 3.660/3.656 ms (1.146/1.152× stock). This closes the AOTriton-OFF 0.18× cliff, not the remaining ~8% latency gap to hosted. The alternate vector producer was slower on both seeds.
+
+`phase6-census-guarded.4an0Fc/qualified.BHV8BR/` records unforced hosted (ON) or WMMA split (OFF). At the 2,097,152-byte boundary the split plan fits exactly. The source-matched C++ frontend automatically chose the native grouped engine at 1,312,255 bytes when the cap was lowered by one byte, in both builds. In the Python probes, applying explicit workspace knobs in ranked order gives the same fallback; the prebuilt Python frontend's unforced cap filter was not used as proof. Both seeds passed poisoned eager and replay on the exact and capped paths against sampled independent FP64 gradients (maximum absolute error across these and layout controls: `1.38e-6`). Packed BHSD and noncontiguous Stats both selected the generic split gradient pair.
+
+**BF16 D256.** `d256-combined-paired.PR0i7Q/` compares unforced standard AOTriton-OFF dispatch with the same install minus only the policy-16 dQ descriptor. Exact prep/dK/dV IDs and workspace match in every bracket. All three gradients and poisoned replay pass; the synthetic top-left controls also pass an independent sampled oracle and exact-zero checks on invisible dK/dV rows.
+
+| Causal BF16 D256 B1/Hkv2 | Whole backward speedup over the faster bracketed split control, seeds 2 / 4 | Decision |
+|---|---:|---|
+| H32, square S8192 | 1.087× / 1.091× | Four-wave dQ |
+| H32, square S32768 | 1.144× / 1.146× | Four-wave dQ |
+| H32, bottom-right Q1024/K131072 | 1.190× / 1.189× | Four-wave dQ when split is selected |
+| H24, top-left Q6144/K24576 | 1.072× / 1.071× | Four-wave dQ |
+| H32, top-left Q4097/K16385 | 1.047× / 1.051× | Retain incumbent; one seed misses 5% |
+| H32, top-left Q4096/K32768 | 0.999× / 0.999× | Incumbent ID unchanged |
+
+The square `phase2-gqa-holdouts/` wins used producer IDs from a private catalog and are not standard-install evidence. `combined-final-census.Wg6oqr/d256.log` verifies unforced routing on both seeds in the final standard ON and OFF installs: ON kept hosted on S32768 and Q1024/K131072, both builds used four-wave split on S8192 and Q6144/K24576, and both kept the incumbent dQ on the two rejected top-left rectangles. The four changes improve the split route, not stock parity or hosted replacement. The unforced OFF routes on the retained cases reached 0.549–0.551×, 0.923×, 0.891× and 0.472–0.473× stock, respectively.
+
+**FP16 D203 (`6379d4d01b6cbe81`).** `phase6-d203-grid.aql_0mec/m64n32w4-repeat-{2,4}.jsonl`: default replay 467.26/470.34 µs at zero workspace versus 660.06/663.35 µs and 124,467,200 bytes (118.70 MiB) on the general FlyDSL control. O and Stats passed eager and poisoned replay. The M16/N32 two-wave arm was correct but slower (549.94/553.14 µs). This is an AOTriton-ON direct-tail row, not a new FlyDSL kernel on OFF builds.
+
+**Coverage and serialization.** See [training pairs](flydsl/COVERAGE.md#108-forwardbackward-pairs-on-gfx1250) for the remaining declines. Native paged forward accepts equal Q/K/V widths D64/D128/D256 and up to 64 queries, but is still forward-only. The GPU integration tests cover large finite split-merge outputs, independent K/V head counts and FP32 bias/dBias through real saved forward O/Stats, and a fresh-handle ordered split plan build/save/load/execute with shared scratch and poisoned replay. These are focused witnesses, not exhaustive feature conformance.
+
+### Unforced census
+
+The ON/OFF runs share the pinned AOTriton reference release. The 191-graph gate uses the frozen subset of the 518 backward graphs and the same fresh measurements. Each of its rows must select unforced FlyDSL split or selective backward, pass the gradient checks, and meet or beat stock. Hosted or native selection does not count as a replacement, even when faster. Ratios and prior deltas require an exact graph hash and successful comparisons; failed, unsupported and missing rows remain in the denominator for coverage. Prior timing deltas compare separate runs, not interleaved A/B: backward uses seed 2 here versus seed 4 for the earlier 518-graph baseline.
+
+`combined-standard.ddD0Pb/` contains the final standard runtime pair, with the D256 crossover check and FlyDSL shard verification in both builds. `combined-final-census.Wg6oqr/` holds the unforced route checks, census receipts, and `runtime-sha256.txt` (backend, plugin and gfx1250 kpack for each mode).
+
+#### FlyDSL backward regression and recovery
+
+The earlier 1.529× result was the 518-graph mixed-engine census in `../bwd-tdm-expanded-product/final-518/summary.json`: 180 graphs used FlyDSL split, 310 hosted AOTriton backward, 27 hosted decode, and one native grouped backward. The 180 FlyDSL graphs went from 1.938× to 1.922× on the standard OFF install; 178 kept their selected slots. The separate 191-graph FlyDSL-only qualification recorded 1.246× at 191/191 strict parity, then 1.266× at 190/191 after the scheduling audit. Do not use the mixed-engine 1.529× as the prior FlyDSL-only geomean.
+
+The standard OFF install produced 179 comparable results on the frozen 191 graphs: 20 met stock, 159 fell short, and 12 tight odd-pitch graphs had no plan. Only ten selected the same triplet as the audited qualification. The other 181 require at least one code-object digest absent from the standard install, not just an ID alias. The recovery package extracted 87 distinct digest-verified objects for those routes. `flydsl-recovery.3FPE18/panel/` brackets the four largest latency losses against both qualified installs on GPU3, seeds 2 and 4: the audited install is 1.43–1.80× faster than the standard OFF install, with unforced selection, paired dQ/dK/dV and poisoned replay.
+
+`flydsl-recovery-validated.fjPnTD/proof/` stages those slots on the current OFF provider with exact graph contracts and restores the private odd-pitch pack/unpack path. The first graft dropped its prep pack because the prep schema did not declare `gfx1250_long_causal_bshd`; the validated graft adds it with a default of zero. The four largest losses recover 1.42–1.79× over the bracketed standard OFF controls (1.02–1.55× over stock), with unchanged workspace, paired gradients and poisoned replay on GPU3 seeds 2 and 4. The unchanged route stays within 0.2%. The graft retains the standard backend and incumbent rows: it is a private relink with a recovery kpack, not a source-regenerated standard install or a DVC publication. AOTriton is the standalone reference, not a candidate provider route in these runs.
+
+The odd-pitch witnesses cover BF16 D59, FP16 D111, and causal BF16 D203. All three produced correct gradients on both seeds at exactly 11,919,360, 44,215,296, and 249,982,976 bytes respectively; one byte less left no finalizable plan on this FlyDSL-only install. Two dirty replays per seed reproduced the output bits. See `proof/caps-summary.json` under the validated receipt.
+
+The complete GPU3 seed-2 census (`proof/census-summary.json`) verified all 191 unforced FlyDSL routes: 178 split and 13 selective, with the expected stage IDs and workspace and passing dQ/dK/dV. Geomean was 1.266× stock, with 189/191 at or above strict parity. The two misses were BF16 `2a34cec7c7c5b405` (0.9888×) and `332f1435e46430a4` (0.9993×). All 12 previous no-plan graphs ran and beat stock (1.084–2.979×). On the same 179 comparable graphs, the standard OFF install measured 0.669× stock and the recovery measured 1.231×; that is a 1.841× provider speedup across separate same-GPU runs, not an interleaved A/B. The full 518-graph FlyDSL-only recovery was not established.
+
+`proof/residual-recheck/` repeats the two misses in bracketed GPU3 runs against the prior audited FlyDSL install. Both passed paired gradients and poisoned replay on seeds 2 and 4. Recovered/stock speedups were 0.9995–1.0124× for `2a34cec7c7c5b405` and 1.0021–1.0158× for `332f1435e46430a4`. These are near parity; the original strict census count remains 189/191.
+
+For a standard install, use `proof/recovered-object-inventory.tsv` to reconcile the 87 recovered digests against source generator rows. Start with the BF16/FP16 D128 relay, paired K32 and causal interval variants, then the BF16 D256 dK/dV and dQ variants. Descriptor IDs alone are not provenance: even the ten unchanged triplets can carry different object bytes. Bring the odd-pitch copy through workspace planning and serialized replay before publishing it; the private exact-graph matcher is not a production dispatch rule.
+
+### Build and publication gate
+
+Release builds used the normal descriptor source tree, concrete `gfx1250`, and ingestor, FlyDSL, SDPA and native gfx1250 algorithms enabled explicitly; AOTriton was built both ON and OFF. `phase6-final-census.uOWJHd/combined-build-{ON,OFF}.log` records descriptor validation (842) and verified FlyDSL shards. The pinned FlatBuffers 25.9.23 regenerated the committed serializer header byte-for-byte. The builds used locally provisioned payloads with strict DVC checks OFF; they do not establish clean-clone artifact availability.
+
+The standard AOTriton-ON rebuild in `d256-hosted-standard.8AYZe1/` includes the existing opt-in reusable long-dense backward catalog. `d256-hosted-rebuild.OYPpcs/` records the source regeneration and its separate catalog/ELF check: 167 objects, including all 149 incumbent objects byte-identical. The local descriptor tree and recovery mirror carry the same payload. This does not include private shape-only hosted overlays.
+
+`phase6-final-regeneration.MJ1EZt/bootstrap-regenerate.log` records a source rebuild of 526 backward descriptors. The host-filtered unit runs in `phase6-final-census.uOWJHd/combined-host-{ON,OFF}.log` passed 217/213 tests and skipped 197 in each build. The installed GPU integration runs in `phase6-installed-final.6xJCnb/gpu-{ON,OFF}.log` passed 24/15 tests. The 64 skips per build were 63 shared RDNA/CDNA lane cases that intentionally exclude gfx1250 and one split-plan round-trip instance configured with zero workspace.
+
+`phase6-census-guarded.4an0Fc/gpu-unit-{ON,OFF}.log` passed 339/335 tests with 75 skips per build. Both builds ran the removed-nonfinite-value and keyless-row prefill tests after `6c6c11d6ec` applied product KMD defaults to the staged test candidates. The final `gen_descriptors.py --arch gfx1250 --check` and build-tree shard receipts are `final-descriptor-check.3R5TuL.log` and `final-build-shards.em1yq6.log`.
+
+`phase6-source-hooks.UaVXOa/pre-commit.log` records the changed-source/documentation hooks, including clang-format, Black and cmake-lint. The locally generated code-object payloads are covered by the generator and shard audits rather than source hooks.
+
+Keep hosted backward enabled for the next publication. Before an approved push or PR:
+
+1. Create the ten absent DVC pointers listed below from the verified normal descriptor tree. `combined-dvc-inventory.t1BbEM.tsv` pins the manifest SHA-256 and counts for each local payload in both the normal descriptor tree and the recovery mirror. The two existing FlyDSL decode objects are Git-tracked and are not in this inventory.
+2. From a clean checkout, fetch the published objects, enable `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON`, and configure, build, install and test with native gfx1250 algorithms explicitly enabled and AOTriton ON and OFF. Verify runtime package hashes and rerun the focused dispatch and numerics witnesses.
+3. Attach the combined census metrics, non-comparable rows and selection ledgers. Keep `HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS` at its current default unless the clean-clone and performance gates independently pass. Do not merge a hosted-removal claim from a private or forced run.
+
+| DVC target relative to the descriptor root | HSACOs / payload files |
+|---|---:|
+| `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
+| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 264 / 271 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 253 / 258 |
+| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 236 / 238 |
+| `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
+| `FlyDSL/sdpa_gfx1250_dropout_mask/gfx1250.dvc` | 1 / 3 |
+| `FlyDSL/sdpa_gfx1250_head_pad/gfx1250.dvc` | 1 / 3 |
+| `AOTriton/sdpa_gfx1250/gfx1250.dvc` | 251 / 253 |
+| `AOTriton/sdpa_gfx1250/direct_tail/gfx1250.dvc` | 20 / 22 |
+| `AOTriton/sdpa_bwd_gfx1250/gfx1250.dvc` | 167 / 169 |
+
+No DVC pointer, publication, or CMake default changed.
+
 ## GPU3 landing receipts
 
 - Wave 1: `ecc632f86d8fc4a51783dbb7b35c86c37f898cb0`. Standard provider targets built with AOTriton ON and OFF; both enabled the ingestor, FlyDSL, SDPA, and native gfx1250 algorithms explicitly. The CMake default was not changed.
