@@ -224,7 +224,7 @@ Every run of this PR's bundles, with its baseline, claims, failures and observat
 
 - Commit: the round-1 head of `users/amsha-amd/almiopen-2903-bn-inference-plan` (case set `e7ce996bdb4`).
 - Inputs (same as run 47539328771): `linux_amdgpu_families=gfx94X,gfx950,gfx90a,gfx110X,gfx1150,gfx1151,gfx120X`, `windows_amdgpu_families=gfx110X,gfx1151,gfx103X`, `pr_labels=test:miopenprovider,test:hipkernelprovider,test_filter:full`.
-- Run id: pending.
+- Run id: [47647378401](https://github.com/ROCm/rocm-libraries/actions/runs/47647378401), on `e3205ac0347`.
 - Baseline: run 47539328771 (pre-round-1 case set): three fp16 one-step failures on gfx90a, gfx942, gfx950 (finding 1); X3 killed on gfx1151 (finding 4); hip kernel jobs time out in later suites; MIOpen jobs abort in conv X3.
 - Expect: no fp16 one-step failures (bounded fills plus the TOML override); new ids unclaimed on every arch except gfx1030, so they report `unclaimed_support`; probes skip on both engines; X3 and X5 may be killed on gfx1151.
 - Results, claims harvested, failures, observations: pending.
@@ -242,4 +242,4 @@ Every run of this PR's bundles, with its baseline, claims, failures and observat
 
 - 1,004 cases run on both engines, 209 on the hip kernel engine only (upcast, `identity`, `relu_lo0p1`), 2 on MIOpen only (`relu_slope0`), 104 probes on neither; X3 and X5 skip (`minimum_vram_mb` above 16,368 MB).
 - No probe ran on either engine (alignment, residual, F23, F24, strides, dtypes all declined).
-- Claims: 162 cells added for gfx1030 (claim and regression cases only); enforced rerun of quick and standard: `claim_failures` empty, no BatchnormInference case unclaimed.
+- Claims: 157 cells added for gfx1030 (claim and regression cases only); enforced rerun of quick and standard: `claim_failures` empty, no BatchnormInference case unclaimed.
