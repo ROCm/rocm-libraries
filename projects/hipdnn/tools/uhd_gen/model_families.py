@@ -55,7 +55,7 @@ XGBOOST = "xgboost"
 #: `train --model-family` choices; LightGBM stays the default.
 FAMILIES = (LIGHTGBM, SKLEARN_HGB, XGBOOST)
 
-#: Matched to train_uhd._DEFAULT_PARAMS where the libraries share a knob: 127 leaves,
+#: Matched to train_uhd.TREE_PARAMS where the libraries share a knob: 127 leaves,
 #: rate 0.05, 255 bins, 20 samples per leaf (LightGBM's min_data_in_leaf default).
 #: HistGradientBoosting has no row or per-tree column subsampling.
 HGB_PARAMS = {
