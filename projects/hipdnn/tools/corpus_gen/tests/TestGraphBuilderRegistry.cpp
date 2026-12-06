@@ -526,7 +526,7 @@ std::map<std::string, std::pair<std::vector<int64_t>, std::vector<int64_t>>>
 
 std::vector<int64_t> asVector(const flatbuffers::Vector<int64_t>* vector)
 {
-    return std::vector<int64_t>(vector->begin(), vector->end());
+    return {vector->begin(), vector->end()};
 }
 
 } // namespace
@@ -572,11 +572,19 @@ TEST(TestGraphBuilderRegistry, EveryConvolutionDirectionCarriesItsDeclaredMode)
                 = buildGraphFor(metadata, convolutionPoint(metadata, {{"conv_mode", declared}}));
             ASSERT_TRUE(built.ok()) << operation << ": " << built.error;
             const auto* node = asGraph(built.bytes)->nodes()->Get(0);
-            const auto mode = node->attributes_as_ConvolutionFwdAttributes() != nullptr
-                                  ? node->attributes_as_ConvolutionFwdAttributes()->conv_mode()
-                              : node->attributes_as_ConvolutionBwdAttributes() != nullptr
-                                  ? node->attributes_as_ConvolutionBwdAttributes()->conv_mode()
-                                  : node->attributes_as_ConvolutionWrwAttributes()->conv_mode();
+            auto mode = ConvMode::UNSET;
+            if(const auto* fwd = node->attributes_as_ConvolutionFwdAttributes())
+            {
+                mode = fwd->conv_mode();
+            }
+            else if(const auto* bwd = node->attributes_as_ConvolutionBwdAttributes())
+            {
+                mode = bwd->conv_mode();
+            }
+            else if(const auto* wrw = node->attributes_as_ConvolutionWrwAttributes())
+            {
+                mode = wrw->conv_mode();
+            }
             EXPECT_EQ(mode, expected) << operation << " " << declared;
         }
     }
@@ -650,20 +658,27 @@ TEST(TestGraphBuilderRegistry, StorageSlicesTheActivationsOrReordersTheFilter)
         return tensorsByName(built.bytes);
     };
 
+    // convolutionPoint's extents: C=8 in, K=16 out, a 56x56 image and a 3x3 filter.
+    constexpr int64_t C = 8;
+    constexpr int64_t K = 16;
+    constexpr int64_t SIDE = 56;
+    constexpr int64_t PLANE = SIDE * SIDE;
+    constexpr int64_t R = 3;
+
     // Channel slices of buffers twice as wide: 16 channels behind x's 8, 32 behind y's 16.
     const auto first = strides("channel_slice", "channels_first");
-    EXPECT_EQ(first.at("x").second, (std::vector<int64_t>{16 * 56 * 56, 56 * 56, 56, 1}));
-    EXPECT_EQ(first.at("y").second, (std::vector<int64_t>{32 * 56 * 56, 56 * 56, 56, 1}));
-    EXPECT_EQ(first.at("w").second, (std::vector<int64_t>{8 * 9, 9, 3, 1}));
+    EXPECT_EQ(first.at("x").second, (std::vector<int64_t>{2 * C * PLANE, PLANE, SIDE, 1}));
+    EXPECT_EQ(first.at("y").second, (std::vector<int64_t>{2 * K * PLANE, PLANE, SIDE, 1}));
+    EXPECT_EQ(first.at("w").second, (std::vector<int64_t>{C * R * R, R * R, R, 1}));
     const auto last = strides("channel_slice", "channels_last");
-    EXPECT_EQ(last.at("x").second, (std::vector<int64_t>{56 * 56 * 16, 1, 56 * 16, 16}));
+    EXPECT_EQ(last.at("x").second, (std::vector<int64_t>{PLANE * 2 * C, 1, SIDE * 2 * C, 2 * C}));
 
     // The filter in the other layout from the activations: KRSC beside NCHW, KCRS beside NHWC.
     const auto reordered = strides("filter_other_layout", "channels_first");
-    EXPECT_EQ(reordered.at("x").second, (std::vector<int64_t>{8 * 56 * 56, 56 * 56, 56, 1}));
-    EXPECT_EQ(reordered.at("w").second, (std::vector<int64_t>{8 * 9, 1, 3 * 8, 8}));
+    EXPECT_EQ(reordered.at("x").second, (std::vector<int64_t>{C * PLANE, PLANE, SIDE, 1}));
+    EXPECT_EQ(reordered.at("w").second, (std::vector<int64_t>{C * R * R, 1, R * C, C}));
     const auto reorderedLast = strides("filter_other_layout", "channels_last");
-    EXPECT_EQ(reorderedLast.at("w").second, (std::vector<int64_t>{8 * 9, 9, 3, 1}));
+    EXPECT_EQ(reorderedLast.at("w").second, (std::vector<int64_t>{C * R * R, R * R, R, 1}));
 }
 
 TEST(TestGraphBuilderRegistry, AFusedConvolutionBuildsTheStagesItsFusionNames)
