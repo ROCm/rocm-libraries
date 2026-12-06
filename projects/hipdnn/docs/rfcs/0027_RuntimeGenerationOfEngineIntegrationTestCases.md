@@ -399,6 +399,22 @@ Other tools that read bundle files directly — support pages, catalog checks, b
 tooling — would need an equivalent before bundles could be retired; scoping that is left for a
 follow-up (§18).
 
+### Build and packaging
+
+The mode would read models in C++ with yaml-cpp, which CMake can fetch and TheRock already uses;
+models are not converted at configure time. Model files (`models/<op>/`, with `envelopes/`) would be
+staged beside the bundle tree, installed with it in the `-tests` packages, and found relative to the
+executable.
+
+### Existing options
+
+Once merged into the bundle runner, the mode is expected to support all the existing options:
+`--verification-mode` (the reference choice, `gpu` or `cpu`; golden data stays in its own program,
+§13.1), `--validator`, `--benchmark`, `--graph-capture` and `--benchmark-reference`, since the
+harness code behind them is shared. One difference: it has no automatic fallback from the GPU to the
+CPU reference, as bundle `auto` has (§18); a case the chosen reference cannot run is counted as
+unsupported by the runner and skipped without updating support claims.
+
 ## 15. Feasibility Evidence
 
 *Early, separate experiments explored these ideas before this proposal was written. This section
@@ -467,10 +483,12 @@ describes no shipped code and is not part of the design; it can be read, or skip
   not only simulation, before its constants can be trusted.
 - **Operation coverage.** This proposal starts with a handful of operations out of roughly 29
   families; the rest would need their own models over time.
-- **A shared test-path issue.** Asking for one engine by name in today's runner can silently credit a
-  pass to a different, related engine of the same plugin. This proposal would fix that for generated
-  cases by building only the engine under test; the existing bundle path needs a separate fix, since
-  it affects both modes.
+- **A shared test-path issue.** Asking for one engine by name in today's runner
+  (`set_preferred_engine_id_ext`, then `create_execution_plans`) only steers the ranking, so a pass
+  can be credited to another engine of the same plugin. The proposed fix is one change in the shared
+  bundle harness, used by both modes: create the plan with
+  `create_execution_plan_ext(engineId, {})`, so only that engine's plan exists and a failure is its
+  own error. Tests written directly in C++ rather than as bundles are not covered as they are being retired.
 
 ## 18. Open Questions and Future Work
 
@@ -485,6 +503,8 @@ describes no shipped code and is not part of the design; it can be read, or skip
   before any bundle retirement (§14)?
 - In what order should the remaining ~24 operation families get models, and how should that work be
   staffed?
+- With no GPU-to-CPU reference fallback for generated cases, should `--verification-mode` apply to
+  bundles only, with its own option for generated cases, or change meaning in that mode?
 
 ## 19. Glossary
 
