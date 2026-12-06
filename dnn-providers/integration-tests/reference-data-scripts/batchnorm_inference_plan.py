@@ -5,8 +5,8 @@
 
 Axes, legality, the shape catalog (S, L, M, H, X), ceilings, ReLU variants,
 value recipes and case purposes of ``docs/test-plans/batchnorm-inference.md``.
-The bundle generator (``generate_batchnorm_inference_bundles.py``) and the
-exhaustive tool read this module; nothing here writes files.
+The bundle generator (``generate_batchnorm_inference_bundles.py``) reads this
+module, as a future exhaustive tool will (section 7); nothing here writes files.
 
 A case is a plain dict. Spatial rank ``rank`` counts the spatial dims only, so
 rank 2 in the plan (``[N, C]``) is ``rank == 0`` here and rank 6 is ``rank == 4``.
@@ -73,7 +73,7 @@ CLAIM_ACTS = (
     "relu_lo0",
     "relu6",
     "clamp",
-)  # rotated as ACTS[k % 4] in the plan
+)  # the generator rotates them by position
 CLIPS = ("relu_lo0", "relu6", "clamp")  # F20 claimed clips
 PROBE_ACTS = (
     "relu_lo0p1",
@@ -505,9 +505,10 @@ TRADEOFFS = {
     "T8": "A separate BatchnormFwdInference sweep",
     "T9": "F22 epilogues other than relu_fwd",
     "T10": "The captured full-tier clip products of BatchnormInferencePointwise",
+    "T11": "F17 value regimes at L and M",
 }
 
-# Every plan item a case may name; --report fails on a declared item with no case.
+# Every plan item a case may name; the generator fails on a declared item with no case.
 FEATURES = tuple(
     f"F{i}" for i in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 20, 21)
 )

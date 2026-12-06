@@ -36,6 +36,11 @@ import batchnorm_inference_plan as P
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import support_sidecar  # noqa: E402
+from bundle_discovery import (  # noqa: E402
+    SWEEP_MANIFEST_NAME,
+    SWEEP_SUPPORT_NAME,
+    SWEEP_TEMPLATE_NAME,
+)
 
 GENERATOR = "generate_batchnorm_inference_bundles.py"
 REFERENCE_SOURCE = (
@@ -409,7 +414,9 @@ def _standard():
         (sid, r) for sid in ("S4", "S6", "S9") for r in P.s_ranks(sid)
     ):
         lay, dt = pair(j)
-        yield S(sid, r, topo="relu", act=P.CLAIM_ACTS[j % 4], xl=lay, xt=dt)
+        yield S(
+            sid, r, topo="relu", act=P.CLAIM_ACTS[j % len(P.CLAIM_ACTS)], xl=lay, xt=dt
+        )
     for act in P.PROBE_ACTS:
         for r in P.RANKS:
             yield S("S1", r, topo="relu", act=act)
@@ -461,17 +468,31 @@ def _comprehensive():
     k = 0
     for sid, r in s_cells():
         for lay, dt in P.PAIRS:
-            yield S(sid, r, topo="relu", act=P.CLAIM_ACTS[k % 4], xl=lay, xt=dt)
+            yield S(
+                sid,
+                r,
+                topo="relu",
+                act=P.CLAIM_ACTS[k % len(P.CLAIM_ACTS)],
+                xl=lay,
+                xt=dt,
+            )
             k += 1
     for r in P.RANKS:
         for lay, dt in P.PAIRS:
             yield P.shape_L(
-                "L1", r, topo="relu", act=P.CLAIM_ACTS[k % 4], xl=lay, xt=dt
+                "L1",
+                r,
+                topo="relu",
+                act=P.CLAIM_ACTS[k % len(P.CLAIM_ACTS)],
+                xl=lay,
+                xt=dt,
             )
             k += 1
     for j, lid in enumerate(("L4", "L5", "L6")):
         lay, dt = pair(j)
-        yield P.shape_L(lid, 2, topo="relu", act=P.CLAIM_ACTS[j % 4], xl=lay, xt=dt)
+        yield P.shape_L(
+            lid, 2, topo="relu", act=P.CLAIM_ACTS[j % len(P.CLAIM_ACTS)], xl=lay, xt=dt
+        )
     for j, mid in enumerate(("M1", "M2", "M5")):
         for lay, dt in (pair(j), pair(j + 3)):
             yield P.shape_M(mid, topo="relu", xl=lay, xt=dt)
@@ -533,6 +554,14 @@ def build():
             reason = P.legal(c)
             if reason:
                 raise SystemExit(f"{level}: illegal case {c['ids']}: {reason}")
+            if P.signature(c) not in P.SIGNATURES:
+                raise SystemExit(
+                    f"{level}: {case_id(c)} has no reference signature {P.signature(c)}"
+                )
+            if c["vals"] not in P.VALUE_REGIMES:
+                raise SystemExit(
+                    f"{level}: {case_id(c)}: unknown value regime {c['vals']}"
+                )
             if not P.fits(c, level) and c["size"] != "X":
                 raise SystemExit(f"{level}: {case_id(c)} is over the level ceiling")
             key = P.canon(c)
@@ -561,19 +590,17 @@ def dump(obj):
     return json.dumps(obj, indent=2, sort_keys=False) + "\n"
 
 
-def support_json(bundle_dir, level, sub, case_ids):
+def support_json(bundle_dir, level, sub, claim_ids):
     """The sidecar of the sweep ``sub`` in ``level``. Claims are harvested, never
     written here: the existing sidecars of the same sweep in every level keep the
-    claims of cases whose id still exists, so regenerating the bundles, or a case
-    moving to another level, does not erase a harvest."""
+    claims of cases whose id still exists and whose purpose is not ``probe``, so
+    regenerating the bundles, or a case moving to another level, does not erase a
+    harvest, and a probe never keeps a claim (section 4.2)."""
     claims = set()
     for lv in P.LEVELS:
-        old = bundle_dir / lv / sub / "support.json"
-        claims |= {c for c in support_sidecar.load(old) if c.case in case_ids}
-    path = bundle_dir / level / sub / "support.json"
-    if claims:
-        return support_sidecar.render(path, claims)
-    return json.dumps({"claims": {}, "version": 1}, indent=2, sort_keys=True) + "\n"
+        old = bundle_dir / lv / sub / SWEEP_SUPPORT_NAME
+        claims |= {c for c in support_sidecar.load(old) if c.case in claim_ids}
+    return support_sidecar.render(bundle_dir / level / sub / SWEEP_SUPPORT_NAME, claims)
 
 
 def render(result, bundle_dir):
@@ -599,21 +626,27 @@ def render(result, bundle_dir):
                         f"{rel}/{item.id}: value keys {sorted(have ^ need)} do not match the template"
                     )
                 entries.append(e)
-            files[rel / "graph.template.json"] = dump(tpl)
-            files[rel / "sweep.json"] = dump({"version": 1, "cases": entries})
-            files[rel / "support.json"] = support_json(
-                bundle_dir, level, Path(op) / name, {i.id for i in by_topo[topo]}
+            files[rel / SWEEP_TEMPLATE_NAME] = dump(tpl)
+            files[rel / SWEEP_MANIFEST_NAME] = dump({"version": 1, "cases": entries})
+            files[rel / SWEEP_SUPPORT_NAME] = support_json(
+                bundle_dir,
+                level,
+                Path(op) / name,
+                {i.id for i in by_topo[topo] if P.purpose(i.case) != "probe"},
             )
     return files
 
 
 def traceability(result):
-    """Plan items with no case. Every case has plan items by construction."""
+    """Plan items with no case, and items that cases name but the plan does not
+    declare. Both lists must be empty."""
     used = set()
     for items in result.values():
         for i in items:
             used.update(i.plan_items())
-    return [p for p in P.PLAN_ITEMS if p not in used]
+    orphans = [p for p in P.PLAN_ITEMS if p not in used]
+    undeclared = sorted(used - set(P.PLAN_ITEMS))
+    return orphans, undeclared
 
 
 def report(result, dropped):
@@ -683,9 +716,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     result, dropped = build()
-    orphans = traceability(result)
-    if orphans:
-        print(f"plan items with no case: {', '.join(orphans)}", file=sys.stderr)
+    orphans, undeclared = traceability(result)
+    if orphans or undeclared:
+        if orphans:
+            print(f"plan items with no case: {', '.join(orphans)}", file=sys.stderr)
+        if undeclared:
+            print(f"undeclared plan items: {', '.join(undeclared)}", file=sys.stderr)
         return 2
     files = render(result, args.bundle_dir)
     changed = []
