@@ -1294,11 +1294,10 @@ def test_the_search_never_sees_the_evaluation_benchmarks(
 
 def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra):
     """`generate --feature-search` over a tree whose KDP kernels carry tile values, with a
-    bench that also publishes two tensor uids (one optional) and an optional attribute, and
-    a stub MLP that scores every set alike. Returns what `search_features` was called with
-    (its frame and keywords), the columns the bench published and the metric asked for.
+    bench that also publishes two tensor uids (one optional) and an optional attribute.
+    Returns what `search_features` was called with (its frame and keywords), the columns the
+    bench published and the metric asked for.
     """
-    import numpy as np
     import uhd_gen.feature_search as feature_search
     import uhd_gen.generate
     from uhd_gen.tests.kdp_stub import kdp
@@ -1334,11 +1333,6 @@ def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra):
         return response
 
     monkeypatch.setattr("uhd_gen.generate._run_json", publishing)
-    monkeypatch.setattr(
-        feature_search._MlpScorer,
-        "cells",
-        lambda self, columns, folds: np.full((len(self.scorer.seeds), len(folds)), 0.5),
-    )
     seen = []
     real = feature_search.search_features
 
@@ -1368,8 +1362,8 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
         evaluator,
         "--adapter",
         "mlp_data",
-        "--adapter-pass-budget",
-        "7",
+        "--num-boost-round",
+        "40",
         "--seed",
         "5",
         "--mlp-hidden",
@@ -1385,13 +1379,20 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
         "--max-candidates",
         "123",
     )
-    assert options["seeds"] == [5, 6, 7]
+    assert options["seed"] == 5
     assert options["adapter"] == "mlp_data"
-    assert options["adapter_pass_budget"] == 7
+    assert options["boost_rounds"] == 40
     assert options["max_candidates"] == 123
-    # The pass fits one member and seeds each fit itself, whatever --mlp-members and
-    # --mlp-seed ask of the final model.
-    assert options["mlp_options"] == {"hidden": (8,), "epochs": 3, "max_rows": 50}
+    # The gate fits the ensemble the model will be, --mlp-members included, and seeds each
+    # fit itself, whatever --mlp-seed asks of the final model.
+    assert options["mlp_options"] == {
+        "hidden": (8,),
+        "epochs": 3,
+        "max_rows": 50,
+        "members": 2,
+    }
+    # An engine estimate: scored by its error, never a regret within a problem.
+    assert options["problems"] is None
     assert options["catalog_values"] == {"tile": [64, 128]}
     assert options["catalog_values"] == catalog_values_from_tree(tree, None)
     assert options["catalog_source"] == str(tree)
@@ -1406,17 +1407,19 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     assert options["presence_columns"] == identifiers
     assert options["guards"] == guards
     assert options["omitted"] == omitted
+    # The search adds to the recipe generate proposes without it.
+    proposal = [entry for entry in options["baseline"] if isinstance(entry, str)]
+    assert "$graph.flops" in proposal and "$graph.nodes[0].dy.dims[0]" in proposal
 
 
-def test_feature_search_without_options_searches_as_the_tree_over_three_seeds(
+def test_feature_search_without_options_searches_for_the_tree_with_the_runs_seed(
     monkeypatch, tmp_path, evaluator
 ):
-    from uhd_gen.feature_search import ADAPTER_PASS_BUDGET, MAX_CANDIDATES
+    from uhd_gen.feature_search import MAX_CANDIDATES
 
     _, options, _, _, _ = _spied_feature_search(monkeypatch, tmp_path, evaluator)
-    assert options["seeds"] == [0, 1, 2]
-    assert options["adapter"] == "tree"
-    assert options["adapter_pass_budget"] == ADAPTER_PASS_BUDGET
+    assert options["seed"] == 0
+    assert options["adapter"] == "tree_data"
     assert options["max_candidates"] == MAX_CANDIDATES
     assert options["mlp_options"] == {}
     assert options["catalog_values"] == {"tile": [64, 128]}
@@ -1451,12 +1454,11 @@ def test_a_search_names_the_flag_read_instead_only_for_a_flag_the_recipe_reads(
         if entry["reason"] == "tensor_identifier"
     }
     assert set(entries) == {"$engine7.bias.uid", "$graph.nodes[0].in_1.uid"}
-    # The bias uid is the same on every row, so its flag is a constant the search drops.
-    assert {"!=": ["$engine7.bias.uid", -1]} not in recipe
-    assert "read_instead" not in entries["$engine7.bias.uid"]
+    # The search keeps every flag the proposal reads, so each identifier names the flag
+    # read instead, and only a flag the recipe reads is named.
     for entry in entries.values():
         flag = entry.get("read_instead")
-        assert (flag is not None) == (flag in recipe)
+        assert flag is not None and flag in recipe
     # The report beside the model says the same.
     report = json.loads(
         (output / "feature_search" / "feature_search_report.json").read_text(
@@ -1558,6 +1560,9 @@ def test_feature_search_trains_on_its_recipe_and_records_the_report(
     )
     assert manifest["features_signature"] == recipe
     assert searched["features"] == len(recipe)
+    # The search adds to the proposal, and says whether the gate let it.
+    assert searched["chosen"] in ("baseline", "searched") and searched["decision"]
+    assert len(recipe) == searched["baseline_features"] + len(searched["added"])
     # The model trained on the searched recipe, and nothing a rule excludes entered it.
     assert json.loads((output / "features.json").read_text(encoding="utf-8")) == recipe
     assert not {
@@ -1868,10 +1873,6 @@ def test_generate_refuses_an_adapter_option_that_does_not_apply_before_measuring
     ("extra", "message"),
     [
         (
-            ["--feature-search", "--dim-tile", "dim=tile"],
-            "--feature-search searches for a recipe and --dim-tile",
-        ),
-        (
             ["--feature-search", "--adapter", "linear_data"],
             "--feature-search scores its candidates for a tree_data or mlp_data model, "
             "not --adapter linear_data",
@@ -1895,7 +1896,7 @@ def test_generate_refuses_a_search_it_cannot_score_and_a_malformed_dim_tile_befo
 
 
 @pytest.mark.parametrize("adapter", ["tree_data", "mlp_data"])
-def test_generate_accepts_a_search_for_each_adapter_it_scores_and_a_repeated_metric(
+def test_generate_accepts_a_search_with_dim_tiles_for_each_adapter_and_a_repeated_metric(
     adapter,
 ):
     from uhd_gen.generate import _check_generate_arguments
@@ -1903,6 +1904,8 @@ def test_generate_accepts_a_search_for_each_adapter_it_scores_and_a_repeated_met
     _check_generate_arguments(
         _generate_arguments(
             "--feature-search",
+            "--dim-tile",
+            "dim=tile",
             "--adapter",
             adapter,
             "--metric",
@@ -1932,20 +1935,14 @@ def test_both_entry_points_take_the_search_options_with_the_same_spellings():
             "3",
             "--max-candidates",
             "9",
-            "--adapter-pass-budget",
-            "4",
+            "--num-boost-round",
+            "40",
         ]
         searching = standalone.parse_args(["--input", "x", "--output-dir", "o", *given])
         generating = _generate_arguments("--feature-search", *given)
-        options = ("adapter", "seed", "max_candidates", "adapter_pass_budget")
-        assert [getattr(searching, name) for name in options] == [adapter, 3, 9, 4]
-        assert [getattr(generating, name) for name in options] == [adapter, 3, 9, 4]
-
-
-def test_a_negative_adapter_pass_budget_is_refused_and_zero_is_the_off_switch():
-    with pytest.raises(SystemExit):
-        _generate_arguments("--adapter-pass-budget", "-1")
-    assert _generate_arguments("--adapter-pass-budget", "0").adapter_pass_budget == 0
+        options = ("adapter", "seed", "max_candidates", "num_boost_round")
+        assert [getattr(searching, name) for name in options] == [adapter, 3, 9, 40]
+        assert [getattr(generating, name) for name in options] == [adapter, 3, 9, 40]
 
 
 def test_generate_trains_the_adapter_it_was_asked_for_on_the_metric_it_was_asked_for(
