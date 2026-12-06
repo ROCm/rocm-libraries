@@ -2795,7 +2795,7 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
 
     def published(load, read):
         later, retired = 0, False
-        for _pos, (inst, _o) in enumerate(seq[load + 1:read], start=load + 1):
+        for inst, _o in seq[load + 1:read]:
             if not retired:
                 count = _vmCount(inst) if _isWaitCnt(inst) else None
                 if count is not None and (later >= count or _isWaitGr(inst)):
@@ -3062,14 +3062,19 @@ def _scheduleHalfDisjointHalf(
         floors[_c] = [f for _, f in _ordered]
 
     # When balanced LR constraints exist but no half-opening barrier is in
-    # syncItems, drop the first eligible interval from the memory plan.
-    # The former phantom barrier at slot 0 made interval 0 ineligible (a
-    # barrier excludes an interval); this replicates that gap-assignment
-    # behaviour without injecting a spurious instruction.  The C1
-    # half-opening barrier satisfies checkMainLoopLdsOverwrites.
+    # syncItems, drop interval 0 from the memory plan.  The former phantom
+    # barrier at slot 0 made interval 0 ineligible (a barrier excludes an
+    # interval); this replicates that gap-assignment behaviour without
+    # injecting a spurious instruction.  The C1 half-opening barrier
+    # satisfies checkMainLoopLdsOverwrites.
+    # Guard: when syncItems has a WaitGROp but no barrier, _isWaitCnt
+    # already excludes interval 0 from eligible, so eligible[0] == 1 and
+    # a bare [1:] would drop interval 1 instead.  Only remove when interval
+    # 0 is actually present.
     if has_balanced_lr_constraint and not any(
             _isBarrier(inst) for _, inst in syncItems):
-        eligible = eligible[1:]
+        if eligible and eligible[0] == 0:
+            eligible = eligible[1:]
 
     nearFence = {
         gap for fence in seams if crossCellReads

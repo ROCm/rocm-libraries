@@ -1358,8 +1358,12 @@ class LogicalScheduler:
         _scheduleHalfDisjointHalf previously performed on the emitted modules.
         """
         # WaitLROp.has_sync selects lgkmcnt(0)+barrier vs lgkmcnt(0) alone;
-        # neither is a partial drain.  Any future path adding a partial wait
-        # would encode it differently and would need to set this to False.
+        # neither is a partial drain.  WaitLROp carries no dscnt field —
+        # partial-drain local-read waits are structurally impossible with
+        # this op type.  Any future path that needs a partial drain must
+        # introduce a new op class and return False here.
+        assert not hasattr(WaitLROp, 'dscnt'), (
+            "WaitLROp gained a dscnt field; audit _half_cross_cell_reads_allowed")
         return True
 
     def _plan_half_disjoint_loads(self, partitions):
