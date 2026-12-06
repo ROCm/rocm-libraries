@@ -864,33 +864,23 @@ py::tuple conv_direct_fwd_pp_mfma_describe(const py::dict& d, const std::string&
 rocke_fwd_flex_mfma_spec_t ffx_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
     rocke_fwd_flex_mfma_spec_t s = rocke_fwd_flex_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("FwdFlexMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("FwdFlexMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("FwdFlexMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdFlexMfmaSpec");
     s.bk = dict_int(d, "bk", s.bk);
     s.split_c = dict_int(d, "split_c", s.split_c);
+    s.xcd = dict_bool(d, "xcd", s.xcd);
+    s.kmaj = dict_bool(d, "kmaj", s.kmaj);
+    s.c_tail = dict_bool(d, "c_tail", s.c_tail);
+    s.bx = dict_int(d, "bx", s.bx);
+    s.cs = dict_int(d, "cs", s.cs);
+    s.wt = dict_bool(d, "wt", s.wt);
+    s.ds = dict_bool(d, "ds", s.ds);
+    s.h1 = dict_bool(d, "h1", s.h1);
+    s.zf = dict_bool(d, "zf", s.zf);
+    s.k_tail = dict_bool(d, "k_tail", s.k_tail);
+    s.flat = dict_bool(d, "flat", s.flat);
+    s.xt8 = dict_bool(d, "xt8", s.xt8);
+    s.grp = dict_bool(d, "grp", s.grp);
+    s.sw = dict_bool(d, "sw", s.sw);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
 }

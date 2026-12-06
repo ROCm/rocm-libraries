@@ -540,6 +540,9 @@ def _nxi(spec: FwdFlexMfmaSpec) -> int:
 
 def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | None":
     p = spec.problem
+    if spec.zf and not spec.ds:
+        # (checked here: the ds branch below goes on with ds off and zf kept)
+        return "zf: needs ds"
     if spec.ds:
         if p.stride < 2 or p.is_dilated or p.groups != 1 or p.pad_w < -1:
             return "ds: a dense strided dgrad without dilation"
