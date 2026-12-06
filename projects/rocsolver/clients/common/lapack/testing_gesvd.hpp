@@ -35,6 +35,7 @@
 #include "common/misc/rocsolver_arguments.hpp"
 #include "common/misc/rocsolver_test.hpp"
 #include "common/misc/rocsolver_timer.hpp"
+#include "common/misc/generate.hpp"
 
 template <bool STRIDED, typename T, typename TT, typename W, typename U>
 void gesvd_checkBadArgs(const rocblas_handle handle,
@@ -218,29 +219,68 @@ void gesvd_initData(const rocblas_handle handle,
         {
             if(!singular)
             {
-
-hA[0][0] = -0.69722241929656281;
-hA[0][1] = 0.0;
-hA[0][2] = 0.0;
-hA[0][3] = 6.7311090023199955e-12;
-hA[0][4] = 0.083309243867907307;
-hA[0][5] =  0.0;
-hA[0][6] = -0.0026135449071616242;
-hA[0][7] = 2.1007253529455472e-13;
-hA[0][8] = 0.08326844549867421;
-
-
-                // scale A to avoid singularities
-/*                for(rocblas_int i = 0; i < m; i++)
+                if(m == n && n > 1 && n < 7)
                 {
-                    for(rocblas_int j = 0; j < n; j++)
+                    /** In order to stress-test the mechanism detecting split-blocks in BDSQR, 
+                        if the matrix is square of size 1 < n < 7, then craft matrices
+                        with two chains of repeated singular values. The smallest singular value 
+                        has the largest multiplicity, this multiplicity being n/2 + 1. Multiplicity
+                        of the largest eigenvalue is thus n - (n/2 + 1). 
+                        This creates matrices with corresponding bidiagonal forms where at least
+                        the last diagonal element is isolated and should not be considered as a
+                        split block in BDSQR. **/
+
+                    // diagonal matrix A with the two chains 400, ..., 400, 405, ..., 405
+                    for(auto i = 0; i < n / 2 + 1; ++i)
                     {
-                        if(i == j)
-                            hA[b][i + j * lda] += 400;
-                        else
-                            hA[b][i + j * lda] -= 4;
+                        for(auto j = 0; j < n; ++j)
+                        {
+                            T val = (i == j) ? 400.0 : 0; 
+                            hA[b][i + j * lda] = val;
+                        }
                     }
-                }*/
+                    for(auto i = n / 2 + 1; i < n; ++i)
+                    {
+                        for(auto j = 0; j < n; ++j)
+                        {
+                            T val = (i == j) ? 405.0 : 0; 
+                            hA[b][i + j * lda] = val;
+                        }
+                    }
+
+                    // multiply q1*A*q2 with orthogonal matrices q1 and q2 to hide singular
+                    // values of A
+                    rocblas_int sq = n * n;
+                    rocblas_int ldq = n;
+                    std::vector<T> q1(sq);
+                    std::vector<T> q2(sq);
+                    gerand(n, n, q1.data(), ldq);
+                    gerand(n, n, q2.data(), ldq);
+                    rocblas_int sw = 32 * n;
+                    std::vector<T> hW(sw);
+                    std::vector<T> ipiv1(n);
+                    std::vector<T> ipiv2(n);
+                    cpu_geqrf<T>(n, n, q1.data(), n, ipiv1.data(), hW.data(), sw);
+                    cpu_geqrf<T>(n, n, q2.data(), n, ipiv2.data(), hW.data(), sw);
+                    cpu_ormqr_unmqr<T>(rocblas_side_left, rocblas_operation_none, n, n, n,
+                               q1.data(), ldq, ipiv1.data(), hA[b], lda, hW.data(), sw);
+                    cpu_ormqr_unmqr<T>(rocblas_side_right, rocblas_operation_none, n, n, n, 
+                               q2.data(), ldq, ipiv2.data(), hA[b], lda, hW.data(), sw);
+                }
+                else
+                {
+                    // Otherwise, simply scale random matrix A to avoid singularities
+                    for(rocblas_int i = 0; i < m; i++)
+                    {
+                        for(rocblas_int j = 0; j < n; j++)
+                        {
+                            if(i == j)
+                                hA[b][i + j * lda] += 400;
+                            else
+                                hA[b][i + j * lda] -= 4;
+                        }
+                    }
+                }
             }
             else
             {
@@ -357,14 +397,6 @@ void gesvd_getError(const rocblas_handle handle,
     CHECK_ROCBLAS_ERROR(rocsolver_gesvd(STRIDED, handle, left_svect, right_svect, m, n, dA.data(),
                                         lda, stA, dS.data(), stS, dU.data(), ldu, stU, dV.data(),
                                         ldv, stV, dE.data(), stE, fa, dinfo.data(), bc));
-
-hipError_t sync = hipDeviceSynchronize();
-    printf("hipDeviceSynchronize -> %s\n", hipGetErrorString(sync));
-    if (sync != hipSuccess) { printf("REPRODUCED: gesvd faulted\n"); }
-
-
-
-
     CHECK_HIP_ERROR(hSres.transfer_from(dS));
     CHECK_HIP_ERROR(hinfoRes.transfer_from(dinfo));
 
