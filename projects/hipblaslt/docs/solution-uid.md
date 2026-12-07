@@ -129,7 +129,25 @@ compare UIDs across output files. When library generation reads a logic file
 whose solution has no `SolutionUID`, it assigns a UID for that build only and
 does not write it back to the file. Uniqueness across the shipped logic tree
 is checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
-(`tox -e logic-corpus`).
+(`tox -e logic-corpus`), and `TensileCreateLibrary` fails when one
+architecture's assembled library holds a stored UID that is zero or maps to
+two solution indices. The error names the logic file of each solution. A UID
+assigned for the build that matches a UID already in that architecture's
+library is drawn again, so logic files without stored UIDs, such as
+hipSPARSELt's, build as before.
+
+## Runtime lookup
+
+For each architecture, `TensileCreateLibrary` writes the map from UID to
+solution index of the assembled library, lazy libraries included, to
+`TensileLiteLibrary_lazy_<arch>_UidMapping` next to the other library files.
+`MasterSolutionLibrary::getSolutionByUid` loads that file the first time it is
+called, then resolves the index like `getSolutionByIndex`. It returns null when
+the UID is not in the map, and when the file is absent or fails to load;
+`uidMappingStatus()` tells those cases apart, and a failed load is not retried
+for the life of the process. Registered local kernels and JIT kernels are not
+in the map, so a lookup never returns them; a local kernel that reuses a
+shipped UID resolves to the shipped solution.
 
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
@@ -137,6 +155,3 @@ whatever UID the source solution had. Geko's `merge_solutions`, which a tune
 runs and which can also run on its own, replaces only missing, zero,
 malformed, or colliding UIDs in the libraries it returns, after merging
 solutions with the same `SolutionNameMin`. It does not edit its input files.
-
-Mandatory uniqueness in library generation is introduced by a later migration
-step.
