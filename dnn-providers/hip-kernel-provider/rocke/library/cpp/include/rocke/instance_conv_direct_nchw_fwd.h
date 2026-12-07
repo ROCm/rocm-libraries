@@ -7,7 +7,7 @@
  *
  * A dense (groups == 1) forward that consumes X in NCHW and produces Y in
  * NKHW directly (no host transpose of the activations), reusing the design of
- * the native dgrad prototype: a workgroup owns a tile_i x tile_j block of
+ * the native dgrad kernel: a workgroup owns a tile_i x tile_j block of
  * output positions and tile_k output channels, stages the input window in LDS
  * as [row][col][c] (c contiguous, padded by lds_pad; rows padded by
  * lds_wpad), and reads the window at column wo*S + s per filter tap s. At

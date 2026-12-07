@@ -29,6 +29,7 @@
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
 using rocke_dwg::cdiv;
@@ -37,11 +38,12 @@ using rocke_dwg::fail_invalid;
 using rocke_dwg::problem_dtype_ok;
 using rocke_dwg::problem_is_bf16;
 using rocke_dwg::V;
+using rocke_dnchw::halo_vec;
+using rocke_dnchw::kOobBase;
 
 namespace
 {
 
-constexpr int32_t kOobBase = 0x7F000000;
 constexpr int kAtom = 16; /* mfma 16x16x32 */
 constexpr int kAk = 32; /* reduction depth of one MFMA */
 constexpr int kRun = 8; /* 16-bit elements in one dwordx4 */
@@ -49,15 +51,6 @@ constexpr int kWave = 64;
 constexpr int kXcds = 8; /* gfx950 XCDs per device */
 constexpr int kDyPad = 8; /* dY row stride pad: conflict-free ds_read_b128 */
 
-int halo_vec(int h)
-{
-    int v = 2;
-    while(v < h)
-    {
-        v *= 2;
-    }
-    return v;
-}
 
 /* Every host-computed (compile-time) geometry constant of the spec: the C++
  * twin of DirectNchwWgradSpec's @property methods. */
