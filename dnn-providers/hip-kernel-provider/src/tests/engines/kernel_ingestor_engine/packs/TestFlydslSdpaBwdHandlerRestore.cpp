@@ -4,6 +4,7 @@
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -874,10 +875,10 @@ TEST(TestFlydslSdpaBwdHandlerRestore, ThePlainPrepValuesRefuseAProblemWithADsink
 
 TEST(TestFlydslSdpaBwdHandlerRestore, ThePrepSinkValuesRefuseAProblemWithoutItsSinkOrDsink)
 {
-    const std::pair<int64_t, int64_t> missing[]
-        = {{flydsl_sdpa_bwd::NO_UID, flydsl_sdpa_bwd::NO_UID},
-           {SAMPLE_SINK_UID, flydsl_sdpa_bwd::NO_UID},
-           {flydsl_sdpa_bwd::NO_UID, SAMPLE_DSINK_UID}};
+    const std::array<std::pair<int64_t, int64_t>, 3> missing
+        = {{{flydsl_sdpa_bwd::NO_UID, flydsl_sdpa_bwd::NO_UID},
+            {SAMPLE_SINK_UID, flydsl_sdpa_bwd::NO_UID},
+            {flydsl_sdpa_bwd::NO_UID, SAMPLE_DSINK_UID}}};
     for(const auto& [sink, dsink] : missing)
     {
         SCOPED_TRACE("sink " + std::to_string(sink) + ", dsink " + std::to_string(dsink));

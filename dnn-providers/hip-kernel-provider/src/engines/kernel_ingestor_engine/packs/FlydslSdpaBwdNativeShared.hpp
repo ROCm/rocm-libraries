@@ -1224,7 +1224,7 @@ struct LaunchNames
     std::string_view dvonly;
     std::string_view reduce;
     std::string_view tailzero;
-    std::string_view dsinkReduce = {};
+    std::string_view dsinkReduce;
 };
 
 /// Refuses the plan, as INCOMPATIBLE, unless every kernel of @p codes records the signature its

@@ -1310,8 +1310,8 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
     row.u2Role = std::string(U2_NONE);
     if constexpr(SLOT == Slot::PREP)
     {
-        auto launch = SOURCES ? readFlydslSdpaBwdPrepSinkLaunchInputs(inputs)
-                              : readFlydslSdpaBwdPrepLaunchInputs(inputs);
+        const auto launch = SOURCES ? readFlydslSdpaBwdPrepSinkLaunchInputs(inputs)
+                                    : readFlydslSdpaBwdPrepLaunchInputs(inputs);
         problem = launch.problem;
         uids = launch.uids;
         scalars = launch.scalars;
@@ -1321,8 +1321,8 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
     }
     else if constexpr(SLOT == Slot::DKDV)
     {
-        auto launch = SOURCES ? readFlydslSdpaBwdDkdvU2LaunchInputs(inputs)
-                              : readFlydslSdpaBwdDkdvLaunchInputs(inputs);
+        const auto launch = SOURCES ? readFlydslSdpaBwdDkdvU2LaunchInputs(inputs)
+                                    : readFlydslSdpaBwdDkdvLaunchInputs(inputs);
         problem = launch.problem;
         uids = launch.uids;
         scalars = launch.scalars;
@@ -1334,7 +1334,7 @@ SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
     }
     else
     {
-        auto launch = [&] {
+        const auto launch = [&] {
             if constexpr(DQ_U2)
             {
                 return readFlydslSdpaBwdDqU2LaunchInputs(inputs);

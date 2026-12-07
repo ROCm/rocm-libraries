@@ -1236,7 +1236,7 @@ public:
                                                       std::vector<SavedKernelCode> codes,
                                                       int deviceOrdinal) const override
     {
-        const native::LaunchNames names{MERGED_LAUNCH, {}, REDUCE_LAUNCH, TAILZERO_LAUNCH};
+        const native::LaunchNames names{MERGED_LAUNCH, {}, REDUCE_LAUNCH, TAILZERO_LAUNCH, {}};
         native::requireSavedSignatures(
             inputs, codes, names, mergedSignature(), native::tailzeroSignature());
 
