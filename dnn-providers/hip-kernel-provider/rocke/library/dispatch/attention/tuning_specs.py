@@ -145,8 +145,9 @@ def additive_bias_geometry_ok(
     atom path (gfx942's 32x32x8, or gfx950's non-transposed 32x32:
     ``use_mfma_32x32`` without ``use_transposed_qk_32x32``), nor register-PV
     (neither arch's spec has a bias site there). Knobs a tuning stack sets on top
-    of the codepath (gfx950's hoist and mask-once variants) are not seen here: the
-    spec constructor refuses them with bias and the tuning space drops that stack."""
+    of the codepath (gfx950's hoist, mask-once and grouped-kv2 softmax variants, and
+    any other the constructor refuses with bias) are not seen here: the spec
+    constructor's refusals are the full list, and the tuning space drops that stack."""
     if arch not in ADDITIVE_BIAS_TILED_ARCHES:
         return False
     if (
