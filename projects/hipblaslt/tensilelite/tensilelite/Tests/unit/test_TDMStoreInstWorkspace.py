@@ -167,6 +167,62 @@ def test_a_complex_double_workspace_goes_through_one_tdm_block(gp_gfx1250, gfx12
   assert not workspace["nonEdge"] and not workspace["buffer"], workspace
 
 
+def _partialsFlushes(asm):
+  """The flushes of the StreamK partial tiles in asm, each from the data_size of its own descriptor to the wait for its
+  store, as text. The flush sets data_size and then reads the first thread id, the waveId and the LDS address of the
+  wave's part; only a scheduling wait or a VGPR bank select (s_delay_alu, s_nop, s_set_vgpr_msb) comes between those,
+  so the data_size line taken is that flush's own and never another descriptor's."""
+  lines = asm.splitlines()
+  ends = [i for i, line in enumerate(lines) if "wait for the TDM store of the partial tile" in line]
+  flushes = []
+  for part in (i for i, line in enumerate(lines) if "LDS address of the wave's part" in line):
+    start = max(i for i in range(part) if "first thread id" in lines[i]) - 1
+    while _code(lines[start]).startswith(("s_delay_alu", "s_nop", "s_set_vgpr_msb")):
+      start -= 1
+    assert "Set data_size to" in lines[start] and part - start <= 8, lines[start:part + 1]
+    flushes.append("\n".join(lines[start:min(end for end in ends if end > part) + 1]))
+  return flushes
+
+
+def _immediate(text, comment):
+  """The immediate of the instruction in text whose comment is comment."""
+  return int(re.search(r",\s*(0x[0-9a-fA-F]+|\d+)\s*//\s*" + re.escape(comment), text).group(1), 0)
+
+
+# The kernels of test_a_streamk_partial_tile_counts_tdm_data_size_units, as (StreamK, bytes of a partial element). Complex
+# double and fp64 have only VALU kernels here, and their StreamK 4 and 5 kernels exceed the SGPR budget with TDMStoreInst
+# on or off, so StreamK 4 and 5 run with the 4-byte partials of the default kernel, which take the same flush.
+_PARTIAL_TILE_CASES = [(3, 16), (3, 8), (3, 4), (4, 4), (5, 4)]
+
+
+@pytest.mark.parametrize("streamk, bpe", _PARTIAL_TILE_CASES, ids=["sk%u_%ub" % case for case in _PARTIAL_TILE_CASES])
+def test_a_streamk_partial_tile_counts_tdm_data_size_units(gp_gfx1250, gfx1250_iim, assembler, capsys, streamk, bpe):
+  """A StreamK partial tile of 16-byte elements goes through the TDM block as two 8-byte data_size units per element,
+  in which tensor_dim0, tile_dim0 and the row stride count, as in the D and workspace descriptors: tile_dim0 is
+  2 * WavefrontSize * gwvw, from the bytes of a wave's row, and the row stride, a row of every wave, is doubled. An
+  element of at most 8 bytes is one unit. StreamK 3, 4 and 5 write their partial tiles through this one flush."""
+  units = bpe // min(bpe, 8)
+  if bpe == 4:
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StreamK=streamk)
+  else:
+    overrides = dict(TDMStoreInst=True, StoreVectorWidth=1, StreamK=streamk, GlobalSplitU=0)
+    if bpe == 16:
+      overrides["ProblemType"] = _ZGEMM
+    sol, asm = emit_asm(gfx1250_iim, assembler, _fp64_params(**overrides))
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace") and asm, capsys.readouterr().out
+  assert int(sol["ProblemType"]["ComputeDataType"].numBytes()) == bpe
+  assert not _PARTIAL_STORE.search(asm), "a partial tile kept buffer_store"
+  flushes = _partialsFlushes(asm)
+  assert flushes
+  for flush in flushes:
+    rowElements = _immediate(flush, "byte offset of the wave's columns") // bpe
+    assert "Set data_size to %u" % ((bpe // units).bit_length() - 1) in flush, flush
+    assert _immediate(flush, "tensor_dim0 = the elements of the wave's columns") == rowElements * units, flush
+    assert re.search(r"set tile0 to %u\b" % (rowElements * units), flush), flush
+    assert _immediate(flush, "row stride: a row of every wave") == TDMStoreInstModule._partialsWaves(sol) * rowElements
+    assert ("stride in data_size units" in flush) == (units == 2), flush
+
+
 @pytest.mark.parametrize("gsu", [1, 2, -1])
 def test_the_static_gsu_does_not_decide_the_workspace(gsu):
   """GlobalSplitU is not in the kernel name, so the workspace decision cannot depend on it: a MultipleBuffer kernel takes
