@@ -6002,6 +6002,10 @@ class LogicalScheduler:
         # of the loop for no extra cover.
         pendingDrain = None
         body_mfma_base = 0
+        # A fused-store kernel emits its exit bodies twice: the plain arm and a
+        # fused arm (NGLL_C<n>_INIT, NLL_C<n>_FUSED). Both run in the same place
+        # in the loop, so the fused arm reads the scales its plain arm reads.
+        role = label.removesuffix("_INIT").removesuffix("_FUSED")
         if schedule and label == "MAINLOOP_C0" and self._scaleShadowPlan:
             # Entry scales are preloop-seeded. Drop those rereads before
             # placement so data reads can take the early shadows.
@@ -6013,12 +6017,12 @@ class LogicalScheduler:
                     for entry in self._scaleShadowPlan["entry"]
                 })
         elif (schedule and self._scaleShadowPlan
-                and label in self._entryScalesRefreshedBefore):
+                and role in self._entryScalesRefreshedBefore):
             # An exit body that consumes the C0 entry scales after the tail of
             # a C1-shaped body: only the reads that tail refreshed go; the
             # preloop seeds every entry scale on its skip paths.
             emitted_3d = copy.deepcopy(emitted_3d)
-            dropEntryScaleReads(emitted_3d, self._entryScalesRefreshedBefore[label])
+            dropEntryScaleReads(emitted_3d, self._entryScalesRefreshedBefore[role])
         if schedule and (label.startswith("MAINLOOP") or self._isExitBody(label)):
             self._mainLoopOrigins.update(
                 (id(inst), (label, em.opType, em.source.tensor,
@@ -6049,7 +6053,7 @@ class LogicalScheduler:
         numP = self.config.numPartitions
         shadow_tail = range(numP // 2, numP)
         shadow_entries = None
-        if self._scaleShadowPlan and label in ("MAINLOOP_C1", "NGLL_C0"):
+        if self._scaleShadowPlan and role in ("MAINLOOP_C1", "NGLL_C0"):
             shadow_entries = list(self._scaleShadowPlan["entry"])
         for pi, partition_emitted in enumerate(emitted_3d):
             # Partition 0 has no inbound drain, so it used to write straight into
@@ -6206,7 +6210,7 @@ class LogicalScheduler:
                         self._mainloopC0Schedule, leftovers):
                     raise RuntimeError(
                         "scale shadowing could not spill C1 tail refreshes")
-        if self._scaleShadowPlan and label == "NGLL_C0":
+        if self._scaleShadowPlan and role == "NGLL_C0":
             # C0 leaves the current scale epoch in the entry VGPRs. NGLL
             # still consumes that epoch. NLL is the next epoch, and its
             # opening wait retires these reads before its first scaled MFMA.
@@ -6337,7 +6341,7 @@ class LogicalScheduler:
             if barrier_gap_reads:
                 readInOpeningBarrierGap(self._mainloopC0Schedule, self._mainloopC0DataReads)
                 keepValuBehindLeader(self._mainloopC0Schedule, followerSlots)
-        if label == "NGLL_C1" and self._ngllC1Spill is not None:
+        if role == "NGLL_C1" and self._ngllC1Spill is not None:
             self._placeNgllC1Spill(module, self._ngllC1Spill)
             if self.halfDisjoint:
                 keepValuBehindLeader(module, followerSlots)

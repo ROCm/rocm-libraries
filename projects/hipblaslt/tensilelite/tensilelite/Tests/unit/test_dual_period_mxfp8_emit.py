@@ -1439,3 +1439,25 @@ def test_entry_scale_ranks_are_checked_against_both_scheduled_bodies(monkeypatch
         ("MAINLOOP_C0", "firstC0Mfma"), ("MAINLOOP_C1", "lastC1Mfma")]
     assert all(n > 0 for _name, _bound, n in seen)
 
+
+
+@pytest.fixture(scope="module")
+def fused_6x4_src():
+    """The 6x4 as a StreamK kernel: its exit bodies carry the fused-store arms."""
+    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 4, 2, 2), extra={"StreamK": 3})
+    assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
+    src = res.src
+    return src.decode(errors="replace") if isinstance(src, (bytes, bytearray)) else src
+
+
+def test_fused_exit_arms_read_the_scales_their_plain_arms_read(fused_6x4_src):
+    """A fused-store arm runs in its plain arm's place in the loop, so it
+    reads that role's scales and no more: the NGLL arm behind C0 refreshes
+    the entry scales in its tail, and the arms that run C0's role leave them
+    to the body ahead."""
+    src = fused_6x4_src
+    for plain, fused in (("NGLL_C1", "NGLL_C1_INIT"), ("NGLL_C0", "NGLL_C0_INIT"),
+                         ("NLL_C0", "NLL_C0_FUSED"), ("NLL_C1", "NLL_C1_FUSED")):
+        assert _scale_read_dests(src, fused) == _scale_read_dests(src, plain), fused
+    assert _scale_read_dests(src, "NGLL_C0_INIT") == _scale_read_dests(src, "MAINLOOP_C1")
+    assert _scale_read_dests(src, "NLL_C0_FUSED") == _scale_read_dests(src, "MAINLOOP_C0")
