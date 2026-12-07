@@ -58,7 +58,7 @@ static const bn_cfg_t CONFIGS[] = {
     /* 5..7 vec / block sweep */
     {2, 8, 32, 32, 128, 4, "f16", true, false, 1, 1, false},
     {4, 4, 16, 16, 64, 4, "bf16", true, true, 1, 1, false},
-    {1, 16, 8, 8, 32, 2, "f16", true, false, 1, 1, false},
+    {1, 16, 8, 8, 64, 2, "f16", true, false, 1, 1, false},
     /* 8 fp16 alias */
     {2, 8, 16, 16, 64, 2, "fp16", true, false, 1, 1, false},
     /* 9..11 two-pass */

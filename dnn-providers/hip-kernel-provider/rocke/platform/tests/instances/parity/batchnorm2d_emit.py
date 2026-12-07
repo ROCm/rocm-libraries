@@ -40,7 +40,7 @@ CONFIGS = [
     # --- vec / block sweep ---
     (2, 8, 32, 32, 128, 4, "f16", True, False, 1, 1, False),  # 5
     (4, 4, 16, 16, 64, 4, "bf16", True, True, 1, 1, False),  # 6
-    (1, 16, 8, 8, 32, 2, "f16", True, False, 1, 1, False),  # 7  N=1 (single sample)
+    (1, 16, 8, 8, 64, 2, "f16", True, False, 1, 1, False),  # 7  N=1 (single sample)
     # --- fp16 alias ---
     (2, 8, 16, 16, 64, 2, "fp16", True, False, 1, 1, False),  # 8
     # --- two-pass path: elems_per_thread > 64 ---
