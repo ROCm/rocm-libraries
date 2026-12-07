@@ -171,7 +171,12 @@ namespace
         EXPECT_EQ(actual.get_embedding_data_set(), expected.get_embedding_data_set());
     }
 
-    const auto with_type = data_set_test_access::with_type;
+    data_set_t with_type(data_set_t                      data_set,
+                         rocfft_array_type               array_type,
+                         std::optional<rocfft_precision> precision)
+    {
+        return data_set_test_access::with_type(std::move(data_set), array_type, precision);
+    }
 
     void set_brick_types(std::vector<rocfft_brick_t>&    bricks,
                          rocfft_array_type               type,
