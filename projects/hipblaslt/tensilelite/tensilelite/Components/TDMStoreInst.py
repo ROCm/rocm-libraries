@@ -1158,43 +1158,44 @@ def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
   apart: exactly the bytes partialsWriteBatch would store. On gfx125x shiftSrd keeps the low bits of num_records in
   SrdWS+1 above bit 24, so the address takes its bits 0-24 only. The store takes the device scope of the partial's
   buffer_store (tdmStoreCoherentModifiers), and s_wait_tensorcnt 0 holds the release fence that follows until the
-  store completes: TENSORcnt counts a tensor transfer until it completes. Whether that release also publishes the TDM
-  write to a workgroup on another CU is still to be confirmed by a cross-CU stress test.
+  store completes: TENSORcnt counts a tensor transfer until it completes. The flag protocol relies on a completed tensor
+  store being visible at device scope, as a completed buffer_store at device scope is. TDM data_size is at most 8 bytes,
+  so a complex double element is two 8-byte units, in which tensor_dim0, tile_dim0 and the row stride count, as in
+  _tdmStoreDescriptor; the byte offsets do not change.
   """
   from .TensorDataMover import TensorDataMoverStore
   module = Module("TDMStorePartialsFlush")
   bpe = writer.states.bpeCinternal
+  units = _dataUnits(bpe)
   ws = kernel["WavefrontSize"]
   rowElements = ws * gwvw
   tdm = TensorDataMoverStore([_partialsLdsToken(writer)])
-  with writer.allocTmpSgpr(8, alignment=4, tag="TDMStoreInst partials descriptor group1") as group1, \
-      writer.allocTmpSgpr(4, alignment=4, tag="TDMStoreInst partials descriptor group0") as group0:
-    with writer.allocTmpSgpr(2, tag="TDMStoreInst partials temporaries") as tmp:
-      g0, g1, value, scratch = group0.idx, group1.idx, tmp.idx, tmp.idx + 1
-      module.add(tdm.initOperands(g0, g1))
-      module.add(tdm.setDataSize(bpe, g1))
-      module.add(VReadfirstlaneB32(dst=sgpr(value), src=vgpr("Serial"), comment="first thread id"))
-      module.add(SLShiftRightB32(dst=sgpr(value), shiftHex=int(log2(ws)), src=sgpr(value), comment="waveId"))
-      module.add(SMulI32(dst=sgpr(g0 + 1), src0=sgpr(value), src1=numElements * rowElements * bpe,
-                         comment="LDS address of the wave's part"))
-      if kernel["_TDMStoreLdsOffset"]:
-        module.add(SAddU32(dst=sgpr(g0 + 1), src0=sgpr(g0 + 1), src1=kernel["_TDMStoreLdsOffset"],
-                           comment="+ LDS offset of the staged tile"))
-      module.add(SAndB32(dst=sgpr(g0 + 3), src0=sgpr("SrdWS+1"), src1=hex(0x1FFFFFF), comment="SrdWS address bits 32-56"))
-      module.add(SMulI32(dst=sgpr(g0 + 2), src0=sgpr(value), src1=rowElements * bpe, comment="byte offset of the wave's columns"))
-      module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=sgpr("SrdWS+0"), comment="global address lo"))
-      module.add(SAddCU32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=0, comment="global address hi"))
-      module.add(SOrB32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=hex(2 << 30), comment="set type field to 2(image)"))
-      module.add(SMovB32(dst=sgpr(value), src=rowElements, comment="tensor_dim0 = the elements of the wave's columns"))
-      module.add(tdm.setTensorDim0(g1, value, scratch))
-      module.add(SMovB32(dst=sgpr(value), src=numElements, comment="tensor_dim1 = the rows"))
-      module.add(tdm.setTensorDim1(g1, value, scratch))
-      module.add(tdm.setTensorTile0(g1, rowElements))
-      module.add(tdm.setTensorTile1(g1, numElements))
-      module.add(SMovB32(dst=sgpr(value), src=_partialsWaves(kernel) * rowElements, comment="row stride: a row of every wave"))
-      module.add(tdm.setTensorStride0(g1, value))
-      module.add(SWaitCnt(dscnt=0, comment="this wave's staging stores done"))
-      module.add(tdm.issueStore(g0, g1, tensor=tdmStoreCoherentModifiers(writer.states.asmCaps, kernel, "WS")))
-      # The release fence after this flush publishes the partial tile, so the store must complete before it.
-      module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store of the partial tile"))
+  with _flushSgprs(writer, "partials") as (group1, group0, tmp):
+    g0, g1, value, scratch = group0.idx, group1.idx, tmp.idx, tmp.idx + 1
+    module.add(tdm.initOperands(g0, g1))
+    module.add(tdm.setDataSize(bpe // units, g1))
+    module.add(VReadfirstlaneB32(dst=sgpr(value), src=vgpr("Serial"), comment="first thread id"))
+    module.add(SLShiftRightB32(dst=sgpr(value), shiftHex=int(log2(ws)), src=sgpr(value), comment="waveId"))
+    module.add(SMulI32(dst=sgpr(g0 + 1), src0=sgpr(value), src1=numElements * rowElements * bpe,
+                       comment="LDS address of the wave's part"))
+    if kernel["_TDMStoreLdsOffset"]:
+      module.add(SAddU32(dst=sgpr(g0 + 1), src0=sgpr(g0 + 1), src1=kernel["_TDMStoreLdsOffset"],
+                         comment="+ LDS offset of the staged tile"))
+    module.add(SAndB32(dst=sgpr(g0 + 3), src0=sgpr("SrdWS+1"), src1=hex(0x1FFFFFF), comment="SrdWS address bits 32-56"))
+    module.add(SMulI32(dst=sgpr(g0 + 2), src0=sgpr(value), src1=rowElements * bpe, comment="byte offset of the wave's columns"))
+    module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=sgpr("SrdWS+0"), comment="global address lo"))
+    module.add(SAddCU32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=0, comment="global address hi"))
+    module.add(SOrB32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=hex(2 << 30), comment="set type field to 2(image)"))
+    module.add(SMovB32(dst=sgpr(value), src=rowElements * units, comment="tensor_dim0 = the elements of the wave's columns"))
+    module.add(tdm.setTensorDim0(g1, value, scratch))
+    module.add(SMovB32(dst=sgpr(value), src=numElements, comment="tensor_dim1 = the rows"))
+    module.add(tdm.setTensorDim1(g1, value, scratch))
+    module.add(tdm.setTensorTile0(g1, rowElements * units))
+    module.add(tdm.setTensorTile1(g1, numElements))
+    module.add(SMovB32(dst=sgpr(value), src=_partialsWaves(kernel) * rowElements, comment="row stride: a row of every wave"))
+    module.add(tdm.setTensorStride0(g1, value, units))
+    module.add(SWaitCnt(dscnt=0, comment="this wave's staging stores done"))
+    module.add(tdm.issueStore(g0, g1, tensor=tdmStoreCoherentModifiers(writer.states.asmCaps, kernel, "WS")))
+    # The release fence after this flush publishes the partial tile, so the store must complete before it.
+    module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store of the partial tile"))
   return module
