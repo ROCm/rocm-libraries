@@ -39,9 +39,10 @@ def _emitter(dual_period):
     return emitter
 
 
-def _arg(tensor):
+def _arg(tensor, unrollBody=None):
     """Stands in for an LRPlacement / GRPlacement / increment source."""
-    return types.SimpleNamespace(tensor=tensor, vgpr_tile_map=None)
+    return types.SimpleNamespace(tensor=tensor, vgpr_tile_map=None,
+                                 unrollBody=unrollBody)
 
 
 # (method, what it would emit a second time without the guard)
@@ -62,6 +63,18 @@ def test_scale_work_is_emitted_only_on_the_first_iteration_of_an_epoch(
     assert getattr(emitter, method)(_arg(tensor), unroll_iter=unroll_iter) == [], (
         "%s emitted %s on data iteration %d of the epoch"
         % (method, would_emit, unroll_iter))
+
+
+@pytest.mark.parametrize("tensor", ["SA", "SB"])
+def test_a_scale_read_placed_in_a_later_body_is_emitted_only_there(tensor):
+    """The logical schedule places an entry scale read in the epoch's last
+    data iteration; it is that iteration's read, not the first one's."""
+    emitter = _emitter(dual_period=True)
+    entry = _arg(tensor, unrollBody=1)
+    assert emitter.emit_lr(entry, unroll_iter=0) == []
+    # Falls through to the real emission path, as below.
+    with pytest.raises(AttributeError):
+        emitter.emit_lr(entry, unroll_iter=1)
 
 
 @pytest.mark.parametrize("tensor", ["SA", "SB"])
