@@ -189,7 +189,13 @@ impl TargetInfo {
     /// the workgroups an LDS holds, as limited by `vgprs`, the LDS already
     /// used, and the waves per SIMD; a workgroup's LDS stays within
     /// `lds_bytes_per_group`.
-    pub fn lds_spill_slots(&self, lds_bytes: u32, workgroup_size: u32, vgprs: u32) -> u32 {
+    ///
+    /// With `based` (lever `ldsspillbase`) a workgroup whose LDS leaves no
+    /// slot below 64 KiB gets the room above its LDS, at most 64 KiB: the
+    /// spiller then puts the pool's start in the lane address
+    /// ([`crate::rir::regalloc::SpillConfig::lds_based`]) and the 16-bit
+    /// offsets only select the slot. Every other workgroup keeps its slots.
+    pub fn lds_spill_slots(&self, lds_bytes: u32, workgroup_size: u32, vgprs: u32, based: bool) -> u32 {
         let wg = workgroup_size.max(1);
         let waves_per_group = wg.div_ceil(self.wave);
         let waves_per_simd = (self.vgprs_per_simd / vgprs.max(1).next_multiple_of(self.vgpr_granule)).min(self.max_waves);
@@ -197,8 +203,12 @@ impl TargetInfo {
         let by_lds = if lds_bytes == 0 { u32::MAX } else { self.lds_bytes_shared / lds_bytes };
         let groups = by_vgprs.min(by_lds).max(1);
         // A slot's address is a DS instruction's 16-bit offset.
-        let most = (self.lds_bytes_shared / groups).min(self.lds_bytes_per_group).min(1 << 16);
-        most.saturating_sub(lds_bytes) / (4 * wg)
+        let room = (self.lds_bytes_shared / groups).min(self.lds_bytes_per_group);
+        let slots = room.min(1 << 16).saturating_sub(lds_bytes) / (4 * wg);
+        if based && slots == 0 {
+            return room.saturating_sub(lds_bytes).min(1 << 16) / (4 * wg);
+        }
+        slots
     }
 }
 
@@ -223,13 +233,13 @@ mod tests {
         let t = &GFX1151;
         // One-wave workgroups at 256 VGPRs: 5 waves per SIMD, 20 per WGP, so
         // up to 6553 bytes of LDS each; 512 are used, the rest is 47 slots.
-        assert_eq!(t.lds_spill_slots(512, 32, 256), 47);
+        assert_eq!(t.lds_spill_slots(512, 32, 256, false), 47);
         // 41472 bytes leave three workgroups per WGP: up to 43690 bytes.
-        assert_eq!(t.lds_spill_slots(41472, 32, 256), (43690 - 41472) / 128);
+        assert_eq!(t.lds_spill_slots(41472, 32, 256, false), (43690 - 41472) / 128);
         // A workgroup never gets past 64 KiB: two 1024-lane workgroups fill
         // a WGP, each with 64 KiB, 16 slots of 4 KiB.
-        assert_eq!(t.lds_spill_slots(0, 1024, 16), 16);
-        assert_eq!(t.lds_spill_slots(60000, 32, 256), (64 * 1024 - 60000) / 128);
+        assert_eq!(t.lds_spill_slots(0, 1024, 16, false), 16);
+        assert_eq!(t.lds_spill_slots(60000, 32, 256, false), (64 * 1024 - 60000) / 128);
     }
 
     #[test]
@@ -246,11 +256,30 @@ mod tests {
         assert_eq!(t.occupancy(32, 64 << 10, 256), 2);
         // A workgroup may hold all 160 KiB: one per CU.
         assert_eq!(t.occupancy(32, 160 << 10, 1024), 4);
-        assert_eq!(t.lds_spill_slots(160 << 10, 256, 32), 0);
+        assert_eq!(t.lds_spill_slots(160 << 10, 256, 32, false), 0);
         // One 1024-lane workgroup per CU could hold 160 KiB of slots, but a
         // slot's address is a 16-bit DS offset: 64 KiB, 16 slots.
-        assert_eq!(t.lds_spill_slots(0, 1024, 256), 16);
+        assert_eq!(t.lds_spill_slots(0, 1024, 256, false), 16);
         assert_eq!((GFX1151.vgpr_tuple_align, t.vgpr_tuple_align), (1, 2));
+    }
+
+    #[test]
+    fn based_lds_spill_slots_use_the_room_above_64_kib() {
+        let t = &GFX950;
+        // 96 KiB of LDS, 512 lanes, 256 VGPRs: one workgroup per CU, so
+        // 64 KiB above the LDS, 32 slots of 2 KiB; without a base, none.
+        assert_eq!(t.lds_spill_slots(98304, 512, 256, false), 0);
+        assert_eq!(t.lds_spill_slots(98304, 512, 256, true), 32);
+        // 140 KiB leaves 20 KiB: 10 slots.
+        assert_eq!(t.lds_spill_slots(140 << 10, 512, 256, true), 10);
+        // The offsets stay 16-bit: 1024 lanes over 64 KiB of LDS get 16 slots.
+        assert_eq!(t.lds_spill_slots(64 << 10, 1024, 256, true), 16);
+        // Workgroups with slots below 64 KiB keep them, based or not.
+        for (lds, wg, v) in [(0, 1024, 256), (60000, 256, 256), (512, 64, 16), (40 << 10, 512, 256)] {
+            assert_eq!(t.lds_spill_slots(lds, wg, v, true), t.lds_spill_slots(lds, wg, v, false));
+        }
+        // gfx1151 has 64 KiB per WGP: never based.
+        assert_eq!(GFX1151.lds_spill_slots(60000, 32, 256, true), GFX1151.lds_spill_slots(60000, 32, 256, false));
     }
 
     #[test]

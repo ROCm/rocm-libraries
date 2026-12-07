@@ -1260,7 +1260,7 @@ fn relayout(layout: &[Slot], alloc: ValueId, new_bytes: u32) -> Option<(Vec<Slot
     for e in out.iter_mut().filter(|e| e.0 == alloc) {
         e.2 = new_bytes;
         if !in_place {
-            e.1 = end.next_multiple_of(128);
+            e.1 = end.next_multiple_of(if super::kernel_lever("ldsalign1k") { 1024 } else { 128 });
         }
     }
     let size = out.iter().map(|&(_, o, b)| o + b).max().unwrap_or(0).next_multiple_of(16);

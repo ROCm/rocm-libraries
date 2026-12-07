@@ -46,6 +46,15 @@ pub struct SpillConfig {
     pub agpr_slots: u32,
 }
 
+impl SpillConfig {
+    /// Whether the slots reach past 64 KiB, the DS offset range
+    /// (`target::TargetInfo::lds_spill_slots` with `based`): the lane
+    /// address then holds the pool's start and the offsets only the slot.
+    pub fn lds_based(&self) -> bool {
+        self.lds_slots > 0 && self.lds_size as u64 + self.lds_slots as u64 * 4 * self.wg_size as u64 > 1 << 16
+    }
+}
+
 /// What spilling did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpillStats {
@@ -220,6 +229,43 @@ impl RegStats {
             assert!(n != 1 || self.def_inst[r] == recount.def_inst[r], "definition of {r}");
         }
     }
+}
+
+/// `order` (the webs by heat) by accesses per dword where loops nest no
+/// deeper than the one holding the most MFMAs, the kernel's main loop:
+/// loops nested inside it (pipeline drains, tails) run a few trips per
+/// trip of it, not eight, and must not take its webs' LDS slots.
+fn main_loop_order(f: &MFunc, webs: &[Web], order: Vec<usize>) -> Vec<usize> {
+    let mut mfmas = std::collections::HashMap::<u32, usize>::new();
+    for block in &f.blocks {
+        *mfmas.entry(block.loop_depth).or_default() += block.insts.iter().filter(|i| crate::target::gfx9::agpr::is_mfma(i.op)).count();
+    }
+    let Some((&cap, _)) = mfmas.iter().filter(|(_, &n)| n > 0).max_by_key(|(&d, &n)| (n, std::cmp::Reverse(d))) else {
+        return order;
+    };
+    let mut web_of = Vec::new();
+    for (w, web) in webs.iter().enumerate() {
+        let end = (web.slot + web.size) as usize;
+        if web_of.len() < end {
+            web_of.resize(end, usize::MAX);
+        }
+        web_of[web.slot as usize..end].fill(w);
+    }
+    let mut heat = vec![0u64; webs.len()];
+    for block in &f.blocks {
+        let w = weight(block.loop_depth.min(cap));
+        for inst in block.insts.iter().filter(|i| i.mods & M_SPILL != 0 && i.op != Opc::VLshlrevB32 && i.op != Opc::VLshlAddU32 && i.op != Opc::VMovB32) {
+            if let Some(&web) = web_of.get(inst.imm as usize) {
+                if web != usize::MAX {
+                    heat[web] += w;
+                }
+            }
+        }
+    }
+    let mut out = order;
+    // Stable: equal density keeps the heat order.
+    out.sort_by(|&a, &b| (heat[b] * webs[a].size as u64).cmp(&(heat[a] * webs[b].size as u64)));
+    out
 }
 
 fn weight(depth: u32) -> u64 {
@@ -400,14 +446,24 @@ impl Spiller {
         VRef { reg, off: 0, n }
     }
 
-    /// The per-lane LDS address, thread id times four, computed at entry.
+    /// The per-lane LDS address, thread id times four, computed at entry;
+    /// plus the pool's start where the slots pass 64 KiB (`lds_based`).
     fn lds_addr(&mut self, f: &mut MFunc) -> Option<VRef> {
         if self.addr.is_none() && self.cfg.lds_slots > 0 && self.cfg.wg_size > 0 {
             let tid = f.vregs.iter().position(|r| r.class == Class::V && r.fixed == Some(0))?;
             let a = self.new_temp(f, Class::V, 1);
             let t = Opnd::R(VRef { reg: tid as u32, off: 0, n: 1 });
-            let inst = MInst::new(Opc::VLshlrevB32, [Opnd::R(a)], [Opnd::Imm(2), t]).with_mods(M_SPILL);
-            f.blocks[0].insts.insert(0, inst);
+            if self.cfg.lds_based() {
+                // VOP3 takes no literal on gfx9: the start goes through a VGPR.
+                let base = self.new_temp(f, Class::V, 1);
+                let add = MInst::new(Opc::VLshlAddU32, [Opnd::R(a)], [t, Opnd::Imm(2), Opnd::R(base)]).with_mods(M_SPILL);
+                let mov = MInst::new(Opc::VMovB32, [Opnd::R(base)], [Opnd::Imm(self.cfg.lds_size)]).with_mods(M_SPILL);
+                f.blocks[0].insts.insert(0, add);
+                f.blocks[0].insts.insert(0, mov);
+            } else {
+                let inst = MInst::new(Opc::VLshlrevB32, [Opnd::R(a)], [Opnd::Imm(2), t]).with_mods(M_SPILL);
+                f.blocks[0].insts.insert(0, inst);
+            }
             self.addr = Some(a);
         }
         self.addr
@@ -1020,6 +1076,11 @@ impl Spiller {
     pub(super) fn finish(mut self, f: &mut MFunc) -> Result<SpillStats, CompileError> {
         let mut order: Vec<usize> = (0..self.webs.len()).collect();
         order.sort_by(|&a, &b| self.webs[b].heat.cmp(&self.webs[a].heat).then(a.cmp(&b)));
+        if self.cfg.lds_based() {
+            // The slots past 64 KiB are few: they go to the webs of the main
+            // loop first (`main_loop_order`).
+            order = main_loop_order(f, &self.webs, order);
+        }
         // Per dword slot: (in LDS, LDS slot or scratch dword).
         let mut place: Vec<(bool, u32)> = vec![(false, 0); self.next_slot as usize];
         // The hottest webs first take AGPR slots, where there are any.
@@ -1052,6 +1113,7 @@ impl Spiller {
             ));
         }
         let stride = 4 * self.cfg.wg_size;
+        let pool = if self.cfg.lds_based() { 0 } else { self.cfg.lds_size };
         for block in f.blocks.iter_mut() {
             let old = std::mem::take(&mut block.insts);
             let mut out = Vec::with_capacity(old.len() + 8);
@@ -1063,7 +1125,7 @@ impl Spiller {
                     out.push(inst);
                     continue;
                 }
-                if inst.op == Opc::VLshlrevB32 {
+                if matches!(inst.op, Opc::VLshlrevB32 | Opc::VLshlAddU32 | Opc::VMovB32) {
                     if lds > 0 {
                         out.push(MInst { mods: 0, ..inst });
                     }
@@ -1086,7 +1148,7 @@ impl Spiller {
                 if in_lds {
                     let addr = if load { inst.uses[0] } else { inst.uses[1] };
                     for k in 0..n as u32 {
-                        let offset = (self.cfg.lds_size + place[(slot + k) as usize].1 * stride) as i64;
+                        let offset = (pool + place[(slot + k) as usize].1 * stride) as i64;
                         let reg = Opnd::P(Phys::V(r + k as u16), 1);
                         out.push(if load {
                             MInst::new(Opc::DsLoadB32, [reg], [addr]).with_imm(offset)
@@ -1347,6 +1409,38 @@ pub(super) mod tests {
         }
         // Every kind of spill took part.
         assert!(total.remat > 0 && total.lds_dwords > 0 && total.scratch_dwords > 0 && total.sgpr_dwords > 0, "{total:?}");
+    }
+
+    /// gfx950, 96 KiB of LDS (`lds_based`): the lane address holds the
+    /// pool's start, every slot offset stays within the 16-bit DS range,
+    /// and the values survive.
+    #[test]
+    fn lds_slots_past_64_kib_put_the_pool_start_in_the_address() {
+        for (seed, nv, ns) in [(2, 80, 40), (3, 120, 12)] {
+            let mut f = random_kernel(seed, nv, ns);
+            f.target = crate::target::Target::Gfx950;
+            let want = effects(&f, 3);
+            let mut g = f.clone();
+            let limits = regalloc::Limits { vgprs: 24, sgprs: 20 };
+            let lds_slots = crate::target::GFX950.lds_spill_slots(98304, 512, 256, true);
+            let cfg = SpillConfig { lds_size: 98304, wg_size: 512, lds_slots, agpr_slots: 0 };
+            assert!(cfg.lds_based() && lds_slots == 32);
+            let a = regalloc::allocate_spilling(&mut g, limits, cfg).expect("allocates");
+            assert!(a.spill.lds_dwords > 0 && a.spill.lds_dwords <= lds_slots, "{a:?}");
+            assert!(98304 + a.spill.lds_bytes <= 160 << 10, "{a:?}");
+            assert_eq!(effects(&g, 3), want, "seed {seed}: {a:?}");
+            let insts: Vec<&MInst> = g.blocks.iter().flat_map(|b| &b.insts).collect();
+            assert!(insts.iter().all(|i| i.mods & M_SPILL == 0));
+            assert!(insts.iter().any(|i| i.op == Opc::VMovB32 && i.uses[0] == Opnd::Imm(98304)), "pool start");
+            assert!(insts.iter().any(|i| i.op == Opc::VLshlAddU32));
+            for i in insts.iter().filter(|i| matches!(i.op, Opc::DsLoadB32 | Opc::DsStoreB32)) {
+                assert!(i.imm >= 0 && i.imm < 1 << 16 && i.imm % 2048 == 0, "{i:?}");
+            }
+            super::super::post::expand_pseudos(&mut g).expect("expands");
+            super::super::asm::assemble(&g).expect("encodes");
+        }
+        // Below 64 KiB nothing changes: no base.
+        assert!(!SpillConfig { lds_size: 256, wg_size: 32, lds_slots: 64, agpr_slots: 0 }.lds_based());
     }
 
     /// gfx950: the hottest webs take AGPR slots before LDS and scratch, and

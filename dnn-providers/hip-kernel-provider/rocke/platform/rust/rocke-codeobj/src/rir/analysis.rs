@@ -154,7 +154,9 @@ pub fn lds_layout(kernel: &Kernel) -> (FxHashMap<ValueId, u32>, u32) {
             continue;
         };
         let seg = elem.bytes() as usize * shape.iter().map(|&d| d as usize).product::<usize>();
-        let align = 4usize;
+        // Lever `ldsalign1k`: each base on a 1 KiB boundary, so the KiB ranges `lds_dma::tag` keys the DMA waits
+        // on do not overlap between neighbouring allocations (the pool size includes the padding).
+        let align = if super::kernel_lever("ldsalign1k") { 1024usize } else { 4usize };
         let (first, last) = intervals.get(&value).copied().unwrap_or((0, 0));
         let mut best: Option<(usize, usize)> = None;
         if !exclusive {
@@ -758,6 +760,26 @@ kernel @canonical_probe {
   }
 }
 "#;
+
+    #[test]
+    fn ldsalign1k_puts_every_allocation_on_a_kib_boundary() {
+        let text = "ckdsl.ir v1\nkernel @g {\n  attrs { max_workgroup_size = i:64 }\n  params {\n    %Y : ptr<i32,global>\n  }\n  \
+             region @entry {\n    %tid : i32 = gpu.thread_id (  ) { axis = s:\"x\" }\n    \
+             %A : smem<i32, [100]> = tile.smem_alloc (  )\n    %B : smem<i32, [300]> = tile.smem_alloc (  )\n    \
+             %x : i32 = tile.smem_load_vN ( %A, %tid ) { elem_type = s:\"i32\", rank = i:1, vec = i:1 }\n    \
+             %y : i32 = tile.smem_load_vN ( %B, %tid ) { elem_type = s:\"i32\", rank = i:1, vec = i:1 }\n    \
+             %s : i32 = arith.add ( %x, %y )\n    \
+             memref.global_store_typed ( %Y, %tid, %s ) { align = i:4, elem_type = s:\"i32\" }\n    cf.return (  )\n  }\n}\n";
+        let k = super::super::parse::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        let offsets = |levers: &[&str]| {
+            let (lds, size) = super::super::with_levers(levers, || lds_layout(&k));
+            let id = |n: &str| (0..k.values.len() as u32).map(ValueId).find(|&v| k.name_of(v) == n).expect("a value");
+            [lds[&id("%A")], lds[&id("%B")], size]
+        };
+        assert_eq!(offsets(&[]), [0, 400, 1600]);
+        // The pool size includes the padding.
+        assert_eq!(offsets(&["ldsalign1k"]), [0, 1024, 2224]);
+    }
 
     #[test]
     fn canonicality_follows_provenance() {

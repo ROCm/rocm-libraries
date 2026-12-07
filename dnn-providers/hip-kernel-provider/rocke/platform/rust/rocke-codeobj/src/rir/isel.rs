@@ -3732,6 +3732,17 @@ impl<'a> Isel<'a> {
                 let a = self.w(op.operands[0])?;
                 let b = self.w(op.operands[1])?;
                 let small = self.range_lt(op.operands[0], 1 << 24) && self.range_lt(op.operands[1], 1 << 24);
+                // Experimental `u24mul`: every divergent 32-bit multiply is a 24-bit one (v_mul_u32_u24 when both
+                // operands are known non-negative, else v_mul_i32_i24). UNSOUND unless the emitter guarantees
+                // |operands| < 2^23; only for measuring the upside on a row whose shapes are known to fit.
+                if !uniform && !small && op.kind == OpKind::Mul && super::lever("u24mul") {
+                    let nonneg = self.facts.nonneg(op.operands[0]) && self.facts.nonneg(op.operands[1]);
+                    let opc = if nonneg { Opc::VMulU32U24 } else { Opc::VMulI32I24 };
+                    let (x, y) = if !self.is_v(b) && self.is_v(a) { (b, a) } else { (a, b) };
+                    let out = self.v_bin(opc, x, y);
+                    self.set(v, Val::W(out));
+                    return Ok(());
+                }
                 let out = self.int_bin(op.kind, a, b, uniform, small)?;
                 self.set(v, Val::W(out));
             }
@@ -5242,6 +5253,13 @@ impl<'a> Isel<'a> {
             first_vreg: self.f.vregs.len() as u32,
             carried: carried.iter().map(|c| c.reg).collect(),
         });
+        // Lever `onetrip`: a loop of at most one trip (its bound known to be at most `lb + step`, as the lifted
+        // `scf.if_else` results are) is a guarded body: no back edge, no loop depth, so nothing stays live around it.
+        let one_trip = super::kernel_lever("onetrip")
+            && match (self.facts.int(lb_v), self.facts.int(step_v), self.facts.range_of(ub_v)) {
+                (Some(l), Some(s), Some(u)) => s > 0 && u.hi <= l + s,
+                _ => false,
+            };
         let skip_branch = if always_runs {
             None
         } else {
@@ -5249,7 +5267,9 @@ impl<'a> Isel<'a> {
             self.emit(MInst::new(Opc::SCbranchScc0, [], []));
             Some((self.cur, self.f.blocks[self.cur].insts.len() - 1))
         };
-        self.depth += 1;
+        if !one_trip {
+            self.depth += 1;
+        }
         let body_block = self.new_block();
         let body = &op.regions[0];
         self.region(body)?;
@@ -5279,10 +5299,12 @@ impl<'a> Isel<'a> {
                 self.copy_into(carried[i], y)?;
             }
         }
-        self.salu(Opc::SAddI32, [r(iv)], [r(iv), step]);
-        self.salu(Opc::SCmpLtI32, [], [r(iv), ub]);
-        self.emit(MInst::new(Opc::SCbranchScc1, [], []).with_imm(body_block as i64));
-        self.depth -= 1;
+        if !one_trip {
+            self.salu(Opc::SAddI32, [r(iv)], [r(iv), step]);
+            self.salu(Opc::SCmpLtI32, [], [r(iv), ub]);
+            self.emit(MInst::new(Opc::SCbranchScc1, [], []).with_imm(body_block as i64));
+            self.depth -= 1;
+        }
         let frame = self.loop_frames.pop().expect("the loop's frame");
         let exit = self.new_block();
         if let Some((block, index)) = skip_branch {

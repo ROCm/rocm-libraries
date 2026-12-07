@@ -1066,6 +1066,9 @@ pub struct Kernel {
 /// before they existed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Passes {
+    /// Not a kernel attribute: lever `dsrdwin`'s cap is off for this schedule (`rir::schedule_with_facts` compares
+    /// the schedules with and without it).
+    pub dsrd_off: bool,
     /// `dead_lanes`: copies keep only the dwords something reads, such as
     /// all but the zero padding of a loop-carried FP6 MFMA operand
     /// (`rir::post::remove_dead_copies`).

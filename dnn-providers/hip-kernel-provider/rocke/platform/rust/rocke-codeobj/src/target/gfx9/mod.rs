@@ -457,7 +457,7 @@ mod tests {
         // each, then scratch.
         let more = rir::compile_any_target_limited(&many_live(160), Target::Gfx950, 16).unwrap_or_else(|e| panic!("{e}"));
         let s = &more.stats;
-        assert_eq!(crate::target::GFX950.lds_spill_slots(0, 64, 16), 20);
+        assert_eq!(crate::target::GFX950.lds_spill_slots(0, 64, 16, false), 20);
         assert_eq!((s.spill.agpr_dwords, s.spill.lds_dwords), (48, 20), "{:?}", s.spill);
         assert!(s.spill.scratch_dwords > 0, "{:?}", s.spill);
         assert_eq!((s.lds_bytes, s.spill.scratch_bytes), (20 * 256, 4 * s.spill.scratch_dwords));

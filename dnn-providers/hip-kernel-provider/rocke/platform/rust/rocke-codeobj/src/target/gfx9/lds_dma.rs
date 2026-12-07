@@ -111,6 +111,31 @@ impl Facts {
         if addresses.is_empty() {
             return Facts::default();
         }
+        // Lever `dmaprov`: the allocation an address is based on survives the width changes and the uniform copy a
+        // kernel puts between an address and its DMA load (`trunc`, `readfirstlane`, `zext`), so the load keeps the
+        // LDS range of its own allocation (and not all of LDS) and the reads of the other stage need no vmcnt wait.
+        // Lever `dmaprovadd` (with or without `dmaprov`): the same, and through an `arith.add` of an address and a value
+        // based on no allocation (`%lft = zext(add(readfirstlane(trunc(smem_ptr_add ..)), %const))`), in the same
+        // preorder walk so such chains resolve.
+        let add = crate::rir::kernel_lever("dmaprovadd");
+        if add || crate::rir::kernel_lever("dmaprov") {
+            crate::rir::analysis::preorder(&kernel.body, |op| {
+                if matches!(op.kind, OpKind::Trunc | OpKind::Zext | OpKind::ReadFirstLane) {
+                    if let (Some(&alloc), Some(&r)) = (op.operands.first().and_then(|v| provenance.get(v)), op.results.first()) {
+                        provenance.insert(r, alloc);
+                    }
+                } else if add && op.kind == OpKind::Add {
+                    if let ([x, y], Some(&r)) = (&op.operands[..], op.results.first()) {
+                        match (provenance.get(x).copied(), provenance.get(y).copied()) {
+                            (Some(alloc), None) | (None, Some(alloc)) => {
+                                provenance.insert(r, alloc);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
         // Uses of each address: (the using op's kind, the operand position,
         // its result). The greatest fixpoint drops an address with a use
         // that reads more, and then the operands of sums it is the result of.
@@ -516,6 +541,38 @@ mod tests {
         let facts = Facts::of(&kernel);
         let named = |name: &str| (0..kernel.values.len() as u32).map(ValueId).find(|&v| kernel.name_of(v) == name).expect(name);
         assert!(!facts.low.contains(&named("%a1")) && !facts.low.contains(&named("%a0")) && facts.low.contains(&named("%b1")));
+    }
+
+    #[test]
+    fn dmaprovadd_carries_provenance_through_an_add_of_a_plain_value() {
+        // %b1 -> trunc -> readfirstlane -> add constant -> zext -> the DMA's LDS address.
+        let text = dma_kernel("", false, 0).replace(
+            "tile.async_buffer_load_lds ( %rsrc, %b1, %voff1, %c0 )",
+            "%bt : i32 = arith.trunc ( %b1 )\n    %bu : i32 = tile.readfirstlane ( %bt )\n    \
+             %bs : i32 = arith.add ( %bu, %c16 )\n    %bz : i64 = arith.zext ( %bs )\n    \
+             %bv : i32 = arith.add ( %bu, %slab )\n    \
+             tile.async_buffer_load_lds ( %rsrc, %bz, %voff1, %c0 )",
+        );
+        let kernel = rir::parse::parse(&text).unwrap_or_else(|e| panic!("{e}"));
+        let named = |name: &str| (0..kernel.values.len() as u32).map(ValueId).find(|&v| kernel.name_of(v) == name).expect(name);
+        let prov = |levers: &[&str], v: &str| rir::with_levers(levers, || Facts::of(&kernel)).provenance.get(&named(v)).copied();
+        let b = Some(named("%B_smem"));
+        assert_eq!(prov(&[], "%bz"), None);
+        // dmaprov alone stops at the add.
+        assert_eq!(prov(&["dmaprov"], "%bu"), b);
+        assert_eq!(prov(&["dmaprov"], "%bz"), None);
+        for levers in [&["dmaprovadd"][..], &["dmaprov", "dmaprovadd"]] {
+            assert_eq!(prov(levers, "%bs"), b, "{levers:?}");
+            assert_eq!(prov(levers, "%bz"), b, "{levers:?}");
+            assert_eq!(prov(levers, "%bv"), b, "{levers:?}");
+        }
+        // An add of two addresses is based on no one allocation.
+        let two = text.replace("%bv : i32 = arith.add ( %bu, %slab )", "%at : i32 = arith.trunc ( %a1 )\n    %bv : i32 = arith.add ( %bu, %at )");
+        let kernel = rir::parse::parse(&two).unwrap_or_else(|e| panic!("{e}"));
+        let bv = (0..kernel.values.len() as u32).map(ValueId).find(|&v| kernel.name_of(v) == "%bv").expect("%bv");
+        assert_eq!(rir::with_levers(&["dmaprov", "dmaprovadd"], || Facts::of(&kernel)).provenance.get(&bv), None);
+        // The kernel compiles with the levers.
+        rir::with_levers(&["dmaprov", "dmaprovadd"], || listing(&text));
     }
 
     #[test]
