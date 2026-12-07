@@ -2062,9 +2062,11 @@ target, in this tree or through the installed package (`find_package(hipdnn_plug
 `target_link_libraries(<target> PRIVATE hipdnn_plugin_sdk_uhd_onnx)`), compiles the adapter and
 links the runtime. `hipdnn_plugin_sdk` itself carries neither, so `libhipdnn_backend` does not need
 the runtime to load. The target is present in every package and does nothing when the option was
-`OFF`. Inline functions whose behavior depends on `HIPDNN_UHD_ENABLE_ONNX` live in an inline
-namespace keyed on that macro (`uhd_onnx_on` vs. `uhd_onnx_off`), so mixed translation units in
-one binary never drop `onnx` support through weak-symbol deduplication. The installed package
+`OFF`. Every inline function and class definition in `hipdnn_plugin_sdk` is identical whether
+`HIPDNN_UHD_ENABLE_ONNX` is defined or not, so mixed translation units in one binary have no
+ODR mismatch; any translation unit compiled with `HIPDNN_UHD_ENABLE_ONNX` registers
+`OnnxAdapter::load` into a process-wide atomic slot at startup, so `onnx` support is active
+across the whole binary regardless of link order. The installed package
 configuration locates ONNX Runtime quietly (`QUIET`) so consumers linking only `hipdnn_plugin_sdk`
 can still configure without ONNX Runtime installed; consumers linking `hipdnn_plugin_sdk_uhd_onnx`
 require `onnxruntime::onnxruntime`. The build never fetches ONNX Runtime, and default CI workflows

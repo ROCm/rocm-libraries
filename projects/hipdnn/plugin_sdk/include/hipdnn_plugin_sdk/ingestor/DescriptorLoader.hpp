@@ -39,6 +39,7 @@
 #include <hipdnn_plugin_sdk/NumericalNote.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/heuristics/uhd/AdapterFactory.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelHeuristic.hpp>
@@ -529,13 +530,6 @@ inline MetadataType metadataTypeFromString(const std::string& text, const std::s
     fail("unknown metadata type '" + text + "' in " + where);
 }
 
-#ifdef HIPDNN_UHD_ENABLE_ONNX
-inline namespace uhd_onnx_on
-#else
-inline namespace uhd_onnx_off
-#endif
-{
-
 inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::string& where)
 {
     if(text == "static_order")
@@ -566,30 +560,22 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     {
         return UhdAdapter::LINEAR_DATA;
     }
-#ifdef HIPDNN_UHD_ENABLE_ONNX
     if(text == "onnx")
     {
-        return UhdAdapter::ONNX;
-    }
-#else
-    // `onnx` (RFC 0019 §7) is rejected by name in a binary that cannot build its adapter:
-    // makeUhdAdapter would yield nullptr, and the descriptor would silently rank by declared
-    // order.
-    if(text == "onnx")
-    {
+        if(uhd::detail::isOnnxAdapterAvailable())
+        {
+            return UhdAdapter::ONNX;
+        }
+        // `onnx` (RFC 0019 §7) is rejected by name in a binary that cannot build its adapter:
+        // makeUhdAdapter would yield nullptr, and the descriptor would silently rank by declared
+        // order.
         fail("UHD adapter 'onnx' in " + where
              + " needs a build with HIPDNN_ENABLE_UHD_ONNX=ON (ONNX Runtime)");
     }
-#endif
     fail("unknown or unsupported UHD adapter '" + text + "' in " + where
          + " (expected static_order, native, tree_data, table, linear_data, mlp_data"
-#ifdef HIPDNN_UHD_ENABLE_ONNX
-           ", onnx"
-#endif
-           " or custom_library)");
+         + (uhd::detail::isOnnxAdapterAvailable() ? ", onnx" : "") + " or custom_library)");
 }
-
-} // namespace uhd_onnx_on / uhd_onnx_off
 
 inline MatchScope matchScopeFromString(const std::string& text, const std::string& where)
 {

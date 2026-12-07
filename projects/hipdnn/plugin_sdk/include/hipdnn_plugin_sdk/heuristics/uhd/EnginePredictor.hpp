@@ -24,12 +24,6 @@
 
 namespace hipdnn_plugin_sdk::uhd
 {
-#ifdef HIPDNN_UHD_ENABLE_ONNX
-inline namespace uhd_onnx_on
-#else
-inline namespace uhd_onnx_off
-#endif
-{
 namespace prediction_detail
 {
 using PredictionStatus = hipdnn_flatbuffers_sdk::data_objects::PredictionStatus;
@@ -126,14 +120,12 @@ inline std::shared_ptr<const Model> model(const UhdConfig& config)
                 loaded->status = PredictionStatus::UNAVAILABLE;
                 loaded->reason = "UHD adapter is unavailable or its model failed validation";
             }
-#ifndef HIPDNN_UHD_ENABLE_ONNX
-            else if(config.adapterType == "onnx")
+            else if(config.adapterType == "onnx" && !detail::isOnnxAdapterAvailable())
             {
                 loaded->status = PredictionStatus::UNAVAILABLE;
                 loaded->reason = "UHD adapter 'onnx' needs a build with "
                                  "HIPDNN_ENABLE_UHD_ONNX=ON (hipdnn_plugin_sdk_uhd_onnx)";
             }
-#endif
             else
             {
                 loaded->status = PredictionStatus::INVALID;
@@ -207,7 +199,6 @@ inline void validateBinding(const UhdConfig& config,
     }
 }
 } // namespace prediction_detail
-} // namespace uhd_onnx_on / uhd_onnx_off
 
 /// @brief Describe or evaluate a graph-only engine estimate in one ranking metric.
 /// Description never loads or evaluates a model; binding/features JSON is emitted only
