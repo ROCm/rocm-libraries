@@ -8,7 +8,7 @@ from rocisa.instruction import LocalReadInstruction, SNop
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore,
     _instructionRegisterSpans, _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt,
-    _issuedCounts, _lgkmCount, _mayIncrementLgkm, _registerIndex, _registerSpan, _spansOverlap,
+    _issuedCounts, _lgkmCount, _lgkmInFlightAfter, _mayIncrementLgkm, _registerIndex, _registerSpan, _spansOverlap,
     _vmCount,
 )
 
@@ -53,7 +53,7 @@ def checkScaleLoadsRetireBeforeEntryReads(c0Schedule, c1Module, entryRegisters):
             break
         if _isBufferLoad(inst) or _isBufferStore(inst):
             issued += 1
-        elif _isWaitCnt(inst) and getattr(inst, "vlcnt", -1) >= 0:
+        elif _isWaitCnt(inst) and _vmCount(inst) is not None:
             wait, synced = (inst, issued), False
         elif _isBarrier(inst):
             synced = True
@@ -64,22 +64,24 @@ def checkScaleLoadsRetireBeforeEntryReads(c0Schedule, c1Module, entryRegisters):
         raise RuntimeError(
             "no barrier between the last VMEM wait and the C0-entry scale reads")
     inst, limit = wait
-    if inst.vlcnt > limit:
+    # Loads and stores share the one VMEM counter.
+    count = _vmCount(inst)
+    if count > limit:
         raise RuntimeError(
-            f"vmcnt({inst.vlcnt}) ahead of the C0-entry scale reads leaves a "
+            f"vmcnt({count}) ahead of the C0-entry scale reads leaves a "
             f"scale load in flight; at most {limit} VMEM ops follow the last one")
-    if inst.vlcnt < limit:
+    if count < limit:
         raise RuntimeError(
-            f"vmcnt({inst.vlcnt}) ahead of the C0-entry scale reads waits for "
+            f"vmcnt({count}) ahead of the C0-entry scale reads waits for "
             f"loads behind the scale loads; {limit} VMEM ops follow the last one")
-    return inst.vlcnt
+    return count
 
 
 def checkEntryScaleUses(module, entries, bound):
     """Raise unless a scheduled body's MFMAs read each C0-entry scale where
     the logical schedule said they would.
 
-    ``entries`` are the scale shadow plan's entry scales. ``bound`` names the
+    ``entries`` are the entry scales (scaleRefreshEntry). ``bound`` names the
     rank to check: "firstC0Mfma", the first MFMA of this body that reads the
     scale, or "lastC1Mfma", the last one. The refresh of each scale is placed
     between those two MFMAs, so a rank that is off moves it past a reader.
@@ -386,4 +388,32 @@ def checkLocalReadsRetireBeforeMfmas(bodies):
             elif _mayIncrementLgkm(inst):
                 inFlight.append(None)
                 scalar = True
+    return checked
+
+
+def checkBarriersFollowLocalReadDrain(bodies):
+    """Raise unless every s_barrier of the main loop passes with no local
+    read in flight.
+
+    A barrier lets the loads behind it overwrite LDS the reads ahead of it
+    took, of any tensor. bodies are the loop's (name, module) copies; they
+    are walked twice so the back edge counts, and the second pass is
+    checked, with the bound of _lgkmInFlightAfter.
+
+    Returns the number of barriers checked.
+    """
+    bound, checked = None, 0
+    for rep in range(2):
+        for name, body in bodies:
+            for _c, inst in _bodyLeaves(body):
+                if _isComment(inst):
+                    continue
+                if _isBarrier(inst) and rep:
+                    checked += 1
+                    if bound != 0:
+                        raise RuntimeError(
+                            f"{name}: an s_barrier passes with "
+                            + ("an unknown number of" if bound is None else f"up to {bound}")
+                            + " local reads in flight")
+                bound = _lgkmInFlightAfter(bound, inst)
     return checked

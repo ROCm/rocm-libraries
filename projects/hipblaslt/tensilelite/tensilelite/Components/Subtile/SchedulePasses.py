@@ -14,7 +14,7 @@ from .InstructionPredicates import (
     _lgkmInFlightAfter,
     _instructionRegisterSpans, _instructionVgprs, _isBarrier, _isBufferLoad, _isBufferStore,
     _isCodeModule, _isComment, _isControlFlow, _isDsRead, _isFullLgkmDrain, _isM0Update, _isMfma,
-    _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount, _mayIncrementLgkm,
+    _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount,
     _mayReorder, _operandsVisible, _readsScc, _registerIndex, _spansOverlap, _vgprIndices,
     _vmCount, _writesScc,
 )

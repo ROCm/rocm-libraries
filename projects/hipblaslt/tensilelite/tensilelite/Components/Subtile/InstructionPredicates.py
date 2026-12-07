@@ -246,14 +246,15 @@ def _lgkmInFlightAfter(bound, inst):
     """Upper bound on the lgkm ops in flight once inst has issued.
 
     ``bound`` is the bound ahead of inst, None when unknown. A wait for N
-    leaves at most N in flight, whatever was known before; each op adds
-    what it can (_issuedCounts); a label, a branch or raw text leaves the
-    count unknown. The passes that drop a local-read wait for retiring
-    nothing all decide from this one bound.
+    leaves at most N in flight, whatever was known before, except N = 15:
+    the counter saturates there, so that wait never waits and says nothing.
+    Each op adds what it can (_issuedCounts); a label, a branch or raw text
+    leaves the count unknown. The passes that drop a local-read wait for
+    retiring nothing all decide from this one bound.
     """
     if _isWaitCnt(inst):
         count = _lgkmCount(inst)
-        if count is None:
+        if count is None or count >= _MAX_LGKM_COUNT:
             return bound
         return count if bound is None else min(bound, count)
     if _isControlFlow(inst):
