@@ -208,7 +208,7 @@ or are link-resolved-but-forward-declared; the byte-identity path is unaffected.
 
 ---
 
-## 5. Library attention — additive bias on the dense kernels (Python engine only)
+## 5. Library attention — additive bias on the dense kernels (gfx942: Python engine only)
 
 **Subsystem:** `library/kernels/common/_attention_additive_bias.py`, the `attention_dense` family
 
@@ -218,8 +218,10 @@ engines (`instance_attention_additive_bias_internal.h` mirrors
 `rocke_ir_parity_harness.py` and the representative-IR goldens.
 
 The gfx950 `attention_dense` grid body also takes `use_additive_bias` through
-the same helper. It is not a new gap: the dense family has no C++ builder mirror
-by design. Its five bias-on harness cases (`bias_sq512`,
+the same helper, in both engines: its C++ builder
+(`library/cpp/instances/gfx950/attention_dense*.cpp`) is held byte-identical by
+the bias-on configs of `library/tests/parity/attention_dense_gfx950_emit.{py,c}`.
+Its five bias-on harness cases (`bias_sq512`,
 `bias_catalog_tile_sq512`, `bias_ragged_bottom_right_sq500`,
 `bias_lse_window_past_keys_sq512`, `bias_varlen_window_sq512`) are pinned in
 the representative-IR golden; `bias_catalog_tile_sq512` is the tile and block

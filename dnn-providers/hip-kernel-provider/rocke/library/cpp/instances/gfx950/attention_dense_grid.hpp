@@ -4,6 +4,7 @@
 #define ROCKE_GFX950_ATTENTION_DENSE_GRID_HPP
 
 #include "attention_dense_internal.hpp"
+#include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
 
 namespace rocke_dense_gfx950::grid
@@ -31,7 +32,7 @@ struct Grid
     int64_t DIAG_TILES;
     LdsDmaDwords DMA_DWORDS;
     bool runtime_shape, causal, RAGGED, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
-    bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, STRIDED;
+    bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, USE_BIAS, STRIDED;
     double LAZY_THRESHOLD;
     Type dtype, kv_dtype;
 
@@ -44,12 +45,17 @@ struct Grid
     V qb, hq, bt, hkv, seg, q_tok0, q_base, k_base;
     V q_seq0, kv_seq1, seqlen_q_b, seqlen_kv_b;
     std::array<V, 3> workspace;
+    rocke_additive_bias_params_t additive_bias{};
     rocke_dense_stride_params_t stride_args{};
 
     // Strided bodies (reads_dense_strides): the wave index as an SGPR, the four
     // (batch, head) slab bases and each tensor's own token stride.
     V wave_s = nullptr, q_slab = nullptr, k_slab = nullptr, v_slab = nullptr, o_slab = nullptr;
     V s_q = nullptr, s_k = nullptr, s_v = nullptr, s_o = nullptr;
+    // Bias on: the lane's bias row, the log2 e constant, the floor, and (ragged
+    // only) whether the lane's query row is a real one.
+    V bias_row = nullptr, bias_log2e = nullptr, bias_row_ok = nullptr;
+    rocke_bias_floor_t bias_floor{};
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc;
@@ -71,6 +77,8 @@ struct Grid
     Scores do_qk(V kbuf);
     void do_mask(Scores&, V tile_idx, bool lower = false, bool upper = true);
     void do_kbound_mask(Scores&, V tile_idx);
+    void add_bias(Scores&, V tile_idx);
+    V p_exp(V s, V neg_m);
     std::tuple<V, V, V> softmax_max(const Scores&, V m);
     Packs relayout_p(const Scores&);
     void do_pv(Acc&, const Packs&, V vbuf);
