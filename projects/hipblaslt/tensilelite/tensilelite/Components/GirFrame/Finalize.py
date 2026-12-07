@@ -513,6 +513,37 @@ def checkResets(blocks, records, kernelName=""):
                                              % (kernelName, _text(later), _text(inst)))
 
 
+def checkFills(blocks, stamped, actions, generations, frames, kernelName=""):
+    """K6: a TDM fill writes the buffer its descriptor points at, so its token names that buffer:
+    the phase of its tensor stream on entering its block, moved on by the swaps the block makes
+    before the fill. The frame derives each access's gdelta from its token, so a token one swap
+    behind the descriptor would otherwise pass for a fill of the other buffer."""
+    wrong = []
+    for block in blocks:
+        moved, swapped = {}, set()
+        for (action, _), (inst, data) in zip(block.actions, stamped[block]):
+            record = actions[action][0]
+            if record.kind == SWAP:
+                if action not in swapped:
+                    swapped.add(action)
+                    for member in record.members:
+                        moved[(member, record.stream)] = moved.get((member, record.stream), 0) + 1
+                continue
+            if record.kind != ACCESS or not record.rotating or record.stream != TENSOR_STREAM:
+                continue
+            for access in data["accesses"]:
+                key = (OPERANDS[access["operand"]], record.stream)
+                generation = generations[key]
+                points = (frames[block.index][generation.id] + moved.get(key, 0)) % generation.ring
+                if access["absolute"] % generation.ring != points:
+                    wrong.append("%s fills buffer %d of %s, its descriptor buffer %d"
+                                 % (_text(inst), access["absolute"], key[0], points))
+    if wrong:
+        raise GirFrameCheckError("%s: %d TDM fill(s) carry the token of another LDS buffer than the "
+                                 "one their descriptor points at, such as %s"
+                                 % (kernelName, len(wrong), wrong[:3]))
+
+
 def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
@@ -564,6 +595,7 @@ def nameActions(writer, body):
     generations = _generationsOf(actions, stamped, ring)
     swaps = frame.swaps = _swapsByBlock(actions)
     frames = textFrames(blocks, referencePredecessors(blocks, back), swaps, generations, ring)
+    checkFills(blocks, stamped, actions, generations, frames, kernelName)
     accessed = {}
     for block in blocks:
         for (action, _), (inst, data) in zip(block.actions, stamped[block]):
