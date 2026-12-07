@@ -97,7 +97,11 @@ rocblas_status rocblas_gemm_strided_batched_ex_get_solutions(rocblas_handle    h
         if(validArgs != rocblas_status_continue)
         {
             if(validArgs == rocblas_status_success)
+            {
                 RETURN_ZERO_DEVICE_MEMORY_SIZE_IF_QUERIED(handle);
+                if(!list_array && list_size)
+                    *list_size = 0;
+            }
             return validArgs;
         }
 
