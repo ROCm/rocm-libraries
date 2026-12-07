@@ -35,10 +35,15 @@ def ownedFamilies():
 def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
-    no tensor fill, and a wave reads a buffer before the fill lands. Only a forced Observe keeps it,
-    so that the recorder can describe a tdm3 kernel; that kernel serves analysis only."""
+    no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
+    stays when `StinkyTofuGirFrameOwnFamilies` owns tdm3 and `state` would be a tdm3 kernel, and
+    under a forced Observe, so that the recorder can describe a tdm3 kernel; that kernel serves
+    analysis only."""
     forced = str(globalParameters.get("StinkyTofuGirFrameMode") or "").strip().lower()
-    return forced == "observe"
+    if forced:
+        return forced == "observe"
+    return Families.TDM3 in ownedFamilies() \
+        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3
 
 
 def girFrameMode(kernel):
