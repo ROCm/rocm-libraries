@@ -163,8 +163,14 @@ extern "C" {
  *     rocke_build_f64_mma_probe takes the target as a fourth argument
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
- *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950. */
-#define ROCKE_ABI_VERSION 21
+ *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
+ * 22: rocke_fwd_flex_mfma_spec_t gained 15 knob fields (xcd, kmaj, c_tail, bx,
+ *     cs, wt, ds, h1, zf, zl, k_tail, flat, xt8, grp, sw) before name, so its
+ *     size and the offsets of name and wave_size change.
+ *     rocke_direct_transpose_weights_dgrad_spec_t gained tiled in its padding;
+ *     its size and offsets are unchanged. The open gfx950 PRs share this bump;
+ *     whichever lands second re-bumps. */
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
