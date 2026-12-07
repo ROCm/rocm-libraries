@@ -75,16 +75,6 @@ sys.path.insert(0, str(HERE))
 
 import run_diff
 
-# Emitters that build no kernel, so they have no hip-case output.
-NO_KERNEL_FAMILIES = {
-    "attention_bwd_layout": "prints the backward host decision tables, not a kernel",
-    "attention_bwd_sched": "prints the backward stage tables, not a kernel",
-    "attention_bwd_sched_params": "prints the backward stage tables, not a kernel",
-    "attention_bwd_spec": "prints the backward spec decisions, not a kernel",
-    "attention_bwd_spec_extra": "prints the backward spec decisions, not a kernel",
-    "conv_abi": "prints kernel argument lists, not a kernel",
-}
-
 # Families none of whose kernels the HIP lowering covers, with what it lacks:
 # both engines refuse every kernel with NotImplementedError. Every other family
 # must lower at least one kernel to the same source in both engines, so the
@@ -118,7 +108,7 @@ FAMILIES_WITHOUT_HIP_LOWERING = {
 def test_the_family_lists_name_families() -> None:
     """A family renamed or removed would leave a stale entry that no test reads."""
     names = {name for name, _ in FAMILIES}
-    assert NO_KERNEL_FAMILIES.keys() <= names
+    assert run_diff.NO_KERNEL_FAMILIES.keys() <= names
     assert FAMILIES_WITHOUT_HIP_LOWERING.keys() <= names
 
 
@@ -506,7 +496,9 @@ def _check_family(name: str, src_dir: Path) -> FamilyCheck:
     each kernel's two outcomes."""
     runs = _hip_case_runs(name, src_dir, list(range(run_diff.config_limit(name))))
     emissions = [run.emission for run in runs]
-    if name in NO_KERNEL_FAMILIES or any(map(run_diff.mode_unsupported, emissions)):
+    if name in run_diff.NO_KERNEL_FAMILIES or any(
+        map(run_diff.mode_unsupported, emissions)
+    ):
         return FamilyCheck(emissions, [], 0, [], [])
     failures = _unexpected_failures(runs)
     cases: list[tuple[str, HipIdentityCase]] = []
@@ -583,12 +575,12 @@ def test_both_engines_emit_the_same_hip_source(
     name: str, src_dir: Path, family_checks
 ) -> None:
     check = family_checks[name].result()
-    if name in NO_KERNEL_FAMILIES:
+    if name in run_diff.NO_KERNEL_FAMILIES:
         assert check.emissions and all(
             map(run_diff.mode_unsupported, check.emissions)
         ), (
             f"{name} is listed as building no kernel "
-            f"({NO_KERNEL_FAMILIES[name]}) but accepted the hip-case mode"
+            f"({run_diff.NO_KERNEL_FAMILIES[name]}) but accepted the hip-case mode"
         )
         return
     assert not any(

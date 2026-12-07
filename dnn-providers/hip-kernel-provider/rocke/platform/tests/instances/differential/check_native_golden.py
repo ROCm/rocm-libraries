@@ -37,6 +37,10 @@ entry for a refused config, so it cannot show a C++ table that drops trailing
 refusals, or adds some: where C++ ends, the Python emitter is asked about that
 index and the one before it, through run_diff.py's own Python runner.
 
+A family that builds no kernel (run_diff.NO_KERNEL_FAMILIES) prints the same
+text at every flavor, and its golden is the same at every flavor, so it is
+checked at the first flavor only (run_diff.emission_flavors).
+
 CI shards: each (family, flavor) check is a unit of work, keyed
 ``<family>/<flavor>``. With the rocke.tests.ci_shard activation flag, a sharded
 CI run (ROCKE_TEST_SHARD, else the gtest pair) runs only the keys its shard owns
@@ -70,6 +74,7 @@ from run_diff import (  # noqa: E402
     TIMEOUT,
     _run_python_batch,
     config_limit,
+    emission_flavors,
     find_families,
     golden_file_for,
     sh,
@@ -255,7 +260,11 @@ def main() -> int:
         return stores[path]
 
     flavors = [f.strip() for f in args.flavor.split(",") if f.strip()]
-    checks = [(family, exe, flavor) for family, exe in emitters for flavor in flavors]
+    checks = [
+        (family, exe, flavor)
+        for family, exe in emitters
+        for flavor in emission_flavors(family, flavors)
+    ]
     listing = list_keys_path(args)
     if listing is not None:
         keys = [check_key(family, flavor) for family, _, flavor in checks]

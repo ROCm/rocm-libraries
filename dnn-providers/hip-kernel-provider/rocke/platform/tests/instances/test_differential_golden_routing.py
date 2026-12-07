@@ -86,6 +86,65 @@ class TestGoldenRouting(unittest.TestCase):
                     self.assertNotIn(name, blessed)
 
 
+class TestFamiliesThatBuildNoKernel(unittest.TestCase):
+    """A family that builds no kernel prints the same text at every LLVM flavor,
+    so a golden run emits it at its first flavor only and holds that output to
+    every flavor's golden (run_diff.NO_KERNEL_FAMILIES, emission_flavors)."""
+
+    FLAVORS = ("llvm20", "llvm22", "llvm23", "llvm24")
+
+    def test_the_committed_golden_of_each_is_the_same_at_every_flavor(self):
+        """What makes one emission enough: a difference between flavors would
+        show here, in the goldens the full record wrote."""
+        fams = dict(run_diff.find_families(python_only=True))
+        for name in run_diff.NO_KERNEL_FAMILIES:
+            if name not in fams:
+                continue  # a platform-only tree has no library families
+            store = run_diff.GoldenStore.load(run_diff.golden_file_for(fams[name]))
+            sections = {
+                flavor: store.section(run_diff.LL, flavor).get(name)
+                for flavor in store.ll
+            }
+            with self.subTest(family=name):
+                self.assertTrue(all(sections.values()), sections.keys())
+                self.assertEqual(
+                    len({json.dumps(s, sort_keys=True) for s in sections.values()}), 1
+                )
+
+    def test_one_is_emitted_once_and_fills_every_flavor(self):
+        emitted = []
+
+        def reference(name, mode, canonical, src_dir, flavor):
+            emitted.append((name, flavor))
+            return {"0": f"{name}@{flavor}"}, None
+
+        families = [("conv_abi", Path("lib")), ("plat", Path("platform"))]
+        with mock.patch.object(run_diff, "python_reference_shas", reference):
+            results = run_diff.python_reference_families(
+                families, list(self.FLAVORS), "ll", False, 2
+            )
+        self.assertEqual(
+            sorted(emitted),
+            [("conv_abi", "llvm20"), *(("plat", flavor) for flavor in self.FLAVORS)],
+        )
+        for flavor in self.FLAVORS:
+            shas, errors = results[flavor]
+            self.assertEqual(errors, [])
+            self.assertEqual(shas["conv_abi"], {"0": "conv_abi@llvm20"})
+            self.assertEqual(shas["plat"], {"0": f"plat@{flavor}"})
+
+    def test_a_failed_emission_fails_every_flavor(self):
+        def reference(name, mode, canonical, src_dir, flavor):
+            return None, "emitter crashed"
+
+        with mock.patch.object(run_diff, "python_reference_shas", reference):
+            results = run_diff.python_reference_families(
+                [("conv_abi", Path("lib"))], list(self.FLAVORS), "ll", False, 1
+            )
+        for flavor in self.FLAVORS:
+            self.assertEqual(results[flavor], ({}, [("conv_abi", "emitter crashed")]))
+
+
 class GoldenGateTree(unittest.TestCase):
     """main()'s golden step over a temp tree: a platform family ``plat`` and a
     library family ``libfam``, each with its own golden file. Holds no tests."""

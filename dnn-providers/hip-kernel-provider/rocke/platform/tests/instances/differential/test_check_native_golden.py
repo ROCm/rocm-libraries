@@ -164,7 +164,7 @@ FLAVORS = ("l20", "l22", "l23", "l24")
 KEYS = [cng.check_key(fam, fl) for fam in FAMILIES for fl in FLAVORS]
 
 
-def _main(monkeypatch, capsys, *flags, env=None):
+def _main(monkeypatch, capsys, *flags, env=None, families=FAMILIES):
     """check_native_golden.main() on emitters that do not exist (each checked
     family fails with "emitter not found"); returns (exit code, the keys it
     checked)."""
@@ -173,7 +173,7 @@ def _main(monkeypatch, capsys, *flags, env=None):
     shard_variables = ("ROCKE_TEST_SHARD", "GTEST_SHARD_INDEX", "GTEST_TOTAL_SHARDS")
     environment = {k: v for k, v in os.environ.items() if k not in shard_variables}
     monkeypatch.setattr(os, "environ", {**environment, **(env or {})})
-    emitters = [f"{fam}={fam}-emitter-that-does-not-exist" for fam in FAMILIES]
+    emitters = [f"{fam}={fam}-emitter-that-does-not-exist" for fam in families]
     monkeypatch.setattr(
         sys,
         "argv",
@@ -233,6 +233,15 @@ def test_the_key_listing_names_every_check_and_checks_none(
     )
     assert (code, checked) == (0, [])
     assert dict(ShardKeyListing.read(listing).key_of_case) == {k: k for k in KEYS}
+
+
+def test_a_family_that_builds_no_kernel_is_checked_at_the_first_flavor_only(
+    monkeypatch, capsys
+):
+    """Its output does not depend on the flavor (run_diff.NO_KERNEL_FAMILIES)."""
+    _, checked = _main(monkeypatch, capsys, families=("a", "conv_abi"))
+    expected = [cng.check_key("a", fl) for fl in FLAVORS]
+    assert sorted(checked) == sorted([*expected, cng.check_key("conv_abi", "l20")])
 
 
 def test_a_malformed_shard_is_a_usage_error(monkeypatch, capsys):

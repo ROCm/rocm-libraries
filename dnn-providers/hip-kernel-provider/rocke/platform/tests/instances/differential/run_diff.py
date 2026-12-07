@@ -51,7 +51,7 @@
 
 import argparse
 import ast
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -178,6 +178,26 @@ def golden_kind(mode, canonical):
 
 # How an emitter process is told which LLVM flavor to write IR for.
 FLAVOR_ENV = "ROCKE_LLVM_FLAVOR"
+
+# Emitters that build no kernel: they print host tables, so they have no
+# hip-case output (test_hip_source_identity.py) and print the same text at
+# every LLVM flavor. A golden run emits them at its first flavor only
+# (emission_flavors) and holds that output to every flavor's golden.
+NO_KERNEL_FAMILIES = {
+    "attention_bwd_layout": "prints the backward host decision tables, not a kernel",
+    "attention_bwd_sched": "prints the backward stage tables, not a kernel",
+    "attention_bwd_sched_params": "prints the backward stage tables, not a kernel",
+    "attention_bwd_spec": "prints the backward spec decisions, not a kernel",
+    "attention_bwd_spec_extra": "prints the backward spec decisions, not a kernel",
+    "conv_abi": "prints kernel argument lists, not a kernel",
+}
+
+
+def emission_flavors(family: str, flavors: Sequence[str]) -> list[str]:
+    """The flavors of a run's ``flavors`` that ``family`` is emitted at: the
+    first only for a family that builds no kernel (``NO_KERNEL_FAMILIES``),
+    whose output the flavor does not change; every one for any other."""
+    return list(flavors[:1]) if family in NO_KERNEL_FAMILIES else list(flavors)
 
 
 def _llvm_flavors() -> tuple[str, ...]:
@@ -1269,10 +1289,10 @@ def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
 
 
 def python_reference_families(families, flavors, mode, canonical, family_workers):
-    """`python_reference_shas` for every (family, flavor) pair, in one pool:
-    no flavor waits for another flavor's slowest family. Returns
-    {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
-    ``flavors``."""
+    """`python_reference_shas` for every (family, flavor) pair a run emits
+    (``emission_flavors``), in one pool: no flavor waits for another flavor's
+    slowest family. Returns {flavor: ({family: {idx: sha}}, [(family, error)])}
+    for each of ``flavors``; a family emitted at one flavor fills every one."""
     results = {flavor: ({}, []) for flavor in flavors}
     if not families:
         return results
@@ -1282,16 +1302,19 @@ def python_reference_families(families, flavors, mode, canonical, family_workers
                 python_reference_shas, name, mode, canonical, src_dir, flavor
             ): (name, flavor)
             for name, src_dir in families
-            for flavor in flavors
+            for flavor in emission_flavors(name, flavors)
         }
         for future in as_completed(futures):
-            name, flavor = futures[future]
-            shas, errors = results[flavor]
+            name, emitted_flavor = futures[future]
             family_shas, error = future.result()
-            if error:
-                errors.append((name, error))
-            if family_shas:
-                shas[name] = family_shas
+            # A family that builds no kernel is emitted once, for every flavor.
+            covered = flavors if name in NO_KERNEL_FAMILIES else [emitted_flavor]
+            for flavor in covered:
+                shas, errors = results[flavor]
+                if error:
+                    errors.append((name, error))
+                if family_shas:
+                    shas[name] = family_shas
     for _shas, errors in results.values():
         errors.sort()
     return results
@@ -1703,14 +1726,16 @@ def _golden_step(args, kind, flavor, cur, scope, failures, fams, shard=None):
 def _shard_key_listing(args, kind, flavors, fams) -> ShardKeyListing:
     """The cases a sharded golden check splits, keyed by family as the shards
     split them: each blessed config of each selected family at each flavor the
-    run checks. A family with no blessed config is one case."""
+    run emits it at (``emission_flavors``). A family with no blessed config is
+    one case."""
     key_of_case = {}
     files = _golden_files(args, fams)
-    for flavor in dict.fromkeys(selected_llvm_flavor(f) for f in flavors):
-        for golden_file, names in files.items():
-            section = GoldenStore.load(golden_file).section(kind, flavor)
-            for family in sorted(names):
-                configs = section.get(family) or {"": ""}
+    selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
+    for golden_file, names in files.items():
+        store = GoldenStore.load(golden_file)
+        for family in sorted(names):
+            for flavor in emission_flavors(family, selected):
+                configs = store.section(kind, flavor).get(family) or {"": ""}
                 for config in configs:
                     key_of_case[f"{family}/{flavor}/{config}"] = family
     return ShardKeyListing(key_of_case)
