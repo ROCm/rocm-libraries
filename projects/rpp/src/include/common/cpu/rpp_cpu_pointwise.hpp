@@ -378,6 +378,34 @@ struct HostRow {
     }
 };
 
+// Calls fn(y) for every row y of an image, across intraThreads threads when that is above 1.
+// Rows must be independent: per-row state comes from y, never from the previous row.
+template <typename Fn>
+void for_each_row(int height, Rpp32u intraThreads, const Fn& fn) {
+#pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
+    for (int y = 0; y < height; y++) fn(y);
+}
+
+// Calls fn(b, roi, intraThreads) for every image b of the batch, in parallel across images. roi is
+// image b's ROI in XYWH, resolved without touching the caller's buffer; intraThreads is what
+// for_each_row should use for it.
+template <typename Fn>
+RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDesc,
+                         RpptROIPtr roiTensor, RpptRoiType roiType, const Fn& fn) {
+    RpptROI roiDefault =
+        rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDesc->w), static_cast<Rpp32s>(srcDesc->h));
+    const int n = static_cast<int>(dstDesc->n);
+
+    omp_set_dynamic(0);
+#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
+    for (int b = 0; b < n; b++) {
+        RpptROI roi;
+        compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
+        fn(b, roi, get_intra_image_threads(handle, n, roi.xywhROI.roiHeight));
+    }
+    return RPP_SUCCESS;
+}
+
 // Applies op to one image's ROI; the result is written at the dst origin. One-channel images
 // take the planar path whatever their layout, since NCHW and NHWC are the same bytes.
 template <typename T, typename Op>
@@ -392,26 +420,24 @@ void pointwise_host_image(T* srcImage, RpptDescPtr srcDesc, T* dstImage, RpptDes
     T* srcRoi = srcImage + roi.xywhROI.xy.y * srcH + roi.xywhROI.xy.x * (srcPkd3 ? 3 : 1);
 
     if (srcPkd3 && !dstPkd3) {
-#pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
-        for (int i = 0; i < height; i++) {
+        for_each_row(height, intraThreads, [&](int i) {
             T* d0 = dstImage + i * dstH;
             Row::pkd3_to_pln3(op, srcRoi + i * srcH, d0, d0 + dstC, d0 + 2 * dstC, width);
-        }
+        });
     } else if (!srcPkd3 && dstPkd3) {
-#pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
-        for (int i = 0; i < height; i++) {
+        for_each_row(height, intraThreads, [&](int i) {
             T* s0 = srcRoi + i * srcH;
             Row::pln3_to_pkd3(op, s0, s0 + srcC, s0 + 2 * srcC, dstImage + i * dstH, width);
-        }
+        });
     } else {
         const Rpp32u planes = srcPkd3 ? 1 : srcDesc->c;
         const int rowLength = width * (srcPkd3 ? 3 : 1);
         for (Rpp32u plane = 0; plane < planes; plane++) {
             T* srcPlane = srcRoi + plane * srcC;
             T* dstPlane = dstImage + plane * dstC;
-#pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
-            for (int i = 0; i < height; i++)
+            for_each_row(height, intraThreads, [&](int i) {
                 Row::same(op, srcPlane + i * srcH, dstPlane + i * dstH, rowLength);
+            });
         }
     }
 }
@@ -421,21 +447,12 @@ template <typename T, typename MakeOp>
 RppStatus pointwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                          RpptROIPtr roiTensor, RpptRoiType roiType, Handle& handle,
                          const MakeOp& makeOp) {
-    RpptROI roiDefault =
-        rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDesc->w), static_cast<Rpp32s>(srcDesc->h));
-    const int n = static_cast<int>(dstDesc->n);
-
-    omp_set_dynamic(0);
-#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
-    for (int b = 0; b < n; b++) {
-        RpptROI roi;
-        compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
-        const Rpp32u intraThreads = get_intra_image_threads(handle, n, roi.xywhROI.roiHeight);
-        pointwise_host_image(src + b * srcDesc->strides.nStride, srcDesc,
-                             dst + b * dstDesc->strides.nStride, dstDesc, roi,
-                             host_op<T>(makeOp(b)), intraThreads);
-    }
-    return RPP_SUCCESS;
+    return for_each_image(handle, srcDesc, dstDesc, roiTensor, roiType,
+                          [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
+                              pointwise_host_image(src + b * srcDesc->strides.nStride, srcDesc,
+                                                   dst + b * dstDesc->strides.nStride, dstDesc, roi,
+                                                   host_op<T>(makeOp(b)), intraThreads);
+                          });
 }
 
 }  // namespace rpp

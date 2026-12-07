@@ -68,16 +68,19 @@ __device__ __forceinline__ float4 vselect_ge(float4 x, float t, float4 a, float4
                        x.w >= t ? a.w : b.w);
 }
 
+// Clamps a working-range result to T's range and shifts it back to T's storage range.
+template <typename T>
+__device__ __forceinline__ float4 from_working(float4 x) {
+    constexpr float kOffset = PixelTraits<T>::kOffset, kMax = PixelTraits<T>::kMax;
+    x = make_float4(fminf(fmaxf(x.x, 0.0f), kMax), fminf(fmaxf(x.y, 0.0f), kMax),
+                    fminf(fmaxf(x.z, 0.0f), kMax), fminf(fmaxf(x.w, 0.0f), kMax));
+    return x - kOffset;
+}
+
 // Applies op to 8 pixels in T's working range: shift in, apply, clamp, shift out.
 template <typename T, typename Op>
 __device__ __forceinline__ void apply_op8(const Op& op, d_float8* v) {
-    constexpr float kOffset = PixelTraits<T>::kOffset, kMax = PixelTraits<T>::kMax;
-    for (int k = 0; k < 2; k++) {
-        float4 x = op(v->f4[k] + kOffset);
-        x = make_float4(fminf(fmaxf(x.x, 0.0f), kMax), fminf(fmaxf(x.y, 0.0f), kMax),
-                        fminf(fmaxf(x.z, 0.0f), kMax), fminf(fmaxf(x.w, 0.0f), kMax));
-        v->f4[k] = x - kOffset;
-    }
+    for (int k = 0; k < 2; k++) v->f4[k] = from_working<T>(op(v->f4[k] + PixelTraits<T>::kOffset));
 }
 
 // One thread handles 8 consecutive elements of one row (id_x) of one image (id_z).
