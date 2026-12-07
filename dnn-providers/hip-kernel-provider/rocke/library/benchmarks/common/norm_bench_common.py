@@ -36,6 +36,10 @@ the chunked path instead of paying it by default.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
@@ -142,6 +146,138 @@ def time_candidate(
         samples = time_launches_staged(call_once, warmup=warmup, iters=iters)
         return statistics.median(samples)
     raise ValueError(f"unknown timing protocol: {timing!r}")
+
+
+# --------------------------------------------------------------------- #
+# Shared MIOpenDriver find-mode invocation
+# --------------------------------------------------------------------- #
+#
+# One place to build a correct MIOpenDriver argv for a norm/batchnorm case,
+# used by both norm_shard_worker.py (one case at a time, from a parsed
+# MIOpenDriver file) and compare_norm_vs_miopen.py (a handful of hardcoded
+# cases) -- previously each built its own argv, and the layernorm one passed
+# a ``-X ROWSxCOLS`` flag MIOpenDriver's layernorm driver does not have
+# (confirmed against a live MIOpenDriver: it takes ``-N``/``-W`` like any
+# other 4D-tensor op, plus ``-L NW`` and a ``-C 0 -D 0 -H 0`` the NW layout
+# requires explicitly, and a ``-o`` (``normalized_dim``) MIOpenDriver
+# restricts to ``{0, 1}`` for that layout -- ``1`` is rocke's "reduce over
+# cols" semantics), so layernorm MIOpen timing silently measured nothing.
+
+MIOPEN_ENV_EXTRA = {"MIOPEN_FIND_MODE": "1", "MIOPEN_FIND_ENFORCE": "4"}
+MIOPEN_BN_RE = re.compile(
+    r"GPU Kernel Min Time Forward Batch Normalization Elapsed:\s*([0-9.]+)\s*ms"
+)
+MIOPEN_LN_RE = re.compile(
+    r"GPU Kernel Time Forward LayerNorm Elapsed:\s*([0-9.]+)\s*ms"
+)
+
+
+def miopen_binary() -> Optional[str]:
+    """``MIOpenDriver`` resolved off ``PATH`` -- never a hardcoded install path
+    (this repo's scripts must stay relocatable; see the rocke AGENTS.md
+    cross-platform rule)."""
+    return shutil.which("MIOpenDriver")
+
+
+def miopen_argv(case: Any) -> List[str]:
+    """MIOpenDriver subcommand + flags (everything after the binary) for *case*.
+
+    *case* is anything exposing ``family`` (``"bnorm"``/``"lnorm"``),
+    ``dims_dict``, ``dtype`` and ``mode`` -- a
+    :class:`~benchmarks.common.parse_norm_miopen.ParsedCase`, or an
+    equivalent ad hoc object for a hardcoded comparison case.
+    """
+    dtype_token = "fp16" if case.dtype == "fp16" else "bfp16"
+    dims = case.dims_dict
+    if case.family == "bnorm":
+        # MIOpenDriver spells the fp32 driver plainly ``bnorm`` (no dtype suffix).
+        from benchmarks.common.parse_norm_miopen import BNORM_DTYPES
+
+        dtype_token = {v: k[len("bnorm") :] for k, v in BNORM_DTYPES.items()}[
+            case.dtype
+        ]
+        forw = "2" if case.mode == "inference" else "1"
+        save = "1" if case.mode == "training" else "0"
+        return [
+            f"bnorm{dtype_token}",
+            "-F",
+            forw,
+            "-n",
+            str(dims["n"]),
+            "-c",
+            str(dims["c"]),
+            "-H",
+            str(dims["h"]),
+            "-W",
+            str(dims["w"]),
+            "-m",
+            "1",
+            "-r",
+            "1",
+            "-s",
+            save,
+            "-t",
+            "1",
+            "-w",
+            "1",
+            "-V",
+            "0",
+            "-i",
+            "20",
+        ]
+    return [
+        f"layernorm{dtype_token}",
+        "-F",
+        "1",
+        "-N",
+        str(dims["rows"]),
+        "-C",
+        "0",
+        "-D",
+        "0",
+        "-H",
+        "0",
+        "-W",
+        str(dims["cols"]),
+        "-L",
+        "NW",
+        "-m",
+        "1",
+        "-o",
+        "1",
+        "-t",
+        "1",
+        "-w",
+        "1",
+        "-V",
+        "0",
+        "-i",
+        "20",
+    ]
+
+
+def miopen_result_pattern(case: Any):
+    return MIOPEN_BN_RE if case.family == "bnorm" else MIOPEN_LN_RE
+
+
+def run_miopen_find(case: Any, *, timeout: int = 120) -> Optional[float]:
+    """MIOpenDriver find-mode GPU kernel time for *case*, in ms; ``None`` if
+    unavailable (no ``MIOpenDriver`` on ``PATH``, a timeout, or no match in
+    its output)."""
+    binary = miopen_binary()
+    if binary is None:
+        return None
+    argv = [binary, *miopen_argv(case)]
+    env = dict(os.environ)
+    env.update(MIOPEN_ENV_EXTRA)
+    try:
+        proc = subprocess.run(
+            argv, env=env, capture_output=True, text=True, timeout=timeout
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    m = miopen_result_pattern(case).search(proc.stdout + "\n" + proc.stderr)
+    return float(m.group(1)) if m else None
 
 
 def add_fast_rank_args(parser) -> None:

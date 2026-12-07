@@ -12,6 +12,8 @@ from rocke.dispatch.families.batchnorm import (
     batchnorm_sweep_space,
     dispatch_batchnorm,
     dispatch_batchnorm_all,
+    dynamic_batchnorm_candidates,
+    dynamic_batchnorm_candidates_for,
 )
 from rocke.tests.arch_marks import COVERED_ARCHES
 
@@ -76,9 +78,7 @@ class TestBatchNormDispatch(unittest.TestCase):
         for arch in COVERED_ARCHES:
             for training in (True, False):
                 with self.subTest(arch=arch, training=training):
-                    r = dispatch_batchnorm(
-                        _req(1, 32, 64, 64, arch, training=training)
-                    )
+                    r = dispatch_batchnorm(_req(1, 32, 64, 64, arch, training=training))
                     self.assertEqual(r.spec.training, training)
 
     def test_unique_candidate_names(self):
@@ -288,6 +288,153 @@ class TestBatchNormDispatch(unittest.TestCase):
                 self.assertIn(
                     winner.candidate.name, {r.candidate.name for r in results}
                 )
+
+
+class TestDynamicBatchNormAdmission(unittest.TestCase):
+    """Dispatch-time admission for the opt-in dynamic (AOT-generic)
+    candidates: a single compiled binary admits any runtime (N, C) whose
+    C is a multiple of the candidate's channels_per_block and whose N is
+    a multiple of its n_groups (see is_valid_spec's dynamic-branch
+    comments in instances/common/batchnorm2d.py and the DimRelation
+    capability set up in dispatch/families/batchnorm.py's
+    _make_candidate)."""
+
+    def test_registry_is_never_empty(self):
+        self.assertGreater(len(dynamic_batchnorm_candidates()), 0)
+
+    def test_dynamic_candidates_are_opt_in(self):
+        for c in dynamic_batchnorm_candidates():
+            self.assertTrue(c.opt_in, msg=c.name)
+
+    def test_auto_dispatch_never_picks_a_dynamic_candidate(self):
+        # algorithm='auto' (the default) must never select an opt_in
+        # candidate; only an explicit spec_id pin can.
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                r = dispatch_batchnorm(_req(4, 16, 56, 56, arch))
+                self.assertFalse(r.candidate.opt_in)
+
+    def test_accepts_c_multiple_of_channels_per_block(self):
+        # c=16 is a multiple of every registered channels_per_block (1,2,4,8).
+        req = _req(4, 16, 14, 14, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        self.assertTrue(any(c.spec_id.endswith("_cpb8") for c in admitted))
+
+    def test_rejects_c_not_multiple_of_channels_per_block(self):
+        # c=6 is not a multiple of channels_per_block in {4, 8}.
+        req = _req(4, 6, 14, 14, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        self.assertFalse(any(c.spec_id.endswith("_cpb4") for c in admitted))
+        self.assertFalse(any(c.spec_id.endswith("_cpb8") for c in admitted))
+        self.assertTrue(any("_cpb" not in c.spec_id for c in admitted))
+
+    def test_accepts_n_multiple_of_n_groups(self):
+        # n=8 is a multiple of every registered n_groups (1,2,4,8).
+        req = _req(8, 16, 14, 14, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        self.assertTrue(any(c.spec_id.endswith("_ng8") for c in admitted))
+
+    def test_rejects_n_not_multiple_of_n_groups(self):
+        # n=3 is not a multiple of n_groups in {2, 4, 8}.
+        req = _req(3, 16, 14, 14, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        for c in admitted:
+            self.assertNotIn("_ng2", c.spec_id)
+            self.assertNotIn("_ng4", c.spec_id)
+            self.assertNotIn("_ng8", c.spec_id)
+
+    def test_small_hw_below_block_size_with_n_groups_one(self):
+        # H*W=49 (7x7) is well below any registered block_size; the
+        # cpb=1/ng=1 dynamic candidate must still be admitted (is_valid_spec's
+        # masked scalar tail covers it) for every n_groups==1 variant.
+        req = _req(1, 8, 7, 7, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        self.assertTrue(any(c.spec_id == "batchnorm_dyn_b256_v4" for c in admitted))
+
+    def test_hw_tail_needs_masking(self):
+        # 56x56=3136 is not a multiple of a 1024*8 chunk, exercising the
+        # masked scalar tail at dispatch-admission time.
+        req = _req(1, 8, 56, 56, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        self.assertTrue(any(c.spec_id == "batchnorm_dyn_b1024_v8" for c in admitted))
+
+    def test_n_greater_than_one(self):
+        req = _req(4, 8, 56, 56, "gfx950")
+        admitted = dynamic_batchnorm_candidates_for(req)
+        self.assertTrue(len(admitted) > 0)
+        for c in admitted:
+            spec = c.select_spec(req)
+            self.assertTrue(spec.dynamic)
+
+
+class TestBatchNorm2DSpecRefusals(unittest.TestCase):
+    """Parametrized refusal tests on ``_bn.is_valid_spec``/
+    ``is_valid_split_spec`` directly -- no dispatch/BatchNormRequest
+    involved -- covering the wave_size-vs-arch check (N5), the i32
+    addressing-overflow bound (N23), and the cross-CTA split spec's
+    matching refusals (N13)."""
+
+    def test_wave_size_mismatching_arch_is_rejected(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        # gfx1100 is wave32; a wave_size=64 spec must be refused even
+        # though 64 is itself a valid power of two.
+        spec = _bn.BatchNorm2DSpec(n=1, c=32, h=32, w=32, wave_size=64)
+        ok, why = _bn.is_valid_spec(spec, arch="gfx1100")
+        self.assertFalse(ok)
+        self.assertIn("wave_size", why)
+
+    def test_wave_size_matching_arch_is_accepted(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSpec(n=1, c=32, h=32, w=32, wave_size=32)
+        ok, _why = _bn.is_valid_spec(spec, arch="gfx1100")
+        self.assertTrue(ok)
+
+    def test_overflow_bound_is_rejected(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        # 2**31 elements overflows i32 addressing.
+        spec = _bn.BatchNorm2DSpec(n=1, c=1, h=1, w=2**31)
+        ok, why = _bn.is_valid_spec(spec, arch="gfx950")
+        self.assertFalse(ok)
+        self.assertIn("2**31", why)
+
+    def test_overflow_bound_is_exempt_for_dynamic_specs(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        # Dynamic n/h/w are compile-time capacity placeholders, not the
+        # real shape, so the static overflow bound must not apply to them.
+        spec = _bn.BatchNorm2DSpec(
+            n=1, c=1, h=1, w=2**31, dynamic=True, channels_per_block=1, n_groups=1
+        )
+        ok, _why = _bn.is_valid_spec(spec, arch="gfx950")
+        self.assertTrue(ok)
+
+    def test_split_spec_wave_size_mismatching_arch_is_rejected(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSplitSpec(
+            n=1, c=32, h=256, w=256, split_hw=4, wave_size=64
+        )
+        ok, why = _bn.is_valid_split_spec(spec, arch="gfx1100")
+        self.assertFalse(ok)
+        self.assertIn("wave_size", why)
+
+    def test_split_spec_overflow_bound_is_rejected(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSplitSpec(n=1, c=1, h=1, w=2**31, split_hw=4)
+        ok, why = _bn.is_valid_split_spec(spec, arch="gfx950")
+        self.assertFalse(ok)
+        self.assertIn("2**31", why)
+
+    def test_split_spec_accepts_a_reasonable_shape(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSplitSpec(n=1, c=16, h=640, w=640, split_hw=8)
+        ok, why = _bn.is_valid_split_spec(spec, arch="gfx950")
+        self.assertTrue(ok, msg=why)
 
 
 if __name__ == "__main__":

@@ -514,6 +514,17 @@ int rocke_welford_block_reduce(rocke_ir_builder_t* b,
 
 /* -------------------------------------------- welford_block_reduce_stable */
 
+static void rocke_red_welford_merge_pair(rocke_ir_builder_t* b,
+                                         rocke_value_t* mean_a,
+                                         rocke_value_t* m2_a,
+                                         rocke_value_t* cnt_a,
+                                         rocke_value_t* mean_b,
+                                         rocke_value_t* m2_b,
+                                         rocke_value_t* cnt_b,
+                                         rocke_value_t** out_mean,
+                                         rocke_value_t** out_m2,
+                                         rocke_value_t** out_count);
+
 int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
                                       rocke_value_t* mean_val,
                                       rocke_value_t* m2_val,
@@ -526,7 +537,6 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
                                       rocke_value_t** out_mean,
                                       rocke_value_t** out_var)
 {
-    rocke_value_t* zero;
     int n;
     rocke_value_t* mean_out;
     rocke_value_t* m2_out;
@@ -558,8 +568,6 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
     }
     rocke_b_sync(b);
 
-    zero = rocke_b_const_f32(b, 0.0);
-
     n = block_size;
     while(n > 1)
     {
@@ -579,13 +587,7 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
             rocke_value_t* m2_b;
             rocke_value_t* cnt_b;
             rocke_value_t* count;
-            rocke_value_t* is_empty;
-            rocke_value_t* ratio;
-            rocke_value_t* count_b_over_count;
-            rocke_value_t* delta;
             rocke_value_t* new_mean;
-            rocke_value_t* dd;
-            rocke_value_t* cross;
             rocke_value_t* new_m2;
             rocke_value_t* store_idx[1];
 
@@ -600,20 +602,8 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
             m2_b = rocke_b_vec_extract(b, rocke_b_smem_load_vN_f32(b, lds_m2, j_idx, 1, 1), 0);
             cnt_b = rocke_b_vec_extract(b, rocke_b_smem_load_vN_f32(b, lds_count, j_idx, 1, 1), 0);
 
-            /* count = count_a + count_b */
-            count = rocke_b_fadd(b, cnt_a, cnt_b);
-            /* count_b_over_count = count == 0 ? 0 : count_b / count */
-            is_empty = rocke_b_fcmp(b, "oeq", count, zero);
-            ratio = rocke_b_fmul(b, cnt_b, rocke_b_rcp(b, count));
-            count_b_over_count = rocke_b_select(b, is_empty, zero, ratio);
-            /* delta = mean_b - mean_a */
-            delta = rocke_b_fsub(b, mean_b, mean_a);
-            /* mean_a += delta * count_b_over_count */
-            new_mean = rocke_b_fadd(b, mean_a, rocke_b_fmul(b, delta, count_b_over_count));
-            /* M2_a += M2_b + delta*delta * count_a * count_b_over_count */
-            dd = rocke_b_fmul(b, delta, delta);
-            cross = rocke_b_fmul(b, rocke_b_fmul(b, dd, cnt_a), count_b_over_count);
-            new_m2 = rocke_b_fadd(b, m2_a, rocke_b_fadd(b, m2_b, cross));
+            rocke_red_welford_merge_pair(
+                b, mean_a, m2_a, cnt_a, mean_b, m2_b, cnt_b, &new_mean, &new_m2, &count);
 
             store_idx[0] = tid;
             rocke_b_smem_store_vN_f32(b, lds_mean, store_idx, 1, new_mean, 1);

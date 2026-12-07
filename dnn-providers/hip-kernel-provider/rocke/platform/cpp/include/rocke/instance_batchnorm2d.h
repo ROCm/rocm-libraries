@@ -71,8 +71,13 @@ typedef struct rocke_batchnorm2d_spec
     int n_groups; /* default 1 (byte-identical when 1) */
     bool fast_reduce; /* default false (byte-identical when false) */
     int wave_size; /* default 64                        */
-    bool dynamic; /* default false; AOT-generic variant (requires
-                   * channels_per_block == n_groups == 1)             */
+    bool dynamic; /* default false; AOT-generic variant: one compiled binary
+                   * serves any runtime N/H/W. channels_per_block > 1 and
+                   * n_groups > 1 need no kernel-body change here either;
+                   * "CPB divides C" / "N divides n_groups" become a
+                   * dispatch-time admission check against the REAL runtime
+                   * shape instead of a build-time one (see is_valid_spec /
+                   * dispatch/families/batchnorm.py)                  */
     const char* name; /* default "rocke_batchnorm2d_fwd"  */
 } rocke_batchnorm2d_spec_t;
 
