@@ -56,13 +56,14 @@ INDEX = "https://packages.example.invalid/rocm/whl/"
 
 
 def test_parse_therock_ref_reads_the_value_under_its_key(sde):
+    # Another 40-hex pin comes first, so only a match keyed on therock-ref passes.
     text = (
         "outputs:\n"
+        "  kpack-ref:\n"
+        '    value: "a022846cf553c2b135410a5168f97705f1b9c6ac"\n'
         "  therock-ref:\n"
         '    description: "TheRock commit hash to use"\n'
         f'    value: "{PIN}" # 2026-11-17\n'
-        "  kpack-ref:\n"
-        '    value: "a022846cf553c2b135410a5168f97705f1b9c6ac"\n'
     )
     assert sde.parse_therock_ref(text) == PIN
     with pytest.raises(sde.SetupError, match="could not find a 40-hex therock-ref"):
