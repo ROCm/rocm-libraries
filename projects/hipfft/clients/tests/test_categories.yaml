@@ -25,9 +25,11 @@ test_categories:
     labels:
       - "standard"
 
-  # Same --test_prob as the math-ci precheckin job.
+  # Sized to TheRock's 2-hour comprehensive budget (total test time on one
+  # shard) on Windows gfx110X, the slowest platform. The math-ci precheckin
+  # job uses 0.1.
   comprehensive:
-    description: "Nightly and full - hipfft-test --test_prob 0.1"
+    description: "Nightly and full - hipfft-test --test_prob 0.06"
     test_patterns:
       - "*"
     exclude:
@@ -35,7 +37,7 @@ test_categories:
       - "hipfftXtSuite*"
     extra_args:
       - "--test_prob"
-      - "0.1"
+      - "0.06"
     labels:
       - "comprehensive"
       - "full"
