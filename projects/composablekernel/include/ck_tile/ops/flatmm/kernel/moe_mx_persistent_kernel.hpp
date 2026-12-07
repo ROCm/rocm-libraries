@@ -135,6 +135,9 @@ struct MoeMxPersistentKernel
         // TUNE (experimental): 1 polls with a device-scope atomic load instead of a
         // compare-exchange; env MOE_PERSISTENT_POLL_LOAD.
         index_t poll_load = 0;
+        // TUNE (experimental): K slices fill grid / slice_div workgroups (2: half the grid, as
+        // measured on 256 CUs); 0: max_slices regardless of the grid. Env MOE_PERSISTENT_SLICE_DIV.
+        index_t slice_div = 2;
     };
 
     // int32 words of workspace for up to max_row_tiles row tiles of up to max_slices K slices, with
@@ -175,6 +178,10 @@ struct MoeMxPersistentKernel
             [] {
                 const char* env = std::getenv("MOE_PERSISTENT_POLL_LOAD");
                 return env ? std::atoi(env) : 0;
+            }(),
+            [] {
+                const char* env = std::getenv("MOE_PERSISTENT_SLICE_DIV");
+                return env ? std::atoi(env) : 2;
             }()};
     }
 
@@ -264,10 +271,12 @@ struct MoeMxPersistentKernel
         const index_t inter     = kargs.down.K;
 
         // Slice count (see above): inter / slices a multiple of 256 (1 always qualifies).
-        const index_t want =
-            min(kargs.max_slices,
-                max(index_t(gridDim.x) / 2 / max(row_tiles * down_n, index_t(1)), index_t(1)));
-        index_t slices = 1;
+        const index_t want = kargs.slice_div <= 0 ? kargs.max_slices
+                                                  : min(kargs.max_slices,
+                                                        max(index_t(gridDim.x) / kargs.slice_div /
+                                                                max(row_tiles * down_n, index_t(1)),
+                                                            index_t(1)));
+        index_t slices     = 1;
         for(index_t sl = want; sl > 1; --sl)
             if(inter % (sl * 256) == 0)
             {

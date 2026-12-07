@@ -102,7 +102,8 @@ info=$( ( [ "$gpu" != auto ] && export HIP_VISIBLE_DEVICES=$gpu; timeout 60 "$EX
 cus=$(awk '$1 == "cus" {print $2}' <<<"$info"); cus=${cus:-0}
 rgrid=$(awk '$1 == "resident_grid" {print $2}' <<<"$info"); rgrid=${rgrid:-0}
 { echo "commit $built"; echo "branch $BRANCH"; echo "date $(date -Is)"; echo "job $job $*"
-  echo "hip $(/opt/rocm/bin/hipconfig --version 2>/dev/null)"; echo "cus $cus"; echo "resident_grid $rgrid"; } > "$out/meta.txt"
+  echo "hip $(/opt/rocm/bin/hipconfig --version 2>/dev/null)"; echo "cus $cus"; echo "resident_grid $rgrid"
+  env | grep '^MOE_' | sed 's/^/env /' || true; } > "$out/meta.txt"   # experimental knobs
 TUNE=$SRC/$REL
 
 pick_gpu() {
