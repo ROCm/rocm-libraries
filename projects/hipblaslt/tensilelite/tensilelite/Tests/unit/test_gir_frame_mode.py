@@ -4,7 +4,7 @@
 
 import pytest
 
-from tensilelite.Common.GlobalParameters import globalParameters
+from tensilelite.Common.GlobalParameters import defaultGlobalParameters, globalParameters
 from tensilelite.Components.GirFrame import Mode, Recorder
 
 pytestmark = pytest.mark.unit
@@ -30,6 +30,14 @@ def test_gir_owns_loop_model_kernels_and_nothing_else_by_default(auto):
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
     assert Mode.girFrameMode(TDM3) == Mode.OFF
     assert Mode.girFrameMode({}) == Mode.OFF
+
+
+def test_gir_owns_tdm3_by_default(monkeypatch):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies",
+                        defaultGlobalParameters["StinkyTofuGirFrameOwnFamilies"])
+    assert Mode.girFrameMode(TDM3) == Mode.OWN
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.OFF
 
 
 @pytest.mark.parametrize("families", [["tdm3"], ["TDM3 "], "tdm3", "tdm3,"])

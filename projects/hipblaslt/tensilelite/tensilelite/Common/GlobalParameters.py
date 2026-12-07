@@ -513,8 +513,8 @@ globalParameters["StinkyTofuGirFrameMode"] = ""
 # Legacy families GIR owns while StinkyTofuGirFrameMode is empty (Components/GirFrame/Families.py
 # names them): their kernels hand LDS ordering to GIR, which places the fences and storage waits.
 # Only a family Mode.OWNABLE_FAMILIES names may be listed; dropping one hands its kernels back to
-# the memory tokens. Changes code.
-globalParameters["StinkyTofuGirFrameOwnFamilies"] = []
+# the memory tokens, and a tdm3 kernel then falls back to two LDS buffers. Changes code.
+globalParameters["StinkyTofuGirFrameOwnFamilies"] = ["tdm3"]
 
 # Storage check of the GIR frame recorder (Components/GirFrame/Recorder.py): every memory token is
 # checked against the LDS storage its call site names, and a mismatch raises. Off in production;
