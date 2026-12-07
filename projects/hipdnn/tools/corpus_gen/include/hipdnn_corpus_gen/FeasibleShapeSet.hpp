@@ -71,6 +71,20 @@ struct FeasibleSetStats
 
     /// Target count not reached. MUST NOT be read as a small region: the budget may have run out.
     bool budgetExhausted = false;
+
+    bool operator==(const FeasibleSetStats& other) const
+    {
+        return oracleCalls == other.oracleCalls && seedAttempts == other.seedAttempts
+               && seedsFound == other.seedsFound && callerSeedAttempts == other.callerSeedAttempts
+               && callerSeedsFound == other.callerSeedsFound
+               && isolatedStarts == other.isolatedStarts && accepted == other.accepted
+               && cells == other.cells && cellsOccupied == other.cellsOccupied
+               && distinct == other.distinct && budgetExhausted == other.budgetExhausted;
+    }
+    bool operator!=(const FeasibleSetStats& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 struct FeasibleShapeSet
