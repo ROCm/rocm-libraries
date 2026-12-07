@@ -194,28 +194,53 @@ inline void apply_op(const Op& op, __m256* p, int count) {
     for (int k = 0; k < count; k++) p[k] = op(vfloat8{p[k]}).v;
 }
 
-// One vector step of a HOST pointwise row: kStep3 elements for PKD3 <-> PLN3, kStep otherwise.
+// One row of a HOST pointwise image: vector steps of kStep3 elements for PKD3 <-> PLN3 (kStep
+// otherwise), then a scalar tail. The op and lengths are taken by value so the hot loop keeps them
+// in registers; byte stores may alias anything the OpenMP region reaches through a pointer.
 template <typename T, typename Op>
-struct HostVecPath {
+struct HostRow {
     using IO = HostPixelIO<T>;
-    static constexpr int kStep3 = IO::kStep3, kStep = IO::kStep;
-    static void pkd3_to_pln3(const Op& op, T* s, T* d0, T* d1, T* d2) {
-        __m256 p[kStep3 / 8];
-        IO::load_pkd3(s, p);
-        apply_op(op, p, kStep3 / 8);
-        IO::store_pln3(d0, d1, d2, p);
+    static constexpr int kStep3 = IO::kStep3, kStep = IO::kStep, kPixels = kStep3 / 3;
+    static T scalar(const Op& op, T v) {
+        return IO::from_float(op(IO::to_float(v)));
     }
-    static void pln3_to_pkd3(const Op& op, T* s0, T* s1, T* s2, T* d) {
-        __m256 p[kStep3 / 8];
-        IO::load_pln3(s0, s1, s2, p);
-        apply_op(op, p, kStep3 / 8);
-        IO::store_pkd3(d, p);
+    static void pkd3_to_pln3(Op op, T* s, T* d0, T* d1, T* d2, int width) {
+        int x = 0;
+        for (; x <= width - kPixels; x += kPixels) {
+            __m256 p[kStep3 / 8];
+            IO::load_pkd3(s + 3 * x, p);
+            apply_op(op, p, kStep3 / 8);
+            IO::store_pln3(d0 + x, d1 + x, d2 + x, p);
+        }
+        for (; x < width; x++) {
+            d0[x] = scalar(op, s[3 * x]);
+            d1[x] = scalar(op, s[3 * x + 1]);
+            d2[x] = scalar(op, s[3 * x + 2]);
+        }
     }
-    static void same(const Op& op, T* s, T* d) {
-        __m256 p[kStep / 8];
-        IO::load(s, p);
-        apply_op(op, p, kStep / 8);
-        IO::store(d, p);
+    static void pln3_to_pkd3(Op op, T* s0, T* s1, T* s2, T* d, int width) {
+        int x = 0;
+        for (; x <= width - kPixels; x += kPixels) {
+            __m256 p[kStep3 / 8];
+            IO::load_pln3(s0 + x, s1 + x, s2 + x, p);
+            apply_op(op, p, kStep3 / 8);
+            IO::store_pkd3(d + 3 * x, p);
+        }
+        for (; x < width; x++) {
+            d[3 * x] = scalar(op, s0[x]);
+            d[3 * x + 1] = scalar(op, s1[x]);
+            d[3 * x + 2] = scalar(op, s2[x]);
+        }
+    }
+    static void same(Op op, T* s, T* d, int length) {
+        int j = 0;
+        for (; j <= length - kStep; j += kStep) {
+            __m256 p[kStep / 8];
+            IO::load(s + j, p);
+            apply_op(op, p, kStep / 8);
+            IO::store(d + j, p);
+        }
+        for (; j < length; j++) d[j] = scalar(op, s[j]);
     }
 };
 
@@ -224,45 +249,25 @@ struct HostVecPath {
 template <typename T, typename Op>
 void pointwise_host_image(T* srcImage, RpptDescPtr srcDesc, T* dstImage, RpptDescPtr dstDesc,
                           const RpptROI& roi, const Op& op, Rpp32u intraThreads) {
-    using IO = HostPixelIO<T>;
-    using Vec = HostVecPath<T, Op>;
+    using Row = HostRow<T, Op>;
     const bool srcPkd3 = srcDesc->c == 3 && srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
     const int width = roi.xywhROI.roiWidth, height = roi.xywhROI.roiHeight;
     const Rpp32u srcH = srcDesc->strides.hStride, dstH = dstDesc->strides.hStride;
     const Rpp32u srcC = srcDesc->strides.cStride, dstC = dstDesc->strides.cStride;
     T* srcRoi = srcImage + roi.xywhROI.xy.y * srcH + roi.xywhROI.xy.x * (srcPkd3 ? 3 : 1);
-    auto scalar = [&op](T v) { return IO::from_float(op(IO::to_float(v))); };
-    constexpr int kPixels = Vec::kStep3 / 3;
-    auto fits = [width](int x) { return x + kPixels <= width; };
 
     if (srcPkd3 && !dstPkd3) {
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int i = 0; i < height; i++) {
-            T* s = srcRoi + i * srcH;
             T* d0 = dstImage + i * dstH;
-            T *d1 = d0 + dstC, *d2 = d1 + dstC;
-            int x = 0;
-            for (; fits(x); x += kPixels) Vec::pkd3_to_pln3(op, s + 3 * x, d0 + x, d1 + x, d2 + x);
-            for (; x < width; x++) {
-                d0[x] = scalar(s[3 * x]);
-                d1[x] = scalar(s[3 * x + 1]);
-                d2[x] = scalar(s[3 * x + 2]);
-            }
+            Row::pkd3_to_pln3(op, srcRoi + i * srcH, d0, d0 + dstC, d0 + 2 * dstC, width);
         }
     } else if (!srcPkd3 && dstPkd3) {
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int i = 0; i < height; i++) {
             T* s0 = srcRoi + i * srcH;
-            T *s1 = s0 + srcC, *s2 = s1 + srcC;
-            T* d = dstImage + i * dstH;
-            int x = 0;
-            for (; fits(x); x += kPixels) Vec::pln3_to_pkd3(op, s0 + x, s1 + x, s2 + x, d + 3 * x);
-            for (; x < width; x++) {
-                d[3 * x] = scalar(s0[x]);
-                d[3 * x + 1] = scalar(s1[x]);
-                d[3 * x + 2] = scalar(s2[x]);
-            }
+            Row::pln3_to_pkd3(op, s0, s0 + srcC, s0 + 2 * srcC, dstImage + i * dstH, width);
         }
     } else {
         const Rpp32u planes = srcPkd3 ? 1 : srcDesc->c;
@@ -271,13 +276,8 @@ void pointwise_host_image(T* srcImage, RpptDescPtr srcDesc, T* dstImage, RpptDes
             T* srcPlane = srcRoi + plane * srcC;
             T* dstPlane = dstImage + plane * dstC;
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
-            for (int i = 0; i < height; i++) {
-                T* s = srcPlane + i * srcH;
-                T* d = dstPlane + i * dstH;
-                int j = 0;
-                for (; j + Vec::kStep <= rowLength; j += Vec::kStep) Vec::same(op, s + j, d + j);
-                for (; j < rowLength; j++) d[j] = scalar(s[j]);
-            }
+            for (int i = 0; i < height; i++)
+                Row::same(op, srcPlane + i * srcH, dstPlane + i * dstH, rowLength);
         }
     }
 }

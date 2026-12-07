@@ -89,12 +89,18 @@ __global__ void pointwise_pln_hip(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, in
 
     uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
+    // The first plane is loaded before makeOp so its load overlaps the op's parameter reads, which
+    // may be in host memory.
+    d_float8 v;
+    rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
     const auto op = makeOp(id_z);
-    for (int p = 0; p < planes; p++, srcIdx += srcNCH.y, dstIdx += dstNCH.y) {
-        d_float8 v;
-        rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
+    for (int p = 0;;) {
         apply_op8<T>(op, &v);
         rpp_hip_pack_float8_and_store8(dst + dstIdx, &v);
+        if (++p == planes) break;
+        srcIdx += srcNCH.y;
+        dstIdx += dstNCH.y;
+        rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
     }
 }
 
@@ -110,9 +116,9 @@ __global__ void pointwise_pkd3_pln3_hip(T* src, uint2 srcNH, T* dst, uint3 dstNC
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + (id_x + o.x) * 3;
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
-    const auto op = makeOp(id_z);
     d_float24 v;
     rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(src + srcIdx, &v);
+    const auto op = makeOp(id_z);
     for (int k = 0; k < 3; k++) apply_op8<T>(op, &v.f8[k]);
     rpp_hip_pack_float24_pln3_and_store24_pln3(dst + dstIdx, dstNCH.y, &v);
 }
@@ -129,9 +135,9 @@ __global__ void pointwise_pln3_pkd3_hip(T* src, uint3 srcNCH, T* dst, uint2 dstN
 
     const uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x * 3;
-    const auto op = makeOp(id_z);
     d_float24 v;
     rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(src + srcIdx, srcNCH.y, &v);
+    const auto op = makeOp(id_z);
     for (int k = 0; k < 3; k++) apply_op8<T>(op, &v.f8[k]);
     rpp_hip_pack_float24_pkd3_and_store24_pkd3(dst + dstIdx, &v);
 }
