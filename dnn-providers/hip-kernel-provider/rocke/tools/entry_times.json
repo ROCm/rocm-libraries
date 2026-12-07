@@ -139,7 +139,6 @@
         "rocke_library_attention_cpu_pytest",
         "rocke_library_conv_ir_pytest",
         "rocke_library_gdn_pytest",
-        "rocke_library_gpu_pytest",
         "rocke_platform_gpu_pytest",
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
@@ -152,6 +151,9 @@
       ],
       "Linux gfx94X TheRock Multi-Arch CI run 47863560149 at 81cc16131dd, 2026-12-07: the four standard hipkernelprovider shards, count plus one test added since": [
         "rocke_library_conv_pytest"
+      ],
+      "PR 15722 gfx94X shards (run 47722725734)": [
+        "rocke_library_gpu_pytest"
       ]
     },
     "seconds": {
@@ -225,7 +227,7 @@
       "rocke_library_engine_parity_pytest": 43.72,
       "rocke_library_gdn_pytest": 60.13,
       "rocke_library_gfx950_dense_builder_pytest": 6.27,
-      "rocke_library_gpu_pytest": 434.69,
+      "rocke_library_gpu_pytest": 560.16,
       "rocke_library_host_pytest": 5.8,
       "rocke_library_mla_pytest": 17.59,
       "rocke_library_sdpa_pytest": 42.03,
@@ -849,7 +851,7 @@
       "rocke_library_dsa_pytest": 49,
       "rocke_library_engine_parity_pytest": 7,
       "rocke_library_gdn_pytest": 1324,
-      "rocke_library_gpu_pytest": 3508,
+      "rocke_library_gpu_pytest": 3510,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 279,
       "rocke_library_sdpa_pytest": 5597,
