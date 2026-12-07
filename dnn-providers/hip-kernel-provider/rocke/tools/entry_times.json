@@ -69,7 +69,6 @@
         "rocke_library_attention_cache_key_pytest",
         "rocke_library_attention_gpu_pytest",
         "rocke_library_attention_pytest",
-        "rocke_library_conv_fwd_aot_packaging_pytest",
         "rocke_library_conv_tf32_lowering_pytest",
         "rocke_library_conv_tf32_pytest",
         "rocke_library_dsa_pytest",
@@ -145,6 +144,9 @@
         "rocke_platform_gpu_pytest",
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
+      ],
+      "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
+        "rocke_library_conv_fwd_aot_packaging_pytest"
       ]
     },
     "seconds": {
@@ -208,7 +210,7 @@
       "rocke_library_attention_cpu_pytest": 48.45,
       "rocke_library_attention_gpu_pytest": 13.17,
       "rocke_library_attention_pytest": 41.34,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 128.07,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
       "rocke_library_conv_ir_pytest": 19.77,
       "rocke_library_conv_pytest": 67.14,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
@@ -833,7 +835,7 @@
       "rocke_library_attention_cpu_pytest": 4464,
       "rocke_library_attention_gpu_pytest": 787,
       "rocke_library_attention_pytest": 998,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 115,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 116,
       "rocke_library_conv_ir_pytest": 390,
       "rocke_library_conv_pytest": 1854,
       "rocke_library_conv_tf32_lowering_pytest": 12,
