@@ -57,6 +57,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_direct_fwd_wmma.py"
     "tests/library/tests/test_direct_fwd_pp_mfma.py"
     "tests/library/tests/test_direct_fwd_flex_mfma.py"
+    "tests/library/tests/test_conv_direct_nchw_validation.py"
     "tests/library/tests/test_conv_fwd_split_k.py"
     "tests/library/tests/test_conv_winograd_fwd_cpu.py"
     "tests/library/tests/test_conv_winograd_fwd_rt_cpu.py"

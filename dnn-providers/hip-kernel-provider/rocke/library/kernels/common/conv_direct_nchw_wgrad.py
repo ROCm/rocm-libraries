@@ -90,6 +90,7 @@ from kernels.common.conv_direct_grouped import DirectConvProblem
 # Masked loads are redirected past every operand's num_records (reads zero).
 from kernels.common.conv_direct_nchw_common import DTYPES as _DTYPES
 from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
+from kernels.common.conv_direct_nchw_common import check_positive
 from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
 _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
@@ -334,6 +335,17 @@ class DirectNchwWgradSpec:
             raise ValueError("per-axis padding is not supported")
         if p.W % _RUN or p.Wo % _RUN:
             raise ValueError(f"W {p.W} and Wo {p.Wo} must be multiples of {_RUN}")
+        # Every one of these divides somewhere in the derived geometry.
+        check_positive(
+            tile_m=self.tile_m,
+            tile_c=self.tile_c,
+            tile_h=self.tile_h,
+            tile_w=self.tile_w,
+            waves_m=self.waves_m,
+            waves_c=self.waves_c,
+            waves_t=self.waves_t,
+            y_groups=self.y_groups,
+        )
         if self.halo_l > _RUN or self.halo_r > _RUN:
             raise ValueError("halo wider than 8 columns")
         tw = self.tile_w

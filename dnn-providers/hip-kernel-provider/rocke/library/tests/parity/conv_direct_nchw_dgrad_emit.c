@@ -60,8 +60,9 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
     case 4: /* fp16 5x5 s2 p2 */
         spec->problem = make_problem(5, 5, 2, 2, "fp16");
         break;
-    case 5: /* fp16 3x3 s1 p0 (pad=0) */
+    case 5: /* fp16 3x3 s1 p0 (pad=0); W 34 so Wo = 32 stays a multiple of 8 */
         spec->problem = make_problem(3, 3, 1, 0, "fp16");
+        spec->problem.W = 34;
         break;
     case 6: /* fp16 3x3 s1 p1, lds_pad=0 */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
@@ -87,6 +88,57 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->problem = make_problem(5, 5, 2, 2, "bf16");
         spec->stage_group = 2;
         spec->lds_pad = 0;
+        break;
+    case 12: /* rejected by both engines: groups 2 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.groups = 2;
+        break;
+    case 13: /* rejected by both engines: fp32 storage */
+        spec->problem = make_problem(3, 3, 1, 1, "fp32");
+        break;
+    case 14: /* rejected by both engines: dilation 2 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.dil_h = 2;
+        spec->problem.dil_w = 2;
+        break;
+    case 15: /* rejected by both engines: stride 3 */
+        spec->problem = make_problem(3, 3, 3, 1, "fp16");
+        break;
+    case 16: /* rejected by both engines: W 12 (not a multiple of 8) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.W = 12;
+        break;
+    case 17: /* rejected by both engines: ck 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->ck = 0;
+        break;
+    case 18: /* rejected by both engines: waves_m 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_m = 0;
+        break;
+    case 19: /* rejected by both engines: waves_n 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_n = 0;
+        break;
+    case 20: /* rejected by both engines: tile_i 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_i = 0;
+        break;
+    case 21: /* rejected by both engines: tile_j 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_j = 0;
+        break;
+    case 22: /* rejected by both engines: tile_c 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_c = 0;
+        break;
+    case 23: /* rejected by both engines: waves_m -1 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_m = -1;
+        break;
+    case 24: /* rejected by both engines: wave_size 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->wave_size = 0;
         break;
     default:
         return -1;

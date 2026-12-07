@@ -97,6 +97,30 @@ inline long long max_operand_bytes(const rocke_direct_conv_problem_t* p, long lo
     return big;
 }
 
+/* check_positive: false + "<name> must be a positive integer (got <v>)" for the
+ * first knob below 1. Every tile, wave and chunk knob is a divisor somewhere in
+ * the derived geometry, so validators call this before computing any of it. */
+struct PositiveKnob
+{
+    const char* name;
+    int value;
+};
+
+template <size_t N>
+inline bool check_positive(const PositiveKnob (&knobs)[N], char* reason, size_t reason_cap)
+{
+    for(const PositiveKnob& k : knobs)
+    {
+        if(k.value < 1)
+        {
+            rocke_spec_set_reasonf(
+                reason, reason_cap, "%s must be a positive integer (got %d)", k.name, k.value);
+            return false;
+        }
+    }
+    return true;
+}
+
 /* check_nchw_problem: 16-bit storage, one group, no dilation, stride 1 or 2. */
 inline bool check_nchw_problem(const rocke_direct_conv_problem_t* p, char* reason, size_t reason_cap)
 {

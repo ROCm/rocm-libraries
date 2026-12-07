@@ -149,6 +149,49 @@ def run_direct_nchw_wgrad(
     return rel < _TOL[p.dtype], rel
 
 
+class TestDirectNchwWgradHost(unittest.TestCase):
+    """Validator refusals; the full matrix over the three native-NCHW
+    families is test_conv_direct_nchw_validation.py (CPU lane)."""
+
+    def test_validation(self):
+        p = _problem(2, 64, 64, 32, 32)
+        ok, _ = is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p))
+        self.assertTrue(ok)
+        for change, needle in (
+            (dict(groups=2), "groups"),
+            (dict(dtype="fp32"), "dtype"),
+            (dict(dil_h=2, dil_w=2), "dilation"),
+            (dict(stride=3), "stride"),
+            (dict(W=12), "W 12"),
+        ):
+            with self.subTest(change=change):
+                bad = replace(p, **change)
+                ok, why = is_valid_direct_nchw_wgrad_spec(
+                    DirectNchwWgradSpec(problem=bad)
+                )
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+        for knob in ("tile_m", "tile_c", "tile_h", "tile_w", "waves_m", "waves_c"):
+            for value in (0, -1):
+                with self.subTest(knob=knob, value=value):
+                    spec = DirectNchwWgradSpec(problem=p, **{knob: value})
+                    ok, why = is_valid_direct_nchw_wgrad_spec(spec)
+                    self.assertFalse(ok)
+                    self.assertEqual(
+                        why, f"{knob} must be a positive integer (got {value})"
+                    )
+        # The default tiles hold all 25 taps of a 5x5 filter (400 accumulator
+        # registers); spreading the filter rows over workgroups fits.
+        p5 = _problem(2, 64, 64, 32, 32, k=5)
+        ok, why = is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p5))
+        self.assertFalse(ok)
+        self.assertIn("accumulator", why)
+        ok, _ = is_valid_direct_nchw_wgrad_spec(
+            DirectNchwWgradSpec(problem=p5, y_groups=5, epilogue="direct")
+        )
+        self.assertTrue(ok)
+
+
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
 class TestDirectNchwWgrad(unittest.TestCase):
     def _check(self, spec, split=1, poison=False):
