@@ -173,6 +173,7 @@ def test_the_recorder_may_write_tokens(repo, capsys):
 @pytest.mark.parametrize("rel, call, status", [
     ("Components/TensorDataMover.py", "attachTokens(inst, self.mem_token)", 0),
     ("GirContract.py", "dropTokens([item])", 0),
+    ("Components/GirFrame/Finalize.py", "dropTokens(span)", 0),
     ("Lowering/gir_to_rocisa.py", "dropTokens(out)", 0),
     ("Components/TDMStoreInst.py", "attachTokens(inst, [0])", 1),
     ("KernelWriter.py", "dropTokens(module)", 1),
