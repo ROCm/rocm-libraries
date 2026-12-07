@@ -56,14 +56,22 @@ def _hip_toolchain() -> tuple[Path, str]:
         None,
     )
     if root is None:
-        # amdclang++ lives at <rocm>/lib/llvm/bin/amdclang++, so walk up 4
-        # levels to reach the ROCm root.
+        # Locate HIP headers for both llvm/bin and lib/llvm/bin layouts.
         amdclangpp = shutil.which("amdclang++")
         if amdclangpp is None:
             pytest.skip(
                 "set ROCM_PATH or put amdclang++ on PATH to check the HIP layout"
             )
-        root = str(Path(amdclangpp).resolve().parent.parent.parent.parent)
+        root = next(
+            (
+                str(parent)
+                for parent in Path(amdclangpp).resolve().parents
+                if (parent / "include" / "hip" / "hip_runtime_api.h").is_file()
+            ),
+            None,
+        )
+        if root is None:
+            pytest.skip(f"HIP headers unavailable above {amdclangpp}")
     include = Path(root) / "include"
     if not (include / "hip" / "hip_runtime_api.h").is_file():
         pytest.skip(f"HIP headers unavailable under {include}")
