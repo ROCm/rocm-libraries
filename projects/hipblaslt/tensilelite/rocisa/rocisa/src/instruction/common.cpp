@@ -1930,6 +1930,20 @@ void common_inst(nb::module_ m_common)
         .def("__deepcopy__",
              [](const rocisa::VMinI32& self, nb::dict&) { return new rocisa::VMinI32(self); });
 
+    nb::class_<rocisa::VMinU32, rocisa::CommonInstruction>(m_common, "VMinU32")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const InstructionInput&,
+                      std::optional<rocisa::SDWAModifiers>,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src0"),
+             nb::arg("src1"),
+             nb::arg("sdwa")    = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__",
+             [](const rocisa::VMinU32& self, nb::dict&) { return new rocisa::VMinU32(self); });
+
     nb::class_<rocisa::VAndB32, rocisa::CommonInstruction>(m_common, "VAndB32")
         .def(nb::init<const std::shared_ptr<rocisa::Container>&,
                       const InstructionInput&,
