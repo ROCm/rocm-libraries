@@ -284,27 +284,12 @@ RppStatus color_cast_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- color_temperature --------------------
 
-RppStatus color_temperature_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                              RpptDescPtr dstDescPtr, Rpp32s* adjustmentValueTensor,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus color_temperature_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                Rpp32s* adjustmentValueTensor,
-                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus color_temperature_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                Rpp32s* adjustmentValueTensor,
-                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus color_temperature_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                              RpptDescPtr dstDescPtr, Rpp32s* adjustmentValueTensor,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus color_temperature_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                        RpptDescPtr dstDescPtr, Rpp32s* adjustmentValueTensor,
+                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                        rpp::Handle& handle);
 
 // -------------------- color_twist --------------------
 
@@ -318,47 +303,20 @@ RppStatus color_twist_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- hue --------------------
 
-RppStatus hue_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                RpptDescPtr dstDescPtr, Rpp32f* hueTensor,
-                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus hue_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32f* hueTensor,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus hue_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32f* hueTensor,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus hue_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                RpptDescPtr dstDescPtr, Rpp32f* hueTensor,
-                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus hue_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                          Rpp32f* hueTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          rpp::Handle& handle);
 
 // -------------------- saturation --------------------
 
-RppStatus saturation_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* saturationTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus saturation_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32f* saturationTensor,
-                                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                         RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus saturation_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32f* saturationTensor,
-                                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                         RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus saturation_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* saturationTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus saturation_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32f* saturationTensor,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                 rpp::Handle& handle);
 
 // -------------------- color_jitter --------------------
 
