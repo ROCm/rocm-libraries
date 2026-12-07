@@ -264,7 +264,7 @@ def _supported(**overrides):
     state = {
         "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3,
         "PrefetchGlobalRead": 2, "enableTDMA": True, "enableTDMB": True,
-        "NumThreads": 128, "WavefrontSize": 32, "TDMSplit": False,
+        "NumThreads": 128, "WavefrontSize": 32, "LocalSplitU": 1, "TDMSplit": False,
         "PrefetchAcrossPersistent": False, "1LDSBuffer": 0, "HalfPLR": False,
         "ExpandPointerSwap": False, "UnrollLoopSwapGlobalReadOrder": 0,
         "DirectToVgprA": False, "DirectToVgprB": False,
@@ -290,6 +290,8 @@ def test_three_buffers_are_kept_where_the_contract_applies():
     {"PrefetchGlobalRead": 1},
     {"enableTDMB": False},
     {"NumThreads": 32},
+    {"LocalSplitU": 2},
+    {"WaveSplitK": True},
     {"TDMSplit": True},
     {"PrefetchAcrossPersistent": True},
     {"1LDSBuffer": 1},
