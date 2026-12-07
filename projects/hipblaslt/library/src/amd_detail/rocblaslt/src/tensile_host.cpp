@@ -3861,8 +3861,6 @@ struct TensileDataGemm
     TensileLite::ContractionInputs             inputs;
     std::vector<TensileLite::KernelInvocation> kernels;
     int                                        algoIndex = std::numeric_limits<int>::max();
-    void*                                      gsuFlagClear      = nullptr;
-    size_t                                     gsuFlagClearBytes = 0;
     // Written with problem, from the same RocblasltContractionProblem.
     rocblaslt_mx_scale_need mxScaleNeed = rocblaslt_mx_scale_need::Any;
 
@@ -6208,78 +6206,6 @@ static void* synchronizerForSolution(const TensileLite::ContractionSolution& sol
     return gsuRegion;
 }
 
-// Bytes one non-grouped MBSK kernel writes: tiles * synchronizerSizePerWG * 4.
-// amax and adaptiveGemmGSUA stay on the shared handle buffer. Grouped GEMM
-// does not use this carve.
-static size_t gsuFlagBytes(const TensileLite::ContractionSolution& solution,
-                           const auto&                             problem,
-                           const auto&                             hardware)
-{
-    if(solution.problemType.outputAmaxD)
-        return 0;
-    if(solution.sizeMapping.adaptiveGemmGSUA != 0)
-        return 0;
-    if(solution.sizeMapping.globalAccumulation != 3)
-        return 0;
-    return solution.requiredSynchronizerSize(problem, hardware);
-}
-
-static size_t align256(size_t value)
-{
-    return (value + 255u) & ~size_t{255};
-}
-
-static size_t workspaceWithGsuFlags(const TensileLite::ContractionSolution& solution,
-                                    const auto&                             problem,
-                                    const auto&                             hardware)
-{
-    const size_t tensile = solution.requiredWorkspaceSize(problem, hardware);
-    const size_t flags   = gsuFlagBytes(solution, problem, hardware);
-    if(!flags)
-        return tensile;
-    return align256(tensile) + flags;
-}
-
-struct GsuFlagPlace
-{
-    void*  ptr   = nullptr;
-    size_t bytes = 0;
-};
-
-// Carve when the caller's buffer is large enough. Otherwise the shared handle
-// region, and the launch still runs.
-static GsuFlagPlace placeGsuFlags(const TensileLite::ContractionSolution& solution,
-                                  const auto&                             problem,
-                                  const auto&                             hardware,
-                                  void*                                   workspace,
-                                  size_t                                  workspaceSize,
-                                  void*                                   shared)
-{
-    GsuFlagPlace place{shared, 0};
-    const size_t flags = gsuFlagBytes(solution, problem, hardware);
-    if(!flags)
-        return place;
-    const size_t offset = align256(solution.requiredWorkspaceSize(problem, hardware));
-    if(workspace != nullptr && workspaceSize >= offset + flags)
-    {
-        place.ptr   = static_cast<char*>(workspace) + offset;
-        place.bytes = flags;
-    }
-    return place;
-}
-
-static rocblaslt_status clearGsuFlags(const GsuFlagPlace& place, hipStream_t stream)
-{
-    if(!place.bytes || place.ptr == nullptr)
-        return rocblaslt_status_success;
-    if(hipMemsetAsync(place.ptr, 0, place.bytes, stream) != hipSuccess)
-    {
-        log_error(__func__, "failed to clear the GSU flag region");
-        return rocblaslt_status_internal_error;
-    }
-    return rocblaslt_status_success;
-}
-
 // The object API learns its stream at initialize(). Bind one input or a
 // contiguous group before solve() embeds these pointers in kernel arguments.
 static rocblaslt_status bindSynchronizers(rocblaslt_handle                        handle,
@@ -6305,8 +6231,6 @@ static rocblaslt_status bindSynchronizers(rocblaslt_handle                      
         }
         // Always replace the old binding, including when Stream-K storage
         // is unavailable or the newly selected solution does not read flags.
-        // GSU flags are per stream as well as per problem: the kernel busy-waits
-        // on this address when GSU <= 2.
         if(region == nullptr)
             region = handle->gsuFlagsForProblem(i);
         inputs[i].Synchronizer = region;
@@ -6364,7 +6288,7 @@ namespace
         // Fits the caller's workspace at the launch hint and, under uniform
         // summation order, keeps that order there.
         auto fits = [&](const std::shared_ptr<TensileLite::ContractionSolution>& s) {
-            return s && workspaceWithGsuFlags(*s, data->problem, hardware) <= prob.workspaceSize
+            return s && s->requiredWorkspaceSize(data->problem, hardware) <= prob.workspaceSize
                    && s->uniformSummationOrderSupported(data->problem, hardware);
         };
 
@@ -7067,11 +6991,15 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         data->algoIndex    = *solutionIndex;
         data->inputs       = GetTensileInputs(prob);
 
-        void* gsuRegion = prob.Synchronizer;
+        // A Stream-K solution reads these flags as one int per workgroup, and
+        // needs a region nobody else is touching; everything else reads them as
+        // the GSU reduction area, which is far larger and stays shared. The two
+        // never coincide in one kernel, so a single pointer serves both and the
+        // choice is made here, where the solution is finally known.
         auto solution = solutionAt(*solutionIndex);
         if(solution)
             data->inputs.Synchronizer
-                = synchronizerForSolution(*solution, prob.streamKFlags, gsuRegion);
+                = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
 
         if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
            || rocblaslt::Debug::Instance().printLogAsMarker()
@@ -7124,26 +7052,18 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         if(auto st = checkGroupedGemmMatch(__func__, false, *solution);
            st != rocblaslt_status_success)
             return st;
-        const size_t tensileBytes = solution->requiredWorkspaceSize(data->problem, *hardware);
-        if(prob.workspaceSize < tensileBytes)
+        if(prob.workspaceSize < solution->requiredWorkspaceSize(data->problem, *hardware))
         {
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
             {
                 std::ostringstream msg;
                 msg << "Input workspace size " << prob.workspaceSize
                     << " is less than the required workspace size ";
-                msg << tensileBytes << std::endl;
+                msg << solution->requiredWorkspaceSize(data->problem, *hardware) << std::endl;
                 log_info(__func__, msg.str());
             }
             return rocblaslt_status_invalid_value;
         }
-        const GsuFlagPlace gsuPlace = placeGsuFlags(*solution,
-                                                    data->problem,
-                                                    *hardware,
-                                                    prob.workspace,
-                                                    prob.workspaceSize,
-                                                    prob.Synchronizer);
-        gsuRegion = gsuPlace.ptr;
 
         if(getenv("HIPBLASLT_BENCH_PERF") != nullptr)
         {
@@ -7213,9 +7133,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             // the problem's original pointer and drop the choice.
             auto skInputs = GetTensileInputs(prob);
             skInputs.Synchronizer
-                = synchronizerForSolution(*solution, prob.streamKFlags, gsuRegion);
-            if(auto st = clearGsuFlags(gsuPlace, prob.stream); st != rocblaslt_status_success)
-                return st;
+                = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
             auto kernels = solution->solve(data->problem, skInputs, *hardware);
             // Remove this after supports getting comgr buffers from hip.
             bool isPreloaded = false;
@@ -7589,31 +7507,21 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             if(auto st = checkHandwrittenKernelPredicates(__func__, data->problem, *solution);
                st != rocblaslt_status_success)
                 return st;
-            const GsuFlagPlace gsuPlace = placeGsuFlags(*solution,
-                                                        data->problem,
-                                                        *hardware,
-                                                        workspace,
-                                                        workspaceSizeInBytes,
-                                                        handle->Synchronizer);
-            data->gsuFlagClear      = gsuPlace.bytes ? gsuPlace.ptr : nullptr;
-            data->gsuFlagClearBytes = gsuPlace.bytes;
 
             // The object API learns its stream here, not at create time, and the
             // flag pointer is baked into the kernel arguments by solve() just
             // below. If this solution reads the flags as Stream-K, point them at
             // a region private to this stream so two Gemm objects initialized on
             // different streams cannot share one. Every other solution is put
-            // back on this stream's GSU region: `data->inputs` survives across
+            // back on the shared GSU region: `data->inputs` survives across
             // initialize() calls, so a Stream-K binding left in place would send
             // an MBSK reduction into the small Stream-K region.
             if(auto s = bindSynchronizers(handle, *solution, stream, &data->inputs);
                s != rocblaslt_status_success)
             {
-                log_error(__func__, "no flag region left for this stream");
+                log_error(__func__, "no Stream-K flag region left for this stream");
                 return s;
             }
-            if(gsuPlace.bytes)
-                data->inputs.Synchronizer = gsuPlace.ptr;
 
             data->kernels = solution->solve(data->problem, data->inputs, *hardware);
         }
@@ -7757,6 +7665,12 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                 }
             }
 
+            // Grouped GEMM does select Stream-K solutions, so isolation has to
+            // cover the stream as well as the problem index: offsetting by index
+            // alone keeps one grouped call internally safe but still shares the
+            // region with every other stream. Every other solution is put back
+            // on the GSU region its own problem index owns, for the reason the
+            // single-GEMM branch above assigns unconditionally.
             if(auto s = bindSynchronizers(handle,
                                           *solution,
                                           stream,
@@ -7765,11 +7679,9 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                s != rocblaslt_status_success)
             {
                 if(s == rocblaslt_status_invalid_value)
-                    log_error(__func__,
-                              "grouped GEMM exceeds the per-stream flag slots "
-                              "(Stream-K or GSU)");
+                    log_error(__func__, "a Stream-K group exceeds c_syncSkSlotsPerStream problems");
                 else
-                    log_error(__func__, "no flag region left for this stream");
+                    log_error(__func__, "no Stream-K flag region left for this stream");
                 return s;
             }
 
@@ -7886,9 +7798,6 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
                                               hotIterations,
                                               true);
             }
-            if(auto st = clearGsuFlags(GsuFlagPlace{data->gsuFlagClear, data->gsuFlagClearBytes}, stream);
-               st != rocblaslt_status_success)
-                return st;
             status = hip2RocStatus(adapter->launchKernels(data->kernels, stream, start, stop));
             if(rocblaslt::Debug::Instance().printLogAsMarker())
                 rocblaslt::Debug::Instance().logMarkerStop();
@@ -8234,7 +8143,7 @@ void _convertToHeuristicResultArray(
         heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
         heuristicResultsArray[i].algo.fallback            = false;
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
-        heuristicResultsArray[i].workspaceSize = workspaceWithGsuFlags(*solution, problem, hardware);
+        heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
     }
     for(size_t i = *returnAlgoCount; i < requestedAlgoCount; i++)
     {
@@ -8426,7 +8335,7 @@ inline void
 
     for(size_t i = 0; i < solutions.size(); ++i)
     {
-        if(workspaceWithGsuFlags(*solutions[i], tensile_prob, hardware)
+        if(solutions[i]->requiredWorkspaceSize(tensile_prob, hardware)
            > tensile_prob.workspaceSize())
             continue;
 
@@ -9104,7 +9013,7 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
         heuristicResults[i].algo.fallback            = false;
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
-            heuristicResults[i].workspaceSize = workspaceWithGsuFlags(*solution, prob, *hardware);
+            heuristicResults[i].workspaceSize = solution->requiredWorkspaceSize(prob, *hardware);
         else
             heuristicResults[i].workspaceSize = 0;
 
@@ -9450,7 +9359,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
                       "problem; not supported");
             return rocblaslt_status_invalid_value;
         }
-        *workspaceSizeInBytes = workspaceWithGsuFlags(*solution, tensile_prob, *hardware);
+        *workspaceSizeInBytes = solution->requiredWorkspaceSize(tensile_prob, *hardware);
     }
     else if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGroupedGemm>::value)
     {
