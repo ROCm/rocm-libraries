@@ -2331,47 +2331,31 @@ def _qkla_spec(batch, sq, hkv, skv=None, hq=32):
 def _run_bf16(spec, batch, sq, hkv, *, skv=None, scale=None, seed=0, hq=32):
     """Run ``spec`` on random bf16 inputs; the output starts as NaN so a tile the
     kernel never writes fails the comparison."""
-    import torch
-
-    tdt = torch.bfloat16
     skv = sq if skv is None else skv
-    torch.manual_seed(seed)
-    q = torch.randn(batch, sq, hq, 128, device="cuda", dtype=tdt)
-    k = torch.randn(batch, skv, hkv, 128, device="cuda", dtype=tdt)
-    v = torch.randn(batch, skv, hkv, 128, device="cuda", dtype=tdt)
-    out = torch.full_like(q, float("nan"))
+    rng = np.random.default_rng(seed)
+    q = operand(rng, (batch, sq, hq, 128), "bf16")
+    k = operand(rng, (batch, skv, hkv, 128), "bf16")
+    v = operand(rng, (batch, skv, hkv, 128), "bf16")
+    out = filled((batch, sq, hq, 128), "bf16")
     scale = 1.0 / math.sqrt(128) if scale is None else scale
     run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
-    torch.cuda.synchronize()
     return q, k, v, out, scale
 
 
 def _assert_close_to_sdpa(
-    spec, batch, sq, hkv, label, *, skv=None, scale=None, tol=1e-2, seed=0, hq=32
+    spec, batch, sq, hkv, label, *, skv=None, scale=None, seed=0, hq=32
 ):
-    """``spec`` against fp32 SDPA with the top-left causal mask (Skv may differ
-    from Sq)."""
-    import torch
-
+    """``spec`` against the float64 reference with the top-left causal mask (Skv
+    may differ from Sq)."""
     skv = sq if skv is None else skv
     q, k, v, out, scale = _run_bf16(
         spec, batch, sq, hkv, skv=skv, scale=scale, seed=seed, hq=hq
     )
-    qi = torch.arange(sq, device="cuda")[:, None]
-    ki = torch.arange(skv, device="cuda")[None, :]
-    ref = _sdpa_reference(q, k, v, scale, causal=False, attn_mask=ki <= qi)
-    assert torch.isfinite(out).all(), f"{label}: unwritten (NaN) output"
-    max_abs = (ref - out.float()).abs().max().item()
-    torch.testing.assert_close(
-        out.float(),
-        ref,
-        atol=tol,
-        rtol=tol,
-        msg=lambda m: (
-            f"{label} b{batch} Sq{sq} Skv{skv} Hq{hq} Hkv{hkv} "
-            f"({spec.kernel_name()}): "
-            f"max_abs={max_abs:.3e}\n{m}"
-        ),
+    assert_close(
+        out,
+        dense_reference(q, k, v, scale, causal=True)[0],
+        attention_tolerance("bf16"),
+        f"{label} b{batch} Sq{sq} Skv{skv} Hq{hq} Hkv{hkv} ({spec.kernel_name()})",
     )
 
 
@@ -2433,12 +2417,10 @@ def test_qk_lookahead_cross_length_numeric_vs_fp32_sdpa(sq, skv):
 @pytest.mark.gpu
 @pytest.mark.parametrize("scale", [0.5, 1.0])
 def test_qk_lookahead_non_default_scale(scale):
-    """Softmax scales well above 1/sqrt(D); the tolerance follows
-    test_dense_non_default_scale's bf16 bound."""
+    """Softmax scales well above 1/sqrt(D), at the bound
+    test_dense_non_default_scale uses."""
     spec = _qkla_spec(16, 1024, 8)
-    _assert_close_to_sdpa(
-        spec, 16, 1024, 8, f"qk_lookahead scale={scale}", scale=scale, tol=4e-2
-    )
+    _assert_close_to_sdpa(spec, 16, 1024, 8, f"qk_lookahead scale={scale}", scale=scale)
 
 
 @requires_gfx942_gpu
