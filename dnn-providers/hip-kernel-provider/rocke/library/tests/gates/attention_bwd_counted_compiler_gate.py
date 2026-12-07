@@ -39,6 +39,7 @@ from tests._attention_bwd_resources import (
     disassemble,
     ResourceGateResult,
     evaluate_resource_gate,
+    gate_findings,
 )
 
 require_explicit_gate_entrypoint()
@@ -93,8 +94,7 @@ def _assert_resource_gate(
         spec=resolved,
         isa_text=isa_text,
     )
-    assert result.matches_reference_toolchain, result.record()
-    assert not result.failures and not result.warnings, result.record()
+    assert not gate_findings(result, __file__), result.record()
     return result
 
 

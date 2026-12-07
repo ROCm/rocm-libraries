@@ -240,7 +240,7 @@ def TensileRetuneLibrary(userArgs):
         outFile = os.path.join(outputPath, libName)
 
         print1("# Writing updated Library Logic: {}".format(outFile))
-        LibraryIO.writeYAML(outFile, rawYaml, explicit_start=False, explicit_end=False)
+        LibraryIO.writeLogicYAML(outFile, rawYaml)
         print1(HR)
 
 

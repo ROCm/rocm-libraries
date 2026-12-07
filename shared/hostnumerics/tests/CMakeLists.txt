@@ -15,6 +15,8 @@ gtest_discover_tests(
     hostnumerics-core-tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "hostnumerics-core."
+    # Exercise the uneven partition in the 25,000-element reshape copy.
+    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=6"
 )
 
 add_executable(hostnumerics-amd-gpu-layout-tests amd_gpu_mx_layout_test.cpp)

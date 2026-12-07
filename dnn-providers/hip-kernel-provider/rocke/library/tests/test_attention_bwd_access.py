@@ -524,7 +524,7 @@ def test_resource_gate_of_the_new_values(arch, variant):
     """The resource gate (``evaluate_resource_gate``: zero scratch, zero
     spills, the register / LDS budgets, the q-loop AGPR-copy rule; plus LDS
     within the plan) of every new value on the default tiles (d64 / d128, both
-    dtypes, band mask; production comgr on llvm22, else skipped). Every row
+    dtypes, band mask; on the loaded compiler). Every row
     the validator admits passes outright (a row that fails is refused
     exactly, RESOURCE_REFUSED rows ``access`` of the refusal test, and its
     refusal is the lever's own: the reference row without the lever is
@@ -536,21 +536,12 @@ def test_resource_gate_of_the_new_values(arch, variant):
     from kernels.common.attention_bwd import attn_bwd_arch_facts, lds_plan
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(f"gate valid on {GATE_FLAVOR} with the production comgr only")
+    require_gate_tools(arch)
     _knobs, _archs, problem, _ref = GATE_VARIANTS[variant]
     facts = attn_bwd_arch_facts(arch)
 
@@ -564,9 +555,7 @@ def test_resource_gate_of_the_new_values(arch, variant):
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes,
             spec=r,
         )  # fmt: skip
-        if not res.valid:
-            pytest.skip(f"gate not valid here ({res.flavor}, {res.comgr})")
-        out = set(res.failures) | {f"warn:{w}" for w in res.warnings}
+        out = set(gate_findings(res, __file__))
         if res.resources.lds_bytes > lds_plan(r, arch).total_bytes:
             out.add("lds_above_plan")
         return out
@@ -600,7 +589,7 @@ def test_resource_gate_of_the_new_values(arch, variant):
         res = evaluate_resource_gate(
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes
         )
-        reduce_fail = tuple(res.failures)
+        reduce_fail = gate_findings(res, __file__)
     assert not reduce_fail, reduce_fail
     assert not got, f"gate findings {got} (refused rows: {refused})"
 
@@ -693,6 +682,7 @@ _REF: dict = {}
 
 
 @pytest.mark.gpu
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,lever,config", _params())
 def test_lever_is_bitwise(case_id, lever, config):
     if ARCH not in DEVICE_ARCHS:
@@ -754,6 +744,7 @@ def _narrow_params():
 
 
 @pytest.mark.gpu
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,view,unit,config", _narrow_params())
 def test_narrow_vec_is_bitwise(case_id, view, unit, config):
     """stage_vec = 1 views whose strides and bases allow 2 / 4 elements: the

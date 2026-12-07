@@ -148,6 +148,7 @@ else()
 ;gfx1200\
 ;gfx1201\
 ;gfx1250\
+;gfx1251\
 " )
 endif()
 
