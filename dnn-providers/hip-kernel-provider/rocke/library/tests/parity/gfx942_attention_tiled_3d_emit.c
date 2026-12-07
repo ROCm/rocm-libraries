@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -562,6 +563,7 @@ static int emit_reduce(const rocke_unified_attention_reduce_tiled_spec_t* r, con
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);
