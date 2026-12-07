@@ -148,9 +148,9 @@ def test_claims_for_the_engine_name_cases_it_accepts(verdicts):
         arch: {_case_key(cid): expect for cid, expect in cases.items()}
         for arch, cases in verdicts.items()
     }
-    for directory, engine, arch, case in _claims():
-        if engine != ENGINE:
-            continue
+    claims = [claim for claim in _claims() if claim[1] == ENGINE]
+    assert claims, f"no {ENGINE} claims found; the bundle layout moved"
+    for directory, _, arch, case in claims:
         assert arch in ARCHES, f"{directory}: {ENGINE} claimed on {arch}"
         expect = by_key[arch].get((directory, case))
         assert expect is not None, f"{directory}/{case}: claimed, but no such case"
