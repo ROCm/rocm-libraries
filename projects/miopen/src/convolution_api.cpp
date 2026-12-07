@@ -38,7 +38,9 @@
 #include <miopen/config.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
+#include <type_traits>
 
 using ExecutionContext   = miopen::ExecutionContext;
 using Direction          = miopen::conv::Direction;
@@ -193,13 +195,18 @@ MIOPEN_EXPORT
 extern "C" miopenStatus_t miopenSetConvolutionFindMode(miopenConvolutionDescriptor_t convDesc,
                                                        miopenConvolutionFindMode_t findMode)
 {
-    MIOPEN_LOG_FUNCTION(convDesc, findMode);
+    using Underlying = std::underlying_type_t<miopenConvolutionFindMode_t>;
+    Underlying raw_find_mode;
+    std::memcpy(&raw_find_mode, &findMode, sizeof(raw_find_mode));
+
+    MIOPEN_LOG_FUNCTION(convDesc, raw_find_mode);
     return miopen::try_([&] {
-        miopen::FindMode::Values value = static_cast<miopen::FindMode::Values>(findMode);
-        if(miopen::FindMode::Values::Begin_ <= value && value < miopen::FindMode::Values::End_ &&
-           value != miopen::FindMode::Values::DeprecatedFastHybrid)
+        if(static_cast<Underlying>(miopen::FindMode::Values::Begin_) <= raw_find_mode &&
+           raw_find_mode < static_cast<Underlying>(miopen::FindMode::Values::End_) &&
+           raw_find_mode != static_cast<Underlying>(miopen::FindMode::Values::DeprecatedFastHybrid))
         {
-            miopen::deref(convDesc).findMode.Set(value);
+            miopen::deref(convDesc).findMode.Set(
+                static_cast<miopen::FindMode::Values>(raw_find_mode));
         }
         else
         {
