@@ -3,7 +3,9 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_JITKC)
 
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <string>
@@ -13,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include <hip/hip_runtime_api.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -112,6 +115,41 @@ hipdnnPluginStatus_t statusOf(const std::function<void()>& call)
     }
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
+
+/// Sets an environment variable in both the C-runtime and Win32 environment blocks and restores
+/// both on scope exit. jitkc reads JITKC_WORKER_PATH via _dupenv_s on Windows, which
+/// SetEnvironmentVariable (ScopedEnvironmentVariableSetter) alone does not update.
+class ScopedCrtEnvironmentVariableSetter
+{
+public:
+    ScopedCrtEnvironmentVariableSetter(const std::string& varName, const std::string& value)
+        : _varName(varName)
+        , _originalValue(hipdnn_data_sdk::utilities::getEnv(varName.c_str()))
+        , _hadOriginalValue(!_originalValue.empty())
+        , _win32Guard(varName, value)
+    {
+#ifdef _WIN32
+        (void)_putenv_s(_varName.c_str(), value.c_str());
+#endif
+    }
+
+    ~ScopedCrtEnvironmentVariableSetter()
+    {
+#ifdef _WIN32
+        (void)_putenv_s(_varName.c_str(), _hadOriginalValue ? _originalValue.c_str() : "");
+#endif
+    }
+
+    ScopedCrtEnvironmentVariableSetter(const ScopedCrtEnvironmentVariableSetter&) = delete;
+    ScopedCrtEnvironmentVariableSetter& operator=(const ScopedCrtEnvironmentVariableSetter&)
+        = delete;
+
+private:
+    std::string _varName;
+    std::string _originalValue;
+    bool _hadOriginalValue;
+    hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter _win32Guard;
+};
 
 #ifdef HKP_JITKC_KERNELS_DIR
 
@@ -463,23 +501,73 @@ TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
 }
 
 // When no compile worker is present, JIT-requiring and fused matches decline up front during
-// applicability, while unfused prebuilt AOT entries for the device target remain applicable.
+// applicability (via jitkcContextJitAvailable) and loadJitkcKernel declines with NOT_APPLICABLE,
+// while unfused prebuilt AOT entries for the device target remain applicable.
 TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
 {
     const auto directory = rmsnormSourceDirectory();
     SKIP_WITHOUT_RMSNORM_SOURCE(directory);
-    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
-        "JITKC_WORKER_PATH", (directory / "nonexistent-jitkc-worker").string());
+    const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
+    {
+        const std::string missingPath = (directory / "nonexistent-jitkc-worker").string();
+        const ScopedCrtEnvironmentVariableSetter missingWorker("JITKC_WORKER_PATH", missingPath);
+        const Context context("gfx942");
+        const auto problem = rmsnormProblem();
+        const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
+        const auto aotOtherArch = aotDefinition(directory, 0x21, "gfx950", defaultKnobs());
+        const auto jitOnly = jitDefinition(directory, 0x22);
+
+        const std::string unavailable = jitkcWorkerUnavailableReason();
+        EXPECT_NE(unavailable.find("nonexistent-jitkc-worker"), std::string::npos) << unavailable;
+        EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/false), "");
+        EXPECT_NE(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
+        EXPECT_NE(checkJitkcMatch(context.get(), aotOtherArch, *problem, /*requiresJit=*/false),
+                  "");
+        EXPECT_NE(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
+        EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+    }
+    if(hadWorkerBefore)
+    {
+        EXPECT_EQ(jitkcWorkerUnavailableReason(), "");
+    }
+}
+
+// Even when a file exists at JITKC_WORKER_PATH (and is executable on POSIX), jitkcContextJitAvailable
+// detects that it cannot start as a compile worker, so applicability and loadJitkcKernel both
+// decline JIT/fused entries while unfused prebuilt AOT entries remain applicable.
+TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcunrunnable");
+    const std::filesystem::path dummyWorker
+        = scratch.path() / hipdnn_data_sdk::utilities::getExecutableName("dummy-jitkc-worker");
+    {
+        std::ofstream out(dummyWorker);
+        ASSERT_TRUE(out.is_open());
+        out << "not a jitkc worker\n";
+    }
+#ifndef _WIN32
+    std::filesystem::permissions(
+        dummyWorker, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+#endif
+
+    const ScopedCrtEnvironmentVariableSetter badWorker("JITKC_WORKER_PATH", dummyWorker.string());
     const Context context("gfx942");
     const auto problem = rmsnormProblem();
-    const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
-    const auto aotOtherArch = aotDefinition(directory, 0x21, "gfx950", defaultKnobs());
-    const auto jitOnly = jitDefinition(directory, 0x22);
+    const auto aotSameArch = aotDefinition(directory, 0x23, "gfx942", defaultKnobs());
+    const auto aotOtherArch = aotDefinition(directory, 0x24, "gfx950", defaultKnobs());
+    const auto jitOnly = jitDefinition(directory, 0x25);
 
+    const std::string unavailable = jitkcWorkerUnavailableReason();
+    EXPECT_FALSE(unavailable.empty());
     EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/false), "");
     EXPECT_NE(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
     EXPECT_NE(checkJitkcMatch(context.get(), aotOtherArch, *problem, /*requiresJit=*/false), "");
     EXPECT_NE(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
+    EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
 }
 
 #endif // HKP_JITKC_KERNELS_DIR

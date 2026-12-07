@@ -924,6 +924,9 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
         COMMENT "Stage jitkc-worker beside hip_kernel_provider"
     )
     add_dependencies(hip_kernel_provider hkp_stage_jitkc_worker)
+    if(TARGET hip_kernel_provider_tests)
+        add_dependencies(hip_kernel_provider_tests hkp_stage_jitkc_worker)
+    endif()
     install(TARGETS jitkc-worker RUNTIME DESTINATION ${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR})
     # The worker finds libLLVM / comgr from the plugin directory too (RUNPATH, $ORIGIN-relative + the SDK's).
     jitkc_set_install_rpath(jitkc-worker "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}")
