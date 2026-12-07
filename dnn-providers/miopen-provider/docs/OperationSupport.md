@@ -168,10 +168,11 @@ The following table lists all operations currently supported in hipDNN:
 > [!NOTE]
 > **Standalone Layer Norm Forward:** A single node with FP32 compute and no shape override.
 > `x`, `scale`, `bias`, `y` and any stored statistics must share one datatype and be non-virtual,
-> packed row-major tensors (strides on size-1 dims are ignored). Mixed precision and
-> pass-by-value data tensors are not supported. `scale` and `bias` have the normalized dims of
-> `x`, optionally preceded by size-1 dims; stored `mean` and `inv_variance` have its leading dims
-> followed by size-1 dims. Each of `mean` and `inv_variance` is optional and may be virtual.
+> packed row-major tensors with non-negative strides (strides on size-1 dims are otherwise ignored).
+> Mixed precision and pass-by-value data tensors are not supported. `scale` and `bias` have the
+> normalized dims of `x`, optionally preceded by size-1 dims; stored `mean` and `inv_variance` have
+> its leading dims followed by size-1 dims. Each of `mean` and `inv_variance` is optional and may be
+> virtual.
 > Epsilon is a single-element pass-by-value scalar within float range, baked into the graph or
 > supplied at run time. In-place execution is not supported: `y` and the stored statistics must
 > not share a UID with another tensor, and their buffers must not overlap any other tensor (not
