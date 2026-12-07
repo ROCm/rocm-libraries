@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <roc/hostnumerics/shape.hpp>
 #include <roc/hostnumerics/storage_size.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 #include <set>
@@ -40,7 +41,7 @@ void Tensor::copySelectedElementsToEncodedStorageImpl(std::span<std::byte> desti
     const auto source = rawEncodedBackingStorage().first(required);
     destination = destination.first(required);
     if (selectedCount == 0 || source.data() == destination.data()) {
-        shape().validateCoordinateSelection(indices, order);
+        detail::validateCoordinateSelection(indices, order, shape().rank(), elementCount());
         return;
     }
 
@@ -58,7 +59,7 @@ void Tensor::copySelectedElementsToEncodedStorageImpl(std::span<std::byte> desti
         return;
     }
 
-    shape().validateCoordinateSelection(indices, order);
+    detail::validateCoordinateSelection(indices, order, shape().rank(), elementCount());
     // Repeated offsets can make the selected encodings larger than the addressed span.
     // Keep their original offsets in scratch when that uses less storage.
     size_t scratchBytes = required;
