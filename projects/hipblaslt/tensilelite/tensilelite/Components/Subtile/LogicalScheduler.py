@@ -58,7 +58,7 @@ DS_B128_VGPRS = 4
 # consumer _weaveStoreInitIntoLoop (below). Each hoistable unit is a 2-tuple:
 #   (WEAVE_UNIT_ALU,   inst)      one scatterable pure-ALU / RegSet instruction,
 #                                 dropped one-per-MFMA-gap (SCC carry chains kept
-#                                 together via _readsScc)
+#                                 together via readsSccCarry)
 #   (WEAVE_UNIT_BLOCK, [insts])   a self-contained branch/label/compare region,
 #                                 dropped CONTIGUOUSLY into one gap so a taken
 #                                 branch never jumps across an interleaved loop MFMA
@@ -7799,7 +7799,7 @@ class LogicalScheduler:
         # A gap must not end right before an SCC-consuming carry or select, so an
         # add/addc chain is never split across MFMA gaps. VALU carries read VCC and
         # never appear in the pure-SALU store-init units.
-        from .InstructionScheduler import readsSccCarry as _readsScc
+        from .InstructionScheduler import readsSccCarry
 
         def _emitUnit(uidx, woven):
             """Emit units[uidx] (a 'block' drops contiguously; an 'alu' drops one, then
@@ -7812,7 +7812,7 @@ class LogicalScheduler:
                 return uidx + 1
             woven.add(payload)
             uidx += 1
-            while uidx < nU and units[uidx][0] == WEAVE_UNIT_ALU and _readsScc(units[uidx][1]):
+            while uidx < nU and units[uidx][0] == WEAVE_UNIT_ALU and readsSccCarry(units[uidx][1]):
                 woven.add(units[uidx][1])
                 uidx += 1
             return uidx

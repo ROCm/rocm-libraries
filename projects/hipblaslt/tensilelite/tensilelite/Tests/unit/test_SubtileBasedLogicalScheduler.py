@@ -8021,3 +8021,30 @@ class TestPreloopMt0Deferral:
         }
         for name, (sources, expected) in cases.items():
             assert self._behind(*sources) == expected, name
+
+
+class TestSccClassification:
+    """The scalar-condition tests the two subtile schedulers share."""
+
+    def test_carries_selects_and_branches_read_scc(self):
+        from rocisa.container import sgpr
+        from rocisa.instruction import (
+            SAddCU32, SAddU32, SCBranchSCC0, SCBranchSCC1, SCSelectB32, SCmpEQU32,
+            SMovB32, SSubBU32)
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            _readsScc, _writesScc, readsSccCarry)
+
+        a, b, c = sgpr(1), sgpr(2), sgpr(3)
+        carries = [SAddCU32(dst=a, src0=b, src1=c), SSubBU32(dst=a, src0=b, src1=c),
+                   SCSelectB32(dst=a, src0=b, src1=c)]
+        branches = [SCBranchSCC0(labelName="x"), SCBranchSCC1(labelName="x")]
+        writers = [SAddU32(dst=a, src0=b, src1=c), SCmpEQU32(src0=a, src1=b)]
+        neutral = [SMovB32(dst=a, src=b)]
+
+        assert all(readsSccCarry(inst) for inst in carries)
+        assert not any(readsSccCarry(inst) for inst in branches + writers + neutral)
+        assert all(_readsScc(inst) for inst in carries + branches)
+        assert not any(_readsScc(inst) for inst in writers + neutral)
+        assert all(_writesScc(inst) for inst in writers)
+        assert not any(_writesScc(inst) for inst in branches + neutral)
+
