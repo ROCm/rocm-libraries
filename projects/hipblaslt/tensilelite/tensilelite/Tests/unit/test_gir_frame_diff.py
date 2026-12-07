@@ -48,7 +48,10 @@ frame block=label_Loop phases=0:0
 frame block=label_Loop phases=0:1
 hazard kind=RAW prod=0 cons=1 gap=1 cross=1 storage=0 prod_block=entry cons_block=label_Loop
 hazard kind=RAW prod=2 cons=1 gap=1 cross=1 storage=1 prod_block=label_Loop cons_block=label_Loop
-""" + _CONTRACT
+""" + _CONTRACT + """coverage kind=RAW prod=0 cons=1 gap=1 storage=0 paths=1 unfenced=0 fences=label_Loop:0
+coverage kind=RAW prod=2 cons=1 gap=1 storage=1 paths=1 unfenced=0 fences=label_Loop:0
+raw-fence at=label_Loop:2 tensor=1 action=1
+"""
 
 
 def replaced(text, old, new):
@@ -144,3 +147,10 @@ def test_a_hazard_within_one_frame_node_between_different_tokens_is_a_token_erro
                          "prod_block=label_Loop cons_block=label_Loop\ncontract-begin", 1)
     (error,) = compare(_FRONT, back, "legacy").errors()
     assert error.check == "Z'" and "WAR 1 -> 2" in error.message and "share none" in error.message
+
+
+def test_a_cross_agent_hazard_no_barrier_covers_is_a_token_error():
+    back = replaced(_BACK, "prod=2 cons=1 gap=1 storage=1 paths=1 unfenced=0 fences=label_Loop:0",
+                    "prod=2 cons=1 gap=1 storage=1 paths=1 unfenced=1 fences=-")
+    (error,) = compare(_FRONT, back, "legacy").errors()
+    assert error.check == "Z'" and "RAW 2 -> 1 on storage 1 reaches its consumer" in error.message
