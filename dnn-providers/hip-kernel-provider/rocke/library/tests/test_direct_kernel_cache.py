@@ -29,8 +29,11 @@ from kernels.conv.direct_variants import (
     DIRECT_FWD_FLEX_MFMA,
     DIRECT_FWD_GSTREAM_WMMA,
     DIRECT_FWD_PP_MFMA,
+    DIRECT_FWD_ROWSTREAM_MFMA,
+    DIRECT_FWD_RR_MFMA,
     DIRECT_FWD_SMALLC_WMMA,
     DIRECT_FWD_SMALLK_WMMA,
+    DIRECT_FWD_TAP1D_MFMA,
     DIRECT_FWD_TAPOUTER_WMMA,
     DIRECT_FWD_WMMA,
     DIRECT_WAVE_PARAMETRIC,
@@ -89,13 +92,17 @@ _PADDING_GENERIC_FWD = {
     "direct_fwd_flex_mfma",
     "direct_fwd_smallc_mfma",
     "direct_fwd_smallk_mfma",
+    # rows padding 0..2 baked (pad 2: the forward over dY of a pad-0 dgrad)
+    DIRECT_FWD_RR_MFMA,
 }
 
 
 def test_forward_entries_only_use_same_padding(jobs):
     """Row-streaming forward kernels are wrong for any other padding, so none
     may be built. The non-grouped kernel bounds its rows by the runtime output
-    extents; its dilated rows take the padding their workloads use."""
+    extents; its dilated rows take the padding their workloads use. The
+    ping-pong MFMA forward also takes valid padding (it bounds its tiles by
+    Ho x Wo)."""
     fwd = [
         j.identity
         for j in jobs
@@ -105,6 +112,7 @@ def test_forward_entries_only_use_same_padding(jobs):
             j.identity.algorithm == "direct_nongrouped"
             and j.identity.dilation_h * j.identity.dilation_w > 1
         )
+        and not (j.identity.algorithm == DIRECT_FWD_PP_MFMA and j.identity.pad_h == 0)
     ]
     assert fwd
     assert all(i.pad_h == (i.filter_h - 1) // 2 for i in fwd)
@@ -112,14 +120,19 @@ def test_forward_entries_only_use_same_padding(jobs):
 
 
 def test_only_the_nongrouped_kernel_is_dilated(jobs):
-    """On gfx950 (``_ARCH``) the non-grouped kernel and the flattened-pixel
-    MFMA forward are the direct variants with dilated rows; the gfx1250 WMMA
-    variants add their own."""
+    """On gfx950 (``_ARCH``) the non-grouped kernel, the flattened-pixel
+    MFMA forward and the 1-D tap-reuse MFMA forward (column dilation) are the
+    direct variants with dilated rows; the gfx1250 WMMA variants add their
+    own."""
     dilated = [
         j.identity for j in jobs if j.identity.dilation_h * j.identity.dilation_w > 1
     ]
     assert dilated
-    assert {i.algorithm for i in dilated} == {"direct_nongrouped", DIRECT_FWD_FLEX_MFMA}
+    assert {i.algorithm for i in dilated} == {
+        "direct_nongrouped",
+        DIRECT_FWD_FLEX_MFMA,
+        DIRECT_FWD_TAP1D_MFMA,
+    }
 
 
 @pytest.mark.parametrize(
@@ -317,8 +330,9 @@ def test_group_count_is_runtime(cache, groups):
     """Any group count is served; only tiles that do not divide it drop out.
 
     The LDS-halo kernels (dense, and grouped through merging) and the dense
-    LDS-DMA forwards have shape rules of their own -- merge degree, chunk and
-    tile fits, groups == 1 -- so they are left out.
+    LDS-DMA forwards and the dense MFMA register forwards (rr, rowstream) have
+    shape rules of their own -- merge degree, chunk and tile fits, channel
+    blocks, groups == 1 -- so they are left out.
     """
     plans, rejected = dks.direct_plans(cache, _problem(groups=groups), "fwd", _ARCH)
     assert plans
@@ -326,7 +340,13 @@ def test_group_count_is_runtime(cache, groups):
         "block_groups" in why
         for ident, why in rejected
         if ident.algorithm
-        not in (*dks._HALO_VARIANTS, DIRECT_FWD_PP_MFMA, DIRECT_FWD_FLEX_MFMA)
+        not in (
+            *dks._HALO_VARIANTS,
+            DIRECT_FWD_PP_MFMA,
+            DIRECT_FWD_FLEX_MFMA,
+            DIRECT_FWD_RR_MFMA,
+            DIRECT_FWD_ROWSTREAM_MFMA,
+        )
     )
 
 
@@ -439,23 +459,31 @@ def test_windowed_depthwise_dgrad_serves_stride_1(cache, KH, PAD):
             )
 
 
-def test_windowed_depthwise_dgrad_is_stride_1_only(cache):
+def test_windowed_depthwise_dgrad_stride_2_is_mfma_only(cache):
+    """Stride 2 is served by the MFMA form over the zero-upsampled dY only,
+    from its own stride-2 binaries; the VALU form stays stride 1."""
     problem = _problem(groups=64, cpg=1, kpg=1, KH=5, KW=5, PAD=2, stride=2)
     plans, _ = dks.direct_plans(cache, problem, "dgrad", _ARCH)
-    assert plans and not _win(plans)
+    win = _win(plans)
+    assert win
+    assert all(json.loads(p.identity.knobs).get("mfma") for p in win)
+    assert all(p.identity.stride_h == 2 for p in win)
 
 
 def test_windowed_depthwise_dgrad_cached_scope(jobs):
     """The cache holds the knob image of the tile policy, not a product: dot2
     exactly where it pairs taps, channel pairs only for 3x3, the MFMA form
-    only for "same"-padded 5x5..9x9, and every tile within the unroll budget."""
+    only for "same"-padded 3x3..9x9 and the valid 7x7, and every tile within
+    the unroll budget."""
+    from kernels.conv.direct_aot_jobs import DW_WIN_MFMA_VALID_CAPS
+
     win = [j for j in jobs if j.identity.algorithm == _WIN]
     assert win
     mfma = [j for j in win if j.spec_kwargs.get("mfma")]
     valu = [j for j in win if not j.spec_kwargs.get("mfma")]
     assert {(j.identity.filter_h, j.identity.pad_h) for j in mfma} == {
-        (k, (k - 1) // 2) for k in dks.DW_WIN_MFMA_FILTERS
-    }
+        (k, (k - 1) // 2) for k in (3, *dks.DW_WIN_MFMA_FILTERS)
+    } | set(DW_WIN_MFMA_VALID_CAPS)
     for j in valu:
         kw, knobs = j.identity.filter_w, j.spec_kwargs
         assert knobs["dot2"] == (kw >= 5)
@@ -529,10 +557,22 @@ def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
             job.identity.wave_size,
         )
         assert spec.wave_size == 32, job.identity.label()
+    # gfx950's depthwise stride-1 grid: its own row tiles, besides the WIP tall
+    # tiles of the wave64 MFMA (_dw_win_mfma_tall)
+    from kernels.conv.direct_aot_jobs import _dw_win_mfma_tall
+
     mfma = [
         j for j in jobs if j.identity.algorithm == _WIN and j.spec_kwargs.get("mfma")
     ]
-    assert {j.spec_kwargs["block_h"] for j in mfma} == set(DW_WIN_MFMA_BLOCK_H)
+    depthwise = [
+        j
+        for j in mfma
+        if (caps := dks.DirectCaps(**j.caps)).cpg <= 1
+        and caps.stride == 1
+        and (j.spec_kwargs["block_waves"], j.spec_kwargs["block_h"])
+        not in _dw_win_mfma_tall(caps)
+    ]
+    assert {j.spec_kwargs["block_h"] for j in depthwise} == set(DW_WIN_MFMA_BLOCK_H)
 
 
 def _windowed_cell_jobs(arch: str, KH: int, PAD: int):
@@ -601,12 +641,14 @@ _FUSED = "direct_grouped_dgrad_fused"
 
 
 @pytest.mark.parametrize("KH", [1, 3])
-def test_dgrad_cpg4_offers_the_4c_kernel(cache, KH):
+def test_dgrad_cpg4_offers_the_4c_kernel(cache, KH, monkeypatch):
     """A stride-1 "same"-padded cpg = kpg = 4 dgrad gets the 4c kernel: one
     forward-ABI launch over the transposed problem that reads the original
     weights itself (no transform helper, no workspace), with the 4c grid
     (column tiles, group blocks, images). 3x3 also keeps the existing
-    variants; a 1x1 has only the 4c one."""
+    variants; a 1x1 has only the 4c one. (The dgrad kernels only: the WIP
+    dgrad via forward, test_dgrad_via_fwd_runs_forward_kernels, is off.)"""
+    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", False)
     problem = _problem(
         N=3, H=13, W=17, groups=64, cpg=4, kpg=4, KH=KH, KW=KH, PAD=KH // 2
     )
@@ -1040,12 +1082,13 @@ def test_nongrouped_channels_are_runtime(cache, C, K, H, W):
 
 
 def test_every_split_kernel_has_its_reduction(jobs):
-    """A split-C kernel is useless without the reduction of its degree, so the
-    grid builds one per degree it uses -- and only those."""
+    """A split-C kernel (non-grouped, flex MFMA forward and dgrad) is useless
+    without the reduction of its degree, so the grid builds one per degree
+    they use -- and only those."""
     degrees = {
-        json.loads(j.identity.knobs).get("split_c", 1)
+        json.loads(j.identity.knobs or "{}").get("split_c", 1)
         for j in jobs
-        if j.identity.algorithm == "direct_nongrouped"
+        if j.identity.algorithm != "direct_split_reduce"
     } - {1}
     assert degrees
     reduces = [j for j in jobs if j.identity.algorithm == "direct_split_reduce"]
@@ -1319,16 +1362,19 @@ def test_capabilities_outside_the_list_are_not_served(cache):
     assert dks.direct_plans(cache, _problem(KH=5, KW=5, PAD=2), "fwd", _ARCH)[0] == []
 
 
-def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
+def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache, monkeypatch):
+    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", False)
     plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
     # cpg = kpg = 16 has the fixed-channel MFMA entries and also the
-    # runtime-channel ones (one K-atom, one M-tile), and the single-kernel
-    # fused-weight generic dgrad.
+    # runtime-channel ones (one K-atom, one M-tile), the single-kernel
+    # fused-weight generic dgrad, and the grouped windowed MFMA dgrad (WIP,
+    # cpg = kpg a multiple of 8).
     assert _variants(plans) == {
         "direct_grouped_dgrad",
         "direct_grouped_dgrad_mfma",
         "direct_dgrad_mfma_rtc",
         _FUSED,
+        _WIN,
     }
     for plan in plans:
         if plan.identity.algorithm not in (
@@ -1342,6 +1388,20 @@ def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
             ("dy", "ws_t", "dx"),
         ]
         assert set(plan.workspaces) == {"ws_t"}
+
+
+def test_dgrad_via_fwd_runs_forward_kernels(cache, monkeypatch):
+    """WIP: a stride-1 dgrad is also served by the cached forward kernels of
+    the transposed problem, over dY; each such plan keeps the forward
+    kernel's identity and writes dX."""
+    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", False)
+    native, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
+    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", True)
+    plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
+    via = plans[len(native) :]
+    assert via
+    assert all(p.identity.direction == "direct_fwd" for p in via)
+    assert all(p.steps[-1].buffers[2] == "dx" for p in via)
 
 
 @pytest.mark.parametrize("cpg,kpg", _DENSE_MFMA_DGRAD_CHANNELS)
@@ -1454,7 +1514,10 @@ def test_dgrad_rtc_grid_skips_wide_q_heavy_preloads(jobs):
 def test_plans_pack_against_their_signatures(cache, direction, problem):
     plans, _ = dks.direct_plans(cache, problem, direction, _ARCH)
     assert plans
-    names = ("x", "w", "y", "dy", "dx", "dw", "ws_t", "ws_coa", "ws_split")
+    # the tensors (dw16: a 16-bit dW written in place), then each plan's own
+    # workspaces (ws, ws_wf, ...)
+    names = ["x", "w", "y", "dy", "dx", "dw", "dw16", "ws_t", "ws_coa", "ws_split"]
+    names += sorted({w for p in plans for w in p.workspaces} - set(names))
     ptrs = {n: 0x1000 * (i + 1) for i, n in enumerate(names)}
     sizes = {n: 1 << 20 for n in names}
     for plan in plans:
@@ -1505,8 +1568,9 @@ def test_wgrad_serves_valid_and_same_padding_only_at_stride_1(cache):
     for pad in (0, 1):
         plans, _ = dks.direct_plans(cache, _problem(PAD=pad), "wgrad", _ARCH)
         assert _wgrad(plans) and all(p.identity.pad_h == pad for p in plans)
-    # The kernel is stride-1 only; nothing is cached for stride 2.
-    assert dks.direct_plans(cache, _problem(stride=2), "wgrad", _ARCH)[0] == []
+    # The kernel is stride-1 only; nothing is cached for stride 2 (the other
+    # wgrad variants, gather and depthwise, take it).
+    assert _wgrad(dks.direct_plans(cache, _problem(stride=2), "wgrad", _ARCH)[0]) == []
     assert not [j for j in dks.DIRECT_CAPABILITIES["direct_wgrad"][1] if j.stride != 1]
 
 
@@ -1645,19 +1709,30 @@ def test_dgrad_rtc_cached_scope(jobs):
         assert k["k_atoms"] in dks.dgrad_rtc_k_atoms(k["waves_k"], k["fold_k32"])
         assert not dks.dgrad_rtc_spills(k, 3, 3, _ARCH)
         assert not (k["waves_k"] > 1 and k["runtime_k_loop"])
-    # One transpose binary and one reorganize binary per fold_k32 serve them.
+    # One transpose binary (and its WIP tiled twin) and one reorganize binary
+    # per fold_k32 serve them; the dgrad via forward (WIP) adds the
+    # transposes of its other filters.
     helpers = [
         j.identity
         for j in jobs
         if j.identity.algorithm
         in ("direct_dgrad_transpose_rtc", "direct_dgrad_reorganize_rtc")
     ]
-    assert sorted((i.algorithm, i.knobs) for i in helpers) == sorted(
+    plain, tiled = json.dumps({}), json.dumps({"tiled": True})
+    assert sorted(
+        (i.algorithm, i.knobs) for i in helpers if (i.filter_h, i.filter_w) == (3, 3)
+    ) == sorted(
         [
             ("direct_dgrad_reorganize_rtc", json.dumps({"fold_k32": False})),
             ("direct_dgrad_reorganize_rtc", json.dumps({"fold_k32": True})),
-            ("direct_dgrad_transpose_rtc", json.dumps({})),
+            ("direct_dgrad_transpose_rtc", plain),
+            ("direct_dgrad_transpose_rtc", tiled),
         ]
+    )
+    assert all(
+        i.algorithm == "direct_dgrad_transpose_rtc" and i.knobs in (plain, tiled)
+        for i in helpers
+        if (i.filter_h, i.filter_w) != (3, 3)
     )
     assert all((i.cpg, i.kpg) == (0, 0) for i in helpers)
 

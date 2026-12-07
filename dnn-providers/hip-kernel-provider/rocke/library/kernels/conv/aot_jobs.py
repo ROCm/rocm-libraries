@@ -2071,52 +2071,91 @@ CACHE_DGRAD_PATCH_CHIP_GEOMETRIES: frozenset = frozenset(
 CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
 
 
+def _dgrad_aot_geometries(
+    arch: str, target, mma_family: str, da: str, db: str
+) -> Optional[List[tuple]]:
+    """The dgrad geometries of ``arch`` when they differ from
+    :func:`_geometries`, else None. Shared by :func:`_dgrad_jobs` and
+    :func:`count_jobs`.
+
+    WIP (gfx950): the tile_k 128 twins of :data:`CACHE_DGRAD_TK128_GEOMETRIES`
+    (small-M strided / patch dgrads) join the grid.
+    """
+    if arch not in CACHE_DGRAD_PGR_ARCHS:
+        return None
+    base = list(_geometries(target, mma_family, da, db, "dgrad"))
+    extra = [
+        g[:2] + (128,) + g[3:]
+        for g in base
+        if g[2] == 64
+        and g[7] == "cshuffle"
+        and g[:2] + (128,) + g[3:7] in CACHE_DGRAD_TK128_GEOMETRIES
+    ]
+    return base + extra
+
+
+def _dgrad_pgr_twins(arch: str, cfg: dict) -> List[dict]:
+    """The fields each register-prefetch / A-pad twin of the dgrad job
+    ``cfg`` overrides (none outside :data:`CACHE_DGRAD_PGR_ARCHS`). Shared by
+    :func:`_dgrad_jobs` and :func:`count_jobs`."""
+    if (
+        arch not in CACHE_DGRAD_PGR_ARCHS
+        or not cfg.get("uniform_k_decode")
+        or cfg.get("async_dma")
+        or cfg.get("pipeline") == "wavelet"
+    ):
+        return []
+    twins = [dict(prefetch_global_regs=True)]
+    if cfg.get("tile_k") in (64, 128) and cfg.get("lds_k_pad") is None:
+        # WIP: a 160-byte A row (pad 16) instead of 144 bytes (pad 8),
+        # which conflicts on gfx950's LDS banks.
+        twins += [
+            dict(prefetch_global_regs=pgr, lds_k_pad=pad)
+            for pgr, pad in itertools.product((False, True), CACHE_DGRAD_A_PADS)
+        ]
+    return twins
+
+
+def _dgrad_patch_extras(arch: str, geometry: tuple, vec_bc: int) -> Tuple[dict, ...]:
+    """WIP (gfx950): the fields of the patch dgrad's chiplet_swizzle twin and
+    split-K variants of ``geometry`` (a 9-field :func:`_geometries` entry) at
+    B/D width ``vec_bc``. Shared by :func:`_dgrad_jobs_base` and
+    :func:`count_jobs`."""
+    if arch not in CACHE_DGRAD_PGR_ARCHS or geometry[7] != "cshuffle":
+        return ()
+    extras = []
+    if vec_bc == 8 and tuple(geometry[:7]) in CACHE_DGRAD_PATCH_CHIP_GEOMETRIES:
+        # the XCD-grouped tile order on the patch GEMM
+        extras.append(dict(chiplet_swizzle=True))
+    # split-K patch GEMMs for small M (atomic cshuffle store through the
+    # patch columns; dX width 2)
+    extras += [
+        dict(uniform_k_decode=False, split_k=sk, vector_size_c=2)
+        for sk in CACHE_DGRAD_PATCH_SPLIT_KS
+    ]
+    return tuple(extras)
+
+
 def _dgrad_jobs(
     arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
 ) -> Iterator[BuildJob]:
     from dataclasses import replace
 
-    if kw.get("geometries") is None and arch in CACHE_DGRAD_PGR_ARCHS:
-        # WIP: the tile_k 128 geometries (small-M strided / patch dgrads).
+    if kw.get("geometries") is None:
         da, db, _ = dtype_triple(dtype)
-        base = list(_geometries(target, mma_family, da, db, "dgrad"))
-        extra = [
-            g[:2] + (128,) + g[3:]
-            for g in base
-            if g[2] == 64
-            and g[7] == "cshuffle"
-            and g[:2] + (128,) + g[3:7] in CACHE_DGRAD_TK128_GEOMETRIES
-        ]
-        kw = {**kw, "geometries": base + extra}
+        geometries = _dgrad_aot_geometries(arch, target, mma_family, da, db)
+        if geometries is not None:
+            kw = {**kw, "geometries": geometries}
     for job in _dgrad_jobs_base(
         arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
     ):
         yield job
-        kw_ = job.spec_kwargs
-        if (
-            arch in CACHE_DGRAD_PGR_ARCHS
-            and kw_.get("uniform_k_decode")
-            and not kw_.get("async_dma")
-            and kw_.get("pipeline") != "wavelet"
-        ):
-            cfg = {**kw_, "prefetch_global_regs": True}
+        for twin in _dgrad_pgr_twins(arch, job.spec_kwargs):
             yield replace(
                 job,
-                identity=replace(job.identity, prefetch_global_regs=True),
-                spec_kwargs=cfg,
+                identity=replace(job.identity, **twin),
+                spec_kwargs={**job.spec_kwargs, **twin},
             )
-            if kw_.get("tile_k") in (64, 128) and kw_.get("lds_k_pad") is None:
-                # WIP: a 160-byte A row (pad 16) instead of 144 bytes (pad 8),
-                # which conflicts on gfx950's LDS banks.
-                for pgr, pad in itertools.product((False, True), CACHE_DGRAD_A_PADS):
-                    cfg = {**kw_, "prefetch_global_regs": pgr, "lds_k_pad": pad}
-                    yield replace(
-                        job,
-                        identity=replace(
-                            job.identity, prefetch_global_regs=pgr, lds_k_pad=pad
-                        ),
-                        spec_kwargs=cfg,
-                    )
 
 
 def _dgrad_jobs_base(
@@ -2390,15 +2429,12 @@ def _dgrad_jobs_base(
                 spec_kwargs=cfg,
                 caps=caps,
             )
-            # WIP (gfx950): the XCD-grouped tile order on the patch GEMM.
-            if (
-                arch in CACHE_DGRAD_PGR_ARCHS
-                and epilogue == "cshuffle"
-                and vec_bc == 8
-                and (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline)
-                in CACHE_DGRAD_PATCH_CHIP_GEOMETRIES
+            for extra in _dgrad_patch_extras(
+                arch,
+                (tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue),
+                vec_bc,
             ):
-                chipcfg = {**cfg, "chiplet_swizzle": True}
+                xcfg = {**cfg, **extra}
                 yield BuildJob(
                     identity=KernelIdentity(
                         arch=arch,
@@ -2409,38 +2445,12 @@ def _dgrad_jobs_base(
                         dtype_b=db,
                         dtype_d=dd,
                         grouped=False,
-                        **chipcfg,
+                        **xcfg,
                     ),
                     direction="dgrad",
-                    spec_kwargs=chipcfg,
+                    spec_kwargs=xcfg,
                     caps=caps,
                 )
-            # WIP (gfx950): split-K patch GEMMs for small M (atomic cshuffle
-            # store through the patch columns; dX width 2).
-            if arch in CACHE_DGRAD_PGR_ARCHS and epilogue == "cshuffle":
-                for sk in CACHE_DGRAD_PATCH_SPLIT_KS:
-                    skcfg = {
-                        **cfg,
-                        "uniform_k_decode": False,
-                        "split_k": sk,
-                        "vector_size_c": 2,
-                    }
-                    yield BuildJob(
-                        identity=KernelIdentity(
-                            arch=arch,
-                            direction="dgrad",
-                            algorithm="implicit_gemm",
-                            llvm_flavor=flavor,
-                            dtype_a=da,
-                            dtype_b=db,
-                            dtype_d=dd,
-                            grouped=False,
-                            **skcfg,
-                        ),
-                        direction="dgrad",
-                        spec_kwargs=skcfg,
-                        caps=caps,
-                    )
 
 
 def job_for_identity(identity: KernelIdentity) -> BuildJob:
@@ -2640,6 +2650,8 @@ def count_jobs(
     Counted per direction rather than once over a shared grid: wgrad walks a
     wider one (see :func:`_grid_axes`).
     """
+    from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+
     da, db, _ = dtype_triple(dtype)
     mma_family = "wmma" if target.wave_size == 32 else "mma"
     vecs = len(_VECS) * len(_VECS)
@@ -2654,7 +2666,14 @@ def count_jobs(
     for direction in directions:
         if direction not in _AOT_ALIAS_PIPELINES:
             continue
-        for geo in _geometries(target, mma_family, da, db, direction):
+        geometries = (
+            _dgrad_aot_geometries(target.gfx, target, mma_family, da, db)
+            if direction == "dgrad"
+            else None
+        )
+        if geometries is None:
+            geometries = _geometries(target, mma_family, da, db, direction)
+        for geo in geometries:
             pipeline = geo[6]
             if not _aot_pipeline(direction, pipeline):
                 continue
@@ -2701,9 +2720,24 @@ def count_jobs(
                     )
                 )
             elif direction == "dgrad":
+                ukd = DgradConvSpec.default_uniform_k_decode(
+                    arch=target.gfx, wave_size=wave_size, pipeline=pipeline
+                )
+                # each job and its register-prefetch / A-pad twins
                 total += vecs * sum(
-                    len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
+                    1
+                    + len(
+                        _dgrad_pgr_twins(
+                            target.gfx,
+                            dict(
+                                uniform_k_decode=ukd and not tapk,
+                                pipeline=pipeline,
+                                tile_k=geo[2],
+                            ),
+                        )
+                    )
                     for caps in _dgrad_caps()
+                    for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline)
                 )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
                 if 8 in _VECS:
@@ -2724,7 +2758,21 @@ def count_jobs(
                         for caps in _dgrad_caps()
                     )
                 if _is_patch_geometry(geo):
-                    total += len(_patch_vecs(geo))
+                    for vec_bc in _patch_vecs(geo):
+                        for extra in ({},) + _dgrad_patch_extras(
+                            target.gfx, geo, vec_bc
+                        ):
+                            total += 1 + len(
+                                _dgrad_pgr_twins(
+                                    target.gfx,
+                                    {
+                                        "uniform_k_decode": ukd,
+                                        "pipeline": pipeline,
+                                        "tile_k": geo[2],
+                                        **extra,
+                                    },
+                                )
+                            )
     return total
 
 

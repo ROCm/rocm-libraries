@@ -4080,7 +4080,11 @@ def _knob_grid_base(
                 block_h=bh,
                 prefetch_rows=DW_WIN_MFMA_PREFETCH,
             )
-        if not (caps is not None and caps.stride == 2):
+        # the WIP extra / tall tiles are the wave64 MFMA's (gfx950); the
+        # wave32 WMMA grid keeps its own row tiles
+        if arch not in DW_DGRAD_WMMA_ARCHES and not (
+            caps is not None and caps.stride == 2
+        ):
             for fold, (waves, pf), bh in itertools.product(
                 DW_WIN_MFMA_FOLDS, _dw_win_mfma_extra(caps), block_hs
             ):
@@ -4359,7 +4363,7 @@ def _knob_grid_base(
                 target_blocks=WGRAD_TILED_AUTO_BLOCKS,
                 unfold_n=un,
             )
-        if caps.KH == 3 and caps.kw in (0, 3):
+        if caps is None or (caps.KH == 3 and caps.kw in (0, 3)):
             for (wk16, wc16, wk, wc), (pf, ru), rps, un in itertools.product(
                 WGRAD_TILED_PPX_WAVES,
                 WGRAD_TILED_PPX_PIPE,
@@ -4381,7 +4385,7 @@ def _knob_grid_base(
                 yield knobs
                 if rps == 0:
                     yield dict(knobs, row_tail=True)
-        if caps.KH == 3 and caps.kw in (0, 3):
+        if caps is None or (caps.KH == 3 and caps.kw in (0, 3)):
             for (wk16, wc16, wk, wc), (pf, ru), tb, un, qg in itertools.product(
                 WGRAD_TILED_SMALL_WAVES,
                 WGRAD_TILED_SMALL_PIPE,
@@ -4455,7 +4459,7 @@ def _knob_grid_base(
                     row_tail=True,
                     gpack=True,
                 )
-        if caps.KH == 5 and caps.kw in (0, 5):
+        if caps is None or (caps.KH == 5 and caps.kw in (0, 5)):
             for pf, os_ in WGRAD_TILED_5X5:
                 knobs = dict(
                     wave_k16=1,
@@ -4473,7 +4477,7 @@ def _knob_grid_base(
                     knobs["one_split"] = True
                     yield dict(knobs, dw16=True)
                 yield knobs
-        if caps.kw == 1 and caps.KH > 1:
+        if caps is None or (caps.kw == 1 and caps.KH > 1):
             for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
                 WGRAD_TILED_COL_WAVES,
                 WGRAD_TILED_COL_UNFOLD,
@@ -4498,9 +4502,13 @@ def _knob_grid_base(
     elif variant == "direct_wgrad_dw":
         # WIP: (channels per lane, lanes along channels): 5x5 / 7x7 hold 4 / 2
         # channels per lane; narrower channel tiles for small C
-        taps = caps.KH * caps.KW
-        lanes = ((8, 8), (4, 8), (4, 16), (2, 8), (2, 16)) if taps <= 16 else (
-            ((4, 16), (4, 8), (2, 32), (2, 16), (2, 8)) if taps <= 32 else ((2, 32), (2, 16), (2, 8)))
+        # with no caps, every filter's lanes
+        taps = caps.KH * caps.KW if caps is not None else None
+        lanes = tuple(dict.fromkeys(
+            (((8, 8), (4, 8), (4, 16), (2, 8), (2, 16)) if taps is None or taps <= 16 else ())
+            + (((4, 16), (4, 8), (2, 32), (2, 16), (2, 8)) if taps is None or 16 < taps <= 32 else ())
+            + (((2, 32), (2, 16), (2, 8)) if taps is None or taps > 32 else ())
+        ))
         for (lch, lc), lw, pf, rps, tb in itertools.product(
             lanes, WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
         ):
@@ -4515,20 +4523,22 @@ def _knob_grid_base(
         ):
             yield dict(channels=c, strip=st, threads=th, target_blocks=tb)
     elif variant == "direct_wgrad_dw_mfma":
-        s2 = caps.stride == 2
-        for (qt, un), rpc, pf, tb in itertools.product(
-            WGRAD_DW_MFMA_S2_TILES if s2 else WGRAD_DW_MFMA_TILES,
-            WGRAD_DW_MFMA_S2_RPC if s2 else WGRAD_DW_MFMA_RPC,
-            WGRAD_DW_MFMA_PREFETCH,
-            WGRAD_DW_MFMA_S2_BLOCKS if s2 else WGRAD_DW_MFMA_BLOCKS,
-        ):
-            yield dict(
-                q_tiles=qt,
-                rows_per_chunk=rpc,
-                prefetch=pf,
-                target_blocks=tb,
-                unfold_n=un,
-            )
+        # with no caps, both the stride-1 and the stride-2 grid
+        s2s = (False, True) if caps is None else (caps.stride == 2,)
+        for s2 in s2s:
+            for (qt, un), rpc, pf, tb in itertools.product(
+                WGRAD_DW_MFMA_S2_TILES if s2 else WGRAD_DW_MFMA_TILES,
+                WGRAD_DW_MFMA_S2_RPC if s2 else WGRAD_DW_MFMA_RPC,
+                WGRAD_DW_MFMA_PREFETCH,
+                WGRAD_DW_MFMA_S2_BLOCKS if s2 else WGRAD_DW_MFMA_BLOCKS,
+            ):
+                yield dict(
+                    q_tiles=qt,
+                    rows_per_chunk=rpc,
+                    prefetch=pf,
+                    target_blocks=tb,
+                    unfold_n=un,
+                )
     elif variant == "direct_wgrad_grouped_mfma":
         for (wq, q4), rpc, pf, tb in itertools.product(
             WGRAD_GROUPED_MFMA_WAVES,
@@ -5001,7 +5011,9 @@ def _knob_grid_base(
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
 
-def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[str]:
+def _dw_win_policy_reason(
+    caps: DirectCaps, knobs: dict, arch: str, wave_size: int = 64
+) -> Optional[str]:
     """Why the cache does not build this windowed depthwise dgrad knob for
     ``caps`` (``None`` when it does). These are cache-scope rules of the knob
     image (see :data:`DW_WIN_TILES`), not kernel limits: the validator still
@@ -5010,6 +5022,12 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
 
     if knobs.get("mfma"):
         if caps.cpg > 1 or caps.stride == 2:
+            return None
+        if wave_size == 32:
+            # the wave32 WMMA form (gfx1250) keeps its 'same'-padded scope;
+            # the 3x3 and valid 7x7 cells are the wave64 MFMA's (gfx950)
+            if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
+                return "the WMMA form is cached for 'same'-padded 5x5..9x9 only"
             return None
         if (caps.KH, caps.PAD) in DW_WIN_MFMA_VALID_CAPS:
             return None
@@ -5902,7 +5920,7 @@ def _caps_jobs(
         if variant in _MFMA_DGRAD and _mfma_knobs_reason(probe, knobs, arch):
             continue
         if variant == "direct_depthwise_dgrad_win" and _dw_win_policy_reason(
-            caps, knobs, arch
+            caps, knobs, arch, wave_size
         ):
             continue
         if variant == "direct_grouped_dgrad_fused" and _dgrad_fused_policy_reason(
