@@ -1881,21 +1881,25 @@ def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
     gamma_v = b.global_load_f32(Gamma, channel)
     beta_v = b.global_load_f32(Beta, channel)
     shift = bn_channel_shift(b, spec, X, channel, HW)
-    # The running statistics of the channel are read by the thread that writes them (so In ==
-    # Out stays ordered), but up front, next to the chunk loads: their latency then overlaps
-    # the reduction instead of delaying the epilogue of the first wave.
+    # Blocks of up to 512 threads read the running statistics of the channel (by the thread
+    # that writes them, so In == Out stays ordered) up front, next to the chunk loads: their
+    # latency then overlaps the reduction instead of delaying the epilogue of the first wave.
+    # A 1024-thread block has only 128 VGPRs per thread and the extra live values spill the
+    # deep caches (up to 1.8x slower), so it keeps the epilogue ahead of the stores.
+    early = BS <= 512
     is_t0 = b.cmp_eq(tid, b.const_i32(0))
     run_nn = bn_ptr_nonnull(b, stat.rm_out)
-    prefetch = b.scf_if_else(b.land(is_t0, run_nn), result_types=[F32, F32])
-    with prefetch as (then_ctx, else_ctx):
-        with then_ctx:
-            b.scf_yield(
-                b.global_load_f32(stat.rm_in, channel),
-                b.global_load_f32(stat.rv_in, channel),
-            )
-        with else_ctx:
-            b.scf_yield(b.const_f32(0.0), b.const_f32(0.0))
-    old_mean, old_var = prefetch.results
+    if early:
+        prefetch = b.scf_if_else(b.land(is_t0, run_nn), result_types=[F32, F32])
+        with prefetch as (then_ctx, else_ctx):
+            with then_ctx:
+                b.scf_yield(
+                    b.global_load_f32(stat.rm_in, channel),
+                    b.global_load_f32(stat.rv_in, channel),
+                )
+            with else_ctx:
+                b.scf_yield(b.const_f32(0.0), b.const_f32(0.0))
+        old_mean, old_var = prefetch.results
 
     sd, sq = zero, zero
     for valid, _flat, xs, lane_ok in chunks:
@@ -1916,6 +1920,9 @@ def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
     mean_d = b.fmul(sd, inv_m)
     mean = b.fadd(mean_d, shift)
     var = b.fmax(b.fsub(b.fmul(sq, inv_m), b.fmul(mean_d, mean_d)), zero)
+    if not early:
+        with b.scf_if(is_t0):
+            bn_emit_stat_outputs(b, stat, channel, mean, var, m_f, eps, momentum)
     inv_std = b.rsqrt(b.fadd(var, eps))
     scale = b.fmul(inv_std, gamma_v)
     with b.scf_if(bn_ptr_nonnull(b, Y)):
@@ -1934,25 +1941,26 @@ def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
                     )
                 else:
                     store_vec(b, Y, flat, pack_f32_to(b, outs, dtype=out_dt), n=VEC)
-    with b.scf_if(is_t0):
-        with b.scf_if(run_nn):
-            one_minus = b.fsub(b.const_f32(1.0), momentum)
-            unbias = bn_unbias_factor(b, m_f)
-            b.global_store(
-                stat.rm_out,
-                channel,
-                b.fadd(b.fmul(one_minus, old_mean), b.fmul(momentum, mean)),
-            )
-            b.global_store(
-                stat.rv_out,
-                channel,
-                b.fadd(
-                    b.fmul(one_minus, old_var),
-                    b.fmul(momentum, b.fmul(var, unbias)),
-                ),
-            )
-        with bn_if_saved(b, stat):
-            bn_save_stats(b, stat, channel, mean, inv_std)
+    if early:
+        with b.scf_if(is_t0):
+            with b.scf_if(run_nn):
+                one_minus = b.fsub(b.const_f32(1.0), momentum)
+                unbias = bn_unbias_factor(b, m_f)
+                b.global_store(
+                    stat.rm_out,
+                    channel,
+                    b.fadd(b.fmul(one_minus, old_mean), b.fmul(momentum, mean)),
+                )
+                b.global_store(
+                    stat.rv_out,
+                    channel,
+                    b.fadd(
+                        b.fmul(one_minus, old_var),
+                        b.fmul(momentum, b.fmul(var, unbias)),
+                    ),
+                )
+            with bn_if_saved(b, stat):
+                bn_save_stats(b, stat, channel, mean, inv_std)
     return b.kernel
 
 

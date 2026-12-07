@@ -576,9 +576,10 @@ load in flight at once, clamped in bounds), reduce two shifted sums in ONE round
 variance keeps the large-mean stability of the Welford kernels; `fast_reduce` = wave butterflies + one
 barrier, else one paired LDS tree) and write `Y` from the same registers. The channel is read from memory
 once and the load latency is paid once, where the streaming dynamic kernel re-reads `X` in a second
-runtime loop and pays a dependent load wait per loop trip and masked scalar tails. The running
-statistics are read (by the thread that writes them) next to the chunk loads, so their latency overlaps the
-reduction, and `Y` is stored before the statistics epilogue. Admission (`train_cached_admits`):
+runtime loop and pays a dependent load wait per loop trip and masked scalar tails. In a block of up to 512
+threads the running statistics are read (by the thread that writes them) next to the chunk loads, so their
+latency overlaps the reduction, and `Y` is stored before the statistics epilogue (a 1024-thread block has
+128 VGPRs per thread; the extra live values spill the deep caches, so it keeps the epilogue first). Admission (`train_cached_admits`):
 `H*W % vec == 0` and `N*H*W <= reg_chunks * block_size * vec`; one channel per CTA and one group; `vec` 1
 is a cached-only width. `ragged=True` lifts the `H*W % vec` condition (`H*W >= vec`, `vec > 1`,
 `N * ceil(H*W / vec) <= reg_chunks * block_size`): a row is covered by `ceil(H*W / vec)` chunks, the last of a
