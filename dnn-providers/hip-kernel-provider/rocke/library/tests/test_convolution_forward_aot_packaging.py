@@ -15,6 +15,7 @@ features the packaged launch does not model are refused with their reason.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import itertools
 import json
@@ -85,13 +86,40 @@ _PIPELINES = ("mem", "compv3", "compv4")
 _SAMPLE_PER_K_LOOP = 3
 
 
+#: Knobs of the gfx950 WIP direct cells the packaged launch does not carry yet
+#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders);
+#: the adapter refuses an identity that sets one.
+_UNPACKAGED_DIRECT_KNOBS = {
+    "direct_depthwise_spatial": frozenset({"block_h"}),
+    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles"}),
+}
+#: Implicit-GEMM fields of the gfx950 WIP forward K-loop and patch variants the
+#: packaged contract does not carry; the adapter refuses them off their default.
+_UNPACKAGED_IMPLICIT_FIELDS = (
+    "prefetch_global_regs",
+    "lds_k_pad",
+    "patch",
+    "chiplet_swizzle",
+)
+_IDENTITY_FIELD_DEFAULTS = {
+    f.name: f.default for f in dataclasses.fields(KernelIdentity)
+}
+
+
 def _packaged(identity: KernelIdentity) -> bool:
     """Whether the packaged launch models ``identity``'s features: every forward
     implicit-GEMM identity of the sweep and every direct one but the split-C fold,
-    which ships as the second launch of a split-C instance."""
+    which ships as the second launch of a split-C instance, the forward helpers,
+    the algorithms outside AOT_DIRECT_ALGORITHMS and the WIP knobs above."""
     if identity.is_direct:
-        return identity.algorithm in AOT_DIRECT_ALGORITHMS
-    return True
+        knobs = set(json.loads(identity.knobs or "{}"))
+        return identity.algorithm in AOT_DIRECT_ALGORITHMS and not (
+            knobs & _UNPACKAGED_DIRECT_KNOBS.get(identity.algorithm, frozenset())
+        )
+    return all(
+        getattr(identity, name) == _IDENTITY_FIELD_DEFAULTS[name]
+        for name in _UNPACKAGED_IMPLICIT_FIELDS
+    )
 
 
 def _unmerged(identity: KernelIdentity) -> bool:
@@ -783,7 +811,8 @@ def test_a_problem_outside_the_contract_is_served_by_no_instance(sweep_jobs):
 
 # ---- Direct instances ----
 
-#: Direct identities per (dtype, algorithm) in the sweep's forward grid.
+#: Packaged direct identities per algorithm in the sweep's fp16 forward grid
+#: (the windowed kernel's WIP knob cells apart).
 _DIRECT_COUNTS = {
     "direct_depthwise": 57,
     "direct_depthwise_spatial": 36,
@@ -793,19 +822,47 @@ _DIRECT_COUNTS = {
     # 3058 unsplit and 1816 split-C kernels.
     "direct_nongrouped": 4874,
     "direct_grouped_halo": 2850,
-    "direct_depthwise_win": 759,
+    "direct_depthwise_win": 1720,
 }
-#: Forward direct identities per dtype the packaged launch refuses as an instance: the
-#: split-C fold (the second launch of each split-C instance), and the four gfx950
-#: MFMA direct families (small-channel, small-K, ping-pong and flattened-pixel), not
-#: yet in AOT_DIRECT_ALGORITHMS.
+#: Forward direct identities per algorithm the packaged launch refuses as an
+#: instance, fp16: the split-C fold (the second launch of each split-C
+#: instance), the forward helpers (the rr filter format, the dgrad-via-forward
+#: filter transpose), the gfx950 MFMA direct families not yet in
+#: AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells that set a knob of
+#: _UNPACKAGED_DIRECT_KNOBS.
 _REFUSED_DIRECT_COUNTS = {
-    "direct_split_reduce": 4,
+    "direct_split_reduce": 7,
+    "direct_fwd_rr_wfmt": 16,
+    "direct_dgrad_transpose_rtc": 14,
     "direct_fwd_smallc_mfma": 222,
     "direct_fwd_smallk_mfma": 44,
-    "direct_fwd_pp_mfma": 3,
-    "direct_fwd_flex_mfma": 102,
+    "direct_fwd_pp_mfma": 4,
+    "direct_fwd_flex_mfma": 12053,
+    "direct_fwd_rr_mfma": 111,
+    "direct_fwd_rowstream_mfma": 105,
+    "direct_fwd_tap1d_mfma": 245,
+    "direct_depthwise_spatial": 72,
+    "direct_depthwise_win": 155,
 }
+#: Where bf16's grid differs from fp16's (None: no such identity).
+_BF16_DIRECT_COUNTS = {"direct_depthwise_win": 1719}
+_BF16_REFUSED_DIRECT_COUNTS = {
+    "direct_fwd_flex_mfma": 12017,
+    "direct_fwd_rr_mfma": 102,
+    "direct_fwd_rowstream_mfma": None,
+    "direct_depthwise_win": 142,
+}
+
+
+def _counts_by_dtype(fp16: dict, bf16: dict) -> dict:
+    """``{(dtype, algorithm): count}`` from fp16's counts and bf16's changes."""
+    counts = {("fp16", algorithm): count for algorithm, count in fp16.items()}
+    for algorithm, count in {**fp16, **bf16}.items():
+        if count is not None:
+            counts["bf16", algorithm] = count
+    return counts
+
+
 #: Identities per (dtype, algorithm) the IR and serving tests sample, spread evenly
 #: over the sweep's order (capabilities outermost, then knobs). std and spatial are
 #: checked whole. ``check_direct_ir.py``-style runs of every identity are out of tree.
@@ -834,13 +891,17 @@ def test_unmodeled_direct_identities_are_refused(all_direct_jobs):
         assert spec is None, job.identity.label()
         if key == "direct_split_reduce":
             assert reason == AOT_REFUSED_SPLIT_REDUCE
+        elif key == "direct_fwd_rr_wfmt":
+            assert reason == f"forward helper {key!r} is not packaged"
+        elif job.identity.direction != "direct_fwd":
+            assert reason.startswith("not a gfx950 forward implicit-GEMM or direct")
+        elif key in AOT_DIRECT_ALGORITHMS:
+            assert reason.startswith("knobs "), reason
         else:
             assert reason.startswith(f"direct algorithm {key!r} has no packaged launch")
-    assert refused == {
-        (dtype, algorithm): count
-        for dtype in ("fp16", "bf16")
-        for algorithm, count in _REFUSED_DIRECT_COUNTS.items()
-    }
+    assert refused == _counts_by_dtype(
+        _REFUSED_DIRECT_COUNTS, _BF16_REFUSED_DIRECT_COUNTS
+    )
 
 
 @pytest.fixture(scope="module")
@@ -896,11 +957,7 @@ def test_every_direct_sweep_identity_is_packageable_on_the_sweeps_probe(direct_j
             caps, dtype, job.identity.algorithm, json.loads(job.identity.knobs)
         )
         assert spec.direct_knobs() == json.loads(job.identity.knobs)
-    assert counts == {
-        (dtype, algorithm): count
-        for dtype in ("fp16", "bf16")
-        for algorithm, count in _DIRECT_COUNTS.items()
-    }
+    assert counts == _counts_by_dtype(_DIRECT_COUNTS, _BF16_DIRECT_COUNTS)
 
 
 # Rough single-core seconds of the heavy algorithms' cases, for CI shard

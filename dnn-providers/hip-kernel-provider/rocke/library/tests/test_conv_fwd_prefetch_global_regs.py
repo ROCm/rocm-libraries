@@ -370,7 +370,10 @@ class TestAotFwdPrefetchGlobalRegsGrid(unittest.TestCase):
         n_pgr = sum(
             1
             for j in jobs
-            if j.identity.prefetch_global_regs and not j.identity.lds_k_pad
+            if j.identity.prefetch_global_regs
+            and not j.identity.lds_k_pad
+            # the patch GEMMs' own register-prefetch twins
+            and not j.identity.patch
         )
         self.assertEqual(
             n_pgr,

@@ -382,14 +382,40 @@ class TestPatchAotGrid(unittest.TestCase):
             for j in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target, 1024)
             if j.identity.patch
         ]
-        self.assertEqual(
-            len(jobs), len(aj.CACHE_DGRAD_PATCH_GEOMETRIES) * len(aj._VECS)
+        listed = (
+            aj.CACHE_DGRAD_PATCH_GEOMETRIES
+            | aj.CACHE_DGRAD_PATCH_GEOMETRIES_V8
+            | aj.CACHE_DGRAD_TK128_GEOMETRIES
         )
+        base = {}
         for j in jobs:
             i = j.identity
+            geometry = (
+                i.tile_m, i.tile_n, i.tile_k, i.warp_m, i.warp_n,
+                i.warp_tile_n, i.pipeline,
+            )  # fmt: skip
+            self.assertIn(geometry, listed)
             self.assertFalse(i.grouped)
             self.assertEqual(i.epilogue, "cshuffle")
+            if i.split_k > 1:
+                # the split-K variants store dX two wide
+                self.assertIn(i.split_k, aj.CACHE_DGRAD_PATCH_SPLIT_KS)
+                self.assertEqual(i.vector_size_c, 2)
+                continue
             self.assertEqual(i.vector_size_b, i.vector_size_c)
+            if i.chiplet_swizzle:
+                self.assertIn(geometry, aj.CACHE_DGRAD_PATCH_CHIP_GEOMETRIES)
+                self.assertEqual(i.vector_size_b, 8)
+            elif not i.prefetch_global_regs and not i.lds_k_pad:
+                base.setdefault(geometry, set()).add(i.vector_size_b)
+        # Every listed geometry at every width; the WIP additions at width 8.
+        self.assertEqual(
+            base,
+            {
+                g: set(aj._VECS) if g in aj.CACHE_DGRAD_PATCH_GEOMETRIES else {8}
+                for g in listed
+            },
+        )
 
     def test_count_jobs_counts_them(self):
         from rocke.core.arch import ArchTarget
