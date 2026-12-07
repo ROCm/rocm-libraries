@@ -353,11 +353,11 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 
 | Feature | Stored cases (today) | Generated cases |
 |---|---|---|
-| Disk space | Grows with every case: 159 MB now, ~1.6 GB for 500,000 attention cases | Fixed: 130 KB for four operations, at any case count |
+| Disk space | Grows with every case: 159 MB now, ~1.6 GB for 500,000 attention cases | Fixed: under 200 KB for four operations, at any case count |
 | Adding cases | Produce, review and commit new files | Edit the model or change a seed |
 | How many cases run | Fixed by the stored files; changing it takes days | Any number, chosen at run time |
-| Coverage of setting combinations | About half of attention-backward setting pairs | Every pair, within 1,290 cases |
-| Engines that support only part of an operation | One shared list; only 15% of attention cases run on any engine | Cases built inside what each engine supports: the narrowest went from 27 to 1,085 quick-tier cases |
+| Coverage of setting combinations | About half of attention-backward setting pairs | Every pair, within about 1,600 cases |
+| Engines that support only part of an operation | One shared list; only 15% of attention cases run on any engine | Cases built inside what each engine supports: in an early experiment the narrowest went from 27 to 1,085 quick-tier cases |
 | Shapes | Fixed when the file was made | Every pair of shape values, plus the head layouts and sizes real models use (attention backward first; other operations planned) |
 | Fuzzing (random inputs and settings) | None | Random and NaN/infinity data, reproducible, resumable after a crash |
 | Catching regressions | Only on the stored cases | A wrong answer or refusal anywhere an engine claims support fails |
@@ -369,8 +369,9 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 | Feature | Stored cases (today) | Generated cases |
 |---|---|---|
 | Reviewing a case | Every case is already a file a reviewer can read | Cases are written to a file first, then read, analysed or compared |
-| Cases staying put | A case changes only when someone edits it | Editing the model or the generator can change which cases run (a fingerprint flags it) |
+| Cases staying put | A case changes only when someone edits it | Editing the model or generator can change which cases run (a fingerprint flags model or version changes; a CI digest of the quick list is planned) |
 | Graded against outside reference data (e.g. PyTorch) | 114 cases compared with stored results from another library | Not planned: these stay in the existing standalone golden-data test program, which checks the references themselves; generated cases rely on those references, with GPU-versus-CPU cross-checks as an extra layer |
+| Reference that cannot run a case | `auto` tries golden data, then the GPU reference, then the CPU reference | No GPU-to-CPU fallback: such a case is (currently) counted as unsupported and skipped (§14) |
 
 #### Where both are the same (some planned for generated cases; see §13.2)
 
@@ -431,7 +432,7 @@ unsupported by the runner and skipped without updating support claims.
 describes no shipped code and is not part of the design; it can be read, or skipped, on its own.*
 
 - Four experimental models (SDPA forward and backward, pointwise, convolution forward) totaled
-  about 130 KB regardless of case count — unlike the multi-megabyte bundle folders in §2.1.
+  under 200 KB regardless of case count — unlike the multi-megabyte bundle folders in §2.1.
 - A pairwise SDPA forward case list, once engine declines were counted, reached about 27,249 cases
   in practice, from roughly 251 base combinations.
 - On one engine (FlyDSL SDPA, gfx950), 4,078 bundle-style cases found zero wrong answers, while an
