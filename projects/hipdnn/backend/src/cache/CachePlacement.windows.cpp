@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,16 @@ bool isUncPath(const std::wstring& native)
 
 FilesystemKind classifyFilesystem(const std::filesystem::path& path)
 {
+    // A UNC path is shared whatever exists below it. Judging the name before looking for an
+    // existing ancestor keeps an unreachable server from costing a network timeout per
+    // ancestor; absolute() only rewrites the name.
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(path, error);
+    if(!error && isUncPath(absolute.make_preferred().native()))
+    {
+        return FilesystemKind::SHARED;
+    }
+
     auto ancestor = detail::nearestExistingAncestor(path);
     const std::wstring native = ancestor.make_preferred().native();
     if(isUncPath(native))
@@ -84,15 +95,14 @@ PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredR
     inputs.keepSharedL1 = detail::isTruthy(utilities::getSecureEnv("HIPDNN_CACHE_SHARED_L1"));
 
     // Read the path as UTF-16 and store it as UTF-8, which resolvePlacement() converts back.
+    // GetTempPathW is not used: in a long-path-aware process it never returns when TMP or TEMP
+    // names a path longer than MAX_PATH, and with TEMP set to an empty value it reports a
+    // one-character path that holds only a terminator. Its last fallbacks, the profile and
+    // Windows directories, are no place for a cache either.
     auto temp = utilities::getSecureEnvW(L"TEMP");
     if(temp.empty())
     {
-        std::vector<wchar_t> buffer(MAX_PATH + 2, L'\0');
-        const DWORD length = GetTempPathW(static_cast<DWORD>(buffer.size()), buffer.data());
-        if(length > 0 && length < buffer.size())
-        {
-            temp.assign(buffer.data(), length);
-        }
+        temp = utilities::getSecureEnvW(L"TMP");
     }
     inputs.tmpDir = std::filesystem::path(temp).u8string();
     inputs.secureExecution = utilities::isSecureExecution();

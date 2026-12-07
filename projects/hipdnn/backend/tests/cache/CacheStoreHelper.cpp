@@ -7,8 +7,9 @@
 //
 // Stores test_helper::writerValue(writer, write) for write = 0..writes-1 at the contended
 // address with PutMode::REPLACE. A separate process is needed because the contract under test
-// (C1, C2) is about concurrent writers in different processes; it is spawned with exec, so it
-// starts single-threaded and never inherits the test binary's runtime threads.
+// (C1, C2) is about concurrent writers in different processes; it is spawned with exec (or
+// CreateProcessW), so it starts single-threaded and never inherits the test binary's runtime
+// threads.
 //
 // Exit codes: 0 every put returned OK; 1 at least one put did not; 2 usage error.
 
@@ -17,9 +18,14 @@
 
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <string>
 
-int main(int argc, char** argv)
+namespace
+{
+
+template <typename Char>
+int run(int argc, Char** argv)
 {
     using namespace hipdnn_backend::cache;
 
@@ -30,9 +36,9 @@ int main(int argc, char** argv)
     try
     {
         FileStoreOptions options;
-        options.root = argv[1];
-        const int writer = std::stoi(argv[2]);
-        const int writes = std::stoi(argv[3]);
+        options.root = std::filesystem::path(argv[1]);
+        const int writer = std::stoi(std::basic_string<Char>(argv[2]));
+        const int writes = std::stoi(std::basic_string<Char>(argv[3]));
         if(writer < 0 || writer >= test_helper::WRITER_COUNT || writes < 0
            || writes > test_helper::WRITES_PER_WRITER)
         {
@@ -57,3 +63,18 @@ int main(int argc, char** argv)
         return 2;
     }
 }
+
+} // namespace
+
+#if defined(_WIN32)
+// The wide entry point, so a root outside the ANSI code page reaches the store intact.
+int wmain(int argc, wchar_t** argv)
+{
+    return run(argc, argv);
+}
+#else
+int main(int argc, char** argv)
+{
+    return run(argc, argv);
+}
+#endif

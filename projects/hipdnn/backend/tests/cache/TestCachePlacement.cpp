@@ -7,17 +7,28 @@
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #if defined(__linux__)
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <unistd.h>
+#endif
+
+#if defined(_WIN32)
+// Brings in <windows.h> under the NOMINMAX / WIN32_LEAN_AND_MEAN guard.
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+
+#include <winioctl.h>
 #endif
 
 using namespace hipdnn_backend::cache;
@@ -104,6 +115,16 @@ protected:
         auto path = _dir / name;
         std::filesystem::create_directories(path);
         return path;
+    }
+
+    /// Creates a directory symlink; false where the process may not, as on Windows without
+    /// Developer Mode or SeCreateSymbolicLinkPrivilege.
+    static bool makeDirectorySymlink(const std::filesystem::path& target,
+                                     const std::filesystem::path& link)
+    {
+        std::error_code error;
+        std::filesystem::create_directory_symlink(target, link, error);
+        return !error;
     }
 
     PlacementInputs inputsFor(const std::filesystem::path& root) const
@@ -210,17 +231,20 @@ TEST_F(TestCachePlacement, CreateCacheDirectoryMakesANewLeafOwnerOnly)
     EXPECT_EQ(modeOf(leaf), static_cast<mode_t>(0700));
 }
 
+#endif
+
 TEST_F(TestCachePlacement, CreateCacheDirectoryRejectsSymlinkUnlessAllowed)
 {
     const auto target = makeDir("target");
     const auto link = _dir / "link";
-    std::filesystem::create_directory_symlink(target, link);
+    if(!makeDirectorySymlink(target, link))
+    {
+        GTEST_SKIP() << "cannot create a directory symlink";
+    }
     EXPECT_EQ(checkDirectory(link, false), DirectoryState::NOT_A_DIRECTORY);
     EXPECT_EQ(createCacheDirectory(link, false), DirectoryState::NOT_A_DIRECTORY);
     EXPECT_EQ(createCacheDirectory(link, true), DirectoryState::DIRECTORY);
 }
-
-#endif
 
 TEST_F(TestCachePlacement, EmptyRootDisablesPersistence)
 {
@@ -370,11 +394,16 @@ TEST_F(TestCachePlacement, RelocatedDirectoryNameCarriesUid)
     EXPECT_EQ(detail::relocatedDirectoryName(), "hipdnn-" + std::to_string(::geteuid()));
 }
 
+#endif
+
 TEST_F(TestCachePlacement, SymlinkedRootFollowsExplicitRootPolicy)
 {
     const auto target = makeDir("target");
     const auto link = _dir / "link";
-    std::filesystem::create_directory_symlink(target, link);
+    if(!makeDirectorySymlink(target, link))
+    {
+        GTEST_SKIP() << "cannot create a directory symlink";
+    }
 
     auto inputs = inputsFor(link);
     const auto explicitPlacement = resolvePlacement(inputs, alwaysLocal);
@@ -392,7 +421,10 @@ TEST_F(TestCachePlacement, SymlinkedRelocationDirectoryDisablesPersistence)
     const auto target = makeDir("target");
     std::filesystem::create_directories(_dir / "tmp");
     const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
-    std::filesystem::create_directory_symlink(target, candidate);
+    if(!makeDirectorySymlink(target, candidate))
+    {
+        GTEST_SKIP() << "cannot create a directory symlink";
+    }
 
     const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
     EXPECT_FALSE(placement.l1Root.has_value());
@@ -400,14 +432,159 @@ TEST_F(TestCachePlacement, SymlinkedRelocationDirectoryDisablesPersistence)
     EXPECT_TRUE(containsText(placement.warnings, candidate.u8string()));
 }
 
-#endif
-
 #if defined(_WIN32)
+
+namespace
+{
+
+/// Makes @p link a directory junction to @p target. Unlike a symlink, a junction needs no
+/// privilege, so any user can put one where a cache directory is expected.
+bool makeJunction(const std::filesystem::path& target, const std::filesystem::path& link)
+{
+    if(::CreateDirectoryW(link.c_str(), nullptr) == FALSE)
+    {
+        return false;
+    }
+    HANDLE handle = ::CreateFileW(link.c_str(),
+                                  GENERIC_WRITE,
+                                  0,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                  nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    // REPARSE_DATA_BUFFER's MountPointReparseBuffer: tag, data length, reserved, then the
+    // substitute name and print name offsets and lengths, then both names, each terminated.
+    const std::wstring printName = std::filesystem::absolute(target).wstring();
+    const std::wstring substituteName = L"\\??\\" + printName;
+    const auto substituteBytes = static_cast<uint16_t>(substituteName.size() * sizeof(wchar_t));
+    const auto printBytes = static_cast<uint16_t>(printName.size() * sizeof(wchar_t));
+    const auto dataBytes
+        = static_cast<uint16_t>(8 + substituteBytes + printBytes + 2 * sizeof(wchar_t));
+    std::vector<unsigned char> buffer(8 + size_t{dataBytes}, 0);
+    const auto put = [&buffer](size_t offset, auto value) {
+        std::memcpy(buffer.data() + offset, &value, sizeof(value));
+    };
+    put(0, static_cast<uint32_t>(IO_REPARSE_TAG_MOUNT_POINT));
+    put(4, dataBytes);
+    put(8, uint16_t{0});
+    put(10, substituteBytes);
+    put(12, static_cast<uint16_t>(substituteBytes + sizeof(wchar_t)));
+    put(14, printBytes);
+    std::memcpy(buffer.data() + 16, substituteName.c_str(), substituteBytes);
+    std::memcpy(
+        buffer.data() + 16 + substituteBytes + sizeof(wchar_t), printName.c_str(), printBytes);
+    DWORD returned = 0;
+    const BOOL set = ::DeviceIoControl(handle,
+                                       FSCTL_SET_REPARSE_POINT,
+                                       buffer.data(),
+                                       static_cast<DWORD>(buffer.size()),
+                                       nullptr,
+                                       0,
+                                       &returned,
+                                       nullptr);
+    ::CloseHandle(handle);
+    return set != FALSE;
+}
+
+/// Sets a variable in UTF-16, or removes it when @p value is null, and restores it on
+/// destruction. Unlike ScopedEnvironmentVariableSetter it tells an empty value from an unset
+/// one and keeps values outside the ANSI code page intact.
+class ScopedWideEnvironment
+{
+public:
+    ScopedWideEnvironment(const wchar_t* name, const wchar_t* value)
+        : _name(name)
+    {
+        const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
+        if(size != 0)
+        {
+            std::wstring original(size, L'\0');
+            original.resize(::GetEnvironmentVariableW(name, original.data(), size));
+            _original = std::move(original);
+        }
+        ::SetEnvironmentVariableW(name, value);
+    }
+    ~ScopedWideEnvironment()
+    {
+        ::SetEnvironmentVariableW(_name.c_str(), _original ? _original->c_str() : nullptr);
+    }
+    ScopedWideEnvironment(const ScopedWideEnvironment&) = delete;
+    ScopedWideEnvironment& operator=(const ScopedWideEnvironment&) = delete;
+
+private:
+    std::wstring _name;
+    std::optional<std::wstring> _original;
+};
+
+} // namespace
 
 TEST_F(TestCachePlacement, RelocatedDirectoryNameIsFixed)
 {
     // TEMP is per user on Windows, so the name needs no user part.
     EXPECT_EQ(detail::relocatedDirectoryName(), std::filesystem::path("hipdnn"));
+}
+
+TEST_F(TestCachePlacement, JunctionsCountAsSymlinks)
+{
+    const auto target = makeDir("target");
+    const auto junction = _dir / "junction";
+    ASSERT_TRUE(makeJunction(target, junction));
+
+    EXPECT_EQ(checkDirectory(junction, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkDirectory(junction, true), DirectoryState::DIRECTORY);
+    EXPECT_EQ(createCacheDirectory(junction, false), DirectoryState::NOT_A_DIRECTORY);
+
+    auto inputs = inputsFor(junction);
+    const auto explicitPlacement = resolvePlacement(inputs, alwaysLocal);
+    ASSERT_TRUE(explicitPlacement.l1Root.has_value());
+    EXPECT_EQ(*explicitPlacement.l1Root, junction);
+    inputs.explicitRoot = false;
+    EXPECT_FALSE(resolvePlacement(inputs, alwaysLocal).l1Root.has_value());
+}
+
+TEST_F(TestCachePlacement, PlacementInputsTempFallsBackToTmp)
+{
+    const auto tmp = makeDir("tmp");
+    {
+        const ScopedWideEnvironment temp(L"TEMP", nullptr);
+        const ScopedWideEnvironment tmpVariable(L"TMP", tmp.c_str());
+        EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, tmp.u8string());
+    }
+    {
+        // An empty TEMP counts as unset, never as a path.
+        const ScopedWideEnvironment temp(L"TEMP", L"");
+        const ScopedWideEnvironment tmpVariable(L"TMP", nullptr);
+        EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, "");
+    }
+    {
+        // GetTempPathW never returns for a TMP longer than MAX_PATH in a long-path-aware
+        // process, which this test binary is.
+        auto deep = tmp;
+        while(deep.native().size() <= MAX_PATH)
+        {
+            deep /= L"dddddddddd";
+        }
+        const ScopedWideEnvironment temp(L"TEMP", nullptr);
+        const ScopedWideEnvironment tmpVariable(L"TMP", deep.c_str());
+        EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, deep.u8string());
+    }
+    const ScopedWideEnvironment temp(L"TEMP", _dir.c_str());
+    EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, _dir.u8string());
+}
+
+TEST_F(TestCachePlacement, UncPathsAreSharedWithoutAskingTheServer)
+{
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(classifyFilesystem(L"\\\\hipdnn-unreachable.invalid\\share\\cache"),
+              FilesystemKind::SHARED);
+    EXPECT_EQ(classifyFilesystem(L"\\\\?\\UNC\\hipdnn-unreachable.invalid\\share\\cache"),
+              FilesystemKind::SHARED);
+    // Judged by name; looking for an existing ancestor first took seconds per server.
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
 }
 
 #endif

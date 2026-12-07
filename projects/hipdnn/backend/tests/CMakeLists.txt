@@ -157,6 +157,8 @@ target_link_libraries(
     hipdnn_backend_private
     hipdnn_test_sdk
     ${CMAKE_DL_LIBS}
+    # Access-list calls in TestFileCacheStore's Windows read-only case.
+    $<$<PLATFORM_ID:Windows>:advapi32>
 )
 
 # Standalone helper process for TestAutotuneRankingStore's cross-process cache cases.

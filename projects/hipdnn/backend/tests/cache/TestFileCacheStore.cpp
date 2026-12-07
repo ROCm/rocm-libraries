@@ -3,6 +3,7 @@
 
 #include "CacheStoreHelperValues.hpp"
 #include "cache/FileCacheStore.hpp"
+#include "cache/FileOps.hpp"
 
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
 
@@ -33,6 +34,13 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+
+#if defined(_WIN32)
+// Brings in <windows.h> under the NOMINMAX / WIN32_LEAN_AND_MEAN guard.
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+
+#include <aclapi.h>
 #endif
 
 using namespace hipdnn_backend::cache;
@@ -756,29 +764,18 @@ TEST_F(TestFileCacheStore, ClearRemovesEntriesAndKeepsRoot)
     EXPECT_EQ(store.put(rotating, bytesOf("3"), PutMode::REPLACE), StoreStatus::OK);
 }
 
-#if defined(__linux__)
-
 namespace
 {
 
-/// Takes an flock on @p file through its own descriptor, as another process would.
-class ForeignFlock
+/// Takes the store's exclusive lock on @p file through its own handle, as another process would.
+class ForeignLock
 {
 public:
-    explicit ForeignFlock(const fs::path& file)
-        : _fd(::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600))
+    explicit ForeignLock(const fs::path& file)
     {
-        _locked = _fd >= 0 && ::flock(_fd, LOCK_EX | LOCK_NB) == 0;
+        _locked = file_ops::openLockFile(file, _file) == file_ops::FileError::OK
+                  && file_ops::tryLockExclusive(_file) == file_ops::FileError::OK;
     }
-    ~ForeignFlock()
-    {
-        if(_fd >= 0)
-        {
-            ::close(_fd);
-        }
-    }
-    ForeignFlock(const ForeignFlock&) = delete;
-    ForeignFlock& operator=(const ForeignFlock&) = delete;
 
     bool locked() const
     {
@@ -786,25 +783,9 @@ public:
     }
 
 private:
-    int _fd;
+    file_ops::FileHandle _file;
     bool _locked = false;
 };
-
-/// Sets every directory from @p directory down to mode @p mode, deepest first.
-void setTreeMode(const fs::path& directory, mode_t mode)
-{
-    std::vector<fs::path> directories{directory};
-    for(const auto& entry : fs::recursive_directory_iterator(directory))
-    {
-        if(entry.is_directory() && !entry.is_symlink())
-        {
-            directories.push_back(entry.path());
-        }
-    }
-    std::for_each(directories.rbegin(), directories.rend(), [mode](const fs::path& path) {
-        ASSERT_EQ(::chmod(path.c_str(), mode), 0) << path;
-    });
-}
 
 } // namespace
 
@@ -817,8 +798,8 @@ TEST_F(TestFileCacheStore, MergeTimesOutWhileLockHeld)
     FileCacheStore store(options());
     const auto address = makeAddress(RECORD_NAMESPACE, "key", true);
     ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
-    const ForeignFlock lock(store.entryPath(address).parent_path()
-                            / FileCacheStore::SHARD_LOCK_NAME);
+    const ForeignLock lock(store.entryPath(address).parent_path()
+                           / FileCacheStore::SHARD_LOCK_NAME);
     ASSERT_TRUE(lock.locked());
 
     const auto start = std::chrono::steady_clock::now();
@@ -837,7 +818,7 @@ TEST_F(TestFileCacheStore, PruneTimesOutWhileLockHeld)
         GTEST_SKIP() << "the temp directory's file system has no local flock";
     }
     FileCacheStore store(options());
-    const ForeignFlock lock(_root / FileCacheStore::PRUNE_LOCK_NAME);
+    const ForeignLock lock(_root / FileCacheStore::PRUNE_LOCK_NAME);
     ASSERT_TRUE(lock.locked());
 
     PruneResult result;
@@ -851,6 +832,67 @@ TEST_F(TestFileCacheStore, PruneTimesOutWhileLockHeld)
     FileCacheStore sharedStore(shared);
     EXPECT_EQ(sharedStore.prune(PruneTarget{}, result), StoreStatus::OK);
 }
+
+TEST_F(TestFileCacheStore, SymlinkedRootWorks)
+{
+    if(!_hasFlock)
+    {
+        GTEST_SKIP() << "the temp directory's file system has no local flock";
+    }
+    const auto link = _base / "link";
+    std::error_code linkError;
+    fs::create_directory_symlink(_root, link, linkError);
+    if(linkError)
+    {
+        // Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege.
+        GTEST_SKIP() << "cannot create a directory symlink: " << linkError.message();
+    }
+    auto linked = options();
+    linked.root = link;
+    FileCacheStore store(linked);
+    const auto address = makeAddress(CODE_NAMESPACE, "key");
+
+    EXPECT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    std::vector<uint8_t> out;
+    EXPECT_EQ(store.get(address, out), StoreStatus::OK);
+    EXPECT_EQ(out, bytesOf("v"));
+    EXPECT_TRUE(fs::is_regular_file(FileCacheStore(options()).entryPath(address)));
+
+    std::vector<Sha256Digest> digests;
+    EXPECT_EQ(store.enumerate(CODE_NAMESPACE, digests), StoreStatus::OK);
+    EXPECT_EQ(digests.size(), 1u);
+    StoreUsage usage;
+    EXPECT_EQ(store.usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.rotatingEntries, 1u);
+    PruneResult result;
+    EXPECT_EQ(store.prune(PruneTarget{0, 0, 0, 0}, result), StoreStatus::OK);
+    EXPECT_EQ(result.removedEntries, 1u);
+    EXPECT_EQ(store.clear(), StoreStatus::OK);
+    EXPECT_TRUE(fs::is_symlink(link));
+}
+
+#if defined(__linux__)
+
+namespace
+{
+
+/// Sets every directory from @p directory down to mode @p mode, deepest first.
+void setTreeMode(const fs::path& directory, mode_t mode)
+{
+    std::vector<fs::path> directories{directory};
+    for(const auto& entry : fs::recursive_directory_iterator(directory))
+    {
+        if(entry.is_directory() && !entry.is_symlink())
+        {
+            directories.push_back(entry.path());
+        }
+    }
+    std::for_each(directories.rbegin(), directories.rend(), [mode](const fs::path& path) {
+        ASSERT_EQ(::chmod(path.c_str(), mode), 0) << path;
+    });
+}
+
+} // namespace
 
 TEST_F(TestFileCacheStore, ReadOnlyRootTurnsStoreReadOnly)
 {
@@ -960,37 +1002,256 @@ TEST_F(TestFileCacheStore, GetOnReadOnlyRootReadsAndCreatesNothing)
     EXPECT_EQ(treeOf(_root), before);
 }
 
-TEST_F(TestFileCacheStore, SymlinkedRootWorks)
-{
-    if(!_hasFlock)
-    {
-        GTEST_SKIP() << "the temp directory's file system has no local flock";
-    }
-    const auto link = _base / "link";
-    fs::create_directory_symlink(_root, link);
-    auto linked = options();
-    linked.root = link;
-    FileCacheStore store(linked);
-    const auto address = makeAddress(CODE_NAMESPACE, "key");
+#endif // __linux__
 
-    EXPECT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+#if defined(_WIN32)
+
+namespace
+{
+
+/// Opens @p file for reading with only @p share access granted to others, as an antivirus
+/// scanner, an indexer or a std::ifstream (no delete sharing) would.
+file_ops::FileHandle openSharing(const fs::path& file, DWORD share)
+{
+    return file_ops::FileHandle(::CreateFileW(
+        file.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+}
+
+/// Opens @p directory and marks it for a legacy (non-POSIX) delete, so its name stays, pending
+/// deletion, for as long as the returned handle is open.
+file_ops::FileHandle holdDeletePending(const fs::path& directory)
+{
+    file_ops::FileHandle handle(
+        ::CreateFileW(directory.c_str(),
+                      DELETE | FILE_READ_ATTRIBUTES,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      nullptr,
+                      OPEN_EXISTING,
+                      FILE_FLAG_BACKUP_SEMANTICS,
+                      nullptr));
+    FILE_DISPOSITION_INFO info{TRUE};
+    if(handle.valid()
+       && ::SetFileInformationByHandle(handle.get(), FileDispositionInfo, &info, sizeof(info))
+              == FALSE)
+    {
+        handle.close();
+    }
+    return handle;
+}
+
+/// Denies the current user every right that writes into @p directory or below it, and restores
+/// the directory's own access list when destroyed.
+class ScopedWriteDenial
+{
+public:
+    explicit ScopedWriteDenial(const fs::path& directory)
+        : _directory(directory)
+    {
+        PACL original = nullptr;
+        if(::GetNamedSecurityInfoW(_directory.c_str(),
+                                   SE_FILE_OBJECT,
+                                   DACL_SECURITY_INFORMATION,
+                                   nullptr,
+                                   nullptr,
+                                   &original,
+                                   nullptr,
+                                   &_descriptor)
+           != ERROR_SUCCESS)
+        {
+            return;
+        }
+        _original = original;
+        EXPLICIT_ACCESSW deny{};
+        deny.grfAccessPermissions = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_DATA
+                                    | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA
+                                    | FILE_DELETE_CHILD | DELETE;
+        deny.grfAccessMode = DENY_ACCESS;
+        deny.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        deny.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+        deny.Trustee.ptstrName = const_cast<wchar_t*>(L"CURRENT_USER");
+        PACL denied = nullptr;
+        _applied = ::SetEntriesInAclW(1, &deny, original, &denied) == ERROR_SUCCESS
+                   && ::SetNamedSecurityInfoW(const_cast<wchar_t*>(_directory.c_str()),
+                                              SE_FILE_OBJECT,
+                                              DACL_SECURITY_INFORMATION,
+                                              nullptr,
+                                              nullptr,
+                                              denied,
+                                              nullptr)
+                          == ERROR_SUCCESS;
+        ::LocalFree(denied);
+    }
+
+    ~ScopedWriteDenial()
+    {
+        restore();
+        ::LocalFree(_descriptor);
+    }
+
+    ScopedWriteDenial(const ScopedWriteDenial&) = delete;
+    ScopedWriteDenial& operator=(const ScopedWriteDenial&) = delete;
+
+    bool applied() const
+    {
+        return _applied;
+    }
+
+    void restore()
+    {
+        if(_applied)
+        {
+            // Restoring the directory's list also drops the inherited deny from its children.
+            ::SetNamedSecurityInfoW(const_cast<wchar_t*>(_directory.c_str()),
+                                    SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION
+                                        | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                                    nullptr,
+                                    nullptr,
+                                    _original,
+                                    nullptr);
+            _applied = false;
+        }
+    }
+
+private:
+    fs::path _directory;
+    PSECURITY_DESCRIPTOR _descriptor = nullptr;
+    PACL _original = nullptr;
+    bool _applied = false;
+};
+
+} // namespace
+
+TEST_F(TestFileCacheStore, ReplaceSucceedsWhileAStoreReaderHoldsTheEntry)
+{
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "key");
+    ASSERT_EQ(store.put(address, bytesOf("old value"), PutMode::REPLACE), StoreStatus::OK);
+
+    // The store's readers share delete access, so the POSIX rename replaces the name and the
+    // reader keeps the whole old file.
+    file_ops::FileHandle reader;
+    ASSERT_EQ(file_ops::openForRead(store.entryPath(address), reader), file_ops::FileError::OK);
+    EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE), StoreStatus::OK);
+
+    std::vector<uint8_t> held;
+    EXPECT_EQ(file_ops::readAll(reader, FileCacheStore::MAX_ENTRY_BYTES, held),
+              file_ops::FileError::OK);
+    EXPECT_EQ(held, bytesOf("old value"));
     std::vector<uint8_t> out;
     EXPECT_EQ(store.get(address, out), StoreStatus::OK);
-    EXPECT_EQ(out, bytesOf("v"));
-    EXPECT_TRUE(fs::is_regular_file(FileCacheStore(options()).entryPath(address)));
+    EXPECT_EQ(out, bytesOf("new value"));
+    EXPECT_TRUE(filesEndingWith(_root, ".tmp").empty());
+}
 
-    std::vector<Sha256Digest> digests;
-    EXPECT_EQ(store.enumerate(CODE_NAMESPACE, digests), StoreStatus::OK);
-    EXPECT_EQ(digests.size(), 1u);
-    StoreUsage usage;
-    EXPECT_EQ(store.usage(usage), StoreStatus::OK);
-    EXPECT_EQ(usage.rotatingEntries, 1u);
+TEST_F(TestFileCacheStore, ReplaceFailsCleanlyWhileAForeignReaderDeniesDeleteSharing)
+{
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "key");
+    for(const DWORD share : {static_cast<DWORD>(FILE_SHARE_READ | FILE_SHARE_WRITE),
+                             static_cast<DWORD>(FILE_SHARE_READ),
+                             static_cast<DWORD>(0)})
+    {
+        SCOPED_TRACE(share);
+        ASSERT_EQ(store.put(address, bytesOf("old value"), PutMode::REPLACE), StoreStatus::OK);
+        {
+            const auto foreign = openSharing(store.entryPath(address), share);
+            ASSERT_TRUE(foreign.valid());
+
+            // A sharing violation is a failed write: no hang, no torn entry, no temp file, and
+            // the store stays writable.
+            EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE),
+                      StoreStatus::FAILED);
+            EXPECT_TRUE(filesEndingWith(_root, ".tmp").empty());
+            EXPECT_TRUE(store.capabilities().writable);
+            if((share & FILE_SHARE_READ) != 0)
+            {
+                std::vector<uint8_t> out;
+                EXPECT_EQ(store.get(address, out), StoreStatus::OK);
+                EXPECT_EQ(out, bytesOf("old value"));
+            }
+        }
+        EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE), StoreStatus::OK);
+    }
+}
+
+TEST_F(TestFileCacheStore, ACreateThroughAPendingDeleteDoesNotTurnStoreReadOnly)
+{
+    // A clear() in another process deletes directories while this one writes; Windows reports a
+    // create through a name pending deletion as access denied.
+    for(const bool shardPending : {true, false})
+    {
+        SCOPED_TRACE(shardPending ? "shard pending" : "shard's parent pending");
+        FileCacheStore store(options());
+        const auto address = makeAddress(CODE_NAMESPACE, shardPending ? "shard" : "parent");
+        ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+        ASSERT_EQ(store.remove(address), StoreStatus::OK);
+        auto pending = store.entryPath(address).parent_path();
+        if(!shardPending)
+        {
+            ASSERT_TRUE(fs::remove(pending));
+            pending = pending.parent_path();
+        }
+        {
+            const auto held = holdDeletePending(pending);
+            ASSERT_TRUE(held.valid());
+
+            EXPECT_EQ(store.put(address, bytesOf("w"), PutMode::REPLACE), StoreStatus::FAILED);
+            EXPECT_TRUE(store.capabilities().writable);
+        }
+        EXPECT_EQ(store.put(address, bytesOf("x"), PutMode::REPLACE), StoreStatus::OK);
+    }
+}
+
+TEST_F(TestFileCacheStore, WriteDeniedRootTurnsStoreReadOnly)
+{
+    FileCacheStore store(options());
+    // As ReadOnlyRootTurnsStoreReadOnly on Linux, with an access list instead of a mode.
+    const auto existing = makeAddress(RECORD_NAMESPACE, "existing", true);
+    const auto fresh = makeAddress(CODE_NAMESPACE, "fresh");
+    ASSERT_EQ(store.put(existing, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    ScopedWriteDenial denial(_root);
+    ASSERT_TRUE(denial.applied());
+
+    EXPECT_EQ(store.put(fresh, bytesOf("v"), PutMode::REPLACE), StoreStatus::READ_ONLY);
+    EXPECT_FALSE(store.capabilities().writable);
+    std::vector<uint8_t> out;
+    EXPECT_EQ(store.get(existing, out), StoreStatus::OK);
+    EXPECT_EQ(out, bytesOf("v"));
+    EXPECT_EQ(store.get(fresh, out), StoreStatus::MISS);
+
+    // Read-only from then on, even after the medium becomes writable again (C6).
+    denial.restore();
+    EXPECT_EQ(store.put(fresh, bytesOf("v"), PutMode::REPLACE), StoreStatus::READ_ONLY);
+    EXPECT_FALSE(fs::exists(_root / "rotating"));
+}
+
+TEST_F(TestFileCacheStore, AReadOnlyAttributeDoesNotPinAnEntry)
+{
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "key");
+    const auto entry = store.entryPath(address);
+    const auto makeReadOnly
+        = [&] { ASSERT_NE(::SetFileAttributesW(entry.c_str(), FILE_ATTRIBUTE_READONLY), FALSE); };
+
+    // rename() and unlink() ignore a file's mode on POSIX; the Windows attribute must not
+    // block replacing, removing or evicting an entry either.
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    makeReadOnly();
+    EXPECT_EQ(store.put(address, bytesOf("w"), PutMode::REPLACE), StoreStatus::OK);
+    makeReadOnly();
+    EXPECT_EQ(store.remove(address), StoreStatus::OK);
+
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    makeReadOnly();
     PruneResult result;
     EXPECT_EQ(store.prune(PruneTarget{0, 0, 0, 0}, result), StoreStatus::OK);
     EXPECT_EQ(result.removedEntries, 1u);
-    EXPECT_EQ(store.clear(), StoreStatus::OK);
-    EXPECT_TRUE(fs::is_symlink(link));
+    EXPECT_FALSE(fs::exists(entry));
+    EXPECT_TRUE(store.capabilities().writable);
 }
+
+#endif // _WIN32
 
 #if defined(HIPDNN_CACHE_STORE_HELPER_NAME)
 
@@ -1001,15 +1262,35 @@ namespace
 /// the test also runs from an install tree.
 fs::path helperPath()
 {
+#if defined(_WIN32)
+    std::wstring self(MAX_PATH, L'\0');
+    while(true)
+    {
+        const DWORD length
+            = ::GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+        if(length == 0)
+        {
+            return {};
+        }
+        if(length < self.size())
+        {
+            self.resize(length);
+            break;
+        }
+        self.resize(self.size() * 2);
+    }
+    return fs::path(self).parent_path() / HIPDNN_CACHE_STORE_HELPER_NAME;
+#else
     std::error_code ec;
     const auto self = fs::read_symlink("/proc/self/exe", ec);
     return ec ? fs::path() : self.parent_path() / HIPDNN_CACHE_STORE_HELPER_NAME;
+#endif
 }
 
-/// Helper processes started with posix_spawn, which is safe in a multithreaded process: the
-/// child execs at once and never runs code that could wait on another thread's lock. Every
-/// started child is killed if still running and reaped when this goes out of scope, so no exit
-/// path leaves a writer behind.
+/// Helper processes started with CreateProcessW, or with posix_spawn, which is safe in a
+/// multithreaded process: the child execs at once and never runs code that could wait on
+/// another thread's lock. Every started child is killed if still running and reaped when this
+/// goes out of scope, so no exit path leaves a writer behind.
 class HelperProcesses
 {
 public:
@@ -1021,11 +1302,45 @@ public:
     HelperProcesses(const HelperProcesses&) = delete;
     HelperProcesses& operator=(const HelperProcesses&) = delete;
 
-    bool spawn(const fs::path& program, std::vector<std::string> args)
+    bool spawn(const fs::path& program, const std::vector<fs::path>& args)
     {
+#if defined(_WIN32)
+        // Paths cannot hold a double quote, so quoting each argument is enough.
+        std::wstring commandLine = L"\"" + program.native() + L"\"";
+        for(const auto& arg : args)
+        {
+            commandLine += L" \"" + arg.native() + L"\"";
+        }
+        STARTUPINFOW startupInfo{};
+        startupInfo.cb = sizeof(startupInfo);
+        PROCESS_INFORMATION processInfo{};
+        if(::CreateProcessW(program.c_str(),
+                            commandLine.data(),
+                            nullptr,
+                            nullptr,
+                            FALSE,
+                            0,
+                            nullptr,
+                            nullptr,
+                            &startupInfo,
+                            &processInfo)
+           == FALSE)
+        {
+            return false;
+        }
+        ::CloseHandle(processInfo.hThread);
+        _children.push_back({processInfo.hProcess, -1});
+        return true;
+#else
         std::string programName = program.string();
+        std::vector<std::string> argStorage;
+        argStorage.reserve(args.size());
+        for(const auto& arg : args)
+        {
+            argStorage.push_back(arg.string());
+        }
         std::vector<char*> argv{programName.data()};
-        for(auto& arg : args)
+        for(auto& arg : argStorage)
         {
             argv.push_back(arg.data());
         }
@@ -1037,6 +1352,7 @@ public:
         }
         _children.push_back({pid, -1});
         return true;
+#endif
     }
 
     /// Reaps children that have exited, without waiting. Returns how many are still running.
@@ -1049,11 +1365,21 @@ public:
             {
                 continue;
             }
+#if defined(_WIN32)
+            DWORD code = 0;
+            if(::WaitForSingleObject(child.process, 0) == WAIT_OBJECT_0
+               && ::GetExitCodeProcess(child.process, &code) != FALSE)
+            {
+                child.exitCode = static_cast<int>(code);
+                ::CloseHandle(child.process);
+            }
+#else
             int status = 0;
-            if(::waitpid(child.pid, &status, WNOHANG) == child.pid)
+            if(::waitpid(child.process, &status, WNOHANG) == child.process)
             {
                 child.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
             }
+#endif
             else
             {
                 ++running;
@@ -1068,11 +1394,17 @@ public:
         {
             if(child.exitCode == -1)
             {
-                ::kill(child.pid, SIGKILL);
+#if defined(_WIN32)
+                ::TerminateProcess(child.process, 128);
+                ::WaitForSingleObject(child.process, INFINITE);
+                ::CloseHandle(child.process);
+#else
+                ::kill(child.process, SIGKILL);
                 int status = 0;
-                while(::waitpid(child.pid, &status, 0) < 0 && errno == EINTR)
+                while(::waitpid(child.process, &status, 0) < 0 && errno == EINTR)
                 {
                 }
+#endif
                 child.exitCode = 128;
             }
         }
@@ -1092,7 +1424,11 @@ public:
 private:
     struct Child
     {
-        pid_t pid;
+#if defined(_WIN32)
+        HANDLE process;
+#else
+        pid_t process;
+#endif
         int exitCode;
     };
     std::vector<Child> _children;
@@ -1112,10 +1448,11 @@ TEST_F(TestFileCacheStore, ConcurrentWritersLeaveWholeValues)
     HelperProcesses writers;
     for(int writer = 0; writer < helper::WRITER_COUNT; ++writer)
     {
-        ASSERT_TRUE(writers.spawn(
-            program,
-            {_root.string(), std::to_string(writer), std::to_string(helper::WRITES_PER_WRITER)}))
-            << "posix_spawn failed for writer " << writer;
+        ASSERT_TRUE(writers.spawn(program,
+                                  {_root,
+                                   fs::path(std::to_string(writer)),
+                                   fs::path(std::to_string(helper::WRITES_PER_WRITER))}))
+            << "spawning writer " << writer << " failed";
     }
 
     // Read while the writers replace the entry: every read is a whole written value or a miss.
@@ -1151,5 +1488,3 @@ TEST_F(TestFileCacheStore, ConcurrentWritersLeaveWholeValues)
 }
 
 #endif // HIPDNN_CACHE_STORE_HELPER_NAME
-
-#endif // __linux__

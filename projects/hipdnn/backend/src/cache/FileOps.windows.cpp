@@ -18,16 +18,21 @@ namespace hipdnn_backend::cache::file_ops
 namespace
 {
 
-// FILE_INFO_BY_HANDLE_CLASS values and flags added in Windows 10 1607 (RS1). Spelled out so the
-// file builds with SDKs whose headers hide them behind _WIN32_WINNT; a system that does not know
-// them rejects the call, and the callers fall back.
+// FILE_INFO_BY_HANDLE_CLASS values and flags added in Windows 10 1607 (RS1), and the
+// IGNORE_READONLY_ATTRIBUTE flags added in 1809 (RS5). Spelled out so the file builds with SDKs
+// whose headers hide them behind _WIN32_WINNT; a system that does not know them rejects the
+// call, and the callers fall back.
 constexpr int FILE_RENAME_INFO_EX_CLASS = 22; // FileRenameInfoEx
 constexpr int FILE_DISPOSITION_INFO_EX_CLASS = 21; // FileDispositionInfoEx
 constexpr DWORD RENAME_FLAG_REPLACE_IF_EXISTS = 0x00000001; // FILE_RENAME_FLAG_REPLACE_IF_EXISTS
 constexpr DWORD RENAME_FLAG_POSIX_SEMANTICS = 0x00000002; // FILE_RENAME_FLAG_POSIX_SEMANTICS
+constexpr DWORD RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
+    = 0x00000040; // FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
 constexpr DWORD DISPOSITION_FLAG_DELETE = 0x00000001; // FILE_DISPOSITION_FLAG_DELETE
 constexpr DWORD DISPOSITION_FLAG_POSIX_SEMANTICS
     = 0x00000002; // FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+constexpr DWORD DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+    = 0x00000010; // FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
 
 /// Layout of FILE_DISPOSITION_INFO_EX.
 struct DispositionInfoEx
@@ -88,6 +93,68 @@ FileError classifyTargetError(DWORD error) noexcept
     return classifyError(error);
 }
 
+/// What a name looks like to a create that was denied access through it.
+enum class NameState
+{
+    PRESENT, ///< Exists and is not pending deletion.
+    MISSING, ///< Does not exist (any more).
+    PENDING, ///< Pending deletion, or cannot even be opened to read its attributes.
+};
+
+/// A non-POSIX delete (std::filesystem::remove_all, Explorer, other tools) keeps a name until
+/// its last handle closes, and every create or open through it fails with access denied
+/// (STATUS_DELETE_PENDING). Opening such a name fails the same way, so a name that cannot be
+/// opened even to read its attributes counts as pending.
+NameState nameState(const std::filesystem::path& path) noexcept
+{
+    HANDLE handle = CreateFileW(path.c_str(),
+                                FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? NameState::MISSING
+                                                                              : NameState::PENDING;
+    }
+    FILE_STANDARD_INFO info{};
+    const bool pending
+        = GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof(info)) != FALSE
+          && info.DeletePending != FALSE;
+    CloseHandle(handle);
+    return pending ? NameState::PENDING : NameState::PRESENT;
+}
+
+/// Runs @p create, which makes @p target and returns ERROR_SUCCESS or a Win32 error, and
+/// classifies a failure. Access denied is READ_ONLY only when it persists while @p target is
+/// not pending deletion and its directory is present: a concurrent clear() deleting directories
+/// makes creates through them fail the same way for a moment, and that must not latch the store
+/// read-only (C6). Those transient cases are BUSY, a failed write.
+template <typename Create>
+FileError createClassified(const std::filesystem::path& target, Create create) noexcept
+{
+    constexpr int ATTEMPTS = 3;
+    DWORD error = create();
+    for(int attempt = 1; error == ERROR_ACCESS_DENIED; ++attempt)
+    {
+        if(nameState(target) == NameState::PENDING
+           || nameState(target.parent_path()) != NameState::PRESENT)
+        {
+            return FileError::BUSY;
+        }
+        if(attempt == ATTEMPTS)
+        {
+            return FileError::READ_ONLY;
+        }
+        // The directory may have been deleted and created again since the first try.
+        error = create();
+    }
+    return error == ERROR_SUCCESS ? FileError::OK : classifyError(error);
+}
+
 /// True if SetFileInformationByHandle rejected the information class itself, which older
 /// Windows versions and some file systems (FAT, exFAT, some SMB servers) do.
 bool isUnsupportedInfoClass(DWORD error) noexcept
@@ -133,7 +200,8 @@ DWORD posixRename(const std::filesystem::path& from, const std::filesystem::path
     // The first member is a union of BOOLEAN ReplaceIfExists and DWORD Flags in SDKs that know
     // FileRenameInfoEx; older SDKs declare only the BOOLEAN, followed by padding up to the
     // HANDLE alignment, so the DWORD fits either way.
-    const DWORD flags = RENAME_FLAG_REPLACE_IF_EXISTS | RENAME_FLAG_POSIX_SEMANTICS;
+    const DWORD flags = RENAME_FLAG_REPLACE_IF_EXISTS | RENAME_FLAG_POSIX_SEMANTICS
+                        | RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE;
     std::memcpy(info, &flags, sizeof(flags));
     info->RootDirectory = nullptr;
     info->FileNameLength = static_cast<DWORD>(nameBytes);
@@ -169,28 +237,28 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
 {
     // The directory inherits the parent's ACL. The cache root is a per-user directory (the
     // placement component sets its access), so its subdirectories are private as well.
-    if(CreateDirectoryW(directory.c_str(), nullptr))
-    {
-        return FileError::OK;
-    }
-    const DWORD error = GetLastError();
-    if(error == ERROR_ALREADY_EXISTS)
-    {
-        return FileError::OK;
-    }
-    return classifyError(error);
+    return createClassified(directory, [&directory]() -> DWORD {
+        if(CreateDirectoryW(directory.c_str(), nullptr))
+        {
+            return ERROR_SUCCESS;
+        }
+        const DWORD error = GetLastError();
+        return error == ERROR_ALREADY_EXISTS ? ERROR_SUCCESS : error;
+    });
 }
 
 FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
 {
-    HANDLE handle = CreateFileW(
-        file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if(handle == INVALID_HANDLE_VALUE)
-    {
-        return lastError();
-    }
-    out = FileHandle(handle);
-    return FileError::OK;
+    return createClassified(file, [&file, &out]() -> DWORD {
+        HANDLE handle = CreateFileW(
+            file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if(handle == INVALID_HANDLE_VALUE)
+        {
+            return GetLastError();
+        }
+        out = FileHandle(handle);
+        return ERROR_SUCCESS;
+    });
 }
 
 FileError writeAll(const FileHandle& file,
@@ -360,13 +428,15 @@ FileError linkFile(const std::filesystem::path& existing,
 FileError removeFile(const std::filesystem::path& file) noexcept
 {
     // POSIX-semantics delete removes the name at once even while readers hold the file open, so
-    // a later put can create the name again. Fall back to DeleteFileW where it is not supported.
+    // a later put can create the name again, and it ignores a read-only attribute as unlink does.
+    // Fall back to DeleteFileW where it is not supported.
     HANDLE handle = openForDelete(file);
     if(handle == INVALID_HANDLE_VALUE)
     {
         return lastError();
     }
-    DispositionInfoEx info{DISPOSITION_FLAG_DELETE | DISPOSITION_FLAG_POSIX_SEMANTICS};
+    DispositionInfoEx info{DISPOSITION_FLAG_DELETE | DISPOSITION_FLAG_POSIX_SEMANTICS
+                           | DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE};
     const BOOL deleted = SetFileInformationByHandle(
         handle,
         static_cast<FILE_INFO_BY_HANDLE_CLASS>(FILE_DISPOSITION_INFO_EX_CLASS),
@@ -387,19 +457,21 @@ FileError removeFile(const std::filesystem::path& file) noexcept
 
 FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept
 {
-    HANDLE handle = CreateFileW(file.c_str(),
-                                GENERIC_READ | GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                nullptr,
-                                OPEN_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL,
-                                nullptr);
-    if(handle == INVALID_HANDLE_VALUE)
-    {
-        return lastError();
-    }
-    out = FileHandle(handle);
-    return FileError::OK;
+    return createClassified(file, [&file, &out]() -> DWORD {
+        HANDLE handle = CreateFileW(file.c_str(),
+                                    GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr,
+                                    OPEN_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL,
+                                    nullptr);
+        if(handle == INVALID_HANDLE_VALUE)
+        {
+            return GetLastError();
+        }
+        out = FileHandle(handle);
+        return ERROR_SUCCESS;
+    });
 }
 
 FileError tryLockExclusive(const FileHandle& file) noexcept

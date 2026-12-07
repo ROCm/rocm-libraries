@@ -32,7 +32,8 @@ enum class FileError
     NO_SPACE,
     /// The file system does not support the operation (hard links on FAT, some SMB servers).
     NOT_SUPPORTED,
-    /// A lock is held by someone else, or a sharing violation on Windows.
+    /// A lock is held by someone else, a sharing violation on Windows, or on Windows a create
+    /// through a name pending deletion.
     BUSY,
     /// The file is larger than the caller's limit.
     TOO_LARGE,

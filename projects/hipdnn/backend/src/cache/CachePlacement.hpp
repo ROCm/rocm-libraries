@@ -65,12 +65,12 @@ struct PlacementInputs
     std::filesystem::path configuredRoot; ///< Empty disables persistence.
     bool explicitRoot = false; ///< Named by HIPDNN_CACHE_DIR; may then be a symlink.
     bool keepSharedL1 = false; ///< HIPDNN_CACHE_SHARED_L1.
-    std::string tmpDir; ///< UTF-8. Linux ${TMPDIR:-/tmp}; Windows %TEMP%.
+    std::string tmpDir; ///< UTF-8. Linux ${TMPDIR:-/tmp}; Windows %TEMP%, else %TMP%, else empty.
     bool secureExecution = false;
 };
 
-/// Reads HIPDNN_CACHE_SHARED_L1, TMPDIR (Windows TEMP) and secure execution. All variables are
-/// read with getSecureEnv, so under secure execution they take defaults.
+/// Reads HIPDNN_CACHE_SHARED_L1, TMPDIR (Windows TEMP, then TMP) and secure execution. All
+/// variables are read with getSecureEnv, so under secure execution they take defaults.
 PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredRoot,
                                                bool explicitRoot);
 
