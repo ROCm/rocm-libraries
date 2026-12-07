@@ -224,7 +224,7 @@ void gesvd_initData(const rocblas_handle handle,
                     /** In order to stress-test the mechanism detecting split-blocks in BDSQR, 
                         - If the matrix is square of size 1 < n < 7 and even, then create a matrix
                         with one singular value of multiplicity n. The corresponding bidiagonal
-                        for will be then simply diagonal. 
+                        form will be then diagonal. 
                         - If the matrix is square of size 1 < n < 7 and odd, then craft a matrix
                         with two chains of repeated singular values. The smallest singular value 
                         has the largest multiplicity, this multiplicity being n/2 + 1. Multiplicity

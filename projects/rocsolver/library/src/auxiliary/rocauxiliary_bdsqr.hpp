@@ -35,9 +35,7 @@
 #include "lapack_device_functions.hpp"
 #include "rocblas.hpp"
 #include "rocsolver/rocsolver.h"
-
 #include <cmath>
-
 #include "rocauxiliary_bdsqr_hybrid.hpp"
 
 ROCSOLVER_BEGIN_NAMESPACE
@@ -467,7 +465,7 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
         {
             // If zero splits blocks were detected, then nothing to do.
             // The batch instance is already diagonal; mark it as completed
-            completed[bid + 2] = 1;     // completed
+            completed[bid + 2] = 1; // completed
             atomicAdd(completed, 1);
         }
 
@@ -476,21 +474,6 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
         while(temp_splits < num_splits)
             temp_splits = atomicCAS(completed + 1, temp_splits, num_splits);
     }
-/*if(n==2 || n==4 || n==6)
-{
-splits[2] = 1233773;
-splits[3] = 34538736;
-}
-else if(n==3)
-{
-splits[6] = 1233773;
-splits[7] = 34538736;
-}
-else if(n==5)
-{
-splits[10] = 1233773;
-splits[11] = 34538736;
-}*/
 }
 
 /** BDSQR_LOWER2UPPER kernel transforms a lower bidiagonal matrix given by D and E
@@ -1161,10 +1144,10 @@ void rocsolver_bdsqr_getMemorySize(const rocblas_int n,
     }
 
     /** size of split indices array:
-        - Split blocks must be of size at least 2x2 to apply QR iteration. 
+        - Split-blocks must be of size at least 2x2 to apply QR iteration. 
         - Isolated diagonal elements are directly read as singular values.
-        - So, a matrix has at most n/2 split blocks.
-        - Each split block is encoded with 4 integers **/
+        - So, a matrix has at most n/2 split-blocks.
+        - Each split-block is encoded with 4 integers **/
     size_t bsize = (n / 2) * 4; 
     *size_splits_map = sizeof(rocblas_int) * bsize * batch_count;
 
@@ -1302,20 +1285,9 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
     ROCSOLVER_LAUNCH_KERNEL(reset_info, gridReset, threadsReset, 0, stream, completed,
                             batch_count + 2, 0);
 
-
-//print_device_matrix(std::cout,"D",1,n,D,1);
-//print_device_matrix(std::cout,"E",1,n-1,E,1);
-
-
     // check for NaNs and Infs in input
     ROCSOLVER_LAUNCH_KERNEL((bdsqr_init<T>), gridBasic, threadsBasic, 0, stream, n, D, strideD, E,
                             strideE, info, maxiter, sfm, tol, splits_map, work, strideW, completed);
-
-
-//print_device_matrix(std::cout,"splits",1,4+(n/2)*4,splits_map,1);
-//print_device_matrix(std::cout,"work",1,4,work,1);
-//print_device_matrix(std::cout,"completed",1,3,completed,1);
-
 
     if(n > 1)
     {
@@ -1344,8 +1316,6 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
 
             while(h_iter < maxiter)
             {
-//printf("--------------- h_iter = %d -------------------\n",h_iter);
-
                 // if all instances in the batch have finished, exit the loop
                 HIP_CHECK(hipMemcpyAsync(&h_params, completed, sizeof(h_params),
                                          hipMemcpyDeviceToHost, stream));
@@ -1359,7 +1329,6 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
 
                 for(rocblas_int inner_iters = 0; inner_iters < BDSQR_ITERS_PER_SYNC; inner_iters++)
                 {
-//printf("--------------- inner_iter = %d\n",inner_iters);
                     if(nvuc_max <= BDSQR_SWITCH_SIZE)
                     {
                         // main computation of SVD
@@ -1385,61 +1354,25 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
                                                 ldu, strideU, C, shiftC, ldc, strideC, maxiter,
                                                 splits_map, work, incW, strideW, completed);
                     }
-//print_device_matrix(std::cout,"splits",1,(n/2)*4,splits_map,1);
-//print_device_matrix(std::cout,"work",1,4,work,1);
-//print_device_matrix(std::cout,"completed",1,3,completed,1);
-//print_device_matrix(std::cout,"D",1,n,D,1);
-//print_device_matrix(std::cout,"E",1,n-1,E,1);
 
                     // update split block endpoints
                     ROCSOLVER_LAUNCH_KERNEL((bdsqr_update_endpoints<T>), gridSplits, threadsBasic,
                                             0, stream, n, E, strideE, splits_map, work, strideW,
                                             completed);
-//print_device_matrix(std::cout,"D",1,n,D,1);
-//print_device_matrix(std::cout,"E",1,n-1,E,1);
-//print_device_matrix(std::cout,"splits",1,4+(n/2)*4,splits_map,1);
-//print_device_matrix(std::cout,"work",1,4,work,1);
-//print_device_matrix(std::cout,"completed",1,3,completed,1);
-
                 }
-
-//printf("-------------------------------------------\n");
-//printf("-------------------------------------------\n");
-
-//print_device_matrix(std::cout,"splits",1,4+(n/2)*4,splits_map,1);
-//print_device_matrix(std::cout,"work",1,4,work,1);
-//print_device_matrix(std::cout,"completed",1,3,completed,1);
 
                 // check for completion
                 h_iter += BDSQR_ITERS_PER_SYNC;
                 ROCSOLVER_LAUNCH_KERNEL((bdsqr_chk_completed<T>), gridBasic, threadsBasic, 0,
                                         stream, n, maxiter, splits_map, work, strideW, completed);
-//print_device_matrix(std::cout,"splits",1,4+(n/2)*4,splits_map,1);
-//print_device_matrix(std::cout,"work",1,4,work,1);
-//print_device_matrix(std::cout,"completed",1,3,completed,1);
-
             }
         }
     }
-
-//print_device_matrix(std::cout,"Dfin",1,n,D,1);
-//print_device_matrix(std::cout,"Efin",1,n-1,E,1);
-//print_device_matrix(std::cout,"Ufin",n,n,U,ldu);
-//print_device_matrix(std::cout,"Vfin",n,n,V,ldv);
 
     // sort the singular values and vectors
     ROCSOLVER_LAUNCH_KERNEL((bdsqr_finalize<T>), gridBasic, threadsVUC, 0, stream, n, nv, nu, nc, D,
                             strideD, E, strideE, V, shiftV, ldv, strideV, U, shiftU, ldu, strideU,
                             C, shiftC, ldc, strideC, info, splits_map, completed);
-
-//print_device_matrix(std::cout,"Dsorted",1,n,D,1);
-//print_device_matrix(std::cout,"Esorted",1,n-1,E,1);
-//print_device_matrix(std::cout,"Usorted",n,n,U,ldu);
-//print_device_matrix(std::cout,"Vsorted",n,n,V,ldv);
-
-
-
-
 
     return rocblas_status_success;
 }
