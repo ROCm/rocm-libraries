@@ -100,8 +100,17 @@ binding decides everything below:
      [--per-combination 150] [--max-bytes 4294967296] \
      --seed <unused seed> --bench-path <build>/bin/hipdnn_bench \
      [--exclude-corpus <each active set>/<op>/manifest.json ...] [--keep q.<p>=<v> ...] \
-     [--kdp-root <pack or dir>]
+     [--kdp-root <pack or dir>] [--threads <n>]
    ```
+   Run the operations' commands at the same time, one process each: every input above is per
+   operation, so each set is the same as when they run one after another, and the step takes
+   as long as its slowest operation rather than their sum. corpus_gen only asks the engine
+   whether it serves each graph and launches no kernel, so the processes can share the GPU.
+   `--threads <n>` searches on n threads, each with its own hipDNN handle, and makes the same
+   set for any n; give the operations running at once about the host's cores between them.
+   With an engine the gain grows slowly past 8 threads (a FlyDSL `sdpa_fwd` set on gfx1100:
+   3.9 times faster at 8, 4.7 at 16). A search past a minute prints a progress line to stderr
+   once a minute.
    Pass `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd`: their default first pass is too
    small to hold every form evenly at `--count 2000` (the backward's `scale_tensor` and `alibi`,
    declared with one scale and one mask, held 147 and 148 against an even share of about 182 at
@@ -240,8 +249,8 @@ was scored (`eval_benchmarks`, `holdout` or `recall`).
 | Symptom | Fix |
 |---|---|
 | engine not listed by `hipdnn_list_engines` | relative `--plugin-dir`, the descriptors were not staged, or the engine is not built for this arch ([triage.md](triage.md)) |
-| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), or the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)) |
-| corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/`: use a build of this checkout ([data.md](data.md)) |
+| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)), or it serves an op type no `corpus_gen/operations/` file declares (declare it first: `projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
+| corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/` (use a build of this checkout, [data.md](data.md)), or, when the checkout has no file for that operation either, nothing declares it yet (`projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
 | a tool fails to start, `lib...so: cannot open shared object file` | the build was configured at another path: use a build configured at this checkout's path ([data.md](data.md)) |
 | corpus_gen refuses a pack-coverage engine | pass `--kdp-root` |
 | `--output-dir must not exist` | each run writes a new directory |

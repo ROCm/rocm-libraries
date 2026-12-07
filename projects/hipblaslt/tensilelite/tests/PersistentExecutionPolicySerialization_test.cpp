@@ -262,9 +262,9 @@ namespace
 
     TEST(PersistentExecutionPolicyTest, NonPersistentAssignmentsDoNotActivateSchedulingOrDataParallelArgsV1)
     {
-        for(auto assignment : {WorkAssignment::StaticGrid,
-                               WorkAssignment::DynamicWorkQueue,
-                               WorkAssignment::Hybrid})
+        for(auto assignment : {StreamK::WorkAssignment::StaticGrid,
+                               StreamK::WorkAssignment::DynamicWorkQueue,
+                               StreamK::WorkAssignment::Hybrid})
         {
             ContractionSolution solution;
             solution.sizeMapping.workAssignment = assignment;
@@ -860,6 +860,31 @@ namespace
             invalid.args.push_back({CustomArgType::address, CustomArgSemantic::Synchronizer});
             custom = output(invalid);
             EXPECT_THROW(readSolution(), std::runtime_error);
+        }
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, DynamicCapabilitiesRoundTripAndDefaultToFalse)
+    {
+        using Support = ContractionSolution::InternalArgsSupport;
+        struct Capability
+        {
+            char const* key;
+            bool Support::* member;
+        };
+        for(auto const& c : {Capability{"arrivalFixup", &Support::arrivalFixup},
+                             Capability{"dynamicUnevenParts", &Support::dynamicUnevenParts}})
+        {
+            SCOPED_TRACE(c.key);
+            canonical(policies[4]);
+            internalArgs[c.key] = object(true);
+            auto loaded         = readSolution();
+            EXPECT_TRUE(loaded->internalArgsSupport.*c.member);
+            internalArgs = output(loaded->internalArgsSupport);
+            EXPECT_TRUE(readSolution()->internalArgsSupport.*c.member);
+
+            // Older logic files omit the field: off.
+            internalArgs.erase(c.key);
+            EXPECT_FALSE(readSolution()->internalArgsSupport.*c.member);
         }
     }
 

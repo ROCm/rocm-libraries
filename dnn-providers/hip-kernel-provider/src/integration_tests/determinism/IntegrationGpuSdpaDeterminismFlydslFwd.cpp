@@ -32,9 +32,10 @@
  * claim is run-to-run on one device. Rows whose split count is the cap or the work bound give
  * the same count on every device; the "device bound" rows do not.
  *
- * hipkernel:flydsl_sdpa_cdna, _rdna and _aiw are not rowed here: the head-pad copy they wrap can
- * write past a packed operand's region when a batch's origins run past B*S tokens, so they keep
- * the absent numerical_notes field.
+ * hipkernel:flydsl_sdpa_cdna, _rdna and _aiw are not rowed here: the head-pad copy they wrap
+ * rebases a packed side with per-batch lengths onto compact origins, but copies a packed side
+ * without lengths through its own table, which can write past the operand's region when that
+ * side's origins run past B*S tokens, so they keep the absent numerical_notes field.
  */
 
 namespace

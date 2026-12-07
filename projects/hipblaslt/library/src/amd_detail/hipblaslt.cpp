@@ -1911,6 +1911,9 @@ try
     }
 
     static constexpr char v[] = TO_STR(HIPBLASLT_VERSION_TWEAK);
+    static_assert(v[0] != '"',
+                  "HIPBLASLT_VERSION_TWEAK must stay a bare token in C++: this function and "
+                  "downstream projects stringize it");
 
     memcpy(rev, v, sizeof(v));
 

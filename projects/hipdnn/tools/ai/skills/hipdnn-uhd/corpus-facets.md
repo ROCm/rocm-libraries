@@ -186,9 +186,9 @@ pack-coverage engine adds its entry there on its branch.
   `--seed` are the set's identity, so changing any of them is a new set and a full
   re-collection. So is the build: the manifest's `tool_version` names the hipDNN version and
   commit corpus_gen was built at, and a build with another sampler or search makes another set
-  at the same flags. The `--model-shapes` and `--kdp-root` inputs steer it too: their shapes
-  join the set and every combination's search starts from them, so other inputs make another
-  sweep.
+  at the same flags; `--threads` is not part of it: any thread count makes the same set. The
+  `--model-shapes` and `--kdp-root` inputs steer the set: their shapes join it and every
+  combination's search starts from them, so other inputs make another sweep.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
   `uhd_gen generate --eval-benchmarks`; a closed shape set uses `--recall` instead.
 - Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
@@ -286,23 +286,25 @@ pack-coverage engine adds its entry there on its branch.
   none of is short there (`delivered` 0 of `asked`) without failing the run, so
   `--form-floor 1` against an engine is also a per-form coverage check.
 - A graph's name is the operation, its regime and every parameter in alphabetical order
-  (`..._seqlen_k512_seqlen_q1_value_head_dimsame_windownone`), with one limit: a name longer
-  than 200 characters (`MAX_GRAPH_NAME`, `GraphIdentity.hpp`) keeps its leading parameters and
-  ends in `_` and a 16-hex hash of the full name. Every default `sdpa_fwd` name and about two
-  in five `sdpa_bwd` names are cut that way and do not show their last parameters (`seqlen_q`,
-  `seqlen_k`, `window`, ...), so read a problem's parameters from its `q.<parameter>` manifest
-  columns, never from the name. The `.fb` file, `results/<name>.csv` and `--problem-id` follow
+  (`..._seqlen_k512_seqlen_q1_sink_dtypefp32_value_head_dimsame_windownone`), with one limit: a
+  name longer than 200 characters (`MAX_GRAPH_NAME`, `GraphIdentity.hpp`) keeps its leading
+  parameters and ends in `_` and a 16-hex hash of the full name. Nearly every SDPA name is cut
+  that way (every default `sdpa_fwd` name, 6717 of 6757 default `sdpa_bwd` names) and does not
+  show its last parameters (`seqlen_q`, `sink_dtype`, `window`, ...), so read a problem's
+  parameters from its `q.<parameter>` manifest columns, never from the name. The `.fb` file,
+  `results/<name>.csv` and `--problem-id` follow
   the name; the `benchmark` key (the content key, `graph_key` in `hipdnn_bench`) does not: a
   `plain`-form, BSHD, `inv_sqrt_d`, no-window problem has the key of the same graph built
   without those facets. Join sets by `benchmark`, never by name.
 - A `--model-shapes` CSV may leave out a column the operation file's `model_shape_defaults`
   lists; every row reads that parameter's default. SDPA defaults `form`, `layout`, `scale`,
-  `window` and `value_head_dim` to `plain`, `bshd`, `inv_sqrt_d`, `none` and `same`; the
-  convolutions default `padding`, `conv_mode`, `compute` and `storage` to `symmetric`,
-  `CROSS_CORRELATION`, `float` and `packed`, and not `layout`, so a convolution file needs its
-  `layout` column. `manifest.json`'s `reports.model_shapes[].defaulted` maps each such
-  parameter to the number of rows that took its default. Any other missing column, `alignment`
-  or `generate_stats` included, and a listed column left empty in a row, still refuses the row.
+  `window`, `value_head_dim` and `sink_dtype` to `plain`, `bshd`, `inv_sqrt_d`, `none`, `same`
+  and `fp32`; the convolutions default `padding`, `conv_mode`, `compute` and `storage` to
+  `symmetric`, `CROSS_CORRELATION`, `float` and `packed`, and not `layout`, so a convolution
+  file needs its `layout` column. `manifest.json`'s `reports.model_shapes[].defaulted` maps each
+  such parameter to the number of rows that took its default. Any other missing column,
+  `alignment` or `generate_stats` included, and a listed column left empty in a row, still
+  refuses the row. A recorded sink row with no `sink_dtype` column becomes a FLOAT-sink graph.
 - `--include-extremes` takes the served point at each end of every numeric parameter first;
   `--ceiling` is the largest extent searched. Every manifest records `served_extent` (how far
   the search reached; a maximum near the ceiling is marked `at_search_ceiling`).

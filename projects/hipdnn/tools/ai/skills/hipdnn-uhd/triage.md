@@ -72,7 +72,10 @@ declaration's own constraints refuse the archetypes of some combinations with or
 engine (a convolution's 1-D with a sliced or reordered layout, 3-D with asymmetric padding):
 a warning an engine-free run of the same operation and seed prints for the same combination
 is not an engine report. Report it when the engine is meant to serve those workloads and an
-engine-free run admits them.
+engine-free run admits them. At `HIPDNN_LOG_LEVEL=info`, corpus_gen's
+`engine '<name>' ... is disabled by HIPDNN_DISABLE_ENGINES; skipping it` lines name engines it
+was not asked about: it adds every loaded engine but the asked ones to that variable and
+reloads the plugins, so they are expected though you set no such variable.
 
 corpus_gen's `WARNING: archetype <name> was never admitted (N drawn): ...` is expected when
 the reason it gives is `--max-bytes`: the archetype's graphs are past the byte limit at every

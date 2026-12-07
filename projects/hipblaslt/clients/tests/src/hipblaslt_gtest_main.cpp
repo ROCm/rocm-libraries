@@ -49,7 +49,6 @@ using namespace testing;
 class ConfigurableEventListener : public TestEventListener
 {
     TestEventListener* const eventListener;
-    std::atomic_size_t       skipped_tests{0}; // Number of skipped tests.
     MemoryShortageLog        memory_shortages;
     std::string              current_test; // suite.name of the running test
 
@@ -59,7 +58,6 @@ public:
     bool showSuccesses      = true; // Show each success.
     bool showInlineFailures = true; // Show each failure as it occurs.
     bool showEnvironment    = true; // Show the setup of the global environment.
-    bool showInlineSkips    = true; // Show when we skip a test.
 
     explicit ConfigurableEventListener(TestEventListener* theEventListener)
         : eventListener(theEventListener)
@@ -111,12 +109,6 @@ public:
     void OnTestPartResult(const TestPartResult& result) override
     {
         memory_shortages.record(current_test, result.message());
-        if(!strcmp(result.message(), TOO_MANY_DEVICES_STRING_GTEST))
-        {
-            if(showInlineSkips)
-                hipblaslt_cout << "Skipped test due to too few GPUs." << std::endl;
-            ++skipped_tests;
-        }
         eventListener->OnTestPartResult(result);
     }
 
@@ -151,8 +143,6 @@ public:
 
     void OnTestProgramEnd(const UnitTest& unit_test) override
     {
-        if(skipped_tests)
-            hipblaslt_cout << "[ SKIPPED  ] " << skipped_tests << " tests." << std::endl;
         hipblaslt_cout << memory_shortages.summary() << std::flush;
         if(auto peak = peak_resident_bytes())
         {
@@ -187,7 +177,6 @@ static void hipblaslt_set_listener()
         listener->showTestNames      = false;
         listener->showSuccesses      = false;
         listener->showInlineFailures = false;
-        listener->showInlineSkips    = false;
     }
 
     listeners.Append(listener);
