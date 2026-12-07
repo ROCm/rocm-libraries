@@ -36,14 +36,35 @@ inline constexpr PackSymbols ROCKE_LAYERNORM_FWD_INFERENCE{
     "rocke_layernorm_fwd_inference.scale.uid",
     "rocke_layernorm_fwd_inference.y.uid"};
 
+/// hipkernel:RockeLayernormFwdTraining, the training-phase twin: same single-pack shape, plus
+/// the two saved statistics it binds (ROCKE_LN_TRAINING_*_TOKEN).
+inline constexpr PackSymbols ROCKE_LAYERNORM_FWD_TRAINING{
+    "hipkernel:RockeLayernormFwdTraining",
+    "hipkernel.rocke_layernorm_fwd_training.graph_match",
+    "",
+    "hipkernel.rocke_layernorm_fwd_training.kernel_match",
+    "hipkernel.rocke_layernorm_fwd_training.score",
+    "hipkernel.rocke_layernorm_fwd_training.dispatch",
+    "rocke_layernorm_fwd_training.x.uid",
+    "rocke_layernorm_fwd_training.scale.uid",
+    "rocke_layernorm_fwd_training.y.uid"};
+
+constexpr const char* ROCKE_LN_TRAINING_MEAN_TOKEN = "rocke_layernorm_fwd_training.mean.uid";
+constexpr const char* ROCKE_LN_TRAINING_INV_VARIANCE_TOKEN
+    = "rocke_layernorm_fwd_training.inv_variance.uid";
+constexpr const char* ROCKE_LN_TRAINING_ROWS_TOKEN = "rocke_layernorm_fwd_training.rows";
+constexpr const char* ROCKE_LN_TRAINING_COLUMNS_TOKEN = "rocke_layernorm_fwd_training.columns";
+
 constexpr const char* ROCKE_LN_BIAS_TOKEN = "rocke_layernorm_fwd_inference.bias.uid";
 constexpr const char* ROCKE_LN_EPSILON_TOKEN = "rocke_layernorm_fwd_inference.epsilon.uid";
 constexpr const char* ROCKE_LN_ROWS_TOKEN = "rocke_layernorm_fwd_inference.rows";
 constexpr const char* ROCKE_LN_COLUMNS_TOKEN = "rocke_layernorm_fwd_inference.columns";
 
-/// The kernel-metadata fields this pack's KMD declares (see rocke_layernorm_fwd_inference.kmd.json).
+/// The kernel-metadata fields both packs' KMDs declare (rocke_layernorm_fwd_{inference,training}.kmd.json).
 constexpr const char* ROCKE_LN_DTYPE_FIELD = "dtype";
 constexpr const char* ROCKE_LN_BLOCK_THREADS_FIELD = "block_threads";
+/// Training KMD only: 1 for a kernel that saves f32 statistics, 0 for one saving x's dtype.
+constexpr const char* ROCKE_LN_STATS_F32_FIELD = "stats_f32";
 constexpr const char* ROCKE_LN_VEC_FIELD = "vec";
 constexpr const char* ROCKE_LN_FAST_REDUCE_FIELD = "fast_reduce";
 constexpr const char* ROCKE_LN_CHEAP_REDUCE_FIELD = "cheap_reduce";
@@ -90,10 +111,20 @@ inline std::vector<int64_t> rockeLayernormPackedStrides(const std::vector<int64_
 /// toggles used to build a graph the matcher must reject.
 struct LayernormGraphExtras
 {
-    /// Present means the graph claims TRAINING-style saved statistics; this engine must
-    /// decline any graph that sets either one, independent of forward_phase.
+    /// Present means the graph saves that statistic. The inference engine must decline a
+    /// graph that sets either one, independent of forward_phase; the training engine needs
+    /// both.
     bool withMean = false;
     bool withInvVariance = false;
+    /// Overrides for the saved statistics' tensors (default: f32, x's row extents then 1s,
+    /// packed).
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> statsDataType;
+    /// The inverse variance's own dtype, when it should differ from the mean's.
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> invVarianceDataType;
+    std::optional<std::vector<int64_t>> meanDims;
+    std::optional<std::vector<int64_t>> meanStrides;
+    std::optional<std::vector<int64_t>> invVarianceDims;
+    bool virtualMean = false;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> computeDataType;
     std::optional<std::vector<int64_t>> xStrides;
     std::optional<std::vector<int64_t>> yStrides;
@@ -120,23 +151,22 @@ struct LayernormGraphExtras
  * supported dtype, gamma/beta exactly as wide as the normalized axis, NOT_SET phase, no
  * saved statistics, and a baked epsilon.
  */
-inline flatbuffers::FlatBufferBuilder buildRockeLayernormGraph(
-    hipdnn_flatbuffers_sdk::data_objects::DataType dataType
-    = hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
-    const std::vector<int64_t>& xDims = {8, 4096},
-    int64_t normalizedDimCount = 1,
-    hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase forwardPhase
-    = hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase::NOT_SET,
-    float epsilon = ROCKE_LN_TEST_EPSILON,
-    const LayernormGraphExtras& extras = {})
+inline flatbuffers::FlatBufferBuilder
+    buildRockeLayernormGraph(hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+                             = hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
+                             const std::vector<int64_t>& xDims = {8, 4096},
+                             int64_t normalizedDimCount = 1,
+                             hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase forwardPhase
+                             = hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase::NOT_SET,
+                             float epsilon = ROCKE_LN_TEST_EPSILON,
+                             const LayernormGraphExtras& extras = {})
 {
     namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
     const auto rank = xDims.size();
-    const auto resolvedScaleDims = extras.scaleDims.value_or(
-        std::vector<int64_t>(xDims.begin() + static_cast<long>(rank)
-                                  - static_cast<long>(normalizedDimCount),
-                              xDims.end()));
+    const auto resolvedScaleDims = extras.scaleDims.value_or(std::vector<int64_t>(
+        xDims.begin() + static_cast<long>(rank) - static_cast<long>(normalizedDimCount),
+        xDims.end()));
     const auto resolvedScaleDataType = extras.scaleDataType.value_or(dataType);
     const auto resolvedBiasDims = extras.biasDims.value_or(resolvedScaleDims);
     const auto resolvedBiasDataType = extras.biasDataType.value_or(dataType);
@@ -158,17 +188,17 @@ inline flatbuffers::FlatBufferBuilder buildRockeLayernormGraph(
                                        bool isVirtual = false,
                                        int64_t alignment = 16) {
         return data_objects::CreateTensorAttributesDirect(builder,
-                                                           uid,
-                                                           name,
-                                                           type,
-                                                           &strides,
-                                                           &dims,
-                                                           isVirtual,
-                                                           data_objects::TensorValue::NONE,
-                                                           0,
-                                                           false,
-                                                           flatbuffers::nullopt,
-                                                           alignment);
+                                                          uid,
+                                                          name,
+                                                          type,
+                                                          &strides,
+                                                          &dims,
+                                                          isVirtual,
+                                                          data_objects::TensorValue::NONE,
+                                                          0,
+                                                          false,
+                                                          flatbuffers::nullopt,
+                                                          alignment);
     };
 
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
@@ -207,30 +237,44 @@ inline flatbuffers::FlatBufferBuilder buildRockeLayernormGraph(
         flatbuffers::nullopt,
         16));
 
-    tensors.push_back(makeTensor(
-        ROCKE_LN_Y_UID, "y", extras.yDataType.value_or(dataType), yStrides, yDims, false, extras.alignment));
+    tensors.push_back(makeTensor(ROCKE_LN_Y_UID,
+                                 "y",
+                                 extras.yDataType.value_or(dataType),
+                                 yStrides,
+                                 yDims,
+                                 false,
+                                 extras.alignment));
 
     if(extras.withMean)
     {
-        std::vector<int64_t> meanDims(xDims.begin(), xDims.begin() + static_cast<long>(rank)
-                                                          - static_cast<long>(normalizedDimCount));
-        meanDims.insert(meanDims.end(), static_cast<size_t>(normalizedDimCount), 1);
-        tensors.push_back(makeTensor(ROCKE_LN_MEAN_UID,
-                                     "mean",
-                                     data_objects::DataType::FLOAT,
-                                     rockeLayernormPackedStrides(meanDims),
-                                     meanDims));
+        std::vector<int64_t> defaultMeanDims(xDims.begin(),
+                                             xDims.begin() + static_cast<long>(rank)
+                                                 - static_cast<long>(normalizedDimCount));
+        defaultMeanDims.insert(defaultMeanDims.end(), static_cast<size_t>(normalizedDimCount), 1);
+        const auto meanDims = extras.meanDims.value_or(defaultMeanDims);
+        tensors.push_back(
+            makeTensor(ROCKE_LN_MEAN_UID,
+                       "mean",
+                       extras.statsDataType.value_or(data_objects::DataType::FLOAT),
+                       extras.meanStrides.value_or(rockeLayernormPackedStrides(meanDims)),
+                       meanDims,
+                       extras.virtualMean));
     }
     if(extras.withInvVariance)
     {
-        std::vector<int64_t> invVarDims(
-            xDims.begin(), xDims.begin() + static_cast<long>(rank) - static_cast<long>(normalizedDimCount));
-        invVarDims.insert(invVarDims.end(), static_cast<size_t>(normalizedDimCount), 1);
-        tensors.push_back(makeTensor(ROCKE_LN_INV_VARIANCE_UID,
-                                     "inv_variance",
-                                     data_objects::DataType::FLOAT,
-                                     rockeLayernormPackedStrides(invVarDims),
-                                     invVarDims));
+        std::vector<int64_t> defaultInvVarDims(xDims.begin(),
+                                               xDims.begin() + static_cast<long>(rank)
+                                                   - static_cast<long>(normalizedDimCount));
+        defaultInvVarDims.insert(
+            defaultInvVarDims.end(), static_cast<size_t>(normalizedDimCount), 1);
+        const auto invVarDims = extras.invVarianceDims.value_or(defaultInvVarDims);
+        tensors.push_back(
+            makeTensor(ROCKE_LN_INV_VARIANCE_UID,
+                       "inv_variance",
+                       extras.invVarianceDataType.value_or(
+                           extras.statsDataType.value_or(data_objects::DataType::FLOAT)),
+                       rockeLayernormPackedStrides(invVarDims),
+                       invVarDims));
     }
 
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
@@ -244,7 +288,8 @@ inline flatbuffers::FlatBufferBuilder buildRockeLayernormGraph(
             ROCKE_LN_EPSILON_UID,
             ROCKE_LN_Y_UID,
             normalizedDimCount,
-            extras.withMean ? flatbuffers::Optional<int64_t>(ROCKE_LN_MEAN_UID) : flatbuffers::nullopt,
+            extras.withMean ? flatbuffers::Optional<int64_t>(ROCKE_LN_MEAN_UID)
+                            : flatbuffers::nullopt,
             extras.withInvVariance ? flatbuffers::Optional<int64_t>(ROCKE_LN_INV_VARIANCE_UID)
                                    : flatbuffers::nullopt,
             forwardPhase);
@@ -256,7 +301,7 @@ inline flatbuffers::FlatBufferBuilder buildRockeLayernormGraph(
             attributes.Union()));
     }
 
-    auto name = builder.CreateString("rocke_layernorm_fwd_inference_test");
+    auto name = builder.CreateString("rocke_layernorm_fwd_test");
     auto tensorsVector = builder.CreateVector(tensors);
     auto nodesVector = builder.CreateVector(nodes);
 
@@ -268,6 +313,26 @@ inline flatbuffers::FlatBufferBuilder buildRockeLayernormGraph(
     builder.Finish(graphBuilder.Finish());
 
     return builder;
+}
+
+/// The graph the training engine serves: TRAINING phase saving f32 mean and inverse variance
+/// (one per row), over the same operands buildRockeLayernormGraph() builds.
+inline flatbuffers::FlatBufferBuilder
+    buildRockeLayernormTrainingGraph(hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+                                     = hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
+                                     const std::vector<int64_t>& xDims = {8, 4096},
+                                     int64_t normalizedDimCount = 1,
+                                     float epsilon = ROCKE_LN_TEST_EPSILON,
+                                     LayernormGraphExtras extras = {})
+{
+    extras.withMean = true;
+    extras.withInvVariance = true;
+    return buildRockeLayernormGraph(dataType,
+                                    xDims,
+                                    normalizedDimCount,
+                                    hipdnn_flatbuffers_sdk::data_objects::NormFwdPhase::TRAINING,
+                                    epsilon,
+                                    extras);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

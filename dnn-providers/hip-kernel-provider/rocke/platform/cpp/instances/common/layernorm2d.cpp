@@ -36,6 +36,36 @@
  * spec defaults / properties
  * ------------------------------------------------------------------ */
 
+/* stats_dtype == "f32" (NULL reads as the default "io"). */
+static bool ln_stats_is_f32(const rocke_layernorm2d_spec_t* spec)
+{
+    return spec->stats_dtype != NULL && strcmp(spec->stats_dtype, "f32") == 0;
+}
+
+/* The IR pointee type of the saved Mean / InvStd outputs. */
+static const rocke_type_t* ln_stats_ir_type(const rocke_layernorm2d_spec_t* spec,
+                                            const rocke_type_t* io_ty)
+{
+    return ln_stats_is_f32(spec) ? rocke_f32() : io_ty;
+}
+
+/* store_scalar_from_f32 into a stats output: f32 stores the value untruncated. */
+static void ln_store_stat(rocke_ir_builder_t* b,
+                          const rocke_layernorm2d_spec_t* spec,
+                          rocke_value_t* ptr,
+                          rocke_value_t* row,
+                          rocke_value_t* value_f32)
+{
+    if(ln_stats_is_f32(spec))
+    {
+        rocke_b_global_store(b, ptr, row, value_f32, 1);
+    }
+    else
+    {
+        rocke_b_store_scalar_from_f32(b, ptr, row, value_f32, spec->dtype);
+    }
+}
+
 rocke_layernorm2d_spec_t rocke_layernorm2d_spec_default(void)
 {
     rocke_layernorm2d_spec_t s;
@@ -48,6 +78,7 @@ rocke_layernorm2d_spec_t rocke_layernorm2d_spec_default(void)
     s.dynamic = false;
     s.fast_reduce = false;
     s.cheap_reduce = false;
+    s.stats_dtype = "io";
     s.name = "rocke_layernorm2d_fwd";
     return s;
 }
@@ -63,7 +94,8 @@ int rocke_layernorm2d_elems_per_thread(const rocke_layernorm2d_spec_t* spec)
 
 /* LayerNorm2DSpec.kernel_name():
  *   kernel_name_join(self.name, self.dtype, f"N{n_per_block}", f"b{block_size}",
- *                    f"v{vec}", flags={"smv": save_mean_invstd, "dyn": dynamic,
+ *                    f"v{vec}", flags={"smv": save_mean_invstd,
+ *                    "sf32": stats_dtype == "f32", "dyn": dynamic,
  *                    "fr": fast_reduce, "cr": cheap_reduce}) */
 rocke_status_t
     rocke_layernorm2d_kernel_name(const rocke_layernorm2d_spec_t* spec, char* out, size_t out_cap)
@@ -72,8 +104,8 @@ rocke_status_t
     char part_b[32];
     char part_v[32];
     const char* parts[4];
-    const char* flag_names[4];
-    int flag_on[4];
+    const char* flag_names[5];
+    int flag_on[5];
 
     if(spec == NULL || out == NULL)
     {
@@ -91,14 +123,16 @@ rocke_status_t
 
     flag_names[0] = "smv";
     flag_on[0] = spec->save_mean_invstd ? 1 : 0;
-    flag_names[1] = "dyn";
-    flag_on[1] = spec->dynamic ? 1 : 0;
-    flag_names[2] = "fr";
-    flag_on[2] = spec->fast_reduce ? 1 : 0;
-    flag_names[3] = "cr";
-    flag_on[3] = spec->cheap_reduce ? 1 : 0;
+    flag_names[1] = "sf32";
+    flag_on[1] = ln_stats_is_f32(spec) ? 1 : 0;
+    flag_names[2] = "dyn";
+    flag_on[2] = spec->dynamic ? 1 : 0;
+    flag_names[3] = "fr";
+    flag_on[3] = spec->fast_reduce ? 1 : 0;
+    flag_names[4] = "cr";
+    flag_on[4] = spec->cheap_reduce ? 1 : 0;
 
-    return rocke_kernel_name_join(spec->name, parts, 4, flag_names, flag_on, 4, out, out_cap, NULL);
+    return rocke_kernel_name_join(spec->name, parts, 4, flag_names, flag_on, 5, out, out_cap, NULL);
 }
 
 /* ------------------------------------------------------------------ *
@@ -144,6 +178,18 @@ bool rocke_layernorm2d_is_valid_spec(const rocke_layernorm2d_spec_t* spec,
     if(target == NULL)
     {
         ln_set_reason(reason, reason_cap, "unknown arch");
+        return false;
+    }
+
+    if(spec->stats_dtype != NULL && strcmp(spec->stats_dtype, "io") != 0
+       && strcmp(spec->stats_dtype, "f32") != 0)
+    {
+        ln_set_reason(reason, reason_cap, "unknown stats_dtype; one of ('io', 'f32')");
+        return false;
+    }
+    if(ln_stats_is_f32(spec) && !spec->save_mean_invstd)
+    {
+        ln_set_reason(reason, reason_cap, "stats_dtype only applies with save_mean_invstd");
         return false;
     }
 
@@ -402,11 +448,8 @@ typedef struct ln_dyn_pass2_ctx
     rocke_value_t* inv_std;
 } ln_dyn_pass2_ctx_t;
 
-static void ln_dyn_pass2_body(rocke_ir_builder_t* b,
-                              rocke_value_t* n_off,
-                              rocke_value_t** out,
-                              int vec,
-                              void* user)
+static void ln_dyn_pass2_body(
+    rocke_ir_builder_t* b, rocke_value_t* n_off, rocke_value_t** out, int vec, void* user)
 {
     ln_dyn_pass2_ctx_t* ctx = (ln_dyn_pass2_ctx_t*)user;
     rocke_value_t* xs[8];
@@ -432,7 +475,7 @@ static void ln_dyn_pass2_body(rocke_ir_builder_t* b,
 }
 
 static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b,
-                                                            const rocke_layernorm2d_spec_t* spec)
+                                                           const rocke_layernorm2d_spec_t* spec)
 {
     const rocke_type_t* io_ty;
     int BS, VEC, CAP;
@@ -491,8 +534,10 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
         opts.noalias_set = true;
         opts.writeonly = true;
         opts.writeonly_set = true;
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
+        Mean = rocke_b_param(
+            b, "Mean", rocke_ptr_type(b, ln_stats_ir_type(spec, io_ty), "global"), &opts);
+        InvStd = rocke_b_param(
+            b, "InvStd", rocke_ptr_type(b, ln_stats_ir_type(spec, io_ty), "global"), &opts);
     }
 
     (void)rocke_b_param(b, "M", rocke_i32(), NULL);
@@ -543,11 +588,11 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
     tail_count_p = rocke_b_const_f32(b, 0.0);
     for(tc = 0; tc < VEC; ++tc)
     {
-        rocke_value_t* idx_col = rocke_b_add(
-            b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
+        rocke_value_t* idx_col
+            = rocke_b_add(b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
         rocke_value_t* valid = rocke_b_cmp_lt(b, idx_col, cols);
-        rocke_value_t* idx_safe =
-            rocke_b_smin(b, idx_col, rocke_b_sub(b, cols, rocke_b_const_i32(b, 1)));
+        rocke_value_t* idx_safe
+            = rocke_b_smin(b, idx_col, rocke_b_sub(b, cols, rocke_b_const_i32(b, 1)));
         rocke_value_t* flat = rocke_b_add(b, rocke_b_mul(b, row, cols), idx_safe);
         rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
         rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
@@ -575,16 +620,32 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
         rocke_value_t* total_sumsq = NULL;
         if(spec->fast_reduce)
         {
-            rocke_block_lds_reduce_pair_with_wave_prologue(b, sum_p, sumsq_p, lds_mean, lds_m2,
-                                                           tid, BS, ROCKE_REDUCE_SUM,
-                                                           ROCKE_REDUCE_SUM, spec->wave_size,
-                                                           &total_sum, &total_sumsq);
+            rocke_block_lds_reduce_pair_with_wave_prologue(b,
+                                                           sum_p,
+                                                           sumsq_p,
+                                                           lds_mean,
+                                                           lds_m2,
+                                                           tid,
+                                                           BS,
+                                                           ROCKE_REDUCE_SUM,
+                                                           ROCKE_REDUCE_SUM,
+                                                           spec->wave_size,
+                                                           &total_sum,
+                                                           &total_sumsq);
         }
         else
         {
-            rocke_block_lds_reduce_pair(b, sum_p, sumsq_p, lds_mean, lds_m2, tid, BS,
-                                         ROCKE_REDUCE_SUM, ROCKE_REDUCE_SUM,
-                                         &total_sum, &total_sumsq);
+            rocke_block_lds_reduce_pair(b,
+                                        sum_p,
+                                        sumsq_p,
+                                        lds_mean,
+                                        lds_m2,
+                                        tid,
+                                        BS,
+                                        ROCKE_REDUCE_SUM,
+                                        ROCKE_REDUCE_SUM,
+                                        &total_sum,
+                                        &total_sumsq);
         }
         rocke_value_t* one_f32 = rocke_b_const_f32(b, 1.0);
         rocke_value_t* cols_f32 = rocke_b_sitofp_f32(b, cols);
@@ -616,9 +677,18 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
 
         if(spec->fast_reduce)
         {
-            rocke_welford_block_reduce_stable_wave_prologue(
-                b, mean_p, m2_p, count_p, lds_mean, lds_m2, lds_count, tid, BS, spec->wave_size,
-                &mean, &var);
+            rocke_welford_block_reduce_stable_wave_prologue(b,
+                                                            mean_p,
+                                                            m2_p,
+                                                            count_p,
+                                                            lds_mean,
+                                                            lds_m2,
+                                                            lds_count,
+                                                            tid,
+                                                            BS,
+                                                            spec->wave_size,
+                                                            &mean,
+                                                            &var);
         }
         else
         {
@@ -632,8 +702,8 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
     {
         rocke_if_t iff = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
         rocke_b_region_enter(b, iff.then_region);
-        rocke_b_store_scalar_from_f32(b, Mean, row, mean, spec->dtype);
-        rocke_b_store_scalar_from_f32(b, InvStd, row, inv_std, spec->dtype);
+        ln_store_stat(b, spec, Mean, row, mean);
+        ln_store_stat(b, spec, InvStd, row, inv_std);
         rocke_b_region_leave(b);
     }
 
@@ -653,8 +723,8 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
 
     for(tc = 0; tc < VEC; ++tc)
     {
-        rocke_value_t* idx_col = rocke_b_add(
-            b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
+        rocke_value_t* idx_col
+            = rocke_b_add(b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
         rocke_value_t* valid = rocke_b_cmp_lt(b, idx_col, cols);
         rocke_if_t iff = rocke_b_scf_if(b, valid);
         rocke_b_region_enter(b, iff.then_region);
@@ -805,8 +875,10 @@ rocke_kernel_def_t* rocke_build_layernorm2d(rocke_ir_builder_t* b,
         opts.noalias_set = true;
         opts.writeonly = true;
         opts.writeonly_set = true;
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
+        Mean = rocke_b_param(
+            b, "Mean", rocke_ptr_type(b, ln_stats_ir_type(spec, io_ty), "global"), &opts);
+        InvStd = rocke_b_param(
+            b, "InvStd", rocke_ptr_type(b, ln_stats_ir_type(spec, io_ty), "global"), &opts);
     }
 
     /* M = b.param("M", I32); _ = b.param("N", I32); eps = b.param("eps", F32) */
@@ -878,8 +950,16 @@ rocke_kernel_def_t* rocke_build_layernorm2d(rocke_ir_builder_t* b,
          *     sum_p, sumsq_p, elems, lds_mean, lds_m2, tid, block_size=BS) */
         if(spec->fast_reduce)
         {
-            rocke_welford_block_reduce_wave_prologue(b, p1.sum_p, p1.sumsq_p, elems, lds_mean,
-                                                     lds_m2, tid, BS, spec->wave_size, &mean,
+            rocke_welford_block_reduce_wave_prologue(b,
+                                                     p1.sum_p,
+                                                     p1.sumsq_p,
+                                                     elems,
+                                                     lds_mean,
+                                                     lds_m2,
+                                                     tid,
+                                                     BS,
+                                                     spec->wave_size,
+                                                     &mean,
                                                      &var);
         }
         else
@@ -937,14 +1017,14 @@ rocke_kernel_def_t* rocke_build_layernorm2d(rocke_ir_builder_t* b,
 
     /* if save_mean_invstd:
      *     with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-     *         store_scalar_from_f32(b, Mean,   row, mean,    dtype)
-     *         store_scalar_from_f32(b, InvStd, row, inv_std, dtype) */
+     *         _store_stat(b, Mean,   row, mean,    spec)
+     *         _store_stat(b, InvStd, row, inv_std, spec) */
     if(spec->save_mean_invstd)
     {
         rocke_if_t iff = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
         rocke_b_region_enter(b, iff.then_region);
-        rocke_b_store_scalar_from_f32(b, Mean, row, mean, spec->dtype);
-        rocke_b_store_scalar_from_f32(b, InvStd, row, inv_std, spec->dtype);
+        ln_store_stat(b, spec, Mean, row, mean);
+        ln_store_stat(b, spec, InvStd, row, inv_std);
         rocke_b_region_leave(b);
     }
 
@@ -1020,7 +1100,7 @@ rocke_status_t rocke_layernorm2d_grid(int m, const rocke_layernorm2d_spec_t* spe
 
 /* layernorm2d_signature(spec):
  *   SignatureBuilder().ptr("X",dt).ptr("Gamma",dt).ptr("Beta",dt).ptr("Y",dt)
- *   [.ptr("Mean",dt).ptr("InvStd",dt)]
+ *   [.ptr("Mean",stats_dt).ptr("InvStd",stats_dt)]
  *   .scalar("M","i32").scalar("N","i32").scalar("eps","f32").build() */
 rocke_status_t rocke_layernorm2d_signature(rocke_signature_builder_t* sb,
                                            const rocke_layernorm2d_spec_t* spec,
@@ -1037,8 +1117,9 @@ rocke_status_t rocke_layernorm2d_signature(rocke_signature_builder_t* sb,
     rocke_signature_builder_ptr(sb, "Y", spec->dtype, NULL);
     if(spec->save_mean_invstd)
     {
-        rocke_signature_builder_ptr(sb, "Mean", spec->dtype, NULL);
-        rocke_signature_builder_ptr(sb, "InvStd", spec->dtype, NULL);
+        const char* stats_dtype = ln_stats_is_f32(spec) ? "f32" : spec->dtype;
+        rocke_signature_builder_ptr(sb, "Mean", stats_dtype, NULL);
+        rocke_signature_builder_ptr(sb, "InvStd", stats_dtype, NULL);
     }
     rocke_signature_builder_scalar(sb, "M", "i32");
     rocke_signature_builder_scalar(sb, "N", "i32");

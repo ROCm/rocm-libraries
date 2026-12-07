@@ -63,6 +63,8 @@ typedef struct rocke_layernorm2d_spec
     bool dynamic; /* default false; AOT-generic variant */
     bool fast_reduce; /* default false; wave-shuffle Welford */
     bool cheap_reduce; /* default false; MIOpen-style naive E[X^2]-E[X]^2 */
+    const char*
+        stats_dtype; /* default "io" ("io"|"f32"); Mean/InvStd dtype, needs save_mean_invstd */
     const char* name; /* default "rocke_layernorm2d_fwd"  */
 } rocke_layernorm2d_spec_t;
 

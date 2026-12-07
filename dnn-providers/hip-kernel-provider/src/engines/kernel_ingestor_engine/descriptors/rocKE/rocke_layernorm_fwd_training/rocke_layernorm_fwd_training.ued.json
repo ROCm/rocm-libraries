@@ -1,0 +1,21 @@
+{
+  "version": "1.0",
+  "id": "05e71b07-727e-557f-9369-5de7be992a0e",
+  "name": "hipkernel:RockeLayernormFwdTraining",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.rocke_layernorm_fwd_training.graph_match"
+  },
+  "metadata": "c3138f8a-8734-55c8-8e11-3b49f79b12a0",
+  "sort_kernel_catalog": {
+    "default": [
+      "1ce31532-ac71-5782-95f0-9bd5ffc2d517"
+    ]
+  },
+  "knobs": [
+    "block_threads",
+    "vec",
+    "fast_reduce",
+    "cheap_reduce"
+  ]
+}

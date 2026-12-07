@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "1ce31532-ac71-5782-95f0-9bd5ffc2d517",
+  "name": "RockeLayernormFwdTraining selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.rocke_layernorm_fwd_training.score"
+  }
+}
