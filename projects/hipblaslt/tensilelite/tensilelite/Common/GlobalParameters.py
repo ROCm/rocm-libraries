@@ -298,6 +298,9 @@ globalParameters["DumpTensors"] = (
 globalParameters["ClientExecutionLockPath"] = (
     None  # Path for a file lock to ensure only one client is executed at once.  filelock module is required if this is enabled.
 )
+globalParameters["ClientTimeout"] = (
+    0  # Seconds a single-GPU client run may take before it is killed and its run counted as failed. 0 = no limit.
+)
 globalParameters["LibraryUpdateFile"] = (
     ""  # File name for writing indices and speeds suitable for updating an existing library logic file
 )
