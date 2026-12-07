@@ -764,8 +764,8 @@ def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowId, rowOf
 
   The LDS image keeps the row-major subtile shape: in each 16-row tile, rows 0-7
   take the tile's 16 B-per-lane plane in MFMA lane order and rows 8-15 take its
-  8 B-per-lane plane (the upper half of those lanes re-reads the lower half's
-  bytes, which LR never looks at).  The SRD starts at the workgroup's 256-row
+  8 B-per-lane plane, which the lower half of the lanes covers; the upper half's
+  offset is BufferOOB so the read is dropped.  The SRD starts at the workgroup's 256-row
   block, so the row a lane fills, R, includes the tile's row within that block:
 
       tile = R / 16, plane = (R / 8) % 2, block = R / 256
@@ -795,8 +795,14 @@ def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowId, rowOf
   module.add(SMulI32(dst=sgpr(sBlk), src0=sgpr(strideRef), src1=C0C1_BLOCK_BYTES // C0C1_BLOCK_K,
                      comment="%s: bytes per %u-row block = K * %u" % (tc, C0C1_BLOCK_ROWS, C0C1_BLOCK_BYTES // C0C1_BLOCK_K)))
 
-  v = writer.vgprPool.checkOut(7, tag="_grComputeOffsetsC0C1_v")
-  row, cur, tt, plane, c0, c1, scratch = range(v, v + 7)
+  v = writer.vgprPool.checkOut(9, tag="_grComputeOffsetsC0C1_v")
+  row, cur, tt, plane, c0, c1, scratch, upper, oob = range(v, v + 9)
+  laneSGPRCount = writer.states.laneSGPRCount
+  liveMask = writer.sgprPool.checkOutAligned(laneSGPRCount, laneSGPRCount,
+                                             "_grComputeOffsetsC0C1_mask", False)
+  module.add(VMovB32(dst=vgpr(oob), src="BufferOOB", comment="%s: offset the buffer bound rejects" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(upper), shiftHex=hex((wavesize // 2).bit_length() - 1), src=vgpr(laneId),
+                             comment="%s: upper half of the wave" % tc))
   module.add(VAddU32(dst=vgpr(row), src0=vgpr(rowOffset), src1=vgpr(rowId), comment="%s: row in tile" % tc))
   module.add(VAddU32(dst=vgpr(row), src0=sgpr(sRow), src1=vgpr(row), comment="%s: row in block" % tc))
   # Lane terms of the two planes, shared by every load.
@@ -834,7 +840,13 @@ def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowId, rowOf
                                  comment="%s: block" % tc))
       module.add(VMulLOU32(dst=vgpr(scratch), src0=sgpr(sBlk), src1=vgpr(scratch), comment="%s: block bytes" % tc))
       module.add(VAddU32(dst=vgpr(dst), src0=vgpr(dst), src1=vgpr(scratch), comment="%s: GR offset" % tc))
+      # The 8 B plane is the lower half's; drop the upper half's re-read.
+      module.add(VAndB32(dst=vgpr(scratch), src0=vgpr(plane), src1=vgpr(upper), comment="%s: redundant lane" % tc))
+      module.add(VCmpLtI32(dst=sgpr(liveMask, laneSGPRCount), src0=vgpr(scratch), src1=1, comment=""))
+      module.add(VCndMaskB32(dst=vgpr(dst), src0=vgpr(oob), src1=vgpr(dst), src2=sgpr(liveMask, laneSGPRCount),
+                             comment="%s: redundant lanes -> BufferOOB" % tc))
 
+  writer.sgprPool.checkIn(liveMask)
   writer.vgprPool.checkIn(v)
   writer.sgprPool.checkIn(sTmp)
 
@@ -844,8 +856,9 @@ def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset
 
   An MFMA tile's 128 K of a row is 96 B: 6 chunks of 16 B.  A 64-lane DTL load
   fills one 1 KB block of the LDS image; lanes 0-47 load rows 0-7 of it as
-  packed 96 B rows (lane = 6 * row + slot), and lanes 48-63 re-read lanes 0-15's
-  bytes into the block's unread 256 B tail.  The second block of a tile (rows
+  packed 96 B rows (lane = 6 * row + slot).  Lanes 48-63 would land in the
+  block's unread 256 B tail, so their offset is BufferOOB and the read is
+  dropped (the range check ignores soffset).  The second block of a tile (rows
   8-15) is rotated by 48 B, slot s holding chunk (s + 3) % 6, so a lane's 24 B
   operand stays contiguous and the reads of rows r and r + 8 land on different
   banks.
@@ -865,9 +878,15 @@ def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset
   rowStep = int(math.ceil(tileInfo.numGRPerSubtile * tileInfo.loadRatioGR * rowsPerTile))
   assert rowStep % rowsPerTile == 0, "fp6 subtile rows must step whole tiles to keep the rotation"
 
-  v = writer.vgprPool.checkOut(4, tag="_grComputeOffsetsFp6Rows_v")
-  row, col, cur, tmp = range(v, v + 4)
+  v = writer.vgprPool.checkOut(5, tag="_grComputeOffsetsFp6Rows_v")
+  row, col, cur, tmp, oob = range(v, v + 5)
+  laneSGPRCount = writer.states.laneSGPRCount
+  liveMask = writer.sgprPool.checkOutAligned(laneSGPRCount, laneSGPRCount,
+                                             "_grComputeOffsetsFp6Rows_mask", False)
   module.addComment0("%s: fp6 packed-row GR offsets" % tc)
+  module.add(VMovB32(dst=vgpr(oob), src="BufferOOB", comment="%s: offset the buffer bound rejects" % tc))
+  module.add(VCmpLtI32(dst=sgpr(liveMask, laneSGPRCount), src0=vgpr(laneId), src1=rowsPerLoad * chunksPerRow,
+                       comment="%s: lanes holding a row chunk" % tc))
   # lane % 48: lanes 48-63 are the top quarter (lane / 16 == 3)
   module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(4), src=vgpr(laneId), comment="%s: lane / 16" % tc))
   module.add(VLShiftRightB32(dst=vgpr(cur), shiftHex=hex(1), src=vgpr(tmp), comment=""))
@@ -898,6 +917,9 @@ def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset
     module.add(VMulLOU32(dst=vgpr(out), src0=sgpr(strideRef), src1=vgpr(cur), comment="%s: row * stride" % tc))
     _emitFp6GlobalBytes(module, out, out, "%s: row*stride" % tc)
     module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: GR offset" % tc))
+    module.add(VCndMaskB32(dst=vgpr(out), src0=vgpr(oob), src1=vgpr(out), src2=sgpr(liveMask, laneSGPRCount),
+                           comment="%s: tail lanes -> BufferOOB" % tc))
+  writer.sgprPool.checkIn(liveMask)
   writer.vgprPool.checkIn(v)
 
 
