@@ -44,7 +44,7 @@ from rocisa.enum import InstType, SelectBit, CacheScope, HighBitSel, TemporalHin
 from rocisa.macro import MacroVMagicDiv, PseudoRandomGenerator
 from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   BufferLoadB16, BufferLoadU16, BufferLoadB64, BufferLoadB96, BufferLoadD16B16, BufferLoadD16HIB16, BufferLoadD16HIU8, \
-  BufferLoadD16U8, BufferStoreB128, BufferStoreB16, BufferStoreB32, BufferStoreB64, \
+  BufferLoadD16U8, BufferStoreB128, BufferStoreB16, BufferStoreB32, BufferStoreB64, BufferStoreB96, \
   BufferStoreB8, BufferStoreD16HIB16, CommonInstruction, DSBPermuteB32, DSLoadB128, \
   DSLoadB16, DSLoadB32, DSLoadB64, DSLoadU16, DSStoreB128, DSStoreB16, DSStoreB32, \
   DSStoreB64, DSStoreB8, DSStoreInstruction, FlatLoadB128, FlatLoadB32, FlatLoadB64, \
@@ -71,7 +71,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   VPermB32, VPrngB32, VReadfirstlaneB32, VReadlaneB32, VWritelaneB32, VSubF32, VSubI32, VSubU32, VXorB32, GlobalLoadTR8B64, GlobalLoadTR16B128, \
   GlobalLoadB32, GlobalLoadB64, GlobalLoadB96, GlobalLoadB128, GlobalLoadD16B16, GlobalLoadD16HIB16, \
   GlobalLoadD16U8, GlobalLoadD16HIU8, \
-  GlobalStoreB8, GlobalStoreB16, GlobalStoreB32, GlobalStoreB64, GlobalStoreB128, GlobalStoreD16HIB16
+  GlobalStoreB8, GlobalStoreB16, GlobalStoreB32, GlobalStoreB64, GlobalStoreB96, GlobalStoreB128, GlobalStoreD16HIB16
 
 from .Component import Component, TensorDataMover, GL2Prefetch
 from .Components.TensorDataMover import TensorDataMoverLoad
@@ -23031,17 +23031,22 @@ class KernelWriterAssembly(KernelWriter):
       elif bps==8:
         module.add(BufferStoreB64(src=vgpr(srcVgpr, rpv), vaddr=addr0, \
                                   saddr=addr1, soffset=tmpSgpr, mubuf=mubuf, comment=comment))
+      elif bps==12:
+        module.add(BufferStoreB96(src=vgpr(srcVgpr, rpv), vaddr=addr0, \
+                                  saddr=addr1, soffset=tmpSgpr, mubuf=mubuf, comment=comment))
       elif bps==16:
         module.add(BufferStoreB128(src=vgpr(srcVgpr, rpv), vaddr=addr0, \
                                    saddr=addr1, soffset=tmpSgpr, mubuf=mubuf, comment=comment))
 
-      elif bps >= 32 and bps % 32 == 0:
-        # split into several dwordx4 loads. Offset the next by +0.5 bps
-        rounds = bps // 16
+      elif bps == 24 or (bps >= 32 and bps % 32 == 0):
+        # split into several b128 stores (two b96 stores for bps == 24).
+        # Offset the next by +shiftByte
+        StoreInst = BufferStoreB96 if bps == 24 else BufferStoreB128
+        rounds = 2 if bps == 24 else bps // 16
         shiftByte = bps // rounds
         shiftRpv = rpv // rounds
-        module.add(BufferStoreB128(src=vgpr(srcVgpr, shiftRpv), vaddr=addr0, \
-                                  saddr=addr1, soffset=tmpSgpr, mubuf=mubuf, comment=comment))
+        module.add(StoreInst(src=vgpr(srcVgpr, shiftRpv), vaddr=addr0, \
+                             saddr=addr1, soffset=tmpSgpr, mubuf=mubuf, comment=comment))
         for i in range(1, rounds):
           offset2 = offset+shiftByte*i
           if offset2 >= 4096:
@@ -23049,10 +23054,10 @@ class KernelWriterAssembly(KernelWriter):
             offset2 = 0
           mubuf2 = MUBUFModifiers(offen=True, offset12=offset2, glc=glc, slc=slc, dlc=dlc, nt=nt, isStore=True, scope=scope, th=th, nv=nv)
           vgprOff = _vgprOffset(srcVgpr, int(shiftRpv * i))
-          module.add(BufferStoreB128(src=vgpr(vgprOff, shiftRpv), vaddr=addr0, \
+          module.add(StoreInst(src=vgpr(vgprOff, shiftRpv), vaddr=addr0, \
                 saddr=addr1, soffset=tmpSgpr, mubuf=mubuf2, comment=comment))
       else:
-        assert 0, "bad bps"
+        assert 0, "bad bps %s" % bps
 
     if useBuffer:
       mubuf = MUBUFModifiers(offen=True, offset12=offset, glc=glc, slc=slc, dlc=dlc, nt=nt, isStore=True, scope=scope, th=th, nv=nv)
@@ -23060,7 +23065,7 @@ class KernelWriterAssembly(KernelWriter):
         assert offset < 4096, "sgpr offset provided with large const offset"
       # buffer_load offset field is 12-bit.
       # if offset >= 4096, use soffset instead
-      maxShift = max(bps - 16, 0) #if bps = 32 or bps = 64
+      maxShift = 12 if bps == 24 else max(bps - 16, 0) # largest split-store offset (bps = 24, 32 or 64)
       if (offset + maxShift) >= 4096:
         with self.allocTmpSgpr(1, tag="chooseGlobalWrite_tmpSgprInfo") as tmpSgprInfo:
           tmpSgpr = sgpr(tmpSgprInfo.idx)
@@ -23086,20 +23091,23 @@ class KernelWriterAssembly(KernelWriter):
         module.add(GlobalStoreB32(vaddr=addr0, src=vgpr(srcVgpr, rpv), saddr=saddr_off, modifier=modifier, comment=comment))
       elif bps==8:
         module.add(GlobalStoreB64(vaddr=addr0, src=vgpr(srcVgpr, rpv), saddr=saddr_off, modifier=modifier, comment=comment))
+      elif bps==12:
+        module.add(GlobalStoreB96(vaddr=addr0, src=vgpr(srcVgpr, rpv), saddr=saddr_off, modifier=modifier, comment=comment))
       elif bps==16:
         module.add(GlobalStoreB128(vaddr=addr0, src=vgpr(srcVgpr, rpv), saddr=saddr_off, modifier=modifier, comment=comment))
-      elif bps >= 32 and bps % 16 == 0:
-        # split into multiple dwordx4 stores using GLOBALModifiers offset
-        rounds = int(bps // 16)
-        shiftByte = 16
+      elif bps == 24 or (bps >= 32 and bps % 16 == 0):
+        # split into multiple b128 stores (two b96 stores for bps == 24) using GLOBALModifiers offset
+        StoreInst = GlobalStoreB96 if bps == 24 else GlobalStoreB128
+        shiftByte = 12 if bps == 24 else 16
+        rounds = int(bps // shiftByte)
         shiftRpv = rpv // rounds
-        module.add(GlobalStoreB128(vaddr=addr0, src=vgpr(srcVgpr, shiftRpv), saddr=saddr_off, modifier=modifier, comment=comment))
+        module.add(StoreInst(vaddr=addr0, src=vgpr(srcVgpr, shiftRpv), saddr=saddr_off, modifier=modifier, comment=comment))
         for i in range(1, rounds):
           modifierN = GLOBALModifiers(offset=shiftByte*i, glc=glc, slc=slc, dlc=False, scope=CacheScope.SCOPE_NONE, lds=False, isStore=True)
           vgprOff = _vgprOffset(srcVgpr, int(shiftRpv * i))
-          module.add(GlobalStoreB128(vaddr=addr0, src=vgpr(vgprOff, shiftRpv), saddr=saddr_off, modifier=modifierN, comment=comment))
+          module.add(StoreInst(vaddr=addr0, src=vgpr(vgprOff, shiftRpv), saddr=saddr_off, modifier=modifierN, comment=comment))
       else:
-         assert 0, "bad bps"
+         assert 0, "bad bps %s" % bps
 
     return module
 
