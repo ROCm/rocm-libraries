@@ -734,3 +734,131 @@ def test_unrecorded_arch_added_only_on_fail(xl, tmp_path):
     assert entry(ledger, 1)["status"] == "OPEN"
     assert [a["arch"] for a in entry(ledger, 1)["arches"]] == ["gfx942", "gfx950"]
     assert entry(ledger, 1)["arches"][1]["state"] == "OPEN"
+
+
+def test_pipe_escaping_in_ledger_and_known_blackbox(xl, tmp_path):
+    ledger = tmp_path / "ledger.json"
+    assert (
+        xl.main(
+            [
+                "add",
+                str(ledger),
+                "--title",
+                "bad | pipe",
+                "--severity",
+                "High",
+                "--reachable",
+                "yes",
+                "--lane",
+                "WB_HKP",
+                "--test",
+                "Issue_WB_HKP_01_pipe",
+                "--arch",
+                "gfx942",
+                "--head",
+                H1,
+                "--known-ref",
+                "ref|1",
+            ]
+        )
+        == 0
+    )
+    md = (tmp_path / "LEDGER.md").read_text(encoding="utf-8")
+    assert "bad \\| pipe" in md
+    assert "ref\\|1" in md
+
+    kb = tmp_path / "known-blackbox.md"
+    assert xl.main(["render", str(ledger), "--known-blackbox", str(kb)]) == 0
+    kb_text = kb.read_text(encoding="utf-8")
+    assert "bad \\| pipe" in kb_text
+    assert "ref\\|1" in kb_text
+
+
+def test_run_id_and_set_triage_validation_errors(xl, tmp_path, capsys):
+    assert xl.main(["run-id", str(tmp_path), "--head", "not-hex"]) == 1
+    assert "bad commit id" in capsys.readouterr().err
+
+    assert xl.main(["run-id", str(tmp_path), "--head", H1, "--date", "not-a-date"]) == 1
+    assert "bad date" in capsys.readouterr().err
+
+    ledger = tmp_path / "ledger.json"
+    add_entry(xl, ledger)
+    capsys.readouterr()
+
+    assert (
+        xl.main(
+            [
+                "update",
+                str(ledger),
+                "--set-triage",
+                "XT-001",
+                "--introduced",
+                H1[:12],
+            ]
+        )
+        == 1
+    )
+    assert "--set-triage requires --introduced and --window" in capsys.readouterr().err
+
+    assert (
+        xl.main(
+            [
+                "update",
+                str(ledger),
+                "--set-triage",
+                "XT-999",
+                "--introduced",
+                H1[:12],
+                "--window",
+                "inside",
+            ]
+        )
+        == 1
+    )
+    assert "entry 'XT-999' not found" in capsys.readouterr().err
+
+
+def test_runs_append_validation_errors(xl, tmp_path, capsys):
+    runs = tmp_path / "RUNS.tsv"
+    runs.write_text("bad\theader\n", encoding="utf-8")
+    assert (
+        xl.main(
+            [
+                "runs-append",
+                str(runs),
+                "--run",
+                "r1",
+                "--head",
+                H1[:12],
+                "--cycles",
+                "1",
+                "--lanes-worked",
+                "1",
+                "--findings",
+                "0",
+            ]
+        )
+        == 1
+    )
+    assert "RUNS.tsv: header" in capsys.readouterr().err
+
+    runs_ok = tmp_path / "RUNS_ok.tsv"
+    for flag, val in (("--run", "bad\trun"), ("--since", "bad\nval")):
+        argv = [
+            "runs-append",
+            str(runs_ok),
+            "--run",
+            val if flag == "--run" else "r1",
+            "--head",
+            H1[:12],
+            "--cycles",
+            "1",
+            "--lanes-worked",
+            "1",
+            "--findings",
+            "0",
+        ]
+        if flag != "--run":
+            argv += [flag, val]
+        assert xl.main(argv) == 1
+        assert "RUNS.tsv row contains tab or newline" in capsys.readouterr().err

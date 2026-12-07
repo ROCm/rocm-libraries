@@ -756,3 +756,94 @@ def test_build_lane_caps_jobs(tmp_path, stub_bin, extra, jobs):
         assert jobs in building
     else:
         assert "--parallel" not in building
+
+
+@pytest.mark.parametrize("rc", [2, 3, 4, 5])
+def test_run_tests_pytest_exit_codes_2_to_5_are_error(tmp_path, rc):
+    build = tmp_path / "build"
+    lane = build / "P3"
+    lane.mkdir(parents=True)
+    (lane / "test_stub.py").write_text("def test_one():\n    pass\n", encoding="utf-8")
+    stub_py = tmp_path / "stub_python"
+    stub_py.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ " $* " == *" --collect-only "* ]]; then\n'
+        '    echo "test_stub.py::test_one"\n'
+        "    exit 0\n"
+        "fi\n"
+        f"exit {rc}\n",
+        encoding="utf-8",
+    )
+    stub_py.chmod(0o755)
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(
+        build_argv(build, out, tmp_path / "install"),
+        env={"HARNESS_PYTHON": str(stub_py)},
+    )
+    assert r.returncode == 0, r.stderr
+    assert outcome_rows(out)[0]["outcome"] == "ERROR"
+
+
+def test_run_tests_pytest_no_rocm_device_is_error(tmp_path):
+    build = tmp_path / "build"
+    lane = build / "P4"
+    lane.mkdir(parents=True)
+    (lane / "test_nodev.py").write_text(
+        "def test_no_rocm():\n"
+        '    raise RuntimeError("no ROCm-capable device is detected")\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(
+        build_argv(build, out, tmp_path / "install"),
+        env={"HARNESS_PYTHON": sys.executable},
+    )
+    assert r.returncode == 0, r.stderr
+    assert outcome_rows(out)[0]["outcome"] == "ERROR"
+
+
+def test_run_tests_negation_only_filter_and_invalid_timeout(tmp_path):
+    build = tmp_path / "build"
+    make_gtest_lane(build, "L1", "probe", ["Alpha.One", "Alpha.Two", "Beta.DeviceOne"])
+    install = tmp_path / "install"
+    install.mkdir()
+
+    out1 = tmp_path / "out1"
+    r1 = run(build_argv(build, out1, install, "--filter", "L1/-Alpha.*"))
+    assert r1.returncode == 0, r1.stderr
+    assert [row["test"] for row in outcome_rows(out1)] == ["L1/Beta.DeviceOne"]
+
+    out2 = tmp_path / "out2"
+    r2 = run(build_argv(build, out2, install, "--filter", "L1/-*"))
+    assert r2.returncode == 1
+    assert "no test selected" in r2.stderr
+
+    out3 = tmp_path / "out3"
+    r3 = run(build_argv(build, out3, install, "--timeout", "abc"))
+    assert r3.returncode == 2
+    assert "--timeout wants whole seconds" in r3.stderr
+
+
+def test_build_lane_missing_lane_and_missing_install(tmp_path, stub_bin):
+    build = tmp_path / "build"
+    install = tmp_path / "install"
+    install.mkdir()
+
+    r1 = run(
+        [BUILD_LANE, tmp_path / "no-such-lane", install, build],
+        env=build_env(stub_bin, tmp_path),
+    )
+    assert r1.returncode == 1
+    assert "lane directory not found" in r1.stderr
+
+    lane = tmp_path / "lanes" / "L1"
+    lane.mkdir(parents=True)
+    (lane / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
+    r2 = run(
+        [BUILD_LANE, lane, tmp_path / "no-such-install", build],
+        env=build_env(stub_bin, tmp_path),
+    )
+    assert r2.returncode == 1
+    assert "install prefix not found" in r2.stderr

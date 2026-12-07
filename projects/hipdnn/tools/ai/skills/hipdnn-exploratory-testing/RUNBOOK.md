@@ -185,9 +185,9 @@ Present `<run-dir>/c<N>/REPORT.md` ([report.md](report.md)), including any unres
 
 - **Continue:** Advance to `awaiting-envelope` for cycle `N+1` (step 3).
 - **Expand:** Patch slots/runners/time via `xt_run.py init --update` or add lanes via `xt_run.py add-lane <run-dir> <lane> --briefs <briefs>`. For each newly added runner, run `xt_runner.py describe <run-dir> <runner> --record` (and obtain cycle envelope approval when `approval: per-cycle`) before `prepare` and `smoke`.
-- **Stop:** Append the run summary and close:
+- **Stop:** Append the run summary (passing optional `<since>` and `<window-start>` from `run.json` when scoped) and close:
 
 ```bash
-xt_ledger.py runs-append <evidence>/RUNS.tsv --run <run-id> --head <head> --cycles <N> --lanes-worked <count> --findings <count>
+xt_ledger.py runs-append <evidence>/RUNS.tsv --run <run-id> --head <head> [--since <since>] [--window-start <window-start>] --cycles <N> --lanes-worked <count> --findings <count>
 xt_run.py set-status <run-dir> --phase closed --cycle <N>
 ```

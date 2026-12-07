@@ -4,8 +4,8 @@
 #pragma once
 
 // harness::ProbeTally: what a probe's configs amounted to in this process.
-// A `probe:<name>` coverage cell on an arch needs at least one config of the probe executed on that
-// arch. A probe that loops over configs counts each one here and ends with
+// Checking off a probe's COVERAGE.md checklist item on an arch needs at least one config of the
+// probe executed on that arch. A probe that loops over configs counts each one here and ends with
 // HARNESS_REPORT_PROBE_TALLY(tally): it prints one summary line and, when no config executed (every
 // one declined, had no engine, or was not run after a device fault), ends the test with GTEST_SKIP
 // and that summary, so the outcome is SKIP with a reason, never a PASS. A fault already reported

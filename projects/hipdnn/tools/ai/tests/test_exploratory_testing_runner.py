@@ -898,3 +898,156 @@ def test_tab_separated_runner_output_in_parse_submit_and_reconcile(
     cap = capsys.readouterr()
     assert "unlisted: job-2\n" in cap.out
     assert f"unfetched: job-1 lanes=WB_HKP out={out}" in cap.out
+
+
+def test_context_validation_errors(xr, tmp_path, capsys):
+    run = tmp_path / "run"
+    write_run_json(
+        run,
+        {
+            "alpha": [str(tmp_path / "missing-runner")],
+            "empty": [],
+        },
+    )
+    capsys.readouterr()
+
+    assert xr.main(["describe", str(run), "nope"]) == 1
+    assert "is not registered in run.json" in capsys.readouterr().err
+
+    assert xr.main(["describe", str(run), "empty"]) == 1
+    assert "has invalid argv in run.json" in capsys.readouterr().err
+
+    assert xr.main(["describe", str(run), "alpha"]) == 1
+    assert "cannot run" in capsys.readouterr().err
+
+
+EMPTY_SUBMIT_RUNNER = f"""#!{sys.executable}
+import sys
+
+if sys.argv[1] == "submit":
+    print("   ")
+else:
+    sys.exit(2)
+"""
+
+
+def test_submit_validation_errors(xr, tmp_path, fake, capsys):
+    run = make_run(tmp_path, fake)
+    capsys.readouterr()
+    assert (
+        xr.main(
+            [
+                "submit",
+                str(run),
+                "alpha",
+                "--share",
+                "tester",
+                "--",
+                "inst",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 1
+    )
+    assert "want `-- <install-id>" in capsys.readouterr().err
+
+    exe = tmp_path / "empty-submit-runner"
+    exe.write_text(EMPTY_SUBMIT_RUNNER, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    run2 = tmp_path / "run2"
+    write_run_json(run2, {"alpha": [str(exe)]}, approval="none")
+    assert (
+        xr.main(
+            [
+                "submit",
+                str(run2),
+                "alpha",
+                "--share",
+                "tester",
+                "--",
+                "inst",
+                str(tmp_path / "out"),
+                "WB_HKP",
+            ]
+        )
+        == 1
+    )
+    assert "runner printed no job id" in capsys.readouterr().err
+
+
+FAIL_FETCH_RUNNER = f"""#!{sys.executable}
+import sys
+
+cmd = sys.argv[1]
+if cmd == "submit":
+    print("job-failfetch")
+elif cmd == "fetch":
+    print("fetch failed", file=sys.stderr)
+    sys.exit(2)
+else:
+    sys.exit(2)
+"""
+
+
+def test_fetch_failure_and_prepare_without_out(xr, tmp_path, fake, capsys):
+    exe = tmp_path / "fail-fetch-runner"
+    exe.write_text(FAIL_FETCH_RUNNER, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    run_fail = tmp_path / "run-fail"
+    write_run_json(run_fail, {"alpha": [str(exe)]}, approval="none")
+    assert submit(xr, run_fail, out=tmp_path / "out") == 0
+    capsys.readouterr()
+
+    assert xr.main(["fetch", str(run_fail), "alpha", "job-failfetch"]) == 1
+    assert "exited 2" in capsys.readouterr().err
+    assert read_job(run_fail, "job-failfetch")["state"] == "submitted"
+
+    run_prep = make_run(tmp_path, fake, name="run-prep")
+    assert (
+        xr.main(
+            [
+                "prepare",
+                str(run_prep),
+                "alpha",
+                "--share",
+                "tester",
+                HEAD,
+                "default",
+                "--now",
+                NOW,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    prep_job = f"prep-{HEAD[:12]}-default"
+    assert read_job(run_prep, prep_job)["out"] == ""
+    assert xr.main(["fetch", str(run_prep), "alpha", prep_job]) == 0
+    assert read_job(run_prep, prep_job)["state"] == "fetched"
+
+
+FAIL_STATUS_RUNNER = f"""#!{sys.executable}
+import sys
+
+cmd = sys.argv[1]
+if cmd == "submit":
+    print("job-live")
+elif cmd == "status":
+    sys.exit(3)
+else:
+    sys.exit(2)
+"""
+
+
+def test_refresh_live_tolerates_nonzero_status(xr, tmp_path):
+    exe = tmp_path / "fail-status-runner"
+    exe.write_text(FAIL_STATUS_RUNNER, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    run = tmp_path / "run"
+    write_run_json(run, {"alpha": [str(exe)]}, approval="none")
+    assert submit(xr, run, out=tmp_path / "out") == 0
+    assert read_job(run, "job-live")["state"] == "submitted"
+
+    ctx = xr.Context(run, "alpha")
+    assert xr.refresh_live(ctx) == 1
+    assert read_job(run, "job-live")["state"] == "submitted"
