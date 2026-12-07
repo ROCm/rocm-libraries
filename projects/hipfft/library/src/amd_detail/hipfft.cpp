@@ -1111,15 +1111,13 @@ catch(...)
 template <typename MakePlan>
 static hipfftResult create_and_make_plan(hipfftHandle* plan, MakePlan make_plan)
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
+    hipfftHandle_wrapper_t handle;
+    HIPFFT_EXPECT_SUCCESS(handle.alloc_with_err());
     const auto ret = make_plan(handle);
-    if(ret != HIPFFT_SUCCESS)
-    {
-        (void)hipfftDestroy(handle);
-        handle = nullptr;
-    }
-    *plan = handle;
+    if(ret == HIPFFT_SUCCESS)
+        *plan = handle.release();
+    else
+        *plan = nullptr;
     return ret;
 }
 
