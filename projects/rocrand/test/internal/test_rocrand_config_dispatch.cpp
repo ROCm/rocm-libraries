@@ -205,10 +205,9 @@ template<class ConfigProvider>
 __global__
 void least_common_grid_size_kernel(unsigned int* least_common_grid_size, rocrand_ordering order)
 {
-    constexpr auto arch = rocrand_impl::host::get_device_arch();
-    *least_common_grid_size
-        = rocrand_impl::host::get_least_common_grid_size<ConfigProvider, arch>(
-            rocrand_impl::host::is_ordering_dynamic(order));
+    constexpr auto arch     = rocrand_impl::host::get_device_arch();
+    *least_common_grid_size = rocrand_impl::host::get_least_common_grid_size<ConfigProvider, arch>(
+        rocrand_impl::host::is_ordering_dynamic(order));
 }
 
 TEST(rocrand_config_dispatch_tests, default_config_provider)
@@ -319,20 +318,19 @@ TEST(rocrand_config_dispatch_tests, config_selection)
                 return;
             }
 
-            hipLaunchKernelGGL(
-                HIP_KERNEL_NAME(config_selector_kernel<config_provider_t, arch_tag>),
-                config.blocks,
-                config.threads,
-                0,
-                default_stream,
-                d_output);
+            hipLaunchKernelGGL(HIP_KERNEL_NAME(config_selector_kernel<config_provider_t, arch_tag>),
+                               config.blocks,
+                               config.threads,
+                               0,
+                               default_stream,
+                               d_output);
             launched = true;
         });
     if(!launched)
     {
         hipLaunchKernelGGL(
-            HIP_KERNEL_NAME(
-                config_selector_kernel<config_provider_t, rocrand_impl::host::target_arch::unknown>),
+            HIP_KERNEL_NAME(config_selector_kernel<config_provider_t,
+                                                   rocrand_impl::host::target_arch::unknown>),
             config.blocks,
             config.threads,
             0,
