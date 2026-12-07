@@ -719,6 +719,13 @@ hipdnn_frontend::Error
     return {};
 }
 
+/// What `--collect-immediate` measures with.
+hipdnn_bench::ImmediateSettings immediateSettings(const Options& options)
+{
+    return {
+        options.maxIterations, AutotuneConfig{}.windowSize, options.stability, options.timedFloor};
+}
+
 hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
                                         hipdnn_frontend::graph::Graph& graph,
                                         const Options& options,
@@ -794,28 +801,11 @@ hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
         }
         return {};
     };
-    const auto [outcome, quality] = hipdnn_bench::measureImmediate(options.maxIterations,
-                                                                   AutotuneConfig{}.windowSize,
-                                                                   options.stability,
-                                                                   options.timedFloor,
-                                                                   timeDeviceOnly,
-                                                                   timeUnstalled);
-    output["timing_quality"]
-        = quality == hipdnn_frontend::TimingQuality::DEVICE_ONLY ? "device_only" : "unstalled";
-    output["iterations"] = outcome.timings.size();
-    output["converged"] = outcome.converged;
-    if(outcome.benchmarkFailed)
+    if(const auto failure = hipdnn_bench::writeImmediateMeasurement(
+           output, immediateSettings(options), timeDeviceOnly, timeUnstalled))
     {
-        return {hipdnn_frontend::ErrorCode::HIPDNN_BACKEND_ERROR, outcome.errorMessage};
+        return {hipdnn_frontend::ErrorCode::HIPDNN_BACKEND_ERROR, *failure};
     }
-    hipdnn_bench::writeTimingStatistics(output, outcome.timings, options.timedFloor);
-    // `is_valid` means a measurement was obtained, never numerical correctness (RFC 0019 §8.1).
-    output["is_valid"] = true;
-    // RFC 0019 §13.2: one selection has nothing to cross-check against, so record null rather
-    // than omit the field (an absent field may be defaulted to "valid").
-    output["numerically_valid"] = nullptr;
-    output["validation"] = "no_reference: engine-immediate collection times one selection, "
-                           "so there is no second candidate to cross-check it against";
     return {};
 }
 
@@ -862,16 +852,7 @@ int runEngineMode(hipdnnHandle_t handle,
     }
     if(collect)
     {
-        output.update({{"selection_mode", "immediate"},
-                       {"timing_statistic", "robustMeanMs"},
-                       {"robustMeanMs", nullptr},
-                       {"warmup_iterations", 0},
-                       {"iterations", 0},
-                       {"converged", false},
-                       {"max_iterations", options.maxIterations},
-                       {"stability_window", AutotuneConfig{}.windowSize},
-                       {"stability_threshold", options.stability}});
-        hipdnn_bench::writeTimedFloorSettings(output, options.timedFloor);
+        hipdnn_bench::writeImmediateSettings(output, immediateSettings(options));
     }
     // Engine inspection is not part of the consumer Graph API, so use the descriptor directly.
     hipdnn_frontend::EnginePrediction description;

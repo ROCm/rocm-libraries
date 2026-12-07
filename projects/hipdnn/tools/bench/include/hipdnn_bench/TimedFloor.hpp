@@ -8,7 +8,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <numeric>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace hipdnn_bench
@@ -16,80 +17,19 @@ namespace hipdnn_bench
 
 /// A floor on the time an immediate collection spends timing, so a short kernel is not
 /// labelled from the three samples that satisfied the stability window by chance.
-/// `minTimedMs` 0 leaves the stability loop's samples as they are.
-struct TimedFloor
+/// `minTimedMs` 0 leaves the stability loop's samples as they are. The stability loop
+/// measures to it (see runUntilStable).
+using TimedFloor = hipdnn_frontend::autotune::detail::TimedFloor;
+using hipdnn_frontend::autotune::detail::timedTotalMs;
+
+/// What an immediate collection measures with: the stability loop's settings and its floor.
+struct ImmediateSettings
 {
-    double minTimedMs = 0.0;
-    /// Ceiling on all timings of one measurement, so a device that never accumulates
-    /// `minTimedMs` (or reads near zero) cannot keep the loop going forever.
-    int maxTimedIterations = 10000;
+    int maxIterations = 0;
+    int windowSize = 0;
+    float stability = 0.0F;
+    TimedFloor floor;
 };
-
-/// The summed duration of @p timings, the quantity the floor bounds from below.
-inline double timedTotalMs(const std::vector<float>& timings)
-{
-    return std::accumulate(timings.begin(), timings.end(), 0.0, [](double sum, float timing) {
-        return sum + static_cast<double>(timing);
-    });
-}
-
-/// Keeps timing after the stability loop until @p outcome's timings add up to
-/// `floor.minTimedMs` or number `floor.maxTimedIterations`. @p timeOnce and @p stalled are
-/// what the loop measured with, so the extra samples are of the same timing quality.
-///
-/// Does nothing when the floor is 0 or the loop failed or asked for an unstalled restart.
-/// A sample that asks for that restart (the stall could not hold) sets
-/// `outcome.restartUnstalled`, so the caller discards the pass and measures again
-/// unstalled, as it does for the loop; a failed sample sets `outcome.benchmarkFailed`.
-/// `converged` keeps the loop's verdict.
-template <typename TimeOnceFn>
-void extendToTimedFloor(hipdnn_frontend::autotune::TimedRunOutcome& outcome,
-                        const TimedFloor& floor,
-                        bool stalled,
-                        TimeOnceFn&& timeOnce)
-{
-    namespace detail = hipdnn_frontend::autotune::detail;
-    const int slots = floor.maxTimedIterations - static_cast<int>(outcome.timings.size());
-    if(floor.minTimedMs <= 0.0 || outcome.benchmarkFailed || outcome.restartUnstalled || slots <= 0)
-    {
-        return;
-    }
-    // The loop's stalled budget is a fixed 2 for a handful of samples, but the floor can
-    // add up to `slots` more and the Windows HIP runtime reads negative at a steady rate
-    // (see negativeReadingRetryBudget in TimedRunLoop.hpp). A fixed budget would restart a
-    // long stalled floor unstalled, and so label it host-inclusive, almost every time. Scale
-    // the budget with the slots in both passes: a stalled floor still restarts once more of
-    // its readings are negative than it has slots, and attempts stay under twice `slots`.
-    const int retryBudget = detail::negativeReadingRetryBudget(slots, /*stalled=*/false);
-    int extraAttemptsRemaining = retryBudget;
-    double total = timedTotalMs(outcome.timings);
-    while(total < floor.minTimedMs
-          && static_cast<int>(outcome.timings.size()) < floor.maxTimedIterations)
-    {
-        hipdnn_frontend::ExecutionTiming timing;
-        const auto measured = detail::measureOneSample(timeOnce,
-                                                       stalled,
-                                                       static_cast<int>(outcome.timings.size()),
-                                                       extraAttemptsRemaining,
-                                                       timing,
-                                                       outcome.restartReason,
-                                                       outcome.errorMessage);
-        if(measured == detail::MeasureOutcome::RESTART_UNSTALLED)
-        {
-            outcome.restartUnstalled = true;
-            break;
-        }
-        if(measured == detail::MeasureOutcome::FAILED)
-        {
-            outcome.benchmarkFailed = true;
-            break;
-        }
-        outcome.timings.push_back(*timing.elapsedMs);
-        outcome.finalQuality = timing.quality;
-        total += static_cast<double>(*timing.elapsedMs);
-    }
-    outcome.discardedNegativeSamples += retryBudget - extraAttemptsRemaining;
-}
 
 /// One immediate measurement and the timing quality its timings have.
 struct ImmediateMeasurement
@@ -98,24 +38,24 @@ struct ImmediateMeasurement
     hipdnn_frontend::TimingQuality quality = hipdnn_frontend::TimingQuality::DEVICE_ONLY;
 };
 
-/// Immediate collection's measurement: the stability loop, then @p floor with the same
-/// timing function, stalled with @p timeDeviceOnly. A stall that fails, in the loop or in
-/// the floor's extra samples, discards that pass, and the measurement is taken again
-/// unstalled with @p timeUnstalled, floor included, as the runtime re-measures.
+/// Immediate collection's measurement: the stability loop to the settings' floor, stalled
+/// with @p timeDeviceOnly. A stall that fails, in the loop or in the floor's extra samples,
+/// discards that pass, and the measurement is taken again unstalled with @p timeUnstalled,
+/// floor included, as the runtime re-measures.
 template <typename DeviceOnlyFn, typename UnstalledFn>
-ImmediateMeasurement measureImmediate(int maxIterations,
-                                      int windowSize,
-                                      float stability,
-                                      const TimedFloor& floor,
+ImmediateMeasurement measureImmediate(const ImmediateSettings& settings,
                                       DeviceOnlyFn&& timeDeviceOnly,
                                       UnstalledFn&& timeUnstalled)
 {
     const auto measure = [&](bool stalled, auto& timeOnce) {
-        auto measured = hipdnn_frontend::autotune::detail::runUntilStable(
-            maxIterations, windowSize, stability, stalled, timeOnce, [](int, float, float, bool) {
-            });
-        extendToTimedFloor(measured, floor, stalled, timeOnce);
-        return measured;
+        return hipdnn_frontend::autotune::detail::runUntilStable(
+            settings.maxIterations,
+            settings.windowSize,
+            settings.stability,
+            stalled,
+            timeOnce,
+            [](int, float, float, bool) {},
+            settings.floor);
     };
     ImmediateMeasurement result{measure(/*stalled=*/true, timeDeviceOnly)};
     if(result.outcome.restartUnstalled)
@@ -126,14 +66,24 @@ ImmediateMeasurement measureImmediate(int maxIterations,
     return result;
 }
 
-/// The floor an immediate collection line was measured under. Written only for a nonzero
-/// floor, so a collection without one reads as it did before the floor existed.
-inline void writeTimedFloorSettings(nlohmann::json& output, const TimedFloor& floor)
+/// The settings an immediate collection line is measured under, with the measurement's
+/// fields at their unmeasured values. The floor is written only when nonzero, so a
+/// collection without one reads as it did before the floor existed.
+inline void writeImmediateSettings(nlohmann::json& output, const ImmediateSettings& settings)
 {
-    if(floor.minTimedMs > 0.0)
+    output.update({{"selection_mode", "immediate"},
+                   {"timing_statistic", "robustMeanMs"},
+                   {"robustMeanMs", nullptr},
+                   {"warmup_iterations", 0},
+                   {"iterations", 0},
+                   {"converged", false},
+                   {"max_iterations", settings.maxIterations},
+                   {"stability_window", settings.windowSize},
+                   {"stability_threshold", settings.stability}});
+    if(settings.floor.minTimedMs > 0.0)
     {
-        output["min_timed_ms"] = floor.minTimedMs;
-        output["max_timed_iterations"] = floor.maxTimedIterations;
+        output["min_timed_ms"] = settings.floor.minTimedMs;
+        output["max_timed_iterations"] = settings.floor.maxTimedIterations;
     }
 }
 
@@ -151,6 +101,36 @@ inline void writeTimingStatistics(nlohmann::json& output,
     {
         output["timed_total_ms"] = timedTotalMs(timings);
     }
+}
+
+/// Takes the immediate measurement (see measureImmediate) and writes it to @p output: its
+/// timing quality, sample count and convergence, then, unless it failed, its statistics and
+/// `is_valid` true. Returns the failure's message, with no statistics written and `is_valid`
+/// left as it was.
+template <typename DeviceOnlyFn, typename UnstalledFn>
+std::optional<std::string> writeImmediateMeasurement(nlohmann::json& output,
+                                                     const ImmediateSettings& settings,
+                                                     DeviceOnlyFn&& timeDeviceOnly,
+                                                     UnstalledFn&& timeUnstalled)
+{
+    const auto [outcome, quality] = measureImmediate(settings, timeDeviceOnly, timeUnstalled);
+    output["timing_quality"]
+        = quality == hipdnn_frontend::TimingQuality::DEVICE_ONLY ? "device_only" : "unstalled";
+    output["iterations"] = outcome.timings.size();
+    output["converged"] = outcome.converged;
+    if(outcome.benchmarkFailed)
+    {
+        return outcome.errorMessage;
+    }
+    writeTimingStatistics(output, outcome.timings, settings.floor);
+    // `is_valid` means a measurement was obtained, never numerical correctness (RFC 0019 §8.1).
+    output["is_valid"] = true;
+    // RFC 0019 §13.2: one selection has nothing to cross-check against, so record null rather
+    // than omit the field (an absent field may be defaulted to "valid").
+    output["numerically_valid"] = nullptr;
+    output["validation"] = "no_reference: engine-immediate collection times one selection, "
+                           "so there is no second candidate to cross-check it against";
+    return std::nullopt;
 }
 
 } // namespace hipdnn_bench
