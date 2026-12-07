@@ -102,14 +102,23 @@ _LABEL_SEGMENT16 = re.compile(r"(?<=_)[A-Za-z0-9]{16}(?=_|$)")
 
 def canonicalLabels(text):
     """`text` with every 16-character segment of a label name renamed by first appearance.
-    rocisa ends a unique label with 16 random letters and digits; `canonicalize_asm` renames
-    only the upper-case ones."""
+    StinkyTofu's cluster barrier pass ends the labels it makes with 16 random letters, of both
+    cases, and digits."""
     mapping = {}
 
     def segment(match):
         return mapping.setdefault(match.group(0), "RND%d" % len(mapping))
 
     return _LABEL_WORD.sub(lambda word: _LABEL_SEGMENT16.sub(segment, word.group(0)), text)
+
+
+def canonicalAsm(text):
+    """`text`, an emitted kernel, as the digest hashes it: `canonicalLabels`, then the harness's
+    `canonicalize_asm`. Labels go first: `canonicalize_asm` renames on its own a 16-character
+    segment of upper-case letters and digits, which a random one now and then is, and that would
+    shift the numbering of every later label."""
+    from codegen_harness import canonicalize_asm
+    return canonicalize_asm(canonicalLabels(text))
 
 
 def _overrides(dumpDir, extra=None):
@@ -140,7 +149,7 @@ def parseSetting(text):
 def _kernelRecord(entryId, basename, src, err, kernel, dumpDir):
     record = {"entry": entryId, "kernel": basename, "err": err,
               "family": Families.classify(kernel), "persistence": Families.persistence(kernel),
-              "asm": _sha256(canonicalLabels(src or "")), "tokens": None}
+              "asm": _sha256(canonicalAsm(src or "")), "tokens": None}
     path = os.path.join(dumpDir, basename + DUMP_SUFFIX) if dumpDir else None
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as dump:
@@ -175,7 +184,7 @@ def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None
             dumpDir = os.path.join(dumpRoot or scratch, entryId) if tokens else None
             try:
                 results = emit_kernels_from_config(entry.config, limit=entry.limit, arch=arch,
-                                                   problem_index=entry.problem,
+                                                   canonical=False, problem_index=entry.problem,
                                                    global_overrides=_overrides(dumpDir, overrides),
                                                    with_kernels=True)
             except Exception as exc:  # noqa: BLE001 - one bad entry must not end the digest
@@ -209,7 +218,8 @@ def digestLogic(directory, perGroup=1, maxFiles=None, dumpRoot=None, tokens=True
             entryId = os.path.splitext(os.path.relpath(path, directory))[0].replace(os.sep, "--")
             dumpDir = os.path.join(dumpRoot or scratch, entryId) if tokens else None
             try:
-                results = emit_kernels_from_logic(path, global_overrides=_overrides(dumpDir, overrides),
+                results = emit_kernels_from_logic(path, canonical=False,
+                                                  global_overrides=_overrides(dumpDir, overrides),
                                                   with_kernels=True, select=select)
             except Exception as exc:  # noqa: BLE001 - one bad file must not end the sweep
                 failures.append({"entry": entryId, "error": "%s: %s" % (type(exc).__name__, exc)})
