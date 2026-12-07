@@ -254,8 +254,8 @@ needs no third copy: it turns the bias feature on in its arch descriptor.
 
 The gfx942 bf16 MLA prefill family has **no C++ twin** of its kernel builder,
 spec, or dispatch selector; it is built and selected in Python only. This
-follows the gfx942/gfx950 `attention_dense` family, which also ships without a
-C++ builder mirror (§7).
+follows the gfx942 `attention_dense` kernel, which also ships without a C++
+builder mirror (§7).
 
 **What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
 against the Python lowerer is checked on every MLA golden case at every
@@ -269,28 +269,28 @@ mirrors; until then, keep emission changes gated by the two tests above.
 
 ---
 
-## 7. Dense attention prefill (`attention_dense`) — Python-only kernel builder
+## 7. Dense attention prefill on gfx942 (`attention_dense`) — Python-only kernel builder
 
 **Subsystem:** `library/kernels/common/attention_dense_spec.py`,
 `library/kernels/common/attention_dense_decode.py`,
-`library/kernels/gfx9{42,50}/attention_dense.py`,
+`library/kernels/gfx942/attention_dense.py`,
 `library/dispatch/attention/`
 
-The gfx942 / gfx950 dense prefill family has **no C++ twin** of its kernel
-builder or dispatch selector; it is built and selected in Python only, and only
-the architecture-neutral base spec has a C twin (`rocke_attention_dense_spec_t`,
+The gfx942 dense prefill kernel has **no C++ twin** of its builder or its arch
+spec; it is built in Python only. The gfx950 one has a C++ builder
+(`library/cpp/instances/gfx950/attention_dense*.cpp`, the twelve stride
+kernargs through `instance_attention_dense_strides.h`), held byte-identical by
+`library/tests/parity/attention_dense_gfx950_emit.{py,c}`. Neither arch has a
+C++ dense selector. The architecture-neutral base spec has a C twin
+(`rocke_attention_dense_spec_t`,
 `platform/cpp/include/rocke/instance_attention_dense_spec.h`).
-`grep -r build_attention_dense platform/cpp/ library/cpp/` returns nothing. §6
-already mentions this family in passing as precedent for the MLA prefill gap;
-this entry records it in its own right so the family is named debt rather than a
-subordinate clause.
 
 | What's missing | Where |
 |---|---|
-| A C builder for `build_attention_dense` | `cpp/instances/gfx9{42,50}/`; only `attention_tiled_2d` and `attention_tiled_3d` are ported |
-| A C twin of `Gfx9{42,50}AttentionDenseSpec`, including the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | `rocke_attention_dense_spec_t` mirrors only the shared base `AttentionDenseSpec` (validation, decodes, kernel name, preflight); the arch subclasses and these three properties have no C twin |
+| A C builder for the gfx942 `build_attention_dense` | `library/cpp/instances/gfx942/` |
+| A C twin of `Gfx942AttentionDenseSpec`, including the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | `rocke_attention_dense_spec_t` mirrors only the shared base `AttentionDenseSpec` (validation, decodes, kernel name, preflight) |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
-| The kernarg ABI (`attention_dense_signature`, `attention_dense_runtime_args`): the runtime-shape arguments and the twelve trailing `stride_{q,k,v,o}_{batch,head,token}` arguments | Python only; the hipDNN provider packs these kernargs from its own C++ pack, not from a rocke C++ spec. That pack restates the stride names and the host stride predicate (`AttentionDenseStrides.hpp`), and both are pinned to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`). A C builder must emit the same twelve trailing arguments |
+| The gfx942 kernarg ABI (`attention_dense_signature`, `attention_dense_runtime_args`) | Python only; the hipDNN provider packs these kernargs from its own C++ pack, which restates the stride names and the host stride predicate (`AttentionDenseStrides.hpp`), both pinned to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`) |
 
 **What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
 against the Python lowerer is checked on every dense case with
