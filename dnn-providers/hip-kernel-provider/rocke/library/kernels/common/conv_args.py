@@ -480,21 +480,30 @@ class ConvArgs:
     # ---- the ABI ----
 
     def arg_names(
-        self, *, two_stage: bool = False, streamk: Optional[str] = None
+        self,
+        *,
+        two_stage: bool = False,
+        streamk: Optional[str] = None,
+        addr64: bool = False,
     ) -> List[ArgSpec]:
         """The ordered kernarg ABI of the kernel these args launch.
 
         ``streamk`` is the stream-K reduction of a stream-K wgrad kernel.
+        ``addr64`` selects the large-tensor forward-addressing ABI (fwd,
+        2D only) -- see :func:`kernels.common.conv_abi.conv_arg_names`.
         """
         if self.algorithm == "direct":
-            if two_stage or streamk is not None:
-                raise ValueError("direct conv has no two-stage or stream-K variant")
+            if two_stage or streamk is not None or addr64:
+                raise ValueError(
+                    "direct conv has no two-stage, stream-K, or addr64 variant"
+                )
             return conv_direct_arg_names(direction=self.direction)
         return conv_arg_names(
             direction=self.direction,
             is_3d=self.geom.is_3d,
             two_stage=two_stage,
             streamk=streamk,
+            addr64=addr64,
         )
 
     # ---- GEMM view (implicit GEMM only) ----
@@ -713,6 +722,9 @@ class ConvArgs:
         streamk: Optional[StreamKLaunch] = None,
         sk_flags: Optional[int] = None,
         sk_partials: Optional[int] = None,
+        addr64: bool = False,
+        dtype_a: Optional[str] = None,
+        dtype_d: Optional[str] = None,
     ) -> Dict[str, int]:
         """Return the ``values`` dict for ``KernelLauncher.__call__()``.
 
@@ -731,6 +743,10 @@ class ConvArgs:
           fills its partition block. The ``workspace`` reduction takes
           ``ws_ptr``/``ws_bytes``; ``linear``/``tree`` take ``sk_flags`` and
           ``sk_partials`` (see ``wgrad_streamk_workspace_layout``).
+        * ``addr64`` -- a large-tensor forward launch; selects the addr64 ABI.
+          Needs ``dtype_a`` / ``dtype_d`` (the binary's A and D dtypes) and
+          refuses any shape ``addr64_problem_reason`` rejects: a tile that
+          crosses an image, or one image of A or D of ``2**31`` bytes or more.
 
         Anything the ABI needs but was not passed, and anything passed that
         the ABI does not have, is an error here rather than a misread on the
@@ -752,9 +768,49 @@ class ConvArgs:
                 f"stream-K partitions K itself; launch it with split_k=1 "
                 f"(got {split_k})"
             )
+        if addr64 and (split_k != 1 or ws_ptr is not None or streamk is not None):
+            raise ValueError("addr64 does not yet support split-K or stream-K")
+        if addr64:
+            # A launch replays whatever shape the caller passes (e.g. from a
+            # cached identity), so addr64's shape rules (no tile crossing an
+            # image, one image within the i32 per-lane offset) are re-checked
+            # here even though ImplicitGemmConvSpec.validate() checks them at
+            # build time. The per-image byte bound needs the element sizes.
+            from kernels.common._conv_implicit_gemm_common import (
+                addr64_problem_reason,
+            )
+            from rocke.core.storage import element_bytes
+
+            if self.algorithm != "implicit_gemm" or self.direction != "fwd":
+                raise ValueError(
+                    f"addr64 is implicit-GEMM fwd only (got {self.algorithm} "
+                    f"{self.direction})"
+                )
+            if not isinstance(dtype_a, str) or not isinstance(dtype_d, str):
+                raise ValueError(
+                    "an addr64 launch needs dtype_a and dtype_d (str) to check "
+                    f"the per-image byte bound; got dtype_a={dtype_a!r}, "
+                    f"dtype_d={dtype_d!r}"
+                )
+            g = self.geom
+            why = addr64_problem_reason(
+                N=g.N,
+                Hi=g.Hi,
+                Wi=g.Wi,
+                C=g.C,
+                Ho=g.Ho,
+                Wo=g.Wo,
+                K=g.K,
+                tile_m=self.tile_m,
+                a_elem_bytes=element_bytes(dtype_a),
+                d_elem_bytes=element_bytes(dtype_d),
+            )
+            if why is not None:
+                raise ValueError(why)
         abi = self.arg_names(
             two_stage=ws_ptr is not None and streamk is None,
             streamk=streamk.reduction if streamk is not None else None,
+            addr64=addr64,
         )
         names = [n for n, _ in abi]
         values: Dict[str, int] = dict(
