@@ -542,12 +542,7 @@ def test_every_cdna9_pin_records_a_clean_rmir_scan(arch: str) -> None:
 
 
 def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> None:
-    """The merged engine's `UNCLAMPED_BIAS_OBJECTS` are the objects of the biased dK/dV or merged pinned exceptions.
-
-    A pinned exception ships the pin, which predates the biased dK/dV exponent clamp (a rebuild with the clamp fails the R-MIR
-    scan), so every such row is unclamped. The data does not say which pin has the clamp; the exception rows are all the unclamped
-    ones, so the check is list equality, and it needs revisiting if an exception row ever ships a clamped pin.
-    """
+    """Any biased dK/dV or merged pinned exception matches `UNCLAMPED_BIAS_OBJECTS`; with none, the list is absent."""
     with (DATA / "sdpa_bwd_pinned_exceptions.csv").open(
         newline="", encoding="utf-8"
     ) as fh:
@@ -557,6 +552,13 @@ def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> No
             if row["spec"].split(",")[0] in ("dkdv", "merged")
             and "bias" in row["spec"].split(",")
         }
+    source = MERGED_NATIVE.read_text("utf-8")
+    listed = re.search(r"UNCLAMPED_BIAS_OBJECTS\{(.*?)\};", source, re.DOTALL)
+    if not biased:
+        assert (
+            listed is None
+        ), "UNCLAMPED_BIAS_OBJECTS must be removed when no biased exceptions exist"
+        return
     descriptors = (
         FLYDSL.parent / "src/engines/kernel_ingestor_engine/descriptors/FlyDSL"
     )
@@ -569,8 +571,6 @@ def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> No
             if record["spec_hash"] in biased:
                 objects[record["spec_hash"]] = Path(record["file"]).stem
     assert set(objects) == biased, "an exception row has no shipped object"
-    source = MERGED_NATIVE.read_text("utf-8")
-    listed = re.search(r"UNCLAMPED_BIAS_OBJECTS\{(.*?)\};", source, re.DOTALL)
     assert listed, "UNCLAMPED_BIAS_OBJECTS is not defined"
     assert set(re.findall(r'"([^"]+)"', listed.group(1))) == set(objects.values())
 

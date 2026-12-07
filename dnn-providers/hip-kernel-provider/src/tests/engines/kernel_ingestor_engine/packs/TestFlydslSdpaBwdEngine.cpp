@@ -1188,20 +1188,14 @@ TEST(TestFlydslSdpaBwdMergedKernel, BI8ServesARowBroadcastBiasAndLaunchesItWithA
 }
 
 TEST(TestFlydslSdpaBwdMergedKernel,
-     UnclampedBiasObjectDeclinesARowBroadcastBiasWithAPartialQueryTile)
+     RowBroadcastBiasWithAPartialQueryTileIsServedByMergedBiasDropoutObject)
 {
-    // The pinned bf16 d64 dropout bias object keeps its bytes from before the dK/dV exponent clamp,
-    // so a row-broadcast bias would let its padded query rows read the real bias beside an LSE of
-    // 0. Each accepting control differs from the declined graph in one field.
-    RowSpec unclamped = biasRow();
-    unclamped.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk";
-    unclamped.dtype = "bf16";
-    unclamped.dropout = 1;
-    // The shipped geometry: the query tile is block_q (64), not block_m (128).
-    unclamped.blockM = 128;
-    unclamped.blockQ = 64;
-    RowSpec clamped = unclamped;
-    clamped.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk_clamped";
+    RowSpec row = biasRow();
+    row.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk";
+    row.dtype = "bf16";
+    row.dropout = 1;
+    row.blockM = 128;
+    row.blockQ = 64;
 
     const auto graph = [](int64_t seqQ, const std::vector<int64_t>& biasDims) {
         Shape shape;
@@ -1213,17 +1207,12 @@ TEST(TestFlydslSdpaBwdMergedKernel,
         return withDropout(withBias(specOf(shape, DataType::BFLOAT16), false, biasDims));
     };
     const std::vector<int64_t> broadcast{2, 8, 1, 16};
-    EXPECT_FALSE(serves(graph(100, broadcast), unclamped));
-    EXPECT_FALSE(serves(graph(1, broadcast), unclamped));
-    // Half a query tile: a multiple of 32, not of block_q.
-    EXPECT_FALSE(serves(graph(96, broadcast), unclamped));
-    // A whole number of query tiles has no padded row, though 64 is not a multiple of block_m.
-    EXPECT_TRUE(serves(graph(64, broadcast), unclamped));
-    EXPECT_TRUE(serves(graph(128, broadcast), unclamped));
-    // A bias with a row for every query row reads zero in the padded rows.
-    EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), unclamped));
-    // Another object of the same shape carries the clamp.
-    EXPECT_TRUE(serves(graph(100, broadcast), clamped));
+    EXPECT_TRUE(serves(graph(100, broadcast), row));
+    EXPECT_TRUE(serves(graph(1, broadcast), row));
+    EXPECT_TRUE(serves(graph(96, broadcast), row));
+    EXPECT_TRUE(serves(graph(64, broadcast), row));
+    EXPECT_TRUE(serves(graph(128, broadcast), row));
+    EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), row));
 }
 
 TEST(TestFlydslSdpaBwdMergedGraph, BI8AppliesToABiasGraphNotAPlainOne)

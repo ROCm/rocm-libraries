@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ FLYDSL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FLYDSL))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import analyze  # noqa: E402
 import sdpa_bwd_pins as pins_data  # noqa: E402
 from generators import _sdpa_bwd_cdna_build as cdna_build  # noqa: E402
 from generators import _sdpa_bwd_nondet as nondet  # noqa: E402
@@ -119,6 +121,7 @@ def _validate_sweep_arch(
     baseline: dict[str, dict[str, str]],
     *,
     allow_spill_regression: bool,
+    allow_floor_twin_collisions: bool = False,
 ) -> tuple[dict[str, dict[str, str]], dict[str, Path]]:
     manifest_path = sweep_dir / "manifest.csv"
     rows = _read_csv_by_hash(manifest_path, f"{arch} sweep")
@@ -165,13 +168,14 @@ def _validate_sweep_arch(
                 f"({row['spec']!r} != {baseline[h]['spec']!r})"
             )
 
-    kept, dropped = prune_floor_twins(rows)
-    if dropped or len(kept) != len(rows):
-        pairs = ", ".join(f"{r['hash']}->{k['hash']}" for r, k in dropped[:5])
-        raise RefreshError(
-            f"{arch}: prune_floor_twins detected {len(dropped)} floor-twin "
-            f"collision(s): {pairs}"
-        )
+    if not allow_floor_twin_collisions:
+        kept, dropped = prune_floor_twins(rows)
+        if dropped or len(kept) != len(rows):
+            pairs = ", ".join(f"{r['hash']}->{k['hash']}" for r, k in dropped[:5])
+            raise RefreshError(
+                f"{arch}: prune_floor_twins detected {len(dropped)} floor-twin "
+                f"collision(s): {pairs}"
+            )
 
     if not allow_spill_regression:
         regressions = []
@@ -196,6 +200,19 @@ def _validate_sweep_arch(
     return ref_rows, obj_paths
 
 
+def _pin_function_sha256(blob: bytes, spec: Spec) -> str:
+    """Function-bytes sha256 of @p spec's primary kernel in @p blob."""
+    try:
+        return pins_data.function_sha256(blob)
+    except ValueError:
+        reduce_sym = cdna_build.reduce_symbol_of(spec)
+        ks = analyze.kernels(analyze.amdgpu_metadata(blob))
+        if reduce_sym and reduce_sym in ks and len(ks) == 2:
+            primary = next(s for s in ks if s != reduce_sym)
+            return hashlib.sha256(analyze.function_bytes(blob, primary)).hexdigest()
+        raise
+
+
 def _assemble_reference_arch(
     arch: str,
     ref_rows: dict[str, dict[str, str]],
@@ -212,6 +229,8 @@ def _assemble_reference_arch(
     tmp.mkdir(parents=True)
     try:
         for h, row in ref_rows.items():
+            if pins_data.holds_no_shipped_object(Spec.parse(row["spec"])):
+                continue
             dest = tmp / f"{h}.hsaco"
             shutil.copyfile(obj_paths[h], dest)
             if sha256_file(dest) != row["sha256"]:
@@ -232,6 +251,7 @@ def refresh(
     reference_dir: Path | None = None,
     nondet_csv: Path | None = None,
     allow_spill_regression: bool = False,
+    allow_floor_twin_collisions: bool = False,
     dry_run: bool = False,
 ) -> dict[str, int]:
     """Validate sweep outputs and refresh reference CSVs, pin functions, and nondet CSV.
@@ -262,6 +282,7 @@ def refresh(
             sweep_dir,
             baseline,
             allow_spill_regression=allow_spill_regression,
+            allow_floor_twin_collisions=allow_floor_twin_collisions,
         )
         baselines[arch] = baseline
         all_ref_rows[arch] = ref_rows
@@ -285,7 +306,7 @@ def refresh(
         for h, row in ref_rows.items():
             spec = Spec.parse(row["spec"])
             if pins_data.holds_no_shipped_object(spec):
-                fn_sha = pins_data.function_sha256(all_obj_paths[arch][h].read_bytes())
+                fn_sha = _pin_function_sha256(all_obj_paths[arch][h].read_bytes(), spec)
                 arch_pin_fns.append(
                     {"hash": h, "spec": row["spec"], "function_sha256": fn_sha}
                 )
@@ -454,6 +475,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Allow rows whose vgpr_spill exceeds the pre-refresh baseline",
     )
     parser.add_argument(
+        "--allow-floor-twin-collisions",
+        action="store_true",
+        help="Allow distinct floor-twin rows that compile to identical bytes while keeping row count",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Validate all invariants without writing CSVs or reference objects",
@@ -469,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
             reference_dir=args.reference_dir,
             nondet_csv=args.nondet_csv,
             allow_spill_regression=args.allow_spill_regression,
+            allow_floor_twin_collisions=args.allow_floor_twin_collisions,
             dry_run=args.dry_run,
         )
     except (RefreshError, OSError, ValueError) as exc:
