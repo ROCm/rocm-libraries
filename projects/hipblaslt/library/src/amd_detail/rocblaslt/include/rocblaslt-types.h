@@ -587,6 +587,10 @@ struct RocblasltContractionProblem
     // This owned buffer is used to hold such overridden alpha values.
     // NOTE: sized to 16 bytes to hold any supported scalar type representation.
     std::array<int8_t, 16> alpha_owned = {0};
+    // Same for beta. A stored problem must not keep the caller's scalar pointer:
+    // scaleAlphaVec points alpha at a stack temporary, and a later heuristic
+    // reads both scalars again.
+    std::array<int8_t, 16> beta_owned = {0};
 
     hipDataType        a_type;
     const void*        A;
@@ -708,8 +712,21 @@ struct RocblasltContractionProblem
     void* const*                                   fused_a2a_peer_flag = nullptr;
 #endif
 
+    // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
+    static hipDataType defaultBiasType(hipDataType            a_type,
+                                       hipDataType            b_type,
+                                       hipDataType            d_type,
+                                       rocblaslt_compute_type compute_type);
+    // Bytes of a scaleAlphaVec or outer-vector scaleA/scaleB element: the Tensile compute type,
+    // which widens an f16 compute type to f32.
+    static size_t scaleVectorElementBytes(rocblaslt_compute_type compute_type);
+
     // gemm_ex
     // gemm_strided_batched_ex
+    // Value-initializing this builds a problem the host unit tests can fill
+    // without calling the out-of-line constructor.
+    RocblasltContractionProblem() = default;
+
     RocblasltContractionProblem(hipblasOperation_t     trans_a,
                                 hipblasOperation_t     trans_b,
                                 int64_t                m,

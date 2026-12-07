@@ -3053,7 +3053,8 @@ void CDNA5ReadyQueue::onInit(IRList::iterator regionStart, IRList::iterator regi
         if (!formWmma_ && isMatrixInstruction(*inst)) formWmma_ = inst;
     }
     blockPrefetchLead_ =
-        stage.effectiveLead(feats.prefetchLeadWmmas, feats.prefetchLeadMinStageWmmas);
+        stage.effectiveLead(stage.requestedLead(feats.prefetchLeadWmmas, feats.prefetchLeadCycles),
+                            feats.prefetchLeadMinStageWmmas);
     waitAlu_ =
         feats.waitAluScoreboard || feats.waitAluHoldStrictCount >= 0
             ? std::make_unique<WaitAluTracker>(
@@ -4060,16 +4061,28 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
             return tokens;
         };
+        // Besides its token chain, every next-trip prefetch joins one chain across tokens, so
+        // the next trip's A/B loads keep the dsReadPriority interleave the prologue issues
+        // them in. Both chains sort by the same key, so they never order a pair two ways.
+        auto isNextTripPrefetch = [&](StinkyInstruction* inst) {
+            auto it = deps.dag.instToId.find(inst);
+            return it != deps.dag.instToId.end() && deps.dag.nodes[it->second].dsNextTripPrefetch;
+        };
+        std::vector<StinkyInstruction*> nextTripLoads;
         std::map<std::vector<uint32_t>, std::vector<StinkyInstruction*>> loadsByToken;
         for (IRList::iterator it = regionStart; it != regionEnd; ++it) {
             auto* instPtr = dyn_cast<StinkyInstruction>(it.getNodePtr());
             if (instPtr == nullptr || !isDSRead(*instPtr)) continue;
+            if (isNextTripPrefetch(instPtr)) nextTripLoads.push_back(instPtr);
             std::vector<uint32_t> tokens = tokenKeyOf(*instPtr);
             if (tokens.empty()) continue;
             loadsByToken[std::move(tokens)].push_back(instPtr);
         }
-        for (auto& entry : loadsByToken) {
-            auto& loads = entry.second;
+        std::vector<std::vector<StinkyInstruction*>> chains;
+        chains.reserve(loadsByToken.size() + 1);
+        if (!nextTripLoads.empty()) chains.push_back(std::move(nextTripLoads));
+        for (auto& entry : loadsByToken) chains.push_back(std::move(entry.second));
+        for (auto& loads : chains) {
             std::stable_sort(loads.begin(), loads.end(),
                              [&](StinkyInstruction* a, StinkyInstruction* b) {
                                  const unsigned priA = dsReadPriorityOf(a);
@@ -4163,7 +4176,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     // dates the fillers feeding it (the pacer, not this plan, decides when a ds_load issues).
     needWindow_.assign(deps.dag.nodes.size(), INT_MAX);
     std::vector<int> planned(deps.dag.nodes.size(), INT_MAX);
-    int dsOrdinal = 0;
+    std::vector<unsigned> dsIds;
     for (unsigned id = 0; id < deps.dag.nodes.size(); ++id) {
         const StinkyInstruction* inst = deps.dag.nodes[id].inst;
         if (isGlobalPrefetch(*inst)) {
@@ -4173,9 +4186,53 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             auto it = loadPlannedWindow.find(inst);
             if (it != loadPlannedWindow.end()) planned[id] = it->second;
         } else if (isDSRead(*inst) && dsTotalThisRegion_ > 0) {
-            planned[id] = dsOrdinal++ * wmmaTotalThisRegion_ / dsTotalThisRegion_;
+            dsIds.push_back(id);
         }
     }
+    // Ordinals follow the order the ds_loads can issue in once the requested orders are merged
+    // the way the scheduler merges them: the lowest dsReadPriority among the ds_loads whose
+    // ds_load ancestors are placed. A requested order the DAG contradicts is dropped as a cycle,
+    // so the merged DAG, not the priority, has the last word. The address producer of an
+    // earlier ds_load is then dated earlier.
+    auto planDsOrdinals = [&]() {
+        auto orderGraph = deps.dag.graph;
+        mergeRequestedConstraints(orderGraph, deps.dag.instToId, deps.requestedConstraints);
+        std::vector<int> dsSlot(deps.dag.nodes.size(), -1);
+        for (unsigned k = 0; k < dsIds.size(); ++k) dsSlot[dsIds[k]] = static_cast<int>(k);
+        std::vector<std::vector<unsigned>> dsDescendants(dsIds.size());
+        std::vector<unsigned> dsAncestorsLeft(dsIds.size(), 0);
+        for (unsigned k = 0; k < dsIds.size(); ++k) {
+            std::vector<bool> reached(deps.dag.nodes.size(), false);
+            std::vector<unsigned> pending{dsIds[k]};
+            while (!pending.empty()) {
+                const unsigned id = pending.back();
+                pending.pop_back();
+                for (unsigned succ : orderGraph[id]) {
+                    if (reached[succ]) continue;
+                    reached[succ] = true;
+                    pending.push_back(succ);
+                    if (dsSlot[succ] < 0) continue;
+                    dsDescendants[k].push_back(static_cast<unsigned>(dsSlot[succ]));
+                    ++dsAncestorsLeft[dsSlot[succ]];
+                }
+            }
+        }
+        auto issuesFirst = [&](unsigned a, unsigned b) {
+            const unsigned priA = deps.dag.nodes[dsIds[a]].dsReadPriority;
+            const unsigned priB = deps.dag.nodes[dsIds[b]].dsReadPriority;
+            return priA != priB ? priA < priB : dsIds[a] < dsIds[b];
+        };
+        std::set<unsigned, decltype(issuesFirst)> ready(issuesFirst);
+        for (unsigned k = 0; k < dsIds.size(); ++k)
+            if (dsAncestorsLeft[k] == 0) ready.insert(k);
+        for (int ordinal = 0; !ready.empty(); ++ordinal) {
+            const unsigned k = *ready.begin();
+            ready.erase(ready.begin());
+            planned[dsIds[k]] = ordinal * wmmaTotalThisRegion_ / dsTotalThisRegion_;
+            for (unsigned d : dsDescendants[k])
+                if (--dsAncestorsLeft[d] == 0) ready.insert(d);
+        }
+    };
     std::vector<int> wmmaPos;
     auto lockWmmaOrder = [&]() {
         StinkyInstruction* prevWmma = nullptr;
@@ -4442,6 +4499,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     if (queueResetAtStart) decideWmmaQueueFill();
     lockDsReadOrder();
     lockWmmaOrder();
+    planDsOrdinals();
 
     auto isFillerInst = [](const StinkyInstruction& i) {
         return isVectorALU(i) || isTranscendental(i) || isScalarALU(i);
