@@ -3,12 +3,12 @@
 """The GIR frame differential on kernels written without the loop model: TensileLite and StinkyTofu
 must agree.
 
-In GIR frame mode Observe a tdm2_pgr2 kernel carries the frame contract `Finalize` derives from the
-swaps the recorder marked, and both GIR frame dumps are written: TensileLite's from that frame,
-StinkyTofu's from the contract it imported. `FrameDiff` compares them (structure, action
-coverage, frames, and the tokens of each hazard StinkyTofu finds). The mutation tests break
-one link of the chain each and expect the comparator to name it. CPU-only: gfx1250 assembly is
-emitted, nothing runs on a GPU.
+In GIR frame mode Observe a kernel of a family the recorder describes (`RECORDED_FAMILIES`) carries
+the frame contract `Finalize` derives from the swaps the recorder marked, and both GIR frame dumps
+are written: TensileLite's from that frame, StinkyTofu's from the contract it imported. `FrameDiff`
+compares them (structure, action coverage, frames, and the tokens of each hazard StinkyTofu
+finds). The mutation tests break one link of the chain each and expect the comparator to name it.
+CPU-only: gfx1250 assembly is emitted, nothing runs on a GPU.
 """
 
 import os
@@ -23,26 +23,38 @@ from config_harness import emit_kernels_from_config
 from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, entryName
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+from tensilelite.Components.GirFrame.Recorder import RECORDED_FAMILIES
 
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family == Families.TDM2_PGR2 for family, _ in entry.expect)]
+            if any(family in RECORDED_FAMILIES for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 
 def _emit(config, problem, limit, directory):
     return emit_kernels_from_config(config, limit=limit, arch="gfx1250", problem_index=problem,
                                     global_overrides={**_OBSERVE,
-                                                      "StinkyTofuGirFrameDumpDir": directory})
+                                                      "StinkyTofuGirFrameDumpDir": directory},
+                                    with_kernels=True)
+
+
+def _analysed(kernel):
+    """Whether StinkyTofu runs the GIR frame passes on `kernel`, a kernel of a recorded family: they
+    run in its region pipeline, which OptLevel 0 (a ScheduleIterAlg other than 4) leaves off."""
+    return Families.classify(kernel) in RECORDED_FAMILIES and kernel["_StinkyTofuOptLevel"] != 0
 
 
 @pytest.mark.parametrize("entry", _ENTRIES, ids=[entryName(entry) for entry in _ENTRIES])
 def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_path):
     results = _emit(entry.config, entry.problem, entry.limit, str(tmp_path))
-    assert results and not [base for base, _src, err in results if err]
+    assert results and not [base for base, _src, err, _kernel in results if err]
+    analysed = {base for base, _src, _err, kernel in results if _analysed(kernel)}
+    if not analysed:
+        pytest.skip("StinkyTofu runs no GIR frame pass on the kernels of %s" % entryName(entry))
     reports = compare_directory(str(tmp_path))
-    assert reports, "no kernel of %s was recorded" % entryName(entry)
+    missing = sorted(analysed - {report.kernel for report in reports})
+    assert not missing, "no frame dump for %s" % missing
     failures = [str(report) for report in reports if report.errors()]
     assert not failures, "\n".join(failures)
     for report in reports:

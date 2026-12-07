@@ -565,6 +565,11 @@ def nameActions(writer, body):
     frame.edges = sorted(anchorTransitions(blocks, back))
     if not generations:
         return frame
+    if not swaps:
+        # No marked swap, as in a PGR0 kernel, whose region is its loop body alone: every block
+        # runs under the entry frame, so no loop has to hold a generation with an incoming.
+        frame.generations = generations
+        return frame
     loopOf = innermostLoops(blocks, loops(blocks, back))
     loop = rotatingLoop(blocks, loopOf, swaps, kernelName)
     frame.generations = {key: generation._replace(entry=frames[loop[0]][generation.id])

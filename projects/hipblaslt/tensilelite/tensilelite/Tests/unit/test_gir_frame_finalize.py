@@ -156,6 +156,20 @@ def _rotatingKernel():
     return rec, body, (fill0, fill1, read0, refill, drain)
 
 
+def test_a_region_without_a_swap_runs_every_generation_under_the_entry_frame():
+    """A PGR0 kernel's region is its loop body alone: it fills a buffer and reads it, and the swaps
+    lie outside it."""
+    rec = _Recording()
+    body = _module("body", _module("loopBody", rec.fill(0), rec.read(0)))
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    assert [(g.operand, g.stream, g.entry) for g in sorted(frame.generations.values())] == [
+        ("A", Recorder.READ_STREAM, 0), ("A", Recorder.TENSOR_STREAM, 0)]
+    assert frame.swaps == {} and frame.incomings == []
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, "k", 1))
+    assert {record["phases"] for record in front.of("frame")} == {"0:0,1:0"}
+    assert not [words for words in front.contract if words[0] == "incoming"]
+
+
 def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_block():
     rec, body, (fill0, fill1, read0, refill, drain) = _rotatingKernel()
     tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
