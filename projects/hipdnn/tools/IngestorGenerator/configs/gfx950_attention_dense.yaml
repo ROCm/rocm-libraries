@@ -193,7 +193,7 @@ reduction:
       - {name: o_store_width}
       - {name: scalar_dma_offset}
       - {name: scalar_mask_key}
-    ignored: []
+    ignored: [kv_segments]
   aot_budget_per_arch: 1000
 packs:
 - name: gfx950_attention_dense
