@@ -27,7 +27,7 @@ test_categories:
   # rocblas-multi-gpu job runs this on 8-GPU runners with
   # `ctest -L multigpu_<tier>`; the namespaced labels never match a
   # single-GPU tier label.
-  multigpu_tests:
+  multigpu:
     description: "Multi-GPU - same as Jenkins multigpu (*multi_gpu*, multi-GPU runner)"
     # rtest-driver enabled so patterns and exclude are not used
     test_patterns:
@@ -106,7 +106,7 @@ execution_settings:
   category_timeouts:
     ffm-quick: 7200     # 2 hours — hard FFM PR budget
     ffm-full: 7200      # 2 hours — nightly cap for smoke plus extras *regression*
-    multigpu_tests: 1800 # 30 min (the 7,362 tests take about 4 min on 8x gfx942 in Jenkins)
+    multigpu: 1800      # 30 min (the 7,362 tests take about 4 min on 8x gfx942 in Jenkins)
     quick: 1800         # 30 min (rocblas_smoke.yaml)
     standard: 7200      # 2 hours
     comprehensive: 7200 # 2 hours
