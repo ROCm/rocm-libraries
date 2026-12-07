@@ -201,8 +201,34 @@ void run_slice(const NdConfig& cfg, const SliceParams& p) {
     EXPECT_TRUE(compare_nd<T>(actual.data(), golden.data(), *dstDesc, 0.0));
 }
 
-// A descriptor pair no slice kernel handles: the op must reject it rather than return RPP_SUCCESS
-// with the destination untouched or wrong.
+// One descriptor no slice kernel handles per negative case. The op must reject it rather than
+// return RPP_SUCCESS with the destination untouched or wrong. The cases are numDims 4 and 5 (the 3D
+// and 4D configs): numDims 2 and 3 take any layout and have no channel axis.
+//   OtherRankLayout - the source tagged with the other rank's layout (numDims 4 tagged NCDHW or
+//                     NDHWC, numDims 5 tagged NCHW or NHWC).
+//   DstRankMismatch - a destination of the other rank, tagged with the source layout.
+//   FiveChannels    - five channels where the kernels take a fixed count: HOST planar (1 or 3)
+//                     and HIP packed (3).
+enum class SliceFault { OtherRankLayout, DstRankMismatch, FiveChannels };
+
+struct SliceNegativeParams {
+    SliceLayout layout;
+    SliceFault fault;
+    std::string name() const {
+        static const char* const kFaultNames[] = {"_OtherRankLayout", "_DstRankMismatch", "_C5"};
+        return std::string(layout == SliceLayout::Planar ? "Planar" : "Packed") +
+               kFaultNames[static_cast<int>(fault)];
+    }
+};
+
+// The layout whose kernels take a fixed channel count on this backend. HIP planar and HOST packed
+// slice any channel count, so five channels are out of contract only in this layout.
+SliceLayout fixed_channel_layout(RppBackend backend) {
+    return backend == RPP_HOST_BACKEND ? SliceLayout::Planar : SliceLayout::Packed;
+}
+
+// Runs slice on a descriptor pair (zero anchor, the whole source as the shape) and returns its
+// status.
 RppStatus slice_status(const NdConfig& cfg, const NdDims& dims, const NdDims& dstDims,
                        RpptLayout layout) {
     const Rpp32u nDim = nd_rank(dims);
@@ -237,6 +263,29 @@ RppStatus slice_status(const NdConfig& cfg, const NdDims& dims, const NdDims& ds
     return status;
 }
 
+// Only the status is asserted: the header lists these restrictions but not which RPP_ERROR* each
+// one returns.
+void run_slice_negative(const NdConfig& cfg, const SliceNegativeParams& op) {
+    NdDims dims = slice_extents(cfg.nDim, op.layout);
+    NdDims dstDims = dims;
+    RpptLayout layout = rpp_layout(cfg.nDim, op.layout);
+    const Rpp32u otherRank = cfg.nDim == 3 ? 4 : 3;
+    switch (op.fault) {
+        case SliceFault::OtherRankLayout:
+            layout = rpp_layout(otherRank, op.layout);
+            break;
+        case SliceFault::DstRankMismatch:
+            dstDims = slice_extents(otherRank, op.layout);
+            break;
+        case SliceFault::FiveChannels:
+            dims[channel_axis(cfg.nDim, op.layout) + 1] = 5;
+            dstDims = dims;
+            break;
+    }
+    EXPECT_NE(slice_status(cfg, dims, dstDims, layout), RPP_SUCCESS)
+        << "slice accepted a descriptor no slice kernel handles (" << op.name() << ")";
+}
+
 }  // namespace
 
 // Full name:
@@ -263,35 +312,6 @@ TEST_P(SliceTest, Correctness) {
         cfg.dtypeIn, [&](auto tag) { run_slice<Element<decltype(tag)>>(cfg, p); });
 }
 
-// Rank 3 takes any layout, so only ranks 4 and 5 have a layout to reject. The destination must have
-// the source rank. The HOST planar path handles 1 or 3 channels only and the HIP packed path
-// exactly 3; HIP planar and HOST packed slice any channel count.
-TEST_P(SliceTest, RejectsUnsupportedDescriptor) {
-    const NdConfig cfg = GetParam().cfg;
-    const SliceParams p = GetParam().op;
-    if (cfg.nDim == 2) GTEST_SKIP() << "rank 3 slice accepts any layout";
-    const NdDims dims = slice_extents(cfg.nDim, p.layout);
-    const RpptLayout layout = rpp_layout(cfg.nDim, p.layout);
-    const Rpp32u otherRank = cfg.nDim == 3 ? 4 : 3;
-    const RpptLayout otherRankLayout = rpp_layout(otherRank, p.layout);
-    EXPECT_EQ(slice_status(cfg, dims, dims, otherRankLayout), RPP_ERROR_INVALID_SRC_LAYOUT);
-    EXPECT_EQ(slice_status(cfg, dims, slice_extents(otherRank, p.layout), layout),
-              RPP_ERROR_INVALID_DST_DIMS);
-
-    if (cfg.backend == RPP_HOST_BACKEND && p.layout == SliceLayout::Planar) {
-        NdDims fiveChannels = dims;
-        fiveChannels[1] = 5;
-        EXPECT_EQ(slice_status(cfg, fiveChannels, fiveChannels, layout),
-                  RPP_ERROR_INVALID_SRC_CHANNELS);
-    }
-    if (cfg.backend == RPP_HIP_BACKEND && p.layout == SliceLayout::Packed) {
-        NdDims fiveChannels = dims;
-        fiveChannels.back() = 5;
-        EXPECT_EQ(slice_status(cfg, fiveChannels, fiveChannels, layout),
-                  RPP_ERROR_INVALID_SRC_CHANNELS);
-    }
-}
-
 // U8 and F32 are the conversions the header documents. Rank 2 has no channel axis, so it is planar
 // only. PaddedTail is packed-only.
 std::vector<NdWithParams<SliceParams>> slice_configs() {
@@ -312,3 +332,34 @@ std::vector<NdWithParams<SliceParams>> slice_configs() {
 
 INSTANTIATE_TEST_SUITE_P(Misc_Geometric, SliceTest, ::testing::ValuesIn(slice_configs()),
                          nd_op_config_name<SliceParams>);
+
+// Full name:
+// Misc_Geometric/SliceNegativeTest.Negative/<Backend>_U8toU8_<Rank>_<Layout>_<Fault>_<Shape> (3D
+// and 4D are numDims 4 and 5; as above, the shape token is the nominal rank shape).
+class SliceNegativeTest : public SkipListTest<NdWithParams<SliceNegativeParams>> {};
+
+TEST_P(SliceNegativeTest, Negative) {
+    const auto& p = GetParam();
+    run_slice_negative(p.cfg, p.op);
+}
+
+// Descriptor validation does not depend on the dtype or the spatial extents, so one dtype and one
+// shape. Both layouts take the rank faults; FiveChannels is only built for the backend's
+// fixed-channel layout, so no case has to be skipped at run time.
+std::vector<NdWithParams<SliceNegativeParams>> slice_negative_configs() {
+    std::vector<NdWithParams<SliceNegativeParams>> out;
+    for (const NdConfig& cfg : make_nd_configs({DType::U8}, {3, 4}, {NdShape::VectorAligned}))
+        for (SliceLayout layout : {SliceLayout::Planar, SliceLayout::Packed}) {
+            const bool fixedChannels = layout == fixed_channel_layout(cfg.backend);
+            for (SliceFault fault : {SliceFault::OtherRankLayout, SliceFault::DstRankMismatch,
+                                     SliceFault::FiveChannels}) {
+                if (fault == SliceFault::FiveChannels && !fixedChannels) continue;
+                out.push_back({cfg, SliceNegativeParams{layout, fault}});
+            }
+        }
+    return out;
+}
+
+INSTANTIATE_TEST_SUITE_P(Misc_Geometric, SliceNegativeTest,
+                         ::testing::ValuesIn(slice_negative_configs()),
+                         nd_op_config_name<SliceNegativeParams>);
