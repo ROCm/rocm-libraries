@@ -49,7 +49,7 @@ from .features import (
     evaluate_feature_rows,
     feature_reference,
 )
-from .optional import guarded_read
+from .optional import guarded_read, safe_signature
 from .proposal import presence_flag, search_inputs, settle_omissions
 
 logger = logging.getLogger(__name__)
@@ -1373,7 +1373,13 @@ def run_feature_search(args: argparse.Namespace) -> int:
         else:
             catalog, source = {}, None
         baseline = (
-            json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+            # Read as `train` reads it: an optional feature some rows leave unbound goes
+            # through value_or_default, or the shared evaluator refuses those rows.
+            safe_signature(
+                json.loads(Path(args.baseline).read_text(encoding="utf-8")),
+                None,
+                args.feature_evaluator,
+            )[0]
             if args.baseline
             else None
         )

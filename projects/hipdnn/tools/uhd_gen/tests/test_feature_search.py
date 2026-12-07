@@ -989,6 +989,25 @@ def test_the_standalone_search_publishes_the_columns_any_row_binds(tmp_path):
     ), report["recipe"]
 
 
+def test_a_baseline_reading_an_optional_feature_bare_is_scored_as_train_reads_it(tmp_path):
+    frame = _optional_rows()
+    baseline = tmp_path / "baseline.json"
+    # A hand-written recipe reads the optional bias dim bare; rows that leave it unbound
+    # take its default, as `train` reads the recipe, rather than refusing the search.
+    baseline.write_text(json.dumps(["$graph.nodes[0].x.dims[1]", "$" + BIAS_DIM]))
+    names = [c for c in frame.columns if c not in ("benchmark", "device", "tflops")]
+    code, report = _run_search(
+        _csv(tmp_path, frame),
+        tmp_path / "out",
+        *("--loss", "relative_error", "--baseline", baseline, "--columns", *names),
+        *("--feature-evaluator", _evaluator_path()),
+    )
+    assert code == 0
+    assert report["baseline"]["features"] == 2
+    assert "$" + BIAS_DIM not in report["recipe"]
+    assert _unguarded_reads(report["recipe"][1], {BIAS_DIM}) == []
+
+
 def test_an_optional_column_that_holds_strings_cannot_take_a_default_and_is_left_out():
     frame = _optional_rows()
     # An optional attribute published as a string: its default is a number, which the
