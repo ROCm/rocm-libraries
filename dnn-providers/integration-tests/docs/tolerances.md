@@ -1285,8 +1285,8 @@ so the need grows with `K`: its largest value per range of `K` rises about as
 elements, fell outside a flat `lambda` of 36. The same
 kernels on an fp32 workspace (the assembly solver for bfloat16, and for half
 when its split is not packed) need about 0. This is a kernel that does not
-honour the float compute type; ALMIOPEN-3380 tracks it, and MIOpen's growing
-`lambda` is what the tolerance pays for it until it is fixed. Its size
+honour the float compute type (ALMIOPEN-3380), and MIOpen's growing `lambda`
+is what the tolerance pays for it. Its size
 depends on the GPU: the split count follows the CU count, and the largest
 needs are from an MI325X. Beyond `K` of 2.8 million the growth is an
 extrapolation.
