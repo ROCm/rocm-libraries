@@ -6440,8 +6440,12 @@ class LogicalScheduler:
         from rocisa.code import Module, Label
         from rocisa.instruction import SBranch
 
+        fused = getattr(writer.states, "postLoopStoreInNll", False)
+        # Scheduling writes on the instructions it is given (a wait's count),
+        # so the owner's arm takes its copy before the plain arm is scheduled.
+        initEmitted = copy.deepcopy(emitted_3d) if fused else None
         plain = self._emitLoop(writer, kernel, label, emitted_3d)
-        if not getattr(writer.states, "postLoopStoreInNll", False):
+        if not fused:
             return plain
 
         module = Module(f"{label}_MaybeFused")
@@ -6450,7 +6454,6 @@ class LogicalScheduler:
         # Owner falls through to PostLoopInitInNGLL; every other WG -> plainNGLL.
         module.add(self._emitFusedFrontGuard(writer, kernel, label, plainLabel))
         module.addComment0(f"{label}_PostLoopInitInNGLL")
-        initEmitted = copy.deepcopy(emitted_3d)
         # Stage 2 (init-hoist): compute the fused store's write indices (coord0/1,
         # cinRowPtr, coutRowPtrD) in the owner's PostLoopInitInNGLL arm. This is pure
         # data-independent VALU (reads Serial / WorkGroup0/1 / strides only — see
@@ -6706,9 +6709,13 @@ class LogicalScheduler:
         from rocisa.code import Module, Label
         from rocisa.instruction import SBranch
 
+        fused = getattr(writer.states, "postLoopStoreInNll", False)
+        # Scheduling writes on the instructions it is given (a wait's count),
+        # so the FUSED arm takes its copy before the plain arm is scheduled.
+        fusedEmitted = copy.deepcopy(emitted_3d) if fused else None
         plain = (plainOverride if plainOverride is not None
                  else self._emitLoop(writer, kernel, label, emitted_3d))
-        if not getattr(writer.states, "postLoopStoreInNll", False):
+        if not fused:
             return plain
 
         module = Module(f"{label}_MaybeFused")
@@ -6720,7 +6727,6 @@ class LogicalScheduler:
             module.add(fusedPrelude)
         # The woven store is generated in capture mode first. Its actual ACC-read
         # instructions and Phase1/Phase2 gaps then drive terminal-MFMA placement.
-        fusedEmitted = copy.deepcopy(emitted_3d)
         # The arm issues no entry scale read the body ahead refreshed (_emitLoop
         # drops them). Plan from that schedule: the planner keeps an MFMA in the
         # loop when a later read overwrites its source, and would hold back the
