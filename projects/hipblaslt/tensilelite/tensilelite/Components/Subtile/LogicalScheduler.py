@@ -4034,7 +4034,9 @@ class LogicalScheduler:
 
         Finally, any remaining wait_lr_sync on a GR with no deps is downgraded
         to just sync — the wait_lr is already guaranteed by the MFMA op in the
-        same subIterK.
+        same subIterK. A half opener that sits on a local read is downgraded
+        the same way when the slot's MFMA waits itself and reads nothing the
+        slot issues.
         """
 
         for pi, slots in enumerate(self._partitions):
@@ -5055,9 +5057,7 @@ class LogicalScheduler:
                                                unrollId=uid))
                         last_lr_uid[tensor] = uid
                     ops.append(lr)
-            # A read coarser than one K step leaves later steps with none.
-            if seen_lr:
-                ops.append(WaitLROp())
+            ops.append(WaitLROp())
             # "perm" scales read in this K-step: fix the bytes before the mask
             # (which also shifts the dword to the tail's K phase) and the MFMAs.
             fixIds = {}
@@ -5200,6 +5200,9 @@ class LogicalScheduler:
             seed.subIterK_slot = 0
             seed.partition = 0
             seed.unrollBody = None
+            # A seed is an ordinary preloop read: no scheduled body may take
+            # it for an entry read to re-place (_takeEntryScaleReads).
+            seed.entryScale = None
             seed.deps, seed.preOps, seed.postOps = [], [], []
             seed.vgpr_tile_map = copy.deepcopy(lr.vgpr_tile_map)
             seeds.append(seed)
@@ -6262,8 +6265,7 @@ class LogicalScheduler:
         # so this is the first point at which the D stores and the wait_gr counts
         # are visible together.
         module = relaxWaitGrForOutstandingStores(module)
-        if (shadow_entries and label.startswith("MAINLOOP")
-                and self._mainloopC0Schedule is not None):
+        if shadow_entries and label.startswith("MAINLOOP"):
             # The second-half opener's logical count (_apply_half_disjoint_sync)
             # retires the scale loads; hold the final order to it.
             checkScaleLoadsRetireBeforeEntryReads(
@@ -6314,14 +6316,13 @@ class LogicalScheduler:
             self._mainloopC0DataReads = lr_reads(is_data_lr)
             if self.halfDisjoint and self._entry_scales_qualify():
                 # The epoch-start scale reads: every one this body issues.
-                # Pure check (no side effect): stripped under `python -O`, unlike
-                # the spill above which must always run.
-                assert lateScaleReadsPrecedeSecondHalf(
-                    module,
-                    {_registerIndex(inst.dst)
-                     for inst in lr_reads(lambda lr: lr.tensor in ("SA", "SB"))},
-                    self._first_half_mfmas()), \
-                    "a late C0 scale read is not ahead of the second-half barrier"
+                if not lateScaleReadsPrecedeSecondHalf(
+                        module,
+                        {_registerIndex(inst.dst)
+                         for inst in lr_reads(lambda lr: lr.tensor in ("SA", "SB"))},
+                        self._first_half_mfmas()):
+                    raise RuntimeError(
+                        "a late C0 scale read is not ahead of the second-half barrier")
         # The NLL keeps its exit schedule but takes the same body post-passes.
         # Its FUSED copy is excluded: the woven stores are placed against it.
         bodyPasses = steady or self._isNllBody(label)
@@ -8680,8 +8681,8 @@ class LogicalScheduler:
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
         from .ScheduleChecks import (
-            checkLocalReadsRetireBeforeMfmas, checkMainLoopLdsOverwrites,
-            checkMainLoopLdsReads)
+            checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
+            checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
         bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
         exitPaths = self._exitPaths(bodies, module) + self._fusedExitPaths(bodies)
         if self.halfDisjoint:
@@ -8695,8 +8696,14 @@ class LogicalScheduler:
                     "the main-loop LDS read check found no tagged read")
             for path in exitPaths:
                 checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
-        # Every subtile kernel, half-disjoint or not: the loop and each exit.
-        checkLocalReadsRetireBeforeMfmas(bodies * 2)
+            # remove_unnecessary_wait_lr_sync drops an opener's drain on the
+            # strength of where the opener is placed; this holds the placement
+            # to it for every tensor, scales included.
+            checkBarriersFollowLocalReadDrain(bodies)
+        # Every subtile kernel, half-disjoint or not: the loop, and each exit
+        # that runs an NGLL and an NLL (_exitPaths).
+        if bodies and not checkLocalReadsRetireBeforeMfmas(bodies * 2):
+            raise RuntimeError("the main-loop MFMA operand check found no MFMA")
         for path in exitPaths:
             checkLocalReadsRetireBeforeMfmas(path)
         self._mainLoopOrigins = {}
@@ -8717,7 +8724,9 @@ class LogicalScheduler:
         one up to C<n>, then NGLL_C<n> and NLL_C<n>.
 
         A path is given only when each of its exit bodies was emitted once,
-        as a plain region: the fused and merged tails are not modelled.
+        as a plain region. The fused-store arms are _fusedExitPaths; the
+        merged four-deep tail is not modelled, and a kernel with no NGLL
+        (PGR below 2) has no path here.
         """
         from .InstructionPredicates import _isCodeModule
         found = {}
@@ -8745,15 +8754,22 @@ class LogicalScheduler:
         """_exitPaths through the fused-store arms: NGLL_C<n>_INIT, then
         NLL_C<n>_FUSED and the store behind it. The store runs the MFMAs
         the arm moved out of its loop."""
+        from rocisa.code import Module
         paths = []
         for n in range(len(bodies)):
             arms = [self._fusedExitArms.get(label)
                     for label in (f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED")]
             if all(arms):
-                paths.append(bodies * 2 + bodies[:n + 1] + [
-                    (label, module)
-                    for label, modules in zip((f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED"), arms)
-                    for module in modules])
+                # One entry per arm: the store is part of the NLL arm's body,
+                # not the body after it.
+                entries = []
+                for label, modules in zip((f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED"), arms):
+                    arm = Module(label)
+                    for module in modules:
+                        for inst in module.flatitems():
+                            arm.add(inst)
+                    entries.append((label, arm))
+                paths.append(bodies * 2 + bodies[:n + 1] + entries)
         return paths
 
     def _mainLoopBodies(self, mainloop):

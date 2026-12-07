@@ -1622,8 +1622,6 @@ def test_exit_paths_through_the_fused_arms_are_checked(monkeypatch):
     monkeypatch.setattr(ScheduleChecks, "checkLocalReadsRetireBeforeMfmas", spy)
     res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2), extra={"StreamK": 3})
     assert res.err == 0
-    tails = {tuple(names[-3:]): count for names, count in seen}
-    assert tails[("NGLL_C0_INIT", "NLL_C0_FUSED", "NLL_C0_FUSED")] == tails[
-        ("MAINLOOP_C0", "NGLL_C0", "NLL_C0")]
-    assert tails[("NGLL_C1_INIT", "NLL_C1_FUSED", "NLL_C1_FUSED")] == tails[
-        ("MAINLOOP_C1", "NGLL_C1", "NLL_C1")]
+    tails = {tuple(names[-2:]): count for names, count in seen}
+    assert tails[("NGLL_C0_INIT", "NLL_C0_FUSED")] == tails[("NGLL_C0", "NLL_C0")] > 0
+    assert tails[("NGLL_C1_INIT", "NLL_C1_FUSED")] == tails[("NGLL_C1", "NLL_C1")] > 0

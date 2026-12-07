@@ -3866,30 +3866,6 @@ class TestIntegration:
         finally:
             sched.deallocVgprTiles(writer)
 
-    @pytest.mark.parametrize("k_gran", [1, 2])
-    def test_tailloop_waits_for_local_reads_only_where_it_issued_some(self, k_gran):
-        """A local read coarser than one K step (k_gran 2) leaves the later
-        step with no read; that step gets no local-read wait."""
-        kernel = create_kernel(256, 256, fp4=True)
-        writer, tiA, tiB, scaleTiA, scaleTiB, dTileInfo = make_writer_and_tileinfos(kernel, fp4=True)
-        sched = LogicalScheduler(make_cfg_256x256_fp4(k_gran=k_gran))
-        sched.build()
-        sched.allocVgprTiles(writer, tiA, tiB,
-                             scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB)
-        try:
-            sched.populate_instructions(
-                writer, kernel,
-                tileInfoA=tiA, tileInfoB=tiB,
-                dtileInfo=dTileInfo,
-                scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB,
-            )
-            steps = [[em.opType for em in group] for group in sched._tailloop_emitted[0][1:]]
-            assert len(steps) == 2
-            assert all(("wait_lr" in step) == ("lr" in step) for step in steps), steps
-            assert ("lr" in steps[1]) == (k_gran == 1)
-        finally:
-            sched.deallocVgprTiles(writer)
-
     def test_tailloop_no_data_kmask_for_multi_du_mx_scale(self):
         """Multi-DU MX-scaled (hasScale, numUnroll>1, i.e. MXFP8) tail loop must
         NOT emit the per-vgpr data K-mask V_AND chain over A/B tile vgprs — the
@@ -5844,6 +5820,9 @@ class TestMxfp8BodyPasses:
         read = self._read("B MT=n tile=4 K=0 read=0")
         assert after(None, read) is None
         assert after(None, SWaitCnt(dscnt=3, comment="w")) == 3
+        # lgkmcnt(15) never waits: it bounds nothing.
+        assert after(None, SWaitCnt(dscnt=15, comment="w")) is None
+        assert after(20, SWaitCnt(dscnt=15, comment="w")) == 20
         assert after(1, SWaitCnt(dscnt=3, comment="w")) == 1
         assert after(5, SWaitCnt(dscnt=0, comment="w")) == 0
         assert after(2, SWaitCnt(vlcnt=0, comment="vm only")) == 2
@@ -8418,3 +8397,44 @@ class TestCheckLocalReadsRetireBeforeMfmas:
             self._check(self._body(
                 "B", self._read(84), TextBlock("s_load_dword s1, s[2:3], 0\n"),
                 SWaitCnt(dscnt=1, comment="partial"), self._mfma()))
+
+
+class TestCheckBarriersFollowLocalReadDrain:
+    """checkBarriersFollowLocalReadDrain: no local read is in flight at a
+    main-loop barrier, over the back edge."""
+
+    @staticmethod
+    def _body(*insts):
+        from rocisa.code import Module
+        body = Module("MAINLOOP_C0")
+        for inst in insts:
+            body.add(inst)
+        return [("MAINLOOP_C0", body)]
+
+    @staticmethod
+    def _read(register=84):
+        return TestCheckLocalReadsRetireBeforeMfmas._read(register)
+
+    def _check(self, bodies):
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            checkBarriersFollowLocalReadDrain)
+        return checkBarriersFollowLocalReadDrain(bodies)
+
+    def test_a_barrier_behind_a_full_drain_passes(self):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        assert self._check(self._body(
+            self._read(), SWaitCnt(dscnt=0, comment="drain"), SBarrier(comment="b"))) == 1
+
+    def test_a_read_between_the_drain_and_the_barrier_raises(self):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        with pytest.raises(RuntimeError, match="up to 1 local reads in flight"):
+            self._check(self._body(
+                SWaitCnt(dscnt=0, comment="drain"), self._read(), SBarrier(comment="b")))
+
+    def test_a_read_left_by_the_previous_iteration_raises(self):
+        """The body is fine on its own; over the back edge its tail read is
+        in flight at the barrier."""
+        from rocisa.instruction import SBarrier, SWaitCnt
+        with pytest.raises(RuntimeError, match="local reads in flight"):
+            self._check(self._body(
+                SBarrier(comment="b"), SWaitCnt(dscnt=0, comment="drain"), self._read()))
