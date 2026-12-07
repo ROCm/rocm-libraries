@@ -17,7 +17,8 @@
 //                                that type on both sides
 //
 // A test that needs a device belongs to a suite whose name ends in "Device" (standard tier); the
-// rule checks need none and stay in quick.
+// rule checks need none and stay in quick. The device agreement suites keep one case per data type
+// under a `Standard` instantiation and run the rest under `Comprehensive` (comprehensive tier).
 
 #include <gtest/gtest.h>
 

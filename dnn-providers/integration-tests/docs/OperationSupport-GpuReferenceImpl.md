@@ -315,7 +315,8 @@ check that both executors accept a pointwise graph exactly when the rule accepts
 additionally limited to the modes of `isGpuPointwiseMode`, and that the GPU declines a graph deeper than 5
 dimensions while the CPU accepts it. Update this document when `isGpuPointwiseMode` changes.
 `TestGpuPointwiseDataTypeParityDevice` in the same file runs a sample of data-type combinations on the device on
-both executors and compares the outputs.
+both executors and compares the outputs: one combination per data type in the standard tier, the rest in the
+comprehensive tier.
 
 ### Reduction Modes
 

@@ -8,13 +8,15 @@
 // (isGpuPointwiseMode), so a GPU-side limit narrows the rule there and nowhere else.
 //
 //   TestGpuPointwiseDataTypeParity         no device: the executors follow the rule and the limit
-//   TestGpuPointwiseDataTypeParityDevice   device: a few type combinations run on both executors
-//                                          and the outputs compared
+//   TestGpuPointwiseDataTypeParityDevice   device: type combinations run on both executors and the
+//                                          outputs compared; the Standard instantiation keeps one
+//                                          per data type, the Comprehensive one the rest
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -371,6 +373,7 @@ namespace
 
 struct AgreementCase
 {
+    const char* name;
     PointwiseMode mode;
     PointwiseDataTypes types;
     // Tolerance for |cpu - gpu| (absolute and relative): 16-bit compute rounds after every
@@ -388,35 +391,48 @@ constexpr DataType B = DataType::BOOLEAN;
 
 // Each distinct type combination is one HipRTC compile, so the cases sample the families rather
 // than cross them: wide and 16-bit compute, mixed operand and output types, integers, fp8, the
-// BOOLEAN output and the select.
-const std::vector<AgreementCase>& agreementCases()
+// BOOLEAN output and the select. Standard keeps the fewest cases that still cover every data type
+// (FLOAT, HALF, BFLOAT16, DOUBLE, INT32, FP8_E4M3 and BOOLEAN); Comprehensive keeps the rest.
+const std::vector<AgreementCase>& standardAgreementCases()
 {
     static const std::vector<AgreementCase> s_cases = {
-        {PointwiseMode::ADD, {F, F, NONE, F, F}, 1e-5},
-        {PointwiseMode::ADD, {H, H, NONE, H, H}, 1e-2},
-        {PointwiseMode::SUB, {BF, F, NONE, BF, F}, 1e-2},
-        {PointwiseMode::MUL, {F, H, NONE, F, H}, 1e-2},
-        {PointwiseMode::ADD, {D, D, NONE, D, D}, 1e-12},
-        {PointwiseMode::ADD, {I, I, NONE, I, F}, 0.0},
-        {PointwiseMode::MAX_OP, {E4, E4, NONE, E4, F}, 0.0},
-        {PointwiseMode::ABS, {H, NONE, NONE, F, F}, 1e-5},
-        {PointwiseMode::SIGMOID_FWD, {F, NONE, NONE, H, H}, 1e-2},
-        {PointwiseMode::RELU_FWD, {I, NONE, NONE, I, F}, 0.0},
-        {PointwiseMode::CMP_GT, {F, H, NONE, B, F}, 0.0},
-        {PointwiseMode::BINARY_SELECT, {I, I, B, I, F}, 0.0},
+        {"AddHalf", PointwiseMode::ADD, {H, H, NONE, H, H}, 1e-2},
+        {"SubBfloat16", PointwiseMode::SUB, {BF, F, NONE, BF, F}, 1e-2},
+        {"AddDouble", PointwiseMode::ADD, {D, D, NONE, D, D}, 1e-12},
+        {"MaxFp8E4m3", PointwiseMode::MAX_OP, {E4, E4, NONE, E4, F}, 0.0},
+        {"BinarySelectInt32", PointwiseMode::BINARY_SELECT, {I, I, B, I, F}, 0.0},
     };
     return s_cases;
 }
 
-class TestGpuPointwiseDataTypeParityDevice : public ::testing::TestWithParam<size_t>
+const std::vector<AgreementCase>& comprehensiveAgreementCases()
+{
+    static const std::vector<AgreementCase> s_cases = {
+        {"AddFloat", PointwiseMode::ADD, {F, F, NONE, F, F}, 1e-5},
+        {"MulFloatHalfCompute", PointwiseMode::MUL, {F, H, NONE, F, H}, 1e-2},
+        {"AddInt32", PointwiseMode::ADD, {I, I, NONE, I, F}, 0.0},
+        {"AbsHalfToFloat", PointwiseMode::ABS, {H, NONE, NONE, F, F}, 1e-5},
+        {"SigmoidFwdFloatToHalf", PointwiseMode::SIGMOID_FWD, {F, NONE, NONE, H, H}, 1e-2},
+        {"ReluFwdInt32", PointwiseMode::RELU_FWD, {I, NONE, NONE, I, F}, 0.0},
+        {"CmpGtBoolean", PointwiseMode::CMP_GT, {F, H, NONE, B, F}, 0.0},
+    };
+    return s_cases;
+}
+
+class TestGpuPointwiseDataTypeParityDevice : public ::testing::TestWithParam<AgreementCase>
 {
 };
+
+std::string agreementCaseName(const ::testing::TestParamInfo<AgreementCase>& info)
+{
+    return info.param.name;
+}
 
 } // namespace
 
 TEST_P(TestGpuPointwiseDataTypeParityDevice, ExecutorsAgree)
 {
-    const auto& testCase = agreementCases()[GetParam()];
+    const auto& testCase = GetParam();
     const std::vector<int64_t> dims = {2, 3, 4, 4};
     const auto graph = pointwiseGraph(testCase.mode, testCase.types, dims, dims);
 
@@ -428,6 +444,12 @@ TEST_P(TestGpuPointwiseDataTypeParityDevice, ExecutorsAgree)
     ref_types::expectExecutorsAgree(graph, {OUT_UID}, options);
 }
 
-INSTANTIATE_TEST_SUITE_P(Sampled,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuPointwiseDataTypeParityDevice,
-                         ::testing::Range(size_t{0}, agreementCases().size()));
+                         ::testing::ValuesIn(standardAgreementCases()),
+                         agreementCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuPointwiseDataTypeParityDevice,
+                         ::testing::ValuesIn(comprehensiveAgreementCases()),
+                         agreementCaseName);

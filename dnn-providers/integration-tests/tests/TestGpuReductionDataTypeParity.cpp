@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
@@ -70,56 +71,110 @@ void expectReductionsAgree(DataType xType,
         reductionGraph(xType, yType, computeType, mode), {ReductionGraphSpec::Y_UID}, options);
 }
 
+// One reduction to compare on both executors: (x, y, compute) types, the mode and the tolerance.
+struct ReductionAgreementCase
+{
+    const char* name;
+    DataType xType;
+    DataType yType;
+    DataType computeType;
+    ReductionMode mode;
+    double atol;
+    double rtol;
+};
+
+// The comparisons sample the type families; the modes that pick or combine values without
+// rounding (AMAX, MAX_OP, MIN_OP) run at a tight tolerance, because both executors choose the
+// same element. Each combination compiles its own HipRTC kernels, so the standard tier keeps the
+// fewest that still cover every data type (FLOAT, DOUBLE, HALF, BFLOAT16, FP8_E4M3, FP8_E5M2 and
+// FP8_E5M2_FNUZ, as storage or compute); the comprehensive tier runs the rest.
+const std::vector<ReductionAgreementCase> STANDARD_AGREEMENT_CASES = {
+    {"BrainFloatDoubleCompute",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::DOUBLE,
+     ReductionMode::AVG,
+     1e-2,
+     1e-2},
+    {"EightBitInputAndOutputAmax",
+     DataType::FP8_E4M3,
+     DataType::FP8_E5M2,
+     DataType::FLOAT,
+     ReductionMode::AMAX,
+     1e-6,
+     1e-6},
+    {"EightBitInputHalfOutput",
+     DataType::FP8_E5M2_FNUZ,
+     DataType::HALF,
+     DataType::FLOAT,
+     ReductionMode::ADD,
+     2e-3,
+     2e-3},
+};
+
+const std::vector<ReductionAgreementCase> COMPREHENSIVE_AGREEMENT_CASES = {
+    {"HalfInputFloatCompute",
+     DataType::HALF,
+     DataType::FLOAT,
+     DataType::FLOAT,
+     ReductionMode::ADD,
+     1e-3,
+     1e-3},
+    {"FloatInputHalfOutputDoubleCompute",
+     DataType::FLOAT,
+     DataType::HALF,
+     DataType::DOUBLE,
+     ReductionMode::NORM2,
+     2e-3,
+     2e-3},
+    {"HalfComputeMax",
+     DataType::HALF,
+     DataType::HALF,
+     DataType::HALF,
+     ReductionMode::MAX_OP,
+     1e-6,
+     1e-6},
+    {"BrainFloatComputeMin",
+     DataType::BFLOAT16,
+     DataType::FLOAT,
+     DataType::BFLOAT16,
+     ReductionMode::MIN_OP,
+     1e-6,
+     1e-6},
+    // Sums in 16-bit compute round after every addition, in a different order on each executor.
+    {"HalfComputeAdd",
+     DataType::HALF,
+     DataType::HALF,
+     DataType::HALF,
+     ReductionMode::ADD,
+     3e-2,
+     2e-2},
+};
+
+std::string agreementCaseName(const testing::TestParamInfo<ReductionAgreementCase>& info)
+{
+    return info.param.name;
+}
+
 } // namespace
 
-// The comparisons below sample the type families; the modes that pick or combine values without
-// rounding (AMAX, MAX_OP, MIN_OP) run in 16-bit compute at a tight tolerance, because both
-// executors choose the same element.
-TEST(TestGpuReductionDataTypeAgreementDevice, HalfInputFloatCompute)
+class TestGpuReductionDataTypeAgreementDevice
+    : public testing::TestWithParam<ReductionAgreementCase>
 {
+};
+
+TEST_P(TestGpuReductionDataTypeAgreementDevice, ExecutorsAgree)
+{
+    const auto& param = GetParam();
     expectReductionsAgree(
-        DataType::HALF, DataType::FLOAT, DataType::FLOAT, ReductionMode::ADD, 1e-3, 1e-3);
+        param.xType, param.yType, param.computeType, param.mode, param.atol, param.rtol);
 }
 
-TEST(TestGpuReductionDataTypeAgreementDevice, BrainFloatDoubleCompute)
-{
-    expectReductionsAgree(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::DOUBLE, ReductionMode::AVG, 1e-2, 1e-2);
-}
-
-TEST(TestGpuReductionDataTypeAgreementDevice, FloatInputHalfOutputDoubleCompute)
-{
-    expectReductionsAgree(
-        DataType::FLOAT, DataType::HALF, DataType::DOUBLE, ReductionMode::NORM2, 2e-3, 2e-3);
-}
-
-TEST(TestGpuReductionDataTypeAgreementDevice, EightBitInputAndOutputAmax)
-{
-    expectReductionsAgree(
-        DataType::FP8_E4M3, DataType::FP8_E5M2, DataType::FLOAT, ReductionMode::AMAX, 1e-6, 1e-6);
-}
-
-TEST(TestGpuReductionDataTypeAgreementDevice, EightBitInputHalfOutput)
-{
-    expectReductionsAgree(
-        DataType::FP8_E5M2_FNUZ, DataType::HALF, DataType::FLOAT, ReductionMode::ADD, 2e-3, 2e-3);
-}
-
-TEST(TestGpuReductionDataTypeAgreementDevice, HalfComputeMax)
-{
-    expectReductionsAgree(
-        DataType::HALF, DataType::HALF, DataType::HALF, ReductionMode::MAX_OP, 1e-6, 1e-6);
-}
-
-TEST(TestGpuReductionDataTypeAgreementDevice, BrainFloatComputeMin)
-{
-    expectReductionsAgree(
-        DataType::BFLOAT16, DataType::FLOAT, DataType::BFLOAT16, ReductionMode::MIN_OP, 1e-6, 1e-6);
-}
-
-// Sums in 16-bit compute round after every addition, in a different order on each executor.
-TEST(TestGpuReductionDataTypeAgreementDevice, HalfComputeAdd)
-{
-    expectReductionsAgree(
-        DataType::HALF, DataType::HALF, DataType::HALF, ReductionMode::ADD, 3e-2, 2e-2);
-}
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuReductionDataTypeAgreementDevice,
+                         testing::ValuesIn(STANDARD_AGREEMENT_CASES),
+                         agreementCaseName);
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuReductionDataTypeAgreementDevice,
+                         testing::ValuesIn(COMPREHENSIVE_AGREEMENT_CASES),
+                         agreementCaseName);

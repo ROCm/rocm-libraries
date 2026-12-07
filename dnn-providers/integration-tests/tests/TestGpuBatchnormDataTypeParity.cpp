@@ -7,9 +7,14 @@
 //   TestGpuBatchnormDataTypeParity          no device: both executors accept a graph exactly when
 //                                           the shared rule (reference_rules/BatchnormRules.hpp)
 //                                           does
-//   TestGpuBatchnormDataTypeAgreementDevice one graph run on both executors from the same random
+//   TestGpuBatchnormInferenceDataTypeAgreementDevice
+//   TestGpuBatchnormTrainDataTypeAgreementDevice
+//   TestGpuBatchnormBackwardDataTypeAgreementDevice
+//                                           one graph run on both executors from the same random
 //                                           inputs; every output compared within a tolerance that
-//                                           follows the coarsest type involved
+//                                           follows the coarsest type involved. The Standard tier
+//                                           holds one case per data type, the Comprehensive tier
+//                                           the other combinations.
 
 #include <gtest/gtest.h>
 
@@ -17,6 +22,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
@@ -445,23 +451,30 @@ AgreementOptions optionsFor(std::initializer_list<DataType> outputTypes, DataTyp
     return options;
 }
 
-// x and y of every combination are the first and fourth entries.
+// x and y of every combination are the first and fourth entries. Each fixture splits its
+// combinations in two instantiations. Standard has one case per data type (FLOAT, HALF, BFLOAT16,
+// DOUBLE, FP8_E4M3, FP8_E5M2), as storage or compute, in as few cases as cover them; Comprehensive
+// has the rest. Each case compiles its own kernels, so Standard keeps the count small.
 struct InferenceCase
 {
     DataType x, scaleBias, meanVariance, y, compute;
     bool channelsLast;
 };
 
-std::vector<InferenceCase> inferenceCases()
+std::vector<InferenceCase> standardInferenceCases()
+{
+    return {{E4M3, FP32, FP32, FP16, FP32, false},
+            {FP32, FP32, FP32, E5M2, FP32, true},
+            {BF16, BF16, BF16, BF16, BF16, true},
+            {FP32, FP32, FP32, FP32, FP64, false}};
+}
+
+std::vector<InferenceCase> comprehensiveInferenceCases()
 {
     return {{FP32, FP32, FP32, FP32, FP32, false},
             {FP16, FP32, FP32, FP16, FP32, true},
             {BF16, FP16, FP16, BF16, FP32, false},
-            {E4M3, FP32, FP32, FP16, FP32, false},
-            {FP32, FP32, FP32, E5M2, FP32, true},
             {FP16, FP16, FP16, FP16, FP16, false},
-            {BF16, BF16, BF16, BF16, BF16, true},
-            {FP32, FP32, FP32, FP32, FP64, false},
             {FP16, FP32, FP32, FP32, FP64, true}};
 }
 
@@ -470,37 +483,74 @@ Shape agreementShape(bool channelsLast)
     return makeShape({2, 3, 4, 4}, channelsLast ? TensorLayout::NHWC : TensorLayout::NCHW);
 }
 
+// The types in the order of the combination, then the layout, then whether the statistics are
+// absent when a case can lack them.
+std::string agreementCaseName(std::initializer_list<DataType> types,
+                              bool channelsLast,
+                              bool withStatistics = true)
+{
+    std::string name;
+    for(const auto type : types)
+    {
+        name += EnumNameDataType(type);
+        name += '_';
+    }
+    name += channelsLast ? "NHWC" : "NCHW";
+    if(!withStatistics)
+    {
+        name += "_NoStatistics";
+    }
+    return name;
+}
+
+std::string inferenceCaseName(const testing::TestParamInfo<InferenceCase>& info)
+{
+    const auto& c = info.param;
+    return agreementCaseName({c.x, c.scaleBias, c.meanVariance, c.y, c.compute}, c.channelsLast);
+}
+
+class TestGpuBatchnormInferenceDataTypeAgreementDevice
+    : public testing::TestWithParam<InferenceCase>
+{
+};
+
 } // namespace
 
-TEST(TestGpuBatchnormDataTypeAgreementDevice, Inference)
+TEST_P(TestGpuBatchnormInferenceDataTypeAgreementDevice, MeanInvVariance)
 {
-    for(const auto& c : inferenceCases())
-    {
-        SCOPED_TRACE(describe({c.x, c.scaleBias, c.meanVariance, c.y, c.compute}));
-        auto options = optionsFor({c.y}, c.compute);
-        options.inputRanges = {{INF_MEAN, {-0.5, 0.5}}, {INF_INV_VARIANCE, {0.5, 1.5}}};
-        expectExecutorsAgree(
-            inferenceGraph(
-                c.x, c.scaleBias, c.meanVariance, c.y, c.compute, agreementShape(c.channelsLast)),
-            {INF_Y},
-            options);
-    }
+    const auto& c = GetParam();
+    SCOPED_TRACE(describe({c.x, c.scaleBias, c.meanVariance, c.y, c.compute}));
+    auto options = optionsFor({c.y}, c.compute);
+    options.inputRanges = {{INF_MEAN, {-0.5, 0.5}}, {INF_INV_VARIANCE, {0.5, 1.5}}};
+    expectExecutorsAgree(
+        inferenceGraph(
+            c.x, c.scaleBias, c.meanVariance, c.y, c.compute, agreementShape(c.channelsLast)),
+        {INF_Y},
+        options);
 }
 
-TEST(TestGpuBatchnormDataTypeAgreementDevice, InferenceVariance)
+TEST_P(TestGpuBatchnormInferenceDataTypeAgreementDevice, MeanVariance)
 {
-    for(const auto& c : inferenceCases())
-    {
-        SCOPED_TRACE(describe({c.x, c.scaleBias, c.meanVariance, c.y, c.compute}));
-        auto options = optionsFor({c.y}, c.compute);
-        options.inputRanges = {{2, {-0.5, 0.5}}, {VAR_VARIANCE, {0.5, 1.5}}};
-        expectExecutorsAgree(
-            inferenceVarianceGraph(
-                c.x, c.scaleBias, c.meanVariance, c.y, c.compute, agreementShape(c.channelsLast)),
-            {VAR_Y},
-            options);
-    }
+    const auto& c = GetParam();
+    SCOPED_TRACE(describe({c.x, c.scaleBias, c.meanVariance, c.y, c.compute}));
+    auto options = optionsFor({c.y}, c.compute);
+    options.inputRanges = {{2, {-0.5, 0.5}}, {VAR_VARIANCE, {0.5, 1.5}}};
+    expectExecutorsAgree(
+        inferenceVarianceGraph(
+            c.x, c.scaleBias, c.meanVariance, c.y, c.compute, agreementShape(c.channelsLast)),
+        {VAR_Y},
+        options);
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuBatchnormInferenceDataTypeAgreementDevice,
+                         testing::ValuesIn(standardInferenceCases()),
+                         inferenceCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuBatchnormInferenceDataTypeAgreementDevice,
+                         testing::ValuesIn(comprehensiveInferenceCases()),
+                         inferenceCaseName);
 
 namespace
 {
@@ -512,44 +562,68 @@ struct TrainCase
     bool withStatistics;
 };
 
-std::vector<TrainCase> trainCases()
+// HALF compute stays in the Standard tier here (the case with every type HALF).
+std::vector<TrainCase> standardTrainCases()
+{
+    return {{E4M3, FP32, FP32, FP32, FP32, false, true},
+            {FP32, FP32, FP32, E5M2, FP32, true, true},
+            {FP16, FP16, FP16, FP16, FP16, false, true},
+            {BF16, BF16, BF16, BF16, BF16, true, true},
+            {FP32, FP32, FP32, FP32, FP64, false, true}};
+}
+
+std::vector<TrainCase> comprehensiveTrainCases()
 {
     return {{FP32, FP32, FP32, FP32, FP32, false, true},
             {FP16, FP32, FP32, FP16, FP32, true, true},
             {BF16, FP32, FP32, BF16, FP32, false, true},
             {FP32, FP16, FP16, FP32, FP32, true, true},
-            {E4M3, FP32, FP32, FP32, FP32, false, true},
-            {FP32, FP32, FP32, E5M2, FP32, true, true},
-            {FP16, FP16, FP16, FP16, FP16, false, true},
-            {BF16, BF16, BF16, BF16, BF16, true, true},
-            {FP32, FP32, FP32, FP32, FP64, false, true},
             {FP16, FP32, FP32, FP16, FP32, false, false}};
 }
 
+std::string trainCaseName(const testing::TestParamInfo<TrainCase>& info)
+{
+    const auto& c = info.param;
+    return agreementCaseName(
+        {c.x, c.scaleBias, c.statistics, c.y, c.compute}, c.channelsLast, c.withStatistics);
+}
+
+class TestGpuBatchnormTrainDataTypeAgreementDevice : public testing::TestWithParam<TrainCase>
+{
+};
+
 } // namespace
 
-TEST(TestGpuBatchnormDataTypeAgreementDevice, Train)
+TEST_P(TestGpuBatchnormTrainDataTypeAgreementDevice, OutputsAgree)
 {
-    for(const auto& c : trainCases())
+    const auto& c = GetParam();
+    SCOPED_TRACE(describe({c.x, c.scaleBias, c.statistics, c.y, c.compute}));
+    // Few elements per channel, so a HALF or BFLOAT16 sum stays comparable between the CPU's
+    // sequential rounding and the GPU's tree reduction.
+    const auto shape
+        = makeShape({2, 3, 2, 2}, c.channelsLast ? TensorLayout::NHWC : TensorLayout::NCHW);
+    auto options = optionsFor({c.y, c.statistics}, c.compute);
+    options.inputRanges = {{TRAIN_PREV_VARIANCE, {0.5, 1.5}}};
+    std::set<int64_t> outputs = {TRAIN_Y};
+    if(c.withStatistics)
     {
-        SCOPED_TRACE(describe({c.x, c.scaleBias, c.statistics, c.y, c.compute}));
-        // Few elements per channel, so a HALF or BFLOAT16 sum stays comparable between the CPU's
-        // sequential rounding and the GPU's tree reduction.
-        const auto shape
-            = makeShape({2, 3, 2, 2}, c.channelsLast ? TensorLayout::NHWC : TensorLayout::NCHW);
-        auto options = optionsFor({c.y, c.statistics}, c.compute);
-        options.inputRanges = {{TRAIN_PREV_VARIANCE, {0.5, 1.5}}};
-        std::set<int64_t> outputs = {TRAIN_Y};
-        if(c.withStatistics)
-        {
-            outputs.insert({TRAIN_MEAN, TRAIN_INV_VARIANCE, TRAIN_NEXT_MEAN, TRAIN_NEXT_VARIANCE});
-        }
-        expectExecutorsAgree(
-            trainGraph(c.x, c.scaleBias, c.statistics, c.y, c.compute, shape, c.withStatistics),
-            outputs,
-            options);
+        outputs.insert({TRAIN_MEAN, TRAIN_INV_VARIANCE, TRAIN_NEXT_MEAN, TRAIN_NEXT_VARIANCE});
     }
+    expectExecutorsAgree(
+        trainGraph(c.x, c.scaleBias, c.statistics, c.y, c.compute, shape, c.withStatistics),
+        outputs,
+        options);
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuBatchnormTrainDataTypeAgreementDevice,
+                         testing::ValuesIn(standardTrainCases()),
+                         trainCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuBatchnormTrainDataTypeAgreementDevice,
+                         testing::ValuesIn(comprehensiveTrainCases()),
+                         trainCaseName);
 
 namespace
 {
@@ -561,38 +635,62 @@ struct BackwardCase
     bool withStatistics;
 };
 
-std::vector<BackwardCase> backwardCases()
+std::vector<BackwardCase> standardBackwardCases()
+{
+    return {{E4M3, FP32, FP32, FP32, FP32, FP32, true, true},
+            {FP32, FP32, FP16, FP16, E5M2, FP32, false, true},
+            {BF16, BF16, BF16, BF16, BF16, BF16, false, true},
+            {FP32, FP32, FP32, FP32, FP32, FP64, true, true}};
+}
+
+std::vector<BackwardCase> comprehensiveBackwardCases()
 {
     return {{FP32, FP32, FP32, FP32, FP32, FP32, false, true},
             {FP16, FP16, FP32, FP32, FP16, FP32, true, true},
             {FP32, BF16, FP32, FP32, BF16, FP32, false, true},
-            {E4M3, FP32, FP32, FP32, FP32, FP32, true, true},
-            {FP32, FP32, FP16, FP16, E5M2, FP32, false, true},
             {FP16, FP16, FP16, FP16, FP16, FP16, true, true},
-            {BF16, BF16, BF16, BF16, BF16, BF16, false, true},
-            {FP32, FP32, FP32, FP32, FP32, FP64, true, true},
             {FP32, FP32, FP32, FP32, FP32, FP32, false, false},
             {FP16, FP16, FP32, FP32, FP16, FP32, true, false}};
 }
 
+std::string backwardCaseName(const testing::TestParamInfo<BackwardCase>& info)
+{
+    const auto& c = info.param;
+    return agreementCaseName({c.dy, c.x, c.scaleBias, c.meanVariance, c.dx, c.compute},
+                             c.channelsLast,
+                             c.withStatistics);
+}
+
+class TestGpuBatchnormBackwardDataTypeAgreementDevice : public testing::TestWithParam<BackwardCase>
+{
+};
+
 } // namespace
 
-TEST(TestGpuBatchnormDataTypeAgreementDevice, Backward)
+TEST_P(TestGpuBatchnormBackwardDataTypeAgreementDevice, OutputsAgree)
 {
-    for(const auto& c : backwardCases())
-    {
-        SCOPED_TRACE(describe({c.dy, c.x, c.scaleBias, c.meanVariance, c.dx, c.compute}));
-        // Few elements per channel, so a HALF or BFLOAT16 sum stays comparable between the CPU's
-        // sequential rounding and the GPU's tree reduction.
-        const auto shape
-            = makeShape({2, 3, 2, 2}, c.channelsLast ? TensorLayout::NHWC : TensorLayout::NCHW);
-        auto options = optionsFor({c.dx, c.scaleBias}, c.compute);
-        options.inputRanges
-            = {{BWD_DY, {-0.1, 0.1}}, {BWD_MEAN, {-0.5, 0.5}}, {BWD_INV_VARIANCE, {0.5, 1.5}}};
-        expectExecutorsAgree(
-            backwardGraph(
-                c.dy, c.x, c.scaleBias, c.meanVariance, c.dx, c.compute, shape, c.withStatistics),
-            {BWD_DX, BWD_DSCALE, BWD_DBIAS},
-            options);
-    }
+    const auto& c = GetParam();
+    SCOPED_TRACE(describe({c.dy, c.x, c.scaleBias, c.meanVariance, c.dx, c.compute}));
+    // Few elements per channel, so a HALF or BFLOAT16 sum stays comparable between the CPU's
+    // sequential rounding and the GPU's tree reduction.
+    const auto shape
+        = makeShape({2, 3, 2, 2}, c.channelsLast ? TensorLayout::NHWC : TensorLayout::NCHW);
+    auto options = optionsFor({c.dx, c.scaleBias}, c.compute);
+    options.inputRanges
+        = {{BWD_DY, {-0.1, 0.1}}, {BWD_MEAN, {-0.5, 0.5}}, {BWD_INV_VARIANCE, {0.5, 1.5}}};
+    expectExecutorsAgree(
+        backwardGraph(
+            c.dy, c.x, c.scaleBias, c.meanVariance, c.dx, c.compute, shape, c.withStatistics),
+        {BWD_DX, BWD_DSCALE, BWD_DBIAS},
+        options);
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuBatchnormBackwardDataTypeAgreementDevice,
+                         testing::ValuesIn(standardBackwardCases()),
+                         backwardCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuBatchnormBackwardDataTypeAgreementDevice,
+                         testing::ValuesIn(comprehensiveBackwardCases()),
+                         backwardCaseName);

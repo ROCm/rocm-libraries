@@ -4,7 +4,9 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
@@ -286,27 +288,87 @@ void expectFwdExecutorsAgree(DataType q,
 
 } // namespace
 
-// A sample of the dense forward combinations the rule accepts, one HipRTC compile each: the CPU and
-// GPU references compute the same O. The last one names a HALF compute type, which both ignore.
-TEST(TestGpuSdpaDataTypeAgreementDevice, FwdCommonCombinations)
+namespace
+{
+
+// The types in the order of a case, joined for a test name.
+std::string typesName(std::initializer_list<DataType> types)
+{
+    std::string name;
+    for(const auto type : types)
+    {
+        name += name.empty() ? "" : "_";
+        name += EnumNameDataType(type);
+    }
+    return name;
+}
+
+// A dense forward combination, in the order expectFwdExecutorsAgree takes it: q = k = v, o, mask,
+// compute, sink. The compute type of the node is ignored by both executors.
+struct FwdCase
+{
+    DataType q, o, mask, compute, sink;
+};
+
+constexpr DataType UNSET = DataType::UNSET;
+constexpr DataType FP32 = DataType::FLOAT;
+constexpr DataType FP16 = DataType::HALF;
+constexpr DataType BF16 = DataType::BFLOAT16;
+constexpr DataType E4M3 = DataType::FP8_E4M3;
+constexpr DataType E5M2_FNUZ = DataType::FP8_E5M2_FNUZ;
+
+// One HipRTC compile each. Each fp8 type has a case of its own; the third covers HALF, FLOAT and
+// BFLOAT16 (as Q, O, mask and sink) in one compile.
+std::vector<FwdCase> standardFwdCases()
+{
+    return {{E4M3, BF16, UNSET, FP32, UNSET},
+            {E5M2_FNUZ, E5M2_FNUZ, UNSET, FP32, UNSET},
+            {FP16, FP32, BF16, FP32, FP16}};
+}
+
+// A sample of the dense forward combinations the rule accepts, then the attention sink in FLOAT and
+// in Q's own type. The fifth names a HALF compute type, which both references ignore.
+std::vector<FwdCase> comprehensiveFwdCases()
+{
+    return {{FP32, FP32, UNSET, FP32, UNSET},
+            {FP16, FP16, BF16, FP32, UNSET},
+            {BF16, FP32, FP32, FP32, UNSET},
+            {FP32, BF16, UNSET, FP32, UNSET},
+            {FP16, FP32, FP16, FP16, UNSET},
+            {BF16, E4M3, UNSET, FP32, UNSET},
+            {BF16, BF16, UNSET, FP32, FP32},
+            {BF16, BF16, UNSET, FP32, BF16}};
+}
+
+std::string fwdCaseName(const testing::TestParamInfo<FwdCase>& info)
+{
+    const auto& c = info.param;
+    return typesName({c.q, c.o, c.mask, c.compute, c.sink});
+}
+
+class TestGpuSdpaFwdDataTypeAgreementDevice : public testing::TestWithParam<FwdCase>
+{
+};
+
+} // namespace
+
+TEST_P(TestGpuSdpaFwdDataTypeAgreementDevice, OutputAgrees)
 {
     SKIP_IF_NO_DEVICES();
 
-    expectFwdExecutorsAgree(DataType::FLOAT, DataType::FLOAT);
-    expectFwdExecutorsAgree(DataType::HALF, DataType::HALF, DataType::BFLOAT16);
-    expectFwdExecutorsAgree(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT);
-    expectFwdExecutorsAgree(DataType::FLOAT, DataType::BFLOAT16);
-    expectFwdExecutorsAgree(DataType::HALF, DataType::FLOAT, DataType::HALF, DataType::HALF);
+    const auto& c = GetParam();
+    expectFwdExecutorsAgree(c.q, c.o, c.mask, c.compute, c.sink);
 }
 
-TEST(TestGpuSdpaDataTypeAgreementDevice, FwdQuantizedOperands)
-{
-    SKIP_IF_NO_DEVICES();
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuSdpaFwdDataTypeAgreementDevice,
+                         testing::ValuesIn(standardFwdCases()),
+                         fwdCaseName);
 
-    expectFwdExecutorsAgree(DataType::FP8_E4M3, DataType::BFLOAT16);
-    expectFwdExecutorsAgree(DataType::FP8_E5M2_FNUZ, DataType::FP8_E5M2_FNUZ);
-    expectFwdExecutorsAgree(DataType::BFLOAT16, DataType::FP8_E4M3);
-}
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuSdpaFwdDataTypeAgreementDevice,
+                         testing::ValuesIn(comprehensiveFwdCases()),
+                         fwdCaseName);
 
 namespace
 {
@@ -332,71 +394,88 @@ void expectBwdExecutorsAgree(const SdpaBwdDataTypes& types)
 
 } // namespace
 
-TEST(TestGpuSdpaDataTypeAgreementDevice, BwdCommonCombinations)
+namespace
 {
-    SKIP_IF_NO_DEVICES();
 
-    const auto all = [](DataType type) {
-        return SdpaBwdDataTypes{type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                DataType::UNSET,
-                                DataType::UNSET,
-                                DataType::FLOAT};
-    };
-    expectBwdExecutorsAgree(all(DataType::FLOAT));
+// q = k = v, O, dO and dQ = dK = dV all take `type`; no mask, bias gradient or sink. The compute
+// type is FLOAT.
+SdpaBwdDataTypes uniformBwdTypes(DataType type)
+{
+    return {type,
+            type,
+            type,
+            type,
+            type,
+            type,
+            type,
+            type,
+            DataType::UNSET,
+            DataType::UNSET,
+            DataType::FLOAT};
+}
 
-    // BFLOAT16 inputs with FLOAT gradients, and a HALF mask with its HALF bias gradient.
-    auto mixed = all(DataType::BFLOAT16);
+SdpaBwdDataTypes sinkedBwdTypes(DataType type, DataType sink, DataType dSink)
+{
+    auto types = uniformBwdTypes(type);
+    types.sink = sink;
+    types.dSink = dSink;
+    return types;
+}
+
+// Standard: HALF, BFLOAT16 and FLOAT, in two cases.
+std::vector<SdpaBwdDataTypes> standardBwdCases()
+{
+    // BFLOAT16 inputs with FLOAT gradients.
+    auto mixed = uniformBwdTypes(DataType::BFLOAT16);
     mixed.dQ = mixed.dK = mixed.dV = DataType::FLOAT;
-    expectBwdExecutorsAgree(mixed);
 
-    auto biased = all(DataType::HALF);
+    // A HALF mask with its HALF bias gradient.
+    auto biased = uniformBwdTypes(DataType::HALF);
     biased.mask = DataType::HALF;
     biased.dBias = DataType::HALF;
-    expectBwdExecutorsAgree(biased);
+
+    return {mixed, biased};
 }
 
-// The attention sink in FLOAT and in Q's own type, forward and backward, with the sink gradient.
-// The backward LSE input is random here, so the gradients are checked for CPU-GPU agreement, not
+// FLOAT everywhere, and the attention sink in FLOAT and in Q's own type with the sink gradient (or
+// none). The LSE input is random here, so the gradients are checked for CPU-GPU agreement, not
 // against a softmax-consistent oracle (the CPU reference tests do that).
-TEST(TestGpuSdpaDataTypeAgreementDevice, SinkCombinations)
+std::vector<SdpaBwdDataTypes> comprehensiveBwdCases()
+{
+    return {uniformBwdTypes(DataType::FLOAT),
+            sinkedBwdTypes(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT),
+            sinkedBwdTypes(DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16),
+            sinkedBwdTypes(DataType::HALF, DataType::HALF, DataType::HALF),
+            // A sink without a gradient.
+            sinkedBwdTypes(DataType::HALF, DataType::HALF, DataType::UNSET)};
+}
+
+// The types that differ between cases: q, O, dO, dQ, mask, bias gradient, sink, sink gradient.
+std::string bwdCaseName(const testing::TestParamInfo<SdpaBwdDataTypes>& info)
+{
+    const auto& t = info.param;
+    return typesName({t.q, t.o, t.dO, t.dQ, t.mask, t.dBias, t.sink, t.dSink});
+}
+
+class TestGpuSdpaBwdDataTypeAgreementDevice : public testing::TestWithParam<SdpaBwdDataTypes>
+{
+};
+
+} // namespace
+
+TEST_P(TestGpuSdpaBwdDataTypeAgreementDevice, GradientsAgree)
 {
     SKIP_IF_NO_DEVICES();
 
-    expectFwdExecutorsAgree(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::UNSET, DataType::FLOAT, DataType::FLOAT);
-    expectFwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::UNSET,
-                            DataType::FLOAT,
-                            DataType::BFLOAT16);
-    expectFwdExecutorsAgree(
-        DataType::HALF, DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT, DataType::HALF);
-
-    const auto sinked = [](DataType type, DataType sink, DataType dSink) {
-        return SdpaBwdDataTypes{type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                type,
-                                DataType::UNSET,
-                                DataType::UNSET,
-                                DataType::FLOAT,
-                                sink,
-                                dSink};
-    };
-    expectBwdExecutorsAgree(sinked(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT));
-    expectBwdExecutorsAgree(sinked(DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16));
-    expectBwdExecutorsAgree(sinked(DataType::HALF, DataType::HALF, DataType::HALF));
-    // A sink without a gradient.
-    expectBwdExecutorsAgree(sinked(DataType::HALF, DataType::HALF, DataType::UNSET));
+    expectBwdExecutorsAgree(GetParam());
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuSdpaBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(standardBwdCases()),
+                         bwdCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuSdpaBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(comprehensiveBwdCases()),
+                         bwdCaseName);

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/Constants.hpp>
@@ -471,45 +472,104 @@ void expectBwdExecutorsAgree(DataType dy,
 
 } // namespace
 
-// A sample of the combinations the rule accepts, one HipRTC compile each: the CPU and GPU
-// references compute the same y, mean and inverse variance.
-TEST(TestGpuLayernormDataTypeAgreementDevice, FwdWideComputeType)
+namespace
 {
-    expectFwdExecutorsAgree(
-        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
-    expectFwdExecutorsAgree(
-        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE);
-    // Mixed precision: half or bfloat16 activations with float scale and statistics, and the
-    // inference phase, whose statistics take x's type
-    expectFwdExecutorsAgree(
-        DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::FLOAT);
-    expectFwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::FLOAT,
-                            DataType::UNSET,
-                            DataType::BFLOAT16,
-                            DataType::FLOAT,
-                            TensorLayout::NHWC);
+
+struct FwdAgreementCase
+{
+    const char* name;
+    DataType x;
+    DataType scaleBias;
+    DataType statistics;
+    DataType y;
+    DataType compute;
+    TensorLayout layout;
+};
+
+class TestGpuLayernormFwdDataTypeAgreementDevice : public testing::TestWithParam<FwdAgreementCase>
+{
+};
+
+template <typename Case>
+std::string caseName(const testing::TestParamInfo<Case>& info)
+{
+    return info.param.name;
 }
 
-// HALF and BFLOAT16 compute round in that type on both sides, as the node asks. The CPU used to
-// compute these in FLOAT whatever the node said. The last case has no statistics and float scale
-// and bias.
-TEST(TestGpuLayernormDataTypeAgreementDevice, FwdNarrowComputeType)
+} // namespace
+
+// The CPU and GPU references compute the same y, mean and inverse variance, one HipRTC compile
+// per case. HALF and BFLOAT16 compute round in that type on both sides, as the node asks; the
+// CPU used to compute these in FLOAT whatever the node said.
+TEST_P(TestGpuLayernormFwdDataTypeAgreementDevice, ExecutorsAgree)
 {
+    const auto& param = GetParam();
     expectFwdExecutorsAgree(
-        DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
-    expectFwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16);
-    expectFwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::FLOAT,
-                            DataType::UNSET,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            TensorLayout::NHWC);
+        param.x, param.scaleBias, param.statistics, param.y, param.compute, param.layout);
 }
+
+// One case per data type: DOUBLE compute (which also covers FLOAT), and HALF and BFLOAT16 in
+// every role.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuLayernormFwdDataTypeAgreementDevice,
+                         testing::Values(FwdAgreementCase{"FloatComputeDouble",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::DOUBLE,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"AllHalf",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"AllBfloat",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NCHW}),
+                         caseName<FwdAgreementCase>);
+
+// The rest of the sample, as the cases of the standard tier cover each data type already: float
+// compute, mixed precision (half or bfloat16 activations with float scale and statistics), and
+// the inference phase, whose statistics take x's type. The BFLOAT16 cases without statistics
+// have float scale and bias.
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuLayernormFwdDataTypeAgreementDevice,
+                         testing::Values(FwdAgreementCase{"AllFloat",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"HalfActivationsFloatScale",
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"BfloatNoStatisticsFloatComputeNhwc",
+                                                          DataType::BFLOAT16,
+                                                          DataType::FLOAT,
+                                                          DataType::UNSET,
+                                                          DataType::BFLOAT16,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NHWC},
+                                         FwdAgreementCase{"BfloatNoStatisticsBfloatComputeNhwc",
+                                                          DataType::BFLOAT16,
+                                                          DataType::FLOAT,
+                                                          DataType::UNSET,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NHWC}),
+                         caseName<FwdAgreementCase>);
 
 TEST(TestGpuLayernormDataTypeAgreementDevice, FwdQuantizedOperands)
 {
@@ -517,37 +577,111 @@ TEST(TestGpuLayernormDataTypeAgreementDevice, FwdQuantizedOperands)
         DataType::FP8_E4M3, DataType::HALF, DataType::FLOAT, DataType::FP8_E5M2, DataType::FLOAT);
 }
 
-TEST(TestGpuLayernormDataTypeAgreementDevice, BwdWideComputeType)
+namespace
 {
-    expectBwdExecutorsAgree(DataType::FLOAT,
-                            DataType::FLOAT,
-                            DataType::FLOAT,
-                            DataType::FLOAT,
-                            DataType::FLOAT,
-                            DataType::DOUBLE);
-    // Mixed precision: half or bfloat16 activations with float scale and statistics, and without
-    // the statistics, which the references recompute from x
-    expectBwdExecutorsAgree(DataType::HALF,
-                            DataType::HALF,
-                            DataType::FLOAT,
-                            DataType::HALF,
-                            DataType::FLOAT,
-                            DataType::FLOAT);
-    expectBwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::FLOAT,
-                            DataType::BFLOAT16,
-                            DataType::UNSET,
-                            DataType::FLOAT,
-                            TensorLayout::NHWC);
-    // Statistics in half
-    expectBwdExecutorsAgree(DataType::HALF,
-                            DataType::HALF,
-                            DataType::FLOAT,
-                            DataType::HALF,
-                            DataType::HALF,
-                            DataType::FLOAT);
+
+struct BwdAgreementCase
+{
+    const char* name;
+    DataType dy;
+    DataType x;
+    DataType scale;
+    DataType dx;
+    DataType statistics;
+    DataType compute;
+    TensorLayout layout;
+};
+
+class TestGpuLayernormBwdDataTypeAgreementDevice : public testing::TestWithParam<BwdAgreementCase>
+{
+};
+
+} // namespace
+
+TEST_P(TestGpuLayernormBwdDataTypeAgreementDevice, ExecutorsAgree)
+{
+    const auto& param = GetParam();
+    expectBwdExecutorsAgree(
+        param.dy, param.x, param.scale, param.dx, param.statistics, param.compute, param.layout);
 }
+
+// One case per data type: DOUBLE compute (which also covers FLOAT), and HALF and BFLOAT16 compute
+// without the statistics, which the references recompute from x in the compute type and which runs
+// the kernel's reciprocal square root.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuLayernormBwdDataTypeAgreementDevice,
+                         testing::Values(BwdAgreementCase{"FloatComputeDouble",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::DOUBLE,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"HalfNoStatistics",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::UNSET,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"BfloatNoStatisticsNhwc",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::UNSET,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NHWC}),
+                         caseName<BwdAgreementCase>);
+
+// The rest of the sample, as the cases of the standard tier cover each data type already. The
+// mixed-precision cases (half or bfloat16 activations with float scale and statistics) and the
+// cases whose statistics come with the node run the same kernels with other types.
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuLayernormBwdDataTypeAgreementDevice,
+                         testing::Values(BwdAgreementCase{"HalfActivationsFloatScale",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"BfloatNoStatisticsFloatComputeNhwc",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::FLOAT,
+                                                          DataType::BFLOAT16,
+                                                          DataType::UNSET,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NHWC},
+                                         BwdAgreementCase{"HalfStatisticsFloatCompute",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"AllHalf",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"AllBfloat",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NCHW}),
+                         caseName<BwdAgreementCase>);
 
 // dx typed differently from x (Jira ALMIOPEN-3614): both references read x and write dx in their
 // own types.
@@ -559,37 +693,6 @@ TEST(TestGpuLayernormDataTypeAgreementDevice, BwdGradientTypeDifferentFromInputT
                             DataType::FLOAT,
                             DataType::FLOAT,
                             DataType::FLOAT);
-}
-
-// The statistics of the first backward case come with the node; the others are recomputed from x
-// in the compute type, which runs the kernel's reciprocal square root.
-TEST(TestGpuLayernormDataTypeAgreementDevice, BwdNarrowComputeType)
-{
-    expectBwdExecutorsAgree(DataType::HALF,
-                            DataType::HALF,
-                            DataType::HALF,
-                            DataType::HALF,
-                            DataType::HALF,
-                            DataType::HALF);
-    expectBwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16);
-    expectBwdExecutorsAgree(DataType::HALF,
-                            DataType::HALF,
-                            DataType::HALF,
-                            DataType::HALF,
-                            DataType::UNSET,
-                            DataType::HALF);
-    expectBwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::UNSET,
-                            DataType::BFLOAT16,
-                            TensorLayout::NHWC);
 }
 
 TEST(TestGpuLayernormDataTypeAgreementDevice, BwdQuantizedOperands)

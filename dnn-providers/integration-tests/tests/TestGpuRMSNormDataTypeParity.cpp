@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -468,55 +469,122 @@ void expectBwdExecutorsAgree(DataType dy,
 
 } // namespace
 
-// A sample of the combinations the rule accepts, one HipRTC compile each: the CPU and GPU
-// references compute the same y and inverse RMS.
-TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdWideComputeType)
+namespace
 {
-    expectFwdExecutorsAgree(
-        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
-    expectFwdExecutorsAgree(
-        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE);
-    // Mixed precision: half or bfloat16 activations with float scale, without the bias
-    expectFwdExecutorsAgree(
-        DataType::HALF, DataType::FLOAT, DataType::UNSET, DataType::HALF, DataType::FLOAT);
-    expectFwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::FLOAT,
-                            DataType::FLOAT,
-                            TensorLayout::NHWC);
+
+struct FwdAgreementCase
+{
+    const char* name;
+    DataType x;
+    DataType scale;
+    DataType bias;
+    DataType y;
+    DataType invRms;
+    DataType compute;
+    TensorLayout layout;
+};
+
+class TestGpuRMSNormFwdDataTypeAgreementDevice : public testing::TestWithParam<FwdAgreementCase>
+{
+};
+
+template <typename Case>
+std::string caseName(const testing::TestParamInfo<Case>& info)
+{
+    return info.param.name;
 }
 
-// HALF and BFLOAT16 compute round in that type on both sides, as the node asks. The CPU already
-// computed these in that type; the GPU always passed the node's compute type.
-TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdNarrowComputeType)
+} // namespace
+
+// The CPU and GPU references compute the same y and inverse RMS, one HipRTC compile per case.
+// HALF and BFLOAT16 compute round in that type on both sides, as the node asks; the CPU already
+// computed these in that type and the GPU always passed the node's compute type. The inverse RMS
+// is a tensor of its own type, whatever the compute type: the kernels read and write it in that
+// type.
+TEST_P(TestGpuRMSNormFwdDataTypeAgreementDevice, ExecutorsAgree)
 {
-    expectFwdExecutorsAgree(
-        DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
-    expectFwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16);
+    const auto& param = GetParam();
+    expectFwdExecutorsAgreeWithInvRms(
+        param.x, param.scale, param.bias, param.y, param.invRms, param.compute, param.layout);
 }
 
-// The inverse RMS is a tensor of its own type, whatever the compute type: the kernels read and
-// write it in that type.
-TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdInverseRmsTypeDifferentFromComputeType)
-{
-    expectFwdExecutorsAgreeWithInvRms(DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::FLOAT,
-                                      DataType::HALF);
-    expectFwdExecutorsAgreeWithInvRms(DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::FLOAT);
-}
+// One case per data type: DOUBLE compute (which also covers FLOAT), BFLOAT16 compute, and HALF
+// compute with a FLOAT inverse RMS, which differs from the compute type.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuRMSNormFwdDataTypeAgreementDevice,
+                         testing::Values(FwdAgreementCase{"FloatComputeDouble",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::DOUBLE,
+                                                          DataType::DOUBLE,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"AllBfloat",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"HalfComputeFloatInverseRms",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW}),
+                         caseName<FwdAgreementCase>);
+
+// The rest of the sample, as the cases of the standard tier cover each data type already: float
+// compute, mixed precision (half activations with float scale and no bias, and y typed
+// differently from x), HALF compute with the inverse RMS in the compute type, and FLOAT compute
+// with a HALF inverse RMS.
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuRMSNormFwdDataTypeAgreementDevice,
+                         testing::Values(FwdAgreementCase{"AllFloat",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"HalfActivationsFloatScaleNoBias",
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::UNSET,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"BfloatInputFloatOutputNhwc",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NHWC},
+                                         FwdAgreementCase{"AllHalf",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"FloatComputeHalfInverseRms",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW}),
+                         caseName<FwdAgreementCase>);
 
 TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdQuantizedOperands)
 {
@@ -524,51 +592,114 @@ TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdQuantizedOperands)
         DataType::FP8_E4M3, DataType::HALF, DataType::UNSET, DataType::FP8_E5M2, DataType::FLOAT);
 }
 
-TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdWideComputeType)
+namespace
 {
-    expectBwdExecutorsAgree(
-        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
-    expectBwdExecutorsAgree(
-        DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE);
-    // Mixed precision: half or bfloat16 activations with float scale, and dx typed differently
-    // from x
-    expectBwdExecutorsAgree(
-        DataType::HALF, DataType::HALF, DataType::FLOAT, DataType::HALF, DataType::FLOAT);
-    expectBwdExecutorsAgree(DataType::FLOAT,
-                            DataType::BFLOAT16,
-                            DataType::FLOAT,
-                            DataType::HALF,
-                            DataType::FLOAT,
-                            TensorLayout::NHWC);
+
+struct BwdAgreementCase
+{
+    const char* name;
+    DataType dy;
+    DataType x;
+    DataType scale;
+    DataType invRms;
+    DataType dx;
+    DataType compute;
+    TensorLayout layout;
+};
+
+class TestGpuRMSNormBwdDataTypeAgreementDevice : public testing::TestWithParam<BwdAgreementCase>
+{
+};
+
+} // namespace
+
+// The CPU and GPU references compute the same dx, dscale and dbias, one HipRTC compile per case.
+// HALF and BFLOAT16 compute round in that type on both sides, as the node asks. The inverse RMS
+// input is read in its own type, not the compute type.
+TEST_P(TestGpuRMSNormBwdDataTypeAgreementDevice, ExecutorsAgree)
+{
+    const auto& param = GetParam();
+    expectBwdExecutorsAgreeWithInvRms(
+        param.dy, param.x, param.scale, param.invRms, param.dx, param.compute, param.layout);
 }
 
-TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdNarrowComputeType)
-{
-    expectBwdExecutorsAgree(
-        DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
-    expectBwdExecutorsAgree(DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16,
-                            DataType::BFLOAT16);
-}
+// One case per data type: DOUBLE compute (which also covers FLOAT), BFLOAT16 compute, and HALF
+// compute with a FLOAT inverse RMS, which differs from the compute type.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuRMSNormBwdDataTypeAgreementDevice,
+                         testing::Values(BwdAgreementCase{"FloatComputeDouble",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::DOUBLE,
+                                                          DataType::FLOAT,
+                                                          DataType::DOUBLE,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"AllBfloat",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"HalfComputeFloatInverseRms",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW}),
+                         caseName<BwdAgreementCase>);
 
-// As in the forward case: the inverse RMS input is read in its own type, not the compute type.
-TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdInverseRmsTypeDifferentFromComputeType)
-{
-    expectBwdExecutorsAgreeWithInvRms(DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::FLOAT,
-                                      DataType::HALF,
-                                      DataType::HALF);
-    expectBwdExecutorsAgreeWithInvRms(DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::FLOAT);
-}
+// The rest of the sample, as the cases of the standard tier cover each data type already: float
+// compute, mixed precision (half activations with float scale, and dx typed differently from x),
+// HALF compute with the inverse RMS in the compute type, and FLOAT compute with a HALF inverse
+// RMS.
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuRMSNormBwdDataTypeAgreementDevice,
+                         testing::Values(BwdAgreementCase{"AllFloat",
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"HalfActivationsFloatScale",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"BfloatInputHalfGradInputNhwc",
+                                                          DataType::FLOAT,
+                                                          DataType::BFLOAT16,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NHWC},
+                                         BwdAgreementCase{"AllHalf",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"FloatComputeHalfInverseRms",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::FLOAT,
+                                                          TensorLayout::NCHW}),
+                         caseName<BwdAgreementCase>);
 
 TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdQuantizedOperands)
 {

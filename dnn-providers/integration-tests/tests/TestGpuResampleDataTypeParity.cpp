@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
@@ -259,114 +260,182 @@ void expectBwdAgree(DataType dyType,
         options);
 }
 
+// One forward comparison on both executors: (x, y, compute) types, the mode, whether the graph
+// has an index tensor, and the tolerance.
+struct FwdAgreementCase
+{
+    const char* name;
+    DataType xType;
+    DataType yType;
+    DataType computeType;
+    ResampleMode mode;
+    bool withIndex;
+    double atol;
+    double rtol;
+};
+
+// One backward comparison: (dy, dx, compute) types, the mode and the tolerance. MAXPOOL carries
+// an index tensor.
+struct BwdAgreementCase
+{
+    const char* name;
+    DataType dyType;
+    DataType dxType;
+    DataType computeType;
+    ResampleMode mode;
+    double atol;
+    double rtol;
+};
+
+// The comparisons sample the type families: narrow and fp8 storage on either side, every compute
+// type, with and without an index tensor. Each combination compiles its own HipRTC kernels, so
+// the standard tier keeps the fewest per direction that still cover every data type (FLOAT,
+// DOUBLE, HALF, BFLOAT16, the fp8 types the direction uses, and the INT32 index); the
+// comprehensive tier runs the rest.
+const std::vector<FwdAgreementCase> STANDARD_FWD_CASES = {
+    {"BrainFloatDoubleCompute",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::DOUBLE,
+     ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+     /*withIndex=*/false,
+     1e-2,
+     1e-2},
+    {"EightBitInputHalfOutput",
+     DataType::FP8_E4M3,
+     DataType::HALF,
+     DataType::FLOAT,
+     ResampleMode::MAXPOOL,
+     /*withIndex=*/true,
+     1e-6,
+     1e-6},
+    {"FloatInputEightBitOutput",
+     DataType::FLOAT,
+     DataType::FP8_E5M2,
+     DataType::FLOAT,
+     ResampleMode::AVGPOOL_INCLUDE_PADDING,
+     /*withIndex=*/false,
+     1e-1,
+     1.5e-1},
+    {"EightBitFnuzInputMaxpool",
+     DataType::FP8_E4M3_FNUZ,
+     DataType::FP8_E4M3_FNUZ,
+     DataType::FLOAT,
+     ResampleMode::MAXPOOL,
+     /*withIndex=*/false,
+     1e-6,
+     1e-6},
+};
+
+const std::vector<FwdAgreementCase> COMPREHENSIVE_FWD_CASES = {
+    {"HalfInputFloatCompute",
+     DataType::HALF,
+     DataType::FLOAT,
+     DataType::FLOAT,
+     ResampleMode::MAXPOOL,
+     /*withIndex=*/true,
+     1e-6,
+     1e-6},
+    {"HalfComputeAverage",
+     DataType::HALF,
+     DataType::HALF,
+     DataType::HALF,
+     ResampleMode::AVGPOOL_INCLUDE_PADDING,
+     /*withIndex=*/false,
+     2e-2,
+     1e-2},
+};
+
+const std::vector<BwdAgreementCase> STANDARD_BWD_CASES = {
+    {"HalfInputFloatCompute",
+     DataType::HALF,
+     DataType::FLOAT,
+     DataType::FLOAT,
+     ResampleMode::MAXPOOL,
+     1e-6,
+     1e-6},
+    {"FloatInputBrainFloatOutputDoubleCompute",
+     DataType::FLOAT,
+     DataType::BFLOAT16,
+     DataType::DOUBLE,
+     ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+     1e-2,
+     1e-2},
+    {"EightBitInputHalfOutput",
+     DataType::FP8_E4M3,
+     DataType::HALF,
+     DataType::FLOAT,
+     ResampleMode::AVGPOOL_INCLUDE_PADDING,
+     2e-3,
+     2e-3},
+};
+
+const std::vector<BwdAgreementCase> COMPREHENSIVE_BWD_CASES = {
+    {"HalfComputeAverage",
+     DataType::HALF,
+     DataType::HALF,
+     DataType::HALF,
+     ResampleMode::AVGPOOL_INCLUDE_PADDING,
+     2e-2,
+     1e-2},
+    {"BrainFloatInputMaxpool",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::FLOAT,
+     ResampleMode::MAXPOOL,
+     1e-6,
+     1e-6},
+};
+
+template <typename Case>
+std::string agreementCaseName(const testing::TestParamInfo<Case>& info)
+{
+    return info.param.name;
+}
+
 } // namespace
 
-// The comparisons below sample the type families: narrow and fp8 storage on either side, every
-// compute type, with and without an index tensor.
-TEST(TestGpuResampleDataTypeAgreementDevice, FwdHalfInputFloatCompute)
+class TestGpuResampleFwdDataTypeAgreementDevice : public testing::TestWithParam<FwdAgreementCase>
 {
-    expectFwdAgree(DataType::HALF,
-                   DataType::FLOAT,
-                   DataType::FLOAT,
-                   ResampleMode::MAXPOOL,
-                   /*withIndex=*/true,
-                   1e-6,
-                   1e-6);
+};
+
+TEST_P(TestGpuResampleFwdDataTypeAgreementDevice, ExecutorsAgree)
+{
+    const auto& param = GetParam();
+    expectFwdAgree(param.xType,
+                   param.yType,
+                   param.computeType,
+                   param.mode,
+                   param.withIndex,
+                   param.atol,
+                   param.rtol);
 }
 
-TEST(TestGpuResampleDataTypeAgreementDevice, FwdBrainFloatDoubleCompute)
-{
-    expectFwdAgree(DataType::BFLOAT16,
-                   DataType::BFLOAT16,
-                   DataType::DOUBLE,
-                   ResampleMode::AVGPOOL_EXCLUDE_PADDING,
-                   /*withIndex=*/false,
-                   1e-2,
-                   1e-2);
-}
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuResampleFwdDataTypeAgreementDevice,
+                         testing::ValuesIn(STANDARD_FWD_CASES),
+                         agreementCaseName<FwdAgreementCase>);
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuResampleFwdDataTypeAgreementDevice,
+                         testing::ValuesIn(COMPREHENSIVE_FWD_CASES),
+                         agreementCaseName<FwdAgreementCase>);
 
-TEST(TestGpuResampleDataTypeAgreementDevice, FwdEightBitInputHalfOutput)
+class TestGpuResampleBwdDataTypeAgreementDevice : public testing::TestWithParam<BwdAgreementCase>
 {
-    expectFwdAgree(DataType::FP8_E4M3,
-                   DataType::HALF,
-                   DataType::FLOAT,
-                   ResampleMode::MAXPOOL,
-                   /*withIndex=*/true,
-                   1e-6,
-                   1e-6);
-}
+};
 
-TEST(TestGpuResampleDataTypeAgreementDevice, FwdFloatInputEightBitOutput)
+TEST_P(TestGpuResampleBwdDataTypeAgreementDevice, ExecutorsAgree)
 {
-    expectFwdAgree(DataType::FLOAT,
-                   DataType::FP8_E5M2,
-                   DataType::FLOAT,
-                   ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                   /*withIndex=*/false,
-                   1e-1,
-                   1.5e-1);
-}
-
-TEST(TestGpuResampleDataTypeAgreementDevice, FwdEightBitFnuzInputMaxpool)
-{
-    expectFwdAgree(DataType::FP8_E4M3_FNUZ,
-                   DataType::FP8_E4M3_FNUZ,
-                   DataType::FLOAT,
-                   ResampleMode::MAXPOOL,
-                   /*withIndex=*/false,
-                   1e-6,
-                   1e-6);
-}
-
-TEST(TestGpuResampleDataTypeAgreementDevice, FwdHalfComputeAverage)
-{
-    expectFwdAgree(DataType::HALF,
-                   DataType::HALF,
-                   DataType::HALF,
-                   ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                   /*withIndex=*/false,
-                   2e-2,
-                   1e-2);
-}
-
-TEST(TestGpuResampleDataTypeAgreementDevice, BwdHalfInputFloatCompute)
-{
+    const auto& param = GetParam();
     expectBwdAgree(
-        DataType::HALF, DataType::FLOAT, DataType::FLOAT, ResampleMode::MAXPOOL, 1e-6, 1e-6);
+        param.dyType, param.dxType, param.computeType, param.mode, param.atol, param.rtol);
 }
 
-TEST(TestGpuResampleDataTypeAgreementDevice, BwdFloatInputBrainFloatOutputDoubleCompute)
-{
-    expectBwdAgree(DataType::FLOAT,
-                   DataType::BFLOAT16,
-                   DataType::DOUBLE,
-                   ResampleMode::AVGPOOL_EXCLUDE_PADDING,
-                   1e-2,
-                   1e-2);
-}
-
-TEST(TestGpuResampleDataTypeAgreementDevice, BwdEightBitInputHalfOutput)
-{
-    expectBwdAgree(DataType::FP8_E4M3,
-                   DataType::HALF,
-                   DataType::FLOAT,
-                   ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                   2e-3,
-                   2e-3);
-}
-
-TEST(TestGpuResampleDataTypeAgreementDevice, BwdHalfComputeAverage)
-{
-    expectBwdAgree(DataType::HALF,
-                   DataType::HALF,
-                   DataType::HALF,
-                   ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                   2e-2,
-                   1e-2);
-}
-
-TEST(TestGpuResampleDataTypeAgreementDevice, BwdBrainFloatInputMaxpool)
-{
-    expectBwdAgree(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::FLOAT, ResampleMode::MAXPOOL, 1e-6, 1e-6);
-}
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuResampleBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(STANDARD_BWD_CASES),
+                         agreementCaseName<BwdAgreementCase>);
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuResampleBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(COMPREHENSIVE_BWD_CASES),
+                         agreementCaseName<BwdAgreementCase>);

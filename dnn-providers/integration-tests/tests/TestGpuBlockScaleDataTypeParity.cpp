@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <ostream>
+#include <string>
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
@@ -129,6 +130,8 @@ namespace
 
 struct QuantizeAgreementCase
 {
+    /// The instance name: letters and digits only.
+    const char* name;
     DataType x;
     DataType y;
     DataType scale;
@@ -141,6 +144,8 @@ std::ostream& operator<<(std::ostream& os, const QuantizeAgreementCase& testCase
 
 struct DequantizeAgreementCase
 {
+    /// The instance name: letters and digits only.
+    const char* name;
     DataType x;
     DataType scale;
     DataType y;
@@ -151,6 +156,16 @@ std::ostream& operator<<(std::ostream& os, const DequantizeAgreementCase& testCa
 {
     return os << "(x=" << testCase.x << ", scale=" << testCase.scale << ", y=" << testCase.y
               << ", negative=" << testCase.isNegativeScale << ")";
+}
+
+std::string quantizeCaseName(const ::testing::TestParamInfo<QuantizeAgreementCase>& info)
+{
+    return info.param.name;
+}
+
+std::string dequantizeCaseName(const ::testing::TestParamInfo<DequantizeAgreementCase>& info)
+{
+    return info.param.name;
 }
 
 } // namespace
@@ -176,23 +191,42 @@ TEST_P(TestGpuBlockScaleQuantizeParityDevice, ExecutorsAgree)
 }
 
 // The families the quantize rule opens, sampled: the float widths against each other, fp8 with
-// both scale types (OCP and FNUZ), and fp4 and fp6 with the MX scale. Nine combinations.
+// both scale types (OCP and FNUZ), and fp4 and fp6 with the MX scale. Nine combinations. Standard
+// keeps the six that cover every data type (FLOAT, HALF, BFLOAT16, each fp8, fp6 and fp4 type and
+// the E8M0 scale); Comprehensive keeps the three that only pair the float widths.
 INSTANTIATE_TEST_SUITE_P(
-    Families,
+    Standard,
+    TestGpuBlockScaleQuantizeParityDevice,
+    ::testing::Values(
+        // fp8 with the MX scale and with a FLOAT scale.
+        QuantizeAgreementCase{
+            "FloatToFp8E4m3MxScale", DataType::FLOAT, DataType::FP8_E4M3, DataType::FP8_E8M0},
+        QuantizeAgreementCase{
+            "HalfToFp8E5m2FloatScale", DataType::HALF, DataType::FP8_E5M2, DataType::FLOAT},
+        QuantizeAgreementCase{"FloatToFp8E5m2FnuzFloatScale",
+                              DataType::FLOAT,
+                              DataType::FP8_E5M2_FNUZ,
+                              DataType::FLOAT},
+        // fp4 and fp6 with the MX scale.
+        QuantizeAgreementCase{
+            "Bfloat16ToFp4E2m1MxScale", DataType::BFLOAT16, DataType::FP4_E2M1, DataType::FP8_E8M0},
+        QuantizeAgreementCase{
+            "FloatToFp6E2m3MxScale", DataType::FLOAT, DataType::FP6_E2M3, DataType::FP8_E8M0},
+        QuantizeAgreementCase{
+            "HalfToFp6E3m2MxScale", DataType::HALF, DataType::FP6_E3M2, DataType::FP8_E8M0}),
+    quantizeCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Comprehensive,
     TestGpuBlockScaleQuantizeParityDevice,
     ::testing::Values(
         // Float widths, FLOAT scale: no HIP low-precision header is compiled in.
-        QuantizeAgreementCase{DataType::FLOAT, DataType::FLOAT, DataType::FLOAT},
-        QuantizeAgreementCase{DataType::HALF, DataType::BFLOAT16, DataType::FLOAT},
-        QuantizeAgreementCase{DataType::BFLOAT16, DataType::HALF, DataType::FLOAT},
-        // fp8 with the MX scale and with a FLOAT scale.
-        QuantizeAgreementCase{DataType::FLOAT, DataType::FP8_E4M3, DataType::FP8_E8M0},
-        QuantizeAgreementCase{DataType::HALF, DataType::FP8_E5M2, DataType::FLOAT},
-        QuantizeAgreementCase{DataType::FLOAT, DataType::FP8_E5M2_FNUZ, DataType::FLOAT},
-        // fp4 and fp6 with the MX scale.
-        QuantizeAgreementCase{DataType::BFLOAT16, DataType::FP4_E2M1, DataType::FP8_E8M0},
-        QuantizeAgreementCase{DataType::FLOAT, DataType::FP6_E2M3, DataType::FP8_E8M0},
-        QuantizeAgreementCase{DataType::HALF, DataType::FP6_E3M2, DataType::FP8_E8M0}));
+        QuantizeAgreementCase{"FloatToFloat", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT},
+        QuantizeAgreementCase{
+            "HalfToBfloat16", DataType::HALF, DataType::BFLOAT16, DataType::FLOAT},
+        QuantizeAgreementCase{
+            "Bfloat16ToHalf", DataType::BFLOAT16, DataType::HALF, DataType::FLOAT}),
+    quantizeCaseName);
 
 class TestGpuBlockScaleDequantizeParityDevice
     : public ::testing::TestWithParam<DequantizeAgreementCase>
@@ -217,22 +251,53 @@ TEST_P(TestGpuBlockScaleDequantizeParityDevice, ExecutorsAgree)
 }
 
 // Nine distinct combinations (the last repeats the first with a negative scale, which reuses its
-// kernel build, not its arithmetic).
+// kernel build, not its arithmetic). Standard keeps the six that cover every data type (FLOAT,
+// HALF, BFLOAT16, each fp8, fp6 and fp4 type and the E8M0 scale); Comprehensive keeps the three
+// float-width pairings and the negative scale.
 INSTANTIATE_TEST_SUITE_P(
-    Families,
+    Standard,
+    TestGpuBlockScaleDequantizeParityDevice,
+    ::testing::Values(
+        // fp8 with the MX scale and with a FLOAT scale (OCP and FNUZ).
+        DequantizeAgreementCase{"Fp8E4m3MxScaleToFloat",
+                                DataType::FP8_E4M3,
+                                DataType::FP8_E8M0,
+                                DataType::FLOAT,
+                                false},
+        DequantizeAgreementCase{
+            "Fp8E5m2FloatScaleToHalf", DataType::FP8_E5M2, DataType::FLOAT, DataType::HALF, false},
+        DequantizeAgreementCase{"Fp8E4m3FnuzFloatScaleToFloat",
+                                DataType::FP8_E4M3_FNUZ,
+                                DataType::FLOAT,
+                                DataType::FLOAT,
+                                false},
+        // fp4 and fp6 with the MX scale.
+        DequantizeAgreementCase{"Fp4E2m1MxScaleToBfloat16",
+                                DataType::FP4_E2M1,
+                                DataType::FP8_E8M0,
+                                DataType::BFLOAT16,
+                                false},
+        DequantizeAgreementCase{"Fp6E2m3MxScaleToFloat",
+                                DataType::FP6_E2M3,
+                                DataType::FP8_E8M0,
+                                DataType::FLOAT,
+                                false},
+        DequantizeAgreementCase{
+            "Fp6E3m2MxScaleToHalf", DataType::FP6_E3M2, DataType::FP8_E8M0, DataType::HALF, false}),
+    dequantizeCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Comprehensive,
     TestGpuBlockScaleDequantizeParityDevice,
     ::testing::Values(
         // Float widths in and out, FLOAT scale.
-        DequantizeAgreementCase{DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, false},
-        DequantizeAgreementCase{DataType::HALF, DataType::FLOAT, DataType::BFLOAT16, false},
-        DequantizeAgreementCase{DataType::BFLOAT16, DataType::FLOAT, DataType::HALF, false},
-        // fp8 with the MX scale and with a FLOAT scale (OCP and FNUZ).
-        DequantizeAgreementCase{DataType::FP8_E4M3, DataType::FP8_E8M0, DataType::FLOAT, false},
-        DequantizeAgreementCase{DataType::FP8_E5M2, DataType::FLOAT, DataType::HALF, false},
-        DequantizeAgreementCase{DataType::FP8_E4M3_FNUZ, DataType::FLOAT, DataType::FLOAT, false},
-        // fp4 and fp6 with the MX scale.
-        DequantizeAgreementCase{DataType::FP4_E2M1, DataType::FP8_E8M0, DataType::BFLOAT16, false},
-        DequantizeAgreementCase{DataType::FP6_E2M3, DataType::FP8_E8M0, DataType::FLOAT, false},
-        DequantizeAgreementCase{DataType::FP6_E3M2, DataType::FP8_E8M0, DataType::HALF, false},
+        DequantizeAgreementCase{
+            "FloatToFloat", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, false},
+        DequantizeAgreementCase{
+            "HalfToBfloat16", DataType::HALF, DataType::FLOAT, DataType::BFLOAT16, false},
+        DequantizeAgreementCase{
+            "Bfloat16ToHalf", DataType::BFLOAT16, DataType::FLOAT, DataType::HALF, false},
         // A negative scale: Y = X * 2^-scale.
-        DequantizeAgreementCase{DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, true}));
+        DequantizeAgreementCase{
+            "FloatToFloatNegativeScale", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, true}),
+    dequantizeCaseName);

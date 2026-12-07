@@ -3,7 +3,9 @@
 
 // The CPU and GPU references store fp8 through different encoders (hipdnn_data_sdk's types and
 // gpu_ref::GpuRefFp8). A 1x1 convolution with a unit filter is an identity, so running it on both
-// executors checks that decoding and encoding agree bit for bit.
+// executors checks that decoding and encoding agree bit for bit. Two checks run per fp8 type,
+// every code round-tripped and the rounding boundaries; each is one HipRTC compile. The Standard
+// instantiation keeps four cases, one per fp8 type, and Comprehensive the other four.
 
 #include <gtest/gtest.h>
 
@@ -12,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -200,22 +203,67 @@ void expectBoundariesEncodeAlike(DataType type)
     }
 }
 
+// One check on one fp8 type: the check is a template instance picked for its type.
+struct StorageCase
+{
+    /// The instance name: letters and digits only.
+    const char* name;
+    DataType type;
+    void (*check)(DataType);
+};
+
+std::string storageCaseName(const ::testing::TestParamInfo<StorageCase>& info)
+{
+    return info.param.name;
+}
+
 } // namespace
 
-TEST(TestGpuReferenceLowPrecisionStorageDevice, IdentityConvRoundTripsEveryCode)
+class TestGpuReferenceLowPrecisionStorageDevice : public ::testing::TestWithParam<StorageCase>
+{
+};
+
+TEST_P(TestGpuReferenceLowPrecisionStorageDevice, IdentityConvAgrees)
 {
     SKIP_IF_NO_DEVICES();
-    expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e4m3>(DataType::FP8_E4M3);
-    expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e5m2>(DataType::FP8_E5M2);
-    expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e4m3_fnuz>(DataType::FP8_E4M3_FNUZ);
-    expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e5m2_fnuz>(DataType::FP8_E5M2_FNUZ);
+    GetParam().check(GetParam().type);
 }
 
-TEST(TestGpuReferenceLowPrecisionStorageDevice, IdentityConvEncodesRoundingBoundariesAlike)
-{
-    SKIP_IF_NO_DEVICES();
-    expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e4m3>(DataType::FP8_E4M3);
-    expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e5m2>(DataType::FP8_E5M2);
-    expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e4m3_fnuz>(DataType::FP8_E4M3_FNUZ);
-    expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e5m2_fnuz>(DataType::FP8_E5M2_FNUZ);
-}
+// Standard: every code round-tripped for E5M2 and E4M3 FNUZ, the rounding boundaries for E4M3 and
+// E5M2 FNUZ, so each of the four fp8 types and the FLOAT source of the boundary check stays in the
+// fast tier. Comprehensive: the other check for each type.
+INSTANTIATE_TEST_SUITE_P(
+    Standard,
+    TestGpuReferenceLowPrecisionStorageDevice,
+    ::testing::Values(
+        StorageCase{"RoundTripsEveryCodeE5m2",
+                    DataType::FP8_E5M2,
+                    &expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e5m2>},
+        StorageCase{"RoundTripsEveryCodeE4m3Fnuz",
+                    DataType::FP8_E4M3_FNUZ,
+                    &expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e4m3_fnuz>},
+        StorageCase{"EncodesRoundingBoundariesAlikeE4m3",
+                    DataType::FP8_E4M3,
+                    &expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e4m3>},
+        StorageCase{"EncodesRoundingBoundariesAlikeE5m2Fnuz",
+                    DataType::FP8_E5M2_FNUZ,
+                    &expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e5m2_fnuz>}),
+    storageCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Comprehensive,
+    TestGpuReferenceLowPrecisionStorageDevice,
+    ::testing::Values(
+        StorageCase{"RoundTripsEveryCodeE4m3",
+                    DataType::FP8_E4M3,
+                    &expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e4m3>},
+        StorageCase{"RoundTripsEveryCodeE5m2Fnuz",
+                    DataType::FP8_E5M2_FNUZ,
+                    &expectEveryCodeRoundTrips<hipdnn_data_sdk::types::fp8_e5m2_fnuz>},
+        StorageCase{"EncodesRoundingBoundariesAlikeE5m2",
+                    DataType::FP8_E5M2,
+                    &expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e5m2>},
+        StorageCase{"EncodesRoundingBoundariesAlikeE4m3Fnuz",
+                    DataType::FP8_E4M3_FNUZ,
+                    &expectBoundariesEncodeAlike<hipdnn_data_sdk::types::fp8_e4m3_fnuz>}),
+    storageCaseName);

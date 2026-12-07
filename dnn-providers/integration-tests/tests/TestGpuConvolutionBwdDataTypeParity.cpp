@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <set>
+#include <string>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -53,44 +54,100 @@ void expectBwdExecutorsAgree(DataType dy, DataType w, DataType dx, DataType comp
     expectExecutorsAgree(graph, {ConvBwdTypedUids::DX}, options);
 }
 
-} // namespace
+// One combination to compare on both executors, named by its types (dy, w, dx, compute).
+struct BwdAgreementCase
+{
+    const char* name;
+    DataType dy;
+    DataType w;
+    DataType dx;
+    DataType compute;
+};
 
 // A sample of the combinations the rule accepts, one HipRTC compile each: the CPU and GPU
-// references compute the same dx.
-TEST(TestGpuConvolutionBwdDataTypeAgreementDevice, WideComputeType)
+// references compute the same dx. The standard tier keeps the fewest that still cover every data
+// type (FLOAT, DOUBLE, HALF, BFLOAT16 and the four fp8 types, as storage or compute); the
+// comprehensive tier runs the rest.
+const std::vector<BwdAgreementCase> STANDARD_AGREEMENT_CASES = {
+    {"Float_Float_Float_Double",
+     DataType::FLOAT,
+     DataType::FLOAT,
+     DataType::FLOAT,
+     DataType::DOUBLE},
+    // HALF and BFLOAT16 compute accumulate in that type on both sides, as the node asks. The CPU
+    // used to accumulate these in FLOAT whatever the node said.
+    {"E5M2_E4M3Fnuz_BFloat16_BFloat16",
+     DataType::FP8_E5M2,
+     DataType::FP8_E4M3_FNUZ,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16},
+    {"E4M3_E5M2_Half_Float",
+     DataType::FP8_E4M3,
+     DataType::FP8_E5M2,
+     DataType::HALF,
+     DataType::FLOAT},
+    {"Half_Half_E5M2Fnuz_Float",
+     DataType::HALF,
+     DataType::HALF,
+     DataType::FP8_E5M2_FNUZ,
+     DataType::FLOAT},
+};
+
+const std::vector<BwdAgreementCase> COMPREHENSIVE_AGREEMENT_CASES = {
+    {"Float_Float_Float_Float", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT},
+    {"Half_Half_Half_Float", DataType::HALF, DataType::HALF, DataType::HALF, DataType::FLOAT},
+    {"BFloat16_BFloat16_BFloat16_Float",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::FLOAT},
+    {"Half_BFloat16_Float_Float",
+     DataType::HALF,
+     DataType::BFLOAT16,
+     DataType::FLOAT,
+     DataType::FLOAT},
+    {"Half_Half_Half_Half", DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF},
+    {"BFloat16_BFloat16_BFloat16_BFloat16",
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16,
+     DataType::BFLOAT16},
+    {"E4M3Fnuz_E5M2Fnuz_Float_Float",
+     DataType::FP8_E4M3_FNUZ,
+     DataType::FP8_E5M2_FNUZ,
+     DataType::FLOAT,
+     DataType::FLOAT},
+    {"Float_Float_E4M3_Float",
+     DataType::FLOAT,
+     DataType::FLOAT,
+     DataType::FP8_E4M3,
+     DataType::FLOAT},
+};
+
+std::string agreementCaseName(const testing::TestParamInfo<BwdAgreementCase>& info)
+{
+    return info.param.name;
+}
+
+} // namespace
+
+class TestGpuConvolutionBwdDataTypeAgreementDevice : public testing::TestWithParam<BwdAgreementCase>
+{
+};
+
+TEST_P(TestGpuConvolutionBwdDataTypeAgreementDevice, ExecutorsAgree)
 {
     SKIP_IF_NO_DEVICES();
 
-    expectBwdExecutorsAgree(DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
-    expectBwdExecutorsAgree(DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE);
-    expectBwdExecutorsAgree(DataType::HALF, DataType::HALF, DataType::HALF, DataType::FLOAT);
-    expectBwdExecutorsAgree(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::FLOAT);
-    expectBwdExecutorsAgree(DataType::HALF, DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT);
+    const auto& param = GetParam();
+    expectBwdExecutorsAgree(param.dy, param.w, param.dx, param.compute);
 }
 
-// HALF and BFLOAT16 compute accumulate in that type on both sides, as the node asks. The CPU
-// used to accumulate these in FLOAT whatever the node said.
-TEST(TestGpuConvolutionBwdDataTypeAgreementDevice, NarrowComputeType)
-{
-    SKIP_IF_NO_DEVICES();
-
-    expectBwdExecutorsAgree(DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF);
-    expectBwdExecutorsAgree(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16);
-    expectBwdExecutorsAgree(
-        DataType::FP8_E5M2, DataType::FP8_E4M3_FNUZ, DataType::BFLOAT16, DataType::BFLOAT16);
-}
-
-TEST(TestGpuConvolutionBwdDataTypeAgreementDevice, QuantizedOperands)
-{
-    SKIP_IF_NO_DEVICES();
-
-    expectBwdExecutorsAgree(
-        DataType::FP8_E4M3, DataType::FP8_E5M2, DataType::HALF, DataType::FLOAT);
-    expectBwdExecutorsAgree(
-        DataType::FP8_E4M3_FNUZ, DataType::FP8_E5M2_FNUZ, DataType::FLOAT, DataType::FLOAT);
-    expectBwdExecutorsAgree(DataType::FLOAT, DataType::FLOAT, DataType::FP8_E4M3, DataType::FLOAT);
-    expectBwdExecutorsAgree(
-        DataType::HALF, DataType::HALF, DataType::FP8_E5M2_FNUZ, DataType::FLOAT);
-}
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuConvolutionBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(STANDARD_AGREEMENT_CASES),
+                         agreementCaseName);
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuConvolutionBwdDataTypeAgreementDevice,
+                         testing::ValuesIn(COMPREHENSIVE_AGREEMENT_CASES),
+                         agreementCaseName);

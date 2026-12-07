@@ -230,6 +230,8 @@ namespace
 
 struct MatmulAgreementCase
 {
+    /// The instance name: letters and digits only.
+    const char* name;
     DataType a;
     DataType b;
     DataType c;
@@ -247,6 +249,11 @@ std::ostream& operator<<(std::ostream& os, const MatmulAgreementCase& testCase)
 {
     return os << "(a=" << testCase.a << ", b=" << testCase.b << ", c=" << testCase.c
               << ", compute=" << testCase.compute << ")";
+}
+
+std::string matmulAgreementCaseName(const ::testing::TestParamInfo<MatmulAgreementCase>& info)
+{
+    return info.param.name;
 }
 
 } // namespace
@@ -273,54 +280,110 @@ TEST_P(TestGpuMatmulDataTypeParityDevice, ExecutorsAgree)
 }
 
 // The families an op's rule opens, sampled: the storage widths against each other, the compute
-// types (wide, double, narrow), and fp8 in and out. Twelve combinations.
+// types (wide, double, narrow), and fp8 in and out. Twelve combinations; Standard keeps the three
+// that cover every data type (FLOAT, HALF, BFLOAT16, DOUBLE and the fp8 types) and Comprehensive
+// the other nine.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuMatmulDataTypeParityDevice,
+                         ::testing::Values(
+                             // Double compute over float storage.
+                             MatmulAgreementCase{"FloatStorageDoubleCompute",
+                                                 DataType::FLOAT,
+                                                 DataType::FLOAT,
+                                                 DataType::FLOAT,
+                                                 DataType::DOUBLE,
+                                                 1e-4,
+                                                 1e-4},
+                             // fp8 in, mixed with half, float output.
+                             MatmulAgreementCase{"Fp8InputsFloatOutput",
+                                                 DataType::FP8_E4M3,
+                                                 DataType::FP8_E5M2,
+                                                 DataType::FLOAT,
+                                                 DataType::FLOAT,
+                                                 1e-4,
+                                                 1e-4},
+                             // fp8 out (FNUZ), half and bfloat16 in: one fp8 step in c.
+                             MatmulAgreementCase{"HalfBfloat16InputsFp8FnuzOutput",
+                                                 DataType::HALF,
+                                                 DataType::BFLOAT16,
+                                                 DataType::FP8_E4M3_FNUZ,
+                                                 DataType::FLOAT,
+                                                 1e-2,
+                                                 3e-1}),
+                         matmulAgreementCaseName);
+
 INSTANTIATE_TEST_SUITE_P(
-    Families,
+    Comprehensive,
     TestGpuMatmulDataTypeParityDevice,
     ::testing::Values(
         // Wide storage, wide compute: only the summation order differs.
-        MatmulAgreementCase{
-            DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, 1e-4, 1e-4},
+        MatmulAgreementCase{"FloatStorage",
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            1e-4,
+                            1e-4},
         // Half storage in and out, float compute (one half step in c).
-        MatmulAgreementCase{
-            DataType::HALF, DataType::HALF, DataType::HALF, DataType::FLOAT, 2e-3, 2e-3},
+        MatmulAgreementCase{"HalfStorage",
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::FLOAT,
+                            2e-3,
+                            2e-3},
         // The same for bfloat16 (one bfloat16 step in c).
-        MatmulAgreementCase{DataType::BFLOAT16,
+        MatmulAgreementCase{"Bfloat16Storage",
+                            DataType::BFLOAT16,
                             DataType::BFLOAT16,
                             DataType::BFLOAT16,
                             DataType::FLOAT,
                             1e-2,
                             1e-2},
         // Narrow inputs, wide output.
-        MatmulAgreementCase{
-            DataType::HALF, DataType::HALF, DataType::FLOAT, DataType::FLOAT, 1e-4, 1e-4},
-        MatmulAgreementCase{
-            DataType::BFLOAT16, DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, 1e-4, 1e-4},
+        MatmulAgreementCase{"HalfInputsFloatOutput",
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            1e-4,
+                            1e-4},
+        MatmulAgreementCase{"Bfloat16InputsFloatOutput",
+                            DataType::BFLOAT16,
+                            DataType::BFLOAT16,
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            1e-4,
+                            1e-4},
         // Wide inputs, narrow output.
-        MatmulAgreementCase{
-            DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::FLOAT, 2e-3, 2e-3},
-        MatmulAgreementCase{
-            DataType::FLOAT, DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT, 1e-2, 1e-2},
-        // Double compute over float storage.
-        MatmulAgreementCase{
-            DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::DOUBLE, 1e-4, 1e-4},
+        MatmulAgreementCase{"FloatInputsHalfOutput",
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            DataType::HALF,
+                            DataType::FLOAT,
+                            2e-3,
+                            2e-3},
+        MatmulAgreementCase{"FloatInputsBfloat16Output",
+                            DataType::FLOAT,
+                            DataType::FLOAT,
+                            DataType::BFLOAT16,
+                            DataType::FLOAT,
+                            1e-2,
+                            1e-2},
         // Half and bfloat16 compute: every accumulation step rounds to the compute type, and the
         // CPU and GPU round the products differently.
-        MatmulAgreementCase{
-            DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF, 4e-2, 4e-2},
-        MatmulAgreementCase{DataType::BFLOAT16,
+        MatmulAgreementCase{"HalfStorageHalfCompute",
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::HALF,
+                            DataType::HALF,
+                            4e-2,
+                            4e-2},
+        MatmulAgreementCase{"Bfloat16StorageBfloat16Compute",
+                            DataType::BFLOAT16,
                             DataType::BFLOAT16,
                             DataType::BFLOAT16,
                             DataType::BFLOAT16,
                             2e-1,
-                            1e-1},
-        // fp8 in, mixed with half, float output.
-        MatmulAgreementCase{
-            DataType::FP8_E4M3, DataType::FP8_E5M2, DataType::FLOAT, DataType::FLOAT, 1e-4, 1e-4},
-        // fp8 out (FNUZ), half and bfloat16 in: one fp8 step in c.
-        MatmulAgreementCase{DataType::HALF,
-                            DataType::BFLOAT16,
-                            DataType::FP8_E4M3_FNUZ,
-                            DataType::FLOAT,
-                            1e-2,
-                            3e-1}));
+                            1e-1}),
+    matmulAgreementCaseName);

@@ -554,7 +554,8 @@ tests and `hipdnn_golden_data_tests`) writes its quick tier as an exclusion: `*`
 names with the marker `Device`, for example `TestGpuMatmulPlanPureDeviceFp32`), which
 compile GPU kernels. Therefore any other test without a tier prefix goes into quick. If
 the quick tier starts to time out, look for a large shape that has no prefix, or for a
-device test whose suite lacks the marker.
+device test whose suite lacks the marker. Standard takes the device tests except those
+instantiated with a `Comprehensive` prefix, which run in the comprehensive tier.
 
 `test_categories_gpu_ref.yaml` (for `hipdnn_gpu_ref_tests`) does the opposite: quick is
 an opt-in list (`Quick/*` plus a short list of named tests, one fp32 case per kernel
