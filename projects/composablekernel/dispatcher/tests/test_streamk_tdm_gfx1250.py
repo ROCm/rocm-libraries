@@ -246,16 +246,21 @@ class TestStreamKTdmGate(unittest.TestCase):
         for pipeline in SK_TDM_PIPELINES + ("comp_tdm_pc",):
             epi = tdm_pipeline_epilogue(pipeline)
             self.assertEqual(reason(pipeline, epi), "")
-            self.assertIn("persistent", reason(pipeline, epi, persistent=True))
+            # Persistent: standard GEMM only.
+            self.assertEqual(reason(pipeline, epi, persistent=True), "")
+            self.assertIn(
+                "persistent kernel only for standard",
+                reason(pipeline, epi, persistent=True, variant="preshuffle"),
+            )
             for variant in ("multi_d", "grouped", "multi_abd"):
                 self.assertIn("not supported", reason(pipeline, epi, variant=variant))
         for pipeline in ("comp_tdm", "comp_tdm_v2"):
             self.assertIn("requires epilogue=tdm", reason(pipeline, "cshuffle"))
         self.assertIn("requires epilogue=cshuffle", reason("comp_tdm_v3", "tdm"))
         # Plain comp_tdm_pc GEMM also takes cshuffle (GEMM_TDM_CSHUFFLE_PIPELINES),
-        # still without the persistent kernel.
+        # persistent or not.
         self.assertEqual(reason("comp_tdm_pc", "cshuffle"), "")
-        self.assertIn("persistent", reason("comp_tdm_pc", "cshuffle", persistent=True))
+        self.assertEqual(reason("comp_tdm_pc", "cshuffle", persistent=True), "")
 
     def test_legacy_pipelines_unchanged(self):
         for arch, pipeline, reduction, pads in itertools.product(
