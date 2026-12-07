@@ -234,6 +234,8 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
     c.dtype = rocke_direct_conv_problem_dtype(p);
 
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", THREADS);
+    if(spec->has_waves_per_eu)
+        rocke_attr_set_int(b, &b->kernel->attrs, "waves_per_eu", spec->waves_per_eu);
     rocke_dconv_emit_params(b, &c.params, "dgrad", rocke_dconv_io_type(b, c.dtype));
     rocke_value_t* p_Hi = c.params.p_Hi;
 
@@ -313,7 +315,27 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
     rocke_value_t* n_fma_groups_v
         = rocke_b_div(b, rocke_b_add(b, c_Ho, rocke_b_const_i32(b, KH - 1)), c.c_KH_v);
 
-    const int n_acc = c.n_slots * BLOCK_W;
+    std::vector<int> carried_slots;
+    if(spec->prune_zero_slots)
+    {
+        std::vector<bool> live((size_t)c.n_slots, false);
+        for(int jj = 0; jj < KH; ++jj)
+        {
+            for(int r = 0; r < KH; ++r)
+                live[(size_t)dgs_pymod(jj * stride + r - PAD, c.n_slots)] = true;
+            for(int d = 0; d < stride; ++d)
+                live[(size_t)dgs_pymod(jj * stride - PAD + d, c.n_slots)] = false;
+        }
+        for(int s = 0; s < c.n_slots; ++s)
+            if(live[(size_t)s])
+                carried_slots.push_back(s);
+    }
+    else
+    {
+        for(int s = 0; s < c.n_slots; ++s)
+            carried_slots.push_back(s);
+    }
+    const int n_acc = (int)carried_slots.size() * BLOCK_W;
     c.ch_off = rocke_b_mul(b, ch, c.c_half);
     dgs_store_terms(c);
     dgs_col_terms(c);
@@ -355,7 +377,7 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
     /* dY rows software-pipelined PF rows ahead. */
     const int PF = KH < (16 + n_cols - 1) / n_cols ? KH : (16 + n_cols - 1) / n_cols;
     dgs_iargs fma_args;
-    for(int slot = 0; slot < c.n_slots; ++slot)
+    for(int slot : carried_slots)
         for(int j = 0; j < BLOCK_W; ++j)
             fma_args.add("dgs_acc_s" + std::to_string(slot) + "_w" + std::to_string(j), zero_f32);
     for(int k = 0; k < PF; ++k)
@@ -369,7 +391,22 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
     rocke_for_t fma_loop = fma_args.open(b, c.c0, n_fma_groups_v, c1, "dgs_grp");
     rocke_b_region_enter(b, fma_loop.body);
     {
-        vals_t slots(fma_loop.iter_vars, fma_loop.iter_vars + n_acc);
+        vals_t slots;
+        if(spec->prune_zero_slots)
+        {
+            slots.assign((size_t)(c.n_slots * BLOCK_W), zero_f32);
+            for(size_t idx_c = 0; idx_c < carried_slots.size(); ++idx_c)
+            {
+                const int slot = carried_slots[idx_c];
+                for(int j = 0; j < BLOCK_W; ++j)
+                    slots[(size_t)(slot * BLOCK_W + j)]
+                        = fma_loop.iter_vars[idx_c * (size_t)BLOCK_W + (size_t)j];
+            }
+        }
+        else
+        {
+            slots.assign(fma_loop.iter_vars, fma_loop.iter_vars + n_acc);
+        }
         std::vector<vals_t> window;
         for(int k = 0; k < PF; ++k)
             window.emplace_back(fma_loop.iter_vars + n_acc + k * n_cols,
@@ -408,20 +445,37 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
 
         /* Keep LLVM's SLP vectorizer from pairing the loop-carried FMA chains
          * into v_pk_fma_f32 (an empty asm, no instruction). */
+        vals_t yields;
         {
             const rocke_type_t* f32_ty = rocke_f32();
             rocke_inline_asm_opts_t opts;
             memset(&opts, 0, sizeof opts);
             opts.sideeffect = false;
             opts.sideeffect_set = true;
-            for(size_t i = 0; i < slots.size(); ++i)
+            if(spec->prune_zero_slots)
             {
-                rocke_op_t* asm_op
-                    = rocke_b_inline_asm(b, "", "=v,0", &slots[i], 1, &f32_ty, 1, &opts);
-                slots[i] = asm_op ? asm_op->results[0] : NULL;
+                for(int slot : carried_slots)
+                {
+                    for(int j = 0; j < BLOCK_W; ++j)
+                    {
+                        rocke_value_t* v = slots[(size_t)(slot * BLOCK_W + j)];
+                        rocke_op_t* asm_op
+                            = rocke_b_inline_asm(b, "", "=v,0", &v, 1, &f32_ty, 1, &opts);
+                        yields.push_back(asm_op ? asm_op->results[0] : NULL);
+                    }
+                }
+            }
+            else
+            {
+                for(size_t i = 0; i < slots.size(); ++i)
+                {
+                    rocke_op_t* asm_op
+                        = rocke_b_inline_asm(b, "", "=v,0", &slots[i], 1, &f32_ty, 1, &opts);
+                    slots[i] = asm_op ? asm_op->results[0] : NULL;
+                }
+                yields = slots;
             }
         }
-        vals_t yields(slots);
         for(const vals_t& row : window)
             yields.insert(yields.end(), row.begin(), row.end());
         rocke_b_scf_yield(b, yields.data(), (int)yields.size());
@@ -435,11 +489,36 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
     rocke_for_t flush_loop = tail_args.open(b, n_fma_groups_v, n_groups_v, c1, "dgs_tail");
     rocke_b_region_enter(b, flush_loop.body);
     {
-        vals_t slots(flush_loop.iter_vars, flush_loop.iter_vars + n_acc);
-        rocke_value_t* y_base = rocke_b_mul(b, flush_loop.iv, c.c_KH_v);
-        for(int jj = 0; jj < KH; ++jj)
-            flush(rocke_b_add(b, y_base, rocke_b_const_i32(b, jj)), jj, slots);
-        rocke_b_scf_yield(b, slots.data(), (int)slots.size());
+        if(spec->prune_zero_slots)
+        {
+            vals_t slots((size_t)(c.n_slots * BLOCK_W), zero_f32);
+            for(size_t idx_c = 0; idx_c < carried_slots.size(); ++idx_c)
+            {
+                const int slot = carried_slots[idx_c];
+                for(int j = 0; j < BLOCK_W; ++j)
+                    slots[(size_t)(slot * BLOCK_W + j)]
+                        = flush_loop.iter_vars[idx_c * (size_t)BLOCK_W + (size_t)j];
+            }
+            rocke_value_t* y_base = rocke_b_mul(b, flush_loop.iv, c.c_KH_v);
+            for(int jj = 0; jj < KH; ++jj)
+                flush(rocke_b_add(b, y_base, rocke_b_const_i32(b, jj)), jj, slots);
+            if(n_acc > 0)
+            {
+                vals_t tail_yields;
+                for(int slot : carried_slots)
+                    for(int j = 0; j < BLOCK_W; ++j)
+                        tail_yields.push_back(slots[(size_t)(slot * BLOCK_W + j)]);
+                rocke_b_scf_yield(b, tail_yields.data(), (int)tail_yields.size());
+            }
+        }
+        else
+        {
+            vals_t slots(flush_loop.iter_vars, flush_loop.iter_vars + n_acc);
+            rocke_value_t* y_base = rocke_b_mul(b, flush_loop.iv, c.c_KH_v);
+            for(int jj = 0; jj < KH; ++jj)
+                flush(rocke_b_add(b, y_base, rocke_b_const_i32(b, jj)), jj, slots);
+            rocke_b_scf_yield(b, slots.data(), (int)slots.size());
+        }
     }
     rocke_b_region_leave(b);
 
@@ -471,6 +550,8 @@ rocke_kernel_def_t* dgs_build_packed(rocke_ir_builder_t* b,
     const rocke_type_t* elem = c.is_bf16 ? rocke_bf16() : rocke_f16();
 
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", THREADS);
+    if(spec->has_waves_per_eu)
+        rocke_attr_set_int(b, &b->kernel->attrs, "waves_per_eu", spec->waves_per_eu);
     rocke_dconv_emit_params(
         b, &c.params, "dgrad", rocke_b_io_ir_type(b, rocke_direct_conv_problem_dtype(p)));
     rocke_value_t* p_Hi = c.params.p_Hi;
@@ -764,14 +845,52 @@ rocke_status_t rocke_direct_depthwise_dgrad_stream_kernel_name(
         parts[n_parts++] = cpl_buf;
     }
     {
-        /* flags=_scalar_name_flags(dtype) */
-        const char* flag_names[2] = {"bf16", "f32"};
-        int flag_on[2];
+        /* flags=_scalar_name_flags(dtype) + optional pzs / we<N> */
+        char we_buf[24];
+        const char* flag_names[4] = {"bf16", "f32", "pzs", NULL};
+        int flag_on[4];
+        int n_flags = 3;
         flag_on[0] = rocke_direct_conv_problem_is_bf16(&spec->problem) ? 1 : 0;
         flag_on[1] = rocke_dconv_scalar_f32_flag(rocke_direct_conv_problem_dtype(&spec->problem));
+        flag_on[2] = spec->prune_zero_slots ? 1 : 0;
+        if(spec->has_waves_per_eu)
+        {
+            snprintf(we_buf, sizeof(we_buf), "we%d", spec->waves_per_eu);
+            flag_names[n_flags] = we_buf;
+            flag_on[n_flags] = 1;
+            n_flags++;
+        }
         return rocke_kernel_name_join(
-            spec->name, parts, n_parts, flag_names, flag_on, 2, out, out_cap, NULL);
+            spec->name, parts, n_parts, flag_names, flag_on, n_flags, out, out_cap, NULL);
     }
+}
+
+/* Shared validation for prune_zero_slots and waves_per_eu (Python:
+ * _dw_dgrad_stream_reg_knobs_reason). Returns true on failure. */
+static bool dgs_stream_reg_knobs_reason(const rocke_direct_depthwise_dgrad_stream_spec_t* spec,
+                                        char* reason,
+                                        size_t reason_cap)
+{
+    if(spec->has_waves_per_eu && spec->waves_per_eu < 1)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "waves_per_eu must be a positive int (got %d)",
+                     spec->waves_per_eu);
+        return true;
+    }
+    if(spec->prune_zero_slots && spec->cpl > 1)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "NOT_YET_IMPLEMENTED: prune_zero_slots is only supported for cpl=1 "
+                     "(got cpl=%d)",
+                     spec->cpl);
+        return true;
+    }
+    return false;
 }
 
 rocke_status_t rocke_direct_depthwise_dgrad_stream_validate(
@@ -797,6 +916,8 @@ rocke_status_t rocke_direct_depthwise_dgrad_stream_validate(
         return ROCKE_ERR_VALUE;
     }
     if(dgs_stream_padding_reason(p, "DirectDepthwiseDgradStreamSpec: ", reason, reason_cap))
+        return ROCKE_ERR_VALUE;
+    if(dgs_stream_reg_knobs_reason(spec, reason, reason_cap))
         return ROCKE_ERR_VALUE;
     return ROCKE_OK;
 }
@@ -879,6 +1000,8 @@ bool rocke_direct_depthwise_dgrad_stream_is_valid_spec(
             return false;
         }
     }
+    if(dgs_stream_reg_knobs_reason(spec, reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }

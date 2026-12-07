@@ -156,8 +156,9 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
     const rocke_tensor_descriptor_t* b_desc_v;
     const rocke_tensor_descriptor_t* d_desc;
 
-    /* KH x KW preloaded weights (f32), each guarded by w_valid */
+    /* KH x KW preloaded weights (f32), or packed 16-bit tap pairs for dot2. */
     rocke_value_t* weights_f32[ROCKE_DCONV_DW_MAX_KH][ROCKE_DCONV_DW_MAX_KW];
+    rocke_value_t* weights_pk[ROCKE_DCONV_DW_MAX_KH][(ROCKE_DCONV_DW_MAX_KW + 1) / 2];
 
     char reason[ROCKE_ERR_MSG_CAP];
 
@@ -291,7 +292,49 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
         d_desc = &d_dyn->base;
     }
 
-    /* ---- Preload weights: KH * KW f32 per thread, guarded by w_valid ---- */
+    /* ---- Preload weights: KH * KW f32 per thread, or packed 16-bit pairs for dot2 ---- */
+    const rocke_type_t* io_type = rocke_dconv_io_type(bld, dtype);
+    const bool is_bf16 = (strcmp(dtype, "bf16") == 0);
+    const int n_pairs = (p->KW + 1) / 2;
+    if(spec->dot2)
+    {
+        rocke_value_t* raw_w[ROCKE_DCONV_DW_MAX_KH][ROCKE_DCONV_DW_MAX_KW];
+        int r_const, s_const, k;
+        for(r_const = 0; r_const < p->KH; ++r_const)
+        {
+            for(s_const = 0; s_const < p->KW; ++s_const)
+            {
+                rocke_value_t* w_off = NULL;
+                rocke_value_t* w_valid_desc;
+                rocke_value_t* safe_w;
+                const char* bn[4] = {"k", "r", "s", "c"};
+                rocke_value_t* bv[4];
+
+                bv[0] = ch;
+                bv[1] = rocke_b_const_i32(bld, r_const);
+                bv[2] = rocke_b_const_i32(bld, s_const);
+                bv[3] = c0;
+                rocke_transforms_descriptor_offset(bld, b_desc_v, bn, bv, 4, &w_off, &w_valid_desc);
+
+                safe_w = rocke_b_select(
+                    bld, w_valid, rocke_b_mul(bld, w_off, c_half_bytes), oob_sentinel);
+                raw_w[r_const][s_const] = rocke_dconv_scalar_load(bld, dtype, b_rsrc, safe_w, c0);
+            }
+        }
+        rocke_value_t* zero_half
+            = (p->KW % 2) ? rocke_dconv_trunc_f32_elem(bld, is_bf16, zero_f32) : NULL;
+        for(r_const = 0; r_const < p->KH; ++r_const)
+        {
+            for(k = 0; k < n_pairs; ++k)
+            {
+                rocke_value_t* comps[2];
+                comps[0] = raw_w[r_const][2 * k];
+                comps[1] = (2 * k + 1 < p->KW) ? raw_w[r_const][2 * k + 1] : zero_half;
+                weights_pk[r_const][k] = rocke_b_vec_pack(bld, comps, 2, io_type);
+            }
+        }
+    }
+    else
     {
         int r_const, s_const;
         for(r_const = 0; r_const < p->KH; ++r_const)
@@ -488,19 +531,64 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                             dtype,
                             window + PF * KW);
             }
-            for(s_const = 0; s_const < KW; ++s_const)
-                a_row[s_const] = rocke_b_cast_to_f32(bld, window[s_const]);
-            memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
-
-            for(s_const = 0; s_const < KW; ++s_const)
+            if(spec->dot2)
             {
-                rocke_value_t* a_f32 = a_row[s_const];
-
-                for(r_const = 0; r_const < KH; ++r_const)
+                rocke_value_t* raw_row[ROCKE_DCONV_DW_MAX_KW];
+                int k_order[(ROCKE_DCONV_DW_MAX_KW + 1) / 2];
+                int ki, k;
+                for(s_const = 0; s_const < KW; ++s_const)
+                    raw_row[s_const] = window[s_const];
+                memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
+                if(KW % 2)
                 {
-                    int p_idx = ((j - r_const + KH) % KH); /* STATIC */
-                    new_accs[p_idx]
-                        = rocke_b_fma(bld, weights_f32[r_const][s_const], a_f32, new_accs[p_idx]);
+                    k_order[0] = n_pairs - 1;
+                    for(k = 0; k < n_pairs - 1; ++k)
+                        k_order[k + 1] = k;
+                }
+                else
+                {
+                    for(k = 0; k < n_pairs; ++k)
+                        k_order[k] = k;
+                }
+                for(ki = 0; ki < n_pairs; ++ki)
+                {
+                    rocke_value_t* a_pk;
+                    k = k_order[ki];
+                    if(2 * k + 1 == KW)
+                    {
+                        rocke_value_t* bits = rocke_b_bitcast(bld, raw_row[2 * k], rocke_i16());
+                        rocke_value_t* z = rocke_b_zext(bld, bits, rocke_i32());
+                        a_pk = rocke_b_vec_bitcast(bld, z, rocke_vector_type(bld, io_type, 2));
+                    }
+                    else
+                    {
+                        rocke_value_t* comps[2] = {raw_row[2 * k], raw_row[2 * k + 1]};
+                        a_pk = rocke_b_vec_pack(bld, comps, 2, io_type);
+                    }
+                    for(r_const = 0; r_const < KH; ++r_const)
+                    {
+                        int p_idx = ((j - r_const + KH) % KH); /* STATIC */
+                        new_accs[p_idx]
+                            = rocke_b_fdot2(bld, weights_pk[r_const][k], a_pk, new_accs[p_idx]);
+                    }
+                }
+            }
+            else
+            {
+                for(s_const = 0; s_const < KW; ++s_const)
+                    a_row[s_const] = rocke_b_cast_to_f32(bld, window[s_const]);
+                memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
+
+                for(s_const = 0; s_const < KW; ++s_const)
+                {
+                    rocke_value_t* a_f32 = a_row[s_const];
+
+                    for(r_const = 0; r_const < KH; ++r_const)
+                    {
+                        int p_idx = ((j - r_const + KH) % KH); /* STATIC */
+                        new_accs[p_idx] = rocke_b_fma(
+                            bld, weights_f32[r_const][s_const], a_f32, new_accs[p_idx]);
+                    }
                 }
             }
 
@@ -549,6 +637,8 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
 
             /* Unconditional static reset */
             new_accs[P_FLUSH_j] = zero_f32;
+            if(spec->dot2)
+                rocke_b_sched_barrier(bld, 0);
         }
 
         /* An empty asm on each accumulator keeps LLVM's SLP vectorizer from

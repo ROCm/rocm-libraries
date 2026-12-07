@@ -105,7 +105,9 @@ Per direction, on top of that:
   picks (``DgradConvSpec.default_lds_k_outer``): K-outer wherever the arch,
   dtype, atom and pipeline allow it and the B load is wider than one element,
   M-outer otherwise. ``uniform_k_decode`` follows
-  ``DgradConvSpec.default_uniform_k_decode``. On gfx950
+  ``DgradConvSpec.default_uniform_k_decode``, plus plain-K-loop
+  (``uniform_k_decode=False``) copies for ``CACHE_DGRAD_NO_UKD_VARIANTS`` on
+  gfx950. On gfx950
   (``CACHE_DGRAD_SPLIT_K_ARCHS``) the a = b = 8 cshuffle tilde kernels of the
   ``CACHE_DGRAD_SPLIT_K_GEOMETRIES`` cover also get a split-K copy (atomic dX
   through the cshuffle epilogue, c = 2, the plain K loop, the degree baked);
@@ -437,6 +439,16 @@ CACHE_DGRAD_PATCH_GEOMETRIES: frozenset = frozenset(
         ((64, 64, 64, 2, 2, 16), ("mem", "compv3", "compv4")),
     )
     for pipe in pipes
+)
+# Plain-K-loop (uniform_k_decode=False) tilde dgrad copies on gfx950: built
+# alongside the default uniform_k_decode=True binary on narrow-channel stem
+# tiles where the plain loop avoids extra uniform-decode overhead. Keyed on
+# (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile, pipeline, epilogue,
+# vector_size_a, vector_size_b).
+CACHE_DGRAD_NO_UKD_VARIANTS: frozenset = frozenset(
+    {
+        (128, 16, 32, 1, 1, 16, "mem", "default", 8, 1),
+    }
 )
 # wgrad group merging (WgradConvSpec.group_merge): Gm depthwise groups share
 # one workgroup. The degree is baked in and the binary serves depthwise
@@ -926,6 +938,26 @@ def _dgrad_tap_outer_variants(
     if wave_size == 64 and pipeline != "wavelet":
         return (True,)
     return ()
+
+
+def _dgrad_has_no_ukd_variant(
+    arch: str,
+    caps: dict,
+    wave_size: int,
+    pipeline: str,
+    epilogue: str,
+    geo6: Tuple[int, int, int, int, int, int],
+    vec_a: int,
+    vec_bc: int,
+) -> bool:
+    """Whether ``_dgrad_jobs`` also yields a ``uniform_k_decode=False`` copy."""
+    if arch != "gfx950" or wave_size != 64:
+        return False
+    if caps.get("stride", 0) != 0 or caps.get("dilation", 0) != 0:
+        return False
+    if pipeline == "wavelet":
+        return False
+    return (*geo6, pipeline, epilogue, vec_a, vec_bc) in CACHE_DGRAD_NO_UKD_VARIANTS
 
 
 def _dgrad_halo_knobs(warp_n: int) -> tuple[tuple[int, int], ...]:
@@ -1852,6 +1884,37 @@ def _dgrad_jobs(
                     spec_kwargs=cfg,
                     caps=caps,
                 )
+            if _dgrad_has_no_ukd_variant(
+                arch,
+                caps,
+                wave_size,
+                pipeline,
+                epilogue,
+                (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                vec_a,
+                vec_bc,
+            ):
+                noukd_cfg = {**base_cfg, "uniform_k_decode": False}
+                yield BuildJob(
+                    identity=KernelIdentity(
+                        arch=arch,
+                        direction="dgrad",
+                        algorithm="implicit_gemm",
+                        llvm_flavor=flavor,
+                        dtype_a=da,
+                        dtype_b=db,
+                        dtype_d=dd,
+                        grouped=grouped,
+                        stride_h=0,
+                        stride_w=0,
+                        dilation_h=0,
+                        dilation_w=0,
+                        **noukd_cfg,
+                    ),
+                    direction="dgrad",
+                    spec_kwargs=noukd_cfg,
+                    caps=caps,
+                )
             for sk in _dgrad_split_ks(
                 arch,
                 wave_size,
@@ -2272,6 +2335,22 @@ def count_jobs(
                 total += vecs * sum(
                     len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
                     for caps in _dgrad_caps()
+                )
+                total += sum(
+                    1
+                    for caps in _dgrad_caps()
+                    for va in _VECS
+                    for vbc in _VECS
+                    if _dgrad_has_no_ukd_variant(
+                        target.gfx,
+                        caps,
+                        wave_size,
+                        pipeline,
+                        geo[7],
+                        geo[:6],
+                        va,
+                        vbc,
+                    )
                 )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
                 if 8 in _VECS:

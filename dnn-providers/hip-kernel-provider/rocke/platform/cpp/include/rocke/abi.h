@@ -168,8 +168,13 @@ extern "C" {
  *     scalar_mask_key at its end, which changes its size;
  *     rocke_unified_attention_reduce_tiled_spec_t gained use_scalar_reduce in
  *     its old tail padding: size unchanged, but an old caller leaves that byte
- *     unset. */
-#define ROCKE_ABI_VERSION 22
+ *     unset.
+ * 23: rocke_direct_depthwise_spatial_spec_t gained dot2,
+ *     rocke_direct_depthwise_dgrad_stream_spec_t gained prune_zero_slots,
+ *     has_waves_per_eu and waves_per_eu, and rocke_dgrad_conv_spec_t gained
+ *     lds_frag_window and stage_ab_sequential at their ends, which changes
+ *     their sizes. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

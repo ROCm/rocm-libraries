@@ -74,7 +74,7 @@ from rocke.helpers.magic_division import (
 )
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import ceil_div, kernel_name_join
+from rocke.helpers.spec import bool_flag_reason, ceil_div, kernel_name_join
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
@@ -802,6 +802,13 @@ class DgradConvSpec:
     # byte-identical IR and keeps its kernel name. See
     # ``default_uniform_k_decode`` for the selection policy.
     uniform_k_decode: bool = False
+    # Default-off register-reduction knobs:
+    #   lds_frag_window: >0 emits sched_barrier(0) every N kk-steps in the
+    #     MFMA phase to cap cross-kk LDS fragment prefetching (0 = off).
+    #   stage_ab_sequential: finish A LDS staging and emit sched_barrier(0)
+    #     before issuing B global loads in the synchronous K loops.
+    lds_frag_window: int = 0
+    stage_ab_sequential: bool = False
 
     # Run a patch embedding (stride >= filter on both axes, no padding, no
     # dilation, ungrouped: every dX pixel takes at most one filter tap) as ONE
@@ -1125,6 +1132,8 @@ class DgradConvSpec:
                 # its shape with the bf16 one, so the cache would otherwise
                 # collide an fp32-storage TF32 kernel with a 16-bit one.
                 "tf32": self.data.is_tf32,
+                f"lfw{self.lds_frag_window}": self.lds_frag_window > 0,
+                "seqab": self.stage_ab_sequential,
             },
         )
 
@@ -1243,6 +1252,12 @@ class DgradConvSpec:
         _halo_why = _dy_halo_conflict(self)
         if _halo_why:
             raise ValueError(_halo_why)
+        _lfw_why = _lds_frag_window_conflict(self)
+        if _lfw_why:
+            raise ValueError(_lfw_why)
+        _seqab_why = _stage_ab_sequential_conflict(self)
+        if _seqab_why:
+            raise ValueError(_seqab_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1322,6 +1337,57 @@ def _uniform_k_decode_conflict(spec: "DgradConvSpec") -> str:
             "uniform_k_decode is not supported with pipeline='wavelet': the "
             "wavelet load/math split has its own K loop"
         )
+    return ""
+
+
+def _lds_frag_window_conflict(spec: "DgradConvSpec") -> str:
+    """Why ``spec.lds_frag_window`` cannot be honoured, or ``""`` if it can."""
+    if type(spec.lds_frag_window) is not int or spec.lds_frag_window < 0:
+        return (
+            f"lds_frag_window must be a non-negative int "
+            f"(got {spec.lds_frag_window!r})"
+        )
+    if spec.lds_frag_window == 0:
+        return ""
+    if spec.pipeline == "wavelet":
+        return "lds_frag_window is not supported with pipeline='wavelet'"
+    if spec.wave_size != 64:
+        return (
+            f"NOT_YET_IMPLEMENTED: lds_frag_window is only supported on wave64 MFMA "
+            f"(got wave_size={spec.wave_size})"
+        )
+    if spec.lds_frag_window >= spec.k_atoms_per_tile_k:
+        return (
+            f"lds_frag_window must be < k_atoms_per_tile_k "
+            f"(got lds_frag_window={spec.lds_frag_window}, "
+            f"k_atoms={spec.k_atoms_per_tile_k})"
+        )
+    return ""
+
+
+def _stage_ab_sequential_conflict(spec: "DgradConvSpec") -> str:
+    """Why ``spec.stage_ab_sequential`` cannot be honoured, or ``""`` if it can."""
+    why = bool_flag_reason("stage_ab_sequential", spec.stage_ab_sequential)
+    if why is not None:
+        return why
+    if not spec.stage_ab_sequential:
+        return ""
+    if spec.pipeline == "wavelet":
+        return "stage_ab_sequential is not supported with pipeline='wavelet'"
+    if spec.wave_size != 64:
+        return (
+            f"NOT_YET_IMPLEMENTED: stage_ab_sequential is only supported on "
+            f"wave64 MFMA (got wave_size={spec.wave_size})"
+        )
+    if spec.dy_halo > 0:
+        return "stage_ab_sequential is not supported with dy_halo"
+    if spec.tap_outer_k:
+        return (
+            "NOT_YET_IMPLEMENTED: stage_ab_sequential is not supported with "
+            "tap_outer_k"
+        )
+    if spec.async_dma:
+        return "stage_ab_sequential is not supported with async_dma"
     return ""
 
 
@@ -1812,6 +1878,12 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _halo_why = _dy_halo_conflict(spec)
     if _halo_why:
         return False, _halo_why
+    _lfw_why = _lds_frag_window_conflict(spec)
+    if _lfw_why:
+        return False, _lfw_why
+    _seqab_why = _stage_ab_sequential_conflict(spec)
+    if _seqab_why:
+        return False, _seqab_why
     if spec.pipeline == "wavelet":
         if spec.num_load_waves < 1:
             return False, "pipeline='wavelet' requires num_load_waves >= 1"
@@ -2720,6 +2792,8 @@ def _build_tilde_dgrad(
         a_sync_loader.load(
             b, tid=tid, smem_dst=A_dst, descriptor=dy_descriptor, rsrc=dy_rsrc
         )
+        if spec.stage_ab_sequential:
+            b.sched_barrier(0)
         # The K-outer tile is indexed (k, free) while w_descriptor takes
         # (free, k). w_descriptor itself is untouched, so the global addressing
         # and its OOB select stay byte-identical -- this is a swap, not a
@@ -2864,6 +2938,12 @@ def _build_tilde_dgrad(
                 ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
                 mfma_count=mfmas_m * mfmas_n * _mfma_issues_per_atom,
             )
+            if (
+                spec.lds_frag_window > 0
+                and (kk + 1) % spec.lds_frag_window == 0
+                and kk + 1 < k_atoms
+            ):
+                b.sched_barrier(0)
         return new_accs
 
     # ---- epilogue dispatch helper (shared by wavelet and standard paths) ----
@@ -3097,19 +3177,32 @@ def _build_tilde_dgrad(
         with for_uk as (_k0, iter_vars):
             ko, xd, yd = iter_vars[n_acc:]
             uk_cap[0] = tile_uniforms(ko, xd, yd)
-            # Every global read of the tile before the first LDS write. With
-            # the address math this short there is nothing left to interleave
-            # with, and a read-then-write per chunk lets the register allocator
-            # recycle one staging register across all chunks, which serialises
-            # the reads on their full latency.
-            a_staged = a_sync_loader.load_global(
-                b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc
-            )
-            b_staged = b_sync_loader.load_global(
-                b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
-            )
-            a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
-            b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
+            if spec.stage_ab_sequential:
+                # Stage A through LDS and fence before issuing B global loads
+                # so A and B global staging registers do not overlap.
+                a_staged = a_sync_loader.load_global(
+                    b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc
+                )
+                a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
+                b.sched_barrier(0)
+                b_staged = b_sync_loader.load_global(
+                    b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
+                )
+                b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
+            else:
+                # Every global read of the tile before the first LDS write. With
+                # the address math this short there is nothing left to interleave
+                # with, and a read-then-write per chunk lets the register allocator
+                # recycle one staging register across all chunks, which serialises
+                # the reads on their full latency.
+                a_staged = a_sync_loader.load_global(
+                    b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc
+                )
+                b_staged = b_sync_loader.load_global(
+                    b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
+                )
+                a_sync_loader.store_lds(b, smem_dst=A_smem, staged=a_staged)
+                b_sync_loader.store_lds(b, smem_dst=B_smem, staged=b_staged)
             b.sync()
             new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
             b.sync()

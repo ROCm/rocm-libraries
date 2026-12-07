@@ -138,6 +138,118 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* Register-reduction knobs (lds_frag_window, stage_ab_sequential). Keep in
+ * lockstep with _reg_knob_spec() in conv_implicit_gemm_dgrad_emit.py. */
+static int make_cfg_reg_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx == 71)
+    {
+        spec->problem = rocke_conv_problem_make(2, 16, 16, 32, 64, 3, 3, 2, 2, 1, 1, 1, 1);
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->tile_m = 128;
+        spec->tile_n = 128;
+        spec->tile_k = 64;
+        spec->warp_m = 1;
+        spec->warp_n = 4;
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->pipeline = "compv3";
+        spec->epilogue = "cshuffle";
+        spec->lds_k_outer = true;
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = 8;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 8;
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 8;
+        spec->uniform_k_decode = true;
+        spec->lds_frag_window = 1;
+        spec->stage_ab_sequential = true;
+        return 0;
+    }
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    switch(idx)
+    {
+    case 72:
+        spec->lds_frag_window = 2;
+        return 0;
+    case 73:
+        spec->stage_ab_sequential = true;
+        return 0;
+    case 74:
+        spec->lds_frag_window = 4;
+        return 0;
+    case 75:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->wave_size = 32;
+        spec->lds_frag_window = 1;
+        *arch = "gfx1250";
+        return 0;
+    case 76:
+        spec->tap_outer_k = true;
+        spec->stage_ab_sequential = true;
+        return 0;
+    case 77:
+        spec->tap_outer_k = true;
+        spec->dy_halo = 1;
+        spec->halo_max_wo = 16;
+        spec->stage_ab_sequential = true;
+        return 0;
+    case 78: /* gfx942 ukd + lfw=1 + seqab (32x32x8 atom, tile_k=32) */
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->tile_k = 32;
+        spec->warp_tile_k = 8;
+        spec->uniform_k_decode = true;
+        spec->lds_frag_window = 1;
+        spec->stage_ab_sequential = true;
+        *arch = "gfx942";
+        return 0;
+    case 79: /* gfx950 tap_outer_k + lfw=1 */
+        spec->tap_outer_k = true;
+        spec->lds_frag_window = 1;
+        return 0;
+    case 80: /* must reject: wavelet + lfw=1 */
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->wave_size = 32;
+        spec->pipeline = "wavelet";
+        spec->lds_frag_window = 1;
+        *arch = "gfx1250";
+        return 0;
+    case 81: /* must reject: wavelet + seqab */
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->wave_size = 32;
+        spec->pipeline = "wavelet";
+        spec->stage_ab_sequential = true;
+        *arch = "gfx1250";
+        return 0;
+    case 82: /* must reject: wave32 WMMA + seqab */
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->wave_size = 32;
+        spec->stage_ab_sequential = true;
+        *arch = "gfx1250";
+        return 0;
+    case 83: /* must reject: negative lds_frag_window */
+        spec->lds_frag_window = -1;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -156,6 +268,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
+    if(idx >= 71 && idx <= 83)
+        return make_cfg_reg_knobs(idx, spec, arch);
 
     switch(idx)
     {

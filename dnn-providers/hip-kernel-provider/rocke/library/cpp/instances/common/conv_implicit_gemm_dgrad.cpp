@@ -349,6 +349,10 @@ rocke_status_t
      * TF32 kernel with a 16-bit one (Python flag "tf32"). */
     if(rocke_conv_data_is_tf32(s->mma_dtype))
         ROCKE_DGRAD_NAME_APPEND("_tf32");
+    if(s->lds_frag_window > 0)
+        ROCKE_DGRAD_NAME_APPEND("_lfw%d", s->lds_frag_window);
+    if(s->stage_ab_sequential)
+        ROCKE_DGRAD_NAME_APPEND("_seqab");
 #undef ROCKE_DGRAD_NAME_APPEND
     return ROCKE_OK;
 }
@@ -859,6 +863,75 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     /* Python _dy_halo_conflict (reasons verbatim). */
     if(!_dgrad_dy_halo_ok(s, reason, reason_cap))
         return false;
+    /* Python _lds_frag_window_conflict (reasons verbatim). */
+    if(s->lds_frag_window < 0)
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "lds_frag_window must be a non-negative int (got %d)",
+                 s->lds_frag_window);
+        return false;
+    }
+    if(s->lds_frag_window > 0)
+    {
+        const int k_atoms = rocke_dgrad_conv_spec_k_atoms_per_tile_k(s);
+        if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        {
+            snprintf(
+                reason, reason_cap, "lds_frag_window is not supported with pipeline='wavelet'");
+            return false;
+        }
+        if(s->wave_size != 64)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "NOT_YET_IMPLEMENTED: lds_frag_window is only supported on wave64 MFMA "
+                     "(got wave_size=%d)",
+                     s->wave_size);
+            return false;
+        }
+        if(s->lds_frag_window >= k_atoms)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "lds_frag_window must be < k_atoms_per_tile_k "
+                     "(got lds_frag_window=%d, k_atoms=%d)",
+                     s->lds_frag_window,
+                     k_atoms);
+            return false;
+        }
+    }
+    /* Python _stage_ab_sequential_conflict (reasons verbatim). */
+    if(s->stage_ab_sequential)
+    {
+        if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        {
+            snprintf(
+                reason, reason_cap, "stage_ab_sequential is not supported with pipeline='wavelet'");
+            return false;
+        }
+        if(s->wave_size != 64)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "NOT_YET_IMPLEMENTED: stage_ab_sequential is only supported on wave64 MFMA "
+                     "(got wave_size=%d)",
+                     s->wave_size);
+            return false;
+        }
+        if(s->dy_halo > 0)
+        {
+            snprintf(reason, reason_cap, "stage_ab_sequential is not supported with dy_halo");
+            return false;
+        }
+        if(s->tap_outer_k)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "NOT_YET_IMPLEMENTED: stage_ab_sequential is not supported with tap_outer_k");
+            return false;
+        }
+    }
 
     /* wavelet-specific checks (Python: spec.pipeline == "wavelet" block). */
     bool is_wavelet = (s->pipeline && strcmp(s->pipeline, "wavelet") == 0);
@@ -3988,6 +4061,9 @@ static rocke_kernel_def_t*
                                                            (mfmas_m + mfmas_n) * ds_reads_per_frag,
                                                            mfmas_m * mfmas_n
                                                                * mfma_issues_per_atom);
+                if(spec->lds_frag_window > 0 && (kk + 1) % spec->lds_frag_window == 0
+                   && kk + 1 < k_atoms)
+                    rocke_b_sched_barrier(b, 0);
             }
         }
         else if(is_wmma)
@@ -4012,6 +4088,8 @@ static rocke_kernel_def_t*
 
         rocke_coalesced_tile_loader_load(
             b, &a_sync_loader, tid, A_smem, _tilde_dy_descriptor, &dy_tctx, dy_rsrc, NULL);
+        if(spec->stage_ab_sequential)
+            rocke_b_sched_barrier(b, 0);
         rocke_coalesced_tile_loader_load(b,
                                          &b_sync_loader,
                                          tid,
@@ -4415,22 +4493,43 @@ static rocke_kernel_def_t*
             rocke_value_t* x_lt = rocke_b_cmp_lt(b, x, c_X);
             uk_w.b_ok = rocke_b_land(b, y_lt, x_lt);
 
-            /* Every global read of the tile before the first LDS write. */
             rocke_ctl_staged_t a_staged;
             rocke_ctl_staged_t b_staged;
-            rocke_coalesced_tile_loader_load_global(
-                b, &a_sync_loader, tid, _uk_dy_descriptor, &uk_dy, dy_rsrc, NULL, &a_staged);
-            rocke_coalesced_tile_loader_load_global(b,
-                                                    &b_sync_loader,
-                                                    tid,
-                                                    spec->lds_k_outer ? _uk_w_descriptor_kouter
-                                                                      : _uk_w_descriptor,
-                                                    &uk_w,
-                                                    w_rsrc,
-                                                    NULL,
-                                                    &b_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+            if(spec->stage_ab_sequential)
+            {
+                /* Stage A through LDS and fence before issuing B global loads. */
+                rocke_coalesced_tile_loader_load_global(
+                    b, &a_sync_loader, tid, _uk_dy_descriptor, &uk_dy, dy_rsrc, NULL, &a_staged);
+                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
+                rocke_b_sched_barrier(b, 0);
+                rocke_coalesced_tile_loader_load_global(b,
+                                                        &b_sync_loader,
+                                                        tid,
+                                                        spec->lds_k_outer ? _uk_w_descriptor_kouter
+                                                                          : _uk_w_descriptor,
+                                                        &uk_w,
+                                                        w_rsrc,
+                                                        NULL,
+                                                        &b_staged);
+                rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+            }
+            else
+            {
+                /* Every global read of the tile before the first LDS write. */
+                rocke_coalesced_tile_loader_load_global(
+                    b, &a_sync_loader, tid, _uk_dy_descriptor, &uk_dy, dy_rsrc, NULL, &a_staged);
+                rocke_coalesced_tile_loader_load_global(b,
+                                                        &b_sync_loader,
+                                                        tid,
+                                                        spec->lds_k_outer ? _uk_w_descriptor_kouter
+                                                                          : _uk_w_descriptor,
+                                                        &uk_w,
+                                                        w_rsrc,
+                                                        NULL,
+                                                        &b_staged);
+                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
+                rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+            }
             rocke_b_sync(b);
 
             rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 3];

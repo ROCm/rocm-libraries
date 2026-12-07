@@ -1244,6 +1244,8 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
+    if 71 <= idx <= 83:
+        return _reg_knob_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1391,6 +1393,145 @@ def _split_k_cshuffle_spec(idx: int):
     )
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"
+
+
+# Register-reduction knobs (lds_frag_window, stage_ab_sequential).
+# Keep in lockstep with make_cfg_reg_knobs() in conv_implicit_gemm_dgrad_emit.c.
+#   71: gfx950 bf16 compv3/cshuffle kouter + ukd + lfw=1 + seqab
+#   72: gfx950 fp16 plain loop + lfw=2
+#   73: gfx950 fp16 plain loop + seqab
+#   74: must reject: lfw == k_atoms
+#   75: must reject: lfw on wave32 (gfx1250)
+#   76: must reject: seqab with tap_outer_k
+#   77: must reject: seqab with dy_halo
+#   78: gfx942 bf16 M-outer ukd + lfw=1 + seqab (32x32x8 atom, tile_k=32)
+#   79: gfx950 fp16 tap_outer_k + lfw=1
+#   80: must reject: pipeline='wavelet' with lfw=1
+#   81: must reject: pipeline='wavelet' with seqab
+#   82: must reject: wave32 WMMA with seqab
+#   83: must reject: lds_frag_window < 0
+def _reg_knob_spec(idx: int):
+    if idx == 71:
+        p = _cp(N=2, Hi=16, Wi=16, C=32, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1)
+        return (
+            DgradConvSpec(
+                problem=p,
+                data=ConvDataSpec("bf16", "bf16", "bf16"),
+                tile_m=128,
+                tile_n=128,
+                tile_k=64,
+                warp_m=1,
+                warp_n=4,
+                warp_tile_m=32,
+                warp_tile_n=32,
+                warp_tile_k=16,
+                pipeline="compv3",
+                epilogue="cshuffle",
+                lds_k_outer=True,
+                vector_size_a=8,
+                vector_size_b=8,
+                vector_size_c=8,
+                uniform_k_decode=True,
+                lds_frag_window=1,
+                stage_ab_sequential=True,
+            ),
+            "gfx950",
+        )
+    p = _cp(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+    base = dict(
+        problem=p,
+        tile_m=64,
+        tile_n=64,
+        tile_k=64,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=16,
+        pipeline="mem",
+        epilogue="default",
+    )
+    if idx == 72:
+        base["lds_frag_window"] = 2
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 73:
+        base["stage_ab_sequential"] = True
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 74:
+        base["lds_frag_window"] = 4
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 75:
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            lds_frag_window=1,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 76:
+        base.update(tap_outer_k=True, stage_ab_sequential=True)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 77:
+        base.update(
+            tap_outer_k=True,
+            dy_halo=1,
+            halo_max_wo=16,
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 78:
+        # gfx942 arch-general coverage: ukd + lfw=1 + seqab (32x32x8 atom, tile_k=32)
+        base.update(
+            data=ConvDataSpec("bf16", "bf16", "bf16"),
+            tile_k=32,
+            warp_tile_k=8,
+            uniform_k_decode=True,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx942"
+    if idx == 79:
+        # tap_outer_k + lds_frag_window=1 on gfx950
+        base.update(tap_outer_k=True, lds_frag_window=1)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 80:
+        # must reject: pipeline='wavelet' with lds_frag_window=1
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            pipeline="wavelet",
+            lds_frag_window=1,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 81:
+        # must reject: pipeline='wavelet' with stage_ab_sequential=True
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            pipeline="wavelet",
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 82:
+        # must reject: wave32 WMMA with stage_ab_sequential=True
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 83:
+        # must reject: negative lds_frag_window
+        base.update(lds_frag_window=-1)
+        return DgradConvSpec(**base), "gfx950"
+    raise SystemExit(f"unknown config index {idx}")
 
 
 def main() -> int:

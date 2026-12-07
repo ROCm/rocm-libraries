@@ -798,6 +798,48 @@ def build_direct_depthwise_dgrad_stream(
     return _build
 
 
+def build_direct_depthwise_spatial(
+    name,
+    arch,
+    N,
+    H,
+    W,
+    groups,
+    KH,
+    KW,
+    PAD,
+    stride=1,
+    dtype="bf16",
+    **spec_kw,
+):
+    """Small-group spatial depthwise conv (DirectDepthwiseSpatialSpec)."""
+
+    def _build():
+        from kernels.common.conv_direct_grouped import (
+            DirectConvProblem,
+            DirectDepthwiseSpatialSpec,
+            build_direct_depthwise_spatial as _build_sp,
+        )
+
+        p = DirectConvProblem(
+            N=N,
+            H=H,
+            W=W,
+            groups=groups,
+            cpg=1,
+            kpg=1,
+            KH=KH,
+            KW=KW,
+            PAD=PAD,
+            stride=stride,
+            dtype=dtype,
+        )
+        spec = DirectDepthwiseSpatialSpec(problem=p, name=name, **spec_kw)
+        return _build_sp(spec, arch=arch)
+
+    return _build
+
+
 def build_direct_depthwise_dgrad_win(
     name, arch, N, H, W, groups, KH, PAD, dtype, **knobs
 ):
@@ -2147,6 +2189,57 @@ def cases():
             tile_k=64,
         ),
     )
+    # Register-reduction knobs (lds_frag_window + stage_ab_sequential) with
+    # uniform_k_decode on gfx950.
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_ukd_lfw1_seqab",
+        "gfx950",
+        build_dgrad(
+            "irhash_dgrad_950_s2_ukd_lfw1_seqab",
+            "gfx950",
+            dgrad2,
+            wave_size=64,
+            wtm=32,
+            wtn=32,
+            wtk=16,
+            tile_m=64,
+            tile_n=64,
+            tile_k=64,
+            epilogue="cshuffle",
+            halo=dict(
+                pipeline="compv3",
+                lds_k_outer=True,
+                uniform_k_decode=True,
+                lds_frag_window=1,
+                stage_ab_sequential=True,
+            ),
+        ),
+    )
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx942/n2h16c32k32r3_s2_ukd_lfw1_seqab",
+        "gfx942",
+        build_dgrad(
+            "irhash_dgrad_942_s2_ukd_lfw1_seqab",
+            "gfx942",
+            dgrad2,
+            wave_size=64,
+            wtm=32,
+            wtn=32,
+            wtk=8,
+            tile_m=64,
+            tile_n=64,
+            tile_k=32,
+            epilogue="cshuffle",
+            halo=dict(
+                pipeline="compv3",
+                uniform_k_decode=True,
+                lds_frag_window=1,
+                stage_ab_sequential=True,
+            ),
+        ),
+    )
     # The stride-1 tap-outer K loop (tap_outer_k) of the same kernel.
     add(
         "conv_dgrad",
@@ -2620,6 +2713,130 @@ def cases():
             PAD=1,
             block_w=16,
             block_waves=1,
+        ),
+    )
+    # --- small-group spatial depthwise dot2 + streaming dgrad pzs/waves_per_eu ---
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_spatial_k11_bf16_dot2",
+        "gfx950",
+        build_direct_depthwise_spatial(
+            "irhash_dw_spatial_950_k11_dot2",
+            "gfx950",
+            N=2,
+            H=16,
+            W=16,
+            groups=3,
+            KH=11,
+            KW=11,
+            PAD=5,
+            dtype="bf16",
+            block_waves=1,
+            dot2=True,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_spatial_k5_fp16_dot2",
+        "gfx950",
+        build_direct_depthwise_spatial(
+            "irhash_dw_spatial_950_k5_dot2",
+            "gfx950",
+            N=2,
+            H=12,
+            W=12,
+            groups=8,
+            KH=5,
+            KW=5,
+            PAD=2,
+            dtype="fp16",
+            block_waves=2,
+            dot2=True,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_dgrad_stream_k5_s2_bf16_pzs_we3",
+        "gfx950",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_950_k5_s2_pzs_we3",
+            "gfx950",
+            N=2,
+            H=16,
+            W=16,
+            groups=192,
+            KH=5,
+            PAD=2,
+            stride=2,
+            dtype="bf16",
+            block_w=16,
+            block_waves=1,
+            prune_zero_slots=True,
+            waves_per_eu=3,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx942/dw_dgrad_stream_k5_s2_bf16_pzs_we3",
+        "gfx942",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_942_k5_s2_pzs_we3",
+            "gfx942",
+            N=2,
+            H=16,
+            W=16,
+            groups=192,
+            KH=5,
+            PAD=2,
+            stride=2,
+            dtype="bf16",
+            block_w=16,
+            block_waves=1,
+            prune_zero_slots=True,
+            waves_per_eu=3,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx1250/dw_dgrad_stream_k3_s2_bf16_pzs_we3_w32",
+        "gfx1250",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_1250_k3_s2_pzs_we3",
+            "gfx1250",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            KH=3,
+            PAD=1,
+            stride=2,
+            dtype="bf16",
+            block_w=8,
+            block_waves=1,
+            wave_size=32,
+            prune_zero_slots=True,
+            waves_per_eu=3,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_dgrad_stream_k3_bf16_cpl2_we4",
+        "gfx950",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_950_k3_cpl2_we4",
+            "gfx950",
+            N=2,
+            H=14,
+            W=14,
+            groups=128,
+            KH=3,
+            PAD=1,
+            stride=1,
+            dtype="bf16",
+            block_w=8,
+            block_waves=1,
+            cpl=2,
+            waves_per_eu=4,
         ),
     )
 
