@@ -505,6 +505,60 @@ static rocke_value_t*
  * PyTorch/MIOpen training semantics. `var` stays the biased Welford
  * variance used for normalization (the caller's own inv_std is unaffected).
  */
+/* _reduce_channel_stats: block-reduce one channel's per-thread Welford
+ * partials with the reducer fast_reduce picks, then, when x0 is non-NULL,
+ * undo the per-channel shift (var is shift-invariant). Mirrors
+ * batchnorm2d.py::_reduce_channel_stats; every reducing path calls it. */
+static void bn_reduce_channel_stats(rocke_ir_builder_t* b,
+                                    bool fast_reduce,
+                                    int block_size,
+                                    int wave_size,
+                                    rocke_value_t* mean_p,
+                                    rocke_value_t* m2_p,
+                                    rocke_value_t* count,
+                                    rocke_value_t* lds_mean,
+                                    rocke_value_t* lds_m2,
+                                    rocke_value_t* lds_count,
+                                    rocke_value_t* tid,
+                                    rocke_value_t* x0,
+                                    rocke_value_t** out_mean,
+                                    rocke_value_t** out_var)
+{
+    if(fast_reduce)
+    {
+        rocke_welford_block_reduce_stable_wave_prologue(b,
+                                                        mean_p,
+                                                        m2_p,
+                                                        count,
+                                                        lds_mean,
+                                                        lds_m2,
+                                                        lds_count,
+                                                        tid,
+                                                        block_size,
+                                                        wave_size,
+                                                        out_mean,
+                                                        out_var);
+    }
+    else
+    {
+        rocke_welford_block_reduce_stable(b,
+                                          mean_p,
+                                          m2_p,
+                                          count,
+                                          lds_mean,
+                                          lds_m2,
+                                          lds_count,
+                                          tid,
+                                          block_size,
+                                          out_mean,
+                                          out_var);
+    }
+    if(x0 != NULL)
+    {
+        *out_mean = rocke_b_fadd(b, *out_mean, x0);
+    }
+}
+
 static void bn_update_running_stats(rocke_ir_builder_t* b,
                                     rocke_value_t* tid,
                                     rocke_value_t* RunningMean,
@@ -966,41 +1020,24 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                 mean_p = bn_safe_mean_p(b, sum_p, count_val);
                 m2_p = rocke_b_fsub(b, sumsq_p, rocke_b_fmul(b, mean_p, sum_p));
 
-                if(spec->fast_reduce)
-                {
-                    rocke_welford_block_reduce_stable_wave_prologue(b,
-                                                                    mean_p,
-                                                                    m2_p,
-                                                                    count_val,
-                                                                    lds_mean,
-                                                                    lds_m2,
-                                                                    lds_count,
-                                                                    tid,
-                                                                    BS,
-                                                                    spec->wave_size,
-                                                                    &mean,
-                                                                    &var);
-                }
-                else
-                {
-                    rocke_welford_block_reduce_stable(b,
-                                                      mean_p,
-                                                      m2_p,
-                                                      count_val,
-                                                      lds_mean,
-                                                      lds_m2,
-                                                      lds_count,
-                                                      tid,
-                                                      BS,
-                                                      &mean,
-                                                      &var);
-                }
-
                 /* Undo the x0 shift; channel_count is the TRUE runtime element
          * count this channel's batch statistics were computed over
          * (p_n*H*W) -- NOT count_val, which is a per-thread reduction
          * count. */
-                mean = rocke_b_fadd(b, mean, p1ctx.x0);
+                bn_reduce_channel_stats(b,
+                                        spec->fast_reduce,
+                                        BS,
+                                        spec->wave_size,
+                                        mean_p,
+                                        m2_p,
+                                        count_val,
+                                        lds_mean,
+                                        lds_m2,
+                                        lds_count,
+                                        tid,
+                                        p1ctx.x0,
+                                        &mean,
+                                        &var);
                 channel_count = rocke_b_sitofp_f32(b, rocke_b_mul(b, p_n, HW));
                 bn_update_running_stats(b,
                                         tid,
@@ -1222,41 +1259,24 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                 mean_p = bn_safe_mean_p(b, sum_p, count_val);
                 m2_p = rocke_b_fsub(b, sumsq_p, rocke_b_fmul(b, mean_p, sum_p));
 
-                if(spec->fast_reduce)
-                {
-                    rocke_welford_block_reduce_stable_wave_prologue(b,
-                                                                    mean_p,
-                                                                    m2_p,
-                                                                    count_val,
-                                                                    lds_mean,
-                                                                    lds_m2,
-                                                                    lds_count,
-                                                                    tid,
-                                                                    BS,
-                                                                    spec->wave_size,
-                                                                    &mean,
-                                                                    &var);
-                }
-                else
-                {
-                    rocke_welford_block_reduce_stable(b,
-                                                      mean_p,
-                                                      m2_p,
-                                                      count_val,
-                                                      lds_mean,
-                                                      lds_m2,
-                                                      lds_count,
-                                                      tid,
-                                                      BS,
-                                                      &mean,
-                                                      &var);
-                }
-
                 /* Undo the x0 shift; channel_count is the TRUE runtime element
              * count this channel's batch statistics were computed over
              * (p_n*H*W, the same total the NG==1 dynamic branch uses) --
              * NOT count_val, which is a per-thread reduction count. */
-                mean = rocke_b_fadd(b, mean, p1ctx_ng.x0);
+                bn_reduce_channel_stats(b,
+                                        spec->fast_reduce,
+                                        BS,
+                                        spec->wave_size,
+                                        mean_p,
+                                        m2_p,
+                                        count_val,
+                                        lds_mean,
+                                        lds_m2,
+                                        lds_count,
+                                        tid,
+                                        p1ctx_ng.x0,
+                                        &mean,
+                                        &var);
                 channel_count = rocke_b_sitofp_f32(b, rocke_b_mul(b, p_n, HW));
                 bn_update_running_stats(b,
                                         tid,
@@ -1680,41 +1700,24 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                         count_val = rocke_b_const_f32(b, count_p);
                     }
 
-                    if(spec->fast_reduce)
-                    {
-                        rocke_welford_block_reduce_stable_wave_prologue(b,
-                                                                        mean_p,
-                                                                        m2_p,
-                                                                        count_val,
-                                                                        lds_mean,
-                                                                        lds_m2,
-                                                                        lds_count,
-                                                                        tid,
-                                                                        BS,
-                                                                        spec->wave_size,
-                                                                        &mean,
-                                                                        &var);
-                    }
-                    else
-                    {
-                        rocke_welford_block_reduce_stable(b,
-                                                          mean_p,
-                                                          m2_p,
-                                                          count_val,
-                                                          lds_mean,
-                                                          lds_m2,
-                                                          lds_count,
-                                                          tid,
-                                                          BS,
-                                                          &mean,
-                                                          &var);
-                    }
-
-                    /* Undo the x0 shift: the Welford reduction above ran on
+                    /* Undo the x0 shift: the Welford reduction runs on
                  * shifted data, so its mean is the shifted mean -- add x0
                  * back once, here, before mean is used for the running-stat
                  * update and pass 2's normalize (var is shift-invariant). */
-                    mean = rocke_b_fadd(b, mean, p1.x0);
+                    bn_reduce_channel_stats(b,
+                                            spec->fast_reduce,
+                                            BS,
+                                            spec->wave_size,
+                                            mean_p,
+                                            m2_p,
+                                            count_val,
+                                            lds_mean,
+                                            lds_m2,
+                                            lds_count,
+                                            tid,
+                                            p1.x0,
+                                            &mean,
+                                            &var);
 
                     /* channel_count is the TRUE element count this channel's
                  * batch statistics were computed over (N*H*W) -- NOT
@@ -1965,42 +1968,25 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                         count_val = rocke_b_const_f32(b, count_p);
                     }
 
-                    if(spec->fast_reduce)
-                    {
-                        rocke_welford_block_reduce_stable_wave_prologue(b,
-                                                                        mean_p,
-                                                                        m2_p,
-                                                                        count_val,
-                                                                        lds_mean,
-                                                                        lds_m2,
-                                                                        lds_count,
-                                                                        tid,
-                                                                        BS,
-                                                                        spec->wave_size,
-                                                                        &mean,
-                                                                        &var);
-                    }
-                    else
-                    {
-                        rocke_welford_block_reduce_stable(b,
-                                                          mean_p,
-                                                          m2_p,
-                                                          count_val,
-                                                          lds_mean,
-                                                          lds_m2,
-                                                          lds_count,
-                                                          tid,
-                                                          BS,
-                                                          &mean,
-                                                          &var);
-                    }
-
                     /* Undo the x0 shift (see this branch's matching comment
                      * above); channel_count is the TRUE element count this
                      * channel's batch statistics were computed over (N*H*W,
                      * the same total NG==1 uses) -- NOT count_val, which is
                      * a per-thread reduction count. */
-                    mean = rocke_b_fadd(b, mean, p1ng.x0);
+                    bn_reduce_channel_stats(b,
+                                            spec->fast_reduce,
+                                            BS,
+                                            spec->wave_size,
+                                            mean_p,
+                                            m2_p,
+                                            count_val,
+                                            lds_mean,
+                                            lds_m2,
+                                            lds_count,
+                                            tid,
+                                            p1ng.x0,
+                                            &mean,
+                                            &var);
                     {
                         rocke_value_t* channel_count = rocke_b_const_f32(b, (double)(N * HW));
                         bn_update_running_stats(b,
@@ -2743,26 +2729,20 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial(
 
             rocke_value_t* mean;
             rocke_value_t* var;
-            if(spec->fast_reduce)
-            {
-                rocke_welford_block_reduce_stable_wave_prologue(b,
-                                                                mean_p,
-                                                                m2_p,
-                                                                count_p,
-                                                                lds_mean,
-                                                                lds_m2,
-                                                                lds_count,
-                                                                tid,
-                                                                BS,
-                                                                spec->wave_size,
-                                                                &mean,
-                                                                &var);
-            }
-            else
-            {
-                rocke_welford_block_reduce_stable(
-                    b, mean_p, m2_p, count_p, lds_mean, lds_m2, lds_count, tid, BS, &mean, &var);
-            }
+            bn_reduce_channel_stats(b,
+                                    spec->fast_reduce,
+                                    BS,
+                                    spec->wave_size,
+                                    mean_p,
+                                    m2_p,
+                                    count_p,
+                                    lds_mean,
+                                    lds_m2,
+                                    lds_count,
+                                    tid,
+                                    NULL,
+                                    &mean,
+                                    &var);
 
             {
                 rocke_if_t iff = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
@@ -3003,26 +2983,20 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
         m2_p = rocke_b_select(b, has_slot, m2_raw, rocke_b_const_f32(b, 0.0));
         count_p = rocke_b_select(b, has_slot, count_raw, rocke_b_const_f32(b, 0.0));
 
-        if(spec->fast_reduce)
-        {
-            rocke_welford_block_reduce_stable_wave_prologue(b,
-                                                            mean_p,
-                                                            m2_p,
-                                                            count_p,
-                                                            lds_mean,
-                                                            lds_m2,
-                                                            lds_count,
-                                                            tid,
-                                                            BS,
-                                                            spec->wave_size,
-                                                            &mean,
-                                                            &var);
-        }
-        else
-        {
-            rocke_welford_block_reduce_stable(
-                b, mean_p, m2_p, count_p, lds_mean, lds_m2, lds_count, tid, BS, &mean, &var);
-        }
+        bn_reduce_channel_stats(b,
+                                spec->fast_reduce,
+                                BS,
+                                spec->wave_size,
+                                mean_p,
+                                m2_p,
+                                count_p,
+                                lds_mean,
+                                lds_m2,
+                                lds_count,
+                                tid,
+                                NULL,
+                                &mean,
+                                &var);
 
         /* The merged element count for this channel is the full
          * compile-time-known N*HW (the split-kernel merge only returns

@@ -513,6 +513,50 @@ def _safe_mean_p(b: IRBuilder, sum_p, count_val) -> object:
     return b.fdiv(sum_p, count_safe)
 
 
+def _reduce_channel_stats(
+    b: IRBuilder, spec, mean_p, m2_p, count, lds, tid, *, x0=None
+):
+    """Block-reduce one channel's per-thread Welford partials.
+
+    Picks the reducer ``spec.fast_reduce`` selects (the wave-shuffle-first
+    :func:`welford_block_reduce_stable_wave_prologue` or the flat
+    :func:`welford_block_reduce_stable` tree) over the ``(mean, M2, count)``
+    triple each lane hands in, and, given ``x0``, undoes the per-channel
+    shift the partials were accumulated around (``var`` is shift-invariant).
+    ``lds`` is the ``(mean, M2, count)`` buffer triple. Every reducing path
+    calls this; the C++ twin is ``bn_reduce_channel_stats``.
+    """
+    lds_mean, lds_m2, lds_count = lds
+    if spec.fast_reduce:
+        mean, var = welford_block_reduce_stable_wave_prologue(
+            b,
+            mean_p,
+            m2_p,
+            count,
+            lds_mean,
+            lds_m2,
+            lds_count,
+            tid,
+            block_size=spec.block_size,
+            wave_size=spec.wave_size,
+        )
+    else:
+        mean, var = welford_block_reduce_stable(
+            b,
+            mean_p,
+            m2_p,
+            count,
+            lds_mean,
+            lds_m2,
+            lds_count,
+            tid,
+            block_size=spec.block_size,
+        )
+    if x0 is not None:
+        mean = b.fadd(mean, x0)
+    return mean, var
+
+
 def _update_running_stats(
     b: IRBuilder,
     tid,
@@ -783,39 +827,21 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
                     mean_p = b.fmul(sum_p, inv_count_p)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
-                if spec.fast_reduce:
-                    welford_count = count_val if tail_chunks else b.const_f32(count_p)
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        welford_count,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                else:
-                    welford_count = count_val if tail_chunks else b.const_f32(count_p)
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        welford_count,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-
-                # Undo the x0 shift: the Welford reduction above ran on
+                welford_count = count_val if tail_chunks else b.const_f32(count_p)
+                # Undo the x0 shift: the Welford reduction runs on
                 # shifted data, so its mean is the shifted mean -- add x0
                 # back once, here, before mean is used for the running-stat
                 # update and pass 2's normalize (var is shift-invariant).
-                mean = b.fadd(mean, x0)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    welford_count,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=x0,
+                )
 
                 # channel_count is the TRUE element count this channel's
                 # batch statistics were computed over (N*H*W) -- NOT
@@ -1030,33 +1056,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
                     m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
                     count_val = b.const_f32(count_p)
 
-                if spec.fast_reduce:
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                else:
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-
-                # Undo the x0 shift (see the matching comment above
+                # The reduction undoes the x0 shift (see the matching comment above
                 # pass1_body_ng): add it back to the shifted Welford mean
                 # before it's used for the running-stat update and pass 2's
                 # normalize. ``channel_count`` is the TRUE element count
@@ -1065,7 +1065,16 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
                 # NG sub-groups doesn't change how many elements one
                 # channel owns) -- NOT count_val, which is a per-thread
                 # reduction count.
-                mean = b.fadd(mean, x0)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    count_val,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=x0,
+                )
                 channel_count = b.const_f32(float(N * HW))
                 _update_running_stats(
                     b,
@@ -1384,37 +1393,20 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
-                if spec.fast_reduce:
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                else:
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-
                 # Undo the x0 shift (see this branch's pass1_body comment);
                 # channel_count is the TRUE runtime element count this
                 # channel's batch statistics were computed over (p_n*H*W)
                 # -- NOT count_val, which is a per-thread reduction count.
-                mean = b.fadd(mean, x0)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    count_val,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=x0,
+                )
                 channel_count = b.sitofp_f32(b.mul(p_n, HW))
                 _update_running_stats(
                     b,
@@ -1577,38 +1569,21 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
-                if spec.fast_reduce:
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                else:
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-
                 # Undo the x0 shift; channel_count is the TRUE runtime
                 # element count this channel's batch statistics were
                 # computed over (p_n*H*W, the same total the NG==1 dynamic
                 # branch uses) -- NOT count_val, which is a per-thread
                 # reduction count.
-                mean = b.fadd(mean, x0)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    count_val,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=x0,
+                )
                 channel_count = b.sitofp_f32(b.mul(p_n, HW))
                 _update_running_stats(
                     b,
@@ -2024,31 +1999,9 @@ def build_batchnorm2d_reduce_partial(
         )
         mean_p = b.select(is_empty, b.const_f32(0.0), mean_p)
 
-        if spec.fast_reduce:
-            mean, var = welford_block_reduce_stable_wave_prologue(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-                wave_size=spec.wave_size,
-            )
-        else:
-            mean, var = welford_block_reduce_stable(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-            )
+        mean, var = _reduce_channel_stats(
+            b, spec, mean_p, m2_p, count_p, (lds_mean, lds_m2, lds_count), tid
+        )
 
         with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
             slot = b.mul(
@@ -2164,31 +2117,9 @@ def build_batchnorm2d_combine_apply(
         m2_p = b.select(has_slot, m2_raw, b.const_f32(0.0))
         count_p = b.select(has_slot, count_raw, b.const_f32(0.0))
 
-        if spec.fast_reduce:
-            mean, var = welford_block_reduce_stable_wave_prologue(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-                wave_size=spec.wave_size,
-            )
-        else:
-            mean, var = welford_block_reduce_stable(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-            )
+        mean, var = _reduce_channel_stats(
+            b, spec, mean_p, m2_p, count_p, (lds_mean, lds_m2, lds_count), tid
+        )
 
         # The merged element count for this channel is the full
         # compile-time-known N*HW (the split-kernel merge only returns
