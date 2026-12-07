@@ -948,7 +948,10 @@ def tdmStorePersistentFlush(kernel):
 
 # The temporary SGPRs each TDM flush of a staged tile (_flushSgprs: the load of C, the store of D or a workspace slice,
 # and the store of a partial tile) checks out and holds together, as (count, alignment) in the order it checks them
-# out: the descriptor's group1 and group0, then two scratch SGPRs. A flush checks out no temporary VGPR.
+# out: the descriptor's group1 and group0, then two scratch SGPRs. A flush checks out no temporary VGPR, and its LDS
+# no-op atomic on ISA 12.5 adds none either: it holds exec in the scratch pair before the descriptor needs it, and
+# takes as address and data a VGPR the block no longer reads, a store tmp of the batch or a partial tile's staging
+# address.
 TDM_STORE_FLUSH_SGPRS = ((8, 4), (4, 4), (2, None))
 
 
@@ -1148,11 +1151,21 @@ def emitTDMStorePartialElement(writer, kernel, lds, sumIdx, gwvw, elementIdx) ->
   return module
 
 
-def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
+def _partialsNoopAtomic(writer, kernel, lds, saveExec) -> Module:
+  """The LDS no-op atomic (ldsNoopAtomic) between this wave's last staging ds_store of a partial tile and its
+  tensor_store_from_lds, naming the staged partial tile's memory token; the wave's dscnt wait before the store
+  completes it. lds, the staging address, is dead after the last staging store."""
+  return ldsNoopAtomic(lds, lds, saveExec, kernel["WavefrontSize"], 0, [_partialsLdsToken(writer)],
+                       "no-op atomic before the TDM store of the partial tile", stinkyTofuSchedules(kernel))
+
+
+def emitTDMStorePartialsFlush(writer, kernel, lds, gwvw, numElements) -> Module:
   """Store this wave's part of the staged partial tile with one tensor_store_from_lds, and wait for it.
 
   The part is the WavefrontSize*gwvw elements of each of numElements rows that this wave's lanes staged, so the wave
-  waits for its own DS stores only. In the slot at SrdWS it is the same columns of every row, a row of every wave
+  waits for its own DS stores only; on ISA 12.5 (isLdsNoopAtomicIsa) it runs the LDS no-op atomic (_partialsNoopAtomic)
+  first, with lds, the staging address emitTDMStorePartialElement no longer reads, as address and data, and that wait
+  completes it. In the slot at SrdWS the part is the same columns of every row, a row of every wave
   apart: exactly the bytes partialsWriteBatch would store. On gfx125x shiftSrd keeps the low bits of num_records in
   SrdWS+1 above bit 24, so the address takes its bits 0-24 only. The store takes the device scope of the partial's
   buffer_store (tdmStoreCoherentModifiers), and s_wait_tensorcnt 0 holds the release fence that follows until the
@@ -1170,6 +1183,9 @@ def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
   tdm = TensorDataMoverStore([_partialsLdsToken(writer)])
   with _flushSgprs(writer, "partials") as (group1, group0, tmp):
     g0, g1, value, scratch = group0.idx, group1.idx, tmp.idx, tmp.idx + 1
+    noopAtomic = isLdsNoopAtomicIsa(kernel)
+    if noopAtomic:
+      module.add(_partialsNoopAtomic(writer, kernel, lds, tmp.idx))
     module.add(tdm.initOperands(g0, g1))
     module.add(tdm.setDataSize(bpe // units, g1))
     module.add(VReadfirstlaneB32(dst=sgpr(value), src=vgpr("Serial"), comment="first thread id"))
@@ -1192,7 +1208,8 @@ def emitTDMStorePartialsFlush(writer, kernel, gwvw, numElements) -> Module:
     module.add(tdm.setTensorTile1(g1, numElements))
     module.add(SMovB32(dst=sgpr(value), src=_partialsWaves(kernel) * rowElements, comment="row stride: a row of every wave"))
     module.add(tdm.setTensorStride0(g1, value, units))
-    module.add(SWaitCnt(dscnt=0, comment="this wave's staging stores done"))
+    module.add(SWaitCnt(dscnt=0, comment="this wave's staging stores and the no-op atomic done" if noopAtomic
+                        else "this wave's staging stores done"))
     module.add(tdm.issueStore(g0, g1, tensor=tdmStoreCoherentModifiers(writer.states.asmCaps, kernel, "WS")))
     # The release fence after this flush publishes the partial tile, so the store must complete before it.
     module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store of the partial tile"))

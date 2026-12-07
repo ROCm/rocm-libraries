@@ -718,8 +718,8 @@ BenchmarkProblems:
   # stores its tile through the TDM block and relies on the barrier of the tile handoff, and the final
   # store of each tile goes through the block as well; MIWaveTile0 1, 2, 4 and 8 with SourceSwap stage
   # the partial tile in 4-, 8-, 16- and 32-byte fp32 vectors. Without TDM loads (TDMInst 0): the
-  # StaticGrid tile handoff ends without a barrier, so the copy's flush fences the staged tile with
-  # its own, and the partial-tile setup has no tensor_load_to_lds to drain; StreamK 4 and 5 without
+  # tile handoff still ends with a barrier, as in every persistent kernel of several waves, so the
+  # copy's flush adds none, and the partial-tile setup has no tensor_load_to_lds to drain; StreamK 4 and 5 without
   # TDM loads run in the earlier group that covers their tile handoffs. K=256 gives whole tiles,
   # K=1600 at two tile counts tiles completed by the fixup from partial tiles, and K=16384 on few
   # tiles is where the runtime may pick the parallel reduction, after which the PostGSU kernel
