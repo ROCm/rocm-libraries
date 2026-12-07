@@ -696,6 +696,11 @@ class GlobalWriteBatchWriter:
         # if not hasStaticAssignment(self.kernel):
         #   module.add(SEndpgm(comment="stop here after CLS loop"))
         self.ss._clsLoopLabel = None
+        # The loop is closed: the hoisted destinations are dead, so return them now.
+        for v in getattr(self.ss, "_clsDeferredVgprs", []):
+          self.parentWriter.vgprPool.checkIn(v)
+        self.ss._clsDeferredVgprs = []
+        self.ss._clsHeldDataVgprs = set()
     return module
 
   def globalStoreWait(self, elementIdx, waitCnter, vlcntTotalIssued, dscntTotalIssued, interleaveStoreVmcnt: bool):
@@ -893,7 +898,14 @@ class GlobalWriteBatchWriter:
       """
       loadsIssued = 0
       tmpInrSgpr = self._epilogScratchSgpr(1)
-      module.add(addrCalc.emitLdChange(self.kernel, self.ss, ldName, self.edge, self.beta, mask, bufferOOB, (elementIdx == 0), self.tmpVgpr, tmpInrSgpr, addrVecVgpr, addrVec, dim))
+      # Edge + CLS: only element 0 is hoisted. Its LDS address is v128-based (invariant
+      # across the loop), so emitLdChange alone is enough. Hoisting elements > 0 would
+      # need emitAddressSetupCode, which also advances the loop's N-row state (v129-131)
+      # and must not run ahead of the loop; those elements stay in the loop.
+      hoistHere = (not preamble) and getattr(self, "_clsHoistLoads", None) is not None \
+                  and ldName in ("Bias", "ScaleAlphaVec") and ((not self.edge) or elementIdx == 0)
+      addrModule = self._clsHoistLoads if hoistHere else module
+      addrModule.add(addrCalc.emitLdChange(self.kernel, self.ss, ldName, self.edge, self.beta, mask, bufferOOB, (elementIdx == 0), self.tmpVgpr, tmpInrSgpr, addrVecVgpr, addrVec, dim))
       self._epilogScratchFree(tmpInrSgpr)
       ldsAddrVgpr = referenceVgpr if (referenceVgpr and (dim == referenceDim)) else addrVecVgpr
       if dataVec not in loadedDataVec:
@@ -902,14 +914,29 @@ class GlobalWriteBatchWriter:
         targetModule = loadInputCode if self.kernel["GroupLoadStore"] else module
         self._emitLdsBarrierIfNeeded(targetModule, isSingleKernel)
         if not preamble:
-          targetModule.add(self.parentWriter.addLdsLoad(self.kernel["ProblemType"]["ComputeDataType"], dataVec, ldsAddrVgpr, vecOffset, gwvw, comment=comment))
+          # CompactLoopStore: bias / scaleAlphaVec reads are invariant across the CLS
+          # loop (it advances only SrdD and M0, and clsEpilogVectorLoopUnsafe refuses
+          # the loop when such a vector is indexed along that N dimension). _clsHoistLoads
+          # sits before the loop label, so the load runs once instead of once per
+          # iteration. Recording it in loadedDataVec keeps the issued-count and wait
+          # accounting identical to the in-loop placement, which stays correct for the
+          # hoisted loads (see the comment where _clsHoistCount is consumed).
+          loadDest = self._clsHoistLoads if hoistHere else targetModule
+          if hoistHere:
+            self._clsHoistCount += 1
+            self.ss._clsHeldDataVgprs.add(dataVec)
+          issued = self.parentWriter.addLdsLoad(self.kernel["ProblemType"]["ComputeDataType"], dataVec, ldsAddrVgpr, vecOffset, gwvw, comment=comment)
+          loadDest.add(issued)
           loadedDataVec[dataVec] = ceil(self.kernel["ProblemType"]["ComputeDataType"].numBytes() * gwvw / 16)
           loadsIssued = ceil(self.kernel["ProblemType"]["ComputeDataType"].numBytes() * gwvw / 16)
           if (self.ss.cfg.gwvw != gwvw) and (not skipLoad):
             remain_load = self.ss.cfg.gwvw - 1
             #For below ds_read instruction do not add bias issued , because of all ds_load instructions need to be completed at the same time in this batch.
             for r in range(remain_load):
-              modGwvw.add(self.parentWriter.addLdsLoad(self.kernel["ProblemType"]["ComputeDataType"], dataVec, ldsAddrVgpr, vecOffset, factor_gwvw, comment=comment))
+              extra = self.parentWriter.addLdsLoad(self.kernel["ProblemType"]["ComputeDataType"], dataVec, ldsAddrVgpr, vecOffset, factor_gwvw, comment=comment)
+              # The body path relies on the reorder pass to place these; the hoist
+              # module is emitted verbatim, ahead of the loop.
+              (modGwvw if loadDest is targetModule else loadDest).add(extra)
       return loadsIssued
 
     modGwvwScale = []
@@ -1232,6 +1259,30 @@ class GlobalWriteBatchWriter:
                                              loadInputCode,
                                              factor_gwvw)
 
+      # Hoist the loop-invariant epilogue LDS loads out of the CLS loop. Only when
+      # the loop actually iterates, the loads aren't being grouped elsewhere, and
+      # one shared address vgpr covers every element (optSingleColVgpr): the
+      # preamble above has already emitted that address and the LDS barrier, so
+      # the loads collected into this module during the element loop below are
+      # valid and ordered. It is inserted here, before the loop label.
+      self._clsHoistLoads = None
+      self._clsHoistCount = 0
+      # A hoisted load runs once, before the loop, so its destination vgprs must stay
+      # owned by the loop: if _epilog returned them to the pool, a later batch of the
+      # loop body would reuse them and the next iteration would read clobbered data.
+      # They are held here and returned once the CLS back-branch has been emitted.
+      self.ss._clsHeldDataVgprs = set()
+      self.ss._clsDeferredVgprs = []
+      # Edge batches have no shared address vgpr (optSingleColVgpr=0); only element 0 is
+      # hoisted there (see addEpilogueLoad), since its LDS address needs no setup code.
+      # Hoisting is limited to loop bodies of one batch: the hoisted destination vgprs are held
+      # for the whole loop (see _clsHeldDataVgprs), which only costs nothing when no later
+      # batch of the same body needs them. A multi-batch body would have to grow the pool.
+      if self._computeCLSIterCount() > 1 and not self.kernel["GroupLoadStore"] and (self.ss.optSingleColVgpr or self.edge) \
+         and self._computeBatchesPerCLSBody() == 1:
+        self._clsHoistLoads = Module("CLS hoisted epilogue LDS loads (loop-invariant)")
+        module.add(self._clsHoistLoads)
+
       module.add(SMovB32(dst=sgpr("CLSm0Base"), src=hex(0x0), comment="CLS M0 base = 0"))
       module.add(SMovB32(dst=sgpr("CLSLoopCounter"), src=hex(self._computeCLSIterCount()), comment="CLS loop iter count"))
       # trace layout (batch count / body elements / acc length).
@@ -1537,6 +1588,18 @@ class GlobalWriteBatchWriter:
 
     module.add(loadInputCode)
 
+    # The in-loop dscnt waits are accounted as if the hoisted loads were issued in the
+    # loop. Hoisted loads are element 0's, the oldest outstanding DS ops, and DS loads
+    # return in order, so those waits also retire them on the first iteration (and on
+    # later ones the accounting only over-counts). A drain here would expose the full
+    # LDS latency before the loop. Subtile multi-DU skips the bias/scaleAlphaVec wait
+    # and relies on a cross-wave barrier instead, so it keeps the drain.
+    if getattr(self, "_clsHoistLoads", None) is not None and self._clsHoistCount:
+      barrierDrains = isSubtileMultiDU(self.kernel) and self.kernel.get("UseSubtileImpl")
+      if barrierDrains:
+        self._clsHoistLoads.add(SWaitCnt(dscnt=0, comment="CLS: hoisted bias/scaleAlphaVec loads complete before the loop"))
+      self._clsHoistCount = 0
+
     # Opt Gate path: hoist Gate loads out of the per-element prolog loop.
     # Multi-dtype Gate uses one GateType dispatch for all loads.
     self._emitHoistedGateLoadPhase(module, bufferOOB)
@@ -1688,6 +1751,14 @@ class GlobalWriteBatchWriter:
             else:
               module.add(elementAlpha)
 
+  def _releaseEpilogDataVgpr(self, vgpr_base):
+    """Return an epilogue data vgpr to the pool, unless a hoisted CLS load owns it."""
+    held = getattr(self.ss, "_clsHeldDataVgprs", None)
+    if held and vgpr_base in held:
+      self.ss._clsDeferredVgprs.append(vgpr_base)
+      return
+    self.parentWriter.vgprPool.checkIn(vgpr_base)
+
   def _epilog(self, module: Module):
     # return registers to pool:
     lastDataD       = -1
@@ -1738,7 +1809,7 @@ class GlobalWriteBatchWriter:
       dataBias = self.ss.elementDataBias[elementIdx]
       if dataBias != 0:
         if dataBias not in checkedDataBias:
-          self.parentWriter.vgprPool.checkIn(dataBias)
+          self._releaseEpilogDataVgpr(dataBias)
         checkedDataBias[dataBias] = 1
 
       dataE = self.ss.elementDataE[elementIdx]
@@ -1757,7 +1828,7 @@ class GlobalWriteBatchWriter:
       def checkScaleVec(dataScaleVec, checkedDataScaleVec):
         if dataScaleVec != 0:
           if dataScaleVec not in checkedDataScaleVec:
-            self.parentWriter.vgprPool.checkIn(dataScaleVec)
+            self._releaseEpilogDataVgpr(dataScaleVec)
           checkedDataScaleVec[dataScaleVec] = 1
 
       checkScaleVec(self.ss.elementDataScaleAVec[elementIdx], checkedDataScaleAVec)
