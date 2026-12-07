@@ -101,7 +101,7 @@ from ..Components.TDMStoreInst import tdmStoreDLdsBytes, tdmStoreLdsBytes, tdmSt
   tdmStoreWorkspaceVectorBypassReason
 from ..Common.Utilities import ldsLimitedWorkgroups
 from ..Components.TensorDataMover import TensorDataMoverLoad
-from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
+from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, note, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
@@ -115,13 +115,17 @@ def _dropTDMStoreWorkspace(state):
   state.pop("_TDMStoreWorkspaceLdsPad", None)
 
 
-def _stepDownTDMStorePad(state, key, pads, stagedBytes, extraBytes):
+def _stepDownTDMStorePad(state, key, pads, stagedBytes, extraBytes, printRejectionReason=False):
   """Step state[key] down pads, best first, while the staged tile of stagedBytes(state) bytes at _TDMStoreLdsOffset,
-  with extraBytes after it, takes the kernel past MaxLDS."""
+  with extraBytes after it, takes the kernel past MaxLDS, and note a step (PrintSolutionRejectionReason)."""
+  start = state.get(key)
   for pad in pads[1:]:
     if state["_TDMStoreLdsOffset"] + stagedBytes(state) + extraBytes <= state["MaxLDS"]:
       break
     state[key] = pad
+  if state.get(key) != start:
+    note(printRejectionReason, "TDMStoreInst steps %s down from %s to %s: the staged tile at the larger pad passes "
+         "MaxLDS" % (key, start, state[key]))
 
 
 def _oneSidedMX(state):
@@ -4211,8 +4215,13 @@ class Solution(collections.abc.Mapping):
     # a workspace write never rejects a solution, a static GlobalSplitU > 1 MultipleBuffer one included
     # (Components/TDMStoreInst.py). Only such kernels carry the flag.
     state.pop("_TDMStoreWorkspace", None)
-    if state["TDMStoreInst"] and tdmStoreWorkspaceBypassReason(state) is None:
-      state["_TDMStoreWorkspace"] = True
+    if state["TDMStoreInst"]:
+      workspaceBypass = tdmStoreWorkspaceBypassReason(state)
+      if workspaceBypass is None:
+        state["_TDMStoreWorkspace"] = True
+      elif not isPersistentDataParallel(state):
+        # A DataParallel kernel writes no workspace, so no write of it keeps buffer_store.
+        note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: %s" % workspaceBypass)
 
     tdmInst: int = state["TDMInst"]
     state["enableTDMA"] = bool(tdmInst & 0x01)
@@ -8377,12 +8386,15 @@ class Solution(collections.abc.Mapping):
     liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
     state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
     assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
-    _stepDownTDMStorePad(state, "_TDMStoreWorkspaceLdsPad", workspacePads, tdmStoreWorkspaceLdsBytes, ldsAmaxDBytes)
+    _stepDownTDMStorePad(state, "_TDMStoreWorkspaceLdsPad", workspacePads, tdmStoreWorkspaceLdsBytes, ldsAmaxDBytes,
+                         printRejectionReason)
     if state.get("_TDMStoreWorkspace", False) \
         and state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes > state["MaxLDS"]:
       # Unpadded, the staged workspace tile, in the compute type, takes at least the bytes of the unpadded D tile, since
       # its elements are at least as wide as D's, so it degrades first: its writes keep buffer_store as in a kernel
       # without a workspace, and the D tile is then sized alone, as without one.
+      note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: the staged workspace tile "
+           "passes MaxLDS even without a pad")
       _dropTDMStoreWorkspace(state)
     if state.get("_TDMStoreWorkspace", False):
       # The workspace tile can only add LDS to the region of the D tile. Where that lowers the workgroups the LDS lets a
@@ -8395,8 +8407,10 @@ class Solution(collections.abc.Mapping):
           + ldsAmaxDBytes
         return ldsLimitedWorkgroups(ldsPoolOccupancy, lds, ldsGranule)
       if ldsWorkgroups(tdmStoreLdsBytes(state)) < ldsWorkgroups(tdmStoreDLdsBytes(state)):
+        note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: the staged workspace tile "
+             "would lower the workgroups per CU that LDS allows")
         _dropTDMStoreWorkspace(state)
-    _stepDownTDMStorePad(state, "_TDMStoreLdsPad", tdmStorePads, tdmStoreLdsBytes, ldsAmaxDBytes)
+    _stepDownTDMStorePad(state, "_TDMStoreLdsPad", tdmStorePads, tdmStoreLdsBytes, ldsAmaxDBytes, printRejectionReason)
     tdmStoreBytes = tdmStoreLdsBytes(state)
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
@@ -8855,9 +8869,11 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
-    if tdmStoreWorkspaceVectorBypassReason(state):
+    workspaceVectorBypass = tdmStoreWorkspaceVectorBypassReason(state)
+    if workspaceVectorBypass:
       # No admitted type reaches this (tdmStoreWorkspaceVectorBypassReason); a future one would keep its workspace
       # writes on buffer_store, with the LDS reserved for their staged tile unused.
+      note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: %s" % workspaceVectorBypass)
       _dropTDMStoreWorkspace(state)
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])

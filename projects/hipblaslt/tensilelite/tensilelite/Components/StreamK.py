@@ -1972,6 +1972,10 @@ class StreamK(TileProcessingStrategy):
             vgprs = ((numTdmVgprs, 1),) + (((ss.numVgprsPerElement, ss.align),) if ss.numVgprsPerElement else ())
             if tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
                 tdmStoreLds = writer.vgprPool.checkOut(numTdmVgprs, "tdmStorePartials")
+            else:
+                from ..SolutionStructs.Utilities import note
+                note(writer.debugConfig.printSolutionRejectionReason, "TDMStoreInst keeps a StreamK partial tile on "
+                     "buffer_store: the registers of its TDM block do not fit")
         numVgprAvailable = writer.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
 
         # Grow the register pool if needed - we need enough regs for at least one element

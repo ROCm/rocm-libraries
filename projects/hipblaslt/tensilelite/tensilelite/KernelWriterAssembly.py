@@ -22091,6 +22091,10 @@ class KernelWriterAssembly(KernelWriter):
         if kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic):
           actPCSgprs = actPCMaxTempSgpr if activationLabelList and isInsertActFunctionCallAddrCalc else 0
           workspaceFits = tdmStoreWorkspaceBatchFits(self, kernel, atomic, vectorWidths[0], len(elements[0]), actPCSgprs)
+          if not workspaceFits:
+            from .SolutionStructs.Utilities import note
+            note(self.debugConfig.printSolutionRejectionReason, "TDMStoreInst keeps a workspace store on buffer_store: "
+                 "the registers of its TDM block do not fit")
         singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic, workspaceFits)
         modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 

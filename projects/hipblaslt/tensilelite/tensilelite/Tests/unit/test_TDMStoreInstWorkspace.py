@@ -952,3 +952,80 @@ def test_workspace_pad_steps_down_while_the_padded_tile_does_not_fit(gp_gfx1250,
   assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
   assert sol["_TDMStoreWorkspaceLdsPad"] == pad and sol["_TDMStoreLdsPad"] == base["_TDMStoreLdsPad"]
   assert tdmStoreLdsBytes(sol) == (mt0 + pad) * mt1 * 4 and sol["LdsNumBytes"] <= lds
+
+
+# The notes Solution and the kernel writer print with PrintSolutionRejectionReason on where a workspace write falls back
+# to buffer_store or a staged tile steps its pad down.
+_NOTE = re.compile(r"^note: (.*)$", re.M)
+_KEPT = "TDMStoreInst keeps the workspace writes on buffer_store: "
+_STEP = "TDMStoreInst steps %s down from %u to %u: the staged tile at the larger pad passes MaxLDS"
+_REGISTERS = "the registers of its TDM block do not fit"
+
+
+def _noteCase(case, gfx1250_iim, assembler, monkeypatch):
+  """(mi, overrides, the notes expected with PrintSolutionRejectionReason on) of a case of
+  test_workspace_fallbacks_print_notes_only_with_print_solution_rejection_reason."""
+  mb = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer")
+  if case == "data_parallel":
+    # A DataParallel kernel writes no workspace, so no fallback of it is noted.
+    return None, dict(TDMStoreInst=True, StreamK=3, StreamKForceDPOnly=1), set()
+  if case == "vector":
+    monkeypatch.setattr(SolutionModule, "tdmStoreWorkspaceVectorBypassReason", lambda state: "kept on buffer_store")
+    return None, mb, {_KEPT + "kept on buffer_store"}
+  if case == "bypass":
+    sb = dict(mb, GlobalSplitUAlgorithm="SingleBuffer")
+    return None, sb, {_KEPT + tdmStoreWorkspaceBypassReason(_emit_asm(gfx1250_iim, assembler, **sb)[0])}
+  if case == "d_pad":
+    # The fp32 D tile at MT256x256 derives the pads 2, 1 and 0 and takes pad 1 with MaxLDS 263168; the fp32 workspace
+    # tile, as wide as D's, steps its pad down with it.
+    args = dict(TDMStoreInst=True, StoreVectorWidth=8, ProblemType={"DestDataType": "S"})
+    base, _ = _emit_asm(gfx1250_iim, assembler, **args)
+    sol, _ = _emit_asm(gfx1250_iim, assembler, MaxLDS=263168, **args)
+    assert base["_TDMStoreLdsPad"] == 2 and sol["_TDMStoreLdsPad"] == 1, _padStates(base, sol)
+    return None, dict(args, MaxLDS=263168), {_STEP % (key, base[key], sol[key])
+                                            for key in ("_TDMStoreLdsPad", "_TDMStoreWorkspaceLdsPad")
+                                            if key in base and key in sol and base[key] != sol[key]}
+  if case == "lds":
+    # One byte below the unpadded fp32 workspace tile: its pad steps down to 0, then the tile is dropped.
+    base, _ = _emit_asm(gfx1250_iim, assembler, **mb)
+    lds = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
+    notes = {_KEPT + "the staged workspace tile passes MaxLDS even without a pad"}
+    if base["_TDMStoreWorkspaceLdsPad"]:
+      notes.add(_STEP % ("_TDMStoreWorkspaceLdsPad", base["_TDMStoreWorkspaceLdsPad"], 0))
+    return None, dict(mb, MaxLDS=lds), notes
+  if case == "occupancy":
+    return _MT128, dict(mb, DepthU=32), {_KEPT + "the staged workspace tile would lower the workgroups per CU that LDS "
+                                         "allows"}
+  _noWorkspaceRegisters(monkeypatch)
+  store = "TDMStoreInst keeps a workspace store on buffer_store: " + _REGISTERS
+  if case == "registers":
+    return None, mb, {store}
+  return _MT128, dict(TDMStoreInst=True, TDMInst=0, StreamK=3), {
+    store, "TDMStoreInst keeps a StreamK partial tile on buffer_store: " + _REGISTERS}
+
+
+def _padStates(*solutions):
+  """The validity and the pads of solutions, for an assertion message."""
+  return [{key: sol.get(key) for key in ("Valid", "_TDMStoreLdsPad", "_TDMStoreWorkspaceLdsPad")} for sol in solutions]
+
+
+@pytest.mark.parametrize("case", ["bypass", "data_parallel", "d_pad", "lds", "occupancy", "vector", "registers",
+                                  "streamk_registers"])
+def test_workspace_fallbacks_print_notes_only_with_print_solution_rejection_reason(gp_gfx1250, gfx1250_iim, assembler,
+                                                                                   capsys, monkeypatch, case):
+  """With PrintSolutionRejectionReason on, Solution notes the bypass reason of the workspace writes, each step down of
+  the workspace or D pad, and the workspace writes LDS, the occupancy guard or the vector check leaves on buffer_store,
+  and the kernel writer notes each workspace store and StreamK partial tile the register check leaves there; a
+  DataParallel kernel writes no workspace and notes nothing. A note leaves the solution valid; with the switch off
+  nothing is printed, and the kernel is the same either way."""
+  mi, overrides, expected = _noteCase(case, gfx1250_iim, assembler, monkeypatch)
+  emitted = {}
+  for printReasons in (True, False):
+    capsys.readouterr()
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, printReasons=printReasons, **overrides)
+    out = capsys.readouterr().out
+    assert sol.get("Valid") and asm, out
+    emitted[printReasons] = (set(_NOTE.findall(out)), _normalised(asm))
+  assert emitted[True][0] == expected, emitted[True][0]
+  assert not emitted[False][0], emitted[False][0]
+  assert emitted[True][1] == emitted[False][1]
