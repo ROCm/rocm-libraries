@@ -1011,11 +1011,10 @@ class KernelWriterConversion(KernelWriterBase):
     column in data_size units and tile_dim1 = tensor_dim1 = 1, so the transfer writes no byte outside them. A tensor
     instruction ignores EXEC and is unordered with the LDS stores, so before its first transfer the wave waits for its
     staging stores, on a gfx125x target (ldsFlushGuard) with the LDS flush (ldsFlush), whose wait covers them. After its
-    transfers it waits for them, since a DS write before that could change bytes they have not read yet, and a gfx125x
-    target flushes again, so that no store of the wave is still buffered when the next workgroup on the CU reads that
-    LDS with a tensor instruction. A wave reads only the
-    vectors of its own lanes, so no barrier is needed. With a general batch the wave ends with its batch, whose D the
-    pointer array holds; the descriptors take the first lane's values, read with readfirstlane."""
+    transfers it waits for them with s_wait_tensorcnt 0: once that returns, the tensor store has finished reading LDS,
+    so a later DS store cannot race it. A wave reads only the vectors of its own lanes, so no barrier is needed. With a
+    general batch the wave ends with its batch, whose D the pointer array holds; the descriptors take the first lane's
+    values, read with readfirstlane."""
     pt = self.state["ProblemType"]
     el = self.endLine
     bpe = int(pt["DestDataType"].numBytes())
@@ -1108,11 +1107,8 @@ class KernelWriterConversion(KernelWriterBase):
     kStr += "      tdmX = 0;" + el
     kStr += nextColumn(1, "      ")
     kStr += "    }" + el
+    # Once s_wait_tensorcnt 0 returns, the tensor store has finished reading LDS, so a later DS store cannot race it.
     kStr += '    asm volatile("s_wait_tensorcnt 0x0" ::: "memory");' + el
-    if flushGuard:
-      kStr += flushGuard + " // the LDS flush" + el
-      kStr += self.ldsFlush("    ")
-      kStr += "#endif" + el
     kStr += "  }" + el
     kStr += "#else // TDMStoreInst" + el
     kStr += storeD
