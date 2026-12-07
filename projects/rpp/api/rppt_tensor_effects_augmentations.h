@@ -581,37 +581,46 @@ RppStatus rppt_fog(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, Rpp
                    RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend);
 
 // clang-format off
-/*! \brief Posterize augmentation on HIP/HOST backend: keeps the top posterizeLevelBits bits of each 8-bit intensity.
- * \details Reduces each channel of a batch of RGB (3 channel) / greyscale (1 channel) images to 2^posterizeLevelBits levels. F16/F32 values are rounded to 8-bit intensities (0-255) first; I8 values are shifted to 0-255.
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input
- * \image html effects_augmentations_posterize_img150x150.png Sample Output
- * \pre dtypes: U8, F16, F32, I8; src == dst.
- * \pre layouts: NCHW, NHWC; PKD3 <-> PLN3 toggles when c = 3.
- * \pre channels: 1, 3; src == dst.
- * \pre batch: 1 <= n <= handle batch size; src == dst.
- * \post The caller's ROI buffer is not modified.
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
- * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
- * \param [in] posterizeLevelBits number of bits kept per channel (1D tensor in pinned memory (for HIP backend) or HOST memory (for HOST backend), of size n, with posterizeLevelBits <= 8 for each image)
- * \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D tensor of size n * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y))
- * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)
- * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
- * \param [in] executionBackend backend for execution (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND)
- * \return A <tt> \ref RppStatus</tt> enumeration.
- * \retval RPP_SUCCESS Successful completion.
- * \retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
- * \retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
- * \retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
- * \retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
- * \retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
- * \retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
- * \retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
- * \retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size, or a posterizeLevelBits value is greater than 8.
- * \retval RPP_ERROR_INCOMPATIBLE_BACKEND executionBackend is HIP but the handle is not, or the library was built without HIP.
+/*! @brief Posterize: keeps the top @p posterizeLevelBits bits of each 8-bit intensity.
+ *
+ * @f[ \mathrm{dst} = \left\lfloor \frac{\mathrm{src}}{2^{8-b}} \right\rfloor \cdot 2^{8-b}, \quad b = \mathrm{posterizeLevelBits} @f]
+ *
+ * @details Each channel is reduced to @f$2^b@f$ levels. F16/F32 values are rounded to 8-bit intensities (0-255) first; I8 values are shifted to 0-255.
+ * Value ranges: U8 0 to 255, F16/F32 0 to 1, I8 -128 to 127; dst has the same range as src.
+ *
+ * @image html img150x150.png Sample Input
+ * @image html effects_augmentations_posterize_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                          |
+ * |----------|------------------------|-------------------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                               |
+ * | layouts  | NCHW, NHWC             | may differ if c = 3 (PKD3 <-> PLN3) |
+ * | channels | 1, 3                   | equal                               |
+ * | batch    | 1 <= n <= handle batch | equal                               |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] posterizeLevelBits per-image bit count, size n, @f$b \le 8@f$; pinned memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size, or a posterizeLevelBits value is greater than 8.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
 // clang-format on
 RppStatus rppt_posterize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
@@ -620,37 +629,46 @@ RppStatus rppt_posterize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPt
                          RppBackend executionBackend);
 
 // clang-format off
-/*! \brief Solarize augmentation on HIP/HOST backend: dst = src >= threshold ? max - src : src, with max the top of the depth range.
- * \details Inverts the channels at or above a per-image threshold in a batch of RGB (3 channel) / greyscale (1 channel) images. The threshold is given in 0-1 and scaled to the depth range; U8/I8 compare against the rounded 0-255 level (I8 shifted to 0-255).
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input
- * \image html effects_augmentations_solarize_img150x150.jpg Sample Output
- * \pre dtypes: U8, F16, F32, I8; src == dst.
- * \pre layouts: NCHW, NHWC; PKD3 <-> PLN3 toggles when c = 3.
- * \pre channels: 1, 3; src == dst.
- * \pre batch: 1 <= n <= handle batch size; src == dst.
- * \post The caller's ROI buffer is not modified.
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
- * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
- * \param [in] thresholdTensor threshold values (1D tensor in pinned memory (for HIP backend) or HOST memory (for HOST backend), of size n, with 0 <= threshold <= 1 for each image)
- * \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D tensor of size n * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y))
- * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)
- * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreate()</tt>
- * \param [in] executionBackend backend for execution (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND)
- * \return A <tt> \ref RppStatus</tt> enumeration.
- * \retval RPP_SUCCESS Successful completion.
- * \retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
- * \retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
- * \retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
- * \retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
- * \retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
- * \retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
- * \retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
- * \retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size, or a threshold is outside 0-1.
- * \retval RPP_ERROR_INCOMPATIBLE_BACKEND executionBackend is HIP but the handle is not, or the library was built without HIP.
+/*! @brief Solarize: inverts values at or above a per-image threshold in a batch of 1- or 3-channel images.
+ *
+ * @f[ \mathrm{dst} = \begin{cases} \mathrm{max} - \mathrm{src} & \mathrm{src} \ge t \cdot \mathrm{max} \\ \mathrm{src} & \text{otherwise} \end{cases} @f]
+ *
+ * @details max is the top of the depth range. The threshold t is given in 0-1 and scaled to the depth range; U8/I8 compare against the rounded 0-255 level (I8 shifted to 0-255).
+ * Value ranges: U8 0 to 255, F16/F32 0 to 1, I8 -128 to 127; dst has the same range as src.
+ *
+ * @image html img150x150.png Sample Input
+ * @image html effects_augmentations_solarize_img150x150.jpg Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                          |
+ * |----------|------------------------|-------------------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                               |
+ * | layouts  | NCHW, NHWC             | may differ if c = 3 (PKD3 <-> PLN3) |
+ * | channels | 1, 3                   | equal                               |
+ * | batch    | 1 <= n <= handle batch | equal                               |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] thresholdTensor per-image threshold, size n, @f$0 \le t \le 1@f$; pinned memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size, or a threshold is outside 0-1.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
 // clang-format on
 RppStatus rppt_solarize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
