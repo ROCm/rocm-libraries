@@ -122,7 +122,8 @@ inline bool check_positive(const PositiveKnob (&knobs)[N], char* reason, size_t 
 }
 
 /* check_nchw_problem: 16-bit storage, one group, no dilation, stride 1 or 2. */
-inline bool check_nchw_problem(const rocke_direct_conv_problem_t* p, char* reason, size_t reason_cap)
+inline bool
+    check_nchw_problem(const rocke_direct_conv_problem_t* p, char* reason, size_t reason_cap)
 {
     if(!rocke_dwg::problem_dtype_ok(p))
     {
