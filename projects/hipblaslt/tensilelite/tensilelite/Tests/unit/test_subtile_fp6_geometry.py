@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from tensilelite.Components.Subtile.Kernel import (
-    AB_B4, AB_B6, AB_B8, AB_GEOMETRY_MAP, MXS_128X4, selectMXScaleGeometry,
+    AB_B4, AB_B6, AB_B8, AB_GEOMETRY_MAP, MXS_128X4, MXS_128X4_GROUP, selectMXScaleGeometry,
 )
 from tensilelite.Components.Subtile.SubtileScaleEmit import scaleLdsGroupOffset
 from tensilelite.Common.DataType import DataType
@@ -43,36 +43,48 @@ def test_fp6_is_registered():
     assert AB_GEOMETRY_MAP["AB_B6"] is AB_B6
 
 
-def test_128x4_scale_geometry_is_selected_by_format():
-    kernel = {"MXScaleFormat": "HostPreSwizzle128x4",
+@pytest.mark.parametrize("waveTiles, geometry", [
+    ((4, 4), MXS_128X4),        # a wave holds half a 128-row group
+    ((8, 8), MXS_128X4_GROUP),  # whole groups: one b64 of 8 tiles
+    ((8, 4), None),
+])
+def test_128x4_scale_geometry_follows_wave_tiles(waveTiles, geometry):
+    kernel = {"MXScaleFormat": "HostPreSwizzle128x4", "MIWaveTile": list(waveTiles),
               "ProblemType": {"DataTypeA": DataType("F6"), "DataTypeB": DataType("F6")}}
-    assert selectMXScaleGeometry(kernel, "MXSA") is MXS_128X4
-    assert selectMXScaleGeometry(kernel, "MXSB") is MXS_128X4
+    if geometry is None:
+        assert selectMXScaleGeometry(kernel, "MXSA") is MXS_128X4_GROUP
+        assert selectMXScaleGeometry(kernel, "MXSB") is MXS_128X4
+    else:
+        assert selectMXScaleGeometry(kernel, "MXSA") is geometry
+        assert selectMXScaleGeometry(kernel, "MXSB") is geometry
 
 
-def test_128x4_scale_read_is_four_m_tiles_at_one_k_step():
-    """One lane dword holds 4 MFMA tiles in M at one 128-K step, so the MFMA
-    byte select is tile % 4."""
-    assert tuple(MXS_128X4.lr.subtileShape) == (4, 1)
-    assert MXS_128X4.lr.loadWidth == 4
+def test_128x4_scale_reads_are_one_k_step():
+    """A lane's dword holds 4 MFMA tiles in M and its 8 bytes hold 8, at one
+    128-K step; the MFMA picks tile % 4 out of the VGPR holding the tile."""
+    assert tuple(MXS_128X4.lr.subtileShape) == (4, 1) and MXS_128X4.lr.loadWidth == 4
+    assert tuple(MXS_128X4_GROUP.lr.subtileShape) == (8, 1) and MXS_128X4_GROUP.lr.loadWidth == 8
 
 
-def _scaleTi(macroTile, isScale128x4=True):
+def _scaleTi(macroTile, tilesPerGroup=4, isScale128x4=True):
     return SimpleNamespace(isScale128x4=isScale128x4, macroTile=macroTile,
+                           lrSubtileShape=[tilesPerGroup, 1],
                            lrSubtileSize=256, lrLocalSubtileGrid=[2, 2])
 
 
-@pytest.mark.parametrize("macroTile, groupM, groupK, expected", [
-    (128, 0, 0, 0),         # tiles 0-3 of group 0: dword 0 of the lane's 8 bytes
-    (128, 1, 0, 4),         # tiles 4-7: dword 1
-    (256, 2, 0, 512),       # tiles 8-11: next 128-row group's block
-    (256, 3, 0, 516),
-    (128, 0, 1, 512),       # next K step: one block per group further on
-    (256, 1, 1, 1024 + 4),  # two groups per K step at MT256
-    (64, 0, 1, 512),        # MT64 still loads a whole group per K step
+@pytest.mark.parametrize("macroTile, tilesPerGroup, groupM, groupK, expected", [
+    (128, 4, 0, 0, 0),         # tiles 0-3 of group 0: dword 0 of the lane's 8 bytes
+    (128, 4, 1, 0, 4),         # tiles 4-7: dword 1
+    (256, 4, 2, 0, 512),       # tiles 8-11: next 128-row group's block
+    (256, 4, 3, 0, 516),
+    (128, 4, 0, 1, 512),       # next K step: one block per group further on
+    (256, 4, 1, 1, 1024 + 4),  # two groups per K step at MT256
+    (64, 4, 0, 1, 512),        # MT64 still loads a whole group per K step
+    (256, 8, 1, 0, 512),       # 8-tile groups: one block each
+    (256, 8, 1, 1, 1024 + 512),
 ])
-def test_128x4_lds_group_offset(macroTile, groupM, groupK, expected):
-    assert scaleLdsGroupOffset(_scaleTi(macroTile), groupM, groupK) == expected
+def test_128x4_lds_group_offset(macroTile, tilesPerGroup, groupM, groupK, expected):
+    assert scaleLdsGroupOffset(_scaleTi(macroTile, tilesPerGroup), groupM, groupK) == expected
 
 
 @pytest.mark.parametrize("dtypeA, dtypeB, isa, valid", [

@@ -372,16 +372,20 @@ CD_F32 = CDTile_1x1(mmaLayout=MFMA_16x16_1B_4N_4V, bpe=4, supportedTypes=('f32',
 # Wave32 f32 output: 8 VGPRs per lane (WMMA V3 gfx1250)
 CD_F32_W32 = CDTile_1x1(mmaLayout=MMALayout(instM=16, blocks=1, vgprs=8, waveSize=32), bpe=4, supportedTypes=('f32',), storeShape=LoadShape(m=1, k=8))
 
-# 128x4 scales (BLK32_UE8M0_128_4): a lane's dword holds 4 MMA tiles in M at one
-# 128-K step, so LR reads (4, 1) scale MMA tiles at a time.
+# 128x4 scales (BLK32_UE8M0_128_4): a lane's 8 bytes hold the 8 MMA tiles of a
+# 128-row group at one 128-K step.  A wave owning whole groups reads them as one
+# conflict-free b64 (8 tiles); otherwise a dword (4 tiles) at a time.
 _MXS_B6 = dict(scaleLayout=MFMA_SCALE_16x16_1B_MX32_8V, instK=128, bpe=1, supportedTypes=('fp6', 'bf6'))
 MXS_128X4 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B6, loadWidth=16),
                             lr=MXScaleLRGeometry(**_MXS_B6, loadWidth=4, subtileShape=(4, 1)))
+MXS_128X4_GROUP = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B6, loadWidth=16),
+                                  lr=MXScaleLRGeometry(**_MXS_B6, loadWidth=8, subtileShape=(8, 1)))
 
 def selectMXScaleGeometry(kernel: dict, tc: str) -> MXScaleTilePair:
   """Return the MXScaleTilePair for scale tensor tc ('MXSA' or 'MXSB')."""
   if kernel.get("MXScaleFormat") == "HostPreSwizzle128x4":
-    return MXS_128X4
+    waveTiles = kernel.get("MIWaveTile", [0, 0])[0 if tc == 'MXSA' else 1]
+    return MXS_128X4_GROUP if waveTiles % 8 == 0 else MXS_128X4
   data_tc = 'A' if tc == 'MXSA' else 'B'
   dtype = kernel["ProblemType"][f"DataType{data_tc}"]
   if dtype.is6bitFloat() or dtype.isFloat4():

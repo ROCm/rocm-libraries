@@ -21,7 +21,7 @@ from .SubtileScaleEmit import (
 )
 from rocisa.code import Module
 from rocisa.instruction import (
-    SWaitCnt, SBarrier, DSLoadB32, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
+    SWaitCnt, SBarrier, DSLoadB32, DSLoadB64, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
     SCBranchSCC0, SCBranchSCC1, SMovB32, SNop, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
     VCmpLtI32, VCndMaskB32, VLShiftLeftB32, VLShiftRightB32, VMovB32, VSubI32,
     LocalReadInstruction,
@@ -266,14 +266,18 @@ class InstructionEmitter:
                 scaleGroupB = (b // self.config.lrSB.mn) * self.config.lrSB.mn
                 scaleATile = self.vgprTilesSA[tile_maps['SA'][scaleGroupA]]
                 scaleBTile = self.vgprTilesSB[tile_maps['SB'][scaleGroupB]]
-                scaleAVgpr = next(iter(scaleATile))
-                scaleBVgpr = next(iter(scaleBTile))
                 mShapeA = self.tileInfoMap['SA'].lrSubtileShape[0]
                 mShapeB = self.tileInfoMap['SB'].lrSubtileShape[0]
                 kShapeA = self.tileInfoMap['SA'].lrSubtileShape[1]
                 kShapeB = self.tileInfoMap['SB'].lrSubtileShape[1]
                 sAsel = (a % mShapeA) + mShapeA * (scalePhase % kShapeA)
                 sBsel = (b % mShapeB) + mShapeB * (scalePhase % kShapeB)
+                # op_sel picks one of a VGPR's 4 scale bytes; a group wider than
+                # 4 spans consecutive VGPRs.
+                scaleAVgpr = list(scaleATile)[sAsel // 4]
+                scaleBVgpr = list(scaleBTile)[sBsel // 4]
+                sAsel %= 4
+                sBsel %= 4
             else:
                 scaleAVgpr = scaleBVgpr = -1
                 sAsel = sBsel = 0
@@ -372,17 +376,18 @@ class InstructionEmitter:
                 groupKey = scaleGroupIdx * lrGran.mn
                 kGroupIdx = k_start // ti.lrSubtileShape[1]
                 dsOffset = scaleLdsGroupOffset(ti, scaleGroupIdx, kGroupIdx)
-                vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
+                dstRegs = list(vgprTilesScale[tile_map[groupKey]])
+                load = DSLoadB64 if len(dstRegs) == 2 else DSLoadB32
                 if mt is None:
-                    comment = "scale%s[group%u,K=%u]: load 4B from LDS" % (
+                    comment = "scale%s[group%u,K=%u]: load %uB from LDS" % (
                         'MXSA' if tensor == 'SA' else 'MXSB', scaleGroupIdx,
-                        placement.tiles.subIterK_start)
+                        placement.tiles.subIterK_start, 4 * len(dstRegs))
                 else:
                     comment = "%s MT=%s tile=%u K=%u" % (
                         tensor, "n" if mt == 0 else "n+%d" % mt,
                         tileId, placement.tiles.subIterK_start)
-                read = DSLoadB32(
-                    dst=vgpr(vdst),
+                read = load(
+                    dst=vgpr(dstRegs[0], len(dstRegs)),
                     src=vgpr(ti.sharedVgprLROffset[0]),
                     ds=DSModifiers(offset=dsOffset),
                     comment=comment)

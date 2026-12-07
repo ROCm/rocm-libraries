@@ -50,10 +50,11 @@ def _scale128x4Groups(ti):
 def scaleLdsGroupOffset(ti, groupM, groupK):
   """LDS byte offset of LR scale group (groupM, groupK) from a lane's base."""
   if ti.isScale128x4:
-    dwordsPerLane = SCALE_128X4_LANE_BYTES // 4
+    tilesPerGroup = int(ti.lrSubtileShape[0])
+    firstTile = groupM * tilesPerGroup
     return (groupK * _scale128x4Groups(ti) * SCALE_128X4_BLOCK_BYTES
-            + (groupM // dwordsPerLane) * SCALE_128X4_BLOCK_BYTES
-            + (groupM % dwordsPerLane) * 4)
+            + (firstTile // SCALE_128X4_LANE_BYTES) * SCALE_128X4_BLOCK_BYTES
+            + (firstTile % SCALE_128X4_LANE_BYTES))
   return int(ti.lrSubtileSize) * (groupM * int(ti.lrLocalSubtileGrid[1]) + groupK)
 
 
