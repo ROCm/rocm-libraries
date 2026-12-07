@@ -309,6 +309,11 @@ kind 1 and restores through `restoreLaunch`, so a handler that opts in provides 
 does not opt in restores a stage with one kernel through `restoreLaunch`, and the restore refuses a
 stage with several kernels.
 
+Each stage's handler lays out the shared region again from its own saved launch values. The
+contract of every stage that uses the shared region therefore saves each value that the layout
+depends on, also a value that only the kernels of another stage read (for example the dSink uid of
+a FlyDSL SDPA backward plan, which places a region that only its prep stage uses).
+
 A loaded plan runs the code it was saved with. Upgrading the provider does not change the kernel
 inside a saved plan, even when the upgrade fixes that kernel. To use the new kernel, build the plan
 again from its graph and save it.

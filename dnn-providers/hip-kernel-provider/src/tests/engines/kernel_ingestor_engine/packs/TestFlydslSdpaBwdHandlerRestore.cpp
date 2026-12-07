@@ -1111,6 +1111,242 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesAMergedProblemWhoseGridIsPastTheLim
 }
 
 // ---------------------------------------------------------------------------
+// A restored dkdv or dq stage keeps the dSink term of the shared workspace
+// ---------------------------------------------------------------------------
+
+/// The shared workspace a split handler lays out for @p problem, with the request of the split
+/// engine's requestFor(): Delta and LSE', the dSink term when the problem has a dSink, and the
+/// dBias scratch at the dBias's own width.
+flydsl_sdpa_bwd_native::WorkspaceLayout
+    splitLayoutOf(const flydsl_sdpa_bwd::SdpaBwdProblem& problem)
+{
+    flydsl_sdpa_bwd_native::WorkspaceRequest request;
+    request.rowStatistics = true;
+    request.dbiasElementBytes = problem.biasElementBytes;
+    request.sinkTerm = problem.dsinkUid != flydsl_sdpa_bwd::NO_UID;
+    return flydsl_sdpa_bwd_native::workspaceLayout(problem, request);
+}
+
+/// The problem a split stage was prepared with and the problem its reader restores from the
+/// values its writer saved.
+struct SplitProblems
+{
+    flydsl_sdpa_bwd::SdpaBwdProblem prepared;
+    flydsl_sdpa_bwd::SdpaBwdProblem restored;
+};
+
+template <typename TLaunch, typename TWrite, typename TRead>
+SplitProblems splitProblemsOf(
+    TLaunch launch, std::string_view contract, int64_t dsinkUid, TWrite write, TRead read)
+{
+    launch.problem.dsinkUid = dsinkUid;
+    const auto restored = read(SavedLaunchInputs{std::string(contract), write(launch)});
+    return {launch.problem, restored.problem};
+}
+
+/// The `dq_reduce` contract over the sample problem, whose dBias is broadcast over the batch.
+SplitProblems dqReduceProblems(int64_t dsinkUid)
+{
+    return splitProblemsOf(sample::dqInputs(),
+                           FLYDSL_SDPA_BWD_SPLIT_DQ_REDUCE_DISPATCH_SYMBOL_V1,
+                           dsinkUid,
+                           &flydslSdpaBwdDqLaunchValues,
+                           &readFlydslSdpaBwdDqReduceLaunchInputs);
+}
+
+/// The five split dkdv and dq contracts over their sample problems, each prepared for a graph
+/// whose dSink is the given uid: `dq_reduce` and `dkdv` with the sample's dBias broadcast over
+/// the batch, so their workspace has dBias scratch after the shared regions.
+std::vector<std::pair<std::string, std::function<SplitProblems(int64_t)>>> splitContracts()
+{
+    return {{"dkdv",
+             [](int64_t dsinkUid) {
+                 return splitProblemsOf(sample::dkdvInputs(),
+                                        FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1,
+                                        dsinkUid,
+                                        &flydslSdpaBwdDkdvLaunchValues,
+                                        &readFlydslSdpaBwdDkdvLaunchInputs);
+             }},
+            {"dkdv_u2",
+             [](int64_t dsinkUid) {
+                 return splitProblemsOf(sample::dkdvU2Inputs(),
+                                        FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1,
+                                        dsinkUid,
+                                        &flydslSdpaBwdDkdvLaunchValues,
+                                        &readFlydslSdpaBwdDkdvU2LaunchInputs);
+             }},
+            {"dq",
+             [](int64_t dsinkUid) {
+                 auto launch = sample::dqInputs();
+                 shapeLaunch(launch, PLAIN_STAGE);
+                 return splitProblemsOf(launch,
+                                        FLYDSL_SDPA_BWD_SPLIT_DQ_DISPATCH_SYMBOL_V1,
+                                        dsinkUid,
+                                        &flydslSdpaBwdDqLaunchValues,
+                                        &readFlydslSdpaBwdDqLaunchInputs);
+             }},
+            {"dq_reduce", &dqReduceProblems},
+            {"dq_u2", [](int64_t dsinkUid) {
+                 return splitProblemsOf(sample::dqU2Inputs(),
+                                        FLYDSL_SDPA_BWD_SPLIT_DQ_U2_DISPATCH_SYMBOL_V1,
+                                        dsinkUid,
+                                        &flydslSdpaBwdDqLaunchValues,
+                                        &readFlydslSdpaBwdDqU2LaunchInputs);
+             }}};
+}
+
+void expectSameLayout(const flydsl_sdpa_bwd_native::WorkspaceLayout& restored,
+                      const flydsl_sdpa_bwd_native::WorkspaceLayout& prepared)
+{
+    EXPECT_EQ(restored.hasSinkterm, prepared.hasSinkterm);
+    EXPECT_EQ(restored.sinkterm.offset, prepared.sinkterm.offset);
+    EXPECT_EQ(restored.sinkterm.bytes, prepared.sinkterm.bytes);
+    EXPECT_EQ(restored.sharedBytes, prepared.sharedBytes);
+    EXPECT_EQ(restored.scratchOffset, prepared.scratchOffset);
+    EXPECT_EQ(restored.reduces, prepared.reduces);
+    EXPECT_EQ(restored.dbias.offset, prepared.dbias.offset);
+    EXPECT_EQ(restored.dbias.bytes, prepared.dbias.bytes);
+    EXPECT_EQ(restored.totalBytes, prepared.totalBytes);
+}
+
+// The split stages share one workspace, whose dSink term sits after Delta and LSE' and before
+// the dBias scratch. A dkdv or dq stage that lost the graph's dSink on restore would lay its
+// regions out without the term: the dq_reduce sample's dBias scratch would start at 12544, inside
+// the term the prepared plan placed at [12544, 18688).
+TEST(TestFlydslSdpaBwdHandlerRestore, RestoredSplitStagesKeepTheDsinkTermOfTheSharedWorkspace)
+{
+    for(const auto& [label, problemsOf] : splitContracts())
+    {
+        SCOPED_TRACE(label);
+        const auto problems = problemsOf(SAMPLE_DSINK_UID);
+        EXPECT_EQ(problems.restored.dsinkUid, SAMPLE_DSINK_UID);
+        const auto prepared = splitLayoutOf(problems.prepared);
+        EXPECT_TRUE(prepared.hasSinkterm);
+        expectSameLayout(splitLayoutOf(problems.restored), prepared);
+    }
+
+    // The sample's 16-byte seed region, Delta and LSE' (2 * 8 * 96 rows of 4 bytes) and the
+    // dSink term, each on a 256-byte boundary, then 2 * 8 * 96 * 112 f32 dBias elements.
+    const auto restored = splitLayoutOf(dqReduceProblems(SAMPLE_DSINK_UID).restored);
+    EXPECT_EQ(restored.sinkterm.offset, 12544U);
+    EXPECT_EQ(restored.sharedBytes, 18688U);
+    EXPECT_EQ(restored.scratchOffset, 18688U);
+    EXPECT_EQ(restored.dbias.offset, 18688U);
+    EXPECT_EQ(restored.totalBytes, 706816U);
+}
+
+// Without a dSink every split contract saves -1, and neither layout has the term.
+TEST(TestFlydslSdpaBwdHandlerRestore, RestoredSplitStagesWithoutADsinkHaveNoDsinkTerm)
+{
+    for(const auto& [label, problemsOf] : splitContracts())
+    {
+        SCOPED_TRACE(label);
+        const auto problems = problemsOf(flydsl_sdpa_bwd::NO_UID);
+        EXPECT_EQ(problems.restored.dsinkUid, flydsl_sdpa_bwd::NO_UID);
+        const auto prepared = splitLayoutOf(problems.prepared);
+        EXPECT_FALSE(prepared.hasSinkterm);
+        expectSameLayout(splitLayoutOf(problems.restored), prepared);
+    }
+
+    const auto restored = splitLayoutOf(dqReduceProblems(flydsl_sdpa_bwd::NO_UID).restored);
+    EXPECT_EQ(restored.sharedBytes, 12544U);
+    EXPECT_EQ(restored.dbias.offset, 12544U);
+    EXPECT_EQ(restored.totalBytes, 700672U);
+}
+
+/// 3 * 2^22 query heads over 2^15 batches of 2^21 query rows: Delta and LSE' are 3 * 2^60 bytes
+/// each, so both end below INT64_MAX and a dSink term after them cannot. The dkdv and dq grids
+/// still fit: x is the heads at 256 threads (3 * 2^30 work-items), y is 32768 query blocks or 4
+/// key blocks, and z is the batch.
+constexpr int64_t HUGE_HEADS = int64_t{3} << 22;
+
+void makeTheRowStatisticsHuge(MetadataValues& values, int64_t valueHeads)
+{
+    values["batch"] = int64_t{1} << 15;
+    values["seqlen_q"] = int64_t{1} << 21;
+    values["num_heads"] = HUGE_HEADS;
+    values["num_kv_heads"] = HUGE_HEADS;
+    values["num_v_heads"] = valueHeads;
+}
+
+// The restore itself, not only the reader, lays the shared workspace out with the saved dSink:
+// over a problem whose Delta and LSE' fit and whose dSink term would not, a stage saved without
+// a dSink restores up to its code, and the same stage saved with one is refused for the term.
+// The stages have no dBias scratch, which would not fit either.
+TEST(TestFlydslSdpaBwdHandlerRestore, RestoredSplitHandlersLayOutTheDsinkTermOfTheSavedProblem)
+{
+    constexpr StageLaunches NO_TAILS{false, false};
+    struct HugeStage
+    {
+        std::string label;
+        const IKernelDispatchHandler<Handle>* handler;
+        SavedLaunchInputs inputs;
+        std::function<std::vector<SavedKernelCode>()> codes;
+        int64_t valueHeads;
+    };
+    auto dkdv = sample::dkdvInputs();
+    shapeLaunch(dkdv, NO_TAILS);
+    const std::vector<HugeStage> stages{
+        {"dkdv",
+         &handlerOf(FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1),
+         {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1),
+          flydslSdpaBwdDkdvLaunchValues(dkdv)},
+         [] {
+             std::vector<SavedKernelCode> codes;
+             codes.push_back(
+                 savedKernel("", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV)));
+             return codes;
+         },
+         HUGE_HEADS},
+        {"dq",
+         &handlerOf(Stage::SPLIT_DQ),
+         inputsOf(Stage::SPLIT_DQ, NO_TAILS),
+         [=] { return savedLaunches(Stage::SPLIT_DQ, NO_TAILS); },
+         HUGE_HEADS},
+        {"dkdv_u2",
+         &handlerOf(Stage::DKDV_U2),
+         inputsOf(Stage::DKDV_U2, DKDV_U2_STAGE),
+         [] { return savedLaunches(Stage::DKDV_U2, DKDV_U2_STAGE); },
+         HUGE_HEADS / 2},
+        {"dq_u2",
+         &handlerOf(Stage::DQ_U2),
+         inputsOf(Stage::DQ_U2, NO_TAILS),
+         [=] { return savedLaunches(Stage::DQ_U2, NO_TAILS); },
+         HUGE_HEADS / 2}};
+
+    for(const auto& stage : stages)
+    {
+        SCOPED_TRACE(stage.label);
+        auto inputs = stage.inputs;
+        makeTheRowStatisticsHuge(inputs.values, stage.valueHeads);
+
+        // Without a dSink the restore gets past restoredPlan() to the code: a refusal of the
+        // saved problem here (its grid or its workspace) would make the second half vacuous.
+        inputs.values["dsink.uid"] = flydsl_sdpa_bwd::NO_UID;
+        try
+        {
+            stage.handler->restoreLaunches(inputs, stage.codes(), 0);
+            ADD_FAILURE() << "a kernel with no code loaded";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            EXPECT_EQ(error.getMessage().find("the saved problem"), std::string::npos)
+                << error.getMessage();
+        }
+        catch(const std::exception& error)
+        {
+            EXPECT_EQ(std::string(error.what()).find("the saved problem"), std::string::npos)
+                << error.what();
+        }
+
+        inputs.values["dsink.uid"] = SAMPLE_DSINK_UID;
+        expectRefusal(
+            [&] { stage.handler->restoreLaunches(inputs, stage.codes(), 0); },
+            "the saved problem has no provable workspace: the sinkterm region overflows int64");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Device cases
 // ---------------------------------------------------------------------------
 

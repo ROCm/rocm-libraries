@@ -84,12 +84,14 @@ BwdScalarValues secondValues()
 }
 
 /// Fails, naming the output and the first offset, when @p actual differs from @p expected.
-/// @p names names the output groups.
+/// @p names names the output groups, one name for each.
+template <size_t N = OUTPUT_NAMES.size()>
 void expectSameOutputs(const Outputs& actual,
                        const Outputs& expected,
                        const std::string& what,
-                       const std::array<const char*, 4>& names = OUTPUT_NAMES)
+                       const std::array<const char*, N>& names = OUTPUT_NAMES)
 {
+    ASSERT_EQ(expected.size(), N) << what;
     ASSERT_EQ(actual.size(), expected.size()) << what;
     for(size_t group = 0; group < expected.size(); ++group)
     {
@@ -1014,7 +1016,8 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RefusesALaunchSetThatDiffersFromTheHandlers
 
 /// The split engine's plan for a graph with a sink and a dSink, with deterministic device inputs.
 /// BwdRoundTripRig stages no sink and its outputs are dQ, dK, dV and dBias; this rig stages the
-/// sink and the dSink, and its outputs are dQ, dK, dV and dSink.
+/// sink and the dSink, and the bias when the case has one, and its outputs are dQ, dK, dV and
+/// dSink, then dBias when the case asks for it.
 class DsinkRoundTripRig
 {
 public:
@@ -1023,6 +1026,8 @@ public:
     {
         ASSERT_TRUE(c.dsink);
         ASSERT_EQ(c.dtype, DataType::HALF) << "the rig builds half-precision cases";
+        ASSERT_TRUE(!c.bias || c.biasDtype() == DataType::HALF)
+            << "the rig stages a half-precision bias";
         ASSERT_NO_FATAL_FAILURE(_enginePlan.build(SPLIT_ENGINE, specOf(c)));
 
         using T = hipdnn_data_sdk::types::half;
@@ -1045,6 +1050,20 @@ public:
         _dsink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
         _buffers.push_back({uid::SINK, _sink->get()});
         _buffers.push_back({uid::DSINK, _dsink->get()});
+
+        if(c.bias)
+        {
+            const auto biasBytes = biasViewOf(c).extent() * sizeof(T);
+            _bias = std::make_unique<DeviceBuffer>(host.bias.size() * sizeof(T));
+            EXPECT_EQ(_bias->bytes(), biasBytes);
+            _bias->upload(host.bias);
+            _buffers.push_back({uid::BIAS, _bias->get()});
+            if(c.dbias)
+            {
+                _dbias = std::make_unique<DeviceBuffer>(host.bias.size() * sizeof(T));
+                _buffers.push_back({uid::DBIAS, _dbias->get()});
+            }
+        }
     }
 
     Handle& handle()
@@ -1064,10 +1083,15 @@ public:
     }
 
     /// Executes @p plan on @p handle over the rig's inputs, from poisoned outputs and a poisoned
-    /// workspace, and gives the bytes of dQ, dK, dV and dSink.
+    /// workspace, and gives the bytes of dQ, dK, dV and dSink, then dBias when the case asks for
+    /// it.
     void run(const hipdnn_plugin_sdk::IPlan<Handle>& plan, const Handle& handle, Outputs& outputs)
     {
-        const std::array<DeviceBuffer*, 4> results{_dq, _dk, _dv, _dsink.get()};
+        std::vector<DeviceBuffer*> results{_dq, _dk, _dv, _dsink.get()};
+        if(_dbias)
+        {
+            results.push_back(_dbias.get());
+        }
         for(auto* result : results)
         {
             result->poison();
@@ -1100,20 +1124,25 @@ private:
     DeviceBuffer* _dv = nullptr;
     std::unique_ptr<DeviceBuffer> _sink;
     std::unique_ptr<DeviceBuffer> _dsink;
+    std::unique_ptr<DeviceBuffer> _bias;
+    std::unique_ptr<DeviceBuffer> _dbias;
 };
 
 constexpr std::array<const char*, 4> DSINK_OUTPUT_NAMES{"dQ", "dK", "dV", "dSink"};
+constexpr std::array<const char*, 5> DSINK_DBIAS_OUTPUT_NAMES{"dQ", "dK", "dV", "dSink", "dBias"};
 
-/// Every output was written: none still holds the all-ones bytes it was poisoned with.
-void expectDsinkOutputsWritten(const Outputs& outputs)
+/// Every output was written: none still holds the all-ones bytes it was poisoned with. @p names
+/// names the output groups, one name for each.
+template <size_t N>
+void expectDsinkOutputsWritten(const Outputs& outputs, const std::array<const char*, N>& names)
 {
-    ASSERT_EQ(outputs.size(), DSINK_OUTPUT_NAMES.size());
+    ASSERT_EQ(outputs.size(), N);
     for(size_t group = 0; group < outputs.size(); ++group)
     {
         const auto& bytes = outputs[group];
-        ASSERT_FALSE(bytes.empty()) << DSINK_OUTPUT_NAMES[group];
+        ASSERT_FALSE(bytes.empty()) << names[group];
         EXPECT_FALSE(std::all_of(bytes.begin(), bytes.end(), [](uint8_t b) { return b == 0xFF; }))
-            << DSINK_OUTPUT_NAMES[group] << " was never written";
+            << names[group] << " was never written";
     }
 }
 
@@ -1136,7 +1165,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSin
 
     Outputs fresh;
     ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), fresh));
-    ASSERT_NO_FATAL_FAILURE(expectDsinkOutputsWritten(fresh));
+    ASSERT_NO_FATAL_FAILURE(expectDsinkOutputsWritten(fresh, DSINK_OUTPUT_NAMES));
     Outputs again;
     ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), again));
     ASSERT_NO_FATAL_FAILURE(
@@ -1158,6 +1187,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSin
         const auto* stage = stageOf(payload, slot);
         ASSERT_NE(stage, nullptr) << slot;
         EXPECT_EQ(launchNamesOfStage(*stage), std::vector<std::string>{""}) << slot;
+        EXPECT_EQ(std::get<int64_t>(stage->launchValues.at("dsink.uid")), uid::DSINK) << slot;
     }
 
     const auto loadHandle = hooks::makeHandle();
@@ -1171,6 +1201,66 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSin
         ASSERT_NO_FATAL_FAILURE(rig.run(loaded.plan(), *loadHandle, got));
         ASSERT_NO_FATAL_FAILURE(expectSameOutputs(
             got, fresh, "loaded plan, run " + std::to_string(run), DSINK_OUTPUT_NAMES));
+    }
+}
+
+// A dSink beside a broadcast dBias: every split stage's workspace holds the dSink term after
+// Delta and LSE', and the dq stage's dBias scratch, which its dbias_reduce launch sums over the
+// batch and head axes, starts past it. Every stage saves the dSink uid, so the loaded stages lay
+// the workspace out as the fresh ones do, and the loaded plan writes the same dQ, dK, dV, dSink
+// and dBias as the fresh plan.
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkAndABroadcastDbias)
+{
+    auto c = broadcastBiasCase();
+    c.dsink = true;
+    DsinkRoundTripRig rig;
+    ASSERT_NO_FATAL_FAILURE(rig.build(c));
+
+    Outputs fresh;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), fresh));
+    ASSERT_NO_FATAL_FAILURE(expectDsinkOutputsWritten(fresh, DSINK_DBIAS_OUTPUT_NAMES));
+    Outputs again;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), again));
+    ASSERT_NO_FATAL_FAILURE(
+        expectSameOutputs(again, fresh, "second run of one fresh plan", DSINK_DBIAS_OUTPUT_NAMES));
+
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(hooks::save(rig.handle(), rig.context(), bytes));
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    ASSERT_EQ(payload.stages.size(), 3U);
+    const auto* prep = stageOf(payload, "prep");
+    ASSERT_NE(prep, nullptr);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink.uid")), uid::SINK);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("dsink.uid")), uid::DSINK);
+    const auto* dkdv = stageOf(payload, "dkdv");
+    ASSERT_NE(dkdv, nullptr);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dkdv), std::vector<std::string>{""});
+    const auto* dq = stageOf(payload, "dq");
+    ASSERT_NE(dq, nullptr);
+    EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_REDUCE_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dq), (std::vector<std::string>{"dq", "dbias_reduce"}));
+    for(const auto* stage : {dkdv, dq})
+    {
+        SCOPED_TRACE(stage->slot);
+        EXPECT_EQ(std::get<int64_t>(stage->launchValues.at("dsink.uid")), uid::DSINK);
+        EXPECT_EQ(std::get<int64_t>(stage->launchValues.at("dbias.uid")), uid::DBIAS);
+    }
+
+    const auto loadHandle = hooks::makeHandle();
+    hooks::LoadedPlan loaded(*loadHandle);
+    ASSERT_NO_FATAL_FAILURE(loaded.load(bytes));
+    EXPECT_EQ(loaded.plan().getWorkspaceSize(*loadHandle),
+              rig.plan().getWorkspaceSize(rig.handle()));
+    for(int run = 0; run < 2; ++run)
+    {
+        Outputs got;
+        ASSERT_NO_FATAL_FAILURE(rig.run(loaded.plan(), *loadHandle, got));
+        ASSERT_NO_FATAL_FAILURE(expectSameOutputs(
+            got, fresh, "loaded plan, run " + std::to_string(run), DSINK_DBIAS_OUTPUT_NAMES));
     }
 }
 

@@ -1296,7 +1296,10 @@ GraphFacts factsOf(const bwd::SdpaBwdProblem& problem)
 
 /// The plan of a slot from its saved values, with no graph, bound tokens or kernel record.
 /// The workspace layout, grids, window, thresholds and flags are recomputed from the restored
-/// problem, and a problem that cannot be launched is refused.
+/// problem, and a problem that cannot be launched is refused. The `prep_sink`, dkdv and dq
+/// contracts save the dSink uid (the plain `prep` contract serves only a graph without one), so
+/// the restored problem places the shared `sinkterm` region, and every region after it, where
+/// prepare() placed them.
 template <Slot SLOT, bool SOURCES, bool DQ_U2>
 SplitPlan restoredPlan(const SavedLaunchInputs& inputs)
 {

@@ -1100,6 +1100,7 @@ TEST(TestPackLaunchValues, SplitDkdvValuesMatchTheV1Contract)
         {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1), values});
     sample::expectSampleProblem(read.problem);
     sample::expectSampleUidsAndScalars(read.uids, read.scalars);
+    EXPECT_EQ(read.problem.dsinkUid, flydsl_sdpa_bwd::NO_UID);
     EXPECT_EQ(read.headDim, 128);
     EXPECT_EQ(read.blockThreads, 256);
     EXPECT_EQ(read.blockKv, 32);
@@ -1120,6 +1121,7 @@ TEST(TestPackLaunchValues, SplitDqValuesMatchTheV1Contract)
         {std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_DISPATCH_SYMBOL_V1), values});
     sample::expectSampleProblem(read.problem);
     sample::expectSampleUidsAndScalars(read.uids, read.scalars);
+    EXPECT_EQ(read.problem.dsinkUid, flydsl_sdpa_bwd::NO_UID);
     EXPECT_EQ(read.headDim, 128);
     EXPECT_EQ(read.blockThreads, 256);
     EXPECT_EQ(read.blockM, 64);
@@ -1140,6 +1142,7 @@ TEST(TestPackLaunchValues, SplitDqReduceValuesMatchTheV1Contract)
         {std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_REDUCE_DISPATCH_SYMBOL_V1), values});
     sample::expectSampleProblem(read.problem);
     sample::expectSampleUidsAndScalars(read.uids, read.scalars);
+    EXPECT_EQ(read.problem.dsinkUid, flydsl_sdpa_bwd::NO_UID);
     EXPECT_EQ(read.headDim, 128);
     EXPECT_EQ(read.blockThreads, 256);
     EXPECT_EQ(read.blockM, 64);
@@ -1201,6 +1204,7 @@ TEST(TestPackLaunchValues, SplitDkdvU2ValuesMatchTheV1Contract)
     sample::expectSampleProblem(read.problem, sample::u2Problem());
     sample::expectSampleUids(read.uids);
     sample::expectSampleScaleOnly(read.scalars);
+    EXPECT_EQ(read.problem.dsinkUid, flydsl_sdpa_bwd::NO_UID);
     EXPECT_EQ(read.headDim, 128);
     EXPECT_EQ(read.blockThreads, 256);
     EXPECT_EQ(read.blockKv, 32);
@@ -1222,6 +1226,7 @@ TEST(TestPackLaunchValues, SplitDqU2ValuesMatchTheV1Contract)
     sample::expectSampleProblem(read.problem, sample::u2Problem());
     sample::expectSampleUids(read.uids);
     sample::expectSampleScaleOnly(read.scalars);
+    EXPECT_EQ(read.problem.dsinkUid, flydsl_sdpa_bwd::NO_UID);
     EXPECT_EQ(read.headDim, 128);
     EXPECT_EQ(read.blockThreads, 256);
     EXPECT_EQ(read.blockM, 64);
@@ -1614,8 +1619,10 @@ BwdReader bwdReader(std::string label,
 const std::vector<BwdReader>& bwdReaders()
 {
     using Heads = BwdReader::ValueHeads;
-    const std::vector<std::string> dqRow{"head_dim", "block_threads", "block_m", "grid"};
-    const std::vector<std::string> dkdvRow{"head_dim", "block_threads", "block_kv", "grid"};
+    const std::vector<std::string> dqRow{
+        "head_dim", "block_threads", "block_m", "grid", "dsink.uid"};
+    const std::vector<std::string> dkdvRow{
+        "head_dim", "block_threads", "block_kv", "grid", "dsink.uid"};
     const std::vector<std::string> mergedRow{"head_dim", "block_threads", "block_kv", "block_m"};
     const std::vector<std::string> dqGrids{"qheads_by_qblocks_by_seqs"};
     const std::vector<std::string> dkdvGrids{"kheads_by_kvblocks_by_seqs",
@@ -2109,6 +2116,95 @@ TEST(TestPackLaunchValues, PrepSinkRequiresTheSinkAndDsinkUidsAndPrepRefusesThem
             "is not part of the contract of dispatch "
             "'hipkernel.flydsl_sdpa_bwd_split.prep.dispatch.v1'");
     }
+}
+
+// The split dkdv and dq stages share the prep stage's workspace, whose layout holds the dSink
+// term when the graph has a dSink, so each of their contracts saves the dSink uid (-1 without
+// one) and its reader requires it. The plain prep contract and the merged contracts hold none.
+TEST(TestPackLaunchValues, SplitDkdvAndDqContractsRequireTheDsinkUidAndPrepAndMergedRefuseIt)
+{
+    const std::string value = "launch value 'dsink.uid'";
+    const std::vector<std::pair<std::string, std::function<int64_t(const SavedLaunchInputs&)>>>
+        splitReaders{{"dkdv",
+                      [](const SavedLaunchInputs& in) {
+                          return readFlydslSdpaBwdDkdvLaunchInputs(in).problem.dsinkUid;
+                      }},
+                     {"dkdv_u2",
+                      [](const SavedLaunchInputs& in) {
+                          return readFlydslSdpaBwdDkdvU2LaunchInputs(in).problem.dsinkUid;
+                      }},
+                     {"dq",
+                      [](const SavedLaunchInputs& in) {
+                          return readFlydslSdpaBwdDqLaunchInputs(in).problem.dsinkUid;
+                      }},
+                     {"dq_reduce",
+                      [](const SavedLaunchInputs& in) {
+                          return readFlydslSdpaBwdDqReduceLaunchInputs(in).problem.dsinkUid;
+                      }},
+                     {"dq_u2", [](const SavedLaunchInputs& in) {
+                          return readFlydslSdpaBwdDqU2LaunchInputs(in).problem.dsinkUid;
+                      }}};
+    for(const auto& [label, readDsink] : splitReaders)
+    {
+        SCOPED_TRACE(label);
+        const auto& reader = bwdReader(label);
+        expectBwdReaderRefuses(
+            reader,
+            [](MetadataValues& v) { v.erase("dsink.uid"); },
+            "needs " + value,
+            "(int in [-9223372036854775808, 9223372036854775807]), and the plan has none");
+        expectBwdReaderRefuses(
+            reader,
+            [](MetadataValues& v) { v["dsink.uid"] = std::string("402"); },
+            value,
+            "must be int in [-9223372036854775808, 9223372036854775807], and the plan holds "
+            "string");
+        for(const int64_t uid : {flydsl_sdpa_bwd::NO_UID, SAMPLE_DSINK_UID})
+        {
+            SCOPED_TRACE(uid);
+            MetadataValues values = reader.valid;
+            values["dsink.uid"] = uid;
+            EXPECT_EQ(readDsink({reader.contract, values}), uid);
+        }
+    }
+
+    for(const char* label : {"prep", "merged", "merged_reduce"})
+    {
+        SCOPED_TRACE(label);
+        const auto& reader = bwdReader(label);
+        for(const int64_t uid : {flydsl_sdpa_bwd::NO_UID, SAMPLE_DSINK_UID})
+        {
+            SCOPED_TRACE(uid);
+            expectBwdReaderRefuses(
+                reader,
+                [=](MetadataValues& v) { v["dsink.uid"] = uid; },
+                value,
+                "is not part of the contract of dispatch '" + reader.contract + "'");
+        }
+    }
+
+    // Every split dkdv and dq writer saves the problem's dSink; the merged writer saves none.
+    auto dkdv = sample::dkdvInputs();
+    dkdv.problem.dsinkUid = SAMPLE_DSINK_UID;
+    auto dkdvU2 = sample::dkdvU2Inputs();
+    dkdvU2.problem.dsinkUid = SAMPLE_DSINK_UID;
+    auto dq = sample::dqInputs();
+    dq.problem.dsinkUid = SAMPLE_DSINK_UID;
+    auto dqU2 = sample::dqU2Inputs();
+    dqU2.problem.dsinkUid = SAMPLE_DSINK_UID;
+    for(const auto& values : {flydslSdpaBwdDkdvLaunchValues(dkdv),
+                              flydslSdpaBwdDkdvLaunchValues(dkdvU2),
+                              flydslSdpaBwdDqLaunchValues(dq),
+                              flydslSdpaBwdDqLaunchValues(dqU2)})
+    {
+        const auto saved = values.find("dsink.uid");
+        ASSERT_NE(saved, values.end());
+        ASSERT_TRUE(std::holds_alternative<int64_t>(saved->second));
+        EXPECT_EQ(std::get<int64_t>(saved->second), SAMPLE_DSINK_UID);
+    }
+    auto merged = sample::mergedInputs();
+    merged.problem.dsinkUid = SAMPLE_DSINK_UID;
+    EXPECT_EQ(flydslSdpaBwdMergedLaunchValues(merged).count("dsink.uid"), 0U);
 }
 
 // A value exactly at a limit of its range reads back, beside the rows that refuse the value one

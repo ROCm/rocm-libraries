@@ -2961,9 +2961,12 @@ inline FlydslSdpaBwdDkdvLaunchInputs dkdvInputs()
         problem(), uids(), scalars(), 128, 256, 32, "kheads_by_kvblocks_by_seqs"};
 }
 
+/// The dkdv row, with the dSink uid the split dkdv and dq contracts hold: -1, as the sample
+/// problem has no dSink.
 inline MetadataValues dkdvRowValues()
 {
-    return {{"head_dim", int64_t{128}},
+    return {{"dsink.uid", int64_t{-1}},
+            {"head_dim", int64_t{128}},
             {"block_threads", int64_t{256}},
             {"block_kv", int64_t{32}},
             {"grid", std::string("kheads_by_kvblocks_by_seqs")}};
@@ -2975,9 +2978,11 @@ inline FlydslSdpaBwdDqLaunchInputs dqInputs()
         problem(), uids(), scalars(), 128, 256, 64, "qheads_by_qblocks_by_seqs"};
 }
 
+/// The dq row, with the dSink uid as in dkdvRowValues().
 inline MetadataValues dqRowValues()
 {
-    return {{"head_dim", int64_t{128}},
+    return {{"dsink.uid", int64_t{-1}},
+            {"head_dim", int64_t{128}},
             {"block_threads", int64_t{256}},
             {"block_m", int64_t{64}},
             {"grid", std::string("qheads_by_qblocks_by_seqs")}};

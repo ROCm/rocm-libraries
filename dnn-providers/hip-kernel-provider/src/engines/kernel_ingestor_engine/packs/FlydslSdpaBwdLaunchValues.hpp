@@ -57,6 +57,13 @@
  * dropout threshold, run-time flags, kernel arguments, workspace layout, grids, strides after
  * the row pitch) are recomputed on restore and never saved. The launch reads only the element
  * width of the problem's data type, so that is what is saved.
+ *
+ * The split stages share one workspace, whose layout holds the dSink term whenever the graph
+ * has a dSink, after Delta and LSE' and before any dBias scratch. So that every split stage
+ * recomputes the layout it was prepared with, `prep_sink` and the dkdv, dq, dq_reduce, dkdv_u2
+ * and dq_u2 contracts all save `dsink.uid`: the dSink tensor's uid, and on the last five -1
+ * when the graph has none. The plain `prep` contract and the merged contracts hold no dSink uid:
+ * `prep` serves only a graph without one, and the merged engine declines a dSink.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -121,7 +128,8 @@ struct FlydslSdpaBwdPrepLaunchInputs
     std::string grid;
 };
 
-/// Everything a split dkdv launch is computed from.
+/// Everything a split dkdv launch is computed from. `problem.dsinkUid` is the graph's dSink, or
+/// -1 without one: no dkdv kernel reads it, and it places the shared workspace's regions.
 struct FlydslSdpaBwdDkdvLaunchInputs
 {
     flydsl_sdpa_bwd::SdpaBwdProblem problem;
@@ -135,7 +143,9 @@ struct FlydslSdpaBwdDkdvLaunchInputs
 
 /// Everything a split dq launch is computed from, whichever of the `dq`, `dq_reduce` and `dq_u2`
 /// dispatches launches it. The dBias reduce kernel of a `dq_reduce` stage, when the problem's
-/// dBias is broadcast, is the row's `dbias_reduce` launch and adds no value.
+/// dBias is broadcast, is the row's `dbias_reduce` launch and adds no value. `problem.dsinkUid`
+/// is the graph's dSink, or -1 without one: no dq kernel reads it, and it places the shared
+/// workspace's regions, the dBias scratch included.
 struct FlydslSdpaBwdDqLaunchInputs
 {
     flydsl_sdpa_bwd::SdpaBwdProblem problem;
@@ -812,6 +822,20 @@ inline int64_t requireBwdTileRows(const SavedLaunchInputs& inputs, std::string_v
     return requireLaunchInt(inputs, name, 1, BWD_INT32_MAX);
 }
 
+/// Writes the dSink uid of a split dkdv or dq contract: the dSink tensor's uid, or -1 when the
+/// graph has none. Not one of the shared values: the merged contracts hold no dSink uid.
+inline void writeBwdSplitDsinkUid(MetadataValues& values, const bwd::SdpaBwdProblem& problem)
+{
+    values[std::string(bwdv::DSINK_UID)] = problem.dsinkUid;
+}
+
+/// Reads the dSink uid of a split dkdv or dq contract into @p problem: any int, -1 when the
+/// graph has no dSink. The shared workspace layout reads it.
+inline void readBwdSplitDsinkUid(const SavedLaunchInputs& inputs, bwd::SdpaBwdProblem& problem)
+{
+    problem.dsinkUid = requireLaunchInt(inputs, bwdv::DSINK_UID);
+}
+
 /// Reads the values of a `dkdv` contract, whose dispatch name is @p contract.
 inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& inputs,
                                                        std::string_view contract,
@@ -820,11 +844,13 @@ inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& 
     requireLaunchContract(inputs, contract);
     requireOnlyLaunchValues(
         inputs,
-        bwdAllowedValueNames(inputs,
-                             {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_KV, bwdv::GRID}));
+        bwdAllowedValueNames(
+            inputs,
+            {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_KV, bwdv::GRID, bwdv::DSINK_UID}));
     const auto common = readBwdCommonInputs(inputs, valueHeads);
     FlydslSdpaBwdDkdvLaunchInputs launch;
     takeBwdCommon(launch, common);
+    readBwdSplitDsinkUid(inputs, launch.problem);
     launch.headDim = requireBwdHeadDim(inputs);
     launch.blockThreads = requireBwdBlockThreads(inputs);
     launch.blockKv = requireBwdTileRows(inputs, bwdv::BLOCK_KV);
@@ -841,11 +867,13 @@ inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inpu
     requireLaunchContract(inputs, contract);
     requireOnlyLaunchValues(
         inputs,
-        bwdAllowedValueNames(inputs,
-                             {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_M, bwdv::GRID}));
+        bwdAllowedValueNames(
+            inputs,
+            {bwdv::HEAD_DIM, bwdv::BLOCK_THREADS, bwdv::BLOCK_M, bwdv::GRID, bwdv::DSINK_UID}));
     const auto common = readBwdCommonInputs(inputs, valueHeads);
     FlydslSdpaBwdDqLaunchInputs launch;
     takeBwdCommon(launch, common);
+    readBwdSplitDsinkUid(inputs, launch.problem);
     launch.headDim = requireBwdHeadDim(inputs);
     launch.blockThreads = requireBwdBlockThreads(inputs);
     launch.blockM = requireBwdTileRows(inputs, bwdv::BLOCK_M);
@@ -966,13 +994,15 @@ inline FlydslSdpaBwdPrepLaunchInputs readFlydslSdpaBwdPrepSinkLaunchInputs(
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch.v1` contract: the shared
-/// values, plus the row's `head_dim`, `block_threads`, `block_kv` and `grid`.
+/// values, plus `dsink.uid` (the dSink tensor's uid, -1 when the graph has none) and the row's
+/// `head_dim`, `block_threads`, `block_kv` and `grid`. The `dkdv_u2` contract has the same values.
 inline hipdnn_plugin_sdk::ingestor::MetadataValues
     flydslSdpaBwdDkdvLaunchValues(const FlydslSdpaBwdDkdvLaunchInputs& launch)
 {
     namespace v = flydsl_sdpa_bwd_value;
     hipdnn_plugin_sdk::ingestor::MetadataValues values;
     detail::writeBwdCommonValues(values, launch.problem, launch.uids, launch.scalars);
+    detail::writeBwdSplitDsinkUid(values, launch.problem);
     values[std::string(v::HEAD_DIM)] = launch.headDim;
     values[std::string(v::BLOCK_THREADS)] = launch.blockThreads;
     values[std::string(v::BLOCK_KV)] = launch.blockKv;
@@ -981,8 +1011,9 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues
 }
 
 /// Reads the values of the `...dkdv.dispatch.v1` contract. The shared checks of the prep
-/// reader apply, with V heads equal to K's; `block_threads` must be in [1, 1024], `block_kv` in
-/// [1, INT32_MAX], and `grid` a dkdv launch order.
+/// reader apply, with V heads equal to K's; `dsink.uid` must be an int (-1 for no dSink) and
+/// sets `problem.dsinkUid`, `block_threads` must be in [1, 1024], `block_kv` in [1, INT32_MAX],
+/// and `grid` a dkdv launch order.
 inline FlydslSdpaBwdDkdvLaunchInputs
     readFlydslSdpaBwdDkdvLaunchInputs(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
 {
@@ -1002,14 +1033,16 @@ inline FlydslSdpaBwdDkdvLaunchInputs readFlydslSdpaBwdDkdvU2LaunchInputs(
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dq.dispatch.v1` contract: the shared
-/// values, plus the row's `head_dim`, `block_threads`, `block_m` and `grid`. The `dq_reduce` and
-/// `dq_u2` contracts have the same values.
+/// values, plus `dsink.uid` (the dSink tensor's uid, -1 when the graph has none) and the row's
+/// `head_dim`, `block_threads`, `block_m` and `grid`. The `dq_reduce` and `dq_u2` contracts have
+/// the same values.
 inline hipdnn_plugin_sdk::ingestor::MetadataValues
     flydslSdpaBwdDqLaunchValues(const FlydslSdpaBwdDqLaunchInputs& launch)
 {
     namespace v = flydsl_sdpa_bwd_value;
     hipdnn_plugin_sdk::ingestor::MetadataValues values;
     detail::writeBwdCommonValues(values, launch.problem, launch.uids, launch.scalars);
+    detail::writeBwdSplitDsinkUid(values, launch.problem);
     values[std::string(v::HEAD_DIM)] = launch.headDim;
     values[std::string(v::BLOCK_THREADS)] = launch.blockThreads;
     values[std::string(v::BLOCK_M)] = launch.blockM;
@@ -1018,8 +1051,9 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues
 }
 
 /// Reads the values of the `...dq.dispatch.v1` contract. The shared checks of the prep reader
-/// apply, with V heads equal to K's; `block_threads` must be in [1, 1024], `block_m` in
-/// [1, INT32_MAX], and `grid` the dq launch order.
+/// apply, with V heads equal to K's; `dsink.uid` must be an int (-1 for no dSink) and sets
+/// `problem.dsinkUid`, `block_threads` must be in [1, 1024], `block_m` in [1, INT32_MAX], and
+/// `grid` the dq launch order.
 inline FlydslSdpaBwdDqLaunchInputs
     readFlydslSdpaBwdDqLaunchInputs(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
 {
