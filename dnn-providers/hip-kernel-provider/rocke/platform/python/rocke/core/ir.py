@@ -7172,7 +7172,12 @@ class IRBuilder:
             )
         # bits 0..1 = SC0 / NT; bit 4 = SC1 (gfx940+ scope bit, the CPol::SCC
         # position): 17 = ``sc0 sc1``, hipBLASLt's B-operand DTL policy on gfx950
-        if int(coherency) & ~0x13:
+        if isinstance(coherency, bool) or not isinstance(coherency, int):
+            raise TypeError(
+                f"async_buffer_load_lds_addr failed - "
+                f"coherency={type(coherency).__name__}, expected an integer"
+            )
+        if coherency & ~0x13:
             raise ValueError(
                 f"coherency must be 0..3, optionally | 16 (got {coherency})"
             )

@@ -1884,8 +1884,18 @@ class _Lowerer:
     def _op_arith_fmax3(self, op: Op) -> None:
         a, b, c = op.operands
         ty = _type_to_hip(op.result.type)
+        if op.result.type.name == "f64":
+            # Ordered `>` ternaries are not NaN-aware: fmax3(1, 2, NaN) would
+            # become NaN here instead of matching the LLVM
+            # maxnum(a, maxnum(b, c)) chain, which returns 2. `fmax` is the
+            # NaN-propagating double overload (one NaN operand is ignored).
+            self._emit(
+                f"{ty} {_name(op.result)} = "
+                f"fmax({_name(a)}, fmax({_name(b)}, {_name(c)}));"
+            )
+            return
         # Two ternary ops in one statement; on AMDGPU the chain folds
-        # into a single `v_max3_f32` (f64: two `v_max_f64`).
+        # into a single `v_max3_f32`.
         self._emit(
             f"{ty} {_name(op.result)} = "
             f"(({_name(b)} > {_name(c)}) ? {_name(b)} : {_name(c)});"
@@ -1898,6 +1908,12 @@ class _Lowerer:
     def _op_arith_fmin3(self, op: Op) -> None:
         a, b, c = op.operands
         ty = _type_to_hip(op.result.type)
+        if op.result.type.name == "f64":
+            self._emit(
+                f"{ty} {_name(op.result)} = "
+                f"fmin({_name(a)}, fmin({_name(b)}, {_name(c)}));"
+            )
+            return
         self._emit(
             f"{ty} {_name(op.result)} = "
             f"(({_name(b)} < {_name(c)}) ? {_name(b)} : {_name(c)});"
