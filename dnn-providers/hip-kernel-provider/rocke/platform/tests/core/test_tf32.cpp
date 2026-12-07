@@ -8,6 +8,7 @@
 
 #include "rocke/error.hpp"
 #include "rocke/instance_tf32_mma_probe.h"
+#include "rocke/ir_internal.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_hip.h"
 #include "rocke/lower_llvm.h"
@@ -218,8 +219,23 @@ static int test_invalid_tf32_ops_rejected()
             rocke_b_vector_reduce_max(&b, v);
             break;
         case 4:
-            rocke_b_vector_cmp(&b, "lt", v, v);
+        {
+            /* rocke_b_vector_cmp refuses non-integer lanes, so the compare is
+             * written past it, as hand-assembled IR can reach the parser and
+             * the lowerings; there the TF32 rule, checked before any op rule,
+             * refuses it first. */
+            rocke_value_t* operands[2] = {v, v};
+            rocke_attr_map_t attrs = rocke_i_attrs(&b);
+            rocke_attr_set_str(&b, &attrs, "pred", "lt");
+            rocke_i_op1(&b,
+                        ROCKE_OP_VECTOR_CMP,
+                        operands,
+                        2,
+                        rocke_vector_type(&b, rocke_i1(), 2),
+                        &attrs,
+                        "vcmp_lt");
             break;
+        }
         case 5:
             rocke_b_vector_trunc(&b, v, rocke_tf32());
             break;
@@ -343,7 +359,8 @@ static int test_invalid_store_alignment()
         auto* value = rocke_b_bitcast(&b, zero, rocke_tf32());
         rocke_value_t* lanes[] = {value, value, value, value};
         auto* values = rocke_b_vec_pack(&b, lanes, 4, rocke_tf32());
-        rocke_b_global_store_vN(&b, p, zero, values, 4, align);
+        /* The builder refuses these; serialized IR can contain them literally. */
+        rocke_b_global_store_vN(&b, p, zero, values, 4, 0);
         auto* body = b.kernel->body;
         rocke_attr_set_int(&b, &body->ops[body->num_ops - 1]->attrs, "align", align);
         rocke_b_ret(&b);
@@ -439,9 +456,11 @@ int main()
             rocke_strbuf_free(&hip);
             if(std::strcmp(mode, "fp32") != 0)
             {
+                // gfx950 lists no XF32 MMA, so every flavor refuses it; an explicit
+                // flavor keeps the refusal from depending on an installed COMGR.
                 char* ll = nullptr;
-                CHECK(rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll)
-                      != ROCKE_OK);
+                CHECK(rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll)
+                      == ROCKE_ERR_VALUE);
                 std::free(ll);
             }
             rocke_ir_builder_free(&b);

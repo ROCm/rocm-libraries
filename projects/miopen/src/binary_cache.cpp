@@ -191,12 +191,15 @@ bool IsCacheDisabled()
 using KDb = DbTimer<MultiFileDb<KernDb, KernDb, false>>;
 KDb GetDb(const TargetProperties& target, size_t num_cu)
 {
-    const auto& user_dir = GetUserCachePathInternal();
-    const auto& sys_dir  = GetSysCachePathInternal();
-    fs::path user_path   = user_dir / (Handle::GetDbBasename(target, num_cu) + ".ukdb");
-    fs::path sys_path    = sys_dir / (Handle::GetDbBasename(target, num_cu) + ".kdb");
-    if(user_dir.empty())
-        user_path = user_dir;
+    fs::path user_path;
+    if(!IsUserDbDisabled())
+    {
+        const auto& user_dir = GetUserCachePathInternal();
+        if(!user_dir.empty())
+            user_path = user_dir / (Handle::GetDbBasename(target, num_cu) + ".ukdb");
+    }
+    const auto& sys_dir = GetSysCachePathInternal();
+    fs::path sys_path   = sys_dir / (Handle::GetDbBasename(target, num_cu) + ".kdb");
     if(!fs::exists(sys_path))
         sys_path = sys_dir / (target.DbId() + ".kdb");
 #if !MIOPEN_EMBED_DB

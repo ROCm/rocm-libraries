@@ -50,7 +50,7 @@ public:
 };
 
 // Test fixture for db_path tests with filesystem mocking
-class CPU_DbPaths_NONE : public ::testing::Test
+class DbPathsFixture : public ::testing::Test
 {
 protected:
     testing::NiceMock<MockFilesystemChecker> mock_checker;
@@ -72,6 +72,10 @@ protected:
         miopen::testing::ResetUserDbPath();
         miopen::SetFilesystemChecker(nullptr);
     }
+};
+
+class CPU_DbPaths_NONE : public DbPathsFixture, public testing::WithParamInterface<int>
+{
 };
 
 namespace {
@@ -190,7 +194,7 @@ struct PathWarningCase
 
 } // namespace
 
-class CPU_DbPathWarnings_NONE : public CPU_DbPaths_NONE,
+class CPU_DbPathWarnings_NONE : public DbPathsFixture,
                                 public testing::WithParamInterface<PathWarningCase>
 {
 protected:
@@ -215,6 +219,7 @@ TEST_P(CPU_DbPathWarnings_NONE, NetworkDiagnosticsAndPathSelection)
         MIOPEN_CUSTOM_CACHE_DIR, param.cache && param.override_path ? custom_path.string() : "");
     ScopedEnvironment<std::string> db_env(
         MIOPEN_USER_DB_PATH, !param.cache && param.override_path ? custom_path.string() : "");
+    ScopedEnvironment<bool> enable_user_db{MIOPEN_DEBUG_DISABLE_USER_DB, false};
     ScopedPathWarningLogging logging{param.quiet, param.warnings_enabled};
 
     // Resolve the normal path independently of the network condition. This also avoids
@@ -275,7 +280,7 @@ TEST_P(CPU_DbPathWarnings_NONE, NetworkDiagnosticsAndPathSelection)
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    Unit,
+    Quick,
     CPU_DbPathWarnings_NONE,
     testing::Values(PathWarningCase{false, true, true, "UserDbNetworkOverride"},
                     PathWarningCase{true, true, true, "CacheNetworkOverride"},
@@ -293,7 +298,9 @@ INSTANTIATE_TEST_SUITE_P(
                     PathWarningCase{true, true, true, "SuppressedCacheNetwork", true, false}),
     [](const testing::TestParamInfo<PathWarningCase>& info) { return info.param.name; });
 
-TEST(CPU_CachePathLifetimeDeathTest_NONE, SQLiteCacheSurvivesLateExitCallback)
+using CPU_CachePathLifetimeDeathTest_NONE = testing::TestWithParam<int>;
+
+TEST_P(CPU_CachePathLifetimeDeathTest_NONE, SQLiteCacheSurvivesLateExitCallback)
 {
 #if GTEST_HAS_DEATH_TEST && MIOPEN_ENABLE_SQLITE_KERN_CACHE && defined(MIOPEN_CACHE_DIR) && \
     !MIOPEN_DISABLE_USERDB
@@ -344,11 +351,13 @@ TEST(CPU_CachePathLifetimeDeathTest_NONE, SQLiteCacheSurvivesLateExitCallback)
 #endif
 }
 
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_CachePathLifetimeDeathTest_NONE, testing::Values(0));
+
 // ============================================================================
 // Additional tests
 // ============================================================================
 
-TEST_F(CPU_DbPaths_NONE, ConcurrentColdCacheInitialization)
+TEST_P(CPU_DbPaths_NONE, ConcurrentColdCacheInitialization)
 {
 #if !defined(MIOPEN_CACHE_DIR) || MIOPEN_DISABLE_USERDB
     GTEST_SKIP() << "User kernel cache is disabled in this build";
@@ -401,7 +410,68 @@ TEST_F(CPU_DbPaths_NONE, ConcurrentColdCacheInitialization)
 #endif
 }
 
-TEST_F(CPU_DbPaths_NONE, UserAndSystemCachePaths_AreDifferent)
+TEST_P(CPU_DbPaths_NONE, ConcurrentColdUserDbInitialization)
+{
+    if(MIOPEN_DISABLE_USERDB)
+        GTEST_SKIP() << "User database is disabled in this build";
+
+    miopen::TmpDir temp{"concurrent_user_db"};
+    ScopedEnvironment<bool> enable_user_db{MIOPEN_DEBUG_DISABLE_USER_DB, false};
+    ScopedEnvironment<std::string> db_env{MIOPEN_USER_DB_PATH, temp.path.string()};
+    ScopedPathWarningLogging logging;
+
+    std::mutex mutex;
+    std::condition_variable probe_entered;
+    int probes = 0;
+    ON_CALL(mock_checker, IsNetworkedFilesystem(_)).WillByDefault([&](const fs::path&) {
+        std::unique_lock lock{mutex};
+        ++probes;
+        probe_entered.notify_all();
+        // Keep the first probe in flight long enough for the other cold caller to reach it.
+        probe_entered.wait_for(lock, std::chrono::seconds{1}, [&] { return probes > 1; });
+        return true;
+    });
+
+    fs::path paths[2];
+    std::barrier start{2};
+    ScopedStderrCapture capture;
+    std::thread first{[&] {
+        start.arrive_and_wait();
+        paths[0] = miopen::GetUserDbPath();
+    }};
+    start.arrive_and_wait();
+    paths[1] = miopen::GetUserDbPath();
+    first.join();
+    const auto diagnostic = capture.Finish();
+
+    EXPECT_EQ(paths[0], temp.path);
+    EXPECT_EQ(paths[1], temp.path);
+    EXPECT_THAT(diagnostic, testing::HasSubstr("MIOPEN_USER_DB_PATH"));
+    EXPECT_EQ(std::count(diagnostic.begin(), diagnostic.end(), '\n'), 1);
+}
+
+TEST_P(CPU_DbPaths_NONE, DisabledUserStorageDoesNotProbeOrWarn)
+{
+    miopen::TmpDir temp{"disabled_user_storage"};
+    const auto cache_path = temp.path / "kernel-cache";
+    ScopedEnvironment<bool> disable_user_db{MIOPEN_DEBUG_DISABLE_USER_DB, true};
+    ScopedEnvironment<std::string> db_env{MIOPEN_USER_DB_PATH, temp.path.string()};
+    ScopedEnvironment<std::string> cache_env{MIOPEN_CUSTOM_CACHE_DIR, cache_path.string()};
+    ScopedPathWarningLogging logging;
+    EXPECT_CALL(mock_checker, IsNetworkedFilesystem(_)).Times(0);
+
+    ScopedStderrCapture capture;
+    EXPECT_TRUE(miopen::GetUserDbPath().empty());
+#if MIOPEN_ENABLE_SQLITE_KERN_CACHE
+    if(!miopen::IsCacheDisabled())
+        EXPECT_TRUE(
+            miopen::LoadBinary(miopen::TargetProperties{}, 1, "disabled-user-cache", "").empty());
+#endif
+    EXPECT_EQ(capture.Finish(), "");
+    EXPECT_FALSE(fs::exists(cache_path));
+}
+
+TEST_P(CPU_DbPaths_NONE, UserAndSystemCachePaths_AreDifferent)
 {
     EXPECT_CALL(mock_checker, IsNetworkedFilesystem(_)).WillRepeatedly(Return(false));
 
@@ -418,7 +488,7 @@ TEST_F(CPU_DbPaths_NONE, UserAndSystemCachePaths_AreDifferent)
 // Tests for GetSystemDbPath()
 // ============================================================================
 
-TEST_F(CPU_DbPaths_NONE, SystemDbPath_EnvVarSet)
+TEST_P(CPU_DbPaths_NONE, SystemDbPath_EnvVarSet)
 {
     const std::string custom_path = (fs::temp_directory_path() / "custom/system/db").string();
     ScopedEnvironment<std::string> scoped_env(MIOPEN_SYSTEM_DB_PATH, custom_path);
@@ -427,7 +497,7 @@ TEST_F(CPU_DbPaths_NONE, SystemDbPath_EnvVarSet)
         << "MIOPEN_SYSTEM_DB_PATH must take precedence over the built-in default";
 }
 
-TEST_F(CPU_DbPaths_NONE, SystemDbPath_NoEnvVar_IsAbsolute)
+TEST_P(CPU_DbPaths_NONE, SystemDbPath_NoEnvVar_IsAbsolute)
 {
     ScopedEnvironment<std::string> unset_system_db(MIOPEN_SYSTEM_DB_PATH, "");
 
@@ -442,7 +512,7 @@ TEST_F(CPU_DbPaths_NONE, SystemDbPath_NoEnvVar_IsAbsolute)
 }
 
 #ifdef _WIN32
-TEST_F(CPU_DbPaths_NONE, SystemDbPath_NoEnvVar_FollowsMIOpenModule)
+TEST_P(CPU_DbPaths_NONE, SystemDbPath_NoEnvVar_FollowsMIOpenModule)
 {
 #if MIOPEN_BUILD_DEV
     GTEST_SKIP() << "Development builds read databases from the build tree, not the install layout";
@@ -485,7 +555,7 @@ TEST_F(CPU_DbPaths_NONE, SystemDbPath_NoEnvVar_FollowsMIOpenModule)
 // Tests for IsSystemDbDisabled()
 // ============================================================================
 
-TEST_F(CPU_DbPaths_NONE, SystemDbDisabled_UnsetEnvVar)
+TEST_P(CPU_DbPaths_NONE, SystemDbDisabled_UnsetEnvVar)
 {
     ScopedEnvironment<bool> unset_sysdb(MIOPEN_DEBUG_DISABLE_SYSTEM_DB);
 
@@ -493,21 +563,21 @@ TEST_F(CPU_DbPaths_NONE, SystemDbDisabled_UnsetEnvVar)
     EXPECT_EQ(miopen::IsSystemDbDisabled(), static_cast<bool>(MIOPEN_DISABLE_SYSDB));
 }
 
-TEST_F(CPU_DbPaths_NONE, SystemDbDisabled_EnvVarSet)
+TEST_P(CPU_DbPaths_NONE, SystemDbDisabled_EnvVarSet)
 {
     ScopedEnvironment<bool> disable_sysdb(MIOPEN_DEBUG_DISABLE_SYSTEM_DB, true);
 
     EXPECT_TRUE(miopen::IsSystemDbDisabled());
 }
 
-TEST_F(CPU_DbPaths_NONE, SystemDbDisabled_EnvVarCleared)
+TEST_P(CPU_DbPaths_NONE, SystemDbDisabled_EnvVarCleared)
 {
     ScopedEnvironment<bool> enable_sysdb(MIOPEN_DEBUG_DISABLE_SYSTEM_DB, false);
 
     EXPECT_EQ(miopen::IsSystemDbDisabled(), static_cast<bool>(MIOPEN_DISABLE_SYSDB));
 }
 
-TEST_F(CPU_DbPaths_NONE, SystemDbDisabled_DoesNotAffectSystemDbPath)
+TEST_P(CPU_DbPaths_NONE, SystemDbDisabled_DoesNotAffectSystemDbPath)
 {
     const auto sys_db_path_before = miopen::GetSystemDbPath();
 
@@ -522,7 +592,7 @@ TEST_F(CPU_DbPaths_NONE, SystemDbDisabled_DoesNotAffectSystemDbPath)
 // Tests for IsUserDbDisabled()
 // ============================================================================
 
-TEST_F(CPU_DbPaths_NONE, UserDbDisabled_UnsetEnvVar)
+TEST_P(CPU_DbPaths_NONE, UserDbDisabled_UnsetEnvVar)
 {
     ScopedEnvironment<bool> unset_userdb(MIOPEN_DEBUG_DISABLE_USER_DB);
 
@@ -530,21 +600,21 @@ TEST_F(CPU_DbPaths_NONE, UserDbDisabled_UnsetEnvVar)
     EXPECT_EQ(miopen::IsUserDbDisabled(), static_cast<bool>(MIOPEN_DISABLE_USERDB));
 }
 
-TEST_F(CPU_DbPaths_NONE, UserDbDisabled_EnvVarSet)
+TEST_P(CPU_DbPaths_NONE, UserDbDisabled_EnvVarSet)
 {
     ScopedEnvironment<bool> disable_userdb(MIOPEN_DEBUG_DISABLE_USER_DB, true);
 
     EXPECT_TRUE(miopen::IsUserDbDisabled());
 }
 
-TEST_F(CPU_DbPaths_NONE, UserDbDisabled_EnvVarCleared)
+TEST_P(CPU_DbPaths_NONE, UserDbDisabled_EnvVarCleared)
 {
     ScopedEnvironment<bool> enable_userdb(MIOPEN_DEBUG_DISABLE_USER_DB, false);
 
     EXPECT_EQ(miopen::IsUserDbDisabled(), static_cast<bool>(MIOPEN_DISABLE_USERDB));
 }
 
-TEST_F(CPU_DbPaths_NONE, UserAndSystemDbSwitches_AreIndependent)
+TEST_P(CPU_DbPaths_NONE, UserAndSystemDbSwitches_AreIndependent)
 {
     {
         ScopedEnvironment<bool> disable_userdb(MIOPEN_DEBUG_DISABLE_USER_DB, true);
@@ -562,7 +632,7 @@ TEST_F(CPU_DbPaths_NONE, UserAndSystemDbSwitches_AreIndependent)
     }
 }
 
-TEST_F(CPU_DbPaths_NONE, UserDbDisabled_SuppressesWrites)
+TEST_P(CPU_DbPaths_NONE, UserDbDisabled_SuppressesWrites)
 {
     ScopedEnvironment<bool> disable_userdb(MIOPEN_DEBUG_DISABLE_USER_DB, true);
 
@@ -580,7 +650,7 @@ TEST_F(CPU_DbPaths_NONE, UserDbDisabled_SuppressesWrites)
         << "Lookup should miss when user db I/O is disabled";
 }
 
-TEST_F(CPU_DbPaths_NONE, UserDbDisabled_LatchedAtConstruction)
+TEST_P(CPU_DbPaths_NONE, UserDbDisabled_LatchedAtConstruction)
 {
     if(static_cast<bool>(MIOPEN_DISABLE_USERDB))
         GTEST_SKIP() << "User db file I/O is disabled at build time";
@@ -605,3 +675,5 @@ TEST_F(CPU_DbPaths_NONE, UserDbDisabled_LatchedAtConstruction)
 
     fs::remove(db_file);
 }
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_DbPaths_NONE, testing::Values(0));

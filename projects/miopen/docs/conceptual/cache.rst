@@ -29,6 +29,8 @@ Replace ``/local/scratch`` with node-local storage; ``/tmp`` is not necessarily 
 MIOpen warns when these paths are on a recognized network filesystem. Explicit overrides are used
 as given. Relative overrides are interpreted against the process working directory, including when
 the cache or database directories do not exist yet.
+Disabled user databases and disabled SQLite user kernel caches do not trigger network-storage
+warnings.
 
 Non-development builds redirect network-backed default paths to the temporary directory,
 so cached kernels and tuning results may not persist. SQLite also

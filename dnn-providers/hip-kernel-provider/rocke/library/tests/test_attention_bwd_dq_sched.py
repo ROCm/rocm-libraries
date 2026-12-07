@@ -59,6 +59,8 @@ from kernels.common.attention_bwd_dq import (
     validate_attn_bwd_dq_spec,
 )
 
+from ._attention_bwd_lds_model import is_lds_access as _is_lds
+from ._attention_bwd_lds_model import lds_hazards
 from .test_attention_bwd_dq import ARCHS, HEADS, _key_loops
 from .test_attention_bwd_dq import VARIANTS as DQ_VARIANTS
 from .test_attention_bwd_dq import _walk
@@ -421,8 +423,6 @@ def traced_dq(spec, arch):
     private)`` (the view's span in allocation elements)."""
     from kernels.common._attention_bwd_frag import LdsView
 
-    from .test_attention_bwd_ir import _is_lds
-
     tags = {}
     orig = {n: getattr(LdsView, n) for n in ("load", "store", "tr16_load")}
 
@@ -457,8 +457,6 @@ _HAZARD_VARS = ("default", "prefetch", "group_edge", "prefetch_group_edge",
 @pytest.mark.parametrize("sched", DQ_SCHEDS)
 @pytest.mark.parametrize("arch", ARCHS)
 def test_lds_accesses_do_not_race(arch, sched):
-    from .test_attention_bwd_ir import lds_hazards
-
     n = 0
     for d in HEADS:
         for var in _HAZARD_VARS:
@@ -479,8 +477,6 @@ def test_lds_accesses_do_not_race(arch, sched):
 def test_hazard_replay_sees_the_key_step_barriers():
     """Mutants: without the key step's barriers the next tile's K / V writes
     race the step's reads (the replay is not vacuous)."""
-    from .test_attention_bwd_ir import lds_hazards
-
     for var in ("default", "prefetch"):
         row = ("gfx950", 64, "fp16", "batched", "band", 8, var)
         kernel, tags = traced_dq(_spec(*row, "stage_table"), "gfx950")
@@ -519,9 +515,8 @@ def test_llvm_hint_calls_equal_the_model(arch, sched):
 
 def _compile(kernel, arch):
     pytest.importorskip("rocke.runtime.comgr")
-    from ._attention_bwd_resources import compile_or_skip, pin_production_comgr
+    from ._attention_bwd_resources import compile_or_skip
 
-    pin_production_comgr()
     return compile_or_skip(kernel, arch=arch, capture_ir_text=True, backend="python")
 
 
@@ -589,29 +584,20 @@ def test_resource_gate_per_value(arch, sched, var):
     """The dQ kernel's resource gate (as
     ``test_attention_bwd_dq.test_zero_scratch_no_spills_and_no_key_loop_agpr_copies``:
     no scratch, no spills, the register budgets, LDS within the plan, no
-    SGPR-margin warning, no AGPR copy in the key loops except under the AGPR
-    reservation lever) for every legal value, head size and problem class."""
+    AGPR copy in the key loops except under the AGPR reservation lever) for
+    every legal value, head size and problem class."""
     pytest.importorskip("rocke.runtime.comgr")
-    from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
-        evaluate_resource_gate,
-        find_objdump,
-    )
+    from ._attention_bwd_resources import require_gate_tools
 
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the key-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
+    require_gate_tools(arch)  # before any kernel is compiled
+    from ._attention_bwd_resources import evaluate_resource_gate, gate_findings
+
     facts = attn_bwd_arch_facts(arch)
     failures, n = [], 0
     for row in VALUE_ROWS:
         if row[0] != arch or row[-1] != var or not _legal(row, sched):
             continue
         art = _compile(_kernel(row, sched), arch)
-        if flavor != GATE_FLAVOR or not comgr_is_production(comgr_version()):
-            pytest.skip(f"resource gate needs {GATE_FLAVOR} + production comgr")
         r = validate_attn_bwd_dq_spec(_spec(*row, sched), arch)
         tile = {}
         if r.agpr_alloc == (0, 0):
@@ -620,11 +606,10 @@ def test_resource_gate_per_value(arch, sched, var):
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes,
             ir_text=art.llvm_text, **tile,
         )  # fmt: skip
-        if not res.valid:
-            pytest.skip(f"gate not valid here ({res.flavor}, {comgr})")
         n += 1
-        if res.failures or res.warnings:
-            failures.append((row, res.failures, res.warnings))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((row, bad))
         if res.resources.lds_bytes > dq_lds_plan(r, arch).total_bytes:
             failures.append((row, "LDS above the plan"))
         if tile:

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/vfs.h>
 #include <linux/magic.h>
+#include <system_error>
 
 // NOTE: The IsNetworkedFilesystem implementation and related filesystem magic definitions
 // were relocated from expanduser.cpp to this file in order to allow for unit testing code
@@ -133,7 +134,10 @@ bool FilesystemChecker::IsNetworkedFilesystem(const fs::path& path_) const
         path = path.parent_path();
         if(path.empty())
         {
-            path = fs::current_path();
+            std::error_code ec;
+            path = fs::current_path(ec);
+            if(ec)
+                return false;
             break;
         }
     }

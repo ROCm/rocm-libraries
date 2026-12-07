@@ -33,6 +33,8 @@
 #include <miopen/filesystem.hpp>
 
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <string>
 #ifdef __linux__
 #include <dlfcn.h>
@@ -161,6 +163,8 @@ fs::path PrepareUserDbPath()
     if(GetFilesystemChecker().IsNetworkedFilesystem(result))
     {
 #if !MIOPEN_BUILD_DEV
+        // A shared home can slow concurrent access across cluster nodes.
+        // For defaults, prefer temporary storage even though tuning results may not persist.
         if(p.empty())
         {
             const auto fallback = fs::temp_directory_path() / ".config" / "miopen";
@@ -191,30 +195,36 @@ std::string GetUserDbSuffix() { return "${MIOPEN_USER_DB_SUFFIX}"; }
 std::string GetSystemFindDbSuffix() { return "${MIOPEN_SYSTEM_FIND_DB_SUFFIX}"; }
 
 namespace {
-// Use static local variable to avoid non-const globals while allowing reset for testing
-const fs::path*& UserDbPathPtrRef()
+struct CachedUserDbPath
 {
-    static const fs::path* ptr = nullptr;
-    return ptr;
-}
+    std::once_flag initialized;
+    fs::path value;
+    const fs::path disabled{};
+};
 
-const fs::path& GetUserDbPathInternal()
+CachedUserDbPath& UserDbPathState()
 {
-    auto& ptr = UserDbPathPtrRef();
-    if(ptr == nullptr)
-        ptr = new fs::path(PrepareUserDbPath());
-    return *ptr;
+    static auto* const state = new CachedUserDbPath;
+    return *state;
 }
 } // namespace
 
-const fs::path& GetUserDbPath() { return GetUserDbPathInternal(); }
+const fs::path& GetUserDbPath()
+{
+    auto& state = UserDbPathState();
+    if(IsUserDbDisabled())
+        return state.disabled;
+    std::call_once(state.initialized, [&state] { state.value = PrepareUserDbPath(); });
+    return state.value;
+}
 
 #ifdef MIOPEN_BUILD_TESTING
 namespace testing {
 void ResetUserDbPath()
 {
-    delete UserDbPathPtrRef();
-    UserDbPathPtrRef() = nullptr;
+    auto* state = &UserDbPathState();
+    std::destroy_at(state);
+    std::construct_at(state);
 }
 } // namespace testing
 #endif

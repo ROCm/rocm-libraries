@@ -18,8 +18,9 @@
 # Each kernel is lowered with _native_lower(kernel, arch="gfx942") and the two
 # .ll texts are concatenated (segment first, then reduce) to stdout so they can
 # be byte-compared with the C emitter gfx942_attention_tiled_3d_emit.c.
-# prove_parity_binding keeps a copy of _CONFIGS (with emit_lse set for the
-# _REDUCE_LSE configs) in platform/cpp/bindings/attention_tiled_parity_configs.py;
+# prove_parity_binding keeps a copy of _CONFIGS (reduce_emit_lse for the
+# reduce-only _REDUCE_LSE configs, emit_lse where the segment writes LSE too) in
+# platform/cpp/bindings/attention_tiled_parity_configs.py;
 # update it in step.
 import dataclasses
 import sys
@@ -36,6 +37,7 @@ try:
 except ImportError:  # pragma: no cover - older reference tree
     from rocke import lower_kernel_to_llvm as _native_lower
 from rocke.core.ir_serialize import serialize
+from _emit_common import MODES, hip_case
 from rocke.core.verify import verify
 
 
@@ -443,7 +445,7 @@ def main() -> int:
         return 2
     idx = int(sys.argv[1])
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
-    if mode not in ("ll", "ir", "verify"):
+    if mode not in MODES:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     for kernel in _kernels(idx):
@@ -451,6 +453,8 @@ def main() -> int:
             sys.stdout.write(_native_lower(kernel, arch="gfx942"))
         elif mode == "ir":
             sys.stdout.write(serialize(kernel))
+        elif mode == "hip-case":
+            sys.stdout.write(hip_case(kernel, "gfx942"))
         else:
             sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
     return 0

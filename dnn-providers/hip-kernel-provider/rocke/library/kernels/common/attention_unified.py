@@ -10,11 +10,17 @@ until every required primitive and correctness/perf path is present.
 
 from __future__ import annotations
 
+import sys
 from collections import OrderedDict
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from threading import Lock, RLock
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
+# numpy is imported only by the launch functions that need it, together with the
+# numpy-backed array runtime (rocke.numeric.storage, rocke.runtime.device_array):
+# dispatch and the provider build's table generators import this module with a
+# Python that has no numpy.
 from rocke.core.arch import validate_arch
 from rocke.core.ir import (
     BF16,
@@ -28,21 +34,6 @@ from rocke.core.ir import (
     Type,
     Value,
 )
-from rocke.helpers.compile import compile_kernel
-from rocke.runtime.launcher import (
-    KernelLauncher,
-    LaunchConfig,
-    LaunchSummary,
-    PipelineLauncher,
-    WorkspaceSpec,
-    WorkspacePool,
-    _resolved_fence,
-    no_fence,
-    release_retained_for_stream,
-    retain_for_stream,
-    wait_stream_and_release,
-)
-
 from rocke.helpers.attention import (
     BINARY_SEARCH_FALLBACK_ITERS,
     Attention2DConfig,
@@ -54,14 +45,62 @@ from rocke.helpers.attention import (
     select_3d_config,
     use_2d_kernel,
 )
-
+from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
+from rocke.runtime.launcher import (
+    KernelLauncher,
+    LaunchConfig,
+    LaunchSummary,
+    PipelineLauncher,
+    WorkspacePool,
+    WorkspaceSpec,
+    _resolved_fence,
+    no_fence,
+    release_retained_for_stream,
+    retain_for_stream,
+    wait_stream_and_release,
+)
+from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._lse_store import validate_unified_lse
+
+__all__ = [
+    "UNIFIED_BLOCK_SIZES",
+    "UNIFIED_DTYPES",
+    "UNIFIED_HEAD_SIZES",
+    "Attention3DExecution",
+    "UnifiedAttention2DSpec",
+    "UnifiedAttention3DSpec",
+    "UnifiedAttentionProblem",
+    "UnifiedAttentionReduceSpec",
+    "attention_3d_workspace_nbytes",
+    "build_unified_attention_2d",
+    "build_unified_attention_3d",
+    "build_unified_attention_reduce",
+    "builder_supports_i64_kv_addr",
+    "clear_attention_3d_graph_cache",
+    "gfx942_3d_kv_needs_i64_addr",
+    "gfx942_4warp_launch_grid",
+    "gfx942_gqa_fold_eligible",
+    "kv_addr_width_for_builder",
+    "kv_cache_needs_i64_addr",
+    "prepare_unified_attention_torch",
+    "run_unified_attention_torch",
+    "runtime_kernarg_values",
+    "select_auto_path",
+    "supports_native_unified_attention",
+    "supports_native_unified_attention_3d_tiled",
+    "supports_native_unified_attention_coverage",
+    "supports_native_unified_attention_tiled",
+    "tiled_2d_signature",
+    "tiled_3d_signatures",
+    "unified_lse_path_gate",
+]
 
 # Alias the promoted log2-domain softcap helper under the local name used by
 # the scalar reference kernels (matches the gfx950 tiled modules' convention).
@@ -122,11 +161,11 @@ class UnifiedAttentionProblem:
     #   - ``None`` (default): auto-pick. Uses the LLVM-direct
     #     pipeline (``compile_kernel``) except for large prefill
     #     (``max_seqlen_q > 512 or num_seqs * max_seqlen_q > 1024``),
-    #     where ``hipcc --genco`` is measurably faster (≈5% on
+    #     where ``hipcc --genco`` is measurably faster (on
     #     ``b4_q1000_kv1000``) thanks to clang's heavier scheduling.
-    #   - ``"llvm"``: always use the LLVM-direct path (~90ms compile).
+    #   - ``"llvm"``: always use the LLVM-direct path (the faster compile).
     #   - ``"hipcc"``: always lower to HIP C++ and compile via hipcc
-    #     (~450ms compile but ~5% faster on long-running kernels).
+    #     (a noticeably longer compile, but faster on long-running kernels).
     # See ``probe_hip_lowering.py`` for the per-shape comparison.
     compile_backend: Optional[str] = None
     # Number of physical blocks in the paged KV cache (``k.shape[0]``). Used
@@ -154,20 +193,13 @@ class UnifiedAttentionProblem:
     emit_lse: bool = False
 
     def __post_init__(self):
-        if type(self.emit_lse) is not bool:
-            raise ValueError(
-                f"emit_lse must be a bool, got {type(self.emit_lse).__name__}"
-            )
+        # Every flag changes the kernel or its ABI (``use_additive_bias`` appends
+        # four params), so a truthy non-bool such as "false" must not silently
+        # select a different valid kernel.
+        require_annotated_bool_fields(self)
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
-            )
-        # Changes the kernel ABI (4 appended params), so a truthy non-bool such as
-        # "false" must not silently enable it.
-        if type(self.use_additive_bias) is not bool:
-            raise ValueError(
-                "use_additive_bias must be a bool, got "
-                f"{type(self.use_additive_bias).__name__}"
             )
 
     @property
@@ -507,6 +539,7 @@ def _reject_fp8_format_arch_mismatch(
     if not problem.use_fp8:
         return None
     from rocke.core.arch import ArchTarget
+
     from .fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
 
     try:
@@ -796,6 +829,29 @@ def supports_native_unified_attention_3d_tiled(
     )
 
 
+def supports_native_unified_attention_coverage(
+    problem: UnifiedAttentionProblem,
+    arch: str,
+) -> Tuple[bool, str]:
+    """The scalar coverage gate (head size, block size, dtype, features), asked
+    about the LSE-off problem.
+
+    The scalar kernel writes no LSE, so the scalar gate refuses ``emit_lse``. The
+    path's own gate (:func:`unified_lse_path_gate`) rules on LSE; this one never does.
+    """
+    if problem.emit_lse:
+        problem = replace(problem, emit_lse=False)
+    return supports_native_unified_attention(problem, arch=arch)
+
+
+def unified_lse_path_gate(path: str) -> Callable[..., Tuple[bool, str]]:
+    """The gate of ``path`` (``"3d"`` split-KV, else tiled 2D). It owns which
+    arches and features can write LSE."""
+    if path == "3d":
+        return supports_native_unified_attention_3d_tiled
+    return supports_native_unified_attention_tiled
+
+
 _ATTN_CACHE: Dict[Tuple, bytes] = {}
 _ATTN_TILED_CACHE: Dict[Tuple, bytes] = {}
 _ATTN_3D_TILED_CACHE: Dict[Tuple, Tuple[bytes, str, bytes, str]] = {}
@@ -844,7 +900,7 @@ def _enable_d128_small_tile(problem: UnifiedAttentionProblem, arch: str) -> bool
     """d128 occupancy lever: select T = block_size (small tile) + nw=2 for
     the single-batch d128 combo so the kernel drops from 1 -> 2 WG/CU.
 
-    Diagnosis (gfx950 MI355X, llvm22+comgr7.2, measured same-session; re-verified
+    Diagnosis (gfx950, llvm22+comgr7.2, measured same-session; re-verified
     on the merged tree): the d128 combo at num_warps=2 is purely LDS-bound --
     K_lds[2,T,HD] + V_lds[1,T,HD] = 48 KB at T=2*block_size -> only 1 workgroup
     fits the 64 KB/CU budget; the register file already admits 2 waves/SIMD
@@ -852,12 +908,11 @@ def _enable_d128_small_tile(problem: UnifiedAttentionProblem, arch: str) -> bool
     VGPR=173 -> 2 WG/CU (measured via llvm-readelf on the produced HSACO:
     OFF VGPR=229/256, LDS=48 KB -> 1 WG/CU; ON VGPR=173, AGPR=0, LDS=24 KB
     -> 2 WG/CU, for S=1024/2048/4096 alike). Same-session vs torch SDPA FLASH
-    (apples-to-apples, OFF vs ON on this exact tree):
-      bf16: S1024 1.333x->1.437x, S2048 0.968x->1.059x (CROSS 1.0),
-            S4096 0.916x->0.974x (DSL 0.789->0.741 ms, +6% faster kernel).
-      fp16: S1024 1.312x->1.436x, S2048 0.973x->1.061x (CROSS 1.0),
-            S4096 0.918x->0.975x. Correctness rel ~4.4e-3 bf16 / ~5.5e-4 fp16
-            (IDENTICAL to baseline at every S).
+    (apples-to-apples, OFF vs ON on this exact tree): ON is faster than OFF at
+    S1024, S2048 and S4096 for bf16 and fp16 alike; it moves from behind flash
+    to ahead of it at S2048 and stays slightly behind it at S4096.
+    Correctness rel ~4.4e-3 bf16 / ~5.5e-4 fp16 (IDENTICAL to baseline at
+    every S).
 
     **RECONCILIATION + DEFAULT-ON.** The small-tile win REQUIRES nw=2 for
     ALL seqlens (the prior nw=4-at-S>=2048 rule + T=32 is occupancy-WORSE: 56 KB
@@ -903,8 +958,8 @@ def _enable_k_single_buffer(
     keep the LARGER T=64 tile (better long-context per-iter amortisation) but
     halve K_lds via K single-buffer so LDS stays at 32 KB -> 2 WG/CU. The
     next-K prefetch is re-issued after the PV-wait barrier (no WAR race). This
-    crosses flash at the S4096 holdout (0.976x -> 1.020x bf16+fp16) and beats
-    the small-tile T=32 pick at every measured shape (gfx950 MI355X, same-session
+    moves ahead of flash at the S4096 holdout (bf16 and fp16) and beats
+    the small-tile T=32 pick at every measured shape (gfx950, same-session
     vs torch SDPA FLASH, GPU-idle; see the long-context analysis). Occupancy proof
     (llvm-readelf):
     T=64 + K-single -> VGPR=215 AGPR=0 LDS=32 KB -> 2 WG/CU.
@@ -974,8 +1029,8 @@ def _d256_gfx950_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool:
     applied by the spec override in ``_tiled_spec_from_problem``. Narrow +
     arch/feature-guarded: every other shape is byte-identical.
 
-    Perf (MI355X, direct-launch sweep, fp32-ref max_abs=1.5625e-02): +interleave
-    mode2 g4 gives +9.1% @ Sq4096 and +10.1% @ Sq8192 over the 32x32 base.
+    Perf (gfx950, direct-launch sweep, fp32-ref max_abs=1.5625e-02): +interleave
+    mode2 g4 is faster than the 32x32 base at Sq4096 and Sq8192.
     """
     return arch == "gfx950" and _d256_gfx950_cohort(problem)
 
@@ -1009,7 +1064,7 @@ def _d256_gfx950_spec_overrides() -> dict:
         use_fast_paged_kv_desc=False,
         use_mfma32_skip_legacy_qreg=False,
         # Slab-granularity K_lds pad (16 halves): breaks the row-aliased bank
-        # conflict on the QK K read for a ~25% Sq8192 latency win.
+        # conflict on the QK K read for a clear Sq8192 latency win.
         use_kq_lds_pad=True,
         kq_lds_pad_halves=16,
         # Longest-first causal query blocks: the long-block tail dominated.
@@ -1025,16 +1080,16 @@ def _enable_softmax_mfma_interleave(
 
     The shipped selector routes this cohort to num_warps=2 with no MFMA/softmax
     interleave, which leaves the Matrix cores starved: rocprofv3 on D128 S8192
-    (Llama-3.1-405B, bf16) shows MFMA-busy ~5% / occupancy ~12% at 2 waves. The
+    (Llama-3.1-405B, bf16) shows low MFMA-busy and low occupancy at 2 waves. The
     ``use_softmax_mfma_interleave`` lever (``iglp_opt(1)`` at the loop top, which
     lets the backend spread the causal-mask + softmax VALU across the MFMA gap)
-    combined with num_warps=4 lifts MFMA-busy to ~18% and occupancy to ~24%.
+    combined with num_warps=4 raises both MFMA-busy and occupancy.
 
-    Measured (gfx950 MI355X, comgr llvm22, same-session vs the shipped auto path;
+    Measured (gfx950, comgr llvm22, same-session vs the shipped auto path;
     ``sweep_shapes_gfx950.py`` across the gap-doc cohort, correctness max_abs=0.0
     vs the shipped kernel on every shape):
-      * D128 S8192: 122 -> 443 TF (3.6x); S4096 118 -> 412 (3.5x);
-        S2048 109 -> 350 (3.2x); S1024 108 -> 278 (2.6x); S512 105 -> 198 (1.9x).
+      * D128 S512 to S8192: several times faster than the shipped auto path at
+        every length, the gain growing with the sequence length.
       * Holds across Llama-3-8B/70B, Llama-3.1-405B, Qwen2.5-7B, Qwen3-235B,
         GPT-3-13B (MHA); bf16 and fp16 alike (no dtype cliff).
 
@@ -1044,22 +1099,22 @@ def _enable_softmax_mfma_interleave(
     4 waves/CU) -- so this does not trip the ``_enable_d128_small_tile`` nw=2
     occupancy reconciliation (that concern was T=32 on llvm20; here T stays 128).
 
-    Scoped to the exact single-batch d128 combo cohort. The residual gap to
-    FlyDSL (~1090 TF) is structural (an 8-wave/32x32 dual-wave rewrite) and is
+    Scoped to the exact single-batch d128 combo cohort. The remaining gap to
+    FlyDSL is structural (an 8-wave/32x32 dual-wave rewrite) and is
     tracked separately; this is the hint-only ceiling and ships standalone.
 
     **Why this cohort only (measured, not assumed).** The interleave lever pays
     off wherever the loop is schedule-bound with a softmax-VALU/MFMA-idle window
     to fill -- i.e. a 32x32-transposed (combo) geometry at nw>=2. The full
-    eligible space was swept (MI355X); adding ONLY the hint to each cohort's
+    eligible space was swept (gfx950); adding ONLY the hint to each cohort's
     SHIPPED spec:
 
-        cohort (shipped geometry)        S1024  S2048  S4096
-        d128 single-batch combo, nw4      1.10x  1.05x  1.03x  <- the gated win
-        d64  single-batch combo, nw4      0.97x  0.95x  0.93x  (regresses)
-        d128 multi-seq combo, nw2         1.00x  1.00x  0.99x  (neutral)
-        d256 single-seq plain, nw1        1.00x  1.00x  0.99x  (see note)
-        d128 sliding-window plain, nw2    0.83x  0.72x  0.73x  (see note)
+        cohort (shipped geometry)        the hint alone, S1024 to S4096
+        d128 single-batch combo, nw4      faster  <- the gated win
+        d64  single-batch combo, nw4      slower (regresses)
+        d128 multi-seq combo, nw2         about the same (neutral)
+        d256 single-seq plain, nw1        about the same (see note)
+        d128 sliding-window plain, nw2    much slower (see note)
 
     The hint is inert on d128 multi-seq (already nw2-combo, no idle window to
     exploit at that occupancy) and regresses d64 and d128-sliding-window on
@@ -1070,11 +1125,11 @@ def _enable_softmax_mfma_interleave(
     elsewhere, not dropped.** On their SHIPPED plain geometry the hint alone is
     inert/negative, but with the combo+nw geometry those cohorts want, the lever
     helps there too and is being enabled by the cohort-owning PRs: d256 gfx950
-    via PR #9233 (AICK-1495, 32x32 combo + interleave mode2/g4, 1.1-1.94x vs
-    AOTriton), sliding-window d128 via AICK-1492 (wide-atom windowed path, in
-    progress). This gate stays scoped to the single-batch d128 combo so it does
-    not collide with those; the lever's d256/SWA coverage lives with the kernel
-    geometry work that unlocks it.
+    via PR #9233 (AICK-1495, 32x32 combo + interleave mode2/g4, faster than
+    AOTriton at its measured shapes), sliding-window d128 via AICK-1492
+    (wide-atom windowed path, in progress). This gate stays scoped to the
+    single-batch d128 combo so it does not collide with those; the lever's
+    d256/SWA coverage lives with the kernel geometry work that unlocks it.
 
     ESCAPE HATCH: ``HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE=0`` (or off/no/false)
     force-DISABLES the lever, restoring the prior nw=2 / no-interleave routing.
@@ -1155,10 +1210,10 @@ def _d256_gfx942_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool:
     BLOCK_M=128, NOT the spec's 1-warp/32 geometry. Narrow + arch/feature-
     guarded: every other shape is byte-identical.
 
-    Perf (gfx942, same-run vs AITER ``unified_attention``, D256 bf16 causal
-    prefill GQA 16/2 bs=16): OURS/AITER ~= 0.98x @ Sq4096 (parity), ~= 0.94x @
-    Sq8192 (OURS ~6% faster). Measured on MI300A 2026-07-11 (MI300X prototype
-    run: 0.97x / 0.94x); OURS matches the fp32 reference + AITER within bf16 tol.
+    Perf (gfx942, same run as AITER ``unified_attention``, D256 bf16 causal
+    prefill GQA 16/2 bs=16): on par with it at Sq4096 and faster at Sq8192, at
+    those measured configurations on gfx942 parts of two CU counts; the output
+    matches the fp32 reference and AITER within bf16 tolerance.
 
     D192 bf16 causal prefill rides the same lean body: the 2-wave wide-flash
     kernel it otherwise takes needs 48 KB LDS and over 256 registers per lane,
@@ -1186,14 +1241,15 @@ def _d128_gfx942_swa_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool
     4-warp kernel applies the windowed mask + windowed KV-skip in-kernel.
 
     Perf (4-warp vs the non-ring wide flash it replaces; both routes, same
-    inputs/node/HIP-event timer; MI300X gfx942, GQA 32/8, window 4096; every
-    cohort bit-identical vs an fp32 windowed reference): ~4x at ``block_size``
-    16 (fp16 4.2x / bf16 4.0x), ~3.1x / 1.4x at 32 (fp16 / bf16), ~1.2-1.3x at
-    64 (64-key tiles drop the double-buffer pipeline). The bs16 uplift rises
-    2.9x -> 4.2x with Sq (2048 -> 8192, then saturates), is flat across batch
+    inputs/node/HIP-event timer; gfx942, GQA 32/8, window 4096; every
+    cohort bit-identical vs an fp32 windowed reference): faster at every
+    ``block_size``, most at 16, less at 32 (more for fp16 than for bf16) and
+    least at 64 (64-key tiles drop the double-buffer pipeline). The bs16 uplift
+    rises with Sq (2048 -> 8192, then saturates), is flat across batch
     (num_seqs 1/2/4 at long Sq), and holds for any KV >= window (windowed
     KV-skip caps per-query work). *Which* ``block_size`` production serves is
-    unconfirmed (needs hipDNN/David); routing is net-positive at every bs
+    unconfirmed (needs confirmation from hipDNN); routing is net-positive at
+    every bs
     (bs64 previously fell to the scalar kernel). D128 *causal* stays on
     develop's flash/ring path (not yet compared).
     Same discriminator + launch contract as ``_d256_gfx942_fast``; D128's
@@ -1263,10 +1319,9 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
 
     **Universal ``T = 2 * BS``** post the Q-in-registers + single-buffer-V
     refactor: the LDS savings (8 KiB Q + 8 KiB V) make the multi-block
-    path fit comfortably for every workload class on MI355X. For decode,
-    the higher per-iter amortization beats the smaller-tile choice by
-    ~24% (measured by an out-of-tree ``probe_prefill_sweep.py``: decode_b1
-    drops 34 µs → 26 µs).
+    path fit comfortably for every workload class on gfx950. For decode,
+    the higher per-iter amortization beats the smaller-tile choice
+    (measured by an out-of-tree ``probe_prefill_sweep.py`` on decode_b1).
 
     The kernel's own gate (``supports_tiled_2d``) re-validates the
     choice against the per-wave-tokens / LDS-budget constraints.
@@ -1277,7 +1332,7 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     bigger T over-allocates LDS without amortising any per-iter cost.
     For ``use_fp8 + sliding_window > 0 + max_seqlen_q > 256``, drop to
     ``T = block_size`` (single block per iter, 32 tokens) — measured
-    1.15-1.30× win on every FP8 SW long-prefill shape.
+    faster on every FP8 SW long-prefill shape.
     """
     if _d256_gfx950_fast(problem, arch):
         return 64
@@ -1293,8 +1348,8 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # confirmed this should stay FP8-only: for bf16 SW long-prefill the
     # correctness-clean winner was T=64, not T=32
     # (``trace_bench/sweep_attention2d_configs.json``:
-    # bf16_sw_n16_q1000_k1050 best T=64/mw16/hipcc at ~257us; T=32
-    # variants were >=258us and often incorrect under hipcc).
+    # bf16_sw_n16_q1000_k1050 best T=64/mw16/hipcc; T=32 variants were no
+    # faster and often incorrect under hipcc).
     if problem.use_fp8 and problem.sliding_window > 0 and problem.max_seqlen_q > 256:
         return problem.block_size
     # gfx942 full-causal sink prefill: T=2*block_size (paired with mw16, LDS still
@@ -1307,18 +1362,18 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # and the spec validator would reject the build (reachable via the public
     # backend="auto" dispatcher for a head_size=64 fp16 long-prefill problem with
     # a 16/32-token paged KV cache). The narrow path keeps the single-KV-block
-    # oracle (the generic ``2*block_size`` over-allocates LDS on MI300X with mw=32).
+    # oracle (the generic ``2*block_size`` over-allocates LDS on gfx942 with mw=32).
     if arch == "gfx942" and problem.head_size == 64:
         if _enable_gfx942_fp16_flash(problem, arch):
             return 64
         return problem.block_size
     # gfx942 D128 (ALL dtypes): T=64. fp16 flash/L4 wants it for the overlapped
     # sliced-K ring -- an exhaustive ~1200-kernel sweep (exhaustive_sweep.py)
-    # showed T=64+ring+mask-limit is 21-23% faster than the T=128 ring and beats
-    # Torch (S2048 221 vs 230us, S4096 680 vs 976us). And bf16 / fp16-with-extras
+    # showed T=64+ring+mask-limit is faster than the T=128 ring and beats
+    # Torch at S2048 and S4096. And bf16 / fp16-with-extras
     # D128 *require* T=64: the generic default (T=2*BS=128) makes the
     # double-buffered K alone 64 KB, overflowing the LDS budget so the tiled-2D
-    # gate rejects it and the dispatcher drops to the (1000x slower) scalar
+    # gate rejects it and the dispatcher drops to the (far slower) scalar
     # kernel. T=64 fits the narrow 16x16x16 path (nw<=2 after the LDS step-down).
     if arch == "gfx942" and problem.head_size == 128:
         return 64
@@ -1326,7 +1381,8 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # ``num_warps=2`` (BLOCK_M=64) prelude-light geometry, the smaller
     # ``T = block_size`` tile prunes the window finer (less compute on
     # partially-masked tiles) and dramatically cuts the per-CTA prelude:
-    # measured SW geomean 0.67x -> ~1.04x vs Triton-2d (bit-exact). This
+    # measured SW moves from well behind Triton-2d to about level with it
+    # (bit-exact). This
     # supersedes the older T=64 SW choice, which assumed num_warps=4 / no
     # combo and a much heavier prelude.
     if _enable_combo_2d(problem, arch) and problem.sliding_window > 0:
@@ -1349,12 +1405,12 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     #     default 2x tile; wider tiles over-allocated LDS without amortising.
     #   * d64  -> T = 128 (8 * block_size). Paired with num_warps=4 the wider
     #     tile feeds the d64 KV loop and was the winner for both MHA and
-    #     GQA-8 d64 S2048 (1.19-2.68x over prod).
+    #     GQA-8 d64 S2048 (faster than the shipped config).
     if _enable_single_batch_combo(problem, arch):
         if problem.head_size == 64:
-            # fast_paged_kv_desc (needs T=64) is a ~1.3-1.4x win for the bf16
+            # fast_paged_kv_desc (needs T=64) is a clear win for the bf16
             # h64kv8 no-SW family -> beats the T=128 early-V path (measured on
-            # MI355X). Force T=64 there so the combo's fast_paged enablement is
+            # gfx950). Force T=64 there so the combo's fast_paged enablement is
             # valid; other d64 single-batch shapes keep the wider T=128 tile.
             if (
                 problem.dtype == "bf16"
@@ -1369,13 +1425,13 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
         # (K_lds[2,T,HD]+V_lds[1,T,HD] = 48 KB at T=2*BS=64 -> 1 WG/CU). The
         # small-tile lever halved the TILE (T=block_size=32) to drop LDS
         # 48->24 KB -> 2 WG/CU, but at T=32 the long-context S4096 path runs
-        # 128 outer iters whose per-iter overhead under-amortises -> only
-        # 0.976x flash. The K-single-buffer lever instead
+        # 128 outer iters whose per-iter overhead under-amortises -> still
+        # behind flash. The K-single-buffer lever instead
         # keeps the LARGER T=64 tile (64 iters at S4096) and halves K_lds via
         # ``use_k_single_buffer`` (K_lds[1,T,HD]=16 KB + V_lds[1,T,HD]=16 KB =
-        # 32 KB -> 2 WG/CU, VGPR=215 AGPR=0). This crosses flash at S4096
-        # (0.976x -> 1.020x bf16+fp16) AND beats the T=32 pick at every shape
-        # (S1024 1.451->1.476x, S2048 1.065->1.099x; same correctness rel).
+        # 32 KB -> 2 WG/CU, VGPR=215 AGPR=0). This moves ahead of flash at
+        # S4096 (bf16 and fp16) AND beats the T=32 pick at every shape (S1024,
+        # S2048; same correctness rel).
         # The single K slot re-issues the next-K prefetch AFTER the PV-wait
         # barrier (all QK reads drained) so it cannot WAR-race -- avoiding the
         # documented gfx942 naive-single-buffer hazard. Default-OFF behind the
@@ -1391,11 +1447,11 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # Qwen3-30B-A3B prefill specialization (bf16, hd64, BS=16, num_seqs=1,
     # num_queries_per_kv=8). At BS=16 the default ``T=2*BS=32`` gives the
     # async DMA loader only 32*64 = 2048 bytes per iter, which under-feeds
-    # the long-prefill kv loop. Measured on MI355X with the bench at
+    # the long-prefill kv loop. Measured on gfx950 with the bench at
     # ``/tmp/bench_prefill_sweep2.py``:
-    #   - q=128:   T=64 best (29µs vs 37µs)
+    #   - q=128:   T=64 best
     #   - q=256:   T=64 best
-    #   - q=512:   T=128 best (37µs vs 56µs)
+    #   - q=512:   T=128 best
     #   - q>=1024: T=64 with mfma_32x32+half_local_pv best (the
     #     ``_select_2d_block_m_per_warp`` gate picks mw=32 for this case)
     if (
@@ -1411,8 +1467,8 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
         if problem.max_seqlen_q > 64:
             return 64
     # T = 4 * block_size = 128 was tested on bf16 long-prefill (the
-    # ``n=402 q=1000 k=1050`` regression bucket) and got WORSE, not
-    # better: 333us → 953us. The reason is the async DMA loader uses
+    # ``n=402 q=1000 k=1050`` regression bucket) and got much WORSE, not
+    # better. The reason is the async DMA loader uses
     # ``kv_calls_per_tile = (T * HD) // KV_HALVES_PER_CALL`` issuing
     # one ``raw.ptr.buffer.load.lds`` per call. Doubling T doubles the
     # call count which saturates the VMEM issue queue (16→32 calls per
@@ -1431,13 +1487,13 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     per-tile KV slab, otherwise the async DMA underfills.
 
     Tuning thresholds (calibrated against the trace shapes documented in
-    an out-of-tree ``trace_bench_report.md`` on MI355X / gfx950; the
+    an out-of-tree ``trace_bench_report.md`` on gfx950; the
     ``warps``-sweep harness is an out-of-tree ``probe_prefill_sweep.py``
     and the prefill-time harness is an out-of-tree
     ``probe_prefill_time.py``):
 
     **Post Q-in-registers + single-buffer-V refactor** (measured with
-    ``probe_prefill_sweep.py`` on MI355X):
+    ``probe_prefill_sweep.py`` on gfx950):
 
       ``q <= 64``    (decode + tiny prefill) -> 1   (small grid; tiny
                                                      per-CTA work)
@@ -1457,7 +1513,7 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
       - the architectural ceiling above (``T * HD >= num_warps * 512``);
       - the per-wave-tokens constraint (``WAVE*8/HD <= BS``);
       - an LDS-budget check (``<= 96 KiB`` so we keep >= 1 CTA/CU on
-        MI355X comfortably).
+        gfx950 comfortably).
     """
     if _d256_gfx950_fast(problem, arch):
         return 2
@@ -1476,8 +1532,8 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     #     KV loop to a handful of tiles, so the shape is prelude-bound;
     #     halving BLOCK_M halves the per-CTA Q-load prelude and doubles the
     #     CTA count for better latency hiding. Paired with T=block_size
-    #     (see _select_2d_tile_size) this takes SW from 0.67x to ~1.04x vs
-    #     Triton-2d (bit-exact).
+    #     (see _select_2d_tile_size) this takes SW from well behind Triton-2d
+    #     to about level with it (bit-exact).
     # Small/medium gfx942 prefill light narrow path: nw=1 for MHA, nw=2 for GQA
     # (loser_sweep.py graph-timed winners). Must precede the D64/L4 rules below,
     # which target the heavy flash/ring geometry.
@@ -1493,11 +1549,11 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     if _enable_gfx942_l4(problem, arch):
         return _select_gfx942_flash_num_warps(problem, arch)
     # gfx942 full-causal sink prefill: nw2 (with mw16/T32/register_pv) beats the
-    # nw4 D64 oracle up to 1.46x.
+    # nw4 D64 oracle.
     if _enable_gfx942_sink_prefill_tuned(problem, arch):
         return 2
     # gfx942 D64 oracle.
-    #   * prefill: num_warps=4 (BLOCK_M=128) + mw=32, four waves fit the MI300X
+    #   * prefill: num_warps=4 (BLOCK_M=128) + mw=32, four waves fit the gfx942
     #     64 KB LDS budget and match the direct gfx942 harness.
     #   * decode (max_seqlen_q == 1, bf16): num_warps=1. Decode is memory-bound;
     #     nw=1 (BLOCK_M=32, T=2*block_size) measured markedly faster than nw=4
@@ -1531,9 +1587,9 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         # (gfx950, no-SW), same-session vs flash:
         #   * d128 (BLOCK_M = 32 * nw): S<=1024 -> nw=2 (nw=1 is occupancy-
         #     starved on the tiny single-seq grid; nw=2 with V-double-buffer
-        #     OFF = 1.30x flash vs nw=1's 0.89x). S>=2048 -> nw=4 (more
-        #     resident waves hide the long-KV-loop latency; nw=4 wpe=2 is +9%
-        #     over nw=2 and lifts S=4096 from 0.81 to 0.885x).
+        #     OFF is ahead of flash where nw=1 is behind it). S>=2048 -> nw=4
+        #     (more resident waves hide the long-KV-loop latency; nw=4 wpe=2 is
+        #     faster than nw=2 and narrows the gap to flash at S=4096).
         #   * d64: nw=4 paired with T=128 (the wider tile + 4 warps was the
         #     winner for both MHA and GQA-8 d64 S2048).
         #
@@ -1541,7 +1597,8 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         # -> 2 WG/CU) REQUIRES num_warps=2 for ALL seqlens. The prior nw=4-at-
         # S>=2048 choice combined with T=block_size is occupancy-WORSE
         # (nw=4 + T=32 -> 56 KB LDS -> back to 1 WG/CU); the measured 2-WG/CU
-        # crossing (S=2048 1.06x, S=4096 1.02x flash) only holds at nw=2 + T=32
+        # crossing (ahead of flash at S=2048 and S=4096) only holds at
+        # nw=2 + T=32
         # (V+A=173, LDS=24 KB). So when the small-tile cohort is active, force
         # nw=2 here, overriding the S>=2048 -> nw=4 rule. When the small-tile
         # gate is OFF this branch is byte-for-byte the prior behavior.
@@ -1578,9 +1635,9 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     # is much higher than necessary because (a) q<=128 had NW=2 which
     # over-allocated LDS/VGPR for a tiny grid, and (b) q>256 num_seqs<=1
     # kept NW=2 which left perf on the table on long single-seq prefill.
-    # Measured (``/tmp/bench_prefill_sweep2.py``, MI355X bf16 hd64):
-    #   q=128:   NW=1 best  (28.7µs vs 37µs default)
-    #   q=256:   NW=2 best  (32µs vs 43µs default)
+    # Measured (``/tmp/bench_prefill_sweep2.py``, gfx950 bf16 hd64):
+    #   q=128:   NW=1 best  (faster than the default)
+    #   q=256:   NW=2 best  (faster than the default)
     #   q>=512:  NW=2 (mw=16) or NW=4 (mw=32) best
     if (
         problem.head_size == 64
@@ -1606,9 +1663,9 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     elif problem.num_seqs <= 1:
         # Long prefill with num_seqs <= 1: the production-shape sweep
         # (an out-of-tree ``prefill_n_sweep.log``) shows
-        # nw=2 beats nw=4 by 3-5% at n=1 (fewer CTAs hurt under-saturated
+        # nw=2 beats nw=4 slightly at n=1 (fewer CTAs hurt under-saturated
         # GPU at single-seq). The crossover happens at n=2 where nw=4
-        # takes over (4-16% faster than nw=2 from n=2 up to bench-cap n=16).
+        # takes over (faster than nw=2 from n=2 up to bench-cap n=16).
         # Single-seq prefill is the only production regime where nw=2 wins.
         target = 2
     elif (
@@ -1622,12 +1679,11 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         # The perf_attn2d_sweep (B2 H8 d64 fp16, gfx950) measured the plain
         # ``fallback`` geometry at both num_warps and nw=2 (BLOCK_M=32) wins
         # at the short and long ends, nw=4 (BLOCK_M=64) only in the middle:
-        #   s512 : nw2 72.1 vs nw4 67.7  -> nw2  (+6%, more CTAs fill the
-        #          small grid)
-        #   s1024: nw2 130  vs nw4 148   -> nw4  (mid grid already saturates;
-        #          BLOCK_M=64 halves dispatch overhead)
-        #   s2048: nw2 272  vs nw4 219   -> nw2  (+25%, the long KV loop wants
-        #          the doubled CTA count for latency hiding)
+        #   s512 : nw2 faster  (more CTAs fill the small grid)
+        #   s1024: nw4 faster  (mid grid already saturates; BLOCK_M=64 halves
+        #          dispatch overhead)
+        #   s2048: nw2 clearly faster  (the long KV loop wants the doubled CTA
+        #          count for latency hiding)
         # Encode that U-shape: nw=2 at the short (<=512) and long (>=1536)
         # ends, nw=4 in the middle. Verified via direct-launch (no harness
         # overhead) on gfx950.
@@ -1639,7 +1695,7 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         # Round-1 cluster-A sweep
         # (an out-of-tree ``cluster_a_sweep.md``)
         # showed ``nw=4 mw=16 T=2*BS`` beats ``nw=2`` on 14 of 17 long-prefill
-        # bf16 targets by 1.04-1.87× (no regressions). Resource analysis
+        # bf16 targets (no regressions). Resource analysis
         # (``resources.json``): nw=4 keeps WGs/CU at 4 (vs default 5), VGPR
         # at 121-126 (no spills), LDS at 36 KB (fits 4 WG/CU comfortably);
         # BLOCK_M=64 (BLOCK_Q=8) cuts the q-block CTA count in half vs
@@ -1729,8 +1785,8 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
 
     On the hot path (every launch) we just need a hashable tuple to
     look up the cached launcher. Building a full ``UnifiedAttention2DTiledSpec``
-    dataclass (17 fields, frozen=True validation) adds ~3µs per launch
-    which is material on decode kernels (~20µs). The spec is only built
+    dataclass (17 fields, frozen=True validation) adds a host cost per launch
+    that is material next to a short decode kernel. The spec is only built
     on cache miss (first launch per shape) inside ``_get_2d_launcher``.
 
     Note: this MUST match the spec-derived key. The key carries static problem
@@ -1914,8 +1970,8 @@ def _select_2d_waves_per_eu(
     We match that: it gives the LLVM backend more VGPR headroom per wave
     (less risk of spill to scratch / LDS) while still meeting the
     occupancy targets (the double-buffered K/V kernel runs at 2-3 WGs/CU
-    on MI355X depending on shape; pushing for wpe=3 was a marginal
-    +5% on isolated workloads but no consistent gain over the full
+    on gfx950 depending on shape; pushing for wpe=3 was a marginal
+    gain on isolated workloads but no consistent gain over the full
     workload spectrum once we A/B'd it against Triton's choice).
 
     If the problem itself pinned ``waves_per_eu`` (via the public
@@ -1944,13 +2000,13 @@ def _select_2d_waves_per_eu(
     # bf16 path. ``waves_per_eu=3`` reduces the VGPR-per-wave budget so
     # the compiler can schedule more concurrent waves on the same SIMD
     # to hide the extra VALU. Sweep on ``n=16 q=1024 k=4096 fp8 no-sw``
-    # (the dominant trace bucket): wpe=2 → 4383us, wpe=3 → 3531us = 1.24×
-    # win, measured via /tmp/sweep_long_prefill.py. For SHORT prefill /
+    # (the dominant trace bucket): wpe=3 is clearly faster than wpe=2.
+    # For SHORT prefill /
     # decode the VALU pressure is already low so wpe=2 stays better.
     if problem.use_fp8 and problem.max_seqlen_q > 256 and problem.num_seqs >= 2:
         return 3
-    # gfx950 full-causal sink prefill: wpe=3 is a consistent 1.07-1.15x at
-    # Sq>=1024 over the shipped wpe=2 (same nw4/mw16/T64 geometry). This cohort
+    # gfx950 full-causal sink prefill: wpe=3 is consistently faster at
+    # Sq>=1024 than the shipped wpe=2 (same nw4/mw16/T64 geometry). This cohort
     # was not isolable in the general wpe sweeps above (sinks were unbuildable
     # until recently); the win is sink-specific and reproduced across runs.
     if _enable_gfx950_sink_prefill_wpe3(problem, arch):
@@ -2000,13 +2056,13 @@ def _enable_fp8_mfma_qk(
 
     The path is bit-identical to the sync-dequant default. The win
     pattern from the production trace:
-      - decode / short prefill: wins 10-55% (loader LDS writes are the
+      - decode / short prefill: wins (loader LDS writes are the
         bottleneck; we save them by storing K as fp8 in LDS).
       - long prefill (many KV iters * many MFMAs), no-SW *and* SW: loses
-        ~10% (per-MFMA in-register dequant accumulates faster than the
-        loader LDS writes we replaced). Measured on the AmirFix fp8 SW
-        prefill cohort (q~8000, k~10000, SW=128): fp8qk=True 0.60x vs
-        sync-dequant 0.67x -- so prefill stays on the sync path.
+        (per-MFMA in-register dequant accumulates faster than the
+        loader LDS writes we replaced). Measured on an fp8 SW prefill
+        cohort (q~8000, k~10000, SW=128): fp8qk=True is slower than
+        sync-dequant -- so prefill stays on the sync path.
     Gate on (sliding-window OR ``max_seqlen_k <= 16 * T``) AND a small
     ``max_seqlen_q`` (decode / short prefill), plus the loader fitness
     check.
@@ -2037,17 +2093,17 @@ def _enable_single_batch_combo(problem: UnifiedAttentionProblem, arch: str) -> b
     The combinatorial autotuner proved
     that for SINGLE-BATCH (num_seqs == 1) long prefill the production
     selector was routing d128 and d64 to the legacy 16x16x32 path, which is
-    ~1.5-2.7x SLOWER than the full 32x32 transposed "combo" and the combo is
+    much SLOWER than the full 32x32 transposed "combo" and the combo is
     correctness-equal (winner ``max_abs`` == flash's on every shape; bf16 +
     fp16; S in {1024,2048,4096}).
 
     The old ``_enable_transposed_qk_32x32`` / ``_select_2d_block_m_per_warp``
     gates only picked mw=32 for ``num_seqs >= 2`` (the docstrings justified
-    that with a measurement of the PLAIN transposed path at 0.74-0.85x
+    that with a measurement of the PLAIN transposed path as
     slower at num_seqs == 1). That measurement was of the bare transposed
     path -- the FULL combo (scalar-state + mask-once + mask-limit +
     skip-legacy-qreg + half-local-PV, plus a V prefetch schedule) was never
-    built for num_seqs == 1, and it is 1.5-2.7x FASTER, not slower. So the
+    built for num_seqs == 1, and it is much FASTER, not slower. So the
     num_seqs >= 2 restriction was stale for the full combo.
 
     Cohort (matches the autotuner's proven-winner shapes):
@@ -2111,9 +2167,10 @@ def _enable_v_double_buffer(problem: UnifiedAttentionProblem, arch: str) -> bool
     validator allows it on the bf16/fp16 no-FP8 combo.
 
     **d128: V double-buffer is a NET DRAG and is OFF.** The joint num_warps x
-    schedule sweep found that on d128 removing the prefetch goes 0.89 -> 1.08x
-    even at nw=1, and the actual win path is nw=2 with NO V prefetch = 1.30x
-    flash (the earlier ~6-8% "win" measured the prefetch against an already
+    schedule sweep found that on d128 removing the prefetch moves it from
+    behind flash to ahead of it even at nw=1, and the actual win path is nw=2
+    with NO V prefetch, further ahead of flash (the earlier small "win"
+    measured the prefetch against an already
     occupancy-starved nw=1 baseline). Turning vdbuf off for d128 also
     auto-disables the lever-3 ``use_sched_barrier`` (it gates on this
     predicate), which was only patching the symptom of the unwanted prefetch.
@@ -2149,12 +2206,12 @@ def _enable_sched_barrier(problem: UnifiedAttentionProblem, arch: str) -> bool:
     QK MFMAs packed instead of interleaving the next-tile ``buffer_load_lds``
     into the MFMA window. Bit-identical numerics (pure scheduler hint).
 
-    Same-session A/B on MI355X (gfx950, LLVM backend):
-      * SINGLE-BATCH d128 S<=1024 (num_warps==1 + V-double-buffer): +35.6-36.0%
-        on bf16 AND fp16 (0.152 -> 0.112 ms) -> DSL/flash ~0.67x -> ~0.92x. The
-        lone resident wave cannot hide the prefetch-in-MFMA-window cost, so
-        packing the MFMAs is the dominant lever. ON.
-      * num_warps>=2 d128 (S>=2048): REGRESSES 2.5-4.6% (more ILP, the fence
+    Same-session A/B on gfx950 (LLVM backend):
+      * SINGLE-BATCH d128 S<=1024 (num_warps==1 + V-double-buffer): markedly
+        faster on bf16 AND fp16, closing most of the gap to flash. The lone
+        resident wave cannot hide the prefetch-in-MFMA-window cost, so packing
+        the MFMAs is the dominant lever. ON.
+      * num_warps>=2 d128 (S>=2048): REGRESSES slightly (more ILP, the fence
         over-constrains the scheduler) -> OFF.
 
     Scoped to exactly the V-double-buffer cohort (single-batch combo,
@@ -2176,11 +2233,11 @@ def _enable_early_v_schedule(problem: UnifiedAttentionProblem, arch: str) -> boo
     issues the V load earlier in the iteration so the long KV loop overlaps the
     V DMA with the QK MFMA + softmax window. Bit-identical to the no-flag path.
 
-    Scoped to d64-LONG by same-session ablation (MI355X gfx950 LLVM):
-      * d64 GQA-8 S2048: T128 + early-V 104.3us is the best (vs T128 none
-        108.1, T64 none 112.2) -> ON for d64 long.
-      * d128 S2048/S4096: early-V REGRESSES (e.g. fp16 S2048 187us vs none
-        143us) -> OFF; d128 long gets no V schedule flag.
+    Scoped to d64-LONG by same-session ablation (gfx950 LLVM):
+      * d64 GQA-8 S2048: T128 + early-V is the best (ahead of T128 and T64
+        without it) -> ON for d64 long.
+      * d128 S2048/S4096: early-V REGRESSES (e.g. fp16 S2048, clearly slower
+        than without it) -> OFF; d128 long gets no V schedule flag.
     """
     if not _enable_single_batch_combo(problem, arch):
         return False
@@ -2197,12 +2254,12 @@ def _enable_mfma_32x32(problem: UnifiedAttentionProblem, arch: str) -> bool:
     ``use_transposed_qk_32x32=True``) has been parity-validated against the
     default 16x16x32 path across 17 representative shapes (bf16 long /
     short prefill, multi-batch, sliding-window, GQA, hd64/128/256,
-    decode). Measured speedup vs default (MI355X, bf16):
+    decode). Measured against default (gfx950, bf16):
 
-      * multi-batch prefill (num_seqs >= 2, max_seqlen_q >= 256):
-        1.21-1.48x on hd64, 1.28-1.39x on hd128
-      * single-batch long prefill (num_seqs == 1): 0.74-0.85x (slower)
-      * decode / very short prefill: ~tie
+      * multi-batch prefill (num_seqs >= 2, max_seqlen_q >= 256): faster on
+        hd64 and hd128
+      * single-batch long prefill (num_seqs == 1): slower
+      * decode / very short prefill: about the same
 
     The win pattern is driven by the softmax: the transposed layout
     reduces K-reduce work from 5 stages of intra-32-lane butterfly to a
@@ -2233,10 +2290,10 @@ def _enable_transposed_qk_32x32(problem: UnifiedAttentionProblem, arch: str) -> 
     dataclass.
 
     **Single-batch (num_seqs == 1) update:** the combinatorial
-    autotuner proved the FULL combo is 1.5-2.7x FASTER than the legacy
+    autotuner proved the FULL combo is much FASTER than the legacy
     16x16x32 path for single-batch d128/d64 long prefill (and
     correctness-equal). The old gate refused num_seqs == 1 based on a
-    measurement of the bare transposed path (0.74-0.85x); that was stale for
+    measurement of the bare transposed path (slower); that was stale for
     the full combo, so ``_enable_single_batch_combo`` now short-circuits to
     True here for that cohort.
 
@@ -2307,7 +2364,7 @@ def _enable_gfx942_small_q_narrow(problem: UnifiedAttentionProblem, arch: str) -
     contexts (``max_seqlen_q <= 768``) a LIGHT narrow-atom geometry --
     16x16x16, ``num_warps`` 1 (MHA) / 2 (GQA), ``block_m_per_warp=16``, T=64 --
     beats both the sliced-K ring AND Torch on every D64/D128 fp16+bf16 shape
-    (e.g. D64 S64 0.37x, D128 GQA S512 0.74x). The ring's prelude (256 threads,
+    (e.g. D64 S64, D128 GQA S512). The ring's prelude (256 threads,
     3-slot K staging, Q-direct, mask-limit, mw=32) is pure overhead when the KV
     loop is only 1-2 tiles; it only amortises for long context, where it stays
     the default. Decode (q==1) routes to the 3D path, so it is excluded here.
@@ -2330,7 +2387,7 @@ def _enable_gfx942_sink_prefill_tuned(
 ) -> bool:
     """gfx942 full-causal bf16 attention-sink prefill -> nw2/mw16/T32 + register_pv.
 
-    GPU-verified up to 1.46x over the shipped nw4/mw32 config, bit-exact
+    GPU-verified faster than the shipped nw4/mw32 config, bit-exact
     (max_abs=0), holding under batch. Full-causal only: register_pv is full-mask
     (v1 rejects sliding_window), and SWA gains are a wash at long context. Decode
     (q==1) routes to the 3D path, so it is excluded here.
@@ -2356,8 +2413,8 @@ def _enable_gfx950_sink_prefill_wpe3(
     """gfx950 full-causal bf16/fp16 attention-sink prefill -> waves_per_eu=3.
 
     Same-run A/B on gfx950 vs the shipped nw4/mw16/T64 config (waves_per_eu is
-    the only difference): 1.07x @ S1024, 1.11x @ S2048, 1.15x @ S4096, reproduced
-    across two runs. waves_per_eu is a pure AMDGPU occupancy hint (kernel
+    the only difference): faster at S1024, S2048 and S4096, more so at longer
+    sequences, reproduced across two runs. waves_per_eu is a pure AMDGPU occupancy hint (kernel
     attribute only, no compute change), so output is bit-identical. Full-causal
     only: SWA showed inconsistent run-to-run results at long context. Decode
     (q==1) routes to the 3D path, so it is excluded here.
@@ -2382,8 +2439,8 @@ def _enable_gfx942_fp16_flash(problem: UnifiedAttentionProblem, arch: str) -> bo
 
     The baseline L4 geometry is transposed-x8 + K single-buffer (WG=64). The
     production provider defaults D128 to wide4 (WG=256). D64 uses the same
-    gfx942-legal 32x32x8 atom plus cfvst stack; measured on MI300X it improves
-    S2048 D64 from ~142 TFLOPS to ~199 TFLOPS with identical correctness.
+    gfx942-legal 32x32x8 atom plus cfvst stack; measured on gfx942 it is
+    clearly faster at S2048 D64 with identical correctness.
     """
     return (
         arch == "gfx942"
@@ -2468,14 +2525,13 @@ def _gfx942_bf16_wide_use_cfvst(problem: UnifiedAttentionProblem) -> bool:
     transpose works on raw i32 words, and the K=8 32x32x8 atom is gfx942-legal
     for bf16), so it ports unchanged to bf16.
 
-    MEASURED (MI300X, graph, same-session steady-state, 3% median over 6 runs):
-    cfvst is a small consistent WIN on D64 (S1024 ~0.106->0.104ms, S2048
-    ~0.309->0.301ms, S4096 ~1.027->0.997ms = ~3% each). On D128 cfvst-only
-    cannot fit the nw=4/BLOCK_M=128 geometry within the 64 KB LDS cap (it needs
-    the sliced-K ring to fit, and the ring's per-slice sync overhead is NOT
-    amortised by the bf16 K=8 atom on this path -- it regressed every config
-    that compiled), so D128 stays on the naive-V wide geometry. So cfvst is
-    enabled for D64 prefill only.
+    Measured (gfx942, graph, same-session steady state, median of several
+    runs): cfvst is a small consistent win on D64 at S1024, S2048 and S4096.
+    On D128 cfvst-only cannot fit the nw=4/BLOCK_M=128 geometry within the
+    64 KB LDS cap (it needs the sliced-K ring to fit, and the ring's per-slice
+    sync overhead is NOT amortised by the bf16 K=8 atom on this path -- it
+    regressed every config that compiled), so D128 stays on the naive-V wide
+    geometry. So cfvst is enabled for D64 prefill only.
 
     OPT-IN: only fires under HIPDNN_GFX942_BF16_WIDE (the caller already gated
     that). HIPDNN_GFX942_BF16_CFVST=0 forces the legacy naive-V feed for A/B.
@@ -2509,9 +2565,9 @@ def _gfx942_bf16_wide_geometry(
         # prefill campaign; ex-T2). At T=32 (BLOCK_M = nw*32 = 64) the K_lds
         # DOUBLE buffer is 2*32*128*2 = 16 KB + V 8 KB = 24 KB -> still 2 WG/CU,
         # so restore the K double-buffer (single_k=False) instead of the T=64
-        # K-single-buffer. Same-session MEASURED on MI300X (gfx942): xflash vs
-        # torch FLASH 0.24->0.57-0.65 (~2.3-2.4x the shipped T=64 single-K
-        # baseline) on bf16 D128 S1024/S2048/S4096, occupancy unchanged at
+        # K-single-buffer. Same-session MEASURED on gfx942: xflash is markedly
+        # faster than the shipped T=64 single-K baseline (and closer to torch
+        # FLASH) on bf16 D128 S1024/S2048/S4096, occupancy unchanged at
         # 2 WG/CU (the win is K-double-buffer prefetch overlap, not occupancy --
         # matches the CK Tile ground truth that D128 is already 2 WG/CU and the
         # gap is inner-loop scheduling). Default-ON for the bf16 D128 prefill
@@ -2598,7 +2654,7 @@ def _select_gfx942_flash_num_warps(problem: UnifiedAttentionProblem, arch: str) 
       * bf16 without the ring: the legacy bf16-wide geometry (nw=2, or the
         smalltile double-K nw).
     D64 and D128 prefill share the wide (num_warps=4) sliced-K ring path (the ring
-    superseded the prior D64 nw2/single-buffer config: 13-17% faster, beats Torch
+    superseded the prior D64 nw2/single-buffer config: faster, beats Torch
     at S2048). See _enable_gfx942_flash_k_sliced_ring.
     """
     # D128 sliding-window prefill runs non-ring; at nw=4 the wide
@@ -2682,7 +2738,7 @@ def _enable_gfx942_flash_k_sliced_ring(
     # The sliced-K ring stages K in k_slice_hd-wide slices, so
     # k_groups = HD/k_slice_hd and the width is routed per head size (see
     # _select_gfx942_flash_k_slice_hd). D64 is correctness-verified: measured
-    # T=64+ring+cfvst+mask-limit (nw4) is 13-17% faster than the prior D64 best
+    # T=64+ring+cfvst+mask-limit (nw4) is faster than the prior D64 best
     # (beats Torch at S2048, ~parity elsewhere). That measurement was taken at the
     # 32-wide slice (k_groups=2); D64 now routes to 16 (k_groups=4), which was
     # re-verified bitwise-identical on device.
@@ -2698,7 +2754,8 @@ def _enable_gfx942_flash_k_sliced_ring(
     #     path, so bf16 keeps non-ring. (The faster T=32 ring needs block_size=32,
     #     which production never sends for D128 -- latent, not shipped.)
     #   * fp16 D128 -> depth-2 ring (ring_depth=2): correct at magnitude and the
-    #     measured best fp16 D128 prefill path (~0.72-1.05x AOTriton flash).
+    #     measured best fp16 D128 prefill path (from behind AOTriton flash to
+    #     about level with it, by shape).
     if arch == "gfx942" and problem.head_size == 128:
         # D128 sliding-window prefill now routes to the 4-warp kernel
         # (build_gfx942_4warp_gqa via _d128_gfx942_swa_fast / _get_2d_launcher),
@@ -2823,8 +2880,8 @@ def _enable_transposed_half_local_pv(
     When the transposed 32x32 kernel is selected, ``use_transposed_half_local_pv``
     rewrites the PV phase so each 32-lane half consumes only P rows it owns,
     avoiding the cross-half ``lane^32`` P fetches. Measured on Qwen3-30B-A3B
-    prefill (bf16 hd64, num_seqs=1, q=2048): 125µs → 101µs = 1.24× win on top
-    of plain mfma_32x32 (``/tmp/bench_prefill_min32.py``).
+    prefill (bf16 hd64, num_seqs=1, q=2048): a clear win on top of plain
+    mfma_32x32.
 
     This is bit-identical to the without-flag path; it is a pure VALU schedule
     rewrite. The existing prod heuristic never enabled it because the original
@@ -2910,7 +2967,8 @@ def _enable_combo_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:
     # dtype (bf16/fp16) into K_lds/V_lds (k_scale folded in) -- exactly what the
     # 32x32 combo reads. ``_enable_fp8_mfma_qk`` is forced off for the combo so the
     # in-LDS-fp8 mode (incompatible with the working-dtype 32x32 reads) never fires.
-    # This takes the fp8 prefill cohort from ~0.5x to ~0.9x vs Triton-2d.
+    # This takes the fp8 prefill cohort from far behind Triton-2d to close to
+    # it.
     if problem.head_size != 64 or problem.block_size != 32:
         return False
     if problem.num_queries_per_kv != 8:
@@ -2920,8 +2978,8 @@ def _enable_combo_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:
     # (Historically the half-local-PV transpose regressed on the very-high
     # num-seqs sliding-window tail, so it was handed back to the plain path
     # at num_seqs >= 450. With waves_per_eu=3 unlocking the 4th WG/CU the
-    # combo now wins across the whole SW range -- measured +22% over the
-    # plain fallback at num_seqs=464 -- so the cutoff is removed.)
+    # combo now wins across the whole SW range -- measured clearly faster than
+    # the plain fallback at num_seqs=464 -- so the cutoff is removed.)
     return True
 
 
@@ -2940,8 +2998,8 @@ def _enable_transposed_subflags(problem: UnifiedAttentionProblem, arch: str) -> 
       * single-batch (num_seqs == 1) d128/d64 prefill (``_enable_single_batch_combo``);
       * the multi-batch (num_seqs >= 2) transposed d128/d64 prefill path -- the
         prod selector enabled mw=32 + transposed + half-local-PV there but
-        LEFT the sub-flags on the table (the autotuner's ~1.19x multi-batch
-        miss); they are correctness-equal and strictly faster.
+        LEFT the sub-flags on the table (the autotuner's multi-batch miss);
+        they are correctness-equal and strictly faster.
 
     So enable them whenever the transposed-32x32 path is on and there is no
     sliding window (the SW combo keeps its own nw2/T32 mask handling).
@@ -3130,7 +3188,6 @@ _I32_KV_FLAT_BYTES = 0x8000_0000
 _I32_ONLY_KV_LOADERS = {
     "use_conflict_free_v": _I32_KV_FLAT_BYTES,  # gfx942 _issue_v_transposed
     "use_v_hbm_direct": _I32_KV_FLAT_BYTES,  # gfx942 _v_hbm_elem
-    "use_k_hbm_direct": _I32_KV_BUFFER_BYTES,  # gfx942 _read_k8_mfma_operand
     # _issue_v_fp8_mfma_async is a buffer load, _issue_v_fp8_mfma_stripe a flat
     # one (gfx942 and gfx950); the tighter limit covers both.
     "use_fp8_mfma_pv": _I32_KV_BUFFER_BYTES,
@@ -3452,18 +3509,17 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
     warp processes 32 query rows instead of 16. This doubles per-CTA
     work and halves the CTA count.
 
-    Empirical sweep on the bench-harness slowest shapes (see
-    ``/tmp/sweep_long_prefill.py`` results):
+    Empirical sweep on the bench-harness slowest shapes:
 
       - **fp8 long-prefill**, ``n=16 q=1024 k=4096 no-sw``: ``mw=32 T=64``
-        beats ``mw=16 T=64`` by 6% (4669us → 4383us). The sync FP8
+        beats ``mw=16 T=64``. The sync FP8
         dequant cost per CTA stays roughly constant when M doubles
         because the dequant cost is per-K-byte not per-M-row, so
         halving the CTA count cleanly halves the total dequant cost.
-        Production sweep on n=4: 1.08-1.32× wins.
+        Production sweep on n=4: wins.
 
       - **bf16 long-prefill no-sw**, ``n=16 q=1000 k=1050``: ``mw=32 T=64``
-        beats ``mw=16 T=64`` by 6% (712us → 668us). The per-CTA
+        beats ``mw=16 T=64``. The per-CTA
         prelude amortisation (binary search for seq_idx, Q gather,
         Acc zero, sinks load) cleanly halves with the CTA count, and
         the per-iter MFMA + LDS-staging overhead doubles but stays
@@ -3471,7 +3527,7 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
 
       - **bf16 long-prefill SW**, ``n=16 q=1000 k=1050 sw=128``:
         the broad sweep revised the earlier local result: correctness-
-        clean best is ``mw=16 T=64 hipcc`` at ~257us. ``mw=32`` and
+        clean best is ``mw=16 T=64 hipcc``. ``mw=32`` and
         T=32 do not beat it consistently, and several hipcc T=32
         combinations are numerically wrong. Keep bf16 SW on mw=16.
 
@@ -3501,12 +3557,12 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
     #   * the fp8 path (amortises the per-K-byte dequant over 2x the rows).
     # Picking mw=32 with plain 16x16 atoms (no transpose, no fp8) was a
     # latent trap: it doubled BLOCK_M without the atom benefit and ran
-    # ~1.4x slower than mw=16 on the sinks trace family. ``select_path``
+    # slower than mw=16 on the sinks trace family. ``select_path``
     # has already routed decode-class shapes to 3D before we get here.
-    # gfx942 (CDNA3 / MI300X) head_size=64: the oracle is always mw=32 with a
+    # gfx942 (CDNA3) head_size=64: the oracle is always mw=32 with a
     # 1x tile (tile_size == block_size) on the plain 16x16 atom path. gfx942 is
     # LDS-bound at one CTA/CU on the 64 KB part, so the mw=32 + 2x-tile combo is
-    # rejected while the 1x-tile mw=32 combo fits, yielding 1.7-2.0x over mw=16.
+    # rejected while the 1x-tile mw=32 combo fits, and is faster than mw=16.
     # Arch-gated so the gfx950 selection below is byte-identical (gfx950 never
     # enters this branch). The C++ SdpaCandidateSelector is the shipping +
     # measured path on gfx942; this mirrors it for DSL-side consistency.
@@ -3531,9 +3587,9 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
     # Qwen3-30B-A3B prefill specialization (bf16, hd64, BS=16, num_seqs=1,
     # num_queries_per_kv>=4). Long single-seq prefill is the dominant
     # bucket for chunked-prefill production traces with one decode-class
-    # request at a time. Measured at ``/tmp/bench_prefill_sweep2.py``:
-    # mw=32 with NW=4 + transposed-32x32 + half_local_pv beats the default
-    # mw=16 by 1.5-1.8× at q in {1024, 2048}. Below q=1024 the per-CTA
+    # request at a time. Measured: mw=32 with NW=4 + transposed-32x32 +
+    # half_local_pv clearly beats the default mw=16 at q in {1024, 2048}.
+    # Below q=1024 the per-CTA
     # prelude is small enough that mw=16 wins.
     if (
         problem.head_size == 64
@@ -3629,13 +3685,13 @@ def _num_segments(problem: UnifiedAttentionProblem, arch: str) -> int:
                 if problem.head_size != 256:
                     return min(segments, 64)
             elif problem.head_size == 128 and problem.max_seqlen_k < 32768:
-                # D128 moderate kv: 128-way over-splits (down to 0.50x); clamp to
+                # D128 moderate kv: 128-way over-splits (much slower); clamp to
                 # the per-shape pre-bump split (num_2d=8 -> 64, num_2d=16 -> 32).
                 # Covers all kv<32768 (incl. non-power-of-2 runtime lengths); only
                 # kv>=32768 is left uncapped, where 128-way is measured to win.
                 return min(segments, pre_bump)
             # D128 kv>=32768, D64 (any kv), D256: uncapped -- finer split measured
-            # to win (405b kv32768 1.18x, decode D64 1.26x).
+            # to win (405b kv32768, decode D64).
         else:
             # q>1 PREFILL / SPEC-DECODE / MTP: the same bump inflates segments here
             # (spec-decode q=2-8, small batch route 3D with num_2d small). This path
@@ -4341,7 +4397,7 @@ def _window_key(problem: UnifiedAttentionProblem, arch: str, path: str):
     return problem.sliding_window
 
 
-def _runtime_kernarg_values(problem: UnifiedAttentionProblem) -> dict:
+def runtime_kernarg_values(problem: UnifiedAttentionProblem) -> dict[str, int]:
     """Every runtime shape kernarg a tiled body can declare. The launcher packs
     only the ones its signature names."""
     return {
@@ -4351,14 +4407,14 @@ def _runtime_kernarg_values(problem: UnifiedAttentionProblem) -> dict:
     }
 
 
-def _tiled_2d_signature(
+def tiled_2d_signature(
     arch: str,
     dtype: str,
     *,
-    kv_dtype: Optional[str] = None,
+    kv_dtype: str | None = None,
     include_additive_bias: bool = False,
     emit_lse: bool = False,
-):
+) -> list[dict]:
     """Launch signature of the tiled 2D kernels built for ``arch``."""
     spec_cls, _, _ = _tiled_2d_impl(arch)
     return _attn_signature(
@@ -4372,15 +4428,15 @@ def _tiled_2d_signature(
     )
 
 
-def _tiled_3d_signatures(
+def tiled_3d_signatures(
     arch: str,
     dtype: str,
     *,
-    kv_dtype: Optional[str] = None,
+    kv_dtype: str | None = None,
     strided_kv: bool = False,
     include_additive_bias: bool = False,
     emit_lse: bool = False,
-):
+) -> tuple[list[dict], list[dict]]:
     """Launch signatures of the tiled 3D segment and reduce kernels for ``arch``."""
     segment_cls, reduce_cls, _, _, _ = _tiled_3d_impl(arch)
     segment = _3d_signature(
@@ -4428,7 +4484,7 @@ def _3d_signature(
         .scalar("softcap", "f32")
         .scalar("num_seqs", "i32")
         .scalar("block_table_stride", "i32")
-        .scalar("qq_bias_stride_0", "i32")
+        .scalar("qq_bias_stride0", "i32")
     )
     for name in runtime_fields:
         sb.scalar(name, "i32")
@@ -4504,7 +4560,7 @@ def _attn_signature(
     if include_bt_stride:
         sb.scalar("block_table_stride", "i32")
     if include_qq_bias_stride:
-        sb.scalar("qq_bias_stride_0", "i32")
+        sb.scalar("qq_bias_stride0", "i32")
     for name in runtime_fields:
         sb.scalar(name, "i32")
     # Appended last, matching the kernel's conditional param declarations:
@@ -4572,12 +4628,12 @@ def _attn_values(
         "out_scale": float(out_scale),
         "softcap": float(softcap),
         "num_seqs": int(problem.num_seqs),
-        **_runtime_kernarg_values(problem),
+        **runtime_kernarg_values(problem),
     }
     if include_bt_stride:
         vals["block_table_stride"] = int(bt_stride)
     if include_qq_bias_stride:
-        vals["qq_bias_stride_0"] = int(qq_bias_stride_0)
+        vals["qq_bias_stride0"] = int(qq_bias_stride_0)
     if include_additive_bias_strides:
         vals["additive_bias_batch_stride"] = int(additive_bias_batch_stride)
         vals["additive_bias_head_stride"] = int(additive_bias_head_stride)
@@ -4626,15 +4682,13 @@ class Attention3DExecution:
         Caller-owned outer graphs and their capture streams require caller cleanup.
         Do not close concurrently with an outer capture using these bindings.
         """
-        import torch
-
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("execution is already submitting work")
         try:
             if self._closed:
                 return
             if self._stream is not None:
-                with torch.cuda.device(self._device):
+                with _device_scope(self._device):
                     if _torch_stream_capturing():
                         raise RuntimeError("cannot close execution during capture")
                     wait_stream_and_release(self._stream)
@@ -4666,9 +4720,7 @@ def prepare_unified_attention_torch(**arguments: Any) -> Attention3DExecution:
         run_unified_attention_torch(**arguments, execution=execution)
         if execution._identity is None:
             raise ValueError("prepared execution requires a supported 3D path")
-        import torch
-
-        with torch.cuda.device(execution._device):
+        with _device_scope(execution._device):
             wait_stream_and_release(execution._stream)
         execution._arguments = dict(arguments)
         return execution
@@ -4679,13 +4731,11 @@ def prepare_unified_attention_torch(**arguments: Any) -> Attention3DExecution:
 
 def clear_attention_3d_graph_cache() -> None:
     """Drain internal graph streams before releasing their captured resources."""
-    import torch
-
     with _3D_GRAPH_LOCK:
         if _torch_stream_capturing():
             raise RuntimeError("cannot clear the graph cache during capture")
         for entry in _3D_GRAPHS.values():
-            with torch.cuda.device(entry.device):
+            with _device_scope(entry.device):
                 wait_stream_and_release(entry.stream)
         _3D_GRAPHS.clear()
 
@@ -4699,31 +4749,65 @@ class _Attention3DGraph:
 
 
 def _run_3d_tiled(*, q, stream: int = 0, execution=None, **kwargs):
-    """Keep allocation and complete pair submission on the owner's stream."""
-    import torch
-    from rocke.runtime.torch_interop import resolve_stream
+    """Keep allocation and complete pair submission on the owner's stream.
 
-    # An outer capture owns its active stream. The prepared eager stream is
-    # retained only as geometry identity; captures never use its workspace.
-    if execution is not None and _torch_stream_capturing():
-        stream = int(torch.cuda.current_stream(q.device).cuda_stream)
+    For torch tensors that is a torch stream on Q's device (``stream=0`` picks
+    torch's current one), so torch's allocator sees the scratch's stream. Other
+    arrays launch on the HIP stream ``stream`` as given."""
+    if is_torch_tensor(q):
+        stream = _torch_owner_stream(q, stream, prepared=execution is not None)
     else:
-        stream = resolve_stream(stream, device=q.device)
+        stream = int(stream)
     if execution is not None and not execution._lock.acquire(blocking=False):
         # Reject reentrant/concurrent submission instead of interleaving pairs.
         raise RuntimeError("execution is already submitting work")
     try:
         if execution is not None and execution._closed:
             raise RuntimeError("execution is closed")
-        with torch.cuda.device(q.device), torch.cuda.stream(
-            torch.cuda.ExternalStream(stream, device=q.device)
-        ):
+        with _stream_scope(q, stream):
             return _run_3d_tiled_on_stream(
                 q=q, stream=stream, execution=execution, **kwargs
             )
     finally:
         if execution is not None:
             execution._lock.release()
+
+
+def _torch_owner_stream(q, stream: int, *, prepared: bool) -> int:
+    """The torch stream a launch on torch tensors uses."""
+    import torch
+    from rocke.runtime.torch_interop import resolve_stream
+
+    # An outer capture owns its active stream. The prepared eager stream is
+    # retained only as geometry identity; captures never use its workspace.
+    if prepared and _torch_stream_capturing():
+        return int(torch.cuda.current_stream(q.device).cuda_stream)
+    return resolve_stream(stream, device=q.device)
+
+
+def _stream_scope(q, stream: int):
+    """Make ``stream`` on Q's device torch's current stream for torch tensors, so
+    workspaces torch allocates are ordered on it; nothing for other arrays."""
+    if not is_torch_tensor(q):
+        return nullcontext()
+    import torch
+
+    scope = ExitStack()
+    scope.enter_context(torch.cuda.device(q.device))
+    scope.enter_context(
+        torch.cuda.stream(torch.cuda.ExternalStream(stream, device=q.device))
+    )
+    return scope
+
+
+def _device_scope(device):
+    """Torch's device context for a torch device; nothing for a HIP ordinal (the
+    device of a non-torch array)."""
+    if not is_torch_tensor(device):
+        return nullcontext()
+    import torch
+
+    return torch.cuda.device(device)
 
 
 def _run_3d_tiled_on_stream(
@@ -4833,7 +4917,13 @@ def _run_3d_tiled_on_stream(
             raise ValueError(
                 "execution geometry, layout, device or stream changed; prepare again"
             )
-    if use_graph and _enable_3d_graph_replay(problem, _launch_arch) and not capturing:
+    # Graph replay captures through torch, so it serves torch tensors only.
+    if (
+        use_graph
+        and is_torch_tensor(q)
+        and _enable_3d_graph_replay(problem, _launch_arch)
+        and not capturing
+    ):
         with _3D_GRAPH_LOCK:
             return _run_3d_graph(
                 problem=problem,
@@ -4875,13 +4965,14 @@ def _run_3d_tiled_on_stream(
         tuning_spec=tuning_spec,
         strided_kv=kv_cache_layout is not None,
     )
-    import torch
-
     # External and internal captures own separate graph-private allocation.
     # Eager reuse is safe only under the owner's whole-pair submission lock.
     if execution is None or capturing or execution._workspace is None:
+        from rocke.numeric.storage import element_type_of
+        from rocke.runtime.device_array import device_workspace
+
         workspace = tuple(
-            torch.empty(spec.shape, dtype=spec.dtype, device=spec.device)
+            device_workspace(spec.shape, element_type_of(spec.dtype), like=q)
             for spec in _attention_3d_workspace_specs(problem, num_segments, q.device)
         )
         if execution is not None and not capturing:
@@ -4892,9 +4983,9 @@ def _run_3d_tiled_on_stream(
         capture_refs.extend(workspace)
     segm_output, segm_max, segm_expsum = workspace
     if _launch_arch == "gfx1250":
-        segm_max.fill_(-1e30)
-        segm_expsum.zero_()
-        segm_output.zero_()
+        _fill_workspace(segm_max, -1e30)
+        _fill_workspace(segm_expsum, 0.0)
+        _fill_workspace(segm_output, 0.0)
 
     _require_additive_bias(problem, additive_bias)
     seg_vals = {
@@ -4917,11 +5008,11 @@ def _run_3d_tiled_on_stream(
         "softcap": float(softcap),
         "num_seqs": int(problem.num_seqs),
         "block_table_stride": int(bt_stride),
-        "qq_bias_stride_0": int(qq_bias_stride_0),
+        "qq_bias_stride0": int(qq_bias_stride_0),
         "additive_bias_batch_stride": int(additive_bias_batch_stride),
         "additive_bias_head_stride": int(additive_bias_head_stride),
         "additive_bias_sq_stride": int(additive_bias_sq_stride),
-        **_runtime_kernarg_values(problem),
+        **runtime_kernarg_values(problem),
     }
     if kv_cache_layout is not None:
         seg_vals.update(kv_cache_layout.arguments())
@@ -4931,7 +5022,7 @@ def _run_3d_tiled_on_stream(
         "segm_max_ptr": segm_max,
         "segm_expsum_ptr": segm_expsum,
         "seq_lens_ptr": seqused_k,
-        **_runtime_kernarg_values(problem),
+        **runtime_kernarg_values(problem),
     }
     if problem.emit_lse:
         red_vals["lse_ptr"] = lse
@@ -5311,7 +5402,8 @@ def _recommend_graph_replay(problem: UnifiedAttentionProblem) -> bool:
         dominates; tensors are stable across steps so the captured graph
         replays. (The 3D split-KV decode path uses this.)
       * **short prefill** (``max_seqlen_q <= 768``, the light-narrow regime)
-        -- 1-2 KV tiles, so overhead is a big fraction; graphing wins 3-4x.
+        -- 1-2 KV tiles, so overhead is a big fraction; graphing wins several
+        times over.
 
     **Long prefill** (``q > 768``) is kernel-bound: the overhead is noise and
     its tensors usually differ per call, so graphing would only add recapture
@@ -5380,7 +5472,7 @@ _GRAPH_FALLBACK = object()
 def _cheap_2d_sig(problem) -> Tuple:
     """Cheap shape-signature that determines the 2D kernel in a fixed-env
     process (the kernel is a deterministic function of these problem fields).
-    Lets the graph fast path skip the ~16us supports + cache_key selector work
+    Lets the graph fast path skip the supports + cache_key selector work
     on replay. Env/monkeypatch changes (sweeps) invalidate via ``_2D_GRAPHS``
     being cleared, so the signature need not encode the env knobs."""
     return (
@@ -5472,8 +5564,6 @@ def _run_2d_graphed(
     ok_t, _reason = supports_native_unified_attention_tiled(problem, _launch_arch_2dg)
     if not ok_t:
         return _GRAPH_FALLBACK
-    import torch
-
     key = _tiled_cache_key(problem, _launch_arch_2dg)
     launcher = _get_2d_launcher(problem, key, arch=_launch_arch_2dg)
     meta = _get_2d_launch_meta(problem, key, arch=_launch_arch_2dg)
@@ -5514,6 +5604,10 @@ def _run_2d_graphed(
     # primes the module + produces the correct `out`).
     with no_fence():
         _do()
+    # Only the graph capture below needs torch; the launch and kernel-argument
+    # checks above run without it.
+    import torch
+
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
         with no_fence():
@@ -5538,12 +5632,25 @@ def _run_2d_graphed(
 
 
 def _torch_stream_capturing() -> bool:
+    """Whether torch is capturing a graph on its current stream. Never imports
+    torch: a process that has not imported it has no torch capture to be in."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return False
     try:
-        import torch
-
         return bool(torch.cuda.is_current_stream_capturing())
     except Exception:
         return False
+
+
+def _fill_workspace(workspace, value: float) -> None:
+    """Set every element of a 3D workspace array (see ``device_workspace``)."""
+    if is_torch_tensor(workspace):
+        workspace.fill_(value)
+    else:
+        import numpy as np
+
+        workspace.write(np.full(workspace.shape, value, np.float32))
 
 
 def _attention_3d_workspace_specs(
@@ -5557,18 +5664,14 @@ def _attention_3d_workspace_specs(
     `lse_acc_ptr` + `o_acc_ptr` sizing in
     `example/ck_tile/01_fmha/fmha_fwd_runner.hpp`: all scratch shapes
     are derived from the problem up front and passed to the segment and reduce
-    kernels by pointer. The launcher allocates them per invocation; captured
-    allocations use Torch's graph-private pool.
+    kernels by pointer. The launcher allocates them per invocation, of the
+    caller's array kind (``device_workspace``); captured torch allocations use
+    torch's graph-private pool. The dtype is numpy's, so byte accounting needs
+    no torch.
     """
-    try:
-        import torch
+    import numpy as np
 
-        f32 = torch.float32
-    except Exception:
-        # CPU-only/static tests can still ask for byte accounting without
-        # importing torch. WorkspacePool.required_nbytes understands this
-        # string fallback via `_dtype_element_size`.
-        f32 = "float32"
+    f32 = np.dtype(np.float32)
 
     return (
         WorkspaceSpec(
@@ -5707,7 +5810,7 @@ def _get_3d_pipeline(
     # problem.emit_lse matches the built reduce: an explicit tuning spec must
     # agree with it (paged: run_unified_attention_torch; strided:
     # _validate_strided_3d_spec refuses an LSE reduce).
-    seg_signature, red_signature = _tiled_3d_signatures(
+    seg_signature, red_signature = tiled_3d_signatures(
         arch,
         problem.dtype,
         strided_kv=strided_kv,
@@ -5774,13 +5877,13 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     """Pick the compile backend (LLVM-direct vs hipcc) for the 2D tiled kernel.
 
     The HIP path (``hipcc --genco``) is measurably faster than the
-    LLVM-direct path on large-batch bf16/fp16 prefill (≈5% on
+    LLVM-direct path on large-batch bf16/fp16 prefill (on
     ``b4_q1000_kv1000``) because clang's frontend + AMDGPU backend
     pipeline does heavier instruction scheduling for the long
     unrolled loop body. Smaller workloads (decode, small prefill)
-    are 5-29% slower via hipcc, so the auto-selector only switches
-    when the workload is large enough to amortize hipcc's ~450ms
-    compile cost AND benefit from its scheduling.
+    are slower via hipcc, so the auto-selector only switches
+    when the workload is large enough to amortize hipcc's noticeably
+    longer compile AND benefit from its scheduling.
 
     The FP8 K/V path uses sync-dequant loaders with intrinsics that
     the HIP debug backend may not fully cover; the auto-selector
@@ -5800,15 +5903,15 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
         return "llvm"
     # gfx942 kernels are validated through LLVM-direct. The HIP debug backend has
     # emitted code objects that hipModuleLoadData rejects for both cfvst D128 and
-    # narrow D64 MI300X kernels, so keep gfx942 on the proven direct path unless
+    # narrow D64 gfx942 kernels, so keep gfx942 on the proven direct path unless
     # the caller explicitly overrides ``compile_backend``.
     if arch == "gfx942":
         return "llvm"
     # MHA (num_queries_per_kv == 1) head_size-64 prefill REGRESSES under
     # hipcc: the perf_attn2d sweep (B2 H8 d64 fp16, gfx950) measured the
-    # hipcc auto path at 95/186 TFLOPS for s1024/s2048 vs 131/218 on the
-    # LLVM-direct path (the byte-identical fallback geometry), i.e. hipcc
-    # is 17-27% SLOWER here, not the ~5% faster the b4 GQA shape showed.
+    # hipcc auto path well behind the LLVM-direct path (the byte-identical
+    # fallback geometry) at s1024 and s2048, i.e. hipcc is clearly SLOWER
+    # here, not faster as the b4 GQA shape showed.
     # The fast-path 16x16 MHA loop body does not benefit from clang's
     # heavier unrolled-loop scheduler the way the GQA-8 / combo geometry
     # does, so pin this family to LLVM-direct. (The combo / GQA path below
@@ -5822,9 +5925,9 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # Single-batch (num_seqs == 1) d128/d64 prefill combo cohort: pin to
     # LLVM-direct. The hipcc scheduler's heavier unrolled-loop pass only pays
     # off on the LARGE multi-batch grid; for the single-seq grid it is a big
-    # REGRESSION (same-session A/B: d128
-    # S1024 none_hipcc 95us vs none_llvm 49us; d128 S2048 hipcc ~174us vs llvm
-    # 143us). The total_work rule below would otherwise pick hipcc for these
+    # REGRESSION (same-session A/B at d128 S1024 and S2048: hipcc well behind
+    # LLVM-direct). The total_work rule below would otherwise pick hipcc for
+    # these
     # long single-seq shapes, so gate them to LLVM explicitly.
     if _enable_single_batch_combo(problem, arch):
         return "llvm"
@@ -5844,7 +5947,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # bf16-only), so in practice this pins fp16 d256 long-prefill (which auto
     # would otherwise compile via hipcc). Pin it to the proven LLVM-direct
     # backend until the system hipcc is upgraded / the path is moved onto
-    # register-P for hd256. The perf delta is the ~5% hipcc-scheduler edge,
+    # register-P for hd256. The perf delta is the small hipcc-scheduler edge,
     # which correctness strictly outranks.
     if not _enable_register_pv(problem, arch) and not _enable_mfma_32x32(problem, arch):
         return "llvm"
@@ -5863,7 +5966,7 @@ def _tiled_2d_kernel(problem: UnifiedAttentionProblem, arch: str):
         # Distinct 4-warp GQA paged builder (keyed separately in
         # `_tiled_cache_key`; grid in `_get_2d_launch_meta`). Same paged
         # ABI as the default builder. Parity+ with AITER @Sq4096/8192
-        # (vs the 1-warp std-QK's 0.55x).
+        # (the 1-warp std-QK is far behind).
         return route.builder(spec, arch=arch)
     return build_unified_attention_2d_tiled(spec, arch=arch)
 
@@ -5903,7 +6006,7 @@ def _get_2d_launcher(
     launcher = KernelLauncher(
         hsaco=hsaco,
         kernel_name=kname,
-        signature=_tiled_2d_signature(
+        signature=tiled_2d_signature(
             arch,
             problem.dtype,
             include_additive_bias=problem.use_additive_bias,
@@ -6131,10 +6234,11 @@ def _validate_additive_bias(
     That index must also fall inside the tensor's storage, which catches
     strides that do not match the tensor passed.
 
-    ``q_device`` is the launch's Q device; a mismatch would pack a pointer
-    from the wrong device and fault at launch rather than at this check.
-    Pass ``None`` to skip the device check (used by host-only validation
-    tests that have no Q tensor).
+    ``q_device`` is the launch's Q device (an ``ArrayInfo.device``); a mismatch
+    would pack a pointer from the wrong device and fault at launch rather than
+    at this check. Pass ``None`` to skip the device check (used by host-only
+    validation tests that have no Q array). ``additive_bias`` is anything
+    :func:`rocke.runtime.device_array.array_info` describes.
     """
     if not problem.use_additive_bias:
         if additive_bias is not None:
@@ -6143,17 +6247,20 @@ def _validate_additive_bias(
             )
         return 0
     _require_additive_bias(problem, additive_bias)
-    if str(additive_bias.dtype) != "torch.float32":
-        raise ValueError(f"additive_bias must be float32, got {additive_bias.dtype}")
-    if q_device is not None and additive_bias.device != q_device:
+    from rocke.runtime.device_array import array_info
+
+    bias = array_info(additive_bias)
+    if bias.dtype != "fp32":
+        raise ValueError(f"additive_bias must be float32, got {bias.dtype}")
+    if q_device is not None and bias.device != q_device:
         raise ValueError(
             f"additive_bias must be on the same device as q, got "
-            f"{additive_bias.device} vs {q_device}"
+            f"{bias.device} vs {q_device}"
         )
-    if additive_bias.stride(-1) != 1:
+    if bias.strides[-1] != 1:
         raise ValueError(
             "additive_bias must be contiguous along Sk (stride(-1) == 1), "
-            f"got strides {tuple(additive_bias.stride())}"
+            f"got strides {bias.strides}"
         )
     if sq_stride is None:
         raise ValueError(
@@ -6186,16 +6293,12 @@ def _validate_additive_bias(
             "i32 bias addressing (< 2**31, i.e. 8 GiB of f32); broadcast a "
             "dimension (stride 0) or split the launch"
         )
-    # Strides are passed separately from the tensor, so a mismatch would read
-    # past its storage; check the reach against the elements actually backed.
-    avail = (
-        additive_bias.untyped_storage().nbytes() // additive_bias.element_size()
-        - additive_bias.storage_offset()
-    )
-    if max_idx >= avail:
+    # Strides are passed separately from the array, so a mismatch would read
+    # past its allocation; check the reach against the elements actually backed.
+    if max_idx >= bias.backed_elements:
         raise ValueError(
-            f"additive_bias strides reach element {max_idx} but the tensor "
-            f"only backs {avail} elements from its storage offset"
+            f"additive_bias strides reach element {max_idx} but the array "
+            f"only backs {bias.backed_elements} elements from its start"
         )
     return sq_stride
 
@@ -6233,7 +6336,14 @@ def run_unified_attention_torch(
     use_graph: bool = True,
     lse=None,
 ):
-    """Launch a CK DSL attention kernel on torch tensors.
+    """Launch a CK DSL attention kernel on caller-owned device arrays.
+
+    Every array argument is anything
+    :func:`rocke.runtime.device_array.array_info` describes: a torch tensor or a
+    :class:`rocke.runtime.device_array.DeviceArray`. Scratch is allocated of
+    the same kind as ``q``. Graph replay (the gfx942 2D and the opt-in 3D
+    replay) captures through torch, so it serves torch tensors only; other
+    arrays launch eagerly.
 
     ``kv_layout="strided"`` adapts non-paged K/V tensors with logical shape
     [B,Hkv,capacity,D] to the existing split-KV pipeline on gfx942/gfx950.
@@ -6250,9 +6360,10 @@ def run_unified_attention_torch(
     ``alibi_slopes`` is an optional `[num_query_heads]` f32 tensor; when
     supplied, the kernel applies the ALiBi linear bias on each row.
     ``qq_bias`` is an optional 2D f32 query-to-query bias; ``qq_bias_stride_0``
-    is its first-axis stride (in elements). Both follow AITER's Triton
-    semantics exactly and require the corresponding ``problem.use_alibi`` /
-    ``problem.use_qq_bias`` flags to be set.
+    is its first-axis stride (in elements), which the kernels take as their
+    ``qq_bias_stride0`` argument (the name packed kernel descriptors record).
+    Both follow AITER's Triton semantics exactly and require the corresponding
+    ``problem.use_alibi`` / ``problem.use_qq_bias`` flags to be set.
 
     ``additive_bias`` is an f32 tensor read as
     ``bias[seq*batch_stride + q_head*head_stride + q_row*sq_stride + k]``
@@ -6264,20 +6375,22 @@ def run_unified_attention_torch(
     Strided-KV decode (``kv_layout="strided"``) does not support it.
 
     ``stream`` is the HIP stream handle (an `int`) to launch on. In the 3D
-    path, zero selects Torch's current stream on Q's device. Scratch allocation,
-    initialization and both launches use that stream. Eager calls own separate
+    path with torch tensors, zero selects Torch's current stream on Q's device.
+    Scratch allocation, initialization and both launches use that stream. Eager calls own separate
     scratch unless an execution owner is supplied. Captures use graph-private
     scratch; ``use_graph=False`` disables internal 3D replay.
     Warm up compilation before enclosing calls in ``torch.cuda.graph``.
 
     ``lse`` is the optional caller-owned natural-log softmax normalizer, a
-    contiguous FP32 ``[total_q, num_query_heads, 1]`` tensor, written only when
+    contiguous FP32 ``[total_q, num_query_heads, 1]`` array, written only when
     ``problem.emit_lse`` is set. The gfx942/gfx950 split-KV (3D) and tiled 2D
     paths write it (an LSE request skips the gfx942 2D graph replay and the
     4-warp GQA builder); the scalar path, sinks and other arches raise
     ``NotImplementedError`` rather than returning without it. Rows with no
     visible key get ``-inf`` (and O = 0).
     """
+    from rocke.runtime.device_array import array_info
+
     if kv_layout == "strided" and problem.emit_lse:
         raise NotImplementedError("LSE output is not implemented for strided-KV decode")
     # Caller-owned LSE output ([total_q, Hq, 1] FP32, ``problem.emit_lse``):
@@ -6337,7 +6450,9 @@ def run_unified_attention_torch(
     # as such rather than as a bias-argument error. Bias-free paths do not need
     # tensor metadata here; when bias is enabled, keep strict device access so a
     # malformed non-None Q cannot bypass the same-device launch check.
-    q_device = q.device if problem.use_additive_bias and q is not None else None
+    q_device = (
+        array_info(q).device if problem.use_additive_bias and q is not None else None
+    )
     additive_bias_sq_stride = _validate_additive_bias(
         problem,
         additive_bias,
@@ -6395,33 +6510,38 @@ def run_unified_attention_torch(
         if problem.max_seqlen_k > capacity:
             raise ValueError("maximum valid KV length exceeds allocation capacity")
         expected_q = (batch, problem.num_query_heads, dim)
-        expected_dtype = (
-            "torch.float16" if problem.dtype == "fp16" else "torch.bfloat16"
-        )
-        if tuple(q.shape) != expected_q or tuple(out.shape) != expected_q:
+        q_info, out_info = array_info(q), array_info(out)
+        lengths, offsets = array_info(seqused_k), array_info(cu_seqlens_q)
+        if q_info.shape != expected_q or out_info.shape != expected_q:
             raise ValueError("strided decode Q/O must have shape [B,Hq,D]")
-        if not q.is_contiguous() or not out.is_contiguous():
+        if not q_info.is_contiguous() or not out_info.is_contiguous():
             raise ValueError("strided decode Q/O must be contiguous")
-        if not q.is_cuda:
-            raise ValueError("strided decode requires device tensors")
-        if any(int(t.data_ptr()) % 16 for t in (q, out)):
+        if q_info.device is None:
+            raise ValueError("strided decode requires device arrays")
+        if any(info.data_ptr % 16 for info in (q_info, out_info)):
             raise ValueError("strided decode Q/O must be 16-byte aligned")
-        if any(str(t.dtype) != expected_dtype for t in (q, k, v, out)):
+        if any(
+            info.dtype != problem.dtype
+            for info in (q_info, array_info(k), array_info(v), out_info)
+        ):
             raise ValueError("strided decode Q/K/V/O dtype must match the problem")
-        if any(t.device != q.device for t in (k, v, out, seqused_k, cu_seqlens_q)):
+        if any(
+            info.device != q_info.device
+            for info in (array_info(k), array_info(v), out_info, lengths, offsets)
+        ):
             raise ValueError("strided decode inputs must be on the same device")
         if (
-            str(seqused_k.dtype) != "torch.int32"
-            or tuple(seqused_k.shape) != (batch,)
-            or not seqused_k.is_contiguous()
+            lengths.dtype != "i32"
+            or lengths.shape != (batch,)
+            or not lengths.is_contiguous()
         ):
-            raise ValueError("KV lengths must be a contiguous int32 [B] tensor")
+            raise ValueError("KV lengths must be a contiguous int32 [B] array")
         if (
-            str(cu_seqlens_q.dtype) != "torch.int32"
-            or tuple(cu_seqlens_q.shape) != (batch + 1,)
-            or not cu_seqlens_q.is_contiguous()
+            offsets.dtype != "i32"
+            or offsets.shape != (batch + 1,)
+            or not offsets.is_contiguous()
         ):
-            raise ValueError("query offsets must be a contiguous int32 [B+1] tensor")
+            raise ValueError("query offsets must be a contiguous int32 [B+1] array")
         # Caller-owned device metadata: lengths are in [0, max_seqlen_k], and
         # query offsets are [0, 1, ..., B]. No host read/synchronization here.
         ok, why = _explicit_path_supported(problem, tuning_spec, "3d", _launch_arch)
@@ -6466,7 +6586,8 @@ def run_unified_attention_torch(
     # 2D dispatcher can switch to 64-bit KV addressing when the cache exceeds
     # the ~2 GiB i32-voffset cap. ``num_kv_blocks`` has exactly ONE consumer
     # (``_enable_i64_kv_addr``), and only caches >2 GiB need i64 -- so only pay
-    # the (~30us, fields()-introspecting) ``dataclasses.replace`` when the cache
+    # the (costly, fields()-introspecting) ``dataclasses.replace`` when the
+    # cache
     # is actually that large. Small caches (the common case + every test shape)
     # keep ``num_kv_blocks=0`` -> the correct fast i32 path -> no per-call
     # replace, which otherwise dominates tiny-shape host latency.
@@ -6505,13 +6626,14 @@ def run_unified_attention_torch(
 
     # Auto path selection. Historically we *always* preferred 3D when
     # supported because split-KV produces a huge grid that beats Triton
-    # 2-6× on decode-shape workloads (small total Q, few sequences).
+    # by a wide margin on decode-shape workloads (small total Q, few
+    # sequences).
     # That assumption breaks badly on production traces:
     #
     #   - chunked-prefill (large total Q across many seqs) -- 2D already
     #     saturates the device, so the extra split-KV segments add launch
     #     overhead with no parallelism gain. Triton picks 2D and we used
-    #     to pick 3D, losing 30-150×.
+    #     to pick 3D, losing by a very wide margin.
     #   - sliding-window with long context -- 2D's per-iter window mask
     #     is much cheaper than 3D's per-segment scan over the full kv.
     #   - short context (k <= 512) -- the split-KV reduce kernel's launch
@@ -6522,8 +6644,8 @@ def run_unified_attention_torch(
     # the above three cases. Honour it in auto mode unless the user
     # explicitly forces ``backend == "3d"``. This matches Triton's
     # production-tested selector on every shape and recovers the trace
-    # buckets (where our old auto picked 3D for chunked prefill at 30-
-    # 150× the right path's cost) while keeping the decode-shape 3D
+    # buckets (where our old auto picked 3D for chunked prefill at many
+    # times the right path's cost) while keeping the decode-shape 3D
     # wins on the parity harness (those shapes still satisfy the "3D
     # is fine" branch of ``use_2d_kernel``). An LSE request the tiled 2D gate
     # declines goes to split-KV, the only other path that writes LSE
@@ -6597,6 +6719,7 @@ def run_unified_attention_torch(
         if (
             tuning_spec is None
             and not problem.emit_lse
+            and is_torch_tensor(q)
             and _enable_2d_graph_replay(problem, _launch_arch)
             and not _torch_stream_capturing()
         ):

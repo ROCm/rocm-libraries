@@ -27,6 +27,7 @@ What lives here
 
 from __future__ import annotations
 
+import numbers
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -44,7 +45,7 @@ from rocke.core.ir import (
 )
 from rocke.helpers.io import smem_load_fragment
 from rocke.helpers.magic_division import do_magic_division_dynamic
-from rocke.helpers.spec import choose_load_vec
+from rocke.helpers.spec import choose_load_vec, require_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
     DynamicTensorDescriptor,
@@ -311,6 +312,21 @@ class ConvAccumulatorEpilogue:
     relu: bool = False
     clamp_min: Optional[float] = None
     clamp_max: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        # Reject malformed fields here rather than coerce them downstream: a
+        # truthy non-bool ``relu`` (``1``, ``"no"``) or a non-numeric bound
+        # would otherwise be read differently by the two engines' bridges.
+        require_bool_fields(self, "relu")
+        for name in ("bias", "scale", "clamp_min", "clamp_max"):
+            v = getattr(self, name)
+            if v is None and name in ("clamp_min", "clamp_max"):
+                continue
+            if isinstance(v, bool) or not isinstance(v, numbers.Real):
+                raise ValueError(
+                    f"{type(self).__name__} failed - {name}={v!r}, expected a real "
+                    f"number{' or None' if name.startswith('clamp') else ''}"
+                )
 
     def is_identity(self) -> bool:
         return (

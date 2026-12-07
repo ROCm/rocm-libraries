@@ -213,12 +213,12 @@ Decide what the kernel computes before deciding how it should run.
 
 - Layouts are explicit in the spec: `UniversalGemmSpec.layout = "RCR"`
   / `"CRR"` / etc.; conv uses NHWC by default (see
-  `dsl_docs/instances/convolution.md`); attention uses (block, slot)
+  `library/kernels/conv/docs/convolution.md`); attention uses (block, slot)
   paging for KV.
 - For non-trivial mappings (paged KV, im2col), the coordinate
   transform DAG lives in `transforms.py`. Operators are
   `pass_through`, `pad`, `pad_dynamic`, `embed`, `unmerge`, `merge`,
-  `indirect`. Walkthrough: `architecture/TRANSFORM_DAG.md`.
+  `indirect`. Walkthrough: `architecture/transform_dag.md`.
 - State alignment and contiguity at the descriptor: `TensorDescriptor`
   in `transforms.py` and the legacy `TensorView` / `TileWindow` in
   `helpers/tensor_view.py`.
@@ -239,8 +239,7 @@ Decide what the kernel computes before deciding how it should run.
 - Always set a tolerance policy. The `examples/common/ck_tile_parity.py`
   harness encodes the per-op tolerances we currently believe in
   (elementwise linear ops bit-exact, silu/gelu `<= 2e-4`, layer/rms
-  norm `<= 5e-3` (was 2.5e-3 before noise widening, see
-  `notes/PROPOSALS_IMPLEMENTATION_REPORT.md::F2`), reduce `<= 1.5e-3`,
+  norm `<= 5e-3` (was 2.5e-3 before noise widening), reduce `<= 1.5e-3`,
   gemm `<= 7e-2`).
 - fp64 kernels compute natively in f64 and are checked against a float64
   reference (`tests/instances/differential/numeric.py`: elementwise
@@ -317,7 +316,6 @@ Use the best available vendor / library baseline:
 - Triton: AITER ships the production `unified_attention` kernel that
   vLLM and AITER use. Path comes in via `AITER_PATH` env var.
 - AITER FA / FA2 for the FMHA shapes.
-- Torch eager: `examples/common/ck_tile_parity.py::_bench_torch`.
 - A naive scalar `_fmha_warp_body.py` (`fmha_warp_fwd_inner_body`) is
   the **correctness oracle** for the FMHA family. Several FMHA specs
   still ship with the warp-scalar body (paged_prefill, splitkv_decode,
@@ -819,9 +817,9 @@ Consider:
   (e.g. `gemm_universal.gemm_universal_grid`).
 - Avoid putting too much work only in grid-z if it reduces scheduler
   interleaving.
-- Balance blocks across CUs. The MI350X chiplet swizzle in
+- Balance blocks across CUs. The gfx942 / gfx950 chiplet swizzle in
   `helpers/grid.py::chiplet_transform_chunked` (with
-  `NUM_XCDS_MI300X/MI325X/MI350X == 8`) can help.
+  `NUM_XCDS_GFX942` / `NUM_XCDS_GFX950`, both 8) can help.
 - Ensure enough CTAs for occupancy.
 - Avoid too many tiny CTAs with high launch overhead.
 - Avoid too few huge CTAs that underfill the GPU.
@@ -1713,11 +1711,12 @@ optimization possible anyway:
   the achievable WG/CU exactly. This is also how a backend artifact gets
   caught: an early llvm20 reading of the d128 attention prefill body showed
   256 VGPR + spills / 1 WG/CU and pointed at an LDS-cut occupancy story; the
-  production llvm22 reading of the same body is 213 VGPR / 0 spill / 2 WG/CU,
+  llvm22 reading of the same body is 213 VGPR / 0 spill / 2 WG/CU,
   so occupancy was never the wall and the lever is a schedule hint
   (`iglp_opt`), not a register/LDS redesign — see arch reference §21.4a.
-  (Register/occupancy counts are backend-sensitive; always read them on the
-  production backend — llvm22 + comgr 7.2, torch imported first.)
+  (Register/occupancy counts are compiler-sensitive; read them on the
+  compiler rocKE's discovery loads and record which one it was, see
+  [Compiler detection and provenance](../reference/env_flags.md#compiler-detection-and-provenance).)
 - **Perf only via same-session ratios + large effects.** Benchmark the
   candidate and its reference (flash, CK Tile, or the prior config)
   **back-to-back in one process**, and only trust the *ratio*; the throttle
@@ -1869,7 +1868,7 @@ they exist, live under `instances/<arch>/<kernel>.py`) and read the
 | `w_fold` / `prefetch_rows` | `DirectDepthwiseDgradWindowedSpec` (`mfma`) | 1 / 1 | Images per 16x16 MFMA tile (`tile_w = 32 / w_fold` columns each); dY window rows in flight | Fold to fill the 32-column tile on narrow images (minimise padded tile columns plus window columns read); `prefetch_rows = 2` is what the cache builds; each row costs registers (`mfma_frag_vgprs`). Both must stay 1 without `mfma` |
 | `waves_q` (`stage_rows`) | `DirectConv4cSpec` dgrad | 1 | Waves splitting `block_q` in the row-staged 4c kernel (`block_q == 4 * waves_q`) | Set by `make_dgrad_4c_spec(stage_rows=True)`; workgroup = `block_groups / 16 * waves_q` waves |
 | `groups` | conv_implicit_gemm | 1 | Grouped conv via descriptor `unmerge("group")` | `> 1` for ResNeXt / depthwise-style |
-| `group_merge` | conv_implicit_gemm (fwd), conv_implicit_gemm_wgrad | 1 | Folds `Gm` conv groups into one GEMM so the per-group channel count the vector-width picker sees becomes `Gm` instead of 1, restoring a wide load where the depthwise one was scalar. Fwd puts the group on GemmN and GemmK and masks off-diagonal **weights** on the B load, so the redundant work lands in idle MFMA N-lanes and costs no memory traffic; wgrad puts it on M and N instead | Depthwise only (`cpg == kpg == 1`); wgrad also `wave_size == 64` (fwd runs on WMMA too). Must divide `groups` and fit `tile_n`. Fwd also excludes `async_dma`, pointwise (`Y == X == 1`) and 3-D; wgrad also excludes `split_k > 1` without `two_stage`. Larger `Gm` widens the load but adds masked compute, so the best degree is shape-dependent and **turns over** — sweep it rather than maxing it. Inert at `1`; see [`examples/gfx950/conv_fwd/fwd_merged_groups_case_study.md`](../../python/rocke/examples/gfx950/conv_fwd/fwd_merged_groups_case_study.md) |
+| `group_merge` | conv_implicit_gemm (fwd), conv_implicit_gemm_wgrad | 1 | Folds `Gm` conv groups into one GEMM so the per-group channel count the vector-width picker sees becomes `Gm` instead of 1, restoring a wide load where the depthwise one was scalar. Fwd puts the group on GemmN and GemmK and masks off-diagonal **weights** on the B load, so the redundant work lands in idle MFMA N-lanes and costs no memory traffic; wgrad puts it on M and N instead | Depthwise only (`cpg == kpg == 1`); wgrad also `wave_size == 64` (fwd runs on WMMA too). Must divide `groups` and fit `tile_n`. Fwd also excludes `async_dma`, pointwise (`Y == X == 1`) and 3-D; wgrad also excludes `split_k > 1` without `two_stage`. Larger `Gm` widens the load but adds masked compute, so the best degree is shape-dependent and **turns over** — sweep it rather than maxing it. Inert at `1`; see [`library/builders/gfx950/conv_fwd/fwd_merged_groups_case_study.md`](../../../library/builders/gfx950/conv_fwd/fwd_merged_groups_case_study.md) |
 | `k0_k1_split` | conv_implicit_gemm | False | K0/K1 inner-dim split for `CoalescedTileLoader` | When C is the natural contiguous dim |
 | `n_acc_slots` (derived) | DirectConv | KH | Circular accumulators for row streaming | Conv 3×3 → 3 slots |
 
@@ -1922,6 +1921,7 @@ matches → zero re-pack. See §17.4 for the quantitative reduction.
 | `dot2` / `mfma` | `DirectDepthwiseDgradWindowedSpec` (gfx950) | False / False | `dot2`: tap pairs on `arith.fdot2`, the window kept in 16 bits; for FMA-issue-bound 5-wide and larger filters, neutral on memory-bound 3x3. `mfma`: the Toeplitz form (one-hot weights x 8 channels per `mfma_f32_16x16x32`, LDS-staged dY windows and dX rows) moves the multiply-adds to the matrix core; a non-finite dY value then reaches its whole 8-channel group. `v_dot2c_f32_*` and `v_pk_fma_f32` save instructions but not multiply-add throughput, so a VALU-bound depthwise kernel needs the matrix core |
 | `prefetch_addr` | conv_implicit_gemm_wgrad | False | Carry each load's global byte offset across K-loop iterations. The AOT wgrad kernel is shape-generic, so its plain K loop derives every load chunk's address (runtime magic-number divides, stride products, bounds checks) ahead of the `buffer_load`s. With the flag each iteration issues all of the tile's reads from the carried offsets first, derives the next tile's offsets while they are in flight, then writes LDS. Costs one live VGPR per load chunk, so it suits small and medium tiles on latency-bound problems; large tiles keep the plain loop. Rejected with `async_dma`, `unroll_k` and WMMA (separate loop bodies). **Not a knob:** select it with `WgradConvSpec.default_prefetch_addr(*, arch, tile_m, tile_n, tile_k, lds_k_outer, wave_size, async_dma, unroll_k)` (gfx950 wave64, K-outer, `(tile_m + tile_n) * tile_k <= 320 * 64`), which the JIT sweep workers and the AOT job generator both call. |
 | `register_prefetch` | conv_implicit_gemm_wgrad (with `pipeline="compv3"` and `prefetch_addr`) | False | Goes one step further than plain `prefetch_addr` under `pipeline="compv3"` only (CK's compv3: one LDS buffer, the next tile prefetched into registers): a prologue stages the first tile, and each iteration issues the next tile's loads into registers while the current tile's MFMAs run out of LDS, then barriers and overwrites LDS. This changes the data dependency (LDS publishes a full iteration later), unlike plain `prefetch_addr`'s address-math-only reordering, so it is a separate flag rather than folded into `pipeline="compv3"` + `prefetch_addr`'s existing identity -- that combination's default (`register_prefetch=False`) stays on the plain loop every other pipeline here shares, and keeps its kernel name and cached binaries. Ignored (and untagged) off `pipeline="compv3"`. Tags `rpf`. |
+| `prefetch_global_regs` | conv_implicit_gemm_wgrad (MFMA) | False | Register prefetch in the plain single-buffer synchronous K loop of every pipeline that shares it, without carried offsets: tile k+1's global reads are issued right after the barrier that publishes tile k, stay in VGPRs under tile k's MFMAs, and are written to LDS at the top of the next iteration. Both barriers of the loop are LDS-only (`sync_lds_only`); a full barrier drains `vmcnt` and serialises the reads with the MFMAs again. Costs one live VGPR vector per load chunk, at most 32 chunks per thread per operand. Rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and WMMA. Tags `pgr`; on gfx950 the AOT grid builds it on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover. |
 | `use_early_v_schedule` | Attention 2D | False | Issue current-V async copy before QK so V overlaps QK + softmax (§8.1, §17.4). Use only on no-SW prefill |
 | `prefetch distance` (implicit) | `pipeline` choice | — | More stages ⇒ better latency hiding but more LDS |
 | `helpers/pipeline.py::SoftwarePipeline.run_ping_pong` | helper | — | Manual prologue / steady / epilogue staging when you author your own kernel |
@@ -1957,13 +1957,13 @@ stay direct (§9.3, §17.4 register-PV regression analogue).
 
 | Knob | Spec | Default | Effect |
 |---|---|---|---|
-| `lds_k_outer` | conv_implicit_gemm_wgrad, conv_implicit_gemm_dgrad | False | Store the LDS tile K-outer (`LDS[k][mn]`) and feed the MFMA with `ds_read_tr16_b64` transpose reads instead of transposing on *store*. The M-outer tile turns each `load_vec`-wide global load into `load_vec` narrow `ds_write_b16` plus their address math (`CoalescedTileLoader._store_tile` in `"row"` mode), and those writes are bank-degenerate by construction: adjacent lanes step the tile by `load_vec` **rows**, so the inter-lane dword delta is `load_vec × (block_k + k_pad) / 2` — for the 8-wide 16-bit vector this path targets, that is an exact multiple of the 32-dword bank period at every swept `tile_k` (16 / 32 / 64) and either pad (0 or 8). `lds_k_pad` cannot fix it: that pad is derived for a row step of 1, i.e. for the read path. K-outer collapses each chunk to **one** wide `smem_store_vN` (`b128` for a 16-bit 8-wide vector) and drops `load_vec − 1` address adds plus `load_vec` `vec_extract`s per chunk. Read side pays, **on wave64**, `n / 4` `ds_read_tr16_b64` for a per-lane fragment length `n`, where the M-outer path issued a single `smem_load_vN` (`b128` at `n = 8`, `b64` at `n = 4`): **+1** read per fragment on the `n = 8` atoms (`32x32x16`, MFMA `16x16x32`), exactly **zero** on the `n = 4` atoms (`16x16x16`, `32x32x8`). **On wave32** the transpose read is `ds_load_tr16_b128`, which returns **8** elements per lane, so the loop is `n / 8` (`ConvKOuterFragmentReader.fragment`, `helpers/layouts.py`) — and for the one wave32 atom, the gfx1250 WMMA `16x16x32` at `n = 16`, that is 2 reads against the 2 8-wide chunks `_emit_frag_smem_load` already issued M-outer, i.e. **zero** extra. The builder guard keys on the same width: `b_per_lane` must be a multiple of 8 on wave32, 4 on wave64. Global `buffer_load`s are unchanged — `choose_vec` tests `tile_rows` in `"row"` mode and `tile_cols` in `"col"` mode, and the flip transposes the tile as well, so both calls test the same free-axis extent against the same `tile_rows × tile_cols` product; only the LDS store instruction changes. **Wgrad flips both operands** (A and B are both contiguous along the GEMM free axis and strided along the reduction axis, so both paid the scatter). **Dgrad flips the B tile only**: A (`dY`, NHWK) already has a stride-1 reduction axis (`k_out` innermost), so its loader is already `vector_axis="col"` with one wide `smem_store_vN` and its M-outer fragment read is already conflict-free via `lds_k_pad` — flipping A would put the global vector along `m = (n, hi, wi)` (stride K in NHWK) and destroy coalescing for zero write-side gain. Only B (`W`, KYXC) has the GEMM free axis `c` stride-1, forcing `axis_b="row"` and the per-element `ds_write_b16` scatter. Gate: two regimes, `_LDS_K_OUTER_ARCH_WAVE = {gfx950: 64, gfx1250: 32}`, with the arch pinned to its wave size. gfx950 wave64 admits `warp_tile ∈ (16, 32)`; gfx1250 wave32 admits only the `16x16x32` atom. Plus 16-bit A/B (wgrad) or 16-bit B (dgrad). **Not a knob:** deduced by `WgradConvSpec.default_lds_k_outer(*, arch, dtype_a, dtype_b, warp_tile_m, warp_tile_n, wave_size)`, which the sweep driver calls, and by `DgradConvSpec.default_lds_k_outer(*, arch, dtype_b, warp_tile_n, cpg, wave_size, pipeline)`, which the sweep driver calls. Both are keyword-only. The dgrad predicate also keys on `pipeline`: it returns False under `pipeline="wavelet"`, because the wavelet loader has no K-outer path — `validate()` rejects that pair outright, so the predicate keeps the combination off the sweep rather than emitting an invalid spec. The spec field itself still defaults False, so existing goldens are unmoved. The dgrad predicate is deliberately **asymmetric** (B-side dtype / warp tile only, never the A-side counterparts, because only B flips) and additionally keys on `cpg`: the saving is proportional to the B load width, which collapses to 1 on an odd channel run — there `axis_b` is already `"col"`, there is no scatter to remove, and K-outer would be a pure regression. So there is nothing to sweep — but it does move the tile/atom/warp optimum, so sweep geometry against a K-outer baseline. Rejected rather than silently ignored on the K-outer path: an explicit `lds_k_pad` (wgrad), and an explicit `lds_layout` or `async_dma=True` (dgrad). Wgrad runs the async implication the other way — `async_dma=True` *requires* `lds_k_outer=True`, because the direct global→LDS load needs a stride-1 reduction axis that wgrad only has once the tile is stored K-outer. |
+| `lds_k_outer` | conv_implicit_gemm_wgrad, conv_implicit_gemm_dgrad | False | Store the LDS tile K-outer (`LDS[k][mn]`) and feed the MFMA with `ds_read_tr16_b64` transpose reads instead of transposing on *store*. The M-outer tile turns each `load_vec`-wide global load into `load_vec` narrow `ds_write_b16` plus their address math (`CoalescedTileLoader._store_tile` in `"row"` mode), and those writes are bank-degenerate by construction: adjacent lanes step the tile by `load_vec` **rows**, so the inter-lane dword delta is `load_vec × (block_k + k_pad) / 2` — for the 8-wide 16-bit vector this path targets, that is an exact multiple of the 32-dword bank period at every swept `tile_k` (16 / 32 / 64) and either pad (0 or 8). `lds_k_pad` cannot fix it: that pad is derived for a row step of 1, i.e. for the read path. K-outer collapses each chunk to **one** wide `smem_store_vN` (`b128` for a 16-bit 8-wide vector) and drops `load_vec − 1` address adds plus `load_vec` `vec_extract`s per chunk. Read side pays, **on wave64**, `n / 4` `ds_read_tr16_b64` for a per-lane fragment length `n`, where the M-outer path issued a single `smem_load_vN` (`b128` at `n = 8`, `b64` at `n = 4`): **+1** read per fragment on the `n = 8` atoms (`32x32x16`, MFMA `16x16x32`), exactly **zero** on the `n = 4` atoms (`16x16x16`, `32x32x8`). **On wave32** the transpose read is `ds_load_tr16_b128`, which returns **8** elements per lane, so the loop is `n / 8` (`ConvKOuterFragmentReader.fragment`, `library/kernels/common/_conv_layouts.py`) — and for the one wave32 atom, the gfx1250 WMMA `16x16x32` at `n = 16`, that is 2 reads against the 2 8-wide chunks `_emit_frag_smem_load` already issued M-outer, i.e. **zero** extra. The builder guard keys on the same width: `b_per_lane` must be a multiple of 8 on wave32, 4 on wave64. Global `buffer_load`s are unchanged — `choose_vec` tests `tile_rows` in `"row"` mode and `tile_cols` in `"col"` mode, and the flip transposes the tile as well, so both calls test the same free-axis extent against the same `tile_rows × tile_cols` product; only the LDS store instruction changes. **Wgrad flips both operands** (A and B are both contiguous along the GEMM free axis and strided along the reduction axis, so both paid the scatter). **Dgrad flips the B tile only**: A (`dY`, NHWK) already has a stride-1 reduction axis (`k_out` innermost), so its loader is already `vector_axis="col"` with one wide `smem_store_vN` and its M-outer fragment read is already conflict-free via `lds_k_pad` — flipping A would put the global vector along `m = (n, hi, wi)` (stride K in NHWK) and destroy coalescing for zero write-side gain. Only B (`W`, KYXC) has the GEMM free axis `c` stride-1, forcing `axis_b="row"` and the per-element `ds_write_b16` scatter. Gate: two regimes, `_LDS_K_OUTER_ARCH_WAVE = {gfx950: 64, gfx1250: 32}`, with the arch pinned to its wave size. gfx950 wave64 admits `warp_tile ∈ (16, 32)`; gfx1250 wave32 admits only the `16x16x32` atom. Plus 16-bit A/B (wgrad) or 16-bit B (dgrad). **Not a knob:** deduced by `WgradConvSpec.default_lds_k_outer(*, arch, dtype_a, dtype_b, warp_tile_m, warp_tile_n, wave_size)`, which the sweep driver calls, and by `DgradConvSpec.default_lds_k_outer(*, arch, dtype_b, warp_tile_n, cpg, wave_size, pipeline)`, which the sweep driver calls. Both are keyword-only. The dgrad predicate also keys on `pipeline`: it returns False under `pipeline="wavelet"`, because the wavelet loader has no K-outer path — `validate()` rejects that pair outright, so the predicate keeps the combination off the sweep rather than emitting an invalid spec. The spec field itself still defaults False, so existing goldens are unmoved. The dgrad predicate is deliberately **asymmetric** (B-side dtype / warp tile only, never the A-side counterparts, because only B flips) and additionally keys on `cpg`: the saving is proportional to the B load width, which collapses to 1 on an odd channel run — there `axis_b` is already `"col"`, there is no scatter to remove, and K-outer would be a pure regression. So there is nothing to sweep — but it does move the tile/atom/warp optimum, so sweep geometry against a K-outer baseline. Rejected rather than silently ignored on the K-outer path: an explicit `lds_k_pad` (wgrad), and an explicit `lds_layout` or `async_dma=True` (dgrad). Wgrad runs the async implication the other way — `async_dma=True` *requires* `lds_k_outer=True`, because the direct global→LDS load needs a stride-1 reduction axis that wgrad only has once the tile is stored K-outer. |
 | `lds_k_pad` | conv_implicit_gemm, conv_implicit_gemm_wgrad, conv_implicit_gemm_dgrad | None | K-pad that breaks bank conflicts on the **read** path of an M-outer tile. `None` means deduced by `effective_lds_layout()`: `+8` on the sync path when `tile_k ≥ 16` (`0` below that), and `0` on the async path, where `raw_ptr_buffer_load_lds` writes a packed lane-contiguous tile. Derived for a row step of 1, so it does nothing for the M-outer write scatter — that needs a layout flip (`lds_k_outer`), not a bigger pad. **Not a sweep axis:** the value is deduced, and on a K-outer tile the row stride is not this pad at all but the builder constant `_KOUTER_PAD`, which pads the *free* axis rather than K — `8`, or `0` on the wgrad async path whose direct load deposits packed bytes and cannot skip a pad. Wgrad therefore rejects an explicit `lds_k_pad` under `lds_k_outer`; dgrad keeps honouring it, because dgrad's A tile is genuinely still M-outer and only B flips, and tags a non-default value `kp<pad>` in the kernel name (it changes the A layout). `_KOUTER_PAD = 8` comes from the same kind of argument on that other axis: it takes a 64-wide 16-bit tile row to 36 dwords (`36 % 32 == 4`), which spreads across banks the row-groups that the row-walking term of the transpose-read lane formula covers — `((l % 16) // 4)`, four groups, on wave64; `(l % 8)`, eight, on wave32 — a term that in either regime contributes zero bank spread whenever `(stride_elems × 2 / 4) % 32 == 0`, while keeping rows 16-byte aligned for the `b128` store side. |
 | `lds_layout` | conv_implicit_gemm | None | Explicit `LdsLayout` (helpers/layouts.py) — padding, packed-async, transpose-reader |
 | `lds_k_group_pad` | `AttentionDenseSpec` (dense prefill, gfx950 + gfx942) | 8 | Per-K-row-group LDS pad (bytes); must be a multiple of 8 (`smem_load_vN` stamps align 16 unconditionally). Sweepable via `--lds-k-group-pad` on the dense prefill benchmark. See `library/builders/gfx950/attention/prefill/README.md §Tuning` for the full sweep methodology and decision record. |
 | `LdsLayout` swizzle | `helpers/layouts.py` | — | XOR swizzle (zero LDS waste, higher ALU cost) vs padding swizzle (small LDS waste, lower ALU). Architecture-specific rule §6.4a |
 | `TransposeLdsReader` | `helpers/layouts.py` | — | Use `ds_read_tr16_b{64,128}` for transposed BF16/F16 loads |
-| `pad_m` / `pad_n` / `pad_k` | GEMM `TraitSpec` | False | Pad operands to tile boundaries (avoids tail scalar path) |
+| `pad_m` / `pad_n` / `pad_k` | GEMM `TraitSpec` | False | `pad_m` / `pad_n` guard the C stores past M / N; `pad_k` masks the last K tile on the VGPR loader. Which runtime K a kernel accepts: [instances/gemm.md, Validation](../instances/gemm.md#validation) |
 | `Q_lds`, `K_lds`, `V_lds`, `P_lds` sizing | Attention 2D (implicit via shape) | — | The §17.4 case showed 16 KiB allocated for `P_lds` was the structural cost; `use_register_pv` removes it |
 
 Caveat: the transpose fragment length is **per-atom, not a constant**. The
@@ -2056,7 +2056,7 @@ Per-arch facts belong in the arch references — see §21.
 | `blocks_per_cu` | `StreamKGemmSpec` | 1 | Persistent dispatch density |
 | `reduction` | `StreamKGemmSpec` | `Atomic` | `StreamKReductionStrategy.{Atomic, Reduction, AtomicWithFixup}` |
 | split-K | GEMM (not yet a spec field; available primitives) | — | `b.global_atomic_add_f32` for atomic split-K; `helpers/streamk.py` for the Stream-K macro tile decode |
-| `split_k` | `ImplicitGemmConvSpec` (fwd, gfx1250 WMMA) | 1 | `> 1` builds the one split-K forward binary (`splitk` tag); the degree is the `ks_count` kernarg. Slices store fp32 partial tiles into a `[ks_count][M][K]` workspace and `conv_fwd_split_k_reduce` (`degree` unrolls its fold) sums them deterministically. For small-M layers whose plain grid cannot fill the device; costs the workspace traffic and a second launch. `-1` resolves the degree (`select_split_k_fwd`; 1 where splitting does not pay); `--split-k 0 --split-k-degrees` sweeps others. Not with `async_dma`, `unroll_k`, `chiplet_swizzle`, `group_merge`, pointwise or 3-D |
+| `split_k` | `ImplicitGemmConvSpec` (fwd, gfx1250 WMMA, gfx950 MFMA) | 1 | `> 1` builds the one split-K forward binary (`splitk` tag); the degree is the `ks_count` kernarg. Slices store fp32 partial tiles into a `[ks_count][M][K]` workspace and `conv_fwd_split_k_reduce` (`degree` unrolls its fold) sums them deterministically. For small-M layers whose plain grid cannot fill the device; costs the workspace traffic and a second launch. `-1` resolves the degree (`select_split_k_fwd`; 1 where splitting does not pay); `--split-k 0 --split-k-degrees` sweeps others. Not with `async_dma`, `unroll_k`, `chiplet_swizzle`, `group_merge`, pointwise or 3-D |
 | `split_k_cluster` | `ImplicitGemmConvSpec` (fwd, gfx1250, llvm23) | 0 | `S` in 2..15 folds the S slices of a tile through a `(1, 1, S)` workgroup cluster and a cluster barrier instead of a Stage 2 launch (`skc<S>` tag, one binary per S). Needs `split_k > 1`, `mem`, `tile_n % 4 == 0`; launch with the same cluster shape |
 | Grouped GEMM persistent | `instances/grouped_gemm.py` | per-group launches | v2 persistent variant is a documented follow-up |
 | `streamk` | `WgradConvSpec` | `"off"` | `"dp_sk"` launches one CTA per data-parallel tile plus `streamk_ctas` stream-K CTAs; `"persistent"` launches only the pool and round-robins the data-parallel tiles. Both balance MAC iterations across CTAs instead of tiles, so a shape with few tiles and a long `wg_K` still fills the device. Mutually exclusive with `split_k` |
@@ -2178,10 +2178,10 @@ measures the whole series at once.
 |---|---|---|---|
 | `chiplet_swizzle` | GEMM / conv | False | Remap WGIDs so contiguous stripes land on the same XCD (L2 reuse). Rejected by `is_valid_dgrad_spec`: the dgrad builder does not implement it (dgrad has `xcd_tile_order`) |
 | `chiplet_wgm` | GEMM / conv | 8 | Super-tile WGM grouping |
-| `chiplet_num_xcds` | GEMM / conv / dense attention | 8 | MI300X / MI325X / MI350X have 8 XCDs; dense attention's XCD-aware block orders read it |
+| `chiplet_num_xcds` | GEMM / conv / dense attention | 8 | gfx950 and the 304-CU gfx942 part have 8 XCDs (the 228-CU gfx942 part has 6); dense attention's XCD-aware block orders read it |
 | `chiplet_chunk_size` | GEMM / conv | 64 | XCD round-robin chunk size |
 | `helpers/grid.py::chiplet_transform_chunked` | helper | — | Pure helper if you author your own kernel |
-| Constants `NUM_XCDS_MI300X / MI325X / MI350X` | `helpers/grid.py` | — | All 8 today |
+| Constants `NUM_XCDS_GFX942` / `NUM_XCDS_GFX950` | `helpers/grid.py` | — | Both 8 |
 
 #### 12.1.M Compiler flags
 
@@ -2391,9 +2391,8 @@ sweep CSVs.
 - Coalesced V/O stores.
 - LSE output.
 - 2D vs 3D selection heuristic (`select_2d_config`, `use_2d_kernel`).
-- ALiBi / QQ-bias paths exercised (per
-  `notes/ATTENTION_PARITY_REPORT.md` 2D path was failing C9/C10/C11
-  until the score-block fix landed).
+- ALiBi / QQ-bias paths exercised (an out-of-tree attention parity report
+  found the 2D path failing C9/C10/C11 until the score-block fix landed).
 
 ### 13.4 Reduction Checklist
 
@@ -3016,7 +3015,7 @@ Round 11 ports the idea into the DSL kernels.
    HSACO for any combination of `(preshuffle_b, active_tile_skip)`
    on demand, so the four binary variants per kernel family share
    one cache.
-6. `examples/gfx950/moe/test_active_tile_skip.py`: standalone parity +
+6. `examples/gfx950/moe/active_tile_skip_check.py`: standalone parity +
    perf harness. Confirms bitwise-equal output to baseline when
    all tiles active, zero output for inactive tiles, ~14× speedup
    when every tile is inactive.
@@ -3055,8 +3054,8 @@ decode_T1_E8_K2_H4096_I7168 :
 Closed roughly 30 % of the gap to CK Tile on the canonical
 decode_T1, and ~50 % on `decode_T1_E16`. Bitwise parity
 (`rel=0.00e+00`) across every standalone and e2e variant in
-`test_active_tile_skip.py`, `test_fused_moe_preshuffle.py`,
-`test_preshuffle_b.py`.
+`active_tile_skip_check.py`, `fused_moe_preshuffle_check.py`,
+`preshuffle_b_check.py`.
 
 **Lessons reinforced.**
 
@@ -3133,11 +3132,11 @@ pattern is unchanged.
    the preshuffled tensors inside `capture_graph` *before* the
    warmup loop so the one-time `torch.cat / permute / contiguous`
    cost stays out of the captured / replayed region.
-5. `examples/gfx950/moe/test_preshuffle_b.py`: standalone batched-GEMM
+5. `examples/gfx950/moe/preshuffle_b_check.py`: standalone batched-GEMM
    parity + perf harness that flips `preshuffle_b` and confirms
    bitwise-equal kernel outputs (`max|delta|=0.0` between the
    two paths) plus per-shape timing.
-6. `examples/gfx950/moe/test_fused_moe_preshuffle.py`: end-to-end harness
+6. `examples/gfx950/moe/fused_moe_preshuffle_check.py`: end-to-end harness
    that runs five FusedMoeForward configurations
    (`baseline_interleaved`, `baseline_packed`, `preshuf_down_only`,
    `preshuf_packed_full`, `preshuf_intl_full`) per scenario with
@@ -3218,7 +3217,7 @@ CTA), so the in-tile B-load is a smaller fraction of kernel time.
 ### 17.7 Skinny-M Decode GEMM (o_proj M=2)
 
 Case study from `examples/dsl_o_proj_decode/`. The matmul is Qwen3-8B's
-`o_proj` decode: `bf16`, `M=2`, `N=4096`, `K=4096`, MI355X / gfx950, 8 TB/s
+`o_proj` decode: `bf16`, `M=2`, `N=4096`, `K=4096`, gfx950, 8 TB/s
 HBM peak. rocBLAS sits at 10.10 µs (best) / 42 % HBM efficiency. The
 exercise: do whatever it takes to match or exceed rocBLAS, end-to-end
 through the runbook loop.
@@ -3269,7 +3268,7 @@ of N=10 attempts × 500 iters with the §2.3 hygiene rules.
   help.
 * **HBM efficiency is the cap on skinny-M.** With `M=2, N=4096, K=4096,
   bf16`, B alone is 32 MB and each CTA sees a unique N-stripe — there is
-  no cross-CTA B-reuse. Total HBM ≈ 33.5 MB; sustained HBM on MI355X for
+  no cross-CTA B-reuse. Total HBM ≈ 33.5 MB; sustained HBM on gfx950 for
   streaming bf16 reads tops out near 3.5 TB/s ≈ 44 % of the 8 TB/s
   marketed peak. Both our kernel (44 %) and rocBLAS (42 %) live at this
   ceiling. Beating rocBLAS at this HBM efficiency means reducing total
@@ -3581,9 +3580,9 @@ points at the arch files directly.**
 
 Pick your target:
 
-- **[arch/gfx950.md](arch/gfx950.md)** — CDNA4 / MI350X / MI355X (the
+- **[arch/gfx950.md](arch/gfx950.md)** — CDNA4 (the
   DSL's default target).
-- **[arch/gfx942.md](arch/gfx942.md)** — CDNA3 / MI300X / MI325X.
+- **[arch/gfx942.md](arch/gfx942.md)** — CDNA3.
 
 See [arch/README.md](arch/README.md) for the index and how to add a new
 architecture. Every arch reference uses the same `21.x` layout, so a

@@ -27,12 +27,14 @@ from dataclasses import dataclass
 from math import log2
 from types import SimpleNamespace
 
+from ....core.dtypes import dtype_info
+from ....core.ir import Type
 from ..encoding import WarpDistributionEncoding
 from ..register_mapper import RegisterMapper
 from ..transforms import (
+    Diagnostic,
     as_forward_map,
     derive_c_distribution,
-    mma_pair_k_aligned,
     mma_pair_compatible,
     classify_transform,
     describe_edge,
@@ -95,6 +97,7 @@ __all__ = [
     "flow_lds_to_register",
     "flow_wave_mma",
     "flow_kloop_operand",
+    "mma_input_label",
 ]
 
 BLOCK_HUES = [
@@ -1706,6 +1709,9 @@ class LogicalTileComponent(CellFieldMixin):
     dtype_bits: int | None = (
         None  # element width; drives vectorization-shade byte scaling (b/c modes)
     )
+    memory_space: str | None = (
+        None  # "global" | "lds": the alignment rule of the vectorization shade (b/c modes)
+    )
     cell_w: float = 0.42
     cell_h: float = 0.42
     font_size: float = 7.0
@@ -1798,17 +1804,21 @@ class LogicalTileComponent(CellFieldMixin):
     def _vector_shade(self):
         """SHADE = transaction TIME order (§9.6): ONE shade per vectorized access, width from the descriptor
         STRIDES (``addr_fn``), CAPPED at b128 via ``vector_transactions`` -- ✗ never uncapped ``transactions``
-        or an assumed memory order. REQUIRES ``addr_fn`` (memory order) AND ``dtype_bits`` (the b128 cap);
-        a caller that has neither must pass an explicit ``shade_map`` instead of asking for a memory shade.
+        or an assumed memory order. REQUIRES ``addr_fn`` (memory order), ``dtype_bits`` (the b128 cap) AND
+        ``memory_space`` (an LDS access is aligned to its width, a global one need not be); a caller that has
+        none of them must pass an explicit ``shade_map`` instead of asking for a memory shade.
         """
-        if self.addr_fn is None or self.dtype_bits is None:
+        if self.addr_fn is None or self.dtype_bits is None or self.memory_space is None:
             raise ValueError(
                 "a memory-transaction shade (mode thread_tile) needs addr_fn (memory order from the descriptor "
-                "strides) AND dtype_bits (for the b128 cap) -- refuse to assume a memory order / uncapped. "
-                "Pass both, or supply an explicit shade_map."
+                "strides), dtype_bits (for the b128 cap) AND memory_space ('global' or 'lds', the alignment "
+                "rule) -- refuse to assume a memory order / uncapped / a space. Pass all three, or supply an "
+                "explicit shade_map."
             )
         mp = {(lane, reg): coord for coord, (lane, reg) in self._owner.items()}
-        ts, _ = vector_transactions(mp, self.addr_fn, self.dtype_bits)
+        ts, _ = vector_transactions(
+            mp, self.addr_fn, self.dtype_bits, space=self.memory_space
+        )
         return {coord: ts[(lane, reg)] for coord, (lane, reg) in self._owner.items()}
 
     def _col_coord(self):
@@ -1979,7 +1989,11 @@ class LdsBankView(CellFieldMixin):
                 "LdsBankView requires explicit nbanks AND elem_bytes -- no silent dtype/bank assumption (that is exactly what mislabels f16 as one-element-per-bank). State them: gfx90a/CDNA -> nbanks=32; f16 inputs -> elem_bytes=2; f32 C -> elem_bytes=4."
             )
         ts, maxt = vector_transactions(
-            self.mp, self.addr_fn, self.elem_bytes * 8, order_by=self.order_by
+            self.mp,
+            self.addr_fn,
+            self.elem_bytes * 8,
+            order_by=self.order_by,
+            space="lds",
         )
         self._owner = {}
         self._flow = {}
@@ -2633,8 +2647,14 @@ class WaveStrip:
         font_size=7.0,
         gap=1.0,
         shade_addr=None,
+        shade_space=None,
     ):
-        "Split a full ``{(tid,reg)->coord}`` map into one lane-local 64-lane ``RegisterFileComponent`` per\n        wave (``tid // wave_size``), each drawn in the NORMAL orientation (tid rows / reg cols). ``shade_addr``\n        (a ``(c0,c1)->addr`` memory order) shades each panel by vectorization TIME (one contiguous run = one\n        shade), computed per wave via :func:`transactions`; without it the shade falls back to the group."
+        "Split a full ``{(tid,reg)->coord}`` map into one lane-local 64-lane ``RegisterFileComponent`` per\n        wave (``tid // wave_size``), each drawn in the NORMAL orientation (tid rows / reg cols). ``shade_addr``\n        (a ``(c0,c1)->addr`` memory order) shades each panel by vectorization TIME (one contiguous run = one\n        shade), computed per wave via :func:`vector_transactions` with ``shade_space`` (``'global'`` or\n        ``'lds'``, required with ``shade_addr``); without it the shade falls back to the group."
+        if shade_addr is not None and shade_space is None:
+            raise ValueError(
+                "from_fwd_map failed - shade_addr given without shade_space; pass shade_space='global' "
+                "or 'lds' (the alignment rule of the vectorization shade)"
+            )
         waves = sorted({tid // wave_size for tid, _ in fwd_map})
         panels = []
         for w in waves:
@@ -2644,7 +2664,7 @@ class WaveStrip:
                 if tid // wave_size == w
             }
             shade = (
-                vector_transactions(local, shade_addr, dtype_bits)[0]
+                vector_transactions(local, shade_addr, dtype_bits, space=shade_space)[0]
                 if shade_addr is not None
                 else None
             )
@@ -2868,6 +2888,12 @@ def flow_kloop_operand(
     )
 
 
+def mma_input_label(a: Type, b: Type) -> str:
+    """Spell an MMA's input dtypes for a label: the IR type name (``"f16"``) when A and B agree,
+    else ``"<a>/<b>"`` (``"fp8e4m3/bf8e5m2"``)."""
+    return a.name if a == b else f"{a.name}/{b.name}"
+
+
 def flow_wave_mma(mma, **overrides):
     """Workflow 3 -- 'show the wave-tile MMA': the A/B register-file wings feeding the machine-derived C
     (logical body + C register file), with each operand's boxed static distribution (A at A's top-left,
@@ -2901,8 +2927,8 @@ class MmaTee:
     a_dtype_bits: int = 16
     b_dtype_bits: int = 16
     c_dtype_bits: int = 32
-    in_dtype: str = ""  # input (A/B) dtype name, e.g. "f16"; blank -> shown as bits
-    out_dtype: str = ""  # output (C) dtype name, e.g. "f32"
+    in_dtype: str = ""  # A/B dtype name, "f16" or "fp8e4m3/fp4e2m1"; blank -> bits
+    out_dtype: str = ""  # output (C/D) dtype name, e.g. "f32"
     dims_a: tuple = ("M", "K")
     dims_b: tuple = ("N", "K")
     dims_c: tuple = ("M", "N")
@@ -2933,7 +2959,7 @@ class MmaTee:
         None  # (n, k): matched-K B element -> lights the chain -> C[m, n]
     )
     show_diagnostics: bool = (
-        True  # run the K-match DIAGNOSTIC (observer) and annotate warn/error
+        True  # run the pairing DIAGNOSTIC (observer; needs a_canon/b_canon) and annotate warn/error
     )
     show_legend: bool = (
         True  # draw the shade legend (hue=thread, shade=vectorized-load order)
@@ -2961,8 +2987,9 @@ class MmaTee:
         # `a_enc`/`b_enc` override to render a styled operand. C derives by flowing the supplied labels
         # through the refs.
         a_canon, b_canon, c_canon = canonical_layouts(t, mma.subtiles)
-        # The C/D fragment is drawn with the result's width (they differ only for "bf16f32").
-        a_bits, b_bits, _, d_bits = t.element_bits()
+        # Widths come from the row's per-operand dtypes; labels from the MMA's IR dtypes. The C/D
+        # fragment is drawn and labelled with the result's (D) dtype; C and D differ only where the
+        # instruction returns another dtype.
         base = dict(
             a_enc=a_canon,
             b_enc=b_canon,
@@ -2971,11 +2998,11 @@ class MmaTee:
             a_canon=a_canon,
             b_canon=b_canon,
             c_canon=c_canon,
-            a_dtype_bits=a_bits,
-            b_dtype_bits=b_bits,
-            c_dtype_bits=d_bits,
-            in_dtype=t.input_dtype,
-            out_dtype=t.output_dtype,
+            a_dtype_bits=dtype_info(t.a_dtype).encoded_bits,
+            b_dtype_bits=dtype_info(t.b_dtype).encoded_bits,
+            c_dtype_bits=dtype_info(t.d_dtype).encoded_bits,
+            in_dtype=mma_input_label(mma.a_dtype, mma.b_dtype),
+            out_dtype=mma.d_dtype.name,
             op_id=mma.op_id,
             wave_shape=mma.shape,
         )
@@ -3144,6 +3171,21 @@ class MmaTee:
             a_canon=self.a_canon,
             b_canon=self.b_canon,
             c_canon=self.c_canon,
+        )
+
+    def pairing_diagnostic(self) -> Diagnostic | None:
+        """The A x B diagnostic the tee banner shows: both operands sound against the canonical machine
+        and K-matched at every instruction K (:func:`mma_pair_compatible`). ``None`` when the tee has
+        no ``a_canon``/``b_canon``: the canonicals name the instruction K of each A and B position, so
+        without them there is no pairing to judge. Observes labels only, never mutates C.
+        """
+        if self.a_canon is None or self.b_canon is None:
+            return None
+        return mma_pair_compatible(
+            self.a_enc,
+            self.b_enc,
+            a_canon=self.a_canon,
+            b_canon=self.b_canon,
         )
 
     def _build_core(self):
@@ -3499,50 +3541,20 @@ class MmaTee:
             )
         for tx, ty, lab in titles:
             ax.text(tx, ty, lab, ha="center", va="bottom", fontsize=pt, weight="bold")
-        if self.show_diagnostics:  # DIAGNOSTIC only -- observes labels, never mutates C
-            # full soundness + K-match when the machine refs are present; else K-match alone.
-            # per-atom K-match needs the free-dim atom counts (m_sub/n_sub) -- derive from the wave shape
-            # when present, so a rectangular wave tile isn't false-flagged on EITHER branch.
-            am = (
-                self.wave_shape[0] // self.atom_shape[0]
-                if self.wave_shape is not None
-                else 1
+        diag = self.pairing_diagnostic() if self.show_diagnostics else None
+        if diag is not None and diag.severity != "ok":
+            col = "#c00000" if diag.severity == "error" else "#c07000"
+            ax.text(
+                x0 + cw / 2,
+                ymax + 2.2,
+                f"{diag.severity.upper()} (MMA-compatible): {diag.message}",
+                ha="center",
+                va="top",
+                fontsize=pt,
+                weight="bold",
+                color=col,
+                bbox=dict(boxstyle="round", facecolor="white", edgecolor=col, lw=1.5),
             )
-            bn = (
-                self.wave_shape[1] // self.atom_shape[1]
-                if self.wave_shape is not None
-                else 1
-            )
-            if self.a_canon is not None and self.b_canon is not None:
-                diag = mma_pair_compatible(
-                    self.a_enc,
-                    self.b_enc,
-                    a_canon=self.a_canon,
-                    b_canon=self.b_canon,
-                    a_free_atoms=am,
-                    b_free_atoms=bn,
-                )
-                tag = "MMA-compatible"
-            else:
-                diag = mma_pair_k_aligned(
-                    self.a_enc, self.b_enc, a_free_atoms=am, b_free_atoms=bn
-                )
-                tag = "K-match"
-            if diag.severity != "ok":
-                col = "#c00000" if diag.severity == "error" else "#c07000"
-                ax.text(
-                    x0 + cw / 2,
-                    ymax + 2.2,
-                    f"{diag.severity.upper()} ({tag}): {diag.message}",
-                    ha="center",
-                    va="top",
-                    fontsize=pt,
-                    weight="bold",
-                    color=col,
-                    bbox=dict(
-                        boxstyle="round", facecolor="white", edgecolor=col, lw=1.5
-                    ),
-                )
         # INFO PANEL (top-left corner): atom/wave/tile/dtype/issue/vec/C-out kept IN VIEW when zoomed into the
         # data flow. Box is sized to the ACTUAL rendered text extent (measured, not estimated) so it always
         # fits; the shade legend sits below it.
@@ -4146,9 +4158,12 @@ def render_coalescing(
             show_xlabel=(g == nsimd - 1),
         )
         col = _FUSED_GREEN if fg["fused"] else _SCATTER_RED
+        verdict = (
+            "FUSED" if fg["fused"] else f"SCATTERED {fg['lines']}/{fg['min_lines']}x"
+        )
         ax.set_title(
             f"SIMD {g}  (lanes {g * grp}-{g * grp + grp - 1}):  {fg['lines']} cache line(s), "
-            f"{'FUSED' if fg['fused'] else f'SCATTERED {fg['lines']}/{fg['min_lines']}x'}",
+            f"{verdict}",
             fontsize=8.5,
             weight="bold",
             color=col,

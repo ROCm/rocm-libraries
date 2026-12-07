@@ -74,7 +74,7 @@ def build(label, *, direct_to_lds):
         epilogue="cshuffle",
         pad_m=True,
         pad_n=True,
-        pad_k=True,
+        pad_k=not direct_to_lds,  # direct-to-LDS has no K mask; K % tile_k == 0
         direct_to_lds=direct_to_lds,
     )
     data = DataSpec(

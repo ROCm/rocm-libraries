@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -52,6 +53,14 @@ from tests.helpers import (
     make_rocke_kernel,
     read_docs,
     render_resolved,
+)
+
+#: The shipped descriptor tree, which carries what `uhd_gen promote` installed under
+#: `heuristics/`. The generator does not write that subtree, so a test that needs a
+#: pack-time view of a bundle reads it from here rather than from a render.
+SHIPPED_DESCRIPTOR_ROOT = (
+    Path(__file__).resolve().parents[5]
+    / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors"
 )
 
 
@@ -601,6 +610,31 @@ class TestFragmentsNameRealFiles:
                 ddir / name
             ).exists(), f"fragment names {name}, which the generator never wrote"
 
+    def test_shipped_direct_load_bundle_lands_under_descriptors(
+        self, generator, scale_add_config, tmp_path
+    ):
+        """A direct-load bundle authored under ``descriptors/`` is written there, and its
+        fragments say to embed its sources in the plugin and census it as ``product``.
+        """
+        config = dataclasses.replace(
+            scale_add_config, authored_subpath="descriptors/HipMlops/scale_add"
+        )
+        generator.render(config, tmp_path)
+        listed = self._fragment_descriptor_names(tmp_path)
+        assert listed, "fragment named no descriptor files at all"
+        ddir = tmp_path / "descriptors" / "HipMlops" / "scale_add"
+        for name in listed:
+            assert (
+                ddir / name
+            ).exists(), f"fragment names {name}, not written to {ddir}"
+        assert not (tmp_path / "test_descriptors").exists()
+
+        files = (tmp_path / "fragments" / "cmake_descriptor_files.txt").read_text()
+        assert "SHIPPED DIRECT-LOAD" in files
+        assert "TARGET hip_kernel_provider_impl" in files
+        census = (tmp_path / "fragments" / "cmake_test_sources.txt").read_text()
+        assert "`<set>` is `product`" in census
+
     def test_multi_pack_fragment_names_all_exist(
         self, generator, binary_ops_config, tmp_path
     ):
@@ -735,21 +769,39 @@ class TestSpecializationContractEmission:
     ):
         """hkp_pack loads the rendered tree as it would at pack time: every id and
         cross-reference a packed bundle carries (the UED's `id` and `metadata` among
-        them) must be a UUID the packer resolves."""
+        them) must be a UUID the packer resolves.
+
+        Pack time sees the generator's output *and* whatever `uhd_gen promote` installed
+        under `heuristics/`, so the trained UHDs an `engine.heuristics` binding names are
+        copied in beside the render. Rendering alone would fail on an engine that ships a
+        trained ranker, since promote's output is not the generator's to write."""
         descriptors = _import_hkp_pack("descriptors")
         generic_targets = _import_hkp_pack("generic_targets")
         if descriptors is None or generic_targets is None:
             pytest.skip("hkp_pack is not importable from this checkout")
         config = gfx950_attention_dense_config
         generator.render(config, tmp_path)
+        rendered = tmp_path / config.descriptor_dir
+        shipped_heuristics = (
+            SHIPPED_DESCRIPTOR_ROOT / config.authored_subpath / "heuristics"
+        )
+        if shipped_heuristics.is_dir():
+            shutil.copytree(shipped_heuristics, rendered / "heuristics")
         # The shipped generic target table, as the packer loads it at pack time.
         flat = descriptors.load_flat_input(
-            tmp_path / config.descriptor_dir,
+            rendered,
             generic_targets.GenericTargets.load(generic_targets.DEFAULT_TABLE_PATH),
             log=lambda _message: None,
         )
         # A wrong root would load nothing and pass vacuously.
         assert flat.by_type("ued") and flat.by_type("kmd")
+        # The binding is only real if the packer resolved the trained models too: a
+        # missing heuristics/ copy would otherwise leave this at the native UHD alone.
+        bound = config.engine.heuristics.get("sort_kernel_catalog", {})
+        promoted = {uhd for ids in bound.values() for uhd in ids}
+        if promoted:
+            loaded = {str(d.id) for d in flat.by_type("uhd")}
+            assert promoted <= loaded, f"unresolved trained UHDs: {promoted - loaded}"
 
 
 def _import_hkp_pack(module: str):
@@ -967,7 +1019,7 @@ class TestBorrowedNativeSymbols:
     def test_every_symbol_reference_names_the_other_engine(self):
         config = make_minimal_config(
             engine=make_engine(
-                name="hipkernel:TestSeed", native_symbols_from="hipkernel:Test"
+                name="hipkernel:TestSeed", native_symbols_from="hipkernel.test"
             )
         )
         ids = mint_ids(config)
@@ -3667,6 +3719,7 @@ class TestHeuristicBindings:
             "predict_applicable_kernels",
         ]
         assert ued["predict_engine"] == {"gfx950": [self.MODEL, self.OTHER]}
+        assert ued["predict_applicable_kernels"] == {"default": [self.OTHER]}
         assert ued["sort_kernel_catalog"] == {
             "default": ued["sort_kernel_catalog"]["default"]
         }
@@ -3695,6 +3748,51 @@ class TestHeuristicBindings:
             "uhd": doc["sort_kernel_catalog"]["default"],
         }
         assert _dump(build_ued(config, ids)) == promoted
+
+    @staticmethod
+    def _promote():
+        """uhd_gen's promote module, so a binding is checked against promote itself and not
+        a copy of its output: a change in what promote writes fails here. Skips without
+        uhd_gen's requirements unless the build requires them (HIPDNN_REQUIRE_UHD_GEN_TESTS),
+        as uhd_gen's own suites do."""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        if os.environ.get("HIPDNN_REQUIRE_UHD_GEN_TESTS"):
+            from uhd_gen import promote
+
+            return promote
+        return pytest.importorskip("uhd_gen.promote")
+
+    @pytest.mark.parametrize(
+        "role, arch, metric",
+        [
+            ("sort_kernel_catalog", "gfx942", "tflops"),
+            ("predict_engine", "gfx950", "tflops"),
+            ("predict_engine", "default", "tflops"),
+            ("predict_applicable_kernels", "default", None),
+        ],
+    )
+    def test_a_binding_is_what_promote_writes(
+        self, tmp_path, configs_dir, role, arch, metric
+    ):
+        """The README's flow end to end: promote binds a model, its binding is recorded in
+        the config as written, and loading and regenerating gives back the same value.
+        """
+        import yaml
+
+        from codegen.config_loader import load_config
+
+        promote = self._promote()
+        raw = yaml.safe_load((configs_dir / "scale_add.yaml").read_text())
+        path = tmp_path / "scale_add.yaml"
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        config = load_config(path)
+        ids = mint_ids(config)
+        written, _ = promote._rebind(
+            build_ued(config, ids), role, arch, self.MODEL, metric, {}
+        )
+        raw["engine"]["heuristics"] = {role: {arch: written}}
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        assert build_ued(load_config(path), ids)[role][arch] == written
 
     def test_regeneration_keeps_bytes_and_ids_around_a_heuristics_tree(
         self, generator, scale_add_config, tmp_path
@@ -3730,3 +3828,130 @@ class TestHeuristicBindings:
 
         generator.render(scale_add_config, tmp_path)
         assert json_bytes(bundle) == before
+
+
+class TestNumericalNotesEmission:
+    """``numerical_notes`` reaches the UED exactly when the engine states it: an
+    absent field emits no key, and an explicit ``[]`` is a claim that must survive
+    (a truthiness test would turn it into an absent key)."""
+
+    _SLOTTED = Path(__file__).parent / "fixtures" / "slotted_three_slot.yaml"
+
+    @staticmethod
+    def _with_notes(config, notes):
+        return dataclasses.replace(
+            config, engine=dataclasses.replace(config.engine, numerical_notes=notes)
+        )
+
+    def _slotted_ued(self, generator, tmp_path, notes):
+        from codegen.config_loader import load_config
+
+        config = self._with_notes(load_config(self._SLOTTED), notes)
+        generator.render(config, tmp_path)
+        (path,) = (tmp_path / config.descriptor_dir).glob("*.ued.json")
+        return json.loads(path.read_text("utf-8"))
+
+    def _unslotted_ued(self, scale_add_config, notes):
+        config = self._with_notes(scale_add_config, notes)
+        return build_ued(config, mint_ids(config))
+
+    def test_an_absent_field_emits_no_key(self, scale_add_config):
+        assert "numerical_notes" not in self._unslotted_ued(scale_add_config, None)
+
+    def test_an_empty_list_is_emitted_explicitly(self, scale_add_config):
+        assert self._unslotted_ued(scale_add_config, [])["numerical_notes"] == []
+
+    def test_a_listed_note_is_emitted(self, scale_add_config):
+        ued = self._unslotted_ued(scale_add_config, ["nondeterministic"])
+        assert ued["numerical_notes"] == ["nondeterministic"]
+
+    def test_the_key_sits_after_behavior_notes(self, scale_add_config):
+        config = self._with_notes(scale_add_config, [])
+        config = dataclasses.replace(
+            config,
+            engine=dataclasses.replace(
+                config.engine, behavior_notes=["runtime_compilation"]
+            ),
+        )
+        keys = list(build_ued(config, mint_ids(config)))
+        assert keys.index("numerical_notes") == keys.index("behavior_notes") + 1
+
+    def test_a_slotted_ued_emits_an_absent_field_as_no_key(self, generator, tmp_path):
+        assert "numerical_notes" not in self._slotted_ued(generator, tmp_path, None)
+
+    def test_a_slotted_ued_emits_an_empty_list_explicitly(self, generator, tmp_path):
+        assert self._slotted_ued(generator, tmp_path, [])["numerical_notes"] == []
+
+    def test_a_slotted_ued_emits_a_listed_note(self, generator, tmp_path):
+        ued = self._slotted_ued(generator, tmp_path, ["nondeterministic"])
+        assert ued["numerical_notes"] == ["nondeterministic"]
+
+    def test_the_vocabulary_is_the_packers(self):
+        """The generator's closed vocabulary is the one hkp_pack validates against,
+        in the same order: a name one accepts and the other refuses fails a build."""
+        from codegen.models import NUMERICAL_NOTES
+
+        descriptors = _import_hkp_pack("descriptors")
+        if descriptors is None:
+            pytest.skip("hkp_pack is not importable from this checkout")
+        assert NUMERICAL_NOTES == descriptors._NUMERICAL_NOTES
+
+    # --- the census case the generated Test<Engine>Packs suite renders -------------
+
+    _CENSUS_CASE = "DeclaresItsNumericalNotes"
+
+    def _census(self, generator, scale_add_config, notes):
+        """The rendered census source and its cases, name -> body."""
+        config = self._with_notes(scale_add_config, notes)
+        rendered = generator._render_template("test_packs.cpp.j2", config)
+        suite = f"Test{config.engine.pascal_name}Packs"
+        return rendered, emitted_cases(rendered, "TEST_F", suite)
+
+    def test_the_census_has_no_case_for_an_absent_field(
+        self, generator, scale_add_config
+    ):
+        _, cases = self._census(generator, scale_add_config, None)
+        assert cases, "the suite template rendered no cases at all"
+        assert self._CENSUS_CASE not in cases
+
+    def test_the_census_holds_an_empty_list_to_an_empty_claim(
+        self, generator, scale_add_config
+    ):
+        """``[]`` is a claim, so it renders the case (a truthiness gate would drop
+        it), and the loaded list must be present AND empty: a present list holding
+        any note is a different claim."""
+        _, cases = self._census(generator, scale_add_config, [])
+        body = cases[self._CENSUS_CASE]
+        assert "ASSERT_TRUE(_set->engine.numericalNotes.has_value());" in body
+        assert "EXPECT_TRUE(_set->engine.numericalNotes->empty());" in body
+
+    def test_the_census_finds_each_listed_note_by_the_loaders_enumerator(
+        self, generator, scale_add_config
+    ):
+        """Each name renders the enumerator ``numericalNoteFromString`` maps it to.
+        ``upper()`` is not that mapping: ``winograd_tile_4x4`` is
+        ``HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_4x4``."""
+        from codegen.models import NUMERICAL_NOTES
+
+        loader = (
+            Path(__file__).resolve().parents[5]
+            / "projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/ingestor"
+            / "DescriptorLoader.hpp"
+        )
+        if not loader.exists():
+            pytest.skip("the plugin SDK is not in this checkout")
+        table = dict(
+            re.findall(
+                r'\{"(\w+)", (HIPDNN_NUMERICAL_NOTE_\w+)\}', loader.read_text("utf-8")
+            )
+        )
+        assert set(table) == set(NUMERICAL_NOTES), table
+        rendered, cases = self._census(
+            generator, scale_add_config, list(NUMERICAL_NOTES)
+        )
+        body = cases[self._CENSUS_CASE]
+        assert "ASSERT_TRUE(_set->engine.numericalNotes.has_value());" in body
+        assert re.findall(r"static_cast<int32_t>\((\w+)\)", body) == [
+            table[note] for note in NUMERICAL_NOTES
+        ]
+        assert "#include <hipdnn_plugin_sdk/NumericalNote.h>" in rendered

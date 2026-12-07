@@ -2,16 +2,20 @@
 // SPDX-License-Identifier:  MIT
 
 #include <miopen/filesystem_checker.hpp>
+#include <miopen/tmp_dir.hpp>
 #include <gtest/gtest.h>
 #include "gtest_common.hpp"
 
 #ifdef __linux__
+#include <cstdlib>
 #include <linux/magic.h>
 #include <sys/vfs.h>
 
 namespace fs = miopen::fs;
 
-TEST(CPU_FilesystemChecker_NONE, LocalFilesystemAndMissingAbsoluteAncestor)
+using CPU_FilesystemChecker_NONE = testing::TestWithParam<int>;
+
+TEST_P(CPU_FilesystemChecker_NONE, LocalFilesystemAndMissingAbsoluteAncestor)
 {
     // procfs provides a local, read-only filesystem without requiring CI to mount one.
     const fs::path ancestor = "/proc/self";
@@ -35,7 +39,7 @@ TEST(CPU_FilesystemChecker_NONE, LocalFilesystemAndMissingAbsoluteAncestor)
     EXPECT_FALSE(fs::exists(missing.parent_path()));
 }
 
-TEST(CPU_FilesystemChecker_NONE, MissingRelativePathUsesCurrentFilesystem)
+TEST_P(CPU_FilesystemChecker_NONE, MissingRelativePathUsesCurrentFilesystem)
 {
     const fs::path missing = "miopen-filesystem-checker-missing-relative/cache";
     ASSERT_FALSE(fs::exists(missing.parent_path()));
@@ -51,5 +55,27 @@ TEST(CPU_FilesystemChecker_NONE, MissingRelativePathUsesCurrentFilesystem)
     EXPECT_TRUE(errors.empty()) << errors;
     EXPECT_FALSE(fs::exists(missing.parent_path()));
 }
+
+#if GTEST_HAS_DEATH_TEST
+TEST_P(CPU_FilesystemChecker_NONE, MissingRelativePathWithRemovedCurrentDirectory)
+{
+    const miopen::TmpDir temp{"removed_current_directory"};
+    const auto cwd = temp.path / "cwd";
+    fs::create_directory(cwd);
+
+    EXPECT_EXIT(
+        {
+            fs::current_path(cwd);
+            fs::remove(cwd);
+            const bool networked =
+                miopen::GetFilesystemChecker().IsNetworkedFilesystem("missing/cache");
+            std::_Exit(networked ? EXIT_FAILURE : EXIT_SUCCESS);
+        },
+        testing::ExitedWithCode(EXIT_SUCCESS),
+        "");
+}
+#endif
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_FilesystemChecker_NONE, testing::Values(0));
 
 #endif // __linux__

@@ -48,7 +48,8 @@ from rocke.core.codegen_policy import (
 )
 from rocke.core.ir import F32, I32, IRBuilder, PtrType
 from rocke.helpers.attention_band import AttnRuntimeBounds, BandEmitter
-from rocke.helpers.spec import salted_kernel_name
+from rocke.helpers.grid import xcd_remap_plane
+from rocke.helpers.spec import require_annotated_bool_fields, salted_kernel_name
 
 from kernels.common._attention_bwd_addr import (
     PackedRows,
@@ -66,7 +67,6 @@ from kernels.common._attention_bwd_dqbody import (
 )
 from kernels.common._attention_bwd_frag import ir_type
 from kernels.common._attention_bwd_gemm import lane_and_wave
-from kernels.common._attention_bwd_worklist import xcd_remap_id
 from kernels.common._attention_dense_bwd_shell import (
     DenseFixedAddr,
     DenseNoMask,
@@ -159,6 +159,8 @@ class AttentionDenseBwdDqSpec:
     name: str = "rocke_attn_dense_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         # the dense spec's own problem rules (the tile is checked per kernel)
         self.problem_spec()
         want = dict(
@@ -428,11 +430,9 @@ def emit_dense_bwd_dq(spec: AttentionDenseBwdDqSpec, arch: str, *, sentinel=True
         # per batch plane, as in the general dQ kernel (identity at xcd_n = 0)
         gx = c(gx_n)
         gy = c(h_q // G if group else h_q)
-        plane = xcd_remap_id(
-            b, b.add(x, b.mul(gx, y)), num_wgs=b.mul(gx, gy), n=a["xcd_n"],
-            chunk=a["xcd_chunk"],
-        )  # fmt: skip
-        x, y = b.mod(plane, gx), b.div(plane, gx)
+        x, y = xcd_remap_plane(
+            b, x, y, gx=gx, gy=gy, num_xcds=a["xcd_n"], chunk=a["xcd_chunk"]
+        )
     seq_q = decode_batched(b, z, s_max=s_q)
     seq_kv = decode_batched(b, z, s_max=s_kv)
     h = b.mul(y, c(G)) if group else y  # the (first) query head of the CTA
@@ -531,7 +531,7 @@ def emit_dense_bwd_dq(spec: AttentionDenseBwdDqSpec, arch: str, *, sentinel=True
         step.prologue(b, k_slab, v_slab, b.mul(kt_start, c(kn)), b.cmp_lt(zero, n_kt))
     dq = step.zero_dq(b)  # after the range: the accumulators start here
     fm, fn = geom.g4t.frags_m, geom.g4t.frags_n
-    names = ("k", "ki_", "ke_") if len(ranges) == 3 else ("k",)
+    names = ("k", "ki", "ke") if len(ranges) == 3 else ("k",)
     for (s0, _e, edge), trip, name in zip(ranges, trips, names):
         flat = [v for row in dq for v in row]
         loop = b.scf_for_iter(
