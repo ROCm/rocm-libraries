@@ -14,12 +14,12 @@ from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec, build_direct_
 from _emit_common import run_emit
 
 
-def _p(KH, KW, stride, PAD, dtype="fp16"):
+def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32):
     return DirectConvProblem(
         N=2,
         H=32,
-        W=32,
-        groups=1,
+        W=W,
+        groups=groups,
         cpg=64,
         kpg=64,
         KH=KH,
@@ -27,6 +27,8 @@ def _p(KH, KW, stride, PAD, dtype="fp16"):
         PAD=PAD,
         stride=stride,
         dtype=dtype,
+        dil_h=dil,
+        dil_w=dil,
     )
 
 
@@ -67,6 +69,32 @@ _CONFIGS = [
         waves_per_eu=2,
         pin_prefetch=True,
     ),
+    # 12: rejected by both engines: groups 2.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", groups=2),
+    # 13: rejected by both engines: fp32 storage.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp32"),
+    # 14: rejected by both engines: dilation 2.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", dil=2),
+    # 15: rejected by both engines: stride 3.
+    dict(KH=3, KW=3, stride=3, PAD=1, dtype="fp16"),
+    # 16: rejected by both engines: W 12 (not a multiple of 8).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", W=12),
+    # 17: rejected by both engines: ck 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", ck=0),
+    # 18: rejected by both engines: waves_m 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_m=0),
+    # 19: rejected by both engines: waves_n 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_n=0),
+    # 20: rejected by both engines: tile_i 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_i=0),
+    # 21: rejected by both engines: tile_j 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_j=0),
+    # 22: rejected by both engines: tile_k 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_k=0),
+    # 23: rejected by both engines: waves_m -1.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_m=-1),
+    # 24: rejected by both engines: wave_size 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", wave_size=0),
 ]
 
 
@@ -79,7 +107,8 @@ def _spec(idx: int):
     stride = cfg.pop("stride")
     PAD = cfg.pop("PAD")
     dtype = cfg.pop("dtype")
-    p = _p(KH, KW, stride, PAD, dtype)
+    over = {k: cfg.pop(k) for k in ("groups", "dil", "W") if k in cfg}
+    p = _p(KH, KW, stride, PAD, dtype, **over)
     return DirectNchwFwdSpec(problem=p, **cfg), "gfx950"
 
 

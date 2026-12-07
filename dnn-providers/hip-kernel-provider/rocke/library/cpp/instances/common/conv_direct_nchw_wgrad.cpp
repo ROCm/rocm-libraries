@@ -159,6 +159,21 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
             reason, reason_cap, "W %d and Wo %lld must be multiples of %d", p->W, Wo, kRun);
         return false;
     }
+    /* Every one of these divides somewhere in derive(). */
+    const rocke_dnchw::PositiveKnob knobs[] = {
+        {"tile_m", s->tile_m},
+        {"tile_c", s->tile_c},
+        {"tile_h", s->tile_h},
+        {"tile_w", s->tile_w},
+        {"waves_m", s->waves_m},
+        {"waves_c", s->waves_c},
+        {"waves_t", s->waves_t},
+        {"y_groups", s->y_groups},
+    };
+    if(!rocke_dnchw::check_positive(knobs, reason, reason_cap))
+    {
+        return false;
+    }
     Derived d = derive(s);
     *derived = d;
     if(d.halo_l > kRun || d.halo_r > kRun)
