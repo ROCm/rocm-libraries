@@ -805,9 +805,8 @@ def test_tdm_store_inst_changes_the_kernel(gp_gfx1250, gfx1250_iim, assembler, c
         "swap_vwb1_svw1", "no_swap_odd_vwb_16_byte_stores", "no_swap_odd_vwb_8_byte_stores", "no_swap_vwb2",
         "no_swap_vwb8"])
 def test_workspace_pads_follow_the_rule_of_the_d_pad(swap, mt0, vwb, svw, pads):
-  """The workspace pads are those of tdmStoreLdsPads for 4-byte elements: with SourceSwap a pad only where a lane
-  stages at most 2 bytes, which no fp32 lane does, so none; without it 16 bytes at an odd VectorWidthB with 16-byte
-  stores, else 8 bytes, with 4 bytes as the fallback."""
+  """The workspace pads are those of tdmStoreLdsPads for 4-byte elements: with SourceSwap none, as for D; without it
+  16 bytes at an odd VectorWidthB with 16-byte stores, else 8 bytes, with 4 bytes as the fallback."""
   state = _inst(SourceSwap=swap, MacroTile0=mt0, VectorWidthB=vwb, StoreVectorWidth=svw, _TDMStoreWorkspace=True)
   assert tdmStoreWorkspaceLdsPads(state) == tdmStoreLdsPads(state, 4) == pads
 
@@ -924,7 +923,7 @@ def test_d_and_workspace_tiles_keep_their_own_pitches(gp_gfx1250, gfx1250_iim, a
 
 def test_source_swap_keeps_the_workspace_unpadded(gp_gfx1250, gfx1250_iim, assembler, capsys):
   """With SourceSwap and 8-byte fp32 lanes at a VectorWidthB of 4 (MT128x128, StoreVectorWidth 2) the rule gives the
-  workspace tile no pad, as it gives a bf16 D tile none at that VectorWidthB: the GSU>1 branch stages at MacroTile0."""
+  workspace tile no pad, as it gives the D tile none with SourceSwap: the GSU>1 branch stages at MacroTile0."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, GlobalSplitU=-1, SourceSwap=True,
                        StoreVectorWidth=2)
   assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
