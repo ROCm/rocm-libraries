@@ -62,9 +62,11 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
     case 4: /* fp16 5x5 s1 p2, default knobs (pad=2) */
         spec->problem = make_problem(5, 5, 1, 2, "fp16");
         break;
-    case 5: /* fp16 5x5 s2 p2, col_split on */
+    case 5: /* fp16 5x5 s2 p2, col_split on, ck=16 (the 5x5 stride-2 window
+             * outgrows the LDS at the default ck=32) */
         spec->problem = make_problem(5, 5, 2, 2, "fp16");
         spec->col_split = true;
+        spec->ck = 16;
         break;
     case 6: /* fp16 3x3 s1 p0 (pad=0) */
         spec->problem = make_problem(3, 3, 1, 0, "fp16");
@@ -85,8 +87,10 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->pin_prefetch = true;
         break;
-    case 11: /* bf16 5x5 s2 p2, col_split + waves_per_eu + pin_prefetch combined */
+    case 11: /* bf16 5x5 s2 p2, col_split + waves_per_eu + pin_prefetch combined
+              * (ck=16, as config 5) */
         spec->problem = make_problem(5, 5, 2, 2, "bf16");
+        spec->ck = 16;
         spec->col_split = true;
         spec->waves_per_eu = 2;
         spec->pin_prefetch = true;
