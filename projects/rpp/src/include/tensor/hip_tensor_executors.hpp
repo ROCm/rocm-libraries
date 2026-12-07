@@ -289,6 +289,7 @@ RppStatus hip_exec_contrast_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- exposure --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_exposure_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                    RpptDescPtr dstDescPtr, Rpp32f* exposureFactorTensor,

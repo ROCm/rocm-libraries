@@ -455,25 +455,11 @@ RppStatus contrast_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8
 
 // -------------------- exposure --------------------
 
-RppStatus exposure_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* exposureFactorTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus exposure_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* exposureFactorTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus exposure_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* exposureFactorTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus exposure_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* exposureFactorTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus exposure_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                               Rpp32f* exposureFactorTensor, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tone_map --------------------
 
