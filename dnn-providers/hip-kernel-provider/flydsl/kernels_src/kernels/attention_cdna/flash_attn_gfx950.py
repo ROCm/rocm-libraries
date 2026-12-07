@@ -1597,6 +1597,7 @@ def build_flash_attn_dualwave_swp_module(
                 0,
                 0,
                 fx.Stream(stream),
+                compile_only=True,
             )
 
     _launch.compile = _compile

@@ -1479,6 +1479,7 @@ def build_flash_attn_func_module_primary(
                 # V's group (modification 42): V's head is K's.
                 traits.NUM_HEADS_Q // traits.NUM_HEADS_KV,
                 fx.Stream(stream),
+                compile_only=True,
             )
 
     _launch.compile = _compile

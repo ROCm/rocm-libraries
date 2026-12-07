@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -48,7 +47,7 @@ from ._codeobject import (
     kernel_names,
     verify_arch,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import (
     SDPA_CDNA_FAMILY_CONSTANTS,
     SDPA_CDNA_TIERS,
@@ -304,12 +303,11 @@ def _llvm_options(instance: Instance, arch: str) -> dict:
     return dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
 
 
-def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
+def _build_one(instance: Instance, arch: str) -> bytes:
     """Compile one instance; return its code object."""
     import torch  # noqa: PLC0415  (after prepare(); meta tensors only)
 
     knobs = instance.knobs
-    env.set_dump_dir(dump_dir)
     dtype = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch.float32}[
         instance.dtype
     ]
@@ -404,11 +402,10 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
         bias = torch.empty(
             _TRACE_BATCH, heads, _TRACE_SEQ, _TRACE_SEQ, dtype=dtype, device="meta"
         )
-        launch(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
     else:
-        launch(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _max_flat_workgroup_size(blob: bytes, where: str, symbol: str) -> int:
@@ -512,20 +509,19 @@ def _as_built(op: str, instance: Instance) -> Instance:
 
 def _compile(task: tuple) -> bytes:
     """One instance's code object, in a ``_parallel`` worker or this process."""
-    op, arch, shipped, keep_ir = task
+    op, arch, shipped = task
     instance = _as_built(op, shipped)
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{shipped.name}-") as tmp:
-        dump_dir = Path(keep_ir) / shipped.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(instance, dump_dir, arch)
-        except Exception as exc:
-            raise GeneratorError(f"{shipped.name}: {exc}") from exc
+    try:
+        return _build_one(instance, arch)
+    except Exception as exc:
+        raise GeneratorError(f"{shipped.name}: {exc}") from exc
 
 
 def generate(
     op: str, arch: str, out_root: Path, keep_ir: Path | None = None
 ) -> Path | None:
     """Build every instance of @p op for @p arch; None when the op has none there."""
+    del keep_ir
     instances = instances_for(op, arch)
     if not instances:
         print(f"{op} has no instances for {arch}; nothing to build")
@@ -544,7 +540,7 @@ def generate(
     records: list[dict] = []
     blobs = compile_all(
         _compile,
-        [(op, arch, shipped, keep_ir) for shipped in instances],
+        [(op, arch, shipped) for shipped in instances],
         arch,
         lambda task: task[2].name,
     )
@@ -635,12 +631,6 @@ def run(op: str, description: str, argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
 
     # Refused before compiling: these kernels are CDNA MFMA code.
@@ -653,7 +643,7 @@ def run(op: str, description: str, argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        generate(op, args.arch, args.out_dir, args.keep_ir)
+        generate(op, args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -3027,7 +3027,9 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
     def _compile(*args, **kwargs):
         """AOT-compile the same call `_launch` would dispatch."""
         packed, _hold, stream = _args(*args, **kwargs)
-        return flyc.compile(launch_flash_attn_aiw, *packed, fx.Stream(stream))
+        return flyc.compile(
+            launch_flash_attn_aiw, *packed, fx.Stream(stream), compile_only=True
+        )
 
     _launch.compile = _compile
     # Still attached to the launcher, for the callers and tests that reach them

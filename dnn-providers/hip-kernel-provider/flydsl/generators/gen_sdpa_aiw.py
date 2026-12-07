@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -38,7 +37,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import SDPA_AIW_TARGETS, Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -293,7 +292,7 @@ def _plan(instance: Instance):
     return plan, head_dim, head_dim if head_dim_v is None else head_dim_v
 
 
-def _build_one(instance: Instance, dump_dir: Path):
+def _build_one(instance: Instance):
     """Compile one instance; return its code object and the plan it was built with."""
     import torch  # noqa: PLC0415  (after prepare(); placeholders only)
 
@@ -301,7 +300,6 @@ def _build_one(instance: Instance, dump_dir: Path):
         flash_attn_func_gfx1201_aiw as aiw,
     )  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     plan, head_dim, head_dim_v = _plan(instance)
     launch = aiw.build_flash_attn_func_aiw_module_primary(plan.meta, plan.knobs)
     dtype = {"bf16": torch.bfloat16, "f16": torch.float16}[instance.dtype]
@@ -322,9 +320,10 @@ def _build_one(instance: Instance, dump_dir: Path):
     # A dropout build requires a probability; like every other value, it is a runtime
     # argument the placeholder only stands in for.
     dropout = {"dropout_p": 0.5} if knobs["has_dropout"] else {}
-    launch.compile(q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob, plan
+    cf = launch.compile(
+        q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout
+    )
+    return hsaco_from_compiled(cf, instance.name), plan
 
 
 def _workgroup_size(blob: bytes, where: str, symbol: str) -> int:
@@ -340,13 +339,11 @@ def _workgroup_size(blob: bytes, where: str, symbol: str) -> int:
 
 def _compile(task: tuple):
     """One instance's code object and plan, in a ``_parallel`` worker or this process."""
-    instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    (instance,) = task
+    try:
+        return _build_one(instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def _kernel_block_m(knobs) -> int:
@@ -371,7 +368,7 @@ def _kernel_block_m(knobs) -> int:
     return 16 * knobs.row_subtiles * q_tiles
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path | None:
+def generate(arch: str, out_root: Path) -> Path | None:
     instances = instances_for(OP, arch)
     if not instances:
         print(f"{OP} has no instances for {arch}; nothing to build")
@@ -387,7 +384,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path | N
 
     built = compile_all(
         _compile,
-        [(instance, keep_ir) for instance in instances],
+        [(instance,) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -525,15 +522,9 @@ def main(argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
