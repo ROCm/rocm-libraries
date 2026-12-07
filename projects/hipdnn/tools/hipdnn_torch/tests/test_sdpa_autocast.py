@@ -260,13 +260,14 @@ def test_mixed_dtype_autocast_real_qwen3_layer(torch):
     """A real Qwen3 attention layer with fp32 parameters under bf16
     autocast: rotary cos/sin promote q, k to fp32 while v stays bf16 -- the
     same per-tensor cast must apply end to end, reaching a served bwd row.
-    The layer is GQA (4:1), so a served backward needs the kernel ingestor
-    (the only engine whose backward builder accepts GQA): skip cleanly
+    The layer is GQA (4:1), so a served backward needs a FlyDSL engine
+    (``hipkernel:flydsl_*``, the only backward builders that accept GQA;
+    the kernel ingestor alone does not provide them): skip cleanly
     unless ``HIPDNN_TORCH_TEST_FLYDSL=on``."""
     if _flydsl_state() != "on":
         pytest.skip(
             "HIPDNN_TORCH_TEST_FLYDSL not 'on'; this GQA layer's backward is "
-            "only served by the kernel-ingestor engine (the other backward "
+            "only served by a FlyDSL engine (the other backward "
             "builder rejects GQA)"
         )
     pytest.importorskip("transformers")

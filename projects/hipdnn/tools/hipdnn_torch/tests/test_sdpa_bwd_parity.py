@@ -16,9 +16,11 @@ key carries the ``"grad "`` prefix and its backward row the ``"bwd "`` prefix
 depend on cannot be assumed from the test process and is read from the job's
 environment instead of the build:
 
-  * ``HIPDNN_TORCH_TEST_FLYDSL`` -- ``"on"``/``"off"``: whether the kernel
-    ingestor (FlyDSL) is loaded. Only FlyDSL serves dropout, so every test
-    here that needs a SERVED dropout call skips cleanly unless this is
+  * ``HIPDNN_TORCH_TEST_FLYDSL`` -- ``"on"``/``"off"``: whether the FlyDSL
+    engines (``hipkernel:flydsl_*``) are in the build, which needs the
+    provider built with FlyDSL enabled; the kernel ingestor alone does not
+    provide them. Only FlyDSL serves dropout, so every test here that needs
+    a SERVED dropout call skips cleanly unless this is
     ``"on"``; ASM-only builds also serve far fewer shapes, so most other
     cases pin an MHA D=128 shape ASM covers in every build state instead of
     gating on this variable.
@@ -1745,8 +1747,7 @@ def test_benchmarking_guard_samples_both_graphs_and_writes_winners(torch, tmp_pa
     if _flydsl_state() != "on":
         pytest.skip(
             "HIPDNN_TORCH_TEST_FLYDSL not 'on'; this benchmarking guard needs "
-            "an ingestor "
-            "engine to serve both graphs (ASM ignores benchmarking)"
+            "a FlyDSL engine to serve both graphs (ASM ignores benchmarking)"
         )
     cache_dir = tmp_path / "hipdnn_cache"
     log_file = tmp_path / "hipdnn.log"

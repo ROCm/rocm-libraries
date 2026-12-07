@@ -4,14 +4,17 @@
 """Pure-CPU, provider-free tests for the shared census/lock machinery in
 ``hipdnn_torch.base``: the ``grad``/``bwd`` census-key split and the totals it
 feeds, ``note_aot``'s required ``engine`` argument, the backward-execute-failure
-recompute row shape, ``_engine_name``'s handle-first lookup order, and
-``_execute``'s stream-binding + ``_cached_graph``'s build-once caching with fake
-handles/graphs -- no bootstrap, no GPU, no provider ``.so``.
+recompute row shape, ``_engine_name``'s handle-first lookup order,
+``_execute``'s stream binding + ``_cached_graph``'s build-once caching with fake
+handles/graphs, census reads racing writes, and concurrent first ``bootstrap()``
+calls with its internals stubbed -- no real bootstrap, no GPU, no provider ``.so``.
 """
 
 import logging
+import sys
 import threading
-from types import SimpleNamespace
+import time
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -23,6 +26,10 @@ from hipdnn_torch.base import (
     _engine_name,
 )
 from hipdnn_torch.bootstrap import _fnv1a64
+
+# ``hipdnn_torch.bootstrap`` the attribute is the re-exported function; the
+# module is reached through ``sys.modules``.
+_bootstrap = sys.modules["hipdnn_torch.bootstrap"]
 
 
 def _make_override(op_name="test_op"):
@@ -346,3 +353,127 @@ def test_cached_graph_miss_path_builds_once_and_caches():
     entry2 = ov._cached_graph(("k",), build, "desc")
     assert build_count == 1  # cached: build() not called again
     assert entry2 is entry1
+
+
+# --------------------------------------------------------------------------- #
+# Census readers: locked, snapshotting                                        #
+# --------------------------------------------------------------------------- #
+def test_census_readers_do_not_race_a_concurrent_writer():
+    """A writer adding new keys under ``state.lock`` while readers loop over
+    every accessor: no reader may see a dict change size mid-iteration."""
+    ov = _make_override()
+    ov.state = SimpleNamespace(lock=threading.Lock())
+    stop = threading.Event()
+    errors = []
+
+    def writer():
+        i = 0
+        while not stop.is_set():
+            ov.note_aot(f"k{i}", f"E{i % 3}")
+            ov.note_native(BWD_PREFIX + f"k{i}", f"reason {i % 5}")
+            i += 1
+
+    def reader():
+        try:
+            while not stop.is_set():
+                ov.census()
+                ov.totals()
+                ov.bwd_totals()
+                ov.fallback_reasons()
+                ov.format_report()
+        except Exception as ex:  # noqa: BLE001 -- the failure under test
+            errors.append(ex)
+            stop.set()
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads often to expose the race
+    try:
+        threads = [threading.Thread(target=writer)] + [
+            threading.Thread(target=reader) for _ in range(2)
+        ]
+        for t in threads:
+            t.start()
+        time.sleep(1.0)
+        stop.set()
+        for t in threads:
+            t.join(timeout=10)
+    finally:
+        sys.setswitchinterval(old_interval)
+
+    assert not any(t.is_alive() for t in threads)
+    assert errors == []
+
+
+def test_census_snapshot_is_unaffected_by_later_writes():
+    ov = _make_override()
+    ov.note_aot("k", "E1")
+    ov.note_native("k", "r1")
+    snap = ov.census()
+    reasons = ov.fallback_reasons()
+
+    ov.note_aot("k", "E2")
+    ov.note_native("k", "r2")
+
+    assert snap["k"]["engines"] == {"E1"}
+    assert snap["k"]["aot"] == 1 and snap["k"]["native"] == 1
+    assert reasons == {"r1": 1}
+    assert ov.census()["k"]["engines"] == {"E1", "E2"}
+
+
+# --------------------------------------------------------------------------- #
+# bootstrap(): concurrent first calls publish one State                       #
+# --------------------------------------------------------------------------- #
+def test_concurrent_first_bootstrap_publishes_one_state(monkeypatch):
+    """``bootstrap()``'s internals are stubbed; the stubbed provider lookup
+    waits (bounded) for every caller to arrive, so an unguarded init would let
+    all of them past the ``_state is None`` check and build a State each."""
+    n = 8
+    arrived = threading.Barrier(n)
+    handles = []
+
+    def provider_sos():
+        try:
+            arrived.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            pass  # serialized callers never all arrive; proceed alone
+        return ["provider.so"]
+
+    class _Handle:
+        def __init__(self):
+            handles.append(self)
+
+    fake_torch = ModuleType("torch")
+    fake_torch.cuda = SimpleNamespace(is_available=lambda: False)
+
+    monkeypatch.setattr(_bootstrap, "_state", None)
+    monkeypatch.delenv("HIPDNN_TORCH_SELECT", raising=False)
+    monkeypatch.delenv("HIPDNN_TORCH_ENGINE", raising=False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(_bootstrap, "_provider_sos", provider_sos)
+    monkeypatch.setattr(_bootstrap, "_torch_backend_path", lambda torch: "backend")
+    monkeypatch.setattr(_bootstrap, "_add_dll_search_dirs", lambda b, p: None)
+    monkeypatch.setattr(
+        _bootstrap, "ctypes", SimpleNamespace(CDLL=lambda path, mode: None)
+    )
+    monkeypatch.setattr(
+        _bootstrap, "_import_frontend", lambda: SimpleNamespace(Handle=_Handle)
+    )
+    monkeypatch.setattr(_bootstrap, "_set_engine_plugin_paths", lambda h, p: None)
+    monkeypatch.setattr(_bootstrap, "_build_dtype_map", lambda torch, hipdnn: {})
+
+    results = [None] * n
+
+    def call(i):
+        results[i] = _bootstrap.bootstrap()
+
+    threads = [threading.Thread(target=call, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not any(t.is_alive() for t in threads)
+    assert len(handles) == 1
+    assert all(r is results[0] for r in results)
+    assert results[0] is _bootstrap._state
+    assert len({id(r.lock) for r in results}) == 1

@@ -271,7 +271,7 @@ assert, since the test process can't otherwise tell which provider build is load
 
 | Variable | Values | Meaning |
 |----------|--------|---------|
-| `HIPDNN_TORCH_TEST_FLYDSL` | `on` / `off` | Whether the kernel-ingestor engine (FlyDSL) is loaded. Only FlyDSL serves dropout, so a test that needs a served dropout call skips cleanly unless this is `on`. The census-expectation tests, which state per shape whether a call is served or goes native, skip when it is unset: unset is neutral, never read as `on`. |
+| `HIPDNN_TORCH_TEST_FLYDSL` | `on` / `off` | Whether the FlyDSL engines (`hipkernel:flydsl_*`) are in the build. They need the hip-kernel-provider built with `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`; the kernel ingestor alone does not provide them. Only FlyDSL serves dropout, so a test that needs a served dropout call skips cleanly unless this is `on`. The census-expectation tests, which state per shape whether a call is served or goes native, skip when it is unset: unset is neutral, never read as `on`. |
 
 With `off`, the expectation for the D=64 SDPA backward depends on the architecture, which the tests read from the device's `gcnArchName`; on an architecture they have no measured expectation for, they skip. `pytest -rs` lists every skip, so a run with the variable unset skips these tests rather than checking them.
 

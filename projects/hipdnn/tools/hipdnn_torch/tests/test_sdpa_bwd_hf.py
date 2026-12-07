@@ -310,8 +310,8 @@ def _assert_param_grads_match(torch, got, want):
 
 
 def _assert_served_or_declined(ov, sq, skv, d, *, arch, masked):
-    """With the kernel ingestor on, every variant here is served; with
-    it off only unmasked MHA D=128 (olmo2) is served (by a named engine,
+    """With the FlyDSL engines in the build, every variant here is served;
+    without them only unmasked MHA D=128 (olmo2) is served (by a named engine,
     not necessarily ASM) -- GQA archs and GPT-2's D=64 go native with
     a reason starting ``grad:`` (not necessarily at the bwd stage: the real
     HF layer's layout, e.g. GPT-2's fused c_attn slice, can make the decline

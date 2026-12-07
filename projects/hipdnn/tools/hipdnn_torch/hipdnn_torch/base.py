@@ -363,52 +363,71 @@ class OpOverride:
         raise NotImplementedError
 
     # -- reporting ----------------------------------------------------------
+    # Every reader copies the census under ``self.state.lock`` (see
+    # :meth:`_snapshot`) and works on the copy, so a reader never iterates a
+    # dict a concurrent :meth:`note_aot` / :meth:`note_native` is growing, and a
+    # returned census does not change after later writes. No reader runs while
+    # the lock is held, so the non-reentrant lock is taken once per call.
+    def _snapshot(self):
+        """Return ``(census, fallbacks)`` copied under ``self.state.lock``
+        (unlocked when ``self.state`` is ``None``, as :meth:`_locked`). Each
+        row is a new dict and its ``engines`` set a new set."""
+        out = {}
+
+        def _copy():
+            rows = {}
+            for key, row in self._census.items():
+                row = dict(row)
+                if "engines" in row:
+                    row["engines"] = set(row["engines"])
+                rows[key] = row
+            out["census"] = rows
+            out["fallbacks"] = dict(self._fallbacks)
+
+        self._locked(_copy)
+        return out["census"], out["fallbacks"]
+
     def reset(self) -> None:
-        self._census.clear()
-        self._fallbacks.clear()
+        def _clear():
+            self._census.clear()
+            self._fallbacks.clear()
+
+        self._locked(_clear)
 
     def census(self) -> dict:
-        return {k: dict(v) for k, v in self._census.items()}
+        return self._snapshot()[0]
 
     def totals(self):
-        aot = sum(
-            r["aot"] for k, r in self._census.items() if not k.startswith(BWD_PREFIX)
-        )
-        native = sum(
-            r["native"] for k, r in self._census.items() if not k.startswith(BWD_PREFIX)
-        )
-        return aot, native
+        return _sum_rows(self._snapshot()[0], bwd=False)
 
     def bwd_totals(self):
-        aot = sum(r["aot"] for k, r in self._census.items() if k.startswith(BWD_PREFIX))
-        native = sum(
-            r["native"] for k, r in self._census.items() if k.startswith(BWD_PREFIX)
-        )
-        return aot, native
+        return _sum_rows(self._snapshot()[0], bwd=True)
 
     def fallback_reasons(self) -> dict:
-        return dict(self._fallbacks)
+        return self._snapshot()[1]
 
     def format_report(self) -> str:
         """Human-readable per-shape census + the ranked fallback-reason tally.
         Prints a ``BWD TOTAL`` line (summing the ``bwd `` rows, see
-        :meth:`bwd_totals`) only when the census holds any backward row."""
-        if not self._census:
+        :meth:`bwd_totals`) only when the census holds any backward row. Every
+        line comes from one snapshot, so the totals match the rows printed."""
+        census, fallbacks = self._snapshot()
+        if not census:
             return f"{self.op_name}: (no intercepted calls)"
 
-        aot, native = self.totals()
-        bwd_rows = [k for k in self._census if k.startswith(BWD_PREFIX)]
+        aot, native = _sum_rows(census, bwd=False)
+        bwd_rows = [k for k in census if k.startswith(BWD_PREFIX)]
         extras = sorted(
             {
                 k
-                for r in self._census.values()
+                for r in census.values()
                 for k in r
                 if k not in ("aot", "native", "engines")
             }
         )
         lines = [f"{self.op_name} intercept census (shape -> aot / native):"]
-        for key in sorted(self._census):
-            row = self._census[key]
+        for key in sorted(census):
+            row = census[key]
             tail = "".join(f"  {e}={row[e]}" for e in extras if row.get(e))
             engines = row.get("engines")
             if engines:
@@ -418,12 +437,19 @@ class OpOverride:
             )
         lines.append(f"  {'TOTAL':34s}  aot={aot:5d}  native={native:5d}")
         if bwd_rows:
-            bwd_aot, bwd_native = self.bwd_totals()
+            bwd_aot, bwd_native = _sum_rows(census, bwd=True)
             lines.append(
                 f"  {'BWD TOTAL':34s}  aot={bwd_aot:5d}  native={bwd_native:5d}"
             )
-        if self._fallbacks:
+        if fallbacks:
             lines.append("  fallback reasons (why calls went native -- gaps to close):")
-            for reason, cnt in sorted(self._fallbacks.items(), key=lambda kv: -kv[1]):
+            for reason, cnt in sorted(fallbacks.items(), key=lambda kv: -kv[1]):
                 lines.append(f"    {cnt:5d}  {reason}")
         return "\n".join(lines)
+
+
+def _sum_rows(census, bwd):
+    """``(aot, native)`` summed over the ``bwd `` rows of ``census`` when
+    ``bwd``, else over every other row."""
+    rows = [r for k, r in census.items() if k.startswith(BWD_PREFIX) == bwd]
+    return sum(r["aot"] for r in rows), sum(r["native"] for r in rows)
