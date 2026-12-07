@@ -8,8 +8,11 @@ hostile data: NaN in the cache slots after its last key, and block-table entries
 blocks (in every row, also of shorter sequences) that point to a NaN block or to a block id far
 outside the cache. The caches are host arrays in the kernel's storage (raw bits for bf16 and fp8),
 so the NaN is written as the storage type's NaN pattern. A fault poisons the HIP context and an
-out-of-bounds read can also hang, so ``spawn_results`` runs every case in its own fresh process
-with its own deadline, a few at a time (each process holds its own HIP context).
+out-of-bounds read can also hang, so ``spawn_results`` runs the cases in fresh processes, a few
+at a time (each process holds its own HIP context), each case with its own deadline. Cases that
+launch the same kernel, as the NaN and the far poisoning of one shape do, may share a process,
+which then compiles the kernel once; they run one after another, and a fault fails the case
+that caused it and every later case of its process.
 """
 
 from __future__ import annotations
@@ -76,71 +79,106 @@ def poison(k, v, table, kv_lens, bs, mode, storage):
     return np.ascontiguousarray(np.concatenate([table, extra], 1))
 
 
-def _run_case(conn, fn_ref, case):
+def _run_cases(conn, fn_ref, keyed_cases):
     # The case function comes by name: unpickling it would import its module, and a module
     # import can already initialize the GPU (a skip marker that queries the device).
     try:
         module, name = fn_ref
         fn = getattr(importlib.import_module(module), name)
-        conn.send(("ok", fn(case)))
+        for key, case in keyed_cases:
+            try:
+                conn.send(("ok", key, fn(case)))
+            except BaseException:  # noqa: BLE001 - reported to the parent
+                conn.send(("error", key, traceback.format_exc()))
     except BaseException:  # noqa: BLE001 - reported to the parent
-        conn.send(("error", traceback.format_exc()))
+        conn.send(("error", None, traceback.format_exc()))
     finally:
         conn.close()
 
 
-def spawn_results(jobs):
-    """Run ``{key: (fn, case)}`` (``fn`` a module-level function) each in its own fresh spawned
-    process, at most ``MAX_WORKERS`` at a time, and yield ``{key: future}`` (read them with
-    ``result``). A case gets ``CASE_TIMEOUT_S`` from its start; then its process is killed. Use
-    from a module-scoped fixture.
+def spawn_results(jobs, process_of=None):
+    """Run ``{key: (fn, case)}`` (``fn`` a module-level function, the same for every case
+    of one process) in fresh spawned processes, at most ``MAX_WORKERS`` at a time, and
+    yield ``{key: future}`` (read them with ``result``). ``process_of(case)`` names the
+    process of a case; the cases it puts in one process run there in order (by default
+    each case gets its own). A case gets ``CASE_TIMEOUT_S`` from its start; then its
+    process is killed, and the case and the later ones of that process fail. Use from a
+    module-scoped fixture.
     """
     for fn, _ in jobs.values():
         assert "." not in fn.__qualname__, f"{fn.__qualname__}: not module-level"
     ctx = mp.get_context("spawn")  # fork after the parent touched the GPU is unsafe
     futures = {key: cf.Future() for key in jobs}
-    pending = list(jobs.items())
-    running = {}  # key -> (process, connection, deadline)
+    groups = {}  # process name -> (fn, [(key, case)])
+    for key, (fn, case) in jobs.items():
+        process = key if process_of is None else process_of(case)
+        fn_of_group, keyed = groups.setdefault(process, (fn, []))
+        assert fn_of_group is fn, f"{key}: one process runs one case function"
+        keyed.append((key, case))
+    pending = list(groups.values())
+    running = []  # [process, connection, keys still to report, deadline]
     stop = threading.Event()
 
-    def finish(key, error=None, value=None):
-        proc, conn, _ = running.pop(key)
+    def fail_rest(entry, error):
+        for key in entry[2]:
+            futures[key].set_exception(error)
+        entry[2].clear()
+
+    def finish(entry):
+        proc, conn, _, _ = entry
+        running.remove(entry)
         if proc.is_alive():
             proc.join(timeout=10)
         if proc.is_alive():  # hung while exiting
             proc.kill()
         conn.close()
-        if error is None:
-            futures[key].set_result(value)
-        else:
-            futures[key].set_exception(error)
 
     def schedule():
         while (pending or running) and not stop.is_set():
             while pending and len(running) < MAX_WORKERS:
-                key, (fn, case) = pending.pop(0)
+                fn, keyed = pending.pop(0)
                 parent_end, child_end = ctx.Pipe(duplex=False)
                 fn_ref = (fn.__module__, fn.__qualname__)
-                proc = ctx.Process(target=_run_case, args=(child_end, fn_ref, case))
+                proc = ctx.Process(target=_run_cases, args=(child_end, fn_ref, keyed))
                 proc.start()
                 child_end.close()
-                running[key] = (proc, parent_end, time.monotonic() + CASE_TIMEOUT_S)
-            for key, (proc, conn, deadline) in list(running.items()):
+                keys = [key for key, _ in keyed]
+                running.append(
+                    [proc, parent_end, keys, time.monotonic() + CASE_TIMEOUT_S]
+                )
+            for entry in list(running):
+                proc, conn, keys, deadline = entry
                 if conn.poll():
                     try:
-                        status, value = conn.recv()
+                        status, key, value = conn.recv()
                     except EOFError:  # died without a result: a fault or an abort
-                        finish(key, RuntimeError(f"worker exited ({proc.exitcode})"))
+                        fail_rest(
+                            entry, RuntimeError(f"worker exited ({proc.exitcode})")
+                        )
+                        finish(entry)
                         continue
-                    if status == "ok":
-                        finish(key, value=value)
+                    if key is None:  # the case function could not be loaded
+                        fail_rest(entry, RuntimeError(f"worker raised:\n{value}"))
                     else:
-                        finish(key, RuntimeError(f"worker raised:\n{value}"))
+                        keys.remove(key)
+                        if status == "ok":
+                            futures[key].set_result(value)
+                        else:
+                            futures[key].set_exception(
+                                RuntimeError(f"worker raised:\n{value}")
+                            )
+                        entry[3] = time.monotonic() + CASE_TIMEOUT_S
+                    if not keys:
+                        finish(entry)
                 elif not proc.is_alive():
-                    finish(key, RuntimeError(f"worker exited ({proc.exitcode})"))
+                    fail_rest(entry, RuntimeError(f"worker exited ({proc.exitcode})"))
+                    finish(entry)
                 elif time.monotonic() > deadline:
                     proc.kill()
-                    finish(key, CaseTimeout(f"no result within {CASE_TIMEOUT_S} s"))
+                    fail_rest(
+                        entry, CaseTimeout(f"no result within {CASE_TIMEOUT_S} s")
+                    )
+                    finish(entry)
             time.sleep(0.05)
 
     thread = threading.Thread(target=schedule, daemon=True)
@@ -150,25 +188,33 @@ def spawn_results(jobs):
     finally:
         stop.set()
         thread.join()
-        for proc, conn, _ in running.values():
+        for proc, conn, _, _ in running:
             proc.kill()
             conn.close()
         for future in futures.values():
             future.cancel()
 
 
-def spawn_selected(request, fn, keep=lambda case: True):
-    """``spawn_results`` of ``fn`` over the ``case`` parameters of the requesting module's selected
-    tests that ``keep`` accepts, keyed by the case's ``id``. Use from a module-scoped fixture.
+def _case_parameter(params):
+    return params["case"]
+
+
+def spawn_selected(
+    request, fn, keep=lambda case: True, case_of=_case_parameter, process_of=None
+):
+    """``spawn_results`` of ``fn`` over the cases of the requesting module's selected tests
+    that have a ``case`` parameter: ``case_of`` of each test's parameters (by default its
+    ``case``), those ``keep`` accepts, keyed by the case's ``id``, in the processes
+    ``process_of`` names. Use from a module-scoped fixture.
     """
     cases = [
-        item.callspec.params["case"]
+        case_of(item.callspec.params)
         for item in request.session.items
         if item.module is request.module
         and "case" in getattr(getattr(item, "callspec", None), "params", {})
-        and keep(item.callspec.params["case"])
     ]
-    yield from spawn_results({c["id"]: (fn, c) for c in cases})
+    jobs = {case["id"]: (fn, case) for case in cases if keep(case)}
+    yield from spawn_results(jobs, process_of)
 
 
 def result(results, key):

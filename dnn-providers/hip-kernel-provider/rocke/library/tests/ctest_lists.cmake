@@ -334,6 +334,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_gfx950_varlen_kv_bound.py"
     "test_attention_dense_spec_vectors.py"
     "test_attention_dense_varlen_offsets.py"
+    "test_paged_kv_tail_spawn.py"
     "test_attention_scalar_cache_key.py"
     "test_attention_spec_predicate_parity.py"
     "test_attention_spec_bool_flags.py"

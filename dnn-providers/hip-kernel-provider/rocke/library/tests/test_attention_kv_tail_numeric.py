@@ -319,27 +319,43 @@ CASES = [
         shape,
         arch=arch,
         overrides={**shape["overrides"], **shape["arch_overrides"].get(arch, {})},
-        id=f"{shape['name']}_{arch}_{mode}",
-        poison=mode,
+        id=f"{shape['name']}_{arch}",
     )
     for shape in _SHAPES
     for arch in shape["arches"]
-    for mode in ("nan", "far")
 ]
+# Each case runs with the NaN-filled spare block and with a block id far outside the cache
+# (``_paged_kv_tail.poison``).
+POISON_MODES = ("nan", "far")
+
+
+def _poisoned(case, poison):
+    """The job of ``case`` under ``poison``: both poisonings of a case launch one kernel, so
+    they run in one process (``process``), which compiles it once."""
+    return dict(case, poison=poison, id=f"{case['id']}_{poison}", process=case["id"])
 
 
 @pytest.fixture(scope="module")
 def results(request):
-    """Start each selected case of this device's arch in its own fresh process up front, on a
+    """Start each selected case of this device's arch in a fresh process up front, on a
     gfx942 or gfx950 device; the tests collect the results."""
     arch = current_device_arch_in(("gfx942", "gfx950"), "the K/V tail guardrail")
-    yield from spawn_selected(request, _run, keep=lambda case: case["arch"] == arch)
+    yield from spawn_selected(
+        request,
+        _run,
+        keep=lambda job: job["arch"] == arch,
+        case_of=lambda params: _poisoned(params["case"], params["poison"]),
+        process_of=lambda job: job["process"],
+    )
 
 
+# Both poisonings of a case share a CI shard, so its kernel compiles in one shard only.
+@pytest.mark.rocke_shard_group("case")
+@pytest.mark.parametrize("poison", POISON_MODES)
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
-def test_kv_tail_reads_in_bounds(case, results):
+def test_kv_tail_reads_in_bounds(case, poison, results):
     current_device_arch_in((case["arch"],), f"the K/V tail case {case['id']}")
-    assert result(results, case["id"]) <= TOL
+    assert result(results, _poisoned(case, poison)["id"]) <= TOL
 
 
 if __name__ == "__main__":
