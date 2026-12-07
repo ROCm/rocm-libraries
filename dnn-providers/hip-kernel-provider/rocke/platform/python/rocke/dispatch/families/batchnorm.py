@@ -41,17 +41,24 @@ from ..core import (
     stable_json_hash,
     selector_matches,
 )
-from .norm import _BLOCK_SIZES, _VECS
 
 _FAMILY = "batchnorm2d"
 BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v1"
 
+# Block size and vector width axes, largest first (the priority order within
+# a tier). This family's own: the values match norm.py's today, but the two
+# families tune independently.
+_BLOCK_SIZES = (1024, 512, 256, 128, 64)
+_VECS = (8, 4, 2)
+
 # ``channels_per_block`` candidate axis: 1 (default, byte-identical to the
 # original one-CTA-per-channel emission) plus a few power-of-two groupings.
-# ``1`` is always the highest-priority value (see ``_cpb_rank``) -- this is a
-# default-OFF lever, exposed for measurement via ``registered_batchnorm_combos``
-# / ``batchnorm_sweep_space`` / ``dispatch_batchnorm_all``, never auto-selected
-# in production unless a caller pins its ``spec_id`` explicitly. It exists for
+# ``1`` is always the highest-priority value (see ``_build_registry``) -- this
+# is a default-OFF lever, exposed for measurement via
+# ``registered_batchnorm_combos`` / ``batchnorm_sweep_space`` /
+# ``dispatch_batchnorm_all`` or by pinning its ``spec_id``. Under ``auto`` a
+# lever candidate is ranked behind every default-tier candidate, so it is
+# picked only when none of those admits the request. It exists for
 # shapes whose grid (``C`` CTAs) is small enough that launch overhead
 # dominates -- see ``instances/common/batchnorm2d.py``'s module docstring.
 _CHANNELS_PER_BLOCK = (1, 2, 4, 8)
@@ -62,9 +69,7 @@ _CHANNELS_PER_BLOCK = (1, 2, 4, 8)
 # default-OFF lever (valid for both ``training=True`` and ``training=False``
 # requests -- see ``instances/common/batchnorm2d.py``'s
 # ``build_batchnorm2d``/``is_valid_spec`` for the training-mode Welford merge),
-# exposed the same way as ``_CHANNELS_PER_BLOCK`` for measurement, never
-# auto-selected in production unless a caller pins its ``spec_id`` explicitly.
-# See ``instances/common/batchnorm2d.py``'s module docstring for the shapes it
+# exposed and ranked the same way as ``_CHANNELS_PER_BLOCK``. See ``instances/common/batchnorm2d.py``'s module docstring for the shapes it
 # targets (``H*W`` small enough to structurally cap ``block_size``).
 _N_GROUPS = (1, 2, 4, 8)
 
@@ -73,12 +78,10 @@ _N_GROUPS = (1, 2, 4, 8)
 # first Welford merge). ``False`` is always the highest-priority value (see
 # ``_build_registry``) -- this is a default-OFF, training-only lever
 # (``is_valid_spec`` rejects ``fast_reduce=True`` combined with
-# ``training=False``), exposed the same way as ``_CHANNELS_PER_BLOCK`` /
-# ``_N_GROUPS`` for measurement, never auto-selected in production unless a
-# caller pins its ``spec_id`` explicitly. See
+# ``training=False``), exposed and ranked the same way as
+# ``_CHANNELS_PER_BLOCK`` / ``_N_GROUPS``. See
 # ``instances/common/batchnorm2d.py``'s module docstring for what it trades
-# (fewer LDS barriers in the per-channel reduction) and
-# ``SUPPORT_MATRIX.md`` for the measured win.
+# (fewer LDS barriers in the per-channel reduction).
 _FAST_REDUCE = (False, True)
 
 
@@ -232,6 +235,13 @@ def _make_candidate(
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
+        if dynamic:
+            # A dynamic spec carries placeholder dims, so is_valid_spec cannot
+            # bound the real shape: refuse here a runtime N*C*H*W past i32
+            # addressing, which every index in the kernel uses.
+            why = _bn.batchnorm2d_shape_reason(req, bounded=True)
+            if why:
+                return False, why
         spec = _make_spec(
             req,
             block_size=block_size,
@@ -291,11 +301,10 @@ def _make_candidate(
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
         build=_build,
-        # A dynamic candidate is a default-off, opt-in lever like
-        # channels_per_block/n_groups/fast_reduce (see their docstrings
-        # above): never auto-selected under algorithm='auto' unless a
-        # caller pins its spec_id, but visible to combos()/sweep_space()
-        # for measurement and direct admission testing.
+        # A dynamic candidate is opt_in: never selected under
+        # algorithm='auto' unless a caller pins both its algorithm and its
+        # spec_id, but visible to combos()/sweep_space() for measurement and
+        # direct admission testing.
         opt_in=dynamic,
     )
     return candidate
@@ -308,10 +317,9 @@ def _build(spec: _bn.BatchNorm2DSpec, arch: str):
 
 
 def _grid(spec: _bn.BatchNorm2DSpec, req: OperatorRequest) -> Tuple[int, int, int]:
-    # One CTA per channels_per_block channels (1, the default, is one CTA
-    # per channel).
+    # The request's C, not spec.c: a dynamic spec's c is a placeholder.
     assert isinstance(req, BatchNormRequest)
-    return (int(req.c) // spec.channels_per_block, 1, 1)
+    return _bn.batchnorm2d_grid(req.c, spec)
 
 
 def _build_registry() -> CandidateRegistry:
@@ -329,52 +337,40 @@ def _build_registry() -> CandidateRegistry:
     # rejected by ``is_valid_spec`` at dispatch time (no explicit skip needed
     # here); this applies the same way to both ``training=True`` and
     # ``training=False`` requests.
+    #
+    # Dynamic (AOT-generic) candidates use the SAME (cpb, ng, fr, block_size,
+    # vec) grid, built with dynamic=True by the same factory, and are
+    # registered opt_in (see _make_candidate): combos()/sweep_space() see
+    # them, but algorithm='auto' never picks one unless a caller pins both
+    # its algorithm and its spec_id.
     cands = []
-    for cpb_rank, cpb in enumerate(_CHANNELS_PER_BLOCK):
-        for ng_rank, ng in enumerate(_N_GROUPS):
-            for fr_rank, fr in enumerate(_FAST_REDUCE):
-                prio = 10 + cpb_rank * 100000 + ng_rank * 1000 + fr_rank * 100
-                for bs in _BLOCK_SIZES:
-                    for v in _VECS:
-                        cands.append(
-                            _make_candidate(
+    for dynamic in (False, True):
+        for cpb_rank, cpb in enumerate(_CHANNELS_PER_BLOCK):
+            for ng_rank, ng in enumerate(_N_GROUPS):
+                for fr_rank, fr in enumerate(_FAST_REDUCE):
+                    tier = cpb_rank * 100000 + ng_rank * 1000 + fr_rank * 100
+                    prio = 10 + tier
+                    for bs in _BLOCK_SIZES:
+                        for v in _VECS:
+                            cand = _make_candidate(
                                 block_size=bs,
                                 vec=v,
                                 channels_per_block=cpb,
                                 n_groups=ng,
                                 fast_reduce=fr,
                                 priority=prio,
+                                dynamic=dynamic,
                             )
-                        )
-                        prio += 1
-    # Dynamic (AOT-generic) candidates: the SAME (cpb, ng, fr, block_size,
-    # vec) grid as the static candidates above, built with dynamic=True
-    # instead of a parallel candidate factory -- _build_batchnorm2d_dynamic
-    # supports channels_per_block>1 and n_groups>1 exactly like the static
-    # path (see its docstring). Registered opt_in (see _make_candidate) so
-    # they are a real, dispatchable, directly-testable part of the registry
-    # -- combos()/sweep_space() see them, but algorithm='auto' never picks
-    # one unless a caller pins its spec_id.
-    for cpb_rank, cpb in enumerate(_CHANNELS_PER_BLOCK):
-        for ng_rank, ng in enumerate(_N_GROUPS):
-            for fr_rank, fr in enumerate(_FAST_REDUCE):
-                prio = 10 + cpb_rank * 100000 + ng_rank * 1000 + fr_rank * 100
-                for bs in _BLOCK_SIZES:
-                    for v in _VECS:
-                        cands.append(
-                            _make_candidate(
-                                block_size=bs,
-                                vec=v,
-                                channels_per_block=cpb,
-                                n_groups=ng,
-                                fast_reduce=fr,
-                                priority=prio,
-                                dynamic=True,
-                            )
-                        )
-                        prio += 1
+                            _TIER[cand.name] = tier
+                            cands.append(cand)
+                            prio += 1
     reg.extend(cands)
     return reg
+
+
+# Each candidate's (cpb, ng, fr) tier, recorded when it is registered, so the
+# ranker reads it instead of decoding digits of ``priority``.
+_TIER: dict[str, int] = {}
 
 
 BATCHNORM_REGISTRY = _build_registry()
@@ -430,18 +426,16 @@ def _spec_has_tail(req: BatchNormRequest, spec: _bn.BatchNorm2DSpec) -> bool:
     """Would this (block_size, vec[, n_groups]) need batchnorm2d's HW
     scalar tail?
 
-    Both ``n_groups == 1`` (scoped to ``block_size``) and ``n_groups > 1``
-    (scoped to ``hw_threads = block_size // n_groups``) now accept a
-    non-exactly-dividing HW via an in-kernel masked tail (see
-    ``is_valid_spec``'s relaxation for both cases) -- this is the
-    per-request signal :func:`_default_ranker` uses to keep picking an
-    exact-fit candidate whenever one exists, falling back to a
-    tail-needing one only when every same-tier candidate needs one.
+    The per-request signal :func:`_default_ranker` uses to keep picking an
+    exact-fit candidate whenever one exists, falling back to a tail-needing
+    one only when every same-tier candidate needs one. The rule itself is
+    the builders' own :func:`rocke.instances.common.batchnorm2d.hw_row_split`
+    (rows are swept by ``block_size // n_groups`` lanes).
     """
-    hw = int(req.h) * int(req.w)
-    hw_threads = spec.block_size // spec.n_groups
-    chunk = hw_threads * spec.vec
-    return hw % chunk != 0
+    _ept, _main, tail_chunks = _bn.hw_row_split(
+        req.h * req.w, spec.block_size // spec.n_groups, spec.vec
+    )
+    return tail_chunks != 0
 
 
 def _default_ranker(
@@ -451,13 +445,9 @@ def _default_ranker(
 
     def key(c: KernelCandidate) -> Tuple[int, bool, int]:
         spec = c.select_spec(req)
-        # The (cpb, ng, fr) tier is encoded in the hundreds+ digits of
-        # ``priority`` (see ``_build_registry``); flooring to the nearest
-        # 100 isolates that tier from the +0..14 (block_size, vec) offset
-        # within it, so tail-free-vs-tail only reorders candidates inside
-        # one tier, never promotes a worse tier ahead of a better one.
-        tier = (c.priority // 100) * 100
-        return (tier, _spec_has_tail(req, spec), c.priority)
+        # Tail-free-vs-tail only reorders candidates inside one (cpb, ng,
+        # fr) tier, never promotes a worse tier ahead of a better one.
+        return (_TIER[c.name], _spec_has_tail(req, spec), c.priority)
 
     return sorted(candidates, key=key)
 
@@ -478,10 +468,9 @@ def _default_ranker(
 # build-time one (see is_valid_spec's dynamic branch).
 #
 # Dynamic candidates are registered into BATCHNORM_REGISTRY itself (see
-# _build_registry) as ``opt_in`` -- the same default-off-lever shape as
-# channels_per_block/n_groups/fast_reduce: real, dispatchable, and visible
-# to combos()/sweep_space(), but never auto-selected under algorithm='auto'
-# unless a caller pins a dynamic candidate's spec_id.
+# _build_registry) as ``opt_in``: real, dispatchable, and visible to
+# combos()/sweep_space(), but never selected under algorithm='auto' unless a
+# caller pins both its algorithm and its spec_id.
 
 
 def dynamic_batchnorm_candidates() -> Tuple[KernelCandidate, ...]:

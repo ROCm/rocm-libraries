@@ -253,11 +253,13 @@ def _field_type_reason(
     return ""
 
 
-def _shape_reason(spec, *, bounded: bool) -> str:
+def batchnorm2d_shape_reason(spec, *, bounded: bool) -> str:
     """Positive ``n, c, h, w``; with ``bounded``, at most ``2**31 - 1``
     elements, because every address the kernels compute is i32 and past that
-    the index wraps onto the wrong rows. Shared by both validators (the C++
-    twin is ``bn_shape_reason``)."""
+    the index wraps onto the wrong rows. ``spec`` is anything with ``n, c, h,
+    w``: both validators pass their spec, and the dispatcher's dynamic
+    candidates pass the request, whose runtime shape a dynamic spec does not
+    carry. The C++ twin is ``bn_shape_ok``."""
     if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
         return "n, c, h, w must all be positive"
     elems = spec.n * spec.c * spec.h * spec.w
@@ -354,7 +356,7 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     # real shape (see the channels_per_block note below), so the i32 element
     # bound does not apply here -- the dispatcher's dynamic candidates refuse
     # a runtime shape that would overflow i32 addressing instead.
-    why = _shape_reason(spec, bounded=not spec.dynamic)
+    why = batchnorm2d_shape_reason(spec, bounded=not spec.dynamic)
     if why:
         return False, why
 
@@ -445,6 +447,28 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
         return False, why
 
     return True, ""
+
+
+def hw_row_split(hw: int, threads: int, vec: int) -> Tuple[int, int, int]:
+    """Split one ``H*W`` row over ``threads`` lanes into a vectorized main
+    sweep and a masked scalar tail: ``(ept_row, main_elems_per_row,
+    tail_chunks)``.
+
+    The main sweep covers whole ``threads * vec`` chunks (``ept_row``
+    elements per thread, ``main_elems_per_row`` in total); the remaining
+    ``0 <= hw - main_elems_per_row < threads * vec`` elements take
+    ``tail_chunks`` scalar passes of ``threads`` lanes, the last one masked.
+    ``tail_chunks == 0`` exactly when ``threads * vec`` divides ``hw``. The one
+    home of this rule: every builder path (``threads = block_size`` for
+    ``n_groups == 1`` and the split combine, ``block_size // n_groups``
+    otherwise) and the dispatcher's tail-free preference use it; the C++ twin
+    is ``bn_hw_row_split``.
+    """
+    ept_row = (hw // (threads * vec)) * vec
+    main_elems_per_row = ept_row * threads
+    tail_per_row = hw - main_elems_per_row
+    tail_chunks = (tail_per_row + threads - 1) // threads if tail_per_row else 0
+    return ept_row, main_elems_per_row, tail_chunks
 
 
 def _safe_mean_p(b: IRBuilder, sum_p, count_val) -> object:
@@ -556,12 +580,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
     # ``tail_chunks == 0`` and every code path below collapses back to the
     # original byte-identical emission (see ``is_valid_spec``'s matching
     # NG==1 divisibility relaxation).
-    chunks_main = HW // (BS * VEC)
-    ept_row_main = chunks_main * VEC  # per-row vectorized elems/thread
-    main_elems_per_row = ept_row_main * BS
-    tail_per_row = HW - main_elems_per_row
-    tail_chunks = (tail_per_row + BS - 1) // BS if tail_per_row else 0
-    ept_row = ept_row_main  # kept as the historical name used below
+    ept_row, main_elems_per_row, tail_chunks = hw_row_split(HW, BS, VEC)
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = BS
@@ -717,9 +736,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
 
             if spec.training:
                 if tail_chunks:
-                    count_val = b.fadd(
-                        b.const_f32(float(N * ept_row_main)), tail_count_p
-                    )
+                    count_val = b.fadd(b.const_f32(float(N * ept_row)), tail_count_p)
                     mean_p = _safe_mean_p(b, sum_p, count_val)
                 else:
                     # Byte-identical to the pre-tail-support emission: two
@@ -869,14 +886,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
             # When HW % (hw_threads*vec) == 0 (the old exact-divisibility
             # case), tail_chunks_ng == 0 and every path below collapses
             # back to the original emission.
-            chunks_main_ng = HW // (hw_threads * VEC)
-            ept_row_ng = chunks_main_ng * VEC  # per-thread vectorized elems/row
-            main_elems_per_row_ng = ept_row_ng * hw_threads
-            tail_per_row_ng = HW - main_elems_per_row_ng
-            tail_chunks_ng = (
-                (tail_per_row_ng + hw_threads - 1) // hw_threads
-                if tail_per_row_ng
-                else 0
+            ept_row_ng, main_elems_per_row_ng, tail_chunks_ng = hw_row_split(
+                HW, hw_threads, VEC
             )
 
             if spec.training:
@@ -1792,7 +1803,7 @@ def is_valid_split_spec(
     why = _field_type_reason(spec, _INT_FIELDS + ("split_hw",), ("fast_reduce",))
     if why:
         return False, why
-    why = _shape_reason(spec, bounded=True)
+    why = batchnorm2d_shape_reason(spec, bounded=True)
     if why:
         return False, why
     if spec.split_hw <= 1:
@@ -2039,12 +2050,7 @@ def build_batchnorm2d_combine_apply(
     CPB = spec.channels_per_block
     split_hw = spec.split_hw
 
-    vec_bs = BS * VEC
-    chunks_main = HW // vec_bs
-    ept_row_main = chunks_main * VEC
-    main_elems_per_row = ept_row_main * BS
-    tail_per_row = HW - main_elems_per_row
-    tail_chunks = (tail_per_row + BS - 1) // BS if tail_per_row else 0
+    ept_row_main, main_elems_per_row, tail_chunks = hw_row_split(HW, BS, VEC)
 
     b = IRBuilder(spec.kernel_name("combine"))
     b.kernel.attrs["max_workgroup_size"] = BS

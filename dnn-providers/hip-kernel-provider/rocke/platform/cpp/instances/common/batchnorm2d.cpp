@@ -431,6 +431,20 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
     return bn_launch_ok(spec->block_size, spec->training, target, arch, reason, reason_cap);
 }
 
+/* hw_row_split(hw, threads, vec) -> (ept_row, main_elems_per_row,
+ * tail_chunks): one H*W row over `threads` lanes as a vectorized main sweep of
+ * whole threads*vec chunks plus `tail_chunks` masked scalar passes. Mirrors
+ * batchnorm2d.py::hw_row_split, the one home of this rule. */
+static void bn_hw_row_split(
+    int hw, int threads, int vec, int* ept_row, int* main_elems_per_row, int* tail_chunks)
+{
+    int tail_per_row;
+    *ept_row = (hw / (threads * vec)) * vec;
+    *main_elems_per_row = *ept_row * threads;
+    tail_per_row = hw - *main_elems_per_row;
+    *tail_chunks = tail_per_row ? (tail_per_row + threads - 1) / threads : 0;
+}
+
 /* ------------------------------------------------------------------ *
  * tree_reduce combiner cookie: forward b.fadd as a rocke_combine_fn.
  * ------------------------------------------------------------------ */
@@ -1410,15 +1424,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
      * scalar tail (see the ``tail_chunks`` loops below), so ``ept_row`` here is
      * the vectorized-main-loop count only -- identical to the historical value
      * when HW % (BS*VEC) == 0, strictly smaller otherwise. */
-    {
-        int vec_bs = BS * VEC;
-        int chunks_main = HW / vec_bs;
-        int tail_per_row;
-        ept_row = chunks_main * VEC;
-        main_elems_per_row = ept_row * BS;
-        tail_per_row = HW - main_elems_per_row;
-        tail_chunks = tail_per_row ? (tail_per_row + BS - 1) / BS : 0;
-    }
+    bn_hw_row_split(HW, BS, VEC, &ept_row, &main_elems_per_row, &tail_chunks);
     two_pass = rocke_row_norm_needs_two_pass(rocke_batchnorm2d_elems_per_thread(spec),
                                              ROCKE_REGISTER_TILE_MAX_ELEMS_PER_THREAD);
 
@@ -1801,15 +1807,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                 int ept_row_ng;
                 int main_elems_per_row_ng;
                 int tail_chunks_ng;
-                {
-                    int chunks_main_ng = HW / (hw_threads * VEC);
-                    int tail_per_row_ng;
-                    ept_row_ng = chunks_main_ng * VEC;
-                    main_elems_per_row_ng = ept_row_ng * hw_threads;
-                    tail_per_row_ng = HW - main_elems_per_row_ng;
-                    tail_chunks_ng
-                        = tail_per_row_ng ? (tail_per_row_ng + hw_threads - 1) / hw_threads : 0;
-                }
+                bn_hw_row_split(
+                    HW, hw_threads, VEC, &ept_row_ng, &main_elems_per_row_ng, &tail_chunks_ng);
 
                 if(spec->training)
                 {
@@ -2764,7 +2763,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
 {
     const rocke_type_t* io_ty;
     int BS, VEC, N, C, HW, CPB, split_hw;
-    int vec_bs, chunks_main, ept_row_main, main_elems_per_row, tail_per_row, tail_chunks;
+    int ept_row_main, main_elems_per_row, tail_chunks;
     bool ok;
 
     rocke_value_t* X;
@@ -2815,12 +2814,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
     CPB = spec->channels_per_block;
     split_hw = spec->split_hw;
 
-    vec_bs = BS * VEC;
-    chunks_main = HW / vec_bs;
-    ept_row_main = chunks_main * VEC;
-    main_elems_per_row = ept_row_main * BS;
-    tail_per_row = HW - main_elems_per_row;
-    tail_chunks = tail_per_row ? (tail_per_row + BS - 1) / BS : 0;
+    bn_hw_row_split(HW, BS, VEC, &ept_row_main, &main_elems_per_row, &tail_chunks);
 
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
 

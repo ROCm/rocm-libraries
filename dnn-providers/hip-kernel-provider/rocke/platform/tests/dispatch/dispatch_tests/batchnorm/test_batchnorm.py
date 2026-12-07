@@ -358,6 +358,35 @@ class TestDynamicBatchNormAdmission(unittest.TestCase):
         admitted = dynamic_batchnorm_candidates_for(req)
         self.assertTrue(any(c.spec_id == "batchnorm_dyn_b1024_v8" for c in admitted))
 
+    def test_refuses_runtime_shape_past_i32_addressing(self):
+        # A dynamic spec carries placeholder dims, so the candidate itself
+        # must bound the request's N*C*H*W (2**32 here) to i32 addressing.
+        req = _req(2048, 1024, 32, 32, "gfx950")
+        self.assertEqual(dynamic_batchnorm_candidates_for(req), ())
+        cand = dynamic_batchnorm_candidates()[0]
+        ok, why = cand.admits(req)
+        self.assertFalse(ok)
+        self.assertIn("n*c*h*w 2147483648 > 2**31-1", why)
+        # The largest shape that still fits is admitted.
+        self.assertTrue(
+            dynamic_batchnorm_candidates_for(_req(1, 1024, 1024, 2047, "gfx950"))
+        )
+
+    def test_grid_uses_the_request_channels(self):
+        # The dynamic spec's c is a placeholder; the launch grid must come
+        # from the request's C.
+        req = _req(
+            2,
+            64,
+            14,
+            14,
+            "gfx950",
+            spec_id="batchnorm_dyn_b256_v4_cpb4",
+            algorithm="batchnorm",
+        )
+        r = dispatch_batchnorm(req)
+        self.assertEqual(r.grid, (16, 1, 1))
+
     def test_n_greater_than_one(self):
         req = _req(4, 8, 56, 56, "gfx950")
         admitted = dynamic_batchnorm_candidates_for(req)
