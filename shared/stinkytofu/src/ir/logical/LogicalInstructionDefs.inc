@@ -3950,3 +3950,13 @@
              false,
              false,
              ""},
+
+                                    {"SNopSdwaWait",
+             "SDWA write->read wait s_nop, CDNA wait-state aware (composite)",
+             0,
+             false,
+             "Scalar Control",
+             false,
+             false,
+             false,
+             ""},

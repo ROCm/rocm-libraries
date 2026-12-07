@@ -18,9 +18,9 @@ the s_nop from ``archCaps`` and is expanded in the rocisa lowering
 wait in the StoreSwapAddr block (a bare s_nop with no adjacent readfirstlane)
 cannot be packed, so it emits the payload-free ``SNopCrosslaneWait`` pseudo --
 same cap predicate, expanded the same way, no writer cap branch. The pseudo's
-per-arch expansion (and the shared ``CrosslaneWait && !HasSchedMode`` predicate
-that future-proofs it against a HasSchedMode arch flipping the cap on) is pinned
-directly in ``test_crosslane_wait_composite.py``.
+per-arch expansion (under the bare ``CrosslaneWait`` predicate, exactly matching
+develop's original condition) is pinned directly in
+``test_crosslane_wait_composite.py``.
 
 gfx1250 emits neither for two independent reasons: (1) ``CrosslaneWait`` is false
 because the hardware scoreboard (``HasSchedMode``) interlocks the dependency, so

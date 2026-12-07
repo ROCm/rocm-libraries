@@ -319,20 +319,39 @@ class CompositeInstructionLoweringPassImpl : public Pass {
         // Logicalir-side extension point mirroring the rocisa composite
         // rocisa::SNopTransOpWait::setupInstructions().
         //
-        // The logical path only ever runs on gfx1250 (HasSchedMode: the
-        // delay-alu TRANS32_DEP scoreboard covers the transcendental ->
-        // consumer hazard), so the wait collapses to *zero* instructions.
-        // Returning an empty expansion drives the empty=delete path above,
-        // which removes the composite. gfx9 (gfx942/gfx950) keeps the
-        // "s_nop 0 // 1 wait states" but has no StinkyTofu and is not
-        // expected to run the logical path, so no arch check is done -- the
-        // rocisa composite's setupInstructions() owns the gfx9 wait-state.
-        // This is the deliberate "empty expansion = delete" seam: if a
-        // future TransOpWait arch ever runs the logical path without
-        // HasSchedMode, push the SNop here to mirror the rocisa composite.
+        // The logical path only ever runs on gfx1250, whose TransOpWait cap is
+        // set, so this mirrors the rocisa composite's bare-TransOpWait predicate
+        // and emits the "s_nop 0 // 1 wait states" here. Keeping the s_nop (rather
+        // than dropping it on HasSchedMode and leaning on the delay-alu TRANS32_DEP
+        // scoreboard) is required for two reasons: the migration must stay
+        // byte-identical to develop, and not every TransOpWait call site has a
+        // delay-alu backstop (softmax's exp/rcp waits run no insertDelayAlu pass).
+        // The hardcoded "1 wait states" and literal 0 match the rocisa lazy path's
+        // SNop(0, "1 wait states"), so the trial (eager) and lazy paths stay
+        // byte-identical. gfx9 (gfx942/gfx950) has no StinkyTofu and is not expected
+        // to run the logical path; the rocisa composite owns its wait-state.
         // ================================================================
         else if (irInst->getOpcode() == logical::SNopTransOpWait) {
-            // Intentionally emit nothing: empty result -> composite deleted.
+            result.push_back(SNop(StinkyRegister(0), "1 wait states"));
+        }
+        // ================================================================
+        // SNopSdwaWait: the SDWA write->read wait s_nop (composite).
+        // Logicalir-side extension point mirroring the rocisa composite
+        // rocisa::SNopSdwaWait::setupInstructions().
+        //
+        // The logical path only ever runs on gfx1250, whose SDWAWait cap is set,
+        // so this mirrors the rocisa composite's bare-SDWAWait predicate and emits
+        // the "s_nop 0 // 1 wait states" here. Even though gfx1250 has NoSDWA (the
+        // plain v_or path is taken, so the s_nop guards a hazard that no longer
+        // exists there), we still emit it wherever SDWAWait is set: the migration
+        // must stay byte-identical to develop rather than second-guessing its
+        // output. The hardcoded "1 wait states" and literal 0 match the rocisa lazy
+        // path's SNop(0, "1 wait states"), so the trial (eager) and lazy paths stay
+        // byte-identical. gfx9 (gfx942/gfx950) has no StinkyTofu and is not expected
+        // to run the logical path; the rocisa composite owns its wait-state.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::SNopSdwaWait) {
+            result.push_back(SNop(StinkyRegister(0), "1 wait states"));
         } else {
             // Unknown composite - keep as-is
             result.push_back(irInst);

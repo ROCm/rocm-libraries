@@ -964,12 +964,13 @@ namespace rocisa
     // on asm caps; whether an explicit s_nop ("1 wait states required before
     // reading vgpr by lane") must precede the v_readfirstlane_b32 is decided here,
     // in setupInstructions(), from archCaps -- expanded in the rocisa lowering
-    // (rocIsaPass' compositeToInstruction), not hand-placed by the writer. On CDNA
-    // (gfx9: CrosslaneWait && !HasSchedMode) the cross-lane read is not hardware-
-    // interlocked against its VGPR producer, so the s_nop guards it; on HasSchedMode
-    // archs (gfx12+, incl. gfx1250) the scoreboard interlocks the dependency and the
-    // s_nop is omitted. Same W3 hazard family as TransOpWait / SDWAWait: the arch
-    // decision lives in lowering, not the writer.
+    // (rocIsaPass' compositeToInstruction), not hand-placed by the writer. The
+    // predicate is EXACTLY develop's original condition (bare CrosslaneWait): on CDNA
+    // (gfx9, CrosslaneWait set) the cross-lane read is not hardware-interlocked
+    // against its VGPR producer, so the s_nop guards it; on gfx12+ (incl. gfx1250)
+    // CrosslaneWait is false (the scoreboard interlocks the dependency) so the s_nop
+    // is omitted. Same W3 hazard family / same bare-cap predicate as TransOpWait /
+    // SDWAWait: the arch decision lives in lowering, not the writer.
     struct VReadfirstlaneB32Crosslane : public CompositeInstruction
     {
         VReadfirstlaneB32Crosslane(const std::shared_ptr<Container>& dst,
@@ -993,8 +994,7 @@ namespace rocisa
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
             std::vector<std::shared_ptr<Instruction>> instructions;
-            if(capOrDefault(getArchCaps(), "CrosslaneWait")
-               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            if(capOrDefault(getArchCaps(), "CrosslaneWait"))
             {
                 instructions.push_back(std::make_shared<SNop>(
                     0, "1 wait states required before reading vgpr by lane"));
@@ -1018,9 +1018,10 @@ namespace rocisa
     // emits this single op WITHOUT branching on asm caps; whether the s_nop is
     // actually needed is decided here from archCaps -- expanded in the rocisa
     // lowering (rocIsaPass' compositeToInstruction), not hand-placed by the writer.
-    // CDNA (gfx9: CrosslaneWait && !HasSchedMode) -> one s_nop; HasSchedMode archs
-    // (gfx12+, incl. gfx1250) -> nothing (empty expansion). Same W3 hazard family /
-    // same cap predicate as VReadfirstlaneB32Crosslane -- it just carries no payload
+    // The predicate is EXACTLY develop's original condition (bare CrosslaneWait):
+    // gfx9 (CrosslaneWait set) -> one s_nop; gfx12+ (incl. gfx1250, CrosslaneWait
+    // false) -> nothing (empty expansion). Same W3 hazard family / same bare-cap
+    // predicate as VReadfirstlaneB32Crosslane -- it just carries no payload
     // instruction of its own.
     //
     // Dual-wired into the StinkyTofu logical path (logical opcode + isComposite +
@@ -1063,8 +1064,7 @@ namespace rocisa
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
             std::vector<std::shared_ptr<Instruction>> instructions;
-            if(capOrDefault(getArchCaps(), "CrosslaneWait")
-               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            if(capOrDefault(getArchCaps(), "CrosslaneWait"))
             {
                 instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
             }
@@ -1078,12 +1078,18 @@ namespace rocisa
     };
 
     // Payload-free transcendental-op wait pseudo. A transcendental (v_exp/v_rcp/...)
-    // on gfx9 needs a following "s_nop 0 // 1 wait states" before its result is read;
-    // gfx1250 (HasSchedMode) drops it because the delay-alu TRANS32_DEP scoreboard
-    // covers the hazard. Sinking the wait here lets the writer emit one arch-neutral
-    // composite instead of an `if archCaps` branch. Mirror of SNopCrosslaneWait, with
-    // the TransOpWait cap predicate. gfx9 -> [s_nop]; gfx1250 -> [] (which the logical
-    // CompositeInstructionLoweringPass deletes).
+    // needs a following "s_nop 0 // 1 wait states" before its result is read on every
+    // arch whose TransOpWait cap is set (gfx9 and gfx12, incl. gfx1250/gfx1251).
+    // Sinking the wait here lets the writer emit one arch-neutral composite instead of
+    // an `if archCaps` branch. The predicate is EXACTLY develop's original condition
+    // (bare TransOpWait): the migration must stay byte-identical to develop, and not
+    // every TransOpWait call site has a delay-alu TRANS32_DEP backstop (softmax's
+    // exp/rcp waits in _extops/softmax_generator.py run no insertDelayAlu pass), so we
+    // keep the s_nop on HasSchedMode archs rather than relying on the scoreboard.
+    // Mirror of SNopCrosslaneWait, with the TransOpWait cap predicate. TransOpWait set
+    // -> [s_nop]; otherwise -> [] (which the logical CompositeInstructionLoweringPass
+    // deletes). On gfx1250 (TransOpWait set) both the rocisa lazy path and the
+    // StinkyTofu logical path emit the s_nop so the two stay byte-identical.
     struct SNopTransOpWait : public CompositeInstruction
     {
         SNopTransOpWait(const std::string& comment = "")
@@ -1115,8 +1121,7 @@ namespace rocisa
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
             std::vector<std::shared_ptr<Instruction>> instructions;
-            if(capOrDefault(getArchCaps(), "TransOpWait")
-               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            if(capOrDefault(getArchCaps(), "TransOpWait"))
             {
                 instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
             }
@@ -1126,6 +1131,63 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<SNopTransOpWait>(*this);
+        }
+    };
+
+    // Payload-free SDWA wait pseudo. On CDNA (gfx9) an SDWA write->read is not
+    // hardware-interlocked, so the int8 byte/word pack (PackData_INT8) needs a
+    // following "s_nop 0 // 1 wait states" after its SDWA v_or_b32. Sinking the wait
+    // here lets PackData emit one arch-neutral composite instead of an `if archCaps`
+    // branch. The predicate is EXACTLY develop's original condition (bare SDWAWait):
+    // the migration must stay byte-identical to develop, so even though gfx1250 has
+    // NoSDWA (plain v_or path, no SDWA op emitted) and the s_nop guards a hazard that
+    // no longer exists there, we still emit it wherever SDWAWait is set rather than
+    // second-guessing develop's output. Mirror of SNopTransOpWait, with the SDWAWait
+    // cap predicate. SDWAWait set -> [s_nop]; otherwise -> [] (which the logical
+    // CompositeInstructionLoweringPass deletes). On gfx1250 (SDWAWait set) both the
+    // rocisa lazy path and the StinkyTofu logical path emit the s_nop so the two stay
+    // byte-identical.
+    struct SNopSdwaWait : public CompositeInstruction
+    {
+        SNopSdwaWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_sdwa_wait");
+        }
+
+        SNopSdwaWait(const SNopSdwaWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "SDWAWait"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopSdwaWait>(*this);
         }
     };
 } // namespace rocisa

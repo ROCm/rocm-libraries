@@ -10,8 +10,10 @@ Its ``setupInstructions()`` decides the CDNA wait-state (the ``s_nop`` required
 before the cross-lane read) from ``archCaps`` and is expanded in the rocisa
 lowering (``compositeToInstruction``), not hand-placed by the writer.
 
-CDNA (gfx942: ``CrosslaneWait`` && !``HasSchedMode``) -> ``[s_nop, v_readfirstlane_b32]``.
-gfx1250 (``HasSchedMode``, scoreboard interlocks) -> ``[v_readfirstlane_b32]`` only.
+The predicate is EXACTLY develop's original condition (bare ``CrosslaneWait``):
+CDNA (gfx942: ``CrosslaneWait``) -> ``[s_nop, v_readfirstlane_b32]``.
+gfx1250 (``CrosslaneWait`` is false, scoreboard interlocks) -> ``[v_readfirstlane_b32]``
+only.
 
 The third CrosslaneWait site (the StoreSwapAddr swap block) is a *lone retrospective*
 wait with no adjacent readfirstlane to fold in, so it emits the payload-free

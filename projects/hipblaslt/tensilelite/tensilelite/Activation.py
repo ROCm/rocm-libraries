@@ -659,9 +659,11 @@ class ActivationModule:
                 # Scalar path: f16 in the low half, tag .l on true16 (no-op on legacy).
                 module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), src0=sgpr(Holder(idx=sgprMagic)), src1=t16(self.vgprPrefix(vgprIn), HighBitSel.LOW), comment="exp step 1"))
                 module.add(VExpF16(dst=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), src=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), comment="exp step 2"))
-                # Sink the TransOpWait hazard into the composite: gfx9 keeps the s_nop,
-                # gfx1250 drops it (delay-alu TRANS32_DEP covers it; the logical
-                # CompositeInstructionLoweringPass empty-expansion deletes the composite).
+                # Sink the TransOpWait hazard into the composite: emitted unconditionally,
+                # SNopTransOpWait.setupInstructions() decides from the bare TransOpWait cap
+                # (develop's original condition -- true on gfx9 AND gfx1250), so the s_nop
+                # is kept on every arch whose cap is set, byte-identical on the rocisa lazy
+                # and StinkyTofu logical paths.
                 module.add(SNopTransOpWait(comment="1 wait states"))
         elif cDataType.isSingle():
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=math.log(math.e,2), src1=self.vgprPrefix(vgprIn), comment="exp step 1"))
