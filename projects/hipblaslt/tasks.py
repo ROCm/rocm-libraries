@@ -442,7 +442,8 @@ def _resolve_fortran_compiler(explicit, rocm: Path):
         "keep_build_tmp": "Keep the temporary build artifacts.",
         "experimental": "Include 'Experimental' logic directories.",
         "emit_occupancy_probe": "Emit the CU-occupancy probe in StreamK hybrid kernels.",
-        "gemm_a2a_fusion": "Build experimental fused GEMM + all-to-all support.",
+        "a2a_sdma_clients": "Build the GEMM+A2A clients that create SDMA queues (needs hsakmt).",
+        "gemm_a2a_fusion": "Deprecated alias of --a2a-sdma-clients; GEMM+A2A is always built.",
         "logic_filter": "Logic YAML filter (e.g. 'gfx942/Equality/*').",
         "legacy_hipblas_direct": "Enable legacy HIPBLAS_DIRECT mode.",
         "disable_marker": "Disable hipBLASLt markers.",
@@ -502,6 +503,7 @@ def build(
     rocm_path=None,
     clean=False,
     fortran_compiler=None,
+    a2a_sdma_clients=False,
     gemm_a2a_fusion=False,
     emit_occupancy_probe=False,
     python=False,
@@ -647,9 +649,6 @@ def build(
             cmake_opts.append(f"-DTENSILELITE_BUILD_PARALLEL_LEVEL={tensile_threads}")
 
     cmake_opts.append(f"-DHIPBLASLT_ENABLE_YAML={'OFF' if not no_msgpack else 'ON'}")
-    cmake_opts.append(
-        f"-DHIPBLASLT_ENABLE_GEMM_A2A_FUSION={'ON' if gemm_a2a_fusion else 'OFF'}"
-    )
 
     if build_type != "Release":
         cmake_opts.append("-DTENSILELITE_ASM_DEBUG=ON")
@@ -683,6 +682,12 @@ def build(
                 _install_blis(c, bld)
         else:
             client_opts = ["-DHIPBLASLT_ENABLE_BLIS=OFF"]
+        if gemm_a2a_fusion:
+            print("Warning: --gemm-a2a-fusion is deprecated: GEMM+A2A is always built. "
+                  "It now means --a2a-sdma-clients.")
+        client_opts.append(
+            f"-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS={'ON' if a2a_sdma_clients or gemm_a2a_fusion else 'OFF'}"
+        )
         if not use_system_packages and install_deps:
             # LAPACK superbuild installs into deps_prefix (see _install_system_deps), not /usr/local.
             deps_lib = deps_prefix / "lib"

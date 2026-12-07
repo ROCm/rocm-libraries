@@ -32,7 +32,7 @@ from pathlib import Path
 from enum import Enum
 from glob import glob
 
-from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy, isFusedA2A
+from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Toolchain.Component import Assembler
@@ -396,10 +396,6 @@ def getBuildClientLibraryArguments(buildPath, libraryLogicPath, cxxCompiler, tar
 
   if globalParameters["DisableAsmComments"]:
     args.append("--disable-asm-comments")
-
-  if any(isFusedA2A(LibraryIO.rawLibraryLogic(LibraryIO.readYAML(f))[4])
-         for f in glob(os.path.join(libraryLogicPath, "*.yaml"))):
-    args.append("--enable-gemm-a2a-fusion")
 
   args.extend([
       "--architecture=" + targetGfx,

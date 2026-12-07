@@ -356,7 +356,6 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
     problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle->device_comm_world;
@@ -368,7 +367,6 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
 
     if(fused_a2a_lacks_sdma_queues(problem))
         return rocblaslt_status_invalid_value;
-#endif
 
     // Ends right after the launch, recording the completion of a probe it ran.
     std::optional<rocblaslt::adaptive_sm::Launch> adaptive;
@@ -590,7 +588,6 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue = matmul_descr->fused_epilogue;
     problem.fused_prologue = matmul_descr->fused_prologue;
 
@@ -601,7 +598,6 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
         log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
         return rocblaslt_status_invalid_value;
     }
-#endif
     return gemmCreate(problem, gemmData, gemmCount);
 }
 
@@ -1830,14 +1826,12 @@ rocblaslt_status
             return rocblaslt_status_type_mismatch;
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fused_info;
         if(rocblaslt_resolve_fused_a2a(*matmul_descr[i], fused_info) || fused_info.misattached)
         {
             log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
             return rocblaslt_status_invalid_value;
         }
-#endif
     }
 
     return rocblaslt_groupedgemm_create_cpp_impl(handle,
