@@ -376,7 +376,7 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
     // select batch instance to work with
     S* D = DD + bid * strideD;
     S* E = EE + bid * strideE;
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     bool found = false;
@@ -627,7 +627,7 @@ ROCSOLVER_KERNEL void bdsqr_compute(const rocblas_int n,
     T* V = (VV ? load_ptr_batch<T>(VV, bid, shiftV, strideV) : nullptr);
     T* U = (UU ? load_ptr_batch<T>(UU, bid, shiftU, strideU) : nullptr);
     T* C = (CC ? load_ptr_batch<T>(CC, bid, shiftC, strideC) : nullptr);
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
     S* rots = work + 4;
 
@@ -748,7 +748,7 @@ ROCSOLVER_KERNEL void bdsqr_rotate(const rocblas_int n,
     T* V = (VV ? load_ptr_batch<T>(VV, bid, shiftV, strideV) : nullptr);
     T* U = (UU ? load_ptr_batch<T>(UU, bid, shiftU, strideU) : nullptr);
     T* C = (CC ? load_ptr_batch<T>(CC, bid, shiftC, strideC) : nullptr);
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     // local variables
@@ -868,7 +868,7 @@ ROCSOLVER_KERNEL void bdsqr_update_endpoints(const rocblas_int n,
 
     // select batch instance to work with
     S* E = EE + bid * strideE;
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     // local variables
@@ -944,7 +944,7 @@ ROCSOLVER_KERNEL void bdsqr_chk_completed(const rocblas_int n,
         return;
 
     // array pointers
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     // local variables
@@ -1026,7 +1026,7 @@ ROCSOLVER_KERNEL void bdsqr_finalize(const rocblas_int n,
     T* const V = (VV ? load_ptr_batch<T>(VV, bid, shiftV, strideV) : nullptr);
     T* const U = (UU ? load_ptr_batch<T>(UU, bid, shiftU, strideU) : nullptr);
     T* const C = (CC ? load_ptr_batch<T>(CC, bid, shiftC, strideC) : nullptr);
-    rocblas_int* map = (splits_map ? splits_map + bid * (2 * n) : nullptr);
+    rocblas_int* map = (splits_map ? splits_map + bid * 4 * (n / 2) : nullptr);
 
     // ensure all singular values converged and are positive
     for(rocblas_int i = 0; i < n; i++)
@@ -1148,7 +1148,7 @@ void rocsolver_bdsqr_getMemorySize(const rocblas_int n,
         - Isolated diagonal elements are directly read as singular values.
         - So, a matrix has at most n/2 split-blocks.
         - Each split-block is encoded with 4 integers **/
-    size_t bsize = (n / 2) * 4; 
+    size_t bsize = 4 * (n / 2); 
     *size_splits_map = sizeof(rocblas_int) * bsize * batch_count;
 
     // size of workspace
