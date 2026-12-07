@@ -331,8 +331,10 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     static constexpr ck_tile::index_t K_Warp = 1;
 
     protected:
-    template <bool PadM, bool PadN, bool PadK, bool Preshuffle>
-    void invoke_mx_gemm(const ck_tile::MxGemmHostArgs<1, 1, 0>& args,
+    // With CheckOnly, returns IsSupportedArgument without launching, so the args may hold null
+    // pointers. Otherwise launches, throwing if the kernel rejects the args, and returns true.
+    template <bool PadM, bool PadN, bool PadK, bool Preshuffle, bool CheckOnly = false>
+    bool invoke_mx_gemm(const ck_tile::MxGemmHostArgs<1, 1, 0>& args,
                         const ck_tile::stream_config& s)
     {
         // if cluster launch is enabled, set cluster dim to 2x2x1
@@ -470,6 +472,11 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         using Kernel = ck_tile::MxGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;
         auto kargs   = Kernel::MakeKernelArgs(args);
 
+        if constexpr(CheckOnly)
+        {
+            return Kernel::IsSupportedArgument(kargs);
+        }
+
         const dim3 blocks = Kernel::BlockSize();
         const dim3 grids  = Kernel::GridSize(args.M, args.N, args.k_batch);
 
@@ -499,6 +506,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             ck_tile::launch_kernel(
                 s, ck_tile::make_kernel<kBlockPerCu>(Kernel{}, grids, blocks, 0, kargs));
         }
+        return true;
     }
 
     static constexpr bool use_derived_mx_tolerance()
@@ -580,6 +588,38 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                 RunSingle<PadM, PadN, PadK, Preshuffle>(M, N, K, StrideA, StrideB, StrideC, kb);
             }
         }
+    }
+
+    // Host-only: whether the kernel accepts an M x N x K problem with packed strides. Nothing is
+    // allocated or launched, so it can probe shapes far larger than the device memory.
+    template <bool PadM       = MxGemmPipelineDefaultParams<PipelineType>::PadM,
+              bool PadN       = MxGemmPipelineDefaultParams<PipelineType>::PadN,
+              bool PadK       = MxGemmPipelineDefaultParams<PipelineType>::PadK,
+              bool Preshuffle = MxGemmPipelineDefaultParams<PipelineType>::Preshuffle>
+    bool IsSupported(const int M, const int N, const int K, const int kbatch = 1)
+    {
+        using namespace ck_tile;
+
+        const index_t stride_A = get_default_stride(M, K, 0, is_row_major(ALayout{}));
+        const index_t stride_B = get_default_stride(K, N, 0, is_row_major(BLayout{}));
+        const index_t stride_C = get_default_stride(M, N, 0, is_row_major(CLayout{}));
+
+        const MxGemmHostArgs<1, 1, 0> args({nullptr},
+                                           {nullptr},
+                                           {nullptr},
+                                           {nullptr},
+                                           {},
+                                           nullptr,
+                                           kbatch,
+                                           M,
+                                           N,
+                                           K,
+                                           {stride_A},
+                                           {stride_B},
+                                           {},
+                                           stride_C);
+        return invoke_mx_gemm<PadM, PadN, PadK, Preshuffle, true>(args,
+                                                                  stream_config{nullptr, false});
     }
 
     template <bool PadM, bool PadN, bool PadK, bool Preshuffle>

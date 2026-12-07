@@ -49,3 +49,71 @@ TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, BElementsOver2Pow31)
 
     this->RunAllGpu(M, N, K);
 }
+
+// Host-only. The B view spans one N tile across all of K, and its offsets count fp4 elements in
+// index_t, so it wraps once N_Tile * K reaches 2^31 elements, at half the 2 GiB byte limit.
+// With M_Tile = N_Tile the A view, one M tile across all of K, wraps the same way.
+TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, RejectsTileOver2Pow31Elements)
+{
+    const int M       = this->M_Tile;
+    const int N       = this->N_Tile;
+    const int K_under = static_cast<int>((1L << 31) / this->N_Tile - this->K_Tile);
+    const int K_over  = static_cast<int>((1L << 31) / this->N_Tile + this->K_Tile);
+
+    const long tile_elems = static_cast<long>(N) * K_over;
+    ASSERT_GT(tile_elems, 1L << 31);
+    ASSERT_LT(tile_elems / 2, 1L << 31);
+
+    EXPECT_TRUE(this->IsSupported(M, N, K_under));
+    EXPECT_FALSE(this->IsSupported(M, N, K_over));
+}
+
+template <typename T>
+class TestCkTileMxGemmPipelineCompAsyncRCRLargeBFp8
+    : public TestCkTileMxGemmPipeline<T, TestCkTileMxGemmPipelineCompAsyncRCRLargeBFp8<T>>
+{
+    public:
+    static constexpr bool check_data_type() { return true; }
+};
+
+TYPED_TEST_SUITE(TestCkTileMxGemmPipelineCompAsyncRCRLargeBFp8,
+                 KernelTypesMxGemmCompAsyncRCRLargeBFp8);
+
+// Host-only. B is 2.5 GiB, but the kernel addresses it one N tile at a time.
+TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeBFp8, AcceptsBOver2GiBWithSmallTile)
+{
+    const int M = this->M_Tile;
+    const int N = 40960;
+    const int K = 65536;
+
+    ASSERT_GT(static_cast<long>(N) * K, 1L << 31);
+
+    EXPECT_TRUE(this->IsSupported(M, N, K));
+}
+
+template <typename T>
+class TestCkTileMxGemmPipelineCompAsyncRRRLargeB
+    : public TestCkTileMxGemmPipeline<T, TestCkTileMxGemmPipelineCompAsyncRRRLargeB<T>>
+{
+    public:
+    static constexpr bool check_data_type() { return true; }
+};
+
+TYPED_TEST_SUITE(TestCkTileMxGemmPipelineCompAsyncRRRLargeB, KernelTypesMxGemmCompAsyncRRRLargeB);
+
+// Host-only. A row-major B view spans all of K x N, so it wraps once N * K reaches 2^31 fp4
+// elements, while B is still 1 GiB.
+TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRRRLargeB, RejectsBOver2Pow31Elements)
+{
+    const int M       = this->M_Tile;
+    const int N       = 1 << 16;
+    const int K_under = (1 << 15) - this->K_Tile;
+    const int K_over  = (1 << 15) + this->K_Tile;
+
+    const long b_elems = static_cast<long>(N) * K_over;
+    ASSERT_GT(b_elems, 1L << 31);
+    ASSERT_LT(b_elems / 2, 1L << 31);
+
+    EXPECT_TRUE(this->IsSupported(M, N, K_under));
+    EXPECT_FALSE(this->IsSupported(M, N, K_over));
+}
