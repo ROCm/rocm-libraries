@@ -29,15 +29,28 @@ SOFTWARE.
 
 namespace rpp {
 
-// One row of a HOST pixelwise image. Each step loads kPixels RGB pixels as R, G and B planes of
-// kRegs vectors each, whatever the layout, and calls op(r, g, b) per vector; then a scalar tail.
-// The op is taken by value so the hot loop keeps it in registers.
-template <typename T, typename Op>
-struct HostPixelRow {
-    using IO = HostPixelIO<T>;
-    static constexpr int kPixels = IO::kStep3 / 3, kRegs = IO::kStep3 / 24;
+// Ops whose per-pixel math is exact on raw bytes can specialize this with enabled = true and a
+// static void apply(const Op&, __m256i& r, __m256i& g, __m256i& b) over 32 raw pixels; U8/I8 then
+// skip the f32 widening. Scalar tails still use the float op, so both must agree.
+template <typename Op>
+struct HostBytePixelOp {
+    static constexpr bool enabled = false;
+};
 
-    static void apply(const Op& op, __m256* p) {
+// One vector step of a HOST pixelwise row: kPixels RGB pixels loaded as R, G and B planes, whatever
+// the layout. kSpill is how far a PKD3 load or store reaches past the step.
+template <typename T, typename Op, bool Bytes = sizeof(T) == 1 && HostBytePixelOp<Op>::enabled>
+struct HostPixelVec {
+    using IO = HostPixelIO<T>;
+    static constexpr int kPixels = IO::kStep3 / 3, kRegs = IO::kStep3 / 24, kSpill = 0;
+
+    template <bool SrcPkd3, bool DstPkd3>
+    static void step(const Op& op, T* s, Rpp32u sC, T* d, Rpp32u dC) {
+        __m256 p[3 * kRegs];
+        if constexpr (SrcPkd3)
+            IO::load_pkd3(s, p);
+        else
+            IO::load_pln3(s, s + sC, s + 2 * sC, p);
         for (int k = 0; k < kRegs; k++) {
             vfloat8 r{p[k]}, g{p[kRegs + k]}, b{p[2 * kRegs + k]};
             op(r, g, b);
@@ -45,24 +58,52 @@ struct HostPixelRow {
             p[kRegs + k] = g.v;
             p[2 * kRegs + k] = b.v;
         }
+        if constexpr (DstPkd3)
+            IO::store_pkd3(d, p);
+        else
+            IO::store_pln3(d, d + dC, d + 2 * dC, p);
     }
+};
+
+template <typename T, typename Op>
+struct HostPixelVec<T, Op, true> {
+    static constexpr int kPixels = 32;
+    static constexpr int kSpill = 4;  // the 96-byte PKD3 load/store helpers touch bytes 96-99
+    static Rpp8u* u8(T* p) {
+        return reinterpret_cast<Rpp8u*>(p);
+    }
+
+    template <bool SrcPkd3, bool DstPkd3>
+    static void step(const Op& op, T* s, Rpp32u sC, T* d, Rpp32u dC) {
+        __m256i p[3];
+        if constexpr (SrcPkd3)
+            rpp_load96_u8pkd3_to_u8pln3(u8(s), p);
+        else
+            rpp_load96_u8_avx(u8(s), u8(s + sC), u8(s + 2 * sC), p);
+        HostBytePixelOp<Op>::apply(op, p[0], p[1], p[2]);
+        if constexpr (DstPkd3)
+            rpp_store96_u8pln3_to_u8pkd3(u8(d), p);
+        else
+            rpp_store96_u8pln3_to_u8pln3(u8(d), u8(d + dC), u8(d + 2 * dC), p);
+    }
+};
+
+// One row of a HOST pixelwise image: vector steps, then a scalar tail. A PKD3 step that spills
+// stops early enough that the spill lands on pixels this row writes later, never on the next row.
+// The op is taken by value so the hot loop keeps it in registers.
+template <typename T, typename Op>
+struct HostPixelRow {
+    using IO = HostPixelIO<T>;
+    using Vec = HostPixelVec<T, Op>;
 
     // s and d are the row's first element; sC and dC the plane stride when not packed.
     template <bool SrcPkd3, bool DstPkd3>
     static void row(Op op, T* s, Rpp32u sC, T* d, Rpp32u dC, int width) {
+        constexpr int kSpill = (SrcPkd3 || DstPkd3) ? Vec::kSpill : 0;
         int x = 0;
-        for (; x + kPixels <= width; x += kPixels) {
-            __m256 p[3 * kRegs];
-            if constexpr (SrcPkd3)
-                IO::load_pkd3(s + 3 * x, p);
-            else
-                IO::load_pln3(s + x, s + sC + x, s + 2 * sC + x, p);
-            apply(op, p);
-            if constexpr (DstPkd3)
-                IO::store_pkd3(d + 3 * x, p);
-            else
-                IO::store_pln3(d + x, d + dC + x, d + 2 * dC + x, p);
-        }
+        for (; 3 * (x + Vec::kPixels) + kSpill <= 3 * width; x += Vec::kPixels)
+            Vec::template step<SrcPkd3, DstPkd3>(op, s + (SrcPkd3 ? 3 * x : x), sC,
+                                                 d + (DstPkd3 ? 3 * x : x), dC);
         const Rpp32u si = SrcPkd3 ? 1 : sC, di = DstPkd3 ? 1 : dC;
         for (; x < width; x++) {
             T* sp = s + (SrcPkd3 ? 3 * x : x);
