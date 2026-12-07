@@ -43,7 +43,9 @@ from kernels.common.conv_direct_nchw_dgrad import (  # noqa: E402
     repack_weights_cyxk,
 )
 
-_ARCHES = ("gfx950", "gfx942")
+# The default specs and the knob sweep use gfx950-only MFMA atoms
+# (32x32x16 and 16x16x32 f16/bf16), which gfx942 does not have.
+_ARCHES = ("gfx950",)
 TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
 
 GPU_ARCH = get_device_arch(0)
