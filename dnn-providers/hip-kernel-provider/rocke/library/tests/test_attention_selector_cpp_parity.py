@@ -411,32 +411,36 @@ def test_gfx950_spec_matches_python(engine):
     assert all(hits.values()), hits
 
 
-@pytest.mark.parametrize(
-    "gap",
-    [
-        pytest.param(
-            name,
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason=gap.behaviour
-            ),
-        )
-        for name, gap in _KNOWN_SPEC_GAPS.items()
-    ],
-)
-def test_known_cpp_spec_gap(engine, gap):
-    arch = "gfx950"
-    g = _KNOWN_SPEC_GAPS[gap]
-    bad = []
-    for p in _spec_problems():
-        if not g.cohort(p, arch):
-            continue
-        py, cpp = _spec_pair(engine, p, arch)
-        diff = _diff(py, cpp, g.fields & set(py) & set(cpp))
-        if diff:
-            bad.append(f"{diff}: {p}")
-    assert not bad, f"{len(bad)} problems still drift, first ones:\n" + "\n".join(
-        bad[:5]
+# Generated only while a gap is listed: an empty parameter set would report a
+# skip that names no lane.
+if _KNOWN_SPEC_GAPS:
+
+    @pytest.mark.parametrize(
+        "gap",
+        [
+            pytest.param(
+                name,
+                marks=pytest.mark.xfail(
+                    strict=True, raises=AssertionError, reason=gap.behaviour
+                ),
+            )
+            for name, gap in _KNOWN_SPEC_GAPS.items()
+        ],
     )
+    def test_known_cpp_spec_gap(engine, gap):
+        arch = "gfx950"
+        g = _KNOWN_SPEC_GAPS[gap]
+        bad = []
+        for p in _spec_problems():
+            if not g.cohort(p, arch):
+                continue
+            py, cpp = _spec_pair(engine, p, arch)
+            diff = _diff(py, cpp, g.fields & set(py) & set(cpp))
+            if diff:
+                bad.append(f"{diff}: {p}")
+        assert not bad, f"{len(bad)} problems still drift, first ones:\n" + "\n".join(
+            bad[:5]
+        )
 
 
 def _outcome(fn, *args):
