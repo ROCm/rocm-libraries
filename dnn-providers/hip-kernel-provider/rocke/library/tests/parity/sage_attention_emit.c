@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.helpers.qk_scale.h"
 #include "rocke/helper_rocke.instances.common._fmha_common.h"
 #include "rocke/instance_sage_attention.h"
@@ -195,6 +196,7 @@ static int make_spec(int idx, rocke_sage_attention_spec_t* spec)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..6> [mode]\n", argv[0]);
