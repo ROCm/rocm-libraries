@@ -406,7 +406,8 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionMetadataBuildsRealGraphs)
                              {"dilation_d", int64_t{1}},
                              {"dtype", std::string("fp16")}};
 
-    const auto built = buildGraphFor(*parsed.metadata, conv1);
+    const auto built
+        = buildGraphFor(*parsed.metadata, test::withDefaultCategoricals(*parsed.metadata, conv1));
     ASSERT_TRUE(built.ok()) << built.error;
 
     // floor((224 + 6 - 6 - 1)/2) + 1 = 112, and the strides are those of the floored extents.
@@ -458,7 +459,8 @@ TEST(TestGraphBuilderRegistry, AConvolutionNodeCarriesItsOwnStrideDilationAndPad
                              {"dilation_d", int64_t{1}},
                              {"dtype", std::string("fp32")}};
 
-    const auto built = buildGraphFor(*parsed.metadata, layer);
+    const auto built
+        = buildGraphFor(*parsed.metadata, test::withDefaultCategoricals(*parsed.metadata, layer));
     ASSERT_TRUE(built.ok()) << built.error;
     const auto* attributes
         = asGraph(built.bytes)->nodes()->Get(0)->attributes_as_ConvolutionFwdAttributes();
@@ -470,6 +472,289 @@ TEST(TestGraphBuilderRegistry, AConvolutionNodeCarriesItsOwnStrideDilationAndPad
     EXPECT_EQ(values(attributes->dilation()), (std::vector<int64_t>{1, 2}));
     EXPECT_EQ(values(attributes->pre_padding()), (std::vector<int64_t>{3, 1}));
     EXPECT_EQ(values(attributes->post_padding()), (std::vector<int64_t>{3, 1}));
+}
+
+namespace
+{
+
+/// A 2-D forward convolution, 8 -> 16 channels on 56x56 with a 3x3 filter, every categorical
+/// at @p metadata's default; @p overrides replaces any of it.
+ProblemPoint convolutionPoint(const OperationMetadata& metadata, const ProblemPoint& overrides)
+{
+    ProblemPoint point{{"N", int64_t{2}},
+                       {"C", int64_t{8}},
+                       {"K", int64_t{16}},
+                       {"groups", int64_t{1}},
+                       {"H", int64_t{56}},
+                       {"W", int64_t{56}},
+                       {"R", int64_t{3}},
+                       {"S", int64_t{3}},
+                       {"pad_h", int64_t{1}},
+                       {"pad_w", int64_t{1}},
+                       {"stride_h", int64_t{1}},
+                       {"stride_w", int64_t{1}},
+                       {"dilation_h", int64_t{1}},
+                       {"dilation_w", int64_t{1}},
+                       {"D", int64_t{1}},
+                       {"T", int64_t{1}},
+                       {"pad_d", int64_t{0}},
+                       {"stride_d", int64_t{1}},
+                       {"dilation_d", int64_t{1}},
+                       {"spatial", std::string("2d")},
+                       {"layout", std::string("channels_first")},
+                       {"dtype", std::string("fp16")}};
+    for(const auto& [name, value] : overrides)
+    {
+        point[name] = value;
+    }
+    return test::withDefaultCategoricals(metadata, point);
+}
+
+/// name -> (dims, strides) of every tensor @p bytes holds.
+std::map<std::string, std::pair<std::vector<int64_t>, std::vector<int64_t>>>
+    tensorsByName(const GraphBytes& bytes)
+{
+    std::map<std::string, std::pair<std::vector<int64_t>, std::vector<int64_t>>> tensors;
+    for(const auto* tensor : *asGraph(bytes)->tensors())
+    {
+        tensors[tensor->name()->str()]
+            = {std::vector<int64_t>(tensor->dims()->begin(), tensor->dims()->end()),
+               std::vector<int64_t>(tensor->strides()->begin(), tensor->strides()->end())};
+    }
+    return tensors;
+}
+
+std::vector<int64_t> asVector(const flatbuffers::Vector<int64_t>* vector)
+{
+    return {vector->begin(), vector->end()};
+}
+
+} // namespace
+
+TEST(TestGraphBuilderRegistry, AnAsymmetricConvolutionPadsOneMoreAfterWhereTheFilterReaches)
+{
+    // TensorFlow's SAME at stride 2 pads a 3x3 (0, 1). An axis already padded to "same" (pad 1
+    // on a 3x3) has no room for one more and stays symmetric.
+    const auto metadata = test::shippedOperation("conv_fwd");
+    const auto point = convolutionPoint(
+        metadata,
+        {{"pad_h", int64_t{0}}, {"stride_h", int64_t{2}}, {"padding", std::string("asymmetric")}});
+    ASSERT_TRUE(detail::satisfiesConstraints(metadata, point)) << detail::describe(point);
+
+    const auto built = buildGraphFor(metadata, point);
+    ASSERT_TRUE(built.ok()) << built.error;
+    const auto* attributes
+        = asGraph(built.bytes)->nodes()->Get(0)->attributes_as_ConvolutionFwdAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(asVector(attributes->pre_padding()), (std::vector<int64_t>{0, 1}));
+    EXPECT_EQ(asVector(attributes->post_padding()), (std::vector<int64_t>{1, 1}));
+    // floor((56 + 0 + 1 - 3) / 2) + 1 = 28 rows; the width is padded to "same".
+    EXPECT_EQ(tensorsByName(built.bytes).at("y").first, (std::vector<int64_t>{2, 16, 28, 56}));
+
+    // Asymmetric on no axis is the symmetric problem under another name: refused.
+    auto nowhere = point;
+    nowhere["pad_h"] = int64_t{1};
+    EXPECT_FALSE(detail::satisfiesConstraints(metadata, nowhere)) << detail::describe(nowhere);
+}
+
+TEST(TestGraphBuilderRegistry, EveryConvolutionDirectionCarriesItsDeclaredMode)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        for(const auto& [declared, expected] :
+            {std::pair{std::string("CROSS_CORRELATION"), ConvMode::CROSS_CORRELATION},
+             std::pair{std::string("CONVOLUTION"), ConvMode::CONVOLUTION}})
+        {
+            const auto built
+                = buildGraphFor(metadata, convolutionPoint(metadata, {{"conv_mode", declared}}));
+            ASSERT_TRUE(built.ok()) << operation << ": " << built.error;
+            const auto* node = asGraph(built.bytes)->nodes()->Get(0);
+            auto mode = ConvMode::UNSET;
+            if(const auto* fwd = node->attributes_as_ConvolutionFwdAttributes())
+            {
+                mode = fwd->conv_mode();
+            }
+            else if(const auto* bwd = node->attributes_as_ConvolutionBwdAttributes())
+            {
+                mode = bwd->conv_mode();
+            }
+            else if(const auto* wrw = node->attributes_as_ConvolutionWrwAttributes())
+            {
+                mode = wrw->conv_mode();
+            }
+            EXPECT_EQ(mode, expected) << operation << " " << declared;
+        }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, AOneDimensionalConvolutionIsARankThreeGraph)
+{
+    // A 1-D graph in hipDNN has [N, C, W] tensors and one entry per geometry vector, which
+    // engines run on paths of their own; the H=1 2-D form is a different graph.
+    const auto metadata = test::shippedOperation("conv_fwd");
+    const ProblemPoint sequence{{"spatial", std::string("1d")},
+                                {"H", int64_t{1}},
+                                {"R", int64_t{1}},
+                                {"pad_h", int64_t{0}},
+                                {"W", int64_t{100}},
+                                {"S", int64_t{5}},
+                                {"pad_w", int64_t{2}}};
+    const auto point = convolutionPoint(metadata, sequence);
+    ASSERT_TRUE(detail::satisfiesConstraints(metadata, point)) << detail::describe(point);
+
+    const auto built = buildGraphFor(metadata, point);
+    ASSERT_TRUE(built.ok()) << built.error;
+    const auto tensors = tensorsByName(built.bytes);
+    EXPECT_EQ(tensors.at("x").first, (std::vector<int64_t>{2, 8, 100}));
+    EXPECT_EQ(tensors.at("x").second, (std::vector<int64_t>{800, 100, 1}));
+    EXPECT_EQ(tensors.at("w").first, (std::vector<int64_t>{16, 8, 5}));
+    EXPECT_EQ(tensors.at("y").first, (std::vector<int64_t>{2, 16, 100}));
+    const auto* attributes
+        = asGraph(built.bytes)->nodes()->Get(0)->attributes_as_ConvolutionFwdAttributes();
+    ASSERT_NE(attributes, nullptr);
+    EXPECT_EQ(asVector(attributes->pre_padding()), (std::vector<int64_t>{2}));
+    EXPECT_EQ(asVector(attributes->stride()), (std::vector<int64_t>{1}));
+
+    auto last = point;
+    last["layout"] = std::string("channels_last");
+    const auto lastBuilt = buildGraphFor(metadata, last);
+    ASSERT_TRUE(lastBuilt.ok()) << lastBuilt.error;
+    EXPECT_EQ(tensorsByName(lastBuilt.bytes).at("x").second, (std::vector<int64_t>{800, 1, 8}));
+
+    // A 1-D problem has no height to speak of.
+    auto tall = point;
+    tall["H"] = int64_t{2};
+    EXPECT_FALSE(detail::satisfiesConstraints(metadata, tall)) << detail::describe(tall);
+}
+
+TEST(TestGraphBuilderRegistry, HalfComputeReachesTheGraphAndTheConvolutionForFp16Only)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const auto metadata = test::shippedOperation("conv_fwd");
+    const auto point = convolutionPoint(metadata, {{"compute", std::string("half")}});
+    ASSERT_TRUE(detail::satisfiesConstraints(metadata, point)) << detail::describe(point);
+
+    const auto built = buildGraphFor(metadata, point);
+    ASSERT_TRUE(built.ok()) << built.error;
+    EXPECT_EQ(asGraph(built.bytes)->compute_data_type(), DataType::HALF);
+    EXPECT_EQ(asGraph(built.bytes)->nodes()->Get(0)->compute_data_type(), DataType::HALF);
+
+    auto bf16 = point;
+    bf16["dtype"] = std::string("bf16");
+    EXPECT_FALSE(detail::satisfiesConstraints(metadata, bf16)) << detail::describe(bf16);
+}
+
+TEST(TestGraphBuilderRegistry, StorageSlicesTheActivationsOrReordersTheFilter)
+{
+    const auto metadata = test::shippedOperation("conv_fwd");
+    const auto strides = [&metadata](const std::string& storage, const std::string& layout) {
+        const auto built = buildGraphFor(
+            metadata,
+            convolutionPoint(metadata, {{"storage", storage}, {"layout", std::string(layout)}}));
+        EXPECT_TRUE(built.ok()) << built.error;
+        return tensorsByName(built.bytes);
+    };
+
+    // convolutionPoint's extents: C=8 in, K=16 out, a 56x56 image and a 3x3 filter.
+    constexpr int64_t C = 8;
+    constexpr int64_t K = 16;
+    constexpr int64_t SIDE = 56;
+    constexpr int64_t PLANE = SIDE * SIDE;
+    constexpr int64_t R = 3;
+
+    // Channel slices of buffers twice as wide: 16 channels behind x's 8, 32 behind y's 16.
+    const auto first = strides("channel_slice", "channels_first");
+    EXPECT_EQ(first.at("x").second, (std::vector<int64_t>{2 * C * PLANE, PLANE, SIDE, 1}));
+    EXPECT_EQ(first.at("y").second, (std::vector<int64_t>{2 * K * PLANE, PLANE, SIDE, 1}));
+    EXPECT_EQ(first.at("w").second, (std::vector<int64_t>{C * R * R, R * R, R, 1}));
+    const auto last = strides("channel_slice", "channels_last");
+    EXPECT_EQ(last.at("x").second, (std::vector<int64_t>{PLANE * 2 * C, 1, SIDE * 2 * C, 2 * C}));
+
+    // The filter in the other layout from the activations: KRSC beside NCHW, KCRS beside NHWC.
+    const auto reordered = strides("filter_other_layout", "channels_first");
+    EXPECT_EQ(reordered.at("x").second, (std::vector<int64_t>{C * PLANE, PLANE, SIDE, 1}));
+    EXPECT_EQ(reordered.at("w").second, (std::vector<int64_t>{C * R * R, 1, R * C, C}));
+    const auto reorderedLast = strides("filter_other_layout", "channels_last");
+    EXPECT_EQ(reorderedLast.at("w").second, (std::vector<int64_t>{C * R * R, R * R, R, 1}));
+}
+
+TEST(TestGraphBuilderRegistry, AFusedConvolutionBuildsTheStagesItsFusionNames)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+    const auto metadata = test::shippedOperation("conv_bias_activation");
+    const std::map<std::string, std::vector<PointwiseMode>> stages{
+        {"bias_activation", {PointwiseMode::ADD, PointwiseMode::GELU_FWD}},
+        {"activation", {PointwiseMode::GELU_FWD}},
+        {"bias", {PointwiseMode::ADD}},
+        {"scale_bias", {PointwiseMode::MUL, PointwiseMode::ADD}},
+        {"scale_bias_activation",
+         {PointwiseMode::MUL, PointwiseMode::ADD, PointwiseMode::GELU_FWD}},
+    };
+    for(const auto& [fusion, expected] : stages)
+    {
+        const auto built = buildGraphFor(
+            metadata,
+            convolutionPoint(metadata, {{"fusion", fusion}, {"mode", std::string("GELU_FWD")}}));
+        ASSERT_TRUE(built.ok()) << fusion << ": " << built.error;
+        const auto* graph = asGraph(built.bytes);
+        ASSERT_EQ(graph->nodes()->size(), expected.size() + 1) << fusion;
+        int64_t previous
+            = graph->nodes()->Get(0)->attributes_as_ConvolutionFwdAttributes()->y_tensor_uid();
+        for(size_t i = 0; i < expected.size(); ++i)
+        {
+            const auto* pointwise = graph->nodes()
+                                        ->Get(static_cast<flatbuffers::uoffset_t>(i + 1))
+                                        ->attributes_as_PointwiseAttributes();
+            ASSERT_NE(pointwise, nullptr) << fusion;
+            EXPECT_EQ(pointwise->operation(), expected[i]) << fusion << " stage " << i;
+            // Each stage reads the one before it; the last writes y.
+            EXPECT_EQ(pointwise->in_0_tensor_uid(), previous) << fusion << " stage " << i;
+            previous = pointwise->out_0_tensor_uid();
+        }
+        const auto tensors = tensorsByName(built.bytes);
+        bool wroteY = false;
+        for(const auto* tensor : *graph->tensors())
+        {
+            wroteY = wroteY || (tensor->name()->str() == "y" && tensor->uid() == previous);
+        }
+        EXPECT_TRUE(wroteY) << fusion << ": the last stage does not write y";
+        if(fusion.rfind("scale", 0) == 0)
+        {
+            EXPECT_EQ(tensors.at("scale").first, (std::vector<int64_t>{1, 16, 1, 1})) << fusion;
+        }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, AParameterisedActivationSetsItsScalars)
+{
+    const auto metadata = test::shippedOperation("conv_bias_activation");
+    const auto activation = [&metadata](const std::string& mode) {
+        const auto built = buildGraphFor(metadata, convolutionPoint(metadata, {{"mode", mode}}));
+        EXPECT_TRUE(built.ok()) << mode << ": " << built.error;
+        const auto* nodes = asGraph(built.bytes)->nodes();
+        return std::pair{built.bytes, nodes->Get(nodes->size() - 1)};
+    };
+
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+    const auto [relu6Bytes, relu6] = activation("RELU6");
+    const auto* clipped = relu6->attributes_as_PointwiseAttributes();
+    ASSERT_NE(clipped, nullptr);
+    EXPECT_EQ(clipped->operation(), PointwiseMode::RELU_FWD);
+    EXPECT_EQ(clipped->relu_upper_clip(), flatbuffers::Optional<float>(6.0F));
+    EXPECT_EQ(clipped->relu_lower_clip(), flatbuffers::Optional<float>(0.0F));
+
+    const auto [leakyBytes, leaky] = activation("LEAKY_RELU");
+    const auto* sloped = leaky->attributes_as_PointwiseAttributes();
+    ASSERT_NE(sloped, nullptr);
+    EXPECT_EQ(sloped->operation(), PointwiseMode::RELU_FWD);
+    EXPECT_EQ(sloped->relu_lower_clip_slope(), flatbuffers::Optional<float>(0.1F));
+
+    // A PointwiseMode name sets no scalar, as before the parameterised ones existed.
+    const auto [plainBytes, plain] = activation("RELU_FWD");
+    EXPECT_FALSE(plain->attributes_as_PointwiseAttributes()->relu_upper_clip().has_value());
 }
 
 namespace
@@ -518,12 +803,16 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
                                  << (parsed.errors.empty() ? "" : parsed.errors.front());
         auto metadata = *parsed.metadata;
 
-        // Element type and activation never reach a stride; one value of each keeps the sweep
-        // to the combinations that change a shape (layout, rank, fusion, spatial dims).
+        // Element type, activation and storage never reach a packed stride (storage is the one
+        // that departs from it, checked in StorageSlicesTheActivationsOrReordersTheFilter); one
+        // value of each keeps the sweep to the combinations that change a shape (layout, rank,
+        // fusion, padding, spatial dims).
         bool declaresStride = false;
         for(auto& parameter : metadata.parameters)
         {
-            if((parameter.name == "dtype" || parameter.name == "mode") && !parameter.values.empty())
+            if((parameter.name == "dtype" || parameter.name == "mode"
+                || parameter.name == "storage")
+               && !parameter.values.empty())
             {
                 parameter.values.resize(1);
             }
@@ -660,7 +949,8 @@ TEST(TestGraphBuilderRegistry, TheShippedMetadataCoversEveryDeclaredDtype)
                            {"dilation_d", int64_t{1}}};
         point["dtype"] = value;
 
-        const auto built = buildGraphFor(*parsed.metadata, point);
+        const auto built = buildGraphFor(*parsed.metadata,
+                                         test::withDefaultCategoricals(*parsed.metadata, point));
         EXPECT_TRUE(built.ok()) << std::get<std::string>(value) << ": " << built.error;
     }
 }
@@ -673,28 +963,30 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionAdmitsARealLayer)
     const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
-    const ProblemPoint resnetLayer3{{"N", int64_t{64}},
-                                    {"C", int64_t{512}},
-                                    {"K", int64_t{512}},
-                                    {"groups", int64_t{1}},
-                                    {"H", int64_t{28}},
-                                    {"W", int64_t{28}},
-                                    {"R", int64_t{3}},
-                                    {"S", int64_t{3}},
-                                    {"pad_h", int64_t{0}},
-                                    {"pad_w", int64_t{0}},
-                                    {"stride_h", int64_t{1}},
-                                    {"stride_w", int64_t{1}},
-                                    {"dilation_h", int64_t{1}},
-                                    {"dilation_w", int64_t{1}},
-                                    {"spatial", std::string("2d")},
-                                    {"layout", std::string("channels_first")},
-                                    {"D", int64_t{1}},
-                                    {"T", int64_t{1}},
-                                    {"pad_d", int64_t{0}},
-                                    {"stride_d", int64_t{1}},
-                                    {"dilation_d", int64_t{1}},
-                                    {"dtype", std::string("fp16")}};
+    const auto resnetLayer3
+        = test::withDefaultCategoricals(*parsed.metadata,
+                                        ProblemPoint{{"N", int64_t{64}},
+                                                     {"C", int64_t{512}},
+                                                     {"K", int64_t{512}},
+                                                     {"groups", int64_t{1}},
+                                                     {"H", int64_t{28}},
+                                                     {"W", int64_t{28}},
+                                                     {"R", int64_t{3}},
+                                                     {"S", int64_t{3}},
+                                                     {"pad_h", int64_t{0}},
+                                                     {"pad_w", int64_t{0}},
+                                                     {"stride_h", int64_t{1}},
+                                                     {"stride_w", int64_t{1}},
+                                                     {"dilation_h", int64_t{1}},
+                                                     {"dilation_w", int64_t{1}},
+                                                     {"spatial", std::string("2d")},
+                                                     {"layout", std::string("channels_first")},
+                                                     {"D", int64_t{1}},
+                                                     {"T", int64_t{1}},
+                                                     {"pad_d", int64_t{0}},
+                                                     {"stride_d", int64_t{1}},
+                                                     {"dilation_d", int64_t{1}},
+                                                     {"dtype", std::string("fp16")}});
 
     EXPECT_TRUE(detail::satisfiesConstraints(*parsed.metadata, resnetLayer3))
         << "the shipped declaration rejects a 3x3 filter on a 28x28 input";
@@ -707,7 +999,9 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionAdmitsARealLayer)
 TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
 {
     // Test SDK fixtures may ignore parameters (createValidLayernormFpropGraph ignores its
-    // dtypes), which is fatal for a corpus. Perturb each parameter and require the bytes change.
+    // dtypes), which is fatal for a corpus. Perturb each parameter and require the bytes change,
+    // at the baseline or, for a parameter another facet gates (an SDPA sink's type reaches only
+    // a sink form's graph), with one other categorical parameter at another of its values.
     for(const auto& entry :
         std::filesystem::directory_iterator(hipdnn_corpus_gen::test::operationsDir()))
     {
@@ -749,32 +1043,50 @@ TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
             continue;
         }
 
-        for(const auto& parameter : metadata.parameters)
-        {
-            auto perturbed = baseline;
+        // @p point with @p parameter moved off its baseline value.
+        const auto perturb = [](ProblemPoint point, const Parameter& parameter) {
             if(parameter.type == ParameterType::ENUM)
             {
-                if(parameter.values.size() < 2)
-                {
-                    continue;
-                }
-                perturbed[parameter.name] = parameter.values.back();
+                point[parameter.name] = parameter.values.back();
             }
             else if(parameter.type == ParameterType::BOOL)
             {
-                perturbed[parameter.name] = true;
+                point[parameter.name] = true;
             }
             else
             {
-                perturbed[parameter.name] = int64_t{16};
+                point[parameter.name] = int64_t{16};
             }
+            return point;
+        };
 
-            const auto changed = buildGraphFor(metadata, perturbed);
+        for(const auto& parameter : metadata.parameters)
+        {
+            if(parameter.type == ParameterType::ENUM && parameter.values.size() < 2)
+            {
+                continue;
+            }
+            const auto changed = buildGraphFor(metadata, perturb(baseline, parameter));
             ASSERT_TRUE(changed.ok())
                 << metadata.operation << "." << parameter.name << ": " << changed.error;
-            EXPECT_NE(changed.bytes, reference.bytes)
-                << metadata.operation << " declares '" << parameter.name
-                << "' but changing it does not change the graph";
+            bool reached = changed.bytes != reference.bytes;
+            for(const auto& gate : metadata.parameters)
+            {
+                if(reached || gate.name == parameter.name || gate.type != ParameterType::ENUM)
+                {
+                    continue;
+                }
+                for(size_t i = 1; i < gate.values.size() && !reached; ++i)
+                {
+                    auto context = baseline;
+                    context[gate.name] = gate.values[i];
+                    const auto gated = buildGraphFor(metadata, context);
+                    const auto moved = buildGraphFor(metadata, perturb(context, parameter));
+                    reached = gated.ok() && moved.ok() && gated.bytes != moved.bytes;
+                }
+            }
+            EXPECT_TRUE(reached) << metadata.operation << " declares '" << parameter.name
+                                 << "' but changing it changes no graph";
         }
     }
 }
@@ -838,14 +1150,25 @@ TEST(TestGraphBuilderRegistry, ADeclaredDtypeReachesTheGraphHeaderAndEveryTensor
             EXPECT_EQ(graph->io_data_type(), *expected)
                 << metadata.operation << " with dtype=" << declared
                 << ": graph io_data_type does not follow the declaration";
-            // Compute type is `computeDataType` when declared (e.g. fp16 storage with fp32
-            // accumulate, which MIOpen convolution requires), else the operand type.
+            // Compute type is `computeDataType` when declared -- a constant (fp16 storage with
+            // fp32 accumulate, which MIOpen convolution requires) or the dtype a parameter
+            // names -- else the operand type.
             auto expectedCompute = expected;
             for(const auto& argument : metadata.graphBuilder.arguments)
             {
-                if(argument.name == "computeDataType" && argument.constant.is_string())
+                if(argument.name != "computeDataType")
+                {
+                    continue;
+                }
+                if(argument.constant.is_string())
                 {
                     expectedCompute = detail::dataTypeFor(argument.constant.get<std::string>());
+                }
+                else if(argument.kind == BuilderArgument::Kind::DTYPE_OF
+                        && argument.source.rfind("$q.", 0) == 0)
+                {
+                    expectedCompute = detail::dataTypeFor(
+                        std::get<std::string>(point.at(argument.source.substr(3))));
                 }
             }
             ASSERT_TRUE(expectedCompute.has_value());

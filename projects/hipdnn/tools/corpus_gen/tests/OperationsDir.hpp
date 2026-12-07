@@ -7,12 +7,18 @@
 
 #include <hipdnn_corpus_gen/OperationMetadata.hpp>
 #include <hipdnn_corpus_gen/PointFilter.hpp>
+#include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace hipdnn_corpus_gen::test
@@ -38,6 +44,24 @@ inline OperationMetadata shippedOperation(const std::string& operation)
     const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
     EXPECT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
     return parsed.metadata.value_or(OperationMetadata{});
+}
+
+/// The operation names of every shipped declaration, sorted, for a test parameterized over them.
+inline std::vector<std::string> shippedOperationNames()
+{
+    constexpr std::string_view SUFFIX = ".opmeta.json";
+    std::vector<std::string> names;
+    for(const auto& file : std::filesystem::directory_iterator(operationsDir()))
+    {
+        const auto name = file.path().filename().string();
+        if(name.size() > SUFFIX.size()
+           && name.compare(name.size() - SUFFIX.size(), SUFFIX.size(), SUFFIX) == 0)
+        {
+            names.push_back(name.substr(0, name.size() - SUFFIX.size()));
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 /// @p point with every enum and bool parameter of @p metadata that it does not bind bound to the
@@ -71,8 +95,8 @@ inline ProblemPoint withDefaultCategoricals(const OperationMetadata& metadata, P
 }
 
 /// The facets a narrow `--keep` names on the shipped forward: one value of each of form, layout,
-/// scale, window, dtype and value_head_dim, which leaves is_causal x alignment x generate_stats
-/// (8 combinations, 6 of them able to hold a problem) of the 53760.
+/// scale, window, dtype, value_head_dim and sink_dtype, which leaves is_causal x alignment x
+/// generate_stats (8 combinations, 6 of them able to hold a problem) of the forward's product.
 inline std::vector<KeepClause> narrowSdpaFwdKeeps()
 {
     return {{"form", "plain"},
@@ -80,7 +104,8 @@ inline std::vector<KeepClause> narrowSdpaFwdKeeps()
             {"scale", "inv_sqrt_d"},
             {"window", "none"},
             {"dtype", "fp16"},
-            {"value_head_dim", "same"}};
+            {"value_head_dim", "same"},
+            {"sink_dtype", "fp32"}};
 }
 
 /// What the tool's search admits for a keep: only the points the clauses keep. @p keep must
@@ -89,6 +114,23 @@ inline std::function<bool(const ProblemPoint&)>
     admitsOnlyWhatKeepKeeps(const std::vector<KeepClause>& keep)
 {
     return [&keep](const ProblemPoint& point) { return keeps(keep, point); };
+}
+
+/// The categorical products of the shipped SDPA declarations; a form or facet the declaration
+/// gains changes them here, in the CLI pin (CMakeLists.txt) and in corpus-facets.md.
+inline constexpr size_t SDPA_FWD_COMBINATIONS = 201600;
+inline constexpr size_t SDPA_BWD_COMBINATIONS = 47520;
+
+/// The budget the shipped attention declarations' focused searches run under: 600 proposals for
+/// each combination, doubled up to 4 times, and 20 first-pass points for each.
+inline ExplorationRequest focusedSearchRequest(uint64_t seed)
+{
+    ExplorationRequest request;
+    request.budgetPerCombination = 600;
+    request.budgetGrowthLimit = 4;
+    request.pointsPerCombination = 20;
+    request.seed = seed;
+    return request;
 }
 
 } // namespace hipdnn_corpus_gen::test

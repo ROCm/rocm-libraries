@@ -59,7 +59,7 @@ OperationMetadata tinyConv()
       ],
       "neighbourhood": {
         "C": { "kind": "multiple", "of": 8, "steps": [-2, -1, 0, 1, 2] },
-        "H": { "kind": "scale", "factors": [0.5, 1, 2] },
+        "H": { "kind": "scale", "factors": [0.5, 1, 2], "keep": [1] },
         "W": { "kind": "mirror", "of": "H", "ratios": [1, 2] },
         "R": { "kind": "values", "values": [1, 3, 5, 7] }
       },
@@ -296,6 +296,29 @@ TEST(TestWorkloadSampling, PerturbationActuallyMoves)
     EXPECT_GT(filters.size(), 1U);
 }
 
+TEST(TestWorkloadSampling, AKeptValueStaysWhileTheRestMoves)
+{
+    // A one-row sequence stays one row high; its length, mirroring H, still spreads.
+    const auto metadata = tinyConv();
+    std::mt19937_64 rng(8);
+
+    const ProblemPoint anchor{{"C", int64_t{64}},
+                              {"H", int64_t{1}},
+                              {"W", int64_t{3000}},
+                              {"R", int64_t{1}},
+                              {"pad", int64_t{0}},
+                              {"dtype", std::string{"fp32"}}};
+
+    std::set<int64_t> lengths;
+    for(int i = 0; i < 200; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(metadata, anchor, rng);
+        EXPECT_EQ(at(moved, "H"), 1);
+        lengths.insert(at(moved, "W"));
+    }
+    EXPECT_GT(lengths.size(), 1U);
+}
+
 TEST(TestWorkloadSampling, AMirrorFollowsThePerturbedValueNotTheOriginal)
 {
     // W must mirror the perturbed H, not the anchor's.
@@ -464,14 +487,11 @@ TEST(TestWorkloadSampling, AMalformedDeclarationIsRefusedRatherThanQuietlyWeaken
 TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
 {
     // head_dim has no scale neighbourhood: an interpolated 100 or 144 is not a shipped model.
-    // The forward's widths include absorbed MLA's 576.
+    // Both directions reach the shared-KV 512 and absorbed MLA's 576: without them an anchor's
+    // neighbours never land on a pair the backward declares.
+    const std::set<int64_t> widths{32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 512, 576};
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
-        std::set<int64_t> widths{32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256};
-        if(operation == "sdpa_fwd")
-        {
-            widths.insert(576);
-        }
         const auto metadata = test::shippedOperation(operation);
         std::mt19937_64 rng(8);
         const ProblemPoint anchor{{"batch", int64_t{4}},
@@ -489,6 +509,9 @@ TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
             seen.insert(width);
         }
         EXPECT_GE(seen.size(), 8U) << operation << " barely moves head_dim";
+        EXPECT_EQ(seen.count(576), 1U)
+            << operation << " never moves head_dim to absorbed MLA's 576";
+        EXPECT_EQ(seen.count(512), 1U) << operation << " never moves head_dim to the shared-KV 512";
     }
 }
 
