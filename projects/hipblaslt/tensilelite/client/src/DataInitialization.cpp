@@ -2659,6 +2659,11 @@ namespace TensileLite
                           fastDim = paddedKBlocks;
                       }
 
+                      // A broadcast scale (batch stride 0) is one tensor shared by every batch:
+                      // swizzle it once. Stepping it per batch would write offset 0 from several
+                      // threads at once, and in the 2D path swizzle the same bytes again.
+                      size_t const swizzleBatches = scaleBatchStrideBytes > 0 ? batchCount : 1;
+
                       size_t swizzledScaleElems = canonicalScaleElems;
                       if(swizzleLayout == MXScaleLayout::GFX950)
                       {
@@ -2679,8 +2684,9 @@ namespace TensileLite
                           // device buffer sized from the descriptor. The descriptor pads K blocks
                           // to dimk like the swizzle does, so a batch fills its slot; the check
                           // guards a descriptor that does not.
-                          size_t const slotBytes = batchCount > 1 ? scaleBatchStrideBytes
-                                                                  : scaleDesc.totalAllocatedBytes();
+                          size_t const slotBytes = swizzleBatches > 1
+                                                       ? scaleBatchStrideBytes
+                                                       : scaleDesc.totalAllocatedBytes();
                           if(paddedElemsPerBatch * eltSize > slotBytes)
                               throw std::runtime_error(
                                   "GFX1250 swizzled MX scales take "
@@ -2707,15 +2713,15 @@ namespace TensileLite
                              > gpuScaleBytes)
                               throw std::runtime_error(
                                   "2D MX scale: batch footprint exceeds the scale buffer");
-                          for(size_t b = 0; b < batchCount; b++)
+                          for(size_t b = 0; b < swizzleBatches; b++)
                           {
                               auto* dst = gpuScaleBuf.data() + b * scaleBatchStrideBytes;
                               auto* src
                                   = static_cast<uint8_t*>(pristineScale.cpuInput.valid.get())
                                     + b * scaleBatchStrideBytes;
-                              size_t const srcBytes = (batchCount > 1)
-                                  ? scaleBatchStrideBytes
-                                  : scaleDesc.totalAllocatedBytes();
+                              size_t const srcBytes = (swizzleBatches > 1)
+                                                          ? scaleBatchStrideBytes
+                                                          : scaleDesc.totalAllocatedBytes();
                               if(kFast)
                                   std::memcpy(dst, src, std::min(srcBytes, batchFootprintBytes));
                               else
@@ -2746,8 +2752,8 @@ namespace TensileLite
                           // An exception escaping an OpenMP region terminates the
                           // process, so keep the first one and rethrow after the loop.
                           std::exception_ptr swizzleError;
-#pragma omp parallel for if(batchCount > 1)
-                          for(size_t b = 0; b < batchCount; b++)
+#pragma omp parallel for if(swizzleBatches > 1)
+                          for(size_t b = 0; b < swizzleBatches; b++)
                           {
                               try
                               {

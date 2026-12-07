@@ -1973,6 +1973,51 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
     init.postProblem();
 }
 
+// A scale tensor shared by every batch (batch stride 0) is swizzled once. Stepping it per batch
+// made several OpenMP threads write offset 0 at once. Two batches of a non-transposed A share one
+// scale tensor; the upload must hold exactly the GFX1250 grouping of that one tensor.
+TEST(DataInitializationMXKAlongColumns, Gfx1250BroadcastScaleIsSwizzledOnce)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "verify-upload-skip", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    auto* problem = factory.problems()[0].get();
+    auto& gemm    = dynamic_cast<ContractionProblemGemm&>(*problem);
+    {
+        auto const&         sa = gemm.mxsa();
+        std::vector<size_t> broadcast{sa.strides()[0], sa.strides()[1], 0};
+        gemm.setMXScaleA(gemm.mxTypeA(), gemm.mxBlockA(), broadcast, false, gemm.mxBlockFreeA());
+    }
+    ASSERT_EQ(gemm.mxsa().sizes()[2], 2u);
+    ASSERT_EQ(gemm.mxsa().strides()[2], 0u);
+    MXReuseProbe init(args, factory);
+    init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel runs
+    ContractionSolution swizzle;
+    setMXSolution(swizzle, 1, 128);
+    init.preProblem(problem);
+    init.prepareCPUInputs(problem);
+    init.preSolution(&swizzle);
+    auto const inputs = init.prepareGPUInputs(problem);
+    init.postSolution();
+
+    auto const&  sa = gemm.mxsa();
+    size_t const m = 64, kBlocks = 4, dimk = 128 / 32;
+    auto const   canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
+    auto const   device    = deviceMXScaleA(inputs, gemm);
+    ASSERT_LE(m * kBlocks, device.size());
+    for(size_t kb = 0; kb < kBlocks; kb++)
+        for(size_t i = 0; i < m; i++)
+            ASSERT_EQ(device[(kb / dimk) * m * dimk + i * dimk + kb % dimk],
+                      canonical[kb * sa.strides()[1] + i * sa.strides()[0]])
+                << "m " << i << " K block " << kb;
+    init.postProblem();
+}
+
 // The default upload (the kernel's InMemorySwizzle, with no --mx-scale-format) swizzles the
 // canonical scales in prepareGPUInputs; --mx-scale-format 1 builds the swizzled copy from the
 // generator's scales. Both must give a gfx1250 kernel the same bytes in every orientation, a
