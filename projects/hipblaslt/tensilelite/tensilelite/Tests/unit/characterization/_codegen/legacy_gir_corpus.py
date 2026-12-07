@@ -57,17 +57,21 @@ _COMMON = "tensilelite/Tests/common/gemm/gfx12/"
 _DESIGNED = os.path.join(_HERE, "data", "test_data", "_designed", ARCH)
 CORPUS_CONFIG = os.path.join(_DESIGNED, "legacy_gir_corpus.yaml")
 
-Entry = collections.namedtuple("Entry", "config problem limit expect")
+Entry = collections.namedtuple("Entry", "config problem limit expect overrides", defaults=(None,))
 
 _NONE, _DP, _SK = Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STREAM_K
 
-#: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels)`. The
-#: shipped configs give the common shapes; `CORPUS_CONFIG` adds the production shape, persistent
-#: StreamK at PGR2, the families no shipped config reaches in its first fork permutations, and a
-#: kernel without TDM, whose token writes move to the recorder although it is in no family.
-#: tdm2_pgr1 comes with one and four waves and PGR0, and tdm2_pgr2 with fp32. Problems 2 and 6,
-#: the second with MX, ask for TDMPlusLdsBuf 1, which falls back to two LDS buffers without the
-#: loop model, so they give tdm2_pgr2 kernels rather than tdm3 ones.
+#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer only under a forced Observe
+#: (`Mode.keepsLegacyTripleBuffer`), so the tdm3 entries emit in Observe.
+_OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
+
+#: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
+#: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
+#: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
+#: its first fork permutations, and a kernel without TDM, whose token writes move to the recorder
+#: although it is in no family. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
+#: fp32, and tdm3 with MX. Without the loop model TDMPlusLdsBuf -1 resolves to off, so only
+#: TDMPlusLdsBuf 1 gives a tdm3 kernel.
 MANIFEST = (
     Entry(_COMMON + "bf16_gfx1250.yaml", 0, 3, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "f8f8s_gfx1250.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
@@ -82,7 +86,7 @@ MANIFEST = (
     Entry(os.path.join(_DESIGNED, "streamk_tdm_prefetchgl2.yaml"), 0, 4, {(Families.TDM2_PAP, _SK)}),
     Entry(CORPUS_CONFIG, 0, 2, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
-    Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM2_PGR2, _SK)}),
+    Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}, _OBSERVE),
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
@@ -91,7 +95,7 @@ MANIFEST = (
     Entry(_COMMON + "tdm_advanced.yaml", 3, 2, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "cgemm_gfx1250.yaml", 0, 4,
           {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
-    Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM2_PGR2, _NONE)}),
+    Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
 )
 
 
@@ -180,8 +184,8 @@ def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None
                    source="manifest", arch=ARCH):
     """Emit `manifest` for `arch` and digest every kernel. The token dumps go under `dumpRoot`, one
     directory per entry, or to a scratch directory; `tokens=False` emits with the dump off.
-    `overrides` sets further `globalParameters` entries for every emit. An entry that fails to emit
-    is listed under "failures"."""
+    `overrides` sets further `globalParameters` entries for every emit, over an entry's own. An
+    entry that fails to emit is listed under "failures"."""
     from config_harness import emit_kernels_from_config
 
     kernels, failures = [], []
@@ -190,9 +194,10 @@ def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None
             entryId = entryName(entry)
             dumpDir = os.path.join(dumpRoot or scratch, entryId) if tokens else None
             try:
+                settings = {**(entry.overrides or {}), **(overrides or {})}
                 results = emit_kernels_from_config(entry.config, limit=entry.limit, arch=arch,
                                                    canonical=False, problem_index=entry.problem,
-                                                   global_overrides=_overrides(dumpDir, overrides),
+                                                   global_overrides=_overrides(dumpDir, settings),
                                                    with_kernels=True)
             except Exception as exc:  # noqa: BLE001 - one bad entry must not end the digest
                 failures.append({"entry": entryId, "error": "%s: %s" % (type(exc).__name__, exc)})

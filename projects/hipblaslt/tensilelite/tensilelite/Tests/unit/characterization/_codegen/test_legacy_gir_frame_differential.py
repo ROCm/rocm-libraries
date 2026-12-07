@@ -115,11 +115,12 @@ def _extra_branch():
     return _BF16.config, _BF16.problem
 
 
-def _unmarked_swap():
+def _unmarked_swap(problem):
     """A's local-read swaps marked as nothing. Its reads then stay in one buffer while the
     tensor loads rotate, so in a later trip a read and a load of the main loop alias although
     their tokens name different buffers. The StreamK kernel's main loop reads the buffer its loads
-    do not fill."""
+    do not fill: on two buffers in problem 0, on three in problem 2 (tdm3), where A's swap also
+    advances the LDSBufferReadInc every operand's read address is rebuilt from."""
     from tensilelite.Components.GirFrame import Finalize, Recorder
 
     original = Recorder.GirFrameRecorder.swap
@@ -131,14 +132,18 @@ def _unmarked_swap():
 
     Recorder.GirFrameRecorder.swap = swap
     Finalize.checkAddressWrites = lambda *args, **kwargs: None
-    return CORPUS_CONFIG, 0
+    return CORPUS_CONFIG, problem
+
+
+_MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
+              "unmarked_swap": lambda: _unmarked_swap(0),
+              "unmarked_swap_three_buffers": lambda: _unmarked_swap(2)}
 
 
 def emit_mutated(mutation, directory):
     """The child's half: apply `mutation`, then emit one kernel of its config with both dumps
     on."""
-    config, problem = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
-                       "unmarked_swap": _unmarked_swap}[mutation]()
+    config, problem = _MUTATIONS[mutation]()
     _emit(config, problem, 1, directory)
 
 
@@ -181,6 +186,7 @@ def _mutated_reports(mutation, directory):
     ("skip_stamp", "A", "carries no GirActionData"),
     ("extra_branch", "S", "is not a GIR edge"),
     ("unmarked_swap", "Z'", "share none"),
+    ("unmarked_swap_three_buffers", "Z'", "share none"),
 ])
 def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp_path):
     reports = _mutated_reports(mutation, str(tmp_path))

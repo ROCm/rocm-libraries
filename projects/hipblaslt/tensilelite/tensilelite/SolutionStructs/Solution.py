@@ -70,6 +70,7 @@ from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTe
                                        tdmWavePartition, tdmWaveSeparated
 from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
 from ..Components.LoopModel import Order, Registers
+from ..Components.GirFrame import Mode as GirFrameMode
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..Components import TDMSplit
@@ -8374,8 +8375,9 @@ class Solution(collections.abc.Mapping):
     # Outside the loop model the memory tokens cannot follow a three-buffer rotation: the main loop
     # waits on no tensor fill, and a fast wave overwrites a buffer a slow wave is still reading. So
     # every TDMPlusLdsBuf value (auto -1 and forced 1) falls back to two buffers there, ahead of the
-    # checks below, so that existing library logic that selected a triple kernel keeps building.
-    if not state.get("UseLoopModel", False):
+    # checks below, so that existing library logic that selected a triple kernel keeps building,
+    # unless `keepsLegacyTripleBuffer` keeps the third buffer for the GIR frame.
+    if not state.get("UseLoopModel", False) and not GirFrameMode.keepsLegacyTripleBuffer(state):
       state["TDMPlusLdsBuf"] = 0
 
     # disable TDMPlusLdsBuf if not applicable. TDMPlusLdsBuf asks for PGR+1 (3) LDS
