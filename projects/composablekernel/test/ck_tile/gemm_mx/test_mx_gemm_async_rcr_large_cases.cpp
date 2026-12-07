@@ -50,6 +50,34 @@ TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, BElementsOver2Pow31)
     this->RunAllGpu(M, N, K);
 }
 
+// The last N tile is partial, so B's view over it is clamped to N - i_n rows.
+TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, BElementsOver2Pow31PartialLastNTile)
+{
+    const int M = 128;
+    const int N = 532480 + 32;
+    const int K = 4096;
+
+    ASSERT_NE(N % this->N_Tile, 0);
+    ASSERT_GT(static_cast<long>(N) * K, 1L << 31);
+    ASSERT_TRUE((this->template IsSupported<false, true>(M, N, K)));
+
+    this->template RunAllGpu<true>(M, N, K);
+}
+
+// Split-K offsets each B and B-scale pointer by its K slice on top of the N-tile shift.
+TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, BElementsOver2Pow31SplitK)
+{
+    const int M      = 128;
+    const int N      = 532480;
+    const int K      = 4096;
+    const int kbatch = 2;
+
+    ASSERT_EQ((K / this->K_Tile) % kbatch, 0);
+    ASSERT_TRUE(this->IsSupported(M, N, K, kbatch));
+
+    this->RunAllGpu(M, N, K, kbatch);
+}
+
 // Host-only. The B view spans one N tile across all of K, and its offsets count fp4 elements in
 // index_t, so it wraps once N_Tile * K reaches 2^31 elements, at half the 2 GiB byte limit.
 // With M_Tile = N_Tile the A view, one M tile across all of K, wraps the same way.

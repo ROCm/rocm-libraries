@@ -967,6 +967,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     //   - the comparison is done on device by ck::profiler::gpu_verify.
     // Only the tiny e8m0 scales touch the host (for pre-shuffle + an unshuffled copy that the
     // device reference consumes).
+    template <bool PadN = false>
     void RunAllGpu(const int M, const int N, const int K, const int kbatch = 1)
     {
         if constexpr(!Derived::check_data_type())
@@ -1033,6 +1034,10 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             << ") for MX GEMM. Pad the scale data.";
         const ck_tile::index_t scale_padded_M = ck_tile::integer_least_multiple(
             static_cast<ck_tile::index_t>(M), static_cast<ck_tile::index_t>(M_Tile));
+        // The last N tile reads whole scale row groups, so pad N as RunSingle does.
+        const ck_tile::index_t scale_padded_N = ck_tile::integer_least_multiple(
+            static_cast<ck_tile::index_t>(N),
+            static_cast<ck_tile::index_t>(ck_tile::max(N_Tile, 32)));
 
         // int32-safety: the property under test for the M-decomposition. The predicate is
         // "largest 0-based element offset fits in a signed 32-bit int", i.e. offset <= INT_MAX.
@@ -1098,7 +1103,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             {static_cast<std::size_t>(scale_padded_M), static_cast<std::size_t>(num_scale_k)},
             {static_cast<std::size_t>(num_scale_k), static_cast<std::size_t>(1)});
         ck_tile::HostTensor<BScaleDataType> scale_b(
-            {static_cast<std::size_t>(N), static_cast<std::size_t>(num_scale_k)},
+            {static_cast<std::size_t>(scale_padded_N), static_cast<std::size_t>(num_scale_k)},
             {static_cast<std::size_t>(num_scale_k), static_cast<std::size_t>(1)});
         {
             std::mt19937 gen(11941u);
@@ -1133,14 +1138,14 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
              static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2)},
             {static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2), static_cast<std::size_t>(1)});
         ck_tile::HostTensor<BScaleDataType> scale_b_shuffled(
-            {static_cast<std::size_t>(N / NXdlPackEff * 2),
+            {static_cast<std::size_t>(scale_padded_N / NXdlPackEff * 2),
              static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2)},
             {static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2), static_cast<std::size_t>(1)});
 
         ck_tile::preShuffleScaleBuffer_gfx950<MXdlPackEff, KXdlPackEff, XdlMNThread, XdlKThread>(
             scale_a.mData.data(), scale_a_shuffled.mData.data(), scale_padded_M, num_scale_k, true);
         ck_tile::preShuffleScaleBuffer_gfx950<NXdlPackEff, KXdlPackEff, XdlMNThread, XdlKThread>(
-            scale_b.mData.data(), scale_b_shuffled.mData.data(), N, num_scale_k, true);
+            scale_b.mData.data(), scale_b_shuffled.mData.data(), scale_padded_N, num_scale_k, true);
 
         // Device scale buffers: shuffled feed the kernel, unshuffled feed the reference.
         auto scale_a_shuf_dev = std::make_unique<ck_tile::DeviceMem>(
@@ -1174,7 +1179,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             {},
             stride_C);
 
-        invoke_mx_gemm<false, false, false, false>(args, ck_tile::stream_config{nullptr, false});
+        invoke_mx_gemm<false, PadN, false, false>(args, ck_tile::stream_config{nullptr, false});
 
         ck_tile::hip_check_error(hipDeviceSynchronize());
 
