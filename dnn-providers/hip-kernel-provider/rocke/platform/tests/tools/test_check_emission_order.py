@@ -227,7 +227,7 @@ def test_tree_derivation_finds_the_lane_and_member_wrappers(tree_emitters):
         "fh_lane_rg",
         "lane_rg_of",
         "rocke__lane_half_base",
-        "rocke_g950a2d_lane_rg",
+        "lm_lane_rg",
         "rocke_rdna_attention_scaled_ptr",
         "ci",
         "mul",
