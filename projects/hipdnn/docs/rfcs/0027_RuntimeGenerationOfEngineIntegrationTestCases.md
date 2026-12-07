@@ -234,12 +234,20 @@ Sometimes an engine looks likely to accept a case, then refuses it only once the
 build or run it — a **late decline**. The design's pass/fail rule: a late decline inside an
 envelope (a case the engine claims to support) is a failure; a decline outside an envelope passes.
 
-To catch a late decline before it happens, this proposal would also probe-build every case an
-envelope accepts, not only a sample taken while writing it: plan and build each one's graph,
-never running it. A case inside the envelope that fails this build probe is an envelope error — the
-case needs narrowing back out of the envelope, or the underlying rejection needs fixing, before
-the envelope is trusted again. The envelope probe test should be run to ensure the envelope is
-valid whenever the model is changed.
+A normal tier run is not narrowed (`--narrow` is a choice), and a narrowed run alone never validates
+an envelope. A normal run classifies every case as inside or outside the envelope. A decline outside
+passes. A correct accept outside passes and counts as unclaimed support, for review. A wrong accept
+outside fails, and so does a decline inside. So a too-broad envelope shows up as failures, a
+too-narrow one as unclaimed support. Which tiers run un-narrowed per pull request, and which
+nightly, is left to the CI plan.
+
+To catch a late decline before it happens, this proposal would also probe-build the cases of the
+model's tiers (§7), a fixed finite list up to a chosen tier, both narrowed and not, so excluded
+cases are probed too: plan and build each graph, never running it. A case inside the envelope that
+fails the probe is an envelope error: narrow it back out of the envelope, or fix the underlying
+rejection, before the envelope is trusted again. A case outside that passes signals the envelope may
+be too narrow. A probe is a sample, not a proof, so real runs still confirm. The probe test should
+run whenever the model or an envelope changes.
 
 ### Engine settings file
 
@@ -258,7 +266,9 @@ across 14,759 cases today. This proposal expects each engine's **envelope** (§8
 support claims as the primary, correct statement of support. Claims would come in three layers:
 
 - **Envelope** (primary, §8): every case inside an engine's envelope is claimed on the GPUs it lists.
-  Like bundles, claims would also say which operating systems (Linux, Windows) they cover (planned).
+  Like bundles, claims can say which operating systems (Linux, Windows) they cover: an envelope, a
+  pin's `engines` entry and a defect skip take an optional `platforms` list from the first schema;
+  per-OS data and Windows runs are planned.
 - **Pins**: every pin runs for every engine for the operation; its optional engine list claims it for
   named engines, even outside an envelope. That list would claim per-GPU form, since support can differ by GPU.
 - **Ledger** (fallback, not expected to be needed): a per-engine, per-GPU list of case keys, used
@@ -367,12 +377,12 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 | Feature | Both |
 |---|---|
 | Test tiers | Quick, standard, comprehensive and full (bundles by folder; generated cases by fixed case counts) |
-| Engine support claims | Recorded per engine and GPU and checked on every run (per operating system: bundles today, generated cases planned) |
+| Engine support claims | Recorded per engine and GPU and checked on every run (per operating system: bundles today; generated cases: optional `platforms` list, per-OS data planned) |
 | Tolerances | Chosen per case, including formulas that scale with the data (generated cases: convolution forward first, others planned, §10) |
 | Cases an engine must refuse | Kept as fixed cases (generated cases: existing bundle cases ported as pins, planned) |
 | Exact shapes from real models | Covered (generated cases: real head layouts first; exact shapes as generated pins planned) |
 | Unusual input values | Covered by fixed cases (generated cases: per-case fills planned) |
-| Windows and per-OS support | Recorded per OS (generated cases: planned) |
+| Windows and per-OS support | Recorded per OS (generated cases: `platforms` list; per-OS data planned) |
 | CI | Runs as CTest targets (generated cases: a run mode of `hipdnn_integration_tests` is proposed) |
 
 ### 13.2 Capability status
@@ -385,7 +395,7 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 | Grading against stored "golden" reference data | 114 cases | Not planned: stays in the existing standalone golden-data test program (§13.1) |
 | Bundle template extras (`tensor_patches`, `aliases`, `start_offsets`, `rng_dump` checks) | Used by SDPA bundles | Out of scope; they stay in bundles |
 | Input value ranges beyond the default | 906 special-range SDPA backward cases | Only the default fill to start; per-case fill is proposed as a later step |
-| Support claims, including by operating system | Full per-OS detail | One envelope per engine, rules tagged by GPU, to start; operating-system detail comes later |
+| Support claims, including by operating system | Full per-OS detail | One envelope per engine, rules tagged by GPU, with an optional `platforms` list, to start; per-OS data comes later |
 | Operation coverage | Every bundle folder, roughly 29 operations | A handful of operations to prove the approach first, expanding afterward |
 | Maturity | Already in `develop` | New proposal |
 
