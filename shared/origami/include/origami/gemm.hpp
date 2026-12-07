@@ -516,6 +516,22 @@ ORIGAMI_EXPORT double compute_local_read_latency(const problem_t& problem,
                                                  bool full_width = false);
 
 /**
+ * @brief gfx1150: fitted per-round cost of a tile, per wave of the workgroup and scaled by the
+ *        grid's active tile area (@see heuristic_defaults_t::GFX1150_TILE_FIXED_CYCLES_PER_WAVE);
+ *        0 on other architectures and for W4A16.
+ *
+ * @param problem Problem description (M, N, K, etc.)
+ * @param hardware Hardware characteristics (@see origami::hardware_t)
+ * @param config Kernel configuration.
+ * @param context Execution context with derived parameters.
+ * @return double Latency in cycles.
+ */
+ORIGAMI_EXPORT double compute_tile_fixed_latency(const problem_t& problem,
+                                                 const hardware_t& hardware,
+                                                 const config_t& config,
+                                                 const context_t& context);
+
+/**
  * @brief Computes the latency to compute a K-COMPLETE tile.
  *
  * @param problem Problem description (M, N, K, etc.)
