@@ -18,7 +18,7 @@ from rocisa.instruction import DSLoadB128, SBranch, SCBranchSCC0, SCBranchSCC1, 
     TensorLoadToLds
 
 from tensilelite.GirContract import GIR_SINGLE_TILE_GUARD, finalizeGirContract, girFrameSupports, \
-    girTagBranch, girTagLdsRead, girTagTensorLoads
+    girTagBranch, girTagLdsRead, girTagTensorLoads, girTdmLoadTiles
 
 
 class _Contract:
@@ -176,6 +176,40 @@ def test_wave_shared_load_writes_both_tiles():
     assert all(a["cross_agent"] for a in accesses)
 
 
+def test_mx_scale_reads_are_declared_on_their_own_operands():
+    w = _writer()
+    operands = [_read(w, 1, tc).getGirActionData()["accesses"][0]["operand"]
+                for tc in ("A", "B", "MXSA", "MXSB")]
+    assert operands == [0, 1, 2, 3]
+
+
+def _tdmKernel(numWaves=4, fuse=0, mxA=32, mxB=32, **extra):
+    kernel = {"enableTDMA": True, "enableTDMB": True, "TDMInst": 3, "NumWaves": numWaves,
+              "TDMFuse": fuse, "ProblemType": {"MXBlockA": mxA, "MXBlockB": mxB}}
+    kernel.update(extra)
+    return kernel
+
+
+@pytest.mark.parametrize("kernel, expected", [
+    # TDMFuse=0: {A,B} and {MXSA,MXSB}, each set split by wave parity.
+    (_tdmKernel(), {"A": ("A", "B"), "B": ("A", "B"), "MXSA": ("MXSA", "MXSB")}),
+    # TDMFuse=1: each scale rides its data tensor's set.
+    (_tdmKernel(fuse=1), {"A": ("A", "MXSA"), "B": ("MXSB", "B")}),
+    # TDMFuse=2 on 4 waves: A, MXSA and MXSB share one set; B has its own.
+    (_tdmKernel(fuse=2), {"A": ("A", "MXSA", "MXSB"), "B": ("B",)}),
+    # TDMFuse=2 on 2 waves: MXSB shares MXSA's wave and issues after the set's load.
+    (_tdmKernel(numWaves=2, fuse=2), {"A": ("A", "MXSA"), "MXSB": ("MXSB",)}),
+    # Only MXSA present: the scale set carries it alone.
+    (_tdmKernel(mxB=0), {"A": ("A", "B"), "MXSA": ("MXSA",)}),
+    (_tdmKernel(mxA=0, mxB=0), {"A": ("A", "B")}),
+    # One wave or the subtile path: a load per tensor.
+    (_tdmKernel(numWaves=1), {"A": ("A",), "MXSA": ("MXSA",), "MXSB": ("MXSB",)}),
+    (_tdmKernel(UseSubtileImpl=True), {"A": ("A",), "MXSA": ("MXSA",)}),
+])
+def test_a_tdm_load_writes_every_tile_its_descriptor_set_moves(kernel, expected):
+    assert {tc: girTdmLoadTiles(kernel, tc) for tc in expected} == expected
+
+
 @pytest.mark.parametrize("states", [{"useGirFrame": False}, {"inTailLoop": True}])
 def test_nothing_is_declared_outside_the_contract(states):
     w = _writer(**states)
@@ -205,6 +239,8 @@ def _supported(**overrides):
 def test_three_buffers_are_kept_where_the_contract_applies():
     assert girFrameSupports(_supported(), decoupled=False)
     assert girFrameSupports(_supported(**{"1LDSBuffer": -1}), decoupled=False)
+    assert girFrameSupports(_supported(ProblemType={"MXBlockA": 32, "MXBlockB": 32}),
+                            decoupled=False)
 
 
 @pytest.mark.parametrize("overrides", [
@@ -221,7 +257,6 @@ def test_three_buffers_are_kept_where_the_contract_applies():
     {"ExpandPointerSwap": True},
     {"UnrollLoopSwapGlobalReadOrder": 1},
     {"DirectToVgprA": True},
-    {"ProblemType": {"MXBlockA": 32}},
     {"ProblemType": {"Sparse": 1}},
 ])
 def test_other_kernels_fall_back_to_two_buffers(overrides):

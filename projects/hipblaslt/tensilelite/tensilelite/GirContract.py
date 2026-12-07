@@ -21,7 +21,9 @@ import rocisa
 from rocisa.code import Label
 from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
 
-_LDS_OPERAND = {"A": 0, "B": 1}
+from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
+
+_LDS_OPERAND = {"A": 0, "B": 1, "MXSA": 2, "MXSB": 3}
 _LDS_GENERATION = 0
 # Records which prologue path ran, so branches that test the same condition again are
 # taken consistently with it: 1 when the PGR2 prologue skipped its second load.
@@ -38,8 +40,9 @@ def girFrameSupports(state, decoupled) -> bool:
   keeps 3 buffers only when this holds. The contract needs StinkyTofu's O3 pipeline,
   which derives the waits, and the token barrier planner, which strips the barriers
   StinkyTofu fences instead. Tokens equal buffer indices only on the plain rotation, so
-  split halves, decoupled sides, the PAP bank bit, MX scales and sparse metadata are
-  out; and the ring advances once per trip only with one emitted loop body.
+  split halves, decoupled sides, the PAP bank bit and sparse metadata are out; MX scales
+  rotate with their data tiles and are declared like them. The ring advances once per
+  trip only with one emitted loop body.
   """
   problemType = state["ProblemType"]
   return tuple(state["ISA"]) == (12, 5, 0) \
@@ -49,7 +52,6 @@ def girFrameSupports(state, decoupled) -> bool:
     and state["NumThreads"] > state["WavefrontSize"] \
     and not decoupled and not state["TDMSplit"] \
     and not state["PrefetchAcrossPersistent"] and state["1LDSBuffer"] != 1 \
-    and not problemType["MXBlockA"] and not problemType["MXBlockB"] \
     and not problemType["Sparse"] \
     and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
     and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
@@ -77,6 +79,24 @@ def _access(writer, tc, isWrite, token):
           "gdelta": token,
           "absolute": -1,
           "cross_agent": writer.states.kernel["NumWaves"] > 1}
+
+
+def girTdmLoadTiles(kernel, tc):
+  """The tiles written by the tensor_load_to_lds that `tc`'s issue site emits.
+
+  On more than one wave a descriptor set's one load moves each live member on that
+  member's waves, so it writes every member except those issued after it
+  (tdmStashedMembers). One wave and the subtile path keep a load per tensor.
+  """
+  if not tdmWaveSeparated(kernel) or kernel.get("UseSubtileImpl"):
+    return (tc,)
+  stashed = tdmStashedMembers(kernel)
+  if tc in stashed:
+    return (tc,)
+  for group in liveGroups(kernel):
+    if tc in group:
+      return tuple(member for member in group if member not in stashed)
+  return (tc,)
 
 
 def girTagTensorLoads(writer, module, tcs, tokens) -> None:
