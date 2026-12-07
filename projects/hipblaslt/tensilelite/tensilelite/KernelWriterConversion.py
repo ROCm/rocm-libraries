@@ -34,6 +34,27 @@ from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVect
 
 # ContractionSolution::outputConversionKernelName appends the same suffix when sizeMapping.tdmStoreInst is set.
 TDM_STORE_INST_SUFFIX = "_TDMStoreInst"
+# Words of the TDM descriptor the PostGSU kernel builds, as written into its HIP source: the mask of the global address
+# bits 32-56 in group0 word 3, and its type field, bits 30-31, set to 2 (image).
+TDM_ADDRESS_HI_MASK = "0x1FFFFFFu"
+TDM_TYPE_IMAGE = "(2u << 30)"
+
+
+def tdmStoreInstOn(state):
+  """Whether a solution state sets TDMStoreInst; a state without it has the switch off."""
+  return state.get("TDMStoreInst", False)
+
+
+def tdmDataUnits(bpe):
+  """The TDM data_size units of an element of bpe bytes: data_size is at most 8 bytes, so a 16-byte element is two."""
+  return bpe // min(bpe, 8)
+
+
+def tdmDataSizeCode(bpe):
+  """The data_size field of a TDM descriptor for elements of bpe bytes: log2 of the bytes of one data_size unit."""
+  return {1: 0, 2: 1, 4: 2, 8: 3}[min(bpe, 8)]
+
+
 # generateOutputConversionCall and calculateConversionCallWorkGroupItems launch 256 threads per workgroup.
 POSTGSU_WORKGROUP_SIZE = 256
 
@@ -49,7 +70,7 @@ class KernelWriterConversion(KernelWriterBase):
     self.state["GlobalSplitU"] = state["GlobalSplitU"]
 
     self.state["UnrollOnly"] = state["UnrollOnly"]
-    self.state["TDMStoreInst"] = state.get("TDMStoreInst", False)
+    self.state["TDMStoreInst"] = tdmStoreInstOn(state)
 
     self.actGradientPrefix = ""
     if self.state["ProblemType"]["Gradient"]:
@@ -908,7 +929,7 @@ class KernelWriterConversion(KernelWriterBase):
       kStr += "  %s[%d] = (%s)%s[%d];%s" % (resultStr, vIdx, destTypeStr, accumStr, vIdx, self.endLine)
 
     storeD = self.bufferStoreD(storeTypeStr, destTypeStr, resultStr)
-    if self.state.get("TDMStoreInst", False):
+    if self.state["TDMStoreInst"]:
       kStr += self.tdmStoreD(storeTypeStr, destTypeStr, resultStr, storeD)
     else:
       kStr += storeD
@@ -999,9 +1020,8 @@ class KernelWriterConversion(KernelWriterBase):
     el = self.endLine
     bpe = int(pt["DestDataType"].numBytes())
     assert bpe in (1, 2, 4, 8, 16), "TDM moves elements of 1, 2, 4 or 8 bytes, and a 16-byte element as two"
-    dataBytes = min(bpe, 8)
-    units = bpe // dataBytes
-    dataSize = {1: 0, 2: 1, 4: 2, 8: 3}[dataBytes]
+    units = tdmDataUnits(bpe)
+    dataSize = tdmDataSizeCode(bpe)
     numIndices = pt["NumIndicesC"]
     last = numIndices - 1
     sizes = ["tdmSize%d" % i for i in range(numIndices)]
@@ -1077,7 +1097,8 @@ class KernelWriterConversion(KernelWriterBase):
     kStr += "      // it with VALU, so every word that is not a constant goes through readfirstlane. tile_dim0 = tensor_dim0" + el
     kStr += "      // holds at most a wave's elements, so the upper half of tensor_dim0 is 0." + el
     kStr += "      tdmV4 tdmG0 = {1u, (uint32_t)__builtin_amdgcn_readfirstlane(tdmLds), (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)tdmAddr)," + el
-    kStr += "                     (uint32_t)__builtin_amdgcn_readfirstlane(((uint32_t)(tdmAddr >> 32) & 0x1FFFFFFu) | (2u << 30))};" + el
+    kStr += "                     (uint32_t)__builtin_amdgcn_readfirstlane(((uint32_t)(tdmAddr >> 32) & %s) | %s)};%s" \
+            % (TDM_ADDRESS_HI_MASK, TDM_TYPE_IMAGE, el)
     kStr += "      uint32_t tdmDim = (uint32_t)__builtin_amdgcn_readfirstlane(tdmUnits);" + el
     kStr += "      uint32_t tdmDimHi = (uint32_t)__builtin_amdgcn_readfirstlane(tdmUnits << 16);" + el
     kStr += "      tdmV8 tdmG1 = {%du << 16, tdmDimHi, 1u << 16, tdmDimHi, 1u, tdmDim, 0u, 0u};%s" % (dataSize, el)
@@ -1163,7 +1184,7 @@ class KernelWriterConversion(KernelWriterBase):
       name += "_VW" + str(num_elements_load)
     if state["ProblemType"]["UseGateResidual"]:
       name += "_GateR"
-    if state.get("TDMStoreInst", False):
+    if tdmStoreInstOn(state):
       name += TDM_STORE_INST_SUFFIX
     return name
 

@@ -170,6 +170,12 @@ def test_disabled_is_not_validated():
 _OUTPUT = "TDMStoreInst supports fp32 D, fp64, complex float and complex double D from accumulators of their type, " \
   "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
 _STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
+# A buffer_store of an MBSK slot of an AdaptiveGemmGSUA kernel, which goes to SrdTD.
+_TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
+# A buffer_store of a MultipleBufferSingleKernel workspace slot, which TDMStoreInst keeps.
+_SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
+# A buffer_store of a StreamK partial tile, to SrdWS.
+_PARTIAL_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdWS", re.M)
 _STATIC_ATOMIC_GSU = "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1: the kernel " \
   "adds the GSU slices atomically, and the TDM has no atomic store"
 _TILE = "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"

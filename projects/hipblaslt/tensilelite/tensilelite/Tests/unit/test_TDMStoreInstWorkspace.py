@@ -26,8 +26,9 @@ from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_STORE_FLUSH_S
   tdmStoreWorkspaceVectorBypassReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
-from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _SIDE_EFFECTS, _ZGEMM, _code, \
-  _descriptorTile0, _emit_asm, _fp64_params, _kernel, _state, _stores, emit_asm
+from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _PARTIAL_STORE, _SIDE_EFFECTS, \
+  _SLOT_STORE, _STREAMK, _TD_STORE, _ZGEMM, _code, _descriptorTile0, _emit_asm, _fp64_params, _kernel, _state, _stores, \
+  emit_asm
 
 pytestmark = pytest.mark.unit
 # The module, not the Solution class of the same name the package exports.
@@ -58,9 +59,6 @@ def test_takes_the_gsu_multiple_buffer_workspace(dest, hpa):
   state = _inst(DestDataType=DataType(dest), HighPrecisionAccumulate=hpa)
   assert tdmStoreRejectReason(state) is None
   assert tdmStoreWorkspaceBypassReason(state) is None
-
-
-_STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
 
 
 @pytest.mark.parametrize("assignment", ["StaticGrid", "DynamicWorkQueue", "Hybrid"])
@@ -120,10 +118,6 @@ def test_adaptive_gemm_gsua_leaves_its_mb_workspace_to_the_block(algorithm):
   buffer_store."""
   assert tdmStoreWorkspaceBypassReason(_inst(AdaptiveGemmGSUA=1, GlobalSplitUAlgorithm=algorithm)) is None
   assert tdmStoreWorkspaceBypassReason(_inst(GlobalSplitUAlgorithm="MultipleBufferSingleKernel")) == _MBSK
-
-
-# A buffer_store of an MBSK slot of an AdaptiveGemmGSUA kernel, which goes to SrdTD.
-_TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
 
 
 @pytest.mark.parametrize("algorithm", ["MultipleBuffer", "MultipleBufferSingleKernel"])
@@ -325,9 +319,9 @@ def test_a_static_gsu_multiple_buffer_without_its_workspace_on_tdm_stores_d_thro
                                                                                       assembler, capsys, monkeypatch,
                                                                                       case):
   """TDMStoreInst takes a static GlobalSplitU=2 MultipleBuffer kernel whether or not its workspace slices go through
-  the TDM block. Where they keep buffer_store, after a workspace bypass, the LDS degradation, the vector check or the
-  register check of the kernel writer, the kernel stays valid: its MB store keeps buffer_store, and the final-D store
-  of its GSU == 1 path still goes through the block."""
+  the TDM block. Where they keep buffer_store, after a workspace bypass, the LDS degradation, the vector check (forced
+  here: no admitted type reaches it) or the register check of the kernel writer, the kernel stays valid: its MB store
+  keeps buffer_store, and the final-D store of its GSU == 1 path still goes through the block."""
   args = dict(TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="MultipleBuffer")
   if case == "bypass":
     _noWorkspace(monkeypatch)
@@ -475,9 +469,9 @@ def _noWorkspace(monkeypatch):
 
 
 def _noWorkspaceRegisters(monkeypatch):
-  """Give the flush more temporary SGPRs than any kernel has, so no workspace store passes the register check of the
-  kernel writer (tdmStoreWorkspaceFits)."""
-  monkeypatch.setattr(TDMStoreInstModule, "TDM_STORE_FLUSH_SGPRS", TDM_STORE_FLUSH_SGPRS + ((1024, 1),))
+  """Fail the register check of the kernel writer (tdmStoreWorkspaceFits) for every workspace store, as a kernel without
+  the registers of the TDM block left at that store would."""
+  monkeypatch.setattr(TDMStoreInstModule, "tdmStoreWorkspaceFits", lambda writer, batchSgprs, vgprs: False)
 
 
 def _registerCheck(maxSgpr, maxVgpr=8, sgprHole=5):
@@ -587,7 +581,7 @@ def test_streamk_workspace_stores_whose_registers_do_not_fit_keep_buffer_store(g
   assert sol.get("Valid") and sol.get("_TDMStoreWorkspace") and asm, capsys.readouterr().out
   copy = _stores(asm)[("MB", "0")]
   assert copy["stores"] and not copy["tdm"], copy
-  assert re.search(_PARTIAL_STORE, asm, re.M) and "tensor_store_from_lds" in asm
+  assert _PARTIAL_STORE.search(asm) and "tensor_store_from_lds" in asm
 
 
 @pytest.mark.parametrize("tdmInst, fenced", [(0, True), (3, False)], ids=["no_tdm_loads", "tdm_loads"])
@@ -620,9 +614,6 @@ def test_partial_tile_store_takes_device_scope():
   assert mods.isStore and mods.scope == CacheScope.SCOPE_DEV
 
 
-_PARTIAL_STORE = r"^\s*buffer_store\S* [^\n]*sgprSrdWS"
-
-
 def test_partial_tile_staging_takes_its_vgprs_before_the_batch_is_sized(gp_gfx1250, gfx1250_iim, assembler, capsys,
                                                                         monkeypatch):
   """The TDM staging of a StreamK partial tile keeps its LDS address VGPRs through every batch. partialsWriteProcedure
@@ -652,10 +643,10 @@ def test_streamk_partial_tiles_store_through_the_tdm_block(gp_gfx1250, gfx1250_i
   tensor_store_from_lds, so no buffer_store to SrdWS is left, and the store's wait comes before the release fence and
   the barrier that publish the tile. The flag store goes through its own SRD, not SrdWS."""
   off, offAsm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMInst=0, StreamK=3)
-  assert off.get("Valid") and re.search(_PARTIAL_STORE, offAsm, re.M), capsys.readouterr().out
+  assert off.get("Valid") and _PARTIAL_STORE.search(offAsm), capsys.readouterr().out
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=3)
   assert sol.get("Valid"), capsys.readouterr().out
-  assert not re.search(_PARTIAL_STORE, asm, re.M)
+  assert not _PARTIAL_STORE.search(asm)
   raw = asm.splitlines()
   lines = list(map(_code, raw))
   publishes = [i for i, line in enumerate(raw) if "store all data before setting flag" in line]
@@ -667,9 +658,6 @@ def test_streamk_partial_tiles_store_through_the_tdm_block(gp_gfx1250, gfx1250_i
     assert store < wait < release <= publish, (raw[store], raw[wait], raw[publish])
 
 
-_SLOT_STORE = r"^\s*buffer_store\S* [^\n]*store WS"
-
-
 @pytest.mark.parametrize("mpm", [0, 1])
 def test_mbsk_slots_keep_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys, mpm):
   """Static GlobalSplitU=2 MultipleBufferSingleKernel with TDMStoreInst: the slots keep their buffer_store, which leaves
@@ -679,7 +667,7 @@ def test_mbsk_slots_keep_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys
                        GlobalSplitUAlgorithm="MultipleBufferSingleKernel", MbskPrefetchMethod=mpm)
   assert sol.get("Valid"), capsys.readouterr().out
   assert "_TDMStoreWorkspace" not in sol
-  assert re.search(_SLOT_STORE, asm, re.M)
+  assert _SLOT_STORE.search(asm)
   if mpm == 0:
     assert "tensor_store_from_lds" in asm
 
@@ -757,12 +745,14 @@ def test_no_workspace_pad_without_the_staged_workspace_tile():
 
 def test_an_mbsk_compiled_gsua_kernel_pads_the_workspace_tile_of_its_mb_store():
   """The MB store of an AdaptiveGemmGSUA kernel compiled with MultipleBufferSingleKernel stages the workspace tile at a
-  pitch, so the tile takes the workspace pads; a MultipleBufferSingleKernel kernel without it stages no workspace
-  tile."""
-  state = lambda gsua: _inst(SourceSwap=False, MacroTile0=256, VectorWidthB=1, StoreVectorWidth=4, AdaptiveGemmGSUA=gsua,
-                             GlobalSplitUAlgorithm="MultipleBufferSingleKernel", _TDMStoreWorkspace=True)
-  assert tdmStoreWorkspaceLdsPads(state(1)) == tdmStoreLdsPads(state(1), 4) == [4, 2, 1, 0]
-  assert tdmStoreWorkspaceLdsPads(state(0)) == [0]
+  pitch, so the tile takes the workspace pads; a MultipleBufferSingleKernel kernel without it never takes
+  _TDMStoreWorkspace, so it stages no workspace tile."""
+  params = dict(SourceSwap=False, MacroTile0=256, VectorWidthB=1, StoreVectorWidth=4,
+                GlobalSplitUAlgorithm="MultipleBufferSingleKernel")
+  gsua = _inst(AdaptiveGemmGSUA=1, _TDMStoreWorkspace=True, **params)
+  assert tdmStoreWorkspaceLdsPads(gsua) == tdmStoreLdsPads(gsua, 4) == [4, 2, 1, 0]
+  mbsk = _inst(AdaptiveGemmGSUA=0, **params)
+  assert tdmStoreWorkspaceBypassReason(mbsk) == _MBSK and tdmStoreWorkspaceLdsPads(mbsk) == [0]
 
 
 def test_workspace_pad_keeps_tile_dim0_within_16_bits():
