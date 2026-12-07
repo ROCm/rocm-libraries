@@ -1185,7 +1185,7 @@ class BatchNormCfg:
     n_groups: int = 1
     fast_reduce: bool = False
     mean_offset: float = 0.0
-    """Shift the generated X data by this constant before the torch
+    """Shift the generated X data by this constant before the numpy
     reference / kernel both see it. 0.0 reproduces the original narrow-band
     input; a large value (e.g. 1000.0) exercises whether the per-thread
     M2 = sumsq - mean*sum formula cancels catastrophically on large-offset
@@ -1596,15 +1596,34 @@ BATCHNORM_CONFIGS: List[BatchNormCfg] = [
 _BATCHNORM_TOL = Tol(rtol=2e-1, atol=1e-1)
 
 
+def _compare_np(out, ref, tol: Tol) -> Tuple[float, float, float]:
+    """numpy twin of :func:`_compare`: (max_abs_diff, max_rel_diff, worst
+    allclose margin) of host ``out`` against ``ref``, both float64."""
+    out = np.asarray(out, dtype=np.float64)
+    ref = np.asarray(ref, dtype=np.float64)
+    diff = np.abs(out - ref)
+    max_abs = float(diff.max())
+    max_rel = float((diff / np.maximum(np.abs(ref), 1e-12)).max())
+    margin = float((diff - (tol.atol + tol.rtol * np.abs(ref))).max())
+    return max_abs, max_rel, margin
+
+
+def _bn_reference(x_ref, gamma, beta, mean, var, eps: float):
+    """``(x - mean) / sqrt(var + eps) * gamma + beta`` per channel of an NCHW
+    ``x_ref`` (``mean``/``var``/``gamma``/``beta`` are length-C)."""
+    per_c = lambda a: np.asarray(a, dtype=np.float64)[None, :, None, None]  # noqa: E731
+    return (x_ref - per_c(mean)) / np.sqrt(per_c(var) + eps) * per_c(gamma) + per_c(
+        beta
+    )
+
+
 def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResult:
-    """Build+launch one batchnorm2d instance, compare vs a torch reference.
+    """Build+launch one batchnorm2d instance, compare vs a numpy reference.
 
     Training mode also checks the updated RunningMean/RunningVar against the
     expected EMA update -- the kernel writes those in place, same buffers
     passed in as inputs.
     """
-    import torch
-
     from rocke.core.arch import ArchTarget as _ArchTarget
     from rocke.helpers.compile import compile_kernel
     from rocke.instances.common.batchnorm2d import (
@@ -1614,7 +1633,13 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         build_batchnorm2d,
         is_valid_spec,
     )
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     tol_key = _ELEM_TOL_KEY.get(cfg.dtype, cfg.dtype)
     res = NumericResult(
@@ -1627,7 +1652,6 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
     tol = _BATCHNORM_TOL
     res.rtol, res.atol = tol.rtol, tol.atol
 
-    td = _torch_dtype(torch, tol_key)
     eps = 1e-5
     _wave = _ArchTarget.from_gfx(arch).wave_size
 
@@ -1661,46 +1685,40 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
     res.extra["kernel_name"] = art.kernel_name
     res.extra["hsaco_bytes"] = art.hsaco_bytes
 
-    # --- deterministic inputs + torch reference (f32) ---
-    torch.manual_seed(0xC0FFEE)
-    rd = _ref_dtype(torch, td)
-    X = (
-        torch.randn((cfg.n, cfg.c, cfg.h, cfg.w), device="cuda", dtype=rd) * 0.5
-        + cfg.mean_offset
-    ).to(td)
-    x_ref = X.to(rd)
-    Gamma = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1 + 1.0).to(
-        td
+    # --- deterministic inputs + numpy reference (f64) ---
+    rng = np.random.default_rng(0xC0FFEE)
+    x_host = encode(
+        rng.standard_normal((cfg.n, cfg.c, cfg.h, cfg.w)) * 0.5 + cfg.mean_offset,
+        tol_key,
     )
-    Beta = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1).to(td)
+    gamma_host = encode(rng.standard_normal(cfg.c) * 0.1 + 1.0, tol_key)
+    beta_host = encode(rng.standard_normal(cfg.c) * 0.1, tol_key)
+    x_ref = decode(x_host, tol_key).astype(np.float64)
+    gamma_ref = decode(gamma_host, tol_key).astype(np.float64)
+    beta_ref = decode(beta_host, tol_key).astype(np.float64)
+    X = DeviceArray(x_host, tol_key)
+    Gamma = DeviceArray(gamma_host, tol_key)
+    Beta = DeviceArray(beta_host, tol_key)
     # NaN-filled, not zeroed: an element the kernel never writes then fails
     # the comparison (NaN margin is not finite) instead of matching a
     # near-zero reference.
-    Y = torch.full((cfg.n, cfg.c, cfg.h, cfg.w), float("nan"), device="cuda", dtype=td)
+    Y = DeviceArray(encode(np.full(x_host.shape, np.nan), tol_key), tol_key)
 
     # RunningMean/RunningVar are always f32 buffers. Training mode starts
     # from an arbitrary prior (not zeros/ones -- that would hide an EMA bug
     # where the kernel just stored the batch stat verbatim) and the kernel
     # updates them in place; inference mode supplies them as pure inputs.
     if cfg.training:
-        running_mean_in = (
-            torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.3
-        )
-        running_var_in = (
-            torch.rand((cfg.c,), device="cuda", dtype=torch.float32) * 0.5 + 0.75
-        )
+        running_mean_in = (rng.standard_normal(cfg.c) * 0.3).astype(np.float32)
+        running_var_in = (rng.random(cfg.c) * 0.5 + 0.75).astype(np.float32)
     else:
-        running_mean_in = (
-            torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.2
-        )
-        running_var_in = (
-            torch.rand((cfg.c,), device="cuda", dtype=torch.float32) * 0.5 + 0.5
-        )
-    RunningMean = running_mean_in.clone()
-    RunningVar = running_var_in.clone()
+        running_mean_in = (rng.standard_normal(cfg.c) * 0.2).astype(np.float32)
+        running_var_in = (rng.random(cfg.c) * 0.5 + 0.5).astype(np.float32)
+    RunningMean = DeviceArray(running_mean_in.copy())
+    RunningVar = DeviceArray(running_var_in.copy())
 
-    batch_mean = x_ref.mean(dim=(0, 2, 3))
-    batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(dim=(0, 2, 3))
+    batch_mean = x_ref.mean(axis=(0, 2, 3))
+    batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(axis=(0, 2, 3))
     if cfg.training:
         mean_use, var_use = batch_mean, batch_var
         # RunningVar tracks the UNBIASED (Bessel-corrected) batch variance,
@@ -1718,12 +1736,7 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
     else:
         mean_use, var_use = running_mean_in, running_var_in
 
-    inv_std = 1.0 / torch.sqrt(var_use + eps)
-    ref = (x_ref - mean_use[None, :, None, None]) * inv_std[
-        None, :, None, None
-    ] * Gamma.to(torch.float32)[None, :, None, None] + Beta.to(torch.float32)[
-        None, :, None, None
-    ]
+    ref = _bn_reference(x_ref, gamma_ref, beta_ref, mean_use, var_use, eps)
 
     grid = batchnorm2d_grid(cfg.c, spec)
     block = (spec.block_size, 1, 1)
@@ -1748,13 +1761,13 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
             hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
         )
         launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-        torch.cuda.synchronize()
+        synchronize_and_release()
     except Exception as e:  # noqa: BLE001
         res.status = "LAUNCH_FAIL"
         res.detail = f"launch raised: {e}"
         return res
 
-    max_abs, max_rel, margin = _compare(torch, Y, ref, tol)
+    max_abs, max_rel, margin = _compare_np(decode(Y.values(), tol_key), ref, tol)
     res.max_abs_diff = max_abs
     res.max_rel_diff = max_rel
     res.margin = margin
@@ -1762,8 +1775,8 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
 
     rm_margin = rv_margin = 0.0
     if cfg.training:
-        _, _, rm_margin = _compare(torch, RunningMean, ref_running_mean, tol)
-        _, _, rv_margin = _compare(torch, RunningVar, ref_running_var, tol)
+        _, _, rm_margin = _compare_np(RunningMean.values(), ref_running_mean, tol)
+        _, _, rv_margin = _compare_np(RunningVar.values(), ref_running_var, tol)
         res.extra["running_mean_margin"] = rm_margin
         res.extra["running_var_margin"] = rv_margin
         status_ok = (
@@ -1817,7 +1830,7 @@ class BatchNormSplitCfg:
     """One cross-CTA spatial-split batchnorm2d config (N13): kernel A
     (:func:`build_batchnorm2d_reduce_partial`) then kernel B
     (:func:`build_batchnorm2d_combine_apply`), sharing one Workspace
-    buffer, compared against the same torch reference shape
+    buffer, compared against the same numpy reference shape
     :func:`run_batchnorm_config` uses. Training-only, momentum=0.1 and
     mean_offset=0.0 fixed (the split path shares build_batchnorm2d's x0
     shift and RunningVar fix; it does not need its own momentum/offset
@@ -1859,11 +1872,9 @@ def run_batchnorm_split_config(
     cfg: BatchNormSplitCfg, arch: str = "gfx950"
 ) -> NumericResult:
     """Build+launch both halves of the cross-CTA split-reduction pair,
-    sharing one Workspace buffer, and compare against the same torch
+    sharing one Workspace buffer, and compare against the same numpy
     reference :func:`run_batchnorm_config` uses for the single-kernel path.
     """
-    import torch
-
     from rocke.core.arch import ArchTarget as _ArchTarget
     from rocke.helpers.compile import compile_kernel
     from rocke.instances.common.batchnorm2d import (
@@ -1876,7 +1887,13 @@ def run_batchnorm_split_config(
         build_batchnorm2d_reduce_partial,
         is_valid_split_spec,
     )
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     tol_key = _ELEM_TOL_KEY.get(cfg.dtype, cfg.dtype)
     res = NumericResult(
@@ -1889,7 +1906,6 @@ def run_batchnorm_split_config(
     tol = _BATCHNORM_TOL
     res.rtol, res.atol = tol.rtol, tol.atol
 
-    td = _torch_dtype(torch, tol_key)
     eps = 1e-5
     _wave = _ArchTarget.from_gfx(arch).wave_size
 
@@ -1924,33 +1940,29 @@ def run_batchnorm_split_config(
     res.extra["kernel_name"] = f"{reduce_art.kernel_name}+{combine_art.kernel_name}"
     res.extra["hsaco_bytes"] = reduce_art.hsaco_bytes + combine_art.hsaco_bytes
 
-    torch.manual_seed(0xC0FFEE)
-    rd = _ref_dtype(torch, td)
-    X = (torch.randn((cfg.n, cfg.c, cfg.h, cfg.w), device="cuda", dtype=rd) * 0.5).to(
-        td
-    )
-    x_ref = X.to(rd)
-    Gamma = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1 + 1.0).to(
-        td
-    )
-    Beta = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1).to(td)
+    rng = np.random.default_rng(0xC0FFEE)
+    x_host = encode(rng.standard_normal((cfg.n, cfg.c, cfg.h, cfg.w)) * 0.5, tol_key)
+    gamma_host = encode(rng.standard_normal(cfg.c) * 0.1 + 1.0, tol_key)
+    beta_host = encode(rng.standard_normal(cfg.c) * 0.1, tol_key)
+    x_ref = decode(x_host, tol_key).astype(np.float64)
+    gamma_ref = decode(gamma_host, tol_key).astype(np.float64)
+    beta_ref = decode(beta_host, tol_key).astype(np.float64)
+    X = DeviceArray(x_host, tol_key)
+    Gamma = DeviceArray(gamma_host, tol_key)
+    Beta = DeviceArray(beta_host, tol_key)
     # NaN-filled, not zeroed: an element the kernel never writes then fails
     # the comparison (NaN margin is not finite) instead of matching a
     # near-zero reference.
-    Y = torch.full((cfg.n, cfg.c, cfg.h, cfg.w), float("nan"), device="cuda", dtype=td)
-    Workspace = torch.zeros(
-        (batchnorm2d_split_workspace_floats(spec),), device="cuda", dtype=torch.float32
-    )
+    Y = DeviceArray(encode(np.full(x_host.shape, np.nan), tol_key), tol_key)
+    Workspace = DeviceArray.zeros((batchnorm2d_split_workspace_floats(spec),), "fp32")
 
-    running_mean_in = torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.3
-    running_var_in = (
-        torch.rand((cfg.c,), device="cuda", dtype=torch.float32) * 0.5 + 0.75
-    )
-    RunningMean = running_mean_in.clone()
-    RunningVar = running_var_in.clone()
+    running_mean_in = (rng.standard_normal(cfg.c) * 0.3).astype(np.float32)
+    running_var_in = (rng.random(cfg.c) * 0.5 + 0.75).astype(np.float32)
+    RunningMean = DeviceArray(running_mean_in.copy())
+    RunningVar = DeviceArray(running_var_in.copy())
 
-    batch_mean = x_ref.mean(dim=(0, 2, 3))
-    batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(dim=(0, 2, 3))
+    batch_mean = x_ref.mean(axis=(0, 2, 3))
+    batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(axis=(0, 2, 3))
     n = cfg.n * cfg.h * cfg.w
     batch_var_unbiased = batch_var * (n / (n - 1)) if n > 1 else batch_var
     ref_running_mean = (
@@ -1959,12 +1971,7 @@ def run_batchnorm_split_config(
     ref_running_var = (
         1.0 - cfg.momentum
     ) * running_var_in + cfg.momentum * batch_var_unbiased
-    inv_std = 1.0 / torch.sqrt(batch_var + eps)
-    ref = (x_ref - batch_mean[None, :, None, None]) * inv_std[
-        None, :, None, None
-    ] * Gamma.to(torch.float32)[None, :, None, None] + Beta.to(torch.float32)[
-        None, :, None, None
-    ]
+    ref = _bn_reference(x_ref, gamma_ref, beta_ref, batch_mean, batch_var, eps)
 
     reduce_grid = batchnorm2d_reduce_partial_grid(cfg.c, spec)
     combine_grid = batchnorm2d_combine_apply_grid(cfg.c, spec)
@@ -2012,18 +2019,18 @@ def run_batchnorm_split_config(
             },
             config=LaunchConfig(grid=combine_grid, block=block, fence=True),
         )
-        torch.cuda.synchronize()
+        synchronize_and_release()
     except Exception as e:  # noqa: BLE001
         res.status = "LAUNCH_FAIL"
         res.detail = f"launch raised: {e}"
         return res
 
-    max_abs, max_rel, margin = _compare(torch, Y, ref, tol)
+    max_abs, max_rel, margin = _compare_np(decode(Y.values(), tol_key), ref, tol)
     res.max_abs_diff = max_abs
     res.max_rel_diff = max_rel
     res.margin = margin
-    _, _, rm_margin = _compare(torch, RunningMean, ref_running_mean, tol)
-    _, _, rv_margin = _compare(torch, RunningVar, ref_running_var, tol)
+    _, _, rm_margin = _compare_np(RunningMean.values(), ref_running_mean, tol)
+    _, _, rv_margin = _compare_np(RunningVar.values(), ref_running_var, tol)
     res.extra["running_mean_margin"] = rm_margin
     res.extra["running_var_margin"] = rv_margin
     status_ok = (

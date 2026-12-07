@@ -31,15 +31,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-try:
-    # Imported before any rocke.runtime module: rocke's HIP context and
-    # torch's lazy CUDA init must not race each other -- initializing torch's
-    # first, before compile_candidate/time_candidate touch the runtime,
-    # avoids a segfault on the first torch.empty(..., device="cuda") call
-    # (a real reproduction, not theoretical: see git history for this line).
-    import torch  # noqa: F401
-except ImportError:
-    pass
+import numpy as np
 
 from benchmarks.common.norm_bench_common import (
     VALIDATE_TOL,
@@ -48,7 +40,9 @@ from benchmarks.common.norm_bench_common import (
     case_key,
     compile_candidate,
     rank_candidates,
+    read_fp32,
     time_candidate,
+    uniform_device_array,
 )
 from benchmarks.common.norm_sweep_space import (
     batchnorm_combos,
@@ -103,7 +97,7 @@ def _parse_args(argv):
         "--validate",
         action="store_true",
         help="after picking the fastest candidate, relaunch it once and check "
-        "its output against a torch.nn.functional.batch_norm reference (the "
+        "its output against a numpy batch_norm reference (the "
         "runbook rule: never report speed without correctness)",
     )
     p.add_argument(
@@ -170,7 +164,7 @@ def _validate_batchnorm(
     key,
     writer,
 ) -> None:
-    """Relaunch *artifact* once and check ``y`` against a torch reference.
+    """Relaunch *artifact* once and check ``y`` against a numpy reference.
 
     Only rocke's own output is checked here -- this is not a MIOpen
     comparison (see ``norm_shard_worker.py`` for MIOpen find-mode timing,
@@ -185,8 +179,8 @@ def _validate_batchnorm(
         synchronize_and_release,
     )
 
-    rm_before = running_mean.clone()
-    rv_before = running_var.clone()
+    rm_before = running_mean.read().astype(np.float64)
+    rv_before = running_var.read().astype(np.float64)
     launcher = KernelLauncher.from_artifact(artifact)
     cfg = LaunchConfig(grid=grid, block=block)
     values = {
@@ -206,19 +200,17 @@ def _validate_batchnorm(
     launcher(values, config=cfg)
     synchronize_and_release()
 
-    import torch.nn.functional as F
-
-    ref = F.batch_norm(
-        x.float(),
-        rm_before.clone(),
-        rv_before.clone(),
-        weight=gamma.float(),
-        bias=beta.float(),
-        training=training,
-        momentum=0.1,
-        eps=1e-5,
-    )
-    max_abs = float((y.float() - ref).abs().max().item())
+    xf = read_fp32(x, dtype).astype(np.float64)
+    gf = read_fp32(gamma, dtype).astype(np.float64)[None, :, None, None]
+    bf = read_fp32(beta, dtype).astype(np.float64)[None, :, None, None]
+    if training:
+        mean = xf.mean(axis=(0, 2, 3), keepdims=True)
+        var = xf.var(axis=(0, 2, 3), keepdims=True)  # biased, as batch_norm uses
+    else:
+        mean = rm_before[None, :, None, None]
+        var = rv_before[None, :, None, None]
+    ref = (xf - mean) / np.sqrt(var + 1e-5) * gf + bf
+    max_abs = float(np.abs(read_fp32(y, dtype) - ref).max())
     tol = VALIDATE_TOL[dtype]
     ok = max_abs <= tol
     print(f"Validate: {'PASS' if ok else 'FAIL'} max_abs={max_abs:.4e} (tol={tol})")
@@ -260,17 +252,18 @@ def main(argv=None) -> int:
         return 0
 
     from rocke.instances.common.batchnorm2d import batchnorm2d_grid
+    from rocke.runtime.device_array import DeviceArray
 
     best = None
     if args.fast_rank:
-        torch_dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16
+        rng = np.random.default_rng(0)
         shape = (args.n, args.c, args.h, args.w)
-        x = torch.empty(shape, dtype=torch_dtype, device="cuda").uniform_(-1.0, 1.0)
-        y = torch.empty_like(x)
-        gamma = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(0.5, 1.5)
-        beta = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(-0.5, 0.5)
-        running_mean = torch.zeros(args.c, dtype=torch.float32, device="cuda")
-        running_var = torch.ones(args.c, dtype=torch.float32, device="cuda")
+        x = uniform_device_array(rng, shape, args.dtype, -1.0, 1.0)
+        y = DeviceArray.zeros(shape, args.dtype)
+        gamma = uniform_device_array(rng, (args.c,), args.dtype, 0.5, 1.5)
+        beta = uniform_device_array(rng, (args.c,), args.dtype, -0.5, 0.5)
+        running_mean = DeviceArray.zeros((args.c,), "fp32")
+        running_var = DeviceArray(np.ones(args.c, dtype=np.float32))
         values = {
             "X": x.data_ptr(),
             "Gamma": gamma.data_ptr(),
@@ -338,18 +331,14 @@ def main(argv=None) -> int:
             label = candidate.name
             artifact = _compile(spec, candidate, args=args, dims=dims)
 
-            torch_dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16
+            rng = np.random.default_rng(0)
             shape = (args.n, args.c, args.h, args.w)
-            x = torch.empty(shape, dtype=torch_dtype, device="cuda").uniform_(-1.0, 1.0)
-            y = torch.empty_like(x)
-            gamma = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(
-                0.5, 1.5
-            )
-            beta = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(
-                -0.5, 0.5
-            )
-            running_mean = torch.zeros(args.c, dtype=torch.float32, device="cuda")
-            running_var = torch.ones(args.c, dtype=torch.float32, device="cuda")
+            x = uniform_device_array(rng, shape, args.dtype, -1.0, 1.0)
+            y = DeviceArray.zeros(shape, args.dtype)
+            gamma = uniform_device_array(rng, (args.c,), args.dtype, 0.5, 1.5)
+            beta = uniform_device_array(rng, (args.c,), args.dtype, -0.5, 0.5)
+            running_mean = DeviceArray.zeros((args.c,), "fp32")
+            running_var = DeviceArray(np.ones(args.c, dtype=np.float32))
 
             values = {
                 "X": x.data_ptr(),

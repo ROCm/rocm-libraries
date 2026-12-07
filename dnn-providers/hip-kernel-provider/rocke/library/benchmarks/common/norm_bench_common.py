@@ -49,7 +49,7 @@ from rocke.helpers.compile import compile_kernel
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 from rocke.runtime import time_launches, time_launches_staged
 
-# Per-dtype ``--validate`` tolerance (max abs error vs a torch reference, both
+# Per-dtype ``--validate`` tolerance (max abs error vs a numpy reference, both
 # compared in fp32): fp16's 5e-3 is ``ck_tile_parity``'s own calibrated
 # layernorm2d/rmsnorm2d gate (~5 ULP at output magnitude ~1.0, see that
 # module's TOL comment). bf16's mantissa is 3 bits narrower than fp16's, so
@@ -59,6 +59,23 @@ from rocke.runtime import time_launches, time_launches_staged
 # layernorm2d case at max_abs=0.0078125, exactly 1 bf16 ULP, failing a flat
 # 5e-3 gate).
 VALIDATE_TOL = {"fp16": 5e-3, "bf16": 4e-2}
+
+
+def uniform_device_array(rng, shape, dtype: str, lo: float, hi: float):
+    """A :class:`~rocke.runtime.device_array.DeviceArray` of ``dtype`` holding
+    ``rng`` (a ``numpy.random.Generator``) uniform samples in ``[lo, hi)``,
+    rounded to ``dtype`` by :func:`rocke.numeric.storage.encode`."""
+    from rocke.numeric.storage import encode
+    from rocke.runtime.device_array import DeviceArray
+
+    return DeviceArray(encode(rng.uniform(lo, hi, size=shape), dtype), dtype)
+
+
+def read_fp32(array, dtype: str):
+    """The fp32 host values of the ``dtype`` device array ``array``."""
+    from rocke.numeric.storage import decode
+
+    return decode(array.read(), dtype)
 
 
 def case_key(
