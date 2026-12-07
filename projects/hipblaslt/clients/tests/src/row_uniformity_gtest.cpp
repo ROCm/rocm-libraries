@@ -1490,6 +1490,36 @@ namespace
             }
         }
 
+        // For a case written to test one kernel: on a 256-CU gfx950, the part the
+        // skinny logic rows were measured on, the default pick with the mode on
+        // must be that kernel, so a logic change that routes the shape elsewhere
+        // fails instead of leaving the kernel untested. Other devices and CU
+        // counts are not checked.
+        void expectGfx950Pick(const Problem& problem, const char* kernelPrefix)
+        {
+            if(gpuArchName().rfind("gfx950", 0) != 0)
+                return;
+            ASSERT_NE(currentCUCount(), 0)
+                << "TensileLite cannot describe this gfx950, so the test cannot tell whether "
+                   "the skinny-kernel logic applies";
+            if(currentCUCount() != 256)
+                return;
+
+            RowUniformityHarness harness(problem);
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
+            if(IsSkipped() || HasFailure())
+                return;
+
+            hipblasLtMatmulHeuristicResult_t pick{};
+            ASSERT_TRUE(harness.defaultPick(/*uniformMode=*/true, pick))
+                << "No heuristic pick for this problem";
+            const std::string name = harness.solutionName(pick);
+            RecordProperty("gfx950_pick", name);
+            ASSERT_EQ(name.rfind(kernelPrefix, 0), 0u)
+                << "The default pick is " << name << ", not " << kernelPrefix
+                << ", so this case no longer tests that kernel";
+        }
+
         // Runs the gfx950 kernel whose name starts with gfx950Kernel with the mode
         // on, for a problem the library logic leaves to another kernel, and checks
         // that its rows are uniform. Skipped where the kernel does not exist.
@@ -1705,6 +1735,7 @@ namespace
     {
         Problem problem{4096, 1, 4096, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16BF};
         problem.scaleAB = true;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKQ_vllm_f8_bf16_tn_n1_"));
         checkDefaultPicksUniform(problem);
     }
 
