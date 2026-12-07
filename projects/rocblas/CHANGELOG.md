@@ -5,6 +5,10 @@ rocBLAS documentation is available at
 
 ## (Unreleased) rocBLAS 5.10.0
 
+### Resolved issues
+
+* Fix `rocblas_set_workspace` failing with `rocblas_status_internal_error` when a rocBLAS-managed device memory pool is replaced while the handle's stream is capturing a graph, as when PyTorch binds its own workspace inside a capture. HIP does not allow freeing memory during capture. The pool is now detached and released at the next device memory change outside capture or when the handle is destroyed. A reset to the default size (`rocblas_set_workspace(handle, NULL, 0)` or `rocblas_set_device_memory_size(handle, 0)`) during capture leaves the handle without a pool until it is reset again outside capture.
+
 ## (Unreleased) rocBLAS 5.9.0
 
 ### Added
