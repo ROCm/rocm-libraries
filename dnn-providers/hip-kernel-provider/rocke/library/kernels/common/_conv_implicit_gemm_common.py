@@ -1706,6 +1706,80 @@ def make_d_descriptor_dynamic(
     ).transform(*transforms)
 
 
+#: Upper bound (exclusive) on one image of A or D, in bytes, under addr64.
+#: Only ``n0 * stride_n`` goes into the i64 tile origin; the per-lane offset
+#: inside the image (``hi * stride_hi + wi * stride_wi + c``, and the D
+#: twin) stays i32, and :func:`rocke.helpers.tensor_view.make_tile_buffer_resource`
+#: caps the resource's ``num_records`` at ``2**31 - 1`` bytes. An image at or
+#: past this size would wrap the per-lane offset or fall outside the
+#: resource (silently reading zero / dropping stores).
+ADDR64_MAX_IMAGE_BYTES = 2**31
+
+
+def addr64_problem_reason(
+    *,
+    N: int,
+    Hi: int,
+    Wi: int,
+    C: int,
+    Ho: int,
+    Wo: int,
+    K: int,
+    tile_m: int,
+    a_elem_bytes: int,
+    d_elem_bytes: int,
+) -> Optional[str]:
+    """Why an addr64 forward kernel cannot run this 2-D problem, or ``None``.
+
+    The single home of addr64's shape rules, shared by
+    ``ImplicitGemmConvSpec.validate()`` (build time),
+    ``ConvArgs.to_launch_values`` (launch time -- a cached binary replays any
+    shape) and ``identity_supports_problem`` (cache admission):
+
+    * **No tile crosses an image.** :func:`make_a_descriptor_addr64` /
+      :func:`make_d_descriptor_addr64` drop ``n`` and decode ``ho``/``wo``
+      absolutely against an i64 origin that only carries ``n0`` -- lanes
+      past an image crossing would address image ``n0`` instead of
+      ``n0 + 1``. So ``N == 1`` (nothing to cross into) or ``Ho*Wo`` is a
+      multiple of ``tile_m``.
+    * **One image fits the i32 per-lane offset.** ``Hi*Wi*C`` and
+      ``Ho*Wo*K`` elements, times their element size, stay below
+      :data:`ADDR64_MAX_IMAGE_BYTES`.
+    """
+    for name, value in (
+        ("N", N),
+        ("Hi", Hi),
+        ("Wi", Wi),
+        ("C", C),
+        ("Ho", Ho),
+        ("Wo", Wo),
+        ("K", K),
+        ("tile_m", tile_m),
+        ("a_elem_bytes", a_elem_bytes),
+        ("d_elem_bytes", d_elem_bytes),
+    ):
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            return f"addr64 shape check needs an integer {name}, got {value!r}"
+        if value <= 0:
+            return f"addr64 shape check needs {name} > 0, got {value}"
+    if N > 1 and (Ho * Wo) % tile_m != 0:
+        return (
+            f"addr64 tiles may not cross an image boundary: need N==1 or "
+            f"Ho*Wo % tile_m == 0; got N={N}, Ho*Wo={Ho * Wo}, tile_m={tile_m}"
+        )
+    for operand, elems, elem_bytes in (
+        ("A", Hi * Wi * C, a_elem_bytes),
+        ("D", Ho * Wo * K, d_elem_bytes),
+    ):
+        if elems * elem_bytes >= ADDR64_MAX_IMAGE_BYTES:
+            return (
+                f"addr64 needs one image of {operand} below 2**31 bytes (its "
+                f"per-lane offset is i32); got {elems} elements x "
+                f"{elem_bytes} bytes = {elems * elem_bytes}"
+            )
+    return None
+
+
 def make_a_descriptor_addr64(
     b: IRBuilder,
     params: Dict[str, Value],
@@ -1731,10 +1805,12 @@ def make_a_descriptor_addr64(
     ``N``) and added to an origin that only contains ``n0``'s contribution
     -- so a tile whose M-range crosses an image boundary would read through
     the wrong image's base for every lane past the crossing.
-    ``ImplicitGemmConvSpec.validate()`` enforces this at admission (refuses
-    ``addr64`` unless ``N == 1`` or ``Ho*Wo`` is a multiple of ``tile_m``);
-    any other caller of this descriptor must uphold the same precondition
-    itself.
+    :func:`addr64_problem_reason` states the rule (``N == 1`` or ``Ho*Wo`` a
+    multiple of ``tile_m``) and is enforced at build
+    (``ImplicitGemmConvSpec.validate()``), launch
+    (``ConvArgs.to_launch_values``) and cache admission
+    (``identity_supports_problem``); any other caller of this descriptor
+    must check it too.
     """
     neg_pH = b.sub(b.const_i32(0), params["p_pH"])
     neg_pW = b.sub(b.const_i32(0), params["p_pW"])
