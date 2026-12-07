@@ -215,7 +215,6 @@ class TestFwdAddr64ArgsAndAbi(unittest.TestCase):
         args = ConvArgs.from_problem(problem, tile_m=64, tile_n=64)
         args.to_launch_values(0, 0, 0, 0, 0, 0, **_A64_LAUNCH)
 
-
     def test_to_launch_values_needs_the_dtypes(self):
         from kernels.common.conv_args import ConvArgs
         from kernels.common._conv_implicit_gemm_common import ConvProblem
@@ -231,9 +230,7 @@ class TestFwdAddr64ArgsAndAbi(unittest.TestCase):
         from kernels.common.conv_args import ConvArgs
         from kernels.common._conv_implicit_gemm_common import ConvProblem
 
-        args = ConvArgs.from_problem(
-            ConvProblem(**_HUGE_IMAGE), tile_m=64, tile_n=64
-        )
+        args = ConvArgs.from_problem(ConvProblem(**_HUGE_IMAGE), tile_m=64, tile_n=64)
         with self.assertRaisesRegex(ValueError, "below 2\\*\\*31 bytes"):
             args.to_launch_values(0, 0, 0, 0, 0, 0, **_A64_LAUNCH)
 
