@@ -442,7 +442,8 @@ def _resolve_fortran_compiler(explicit, rocm: Path):
         "keep_build_tmp": "Keep the temporary build artifacts.",
         "experimental": "Include 'Experimental' logic directories.",
         "emit_occupancy_probe": "Emit the CU-occupancy probe in StreamK hybrid kernels.",
-        "gemm_a2a_fusion": "Build experimental fused GEMM + all-to-all support.",
+        "a2a_sdma_clients": "Build the GEMM+A2A clients that create SDMA queues (needs hsakmt).",
+        "gemm_a2a_fusion": "Deprecated alias of --a2a-sdma-clients; GEMM+A2A is always built.",
         "logic_filter": "Logic YAML filter (e.g. 'gfx942/Equality/*').",
         "legacy_hipblas_direct": "Enable legacy HIPBLAS_DIRECT mode.",
         "disable_marker": "Disable hipBLASLt markers.",
@@ -453,6 +454,10 @@ def _resolve_fortran_compiler(explicit, rocm: Path):
         "build_dir": "Override the build directory.",
         "rocm_path": "Override the ROCm installation path.",
         "clean": "Remove the build directory before configuring (default: incremental).",
+        "python": (
+            "Also build the opt-in Python bindings (python/) against this hipBLASLt, and "
+            "pip-install them into the Python environment that is running invoke."
+        ),
         "fortran_compiler": (
             "Fortran compiler for --clients (path or name: flang, gfortran, "
             "/opt/rocm/llvm/bin/flang). Default: FC, else CMAKE_Fortran_COMPILER, "
@@ -498,8 +503,10 @@ def build(
     rocm_path=None,
     clean=False,
     fortran_compiler=None,
+    a2a_sdma_clients=False,
     gemm_a2a_fusion=False,
     emit_occupancy_probe=False,
+    python=False,
 ):
     _supported_distros()
 
@@ -553,6 +560,10 @@ def build(
 
     if gprof and not static:
         print("--gprof requires --static.")
+        sys.exit(2)
+
+    if python and static:
+        print("--python needs a shared libhipblaslt, so it can't be combined with --static.")
         sys.exit(2)
 
     # PATH setup — use os.pathsep (';' on Windows, ':' on Linux)
@@ -638,9 +649,6 @@ def build(
             cmake_opts.append(f"-DTENSILELITE_BUILD_PARALLEL_LEVEL={tensile_threads}")
 
     cmake_opts.append(f"-DHIPBLASLT_ENABLE_YAML={'OFF' if not no_msgpack else 'ON'}")
-    cmake_opts.append(
-        f"-DHIPBLASLT_ENABLE_GEMM_A2A_FUSION={'ON' if gemm_a2a_fusion else 'OFF'}"
-    )
 
     if build_type != "Release":
         cmake_opts.append("-DTENSILELITE_ASM_DEBUG=ON")
@@ -674,6 +682,12 @@ def build(
                 _install_blis(c, bld)
         else:
             client_opts = ["-DHIPBLASLT_ENABLE_BLIS=OFF"]
+        if gemm_a2a_fusion:
+            print("Warning: --gemm-a2a-fusion is deprecated: GEMM+A2A is always built. "
+                  "It now means --a2a-sdma-clients.")
+        client_opts.append(
+            f"-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS={'ON' if a2a_sdma_clients or gemm_a2a_fusion else 'OFF'}"
+        )
         if not use_system_packages and install_deps:
             # LAPACK superbuild installs into deps_prefix (see _install_system_deps), not /usr/local.
             deps_lib = deps_prefix / "lib"
@@ -805,6 +819,18 @@ def build(
             _elevate(c, f"dnf install {build_subdir}/hipblaslt-*.rpm {build_subdir}/tensilelite-host-*.rpm {build_subdir}/origami-static-*.rpm")
         elif distro in ("sles", "opensuse-leap"):
             _elevate(c, f"zypper -n --no-gpg-checks install {build_subdir}/hipblaslt-*.rpm {build_subdir}/tensilelite-host-*.rpm {build_subdir}/origami-static-*.rpm")
+
+    # ---------------------------------------------------------------------------
+    # Optional: Python bindings (opt-in; never part of the default build)
+    # ---------------------------------------------------------------------------
+    if python:
+        hipblaslt_root = rocm_s if relocatable else (ROOT_PATH / "hipblaslt-install").as_posix()
+        # pip runs its own CMake configure, so hand it this build's compilers: on Windows the
+        # bindings need clang (hipBLASLt's headers don't compile with MSVC) and Ninja.
+        env = {"ROCM_PATH": rocm_s, "hipblaslt_ROOT": hipblaslt_root, "CXX": compiler, "CC": ccompiler}
+        if sys.platform == "win32":
+            env["CMAKE_GENERATOR"] = "Ninja"
+        c.run(f'"{sys.executable}" -m pip install "{(ROOT_PATH / "python").as_posix()}"', env=env)
 
 
 # ---------------------------------------------------------------------------

@@ -15,18 +15,20 @@ Every kernel instance file defines:
 * a ``<op>_grid(...)`` helper that computes the launch grid (usually
   ``(ceil_div(N, tile_n), ceil_div(M, tile_m), batch)``).
 
-These four chunks are formulaic and duplicated 7+ times. This module
-provides the shared primitives so a new instance is ~10 lines of
-glue instead of ~40.
+This module holds the shared primitives for those four chunks, and the one
+refusal of a spec or request flag that is not a ``bool``
+(:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`,
+:func:`annotated_bool_flag_reasons`, :func:`require_annotated_bool_fields`).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import operator
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple, get_type_hints
 
 
 __all__ = [
@@ -34,6 +36,9 @@ __all__ = [
     "SignatureBuilder",
     "WarpTileBlockSizeMixin",
     "align_up",
+    "annotated_bool_fields",
+    "annotated_bool_flag_reasons",
+    "bool_flag_reason",
     "ceil_div",
     "ceil_div_grid",
     "choose_load_vec",
@@ -41,6 +46,9 @@ __all__ = [
     "kernel_name_join",
     "non_default_fields",
     "ptr_type_str",
+    "require_annotated_bool_fields",
+    "require_bool",
+    "require_bool_fields",
     "salted_kernel_name",
     "sig_param",
     "sig_scalar",
@@ -104,6 +112,108 @@ def validate_io(rule: IOSpecRule) -> Tuple[bool, str]:
                     "pick a larger block_size or a multi-pass kernel"
                 )
     return True, "ok"
+
+
+# ---------------------------------------------------------------------
+# bool_flag_reason / require_bool / require_bool_fields / require_annotated_bool_fields
+# ---------------------------------------------------------------------
+
+
+def bool_flag_reason(
+    name: str, value: object, *, allow_none: bool = False
+) -> str | None:
+    """Why ``value`` cannot be the flag ``name``, or ``None`` when it can.
+
+    A flag is a ``bool`` (or ``None`` too, with ``allow_none``). It is checked,
+    never coerced: ``bool("false")`` is ``True``, and ``1`` or ``"yes"`` would
+    silently change a kernel's identity. The check is ``type(value) is bool``;
+    ``bool`` cannot be subclassed, so that is the same as ``isinstance(value,
+    bool)``, and ``numpy.bool_``, a separate type, is refused like ``1``. The
+    text is the ``{param}={value!r}, expected {constraint}`` part of the error
+    template, so an ``(ok, reason)`` gate returns it as its reason and the
+    caller that raises supplies ``{what} failed``.
+    """
+    if type(value) is bool or (allow_none and value is None):
+        return None
+    expected = "a bool or None" if allow_none else "a bool"
+    return f"{name}={value!r}, expected {expected}"
+
+
+def require_bool(
+    name: str, value: object, *, what: str, allow_none: bool = False
+) -> None:
+    """Raise ``ValueError`` unless ``value`` can be the flag ``name``.
+
+    ``what`` names the spec, request or call that refuses the flag; the message
+    is ``"{what} failed - "`` followed by the reason :func:`bool_flag_reason`
+    gives. It raises ``ValueError`` because dispatch reads that as "this spec
+    cannot run"; a call that takes a flag as an argument refuses it the same
+    way.
+    """
+    reason = bool_flag_reason(name, value, allow_none=allow_none)
+    if reason is not None:
+        raise ValueError(f"{what} failed - {reason}")
+
+
+def require_bool_fields(owner: object, *names: str, allow_none: bool = False) -> None:
+    """:func:`require_bool` on each named field of ``owner``, in order.
+
+    For a dataclass's ``__post_init__``: the refusal names the owner's class
+    (``type(owner).__name__``), so a subclass reports itself.
+    """
+    for name in names:
+        require_bool(
+            name, getattr(owner, name), what=type(owner).__name__, allow_none=allow_none
+        )
+
+
+@functools.cache
+def annotated_bool_fields(cls: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The flags of the dataclass ``cls``, read from its annotations.
+
+    Returns ``(flags, optional_flags)``: the names of the fields annotated
+    ``bool``, then of those annotated ``bool | None``, each in field order.
+    Inherited fields count, so a subclass's flags include its base's. Read
+    from the annotations rather than listed by hand, a flag added to the class
+    is refused-if-not-bool with no second edit; cached per class, so a spec
+    constructed in a sweep pays for the lookup once.
+    """
+    hints = get_type_hints(cls)
+    names = [spec_field.name for spec_field in dataclasses.fields(cls)]
+    flags = tuple(name for name in names if hints[name] is bool)
+    optional_flags = tuple(name for name in names if hints[name] == bool | None)
+    return flags, optional_flags
+
+
+def annotated_bool_flag_reasons(owner: object) -> list[str]:
+    """Why each flag of the dataclass ``owner`` cannot be what it holds, in
+    field order (:func:`bool_flag_reason`); empty when every flag can.
+
+    The flags are :func:`annotated_bool_fields` of ``type(owner)``: a field
+    annotated ``bool`` must be a bool, and one annotated ``bool | None`` a bool
+    or ``None``. For a caller that collects every reason (a request's error
+    list); :func:`require_annotated_bool_fields` raises on the first.
+    """
+    flags, optional_flags = annotated_bool_fields(type(owner))
+    reasons = [bool_flag_reason(name, getattr(owner, name)) for name in flags]
+    reasons += [
+        bool_flag_reason(name, getattr(owner, name), allow_none=True)
+        for name in optional_flags
+    ]
+    return [reason for reason in reasons if reason is not None]
+
+
+def require_annotated_bool_fields(owner: object) -> None:
+    """Raise ``ValueError`` on the first flag of the dataclass ``owner`` that
+    :func:`annotated_bool_flag_reasons` refuses, naming the owner's class.
+
+    For a spec or request ``__post_init__`` whose every flag changes the kernel
+    or its identity: a caller that builds the spec directly, bypassing
+    dispatch, must not turn ``"false"`` (truthy) into a different valid kernel.
+    """
+    reasons = annotated_bool_flag_reasons(owner)
+    if reasons:
+        raise ValueError(f"{type(owner).__name__} failed - {reasons[0]}")
 
 
 # ---------------------------------------------------------------------

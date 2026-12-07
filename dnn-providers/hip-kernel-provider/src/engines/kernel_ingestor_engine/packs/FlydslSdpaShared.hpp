@@ -127,6 +127,74 @@ inline bool usesUnreadSchemaFields(const MatchContext& context)
     return false;
 }
 
+/**
+ * @brief Whether an output UID (`o`, and `stats` and `rng_dump` when present) aliases another
+ *        output, an input or auxiliary operand (q, k, v, attn_mask, scale, seq_len_q,
+ *        seq_len_kv, seed, offset, sink_token), or the ragged offset table of q, k, v, o or
+ *        stats.
+ *
+ * Input-input aliasing (k == v, q == k) is allowed: the kernels only read those operands.
+ * Every optional UID is gated on `has_value()`, so no UID value is reserved as "absent".
+ */
+inline bool hasAliasedOutputUid(const MatchContext& context,
+                                const data_objects::SdpaAttributes& attributes)
+{
+    std::vector<int64_t> outputs{attributes.o_tensor_uid()};
+    if(attributes.stats_tensor_uid().has_value())
+    {
+        outputs.push_back(*attributes.stats_tensor_uid());
+    }
+    if(attributes.rng_dump_tensor_uid().has_value())
+    {
+        outputs.push_back(*attributes.rng_dump_tensor_uid());
+    }
+    for(size_t i = 0; i < outputs.size(); ++i)
+    {
+        for(size_t j = i + 1; j < outputs.size(); ++j)
+        {
+            if(outputs[i] == outputs[j])
+            {
+                return true;
+            }
+        }
+    }
+
+    std::vector<int64_t> others{
+        attributes.q_tensor_uid(), attributes.k_tensor_uid(), attributes.v_tensor_uid()};
+    for(const auto& optionalUid : {attributes.attn_mask_tensor_uid(),
+                                   attributes.scale_tensor_uid(),
+                                   attributes.seq_len_q_tensor_uid(),
+                                   attributes.seq_len_kv_tensor_uid(),
+                                   attributes.seed_tensor_uid(),
+                                   attributes.offset_tensor_uid(),
+                                   attributes.sink_token_tensor_uid()})
+    {
+        if(optionalUid.has_value())
+        {
+            others.push_back(*optionalUid);
+        }
+    }
+    const auto addRaggedOffsetOf = [&](int64_t tensorUid) {
+        const auto* tensor = findTensor(context, tensorUid);
+        if(tensor != nullptr && tensor->ragged_offset_tensor_uid().has_value())
+        {
+            others.push_back(*tensor->ragged_offset_tensor_uid());
+        }
+    };
+    addRaggedOffsetOf(attributes.q_tensor_uid());
+    addRaggedOffsetOf(attributes.k_tensor_uid());
+    addRaggedOffsetOf(attributes.v_tensor_uid());
+    addRaggedOffsetOf(attributes.o_tensor_uid());
+    if(attributes.stats_tensor_uid().has_value())
+    {
+        addRaggedOffsetOf(*attributes.stats_tensor_uid());
+    }
+
+    return std::any_of(outputs.begin(), outputs.end(), [&](int64_t output) {
+        return std::find(others.begin(), others.end(), output) != others.end();
+    });
+}
+
 using sdpa_graph::MAX_SOFTMAX_SCALE;
 
 /// Whether @p value is a softmax scale the engines take: finite and at most MAX_SOFTMAX_SCALE

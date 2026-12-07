@@ -20,6 +20,9 @@
   },
   "metadata": "1d65d36b-ced8-5d48-8fd9-8747969e0d2b",
   "knobs": [
+    "head_dim",
+    "head_dim_max",
+    "bias_kstrided",
     "block_m",
     "block_n",
     "row_subtiles",

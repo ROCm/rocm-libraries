@@ -171,6 +171,36 @@ class OperatorRequest:
         return frozenset()
 
 
+class _LastRequestNormalized:
+    """``request.normalized()`` of the request object asked last.
+
+    A dispatch asks every registered candidate about one request object in
+    turn, and each :meth:`Capability.check` reads the request's normalized
+    payload, which a family builds with ``dataclasses.asdict``; the memo builds
+    it once for all of them. Requests are frozen, so the payload of one
+    request object never changes. The memo is keyed on the object, not on
+    equality: two requests can compare equal (``batch=1`` and ``batch=True``)
+    and still normalize differently.
+
+    One slot, replaced as a whole, so threads that dispatch different
+    requests at once only recompute a payload.
+    """
+
+    def __init__(self) -> None:
+        self._last: tuple[OperatorRequest, Mapping[str, Any]] | None = None
+
+    def __call__(self, request: OperatorRequest) -> Mapping[str, Any]:
+        last = self._last
+        if last is not None and last[0] is request:
+            return last[1]
+        normalized = request.normalized()
+        self._last = (request, normalized)
+        return normalized
+
+
+_normalized_of = _LastRequestNormalized()
+
+
 @dataclass(frozen=True)
 class ShapeRange:
     """One bound, applied to a dimension or broadcast across a set of them.
@@ -299,7 +329,7 @@ class Capability:
         return frozenset(names)
 
     def check(self, request: OperatorRequest) -> Tuple[bool, str]:
-        normalized = request.normalized()
+        normalized = _normalized_of(request)
 
         def canonical(field: str) -> str:
             value = normalized.get(field, getattr(request, field, ""))
@@ -407,6 +437,13 @@ class ProblemBinding:
     be built, inspected, and unit-tested on a machine with no GPU. That is also
     the shape the manifest runner's problem builders already use, so an adapter
     can delegate here instead of re-deriving geometry from manifest fields.
+
+    Some kernels add into their output instead of overwriting it (a split-K
+    GEMM sums its K-slices into an f32 workspace), so a run that ``check``
+    reads must start from reset outputs. :meth:`launch` is that run: it queues
+    :attr:`reset_outputs`, then the kernel. A timing loop may repeat
+    ``rt.launch`` (an atomic add costs the same whatever the buffer holds),
+    then call :meth:`launch` once before ``check``.
     """
 
     grid: Tuple[int, int, int]
@@ -414,13 +451,29 @@ class ProblemBinding:
     make_args: Callable[[Any], Tuple[bytes, Tuple[int, ...]]]
     """``make_args(rt) -> (packed_args, device_ptrs)``; allocates and uploads."""
     check: Callable[[Any, Tuple[int, ...]], Tuple[float, int, int]]
-    """``check(rt, ptrs) -> (max_abs_diff, bad_count, total)``; a no-op returns
-    ``(0.0, 0, total)`` when the binding was built without verification."""
+    """``check(rt, ptrs) -> (max_abs_diff, bad_count, total)`` on the output of
+    the last :meth:`launch`; a no-op returns ``(0.0, 0, total)`` when the
+    binding was built without verification."""
     flop: float
     bytes_moved: float
+    reset_outputs: Callable[[Any, tuple[int, ...], int], None] | None = None
+    """``reset_outputs(rt, device_ptrs, stream)`` queues on ``stream`` the reset
+    of every output the kernel adds into (zeroing a split-K workspace). ``None``
+    when every launch overwrites its outputs."""
+
+    def launch(
+        self, rt: Any, fn: Any, args: bytes, ptrs: tuple[int, ...], *, stream: int = 0
+    ) -> None:
+        """Queue one run whose output ``check`` can read, on ``stream``:
+        :attr:`reset_outputs`, then the kernel on :attr:`grid` / :attr:`block`
+        with ``args``."""
+        if self.reset_outputs is not None:
+            self.reset_outputs(rt, ptrs, stream)
+        rt.launch(fn, self.grid, self.block, args, stream=stream)
 
     def as_problem_builder(self) -> tuple:
-        """Adapt to the manifest runner's positional problem-builder tuple."""
+        """Adapt to the manifest runner's positional problem-builder tuple
+        (see ``rocke.run_manifest.ProblemBuilder``)."""
         return (
             self.make_args,
             self.grid,
@@ -428,6 +481,7 @@ class ProblemBinding:
             self.flop,
             self.bytes_moved,
             self.check,
+            self.reset_outputs,
         )
 
 
