@@ -149,9 +149,7 @@ def _u31_dynamic_kernel():
     out = b.param("q", PtrType(I32, "global"))
     lane = b.thread_id_x()
     dividend, multiplier, shift = (b.global_load(p, lane, I32) for p in ptrs)
-    b.store(
-        do_magic_division_u31_dynamic(b, dividend, multiplier, shift), out, lane
-    )
+    b.store(do_magic_division_u31_dynamic(b, dividend, multiplier, shift), out, lane)
     b.ret()
     return b.kernel
 

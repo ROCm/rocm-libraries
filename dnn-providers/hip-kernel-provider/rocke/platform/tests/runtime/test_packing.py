@@ -66,8 +66,6 @@ def test_f64_pack_args_kernelparams_matches_struct_pack(value):
     assert struct.pack("<d", param.value) == struct.pack("<d", value)
 
 
-
-
 def _mixed_kernel():
     """Stores ``alpha`` to ``Y[tid]``; the other arguments are only declared."""
     b = IRBuilder("kernarg_layout_mixed")
