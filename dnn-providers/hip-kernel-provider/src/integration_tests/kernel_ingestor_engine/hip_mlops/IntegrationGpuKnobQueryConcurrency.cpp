@@ -100,17 +100,27 @@ void runKnobQueryStorm(const Graph& sharedGraph,
             {
                 std::vector<Knob> knobs;
                 const auto err = sharedGraph.get_knobs_for_engine(engineId, knobs);
-                const std::string at
-                    = "thread " + std::to_string(t) + " query " + std::to_string(iter) + ": ";
+                std::string at = "thread ";
+                at += std::to_string(t);
+                at += " query ";
+                at += std::to_string(iter);
+                at += ": ";
                 if(err.is_bad())
                 {
-                    failures.record(at + "get_knobs_for_engine: " + err.err_msg);
+                    std::string message = at;
+                    message += "get_knobs_for_engine: ";
+                    message += err.err_msg;
+                    failures.record(message);
                     return;
                 }
                 if(knobs.size() != referenceKnobs.size())
                 {
-                    failures.record(at + "got " + std::to_string(knobs.size()) + " knobs, expected "
-                                    + std::to_string(referenceKnobs.size()));
+                    std::string message = at;
+                    message += "got ";
+                    message += std::to_string(knobs.size());
+                    message += " knobs, expected ";
+                    message += std::to_string(referenceKnobs.size());
+                    failures.record(message);
                     return;
                 }
                 for(size_t i = 0; i < knobs.size(); ++i)
@@ -118,7 +128,12 @@ void runKnobQueryStorm(const Graph& sharedGraph,
                     const auto mismatch = knobMismatch(knobs[i], referenceKnobs[i]);
                     if(!mismatch.empty())
                     {
-                        failures.record(at + "knob " + std::to_string(i) + " is " + mismatch);
+                        std::string message = at;
+                        message += "knob ";
+                        message += std::to_string(i);
+                        message += " is ";
+                        message += mismatch;
+                        failures.record(message);
                         return;
                     }
                 }
