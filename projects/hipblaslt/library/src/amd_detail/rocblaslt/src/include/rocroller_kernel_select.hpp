@@ -31,15 +31,7 @@ bool rocRollerKernelFitsWorkspace(const Solution& solution,
                                   const Hardware& hardware,
                                   size_t          maxWorkspaceBytes)
 {
-    size_t need = solution.requiredWorkspaceSize(problem, hardware);
-    if(solution.sizeMapping.globalAccumulation == 3 && solution.sizeMapping.adaptiveGemmGSUA == 0
-       && !solution.problemType.outputAmaxD)
-    {
-        const size_t flags = solution.requiredSynchronizerSize(problem, hardware);
-        if(flags)
-            need = ((need + 255u) & ~size_t{255}) + flags;
-    }
-    return need <= maxWorkspaceBytes;
+    return solution.requiredWorkspaceSize(problem, hardware) <= maxWorkspaceBytes;
 }
 
 // rocRoller's Stream-K loop cannot run data-parallel tiles, which its grid

@@ -722,19 +722,7 @@ namespace hipblaslt_jit
                 continue;
             TensileLite::Task task(hardware, limited, *solution);
             if(TensileLite::selectionPredicate(task, hardware, *solution, limited)
-               && ([&] {
-                      size_t need = solution->requiredWorkspaceSize(limited, hardware);
-                      if(solution->sizeMapping.globalAccumulation == 3
-                         && solution->sizeMapping.adaptiveGemmGSUA == 0
-                         && !solution->problemType.outputAmaxD)
-                      {
-                          const size_t flags
-                              = solution->requiredSynchronizerSize(limited, hardware);
-                          if(flags)
-                              need = ((need + 255u) & ~size_t{255}) + flags;
-                      }
-                      return need <= workspaceLimit;
-                  }()))
+               && solution->requiredWorkspaceSize(limited, hardware) <= workspaceLimit)
                 result.push_back(solution);
         }
         return result;
