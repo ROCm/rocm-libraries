@@ -6291,6 +6291,21 @@ static void* gsuWorkspaceFlags(const TensileLite::ContractionSolution&    soluti
     return static_cast<char*>(workspace) + offset;
 }
 
+// Includes the flags only when `budget` holds them: a workspace without room
+// for them still runs the solution, on the handle's region.
+static size_t reportedWorkspaceSize(const TensileLite::ContractionSolution&    solution,
+                                    const TensileLite::ContractionProblemGemm& problem,
+                                    const TensileLite::Hardware&               hardware,
+                                    size_t                                     budget)
+{
+    const size_t required = solution.requiredWorkspaceSize(problem, hardware);
+    const size_t flags    = gsuWorkspaceFlagBytes(solution, problem, hardware);
+    if(flags == 0)
+        return required;
+    const size_t withFlags = gsuWorkspaceFlagOffset(required) + flags;
+    return withFlags <= budget ? withFlags : required;
+}
+
 namespace
 {
     thread_local int t_lastLaunchedIndex = -1;
@@ -8226,7 +8241,8 @@ void _convertToHeuristicResultArray(
         heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
         heuristicResultsArray[i].algo.fallback            = false;
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
-        heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
+        heuristicResultsArray[i].workspaceSize
+            = reportedWorkspaceSize(*solution, problem, hardware, maxWorkSpaceBytes);
     }
     for(size_t i = *returnAlgoCount; i < requestedAlgoCount; i++)
     {
@@ -9096,7 +9112,8 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
         heuristicResults[i].algo.fallback            = false;
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
-            heuristicResults[i].workspaceSize = solution->requiredWorkspaceSize(prob, *hardware);
+            heuristicResults[i].workspaceSize
+                = reportedWorkspaceSize(*solution, prob, *hardware, maxWorkSpaceBytes);
         else
             heuristicResults[i].workspaceSize = 0;
 
@@ -9442,7 +9459,8 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
                       "problem; not supported");
             return rocblaslt_status_invalid_value;
         }
-        *workspaceSizeInBytes = solution->requiredWorkspaceSize(tensile_prob, *hardware);
+        *workspaceSizeInBytes = reportedWorkspaceSize(
+            *solution, tensile_prob, *hardware, tensile_prob.workspaceSize());
     }
     else if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGroupedGemm>::value)
     {
