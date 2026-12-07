@@ -4421,10 +4421,15 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
             indices.push_back(parametersToIndex(params));
         return indices;
     };
+    // 1024 output tiles of 64x64, so a 4-CU grid stays far below the tile count. On the
+    // 256x256 problem (16 tiles), gfx950 sized the same workspace for 4 CUs as for all of them.
+    RocblasltContractionProblem streamKProblem = tiled;
+    streamKProblem.m = streamKProblem.n = 2048;
+    streamKProblem.col_stride_c = streamKProblem.col_stride_d = streamKProblem.col_stride_e = 2048;
     auto streamKWorkspace = [&](rocblaslt_handle h) {
         auto   streamK   = algo_with_index(streamKIndex);
         size_t workspace = 0;
-        EXPECT_EQ(isRocRollerSolutionSupported(h, tiled, &streamK, &workspace),
+        EXPECT_EQ(isRocRollerSolutionSupported(h, streamKProblem, &streamK, &workspace),
                   rocblaslt_status_success);
         return workspace;
     };
