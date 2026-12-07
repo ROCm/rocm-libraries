@@ -104,6 +104,30 @@ TEST_F(TestProfilingControlDescriptor, SetAttributeTypeMismatchThrows)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
+TEST_F(TestProfilingControlDescriptor, SetScrubBytesGuardsThrow)
+{
+    const auto desc = getDescriptor();
+    int64_t bytes = 1024;
+    bool wrong = true;
+    // Wrong value type.
+    ASSERT_THROW_HIPDNN_STATUS(
+        desc->setAttribute(HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT, HIPDNN_TYPE_BOOLEAN, 1, &wrong),
+        HIPDNN_STATUS_BAD_PARAM);
+    // Wrong element count.
+    ASSERT_THROW_HIPDNN_STATUS(
+        desc->setAttribute(HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT, HIPDNN_TYPE_INT64, 2, &bytes),
+        HIPDNN_STATUS_BAD_PARAM);
+    // Negative size.
+    bytes = -1;
+    ASSERT_THROW_HIPDNN_STATUS(
+        desc->setAttribute(HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT, HIPDNN_TYPE_INT64, 1, &bytes),
+        HIPDNN_STATUS_BAD_PARAM);
+    // A valid size is accepted without a handle (the write happens at START).
+    bytes = 1024;
+    ASSERT_NO_THROW(
+        desc->setAttribute(HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT, HIPDNN_TYPE_INT64, 1, &bytes));
+}
+
 TEST_F(TestProfilingControlDescriptor, SetAttributeUnsupportedNameThrows)
 {
     const auto desc = getDescriptor();

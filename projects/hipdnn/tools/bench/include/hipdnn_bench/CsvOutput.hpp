@@ -144,6 +144,9 @@ struct CandidateOutcome
     float minTimeMs = 0.0F;
     float avgTimeMs = 0.0F;
     float robustTimeMs = 0.0F;
+    /// Cold-confirmation median (--cold-confirm); 0 when the candidate was not confirmed.
+    /// JSON only: the CSV columns are the dataset schema.
+    float coldTimeMs = 0.0F;
     float stddevMs = 0.0F;
     bool converged = false;
     int64_t workspaceBytes = 0;

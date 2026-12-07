@@ -1592,6 +1592,12 @@ typedef enum
      *  (HIPDNN_TYPE_BOOLEAN, write-only) */
     HIPDNN_ATTR_PROFILING_RESET_EXT = 60409,
 
+    /** @brief Bytes of device memory the descriptor writes on the stream immediately before
+     *  the start event is recorded, evicting caches so the measured span starts cold. The
+     *  write is queued (no host synchronization). Zero (default) disables it. Persists across
+     *  RESET_EXT; must be set before PROFILING_START_EXT (HIPDNN_TYPE_INT64, write-only) */
+    HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT = 60410,
+
     /** @} */
 
 } hipdnnBackendAttributeName_t;

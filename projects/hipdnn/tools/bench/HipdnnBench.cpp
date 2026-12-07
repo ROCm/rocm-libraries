@@ -105,6 +105,12 @@ struct Options
     int64_t limit = 10000;
     std::vector<std::pair<std::string, int64_t>> knobs;
     int maxIterations = 100;
+    /// --sweep only: cold-confirm this many leading candidates (0 = off) plus the heuristic's
+    /// choice, named by candidate id in coldHeuristicId (empty = the first catalog candidate).
+    int coldConfirm = 0;
+    std::string coldHeuristicId;
+    double coldCapPercent = 0.0;
+    bool coldDeviceOnly = false;
     /// Enough warmup to keep first-run kernel compilation out of the timed loop.
     int warmup = 10;
     float stability = 0.05F;
@@ -141,6 +147,17 @@ void printHelp(const char* program)
         << "  --json                 Emit measured candidate identity/features as JSON\n"
         << "  --sweep                Time every matched catalog candidate, not Cartesian guesses\n"
         << "  --knob <name=value>    Pin one knob, or restrict --sweep (repeatable)\n"
+        << "  --cold-confirm <k>     With --sweep: re-time the k fastest candidates and the\n"
+        << "                         heuristic's choice cold (scrub write queued first), 3 reps,\n"
+        << "                         and rank them by cold median (default 0 = off)\n"
+        << "  --cold-heuristic-id <s> Candidate id (or kernel.instance_id) of the heuristic's "
+           "choice\n"
+        << "                         for --cold-confirm\n"
+        << "  --cold-cap <pct>       With --cold-confirm: skip it when the heuristic's choice is "
+           "within\n"
+        << "                         pct percent of the fastest warm candidate (default 0 = never "
+           "skip)\n"
+        << "  --cold-device-only     Cold repetitions behind the stall gate (device time only)\n"
         << "  --max-iterations <n>   Ceiling for the stability loop (default 100)\n"
         << "  --warmup <n>           Untimed iterations before timing (default 10)\n"
         << "  --stability <f>        Coefficient-of-variation threshold (default 0.05)\n"
@@ -274,6 +291,22 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
             {
                 throw std::invalid_argument("Workspace limit must be nonnegative");
             }
+        }
+        else if(arg == "--cold-confirm")
+        {
+            reader.integer(options.coldConfirm, 0);
+        }
+        else if(arg == "--cold-cap")
+        {
+            options.coldCapPercent = std::stod(next());
+        }
+        else if(arg == "--cold-device-only")
+        {
+            options.coldDeviceOnly = true;
+        }
+        else if(arg == "--cold-heuristic-id")
+        {
+            options.coldHeuristicId = next();
         }
         else if(arg == "--max-iterations")
         {
@@ -618,6 +651,7 @@ hipdnn_bench::CandidateOutcome outcomeOf(const AutotuneResult& result,
     outcome.minTimeMs = result.minTimeMs;
     outcome.avgTimeMs = result.avgTimeMs;
     outcome.robustTimeMs = result.robustTimeMs;
+    outcome.coldTimeMs = result.coldTimeMs;
     outcome.stddevMs = result.stddevMs;
     outcome.converged = result.converged;
     outcome.workspaceBytes = static_cast<int64_t>(result.workspaceSize);
@@ -1294,6 +1328,35 @@ int runBench(const std::vector<std::string>& args)
     config.maxIterations = options.maxIterations;
     config.stabilityThreshold = options.stability;
     config.engineIdFilter = {options.engineId};
+    config.coldConfirmTopK = options.coldConfirm;
+    config.coldConfirmCapPercent = options.coldCapPercent;
+    config.coldConfirmDeviceOnly = options.coldDeviceOnly;
+    if(options.coldConfirm > 0)
+    {
+        // The catalog is not in heuristic order, so name the heuristic's candidate.
+        const auto named = std::find_if(catalog.candidates.begin(),
+                                        catalog.candidates.end(),
+                                        [&](const hipdnn_frontend::EngineCandidate& candidate) {
+                                            return candidate.id == options.coldHeuristicId
+                                                   || candidate.kernelFeatures.value(
+                                                          "kernel.instance_id", std::string{})
+                                                          == options.coldHeuristicId;
+                                        });
+        if(named != catalog.candidates.end())
+        {
+            std::vector<KnobSetting> settings;
+            for(const auto& [knob, value] : named->variant.knobSettings)
+            {
+                settings.emplace_back(knob, value);
+            }
+            config.coldConfirmHeuristicKnobs = std::move(settings);
+        }
+        else if(!options.coldHeuristicId.empty())
+        {
+            std::cerr << "--cold-heuristic-id names no catalog candidate\n";
+            return 1;
+        }
+    }
 
     std::vector<AutotuneResult> results;
     // No storage file: it would persist only the winner.
