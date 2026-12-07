@@ -24,6 +24,12 @@
 
 namespace hipdnn_plugin_sdk::uhd
 {
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+inline namespace uhd_onnx_on
+#else
+inline namespace uhd_onnx_off
+#endif
+{
 namespace prediction_detail
 {
 using PredictionStatus = hipdnn_flatbuffers_sdk::data_objects::PredictionStatus;
@@ -115,9 +121,24 @@ inline std::shared_ptr<const Model> model(const UhdConfig& config)
         loaded->adapter = makeUhdAdapter(config);
         if(!loaded->adapter)
         {
-            loaded->status = config.adapterType == "native" ? PredictionStatus::UNAVAILABLE
-                                                            : PredictionStatus::INVALID;
-            loaded->reason = "UHD adapter is unavailable or its model failed validation";
+            if(config.adapterType == "native")
+            {
+                loaded->status = PredictionStatus::UNAVAILABLE;
+                loaded->reason = "UHD adapter is unavailable or its model failed validation";
+            }
+#ifndef HIPDNN_UHD_ENABLE_ONNX
+            else if(config.adapterType == "onnx")
+            {
+                loaded->status = PredictionStatus::UNAVAILABLE;
+                loaded->reason = "UHD adapter 'onnx' needs a build with "
+                                 "HIPDNN_ENABLE_UHD_ONNX=ON (hipdnn_plugin_sdk_uhd_onnx)";
+            }
+#endif
+            else
+            {
+                loaded->status = PredictionStatus::INVALID;
+                loaded->reason = "UHD adapter is unavailable or its model failed validation";
+            }
         }
         // Grouped tree_data models are INVALID here: an L1 row has no group, so score()
         // would use only the root ensemble, which is not what was trained.
@@ -171,12 +192,14 @@ inline void validateBinding(const UhdConfig& config,
                                     + score_transform::supportedTransformList() + ")");
     }
     if(config.adapterType != "tree_data" && config.adapterType != "mlp_data"
-       && config.adapterType != "native" && config.adapterType != "custom_library")
+       && config.adapterType != "onnx" && config.adapterType != "native"
+       && config.adapterType != "custom_library")
     {
         throw std::invalid_argument(
-            "L1 UHD requires tree_data, mlp_data, native, or custom_library adapter");
+            "L1 UHD requires tree_data, mlp_data, onnx, native, or custom_library adapter");
     }
-    if((config.adapterType == "tree_data" || config.adapterType == "mlp_data")
+    if((config.adapterType == "tree_data" || config.adapterType == "mlp_data"
+        || config.adapterType == "onnx")
        && config.featuresSignature.empty())
     {
         throw std::invalid_argument("L1 " + config.adapterType
@@ -184,6 +207,7 @@ inline void validateBinding(const UhdConfig& config,
     }
 }
 } // namespace prediction_detail
+} // namespace uhd_onnx_on / uhd_onnx_off
 
 /// @brief Describe or evaluate a graph-only engine estimate in one ranking metric.
 /// Description never loads or evaluates a model; binding/features JSON is emitted only

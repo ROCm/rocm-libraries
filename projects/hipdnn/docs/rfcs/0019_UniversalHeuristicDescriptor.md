@@ -2062,17 +2062,26 @@ target, in this tree or through the installed package (`find_package(hipdnn_plug
 `target_link_libraries(<target> PRIVATE hipdnn_plugin_sdk_uhd_onnx)`), compiles the adapter and
 links the runtime. `hipdnn_plugin_sdk` itself carries neither, so `libhipdnn_backend` does not need
 the runtime to load. The target is present in every package and does nothing when the option was
-`OFF`. Link it from the library or executable that owns the translation units that include the
-ingestor or UHD headers, so every such unit of one binary sees the same definition. The installed
-package configuration finds the runtime again on the consumer's side. The build never fetches it.
-A binary built without the option, or one that does not link the target, refuses an `onnx` UHD at
-discovery, naming the option, so its engine ranks by `priority`, then `id`.
+`OFF`. Inline functions whose behavior depends on `HIPDNN_UHD_ENABLE_ONNX` live in an inline
+namespace keyed on that macro (`uhd_onnx_on` vs. `uhd_onnx_off`), so mixed translation units in
+one binary never drop `onnx` support through weak-symbol deduplication. The installed package
+configuration locates ONNX Runtime quietly (`QUIET`) so consumers linking only `hipdnn_plugin_sdk`
+can still configure without ONNX Runtime installed; consumers linking `hipdnn_plugin_sdk_uhd_onnx`
+require `onnxruntime::onnxruntime`. The build never fetches ONNX Runtime, and default CI workflows
+keep `HIPDNN_ENABLE_UHD_ONNX=OFF` (adding an ONNX Runtime CI job is a separate infra follow-up once
+ONNX Runtime is provisioned on runners). A binary built without the option, or one that does not
+link the target, refuses an `onnx` UHD at discovery, naming the option, so its engine ranks by
+`priority`, then `id`.
 
 The graph takes one tensor of shape `[N, F]` (float or double, `N` symbolic, `F` the length of the
-feature vector, at most 4096) and returns one tensor of shape `[N, 1]`: one raw score per row, in the
-space the UHD's `score.transform` inverts. A float model gets the rows narrowed to float and its
-scores widened back. What the other data adapters carry in their artifact header, the model carries
-in its `metadata_props`. The keys are proposed and not yet fixed by an exporter:
+feature vector, at most `4096`) and returns one tensor of shape `[N, 1]`: one raw score per row,
+in the space the UHD's `score.transform` inverts. Fixed batch dimensions (including `N = 1`) are
+refused: `scoreBatch()` scores all applicable catalog candidates in a single ONNX Runtime `Run()`
+call, and a fixed-batch-1 model would either break `scoreBatch()` or force `N` separate `Run()`
+calls, while standard exporters (`torch.onnx.export`, `onnxmltools`, `skl2onnx`) emit a dynamic
+batch axis. A float model gets the rows narrowed to float and its scores widened back. What the
+other data adapters carry in their artifact header, the model carries in its `metadata_props`. The
+v1 ONNX metadata contract is locked as:
 
 | Key | Value |
 | --- | --- |
@@ -2081,7 +2090,10 @@ in its `metadata_props`. The keys are proposed and not yet fixed by an exporter:
 | `hipdnn.uhd.metric` | The metric the model predicts; must equal the UHD's `score.metric` |
 | `hipdnn.uhd.trained_archs` | Comma-separated architectures; absent or empty means any |
 
-The adapter loads in this order: the size bound (64 MiB), the digest, the ONNX Runtime session, the
+The limits are locked at `64 MiB` per artifact and `4096` features, matching `MlpDataAdapter`
+(`MAX_ARTIFACT_BYTES = 64 MiB`, `MAX_FEATURES = 4096`) to bound CPU load and memory overhead while
+covering every tabular kernel-ranking model. The adapter loads in this order: the size bound
+(64 MiB), the digest, the ONNX Runtime session, the
 format key, the input and output count and shapes, the metric and the `features_hash`. Any failure, including
 every ONNX Runtime error, refuses the model with the reason logged and takes the
 [Section 5](#5-selection-flow) step 8 path. Each adapter holds one CPU session, single threaded with

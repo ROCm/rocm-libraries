@@ -233,7 +233,7 @@ TEST(TestOnnxAdapter, RefusesAMissingFile)
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(loadFixture("not_written.onnx"), nullptr);
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "cannot open"))
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "cannot stat"))
         << recorder.getRecordedLogsAsString();
 }
 

@@ -24,6 +24,12 @@
 /// @brief Builds the scorer a UhdConfig names.
 namespace hipdnn_plugin_sdk::uhd
 {
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+inline namespace uhd_onnx_on
+#else
+inline namespace uhd_onnx_off
+#endif
+{
 
 /// @brief Construct the adapter @p cfg names, or nullptr if it cannot be built.
 ///
@@ -116,6 +122,8 @@ inline std::shared_ptr<IUhdAdapter> makeUhdAdapter(const UhdConfig& cfg)
 
     return nullptr;
 }
+
+} // namespace uhd_onnx_on / uhd_onnx_off
 
 } // namespace hipdnn_plugin_sdk::uhd
 

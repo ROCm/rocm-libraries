@@ -529,6 +529,13 @@ inline MetadataType metadataTypeFromString(const std::string& text, const std::s
     fail("unknown metadata type '" + text + "' in " + where);
 }
 
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+inline namespace uhd_onnx_on
+#else
+inline namespace uhd_onnx_off
+#endif
+{
+
 inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::string& where)
 {
     if(text == "static_order")
@@ -581,6 +588,8 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
 #endif
            " or custom_library)");
 }
+
+} // namespace uhd_onnx_on / uhd_onnx_off
 
 inline MatchScope matchScopeFromString(const std::string& text, const std::string& where)
 {

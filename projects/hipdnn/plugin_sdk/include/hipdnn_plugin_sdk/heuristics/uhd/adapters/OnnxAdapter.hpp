@@ -201,19 +201,27 @@ inline std::unique_ptr<OnnxAdapter> OnnxAdapter::load(const std::string& modelPa
                                                       const std::string& expectedMetric,
                                                       const std::string& expectedModelHash)
 {
+    // Check regular-file status before opening so a FIFO or non-regular path does not block on
+    // open(), and a directory is refused by name rather than by tellg() size.
+    std::error_code statusError;
+    if(!std::filesystem::is_regular_file(modelPath, statusError))
+    {
+        if(statusError)
+        {
+            HIPDNN_SDK_LOG_ERROR("OnnxAdapter: cannot stat '" << modelPath
+                                                              << "': " << statusError.message());
+        }
+        else
+        {
+            HIPDNN_SDK_LOG_ERROR("OnnxAdapter: '" << modelPath << "' is not a regular file");
+        }
+        return nullptr;
+    }
+
     std::ifstream file(modelPath, std::ios::binary | std::ios::ate);
     if(!file)
     {
         HIPDNN_SDK_LOG_ERROR("OnnxAdapter: cannot open '" << modelPath << "'");
-        return nullptr;
-    }
-
-    // A directory opens for reading on Linux and reports a huge size, so it is refused by
-    // name here rather than by the size check below. A pipe or a device has no size to check.
-    std::error_code statusError;
-    if(!std::filesystem::is_regular_file(modelPath, statusError))
-    {
-        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: '" << modelPath << "' is not a regular file");
         return nullptr;
     }
 
