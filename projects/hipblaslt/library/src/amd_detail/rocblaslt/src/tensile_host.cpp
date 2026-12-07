@@ -3618,13 +3618,77 @@ static void* synchronizerForSolution(const TensileLite::ContractionSolution& sol
     return gsuRegion;
 }
 
+// 3 is MultipleBufferSingleKernel. AdaptiveGemmGSUA uses the same pointer.
+// A fixed GSU of 0 or 1 does not split K, so it does not race on the flag.
+static bool kernelUsesGsuReductionFlags(const TensileLite::ContractionSolution& solution)
+{
+    if(readsStreamKFlags(solution))
+        return false;
+    const auto& sm = solution.sizeMapping;
+    const bool  mbsk = sm.globalAccumulation == 3 || sm.adaptiveGemmGSUA != 0;
+    if(!mbsk)
+        return false;
+    if(sm.adaptiveGemmGSUA == 0 && sm.globalSplitU >= 0 && sm.globalSplitU <= 1)
+        return false;
+    return true;
+}
+
+static size_t gsuFlagRegionBytes()
+{
+    return _rocblaslt_handle::c_syncGsuSlotsPerStream * _rocblaslt_handle::c_syncGsuSlotBytes;
+}
+
+static size_t align256(size_t value)
+{
+    return (value + 255u) & ~size_t{255};
+}
+
+static size_t workspaceWithGsuFlags(const TensileLite::ContractionSolution& solution,
+                                    size_t                                  tensileBytes)
+{
+    if(!kernelUsesGsuReductionFlags(solution))
+        return tensileBytes;
+    return align256(tensileBytes) + gsuFlagRegionBytes();
+}
+
+// Place the flag block after the GEMM workspace and clear it on `stream`.
+// hipMemsetAsync is captured into a hipGraph, so two graphs recorded on the
+// same stream and replayed together each clear and use their own workspace.
+// A per-stream handle buffer cannot do that: both captures see one stream.
+static rocblaslt_status prepareGsuWorkspaceFlags(void*       workspace,
+                                                 size_t      workspaceSize,
+                                                 size_t      tensileBytes,
+                                                 hipStream_t stream,
+                                                 void**      base)
+{
+    *base                = nullptr;
+    const size_t offset  = align256(tensileBytes);
+    const size_t bytes   = gsuFlagRegionBytes();
+    if(workspace == nullptr || workspaceSize < offset + bytes)
+    {
+        log_error(__func__,
+                  "GSU reduction flags need their own workspace region; "
+                  "the supplied workspace is too small");
+        return rocblaslt_status_invalid_value;
+    }
+    void* flags = static_cast<char*>(workspace) + offset;
+    if(hipMemsetAsync(flags, 0, bytes, stream) != hipSuccess)
+    {
+        log_error(__func__, "failed to clear the GSU flag region");
+        return rocblaslt_status_internal_error;
+    }
+    *base = flags;
+    return rocblaslt_status_success;
+}
+
 // The object API learns its stream at initialize(). Bind one input or a
 // contiguous group before solve() embeds these pointers in kernel arguments.
 static rocblaslt_status bindSynchronizers(rocblaslt_handle                        handle,
                                           const TensileLite::ContractionSolution& solution,
                                           hipStream_t                             stream,
                                           TensileLite::ContractionInputs*         inputs,
-                                          size_t                                  count = 1)
+                                          size_t                                  count = 1,
+                                          void*                                   gsuBase = nullptr)
 {
     const bool readsFlags = readsStreamKFlags(solution);
     // Reject before changing bindings: problems in one launch must never
@@ -3647,9 +3711,22 @@ static rocblaslt_status bindSynchronizers(rocblaslt_handle                      
         // on this address when GSU <= 2.
         if(region == nullptr)
         {
-            auto status = handle->gsuFlagsForStream(stream, i, &region);
-            if(status != rocblaslt_status_success)
-                return status;
+            // gsuBase is this launch's workspace block. Two graphs captured
+            // on one stream still get different blocks when their workspaces
+            // differ, and the pointer is what solve() bakes into the graph.
+            if(gsuBase != nullptr)
+            {
+                if(i >= _rocblaslt_handle::c_syncGsuSlots)
+                    return rocblaslt_status_invalid_value;
+                region = static_cast<char*>(gsuBase)
+                         + i * _rocblaslt_handle::c_syncGsuSlotBytes;
+            }
+            else
+            {
+                auto status = handle->gsuFlagsForStream(stream, i, &region);
+                if(status != rocblaslt_status_success)
+                    return status;
+            }
         }
         inputs[i].Synchronizer = region;
     }
@@ -3782,17 +3859,27 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         auto solution = library->getSolutionByIndex(data->problem, *hardware, *solutionIndex);
         if(!solution)
             return rocblaslt_status_not_implemented;
-        if(prob.workspaceSize < solution->requiredWorkspaceSize(data->problem, *hardware))
+        const size_t tensileBytes = solution->requiredWorkspaceSize(data->problem, *hardware);
+        if(prob.workspaceSize < workspaceWithGsuFlags(*solution, tensileBytes))
         {
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
             {
                 std::ostringstream msg;
                 msg << "Input workspace size " << prob.workspaceSize
                     << " is less than the required workspace size ";
-                msg << solution->requiredWorkspaceSize(data->problem, *hardware) << std::endl;
+                msg << workspaceWithGsuFlags(*solution, tensileBytes) << std::endl;
                 log_info(__func__, msg.str());
             }
             return rocblaslt_status_invalid_value;
+        }
+        if(kernelUsesGsuReductionFlags(*solution))
+        {
+            void* flags = nullptr;
+            if(auto st = prepareGsuWorkspaceFlags(
+                   prob.workspace, prob.workspaceSize, tensileBytes, prob.stream, &flags);
+               st != rocblaslt_status_success)
+                return st;
+            gsuRegion = flags;
         }
 
         if(getenv("HIPBLASLT_BENCH_PERF") != nullptr)
@@ -4154,10 +4241,22 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             // set workspace size from argument
             data->inputs.workspaceSize = workspaceSizeInBytes;
             data->problem.setWorkspaceSize(workspaceSizeInBytes);
-            if(workspaceSizeInBytes < solution->requiredWorkspaceSize(data->problem, *hardware))
+            const size_t tensileBytes = solution->requiredWorkspaceSize(data->problem, *hardware);
+            if(workspaceSizeInBytes < workspaceWithGsuFlags(*solution, tensileBytes))
             {
                 log_error(__func__, "workspace size is less than the solution requires");
                 return rocblaslt_status_invalid_value;
+            }
+
+            // MBSK flags come from this call's workspace, so a hipGraph records
+            // the memset and the pointer. Stream-K stays on its per-stream block.
+            void* gsuBase = nullptr;
+            if(kernelUsesGsuReductionFlags(*solution))
+            {
+                if(auto st = prepareGsuWorkspaceFlags(
+                       workspace, workspaceSizeInBytes, tensileBytes, stream, &gsuBase);
+                   st != rocblaslt_status_success)
+                    return st;
             }
 
             // The object API learns its stream here, not at create time, and the
@@ -4168,7 +4267,7 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             // back on this stream's GSU region: `data->inputs` survives across
             // initialize() calls, so a Stream-K binding left in place would send
             // an MBSK reduction into the small Stream-K region.
-            if(auto s = bindSynchronizers(handle, *solution, stream, &data->inputs);
+            if(auto s = bindSynchronizers(handle, *solution, stream, &data->inputs, 1, gsuBase);
                s != rocblaslt_status_success)
             {
                 log_error(__func__, "no flag region left for this stream");
@@ -4269,21 +4368,33 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                 requiredWorkspace
                     = solution->requiredWorkspaceSizeGroupedGemm(data->problem.gemms, *hardware);
             }
+            const size_t tensileWorkspace = requiredWorkspace;
+            requiredWorkspace = workspaceWithGsuFlags(*solution, tensileWorkspace);
             if(workspaceSizeInBytes < requiredWorkspace)
             {
                 log_error(__func__, "workspace size is less than the solution requires");
                 return rocblaslt_status_invalid_value;
             }
 
+            void* gsuBase = nullptr;
+            if(kernelUsesGsuReductionFlags(*solution))
+            {
+                if(auto st = prepareGsuWorkspaceFlags(
+                       workspace, workspaceSizeInBytes, tensileWorkspace, stream, &gsuBase);
+                   st != rocblaslt_status_success)
+                    return st;
+            }
+
             // Grouped GEMM does select Stream-K solutions, so isolation has to
-            // cover the stream as well as the problem index. GSU solutions get
-            // the same treatment: each problem is a slot inside this stream's
-            // block, not a slot in a buffer shared with every other stream.
+            // cover the stream as well as the problem index. An MBSK group
+            // takes its slots from this launch's workspace, which a captured
+            // graph replays with the memset above.
             if(auto s = bindSynchronizers(handle,
                                           *solution,
                                           stream,
                                           data->inputs.grouped.data(),
-                                          data->inputs.grouped.size());
+                                          data->inputs.grouped.size(),
+                                          gsuBase);
                s != rocblaslt_status_success)
             {
                 if(s == rocblaslt_status_invalid_value)
@@ -4743,7 +4854,7 @@ void _convertToHeuristicResultArray(
         heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
         heuristicResultsArray[i].algo.fallback            = false;
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
-        heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
+        heuristicResultsArray[i].workspaceSize = workspaceWithGsuFlags(*solution, solution->requiredWorkspaceSize(problem, hardware));
     }
     for(size_t i = *returnAlgoCount; i < requestedAlgoCount; i++)
     {
@@ -5086,7 +5197,7 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
         heuristicResults[i].algo.fallback            = false;
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
-            heuristicResults[i].workspaceSize = solution->requiredWorkspaceSize(prob, *hardware);
+            heuristicResults[i].workspaceSize = workspaceWithGsuFlags(*solution, solution->requiredWorkspaceSize(prob, *hardware));
         else
             heuristicResults[i].workspaceSize = 0;
 
@@ -5360,7 +5471,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle       handle,
             log_error(__func__, "Solution is not supported");
             return rocblaslt_status_invalid_value;
         }
-        *workspaceSizeInBytes = solution->requiredWorkspaceSize(tensile_prob, *hardware);
+        *workspaceSizeInBytes = workspaceWithGsuFlags(*solution, solution->requiredWorkspaceSize(tensile_prob, *hardware));
     }
     else if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGroupedGemm>::value)
     {
@@ -5466,7 +5577,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle       handle,
             log_error(__func__, "Solution is not supported");
             return rocblaslt_status_invalid_value;
         }
-        *workspaceSizeInBytes = problemWs;
+        *workspaceSizeInBytes = workspaceWithGsuFlags(*solution, problemWs);
     }
     return rocblaslt_status_success;
 }
