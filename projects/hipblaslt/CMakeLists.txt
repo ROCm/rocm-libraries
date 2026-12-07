@@ -907,6 +907,7 @@ endif()
 include(hipblaslt_version_resource)
 hipblaslt_add_version_resource(hipblaslt "AMD hipBLASLt - Lightweight BLAS Library for GPU Computing")
 hipblaslt_add_version_resource(tensilelite-host "AMD hipBLASLt TensileLite Host Library")
+hipblaslt_add_version_resource(tensilelite-jit "AMD hipBLASLt TensileLite JIT Library")
 hipblaslt_add_version_resource(hipblaslt-bench "AMD hipBLASLt Benchmark Client")
 hipblaslt_add_version_resource(hipblaslt-api-overhead "AMD hipBLASLt API Overhead Benchmark")
 hipblaslt_add_version_resource(hipblaslt-bench-groupedgemm-fixed-mk "AMD hipBLASLt Grouped GEMM Fixed-MK Benchmark")
@@ -1287,10 +1288,10 @@ endif()
 # Every DLL/EXE target defined here needs hipblaslt_add_version_resource (above) unless it
 # is not installed to bin/: samples go to libexec/, the Python extension installs under
 # lib/hipblaslt/rocisa, the TensileLite client and test tools are not shipped there,
-# the JIT tests stay in the build tree, and hipblaslt-c-headers-check is only built.
+# the JIT tests and Python modules stay in the build tree, and hipblaslt-c-headers-check is only built.
 rocm_libraries_check_version_resources(
     DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     EXCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_SOURCE_DIR}/clients/samples"
         "${CMAKE_CURRENT_SOURCE_DIR}/clients/tests/jit"
-    EXCLUDE _rocisa tensilelite-client cpu-gemm-driver tensilelite-tests hipblaslt-c-headers-check)
+    EXCLUDE _rocisa tensilelite_jit tensilelite_codegen tensilelite-client cpu-gemm-driver tensilelite-tests hipblaslt-c-headers-check)
