@@ -1047,7 +1047,8 @@ def test_gfx942_2d_i64_refuses_a_wave_part_that_crosses_pages_like_python():
     ) as py_err:
         build_gfx942_2d(spec, arch="gfx942")
     rocke_engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
-    with pytest.raises(Exception) as cpp_err:
+    # The binding raises a refused lowering as a RuntimeError carrying the text.
+    with pytest.raises(RuntimeError) as cpp_err:
         rocke_engine.gfx942_attention_tiled_2d_lower_llvm(
             dataclasses.asdict(spec), "gfx942"
         )
@@ -1072,7 +1073,8 @@ def test_gfx942_2d_i64_cfvst_refuses_calls_that_span_pages_like_python():
     with pytest.raises(ValueError, match="within one page") as py_err:
         build_gfx942_2d(spec, arch="gfx942")
     rocke_engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
-    with pytest.raises(Exception) as cpp_err:
+    # The binding raises a refused lowering as a RuntimeError carrying the text.
+    with pytest.raises(RuntimeError) as cpp_err:
         rocke_engine.gfx942_attention_tiled_2d_lower_llvm(
             dataclasses.asdict(spec), "gfx942"
         )
