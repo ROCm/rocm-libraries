@@ -95,20 +95,26 @@ struct BlockFmhaBwdConvertQGrad
         auto split_ptr  = dq_acc_dram_window.get_bottom_tensor_view().get_buffer_view().p_data_;
         auto dq_acc_buf = load_tile(dq_acc_dram_window);
 
-        for(index_t i_split = 1; i_split < nsplits; ++i_split)
+        // Splits 1 .. nsplits-1. The guard keeps the do/while from loading a split past the
+        // end when nsplits == 1: with a moving base pointer that read would leave the allocation.
+        if(nsplits > 1)
         {
-            sweep_tile_span(dq_acc_spans[number<0>{}], [&](auto idx0) {
-                sweep_tile_span(dq_acc_spans[number<1>{}], [&](auto idx1) {
-                    sweep_tile_span(dq_acc_spans[number<2>{}], [&](auto idx2) {
-                        constexpr auto n_i_j_idx = make_tuple(idx0, idx1, idx2);
-                        dq_acc(n_i_j_idx) += dq_acc_buf(n_i_j_idx);
+            index_t i_split = 1;
+            do
+            {
+                sweep_tile_span(dq_acc_spans[number<0>{}], [&](auto idx0) {
+                    sweep_tile_span(dq_acc_spans[number<1>{}], [&](auto idx1) {
+                        sweep_tile_span(dq_acc_spans[number<2>{}], [&](auto idx2) {
+                            constexpr auto n_i_j_idx = make_tuple(idx0, idx1, idx2);
+                            dq_acc(n_i_j_idx) += dq_acc_buf(n_i_j_idx);
+                        });
                     });
                 });
-            });
 
-            split_ptr += split_stride;
-            dq_acc_dram_window.set_bottom_tensor_view_data_ptr(split_ptr);
-            dq_acc_buf = load_tile(dq_acc_dram_window);
+                split_ptr += split_stride;
+                dq_acc_dram_window.set_bottom_tensor_view_data_ptr(split_ptr);
+                dq_acc_buf = load_tile(dq_acc_dram_window);
+            } while(++i_split < nsplits);
         }
 
         sweep_tile_span(dq_acc_spans[number<0>{}], [&](auto idx0) {
