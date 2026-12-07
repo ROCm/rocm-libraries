@@ -113,8 +113,9 @@ of three modes:
 TensileLite sets Own for UseLoopModel kernels and Off for the others; its
 `StinkyTofuGirFrameMode` global forces Off or Observe. Under Observe it also
 hands a contract for the kernels written without the loop model that its GIR
-frame recorder describes (the `tdm2_pgr2` family), derived from the
-LDS-address swaps the recorder marked.
+frame recorder describes (the `tdm2_pgr2`, `tdm2_pgr1`, `tdm3` and `tdm2_eps`
+families), derived from the LDS-address swaps the recorder marked; see
+[Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
 three hold:
